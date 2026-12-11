@@ -344,6 +344,7 @@ async fn serve(environment: &Environment) -> i32 {
     let state_for_users = ragon_web_server::auth::state_dir(&environment.codex_home);
     let ragon_for_users = environment.ragon.clone();
     let events_for_users = events_tx.clone();
+    let owner_events = agent.event_sink(events_tx);
     let mut hub = Hub::new(hub_config(environment), agent, Box::new(move || user_airgapped(&user_config)));
     if accounts {
         let codex_home = environment.codex_home.clone();
@@ -351,7 +352,7 @@ async fn serve(environment: &Environment) -> i32 {
         hub = hub.with_user_links(Box::new(move |key| {
             let (handle, commands) = AgentHandle::channel();
             let target = WebTarget { state: state_for_users.clone(), ragon: Some(ragon_for_users.clone()), key: Some(key.to_string()) };
-            tokio::spawn(crate::agent::run_link(target, commands, events_for_users.clone()));
+            tokio::spawn(crate::agent::run_link_with(target, commands, handle.event_sink(events_for_users.clone())));
             handle
         }));
     }
@@ -413,10 +414,10 @@ async fn serve(environment: &Environment) -> i32 {
         return 1;
     }
     let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None };
-    tokio::spawn(crate::agent::run_link(target, commands, events_tx));
+    tokio::spawn(crate::agent::run_link_with(target, commands, owner_events));
     drop(inbound_tx);
     tokio::select! {
-        () = hub.run(inbound, events) => {}
+        () = hub.run_events(inbound, events) => {}
         _ = tokio::signal::ctrl_c() => {}
     }
     0

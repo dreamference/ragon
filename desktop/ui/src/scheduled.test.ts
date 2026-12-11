@@ -209,6 +209,31 @@ describe("Scheduled create/edit form & resolved permissions (§3.3, §5, §9)", 
     expect(stored).toMatch(/<select[^>]*disabled=""[^>]*aria-label="Where it runs"|aria-label="Where it runs"[^>]*disabled=""/);
   });
 
+  it("offers the phone-results switch, off unless the automation has it on (AU-2)", () => {
+    const render = (editing: AutomationView | null) =>
+      renderToStaticMarkup(
+        createElement(AutomationForm, {
+          editing,
+          machine: "node-a",
+          projects: ["/work/app"],
+          defaultProject: "/work/app",
+          permissions: resolveAutomationPermissions({ config: {}, requirements: {}, airgappedOn: false }),
+          timezone: "UTC",
+          nowMs: Date.parse("2026-06-01T08:00:00Z"),
+          onCancel: noop,
+          onSaved: noop,
+          notice: noop,
+        }),
+      );
+    const box = (html: string) => html.match(/<input[^>]*aria-label="Send results to my paired phone"[^>]*>/)?.[0] ?? "";
+    expect(box(render(null))).not.toBe("");
+    expect(box(render(null))).not.toContain("checked");
+    expect(box(render(sampleAutomation({ id: "a" })))).not.toContain("checked");
+    const on = sampleAutomation({ id: "b" });
+    on.sidecar.bridge = true;
+    expect(box(render(on))).toContain("checked");
+  });
+
   it("opens the create form automatically when openCreate is true (ragon://automations)", () => {
     const html = renderToStaticMarkup(
       createElement(ScheduledView, {

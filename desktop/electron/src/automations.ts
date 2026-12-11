@@ -407,6 +407,7 @@ interface SidecarModel {
   catch_up?: "once" | "skip";
   catch_up_hours?: number;
   notify?: "findings" | "always" | "never";
+  bridge?: boolean;
   max_minutes?: number;
   kind?: "night";
   role?: "window" | "template";
@@ -476,6 +477,9 @@ function validateSidecar(sidecar: SidecarModel): void {
   }
   if (sidecar.notify !== undefined && !["findings", "always", "never"].includes(sidecar.notify)) {
     throw new ApiError(400, "sidecar: notify must be findings, always or never");
+  }
+  if (sidecar.bridge !== undefined && typeof sidecar.bridge !== "boolean") {
+    throw new ApiError(400, "sidecar: bridge must be true or false");
   }
   if (sidecar.max_minutes !== undefined) {
     if (!Number.isInteger(sidecar.max_minutes) || sidecar.max_minutes < 1 || sidecar.max_minutes > 90) {
@@ -1354,6 +1358,22 @@ function reportSummary(record: LocalRunRecord): string {
   return firstLine(record.diff_stat) ?? "Completed with no findings";
 }
 
+// What a bridge gets of a run (AU-2): the state and counts, never file contents, a message or an error text.
+function bridgeSummary(record: LocalRunRecord): string {
+  const labels: Record<string, string> = {
+    done: "Done",
+    failed: "Failed",
+    timed_out: "Timed out",
+    needs_approval: "Needs approval in Ragon",
+  };
+  const parts = [labels[record.state] ?? "Skipped"];
+  const statLine = (record.diff_stat ?? "").split("\n").reverse().find((line) => line.includes("changed"));
+  const files = statLine ? Number.parseInt(statLine.trim().split(/\s+/)[0] ?? "", 10) : Number.NaN;
+  if (Number.isInteger(files)) parts.push(`${files} file${files === 1 ? "" : "s"} changed`);
+  if (record.findings) parts.push("findings");
+  return parts.join(", ");
+}
+
 function formatReportText(displayName: string, project: string, summary: string, link: string): string {
   const header = project ? `**${displayName}** (${project})` : `**${displayName}**`;
   const body = `${header}\n${summary}`;
@@ -1363,7 +1383,7 @@ function formatReportText(displayName: string, project: string, summary: string,
   return `${[...body].slice(0, keep).join("")}\u2026${footer}`;
 }
 
-function localReports(codexHome: string, machine: string, afterMs: number, airgapped: boolean) {
+function localReports(codexHome: string, machine: string, afterMs: number, airgapped: boolean, desktop: boolean) {
   if (airgapped) return { reports: [], latest: afterMs, airgapped: true };
   const runs = listPersistedLocalRuns(codexHome)
     .filter((rec) => stampOfRun(rec) > afterMs)
@@ -1378,6 +1398,7 @@ function localReports(codexHome: string, machine: string, afterMs: number, airga
     if (!auto) continue;
     if (auto.sidecar.kind === "night") continue;
     if ((auto.sidecar.node && auto.sidecar.node !== machine) || (record.machine && record.machine !== machine)) continue;
+    if (!desktop && auto.sidecar.bridge !== true) continue;
     const notify = auto.sidecar.notify ?? "findings";
     const wanted = notify === "never"
       ? false
@@ -1389,7 +1410,7 @@ function localReports(codexHome: string, machine: string, afterMs: number, airga
     if (wanted) {
       const displayName = auto.file?.name?.trim() || record.automation_id;
       const project = (auto.file?.cwds ?? []).filter(Boolean).map((c) => path.basename(c)).join(", ");
-      const summary = reportSummary(record);
+      const summary = desktop ? reportSummary(record) : bridgeSummary(record);
       const link = `ragon://automations/${record.run_id}`;
       reports.push({
         run_id: record.run_id,
@@ -1397,9 +1418,9 @@ function localReports(codexHome: string, machine: string, afterMs: number, airga
         name: auto.file?.name ?? null,
         state: record.state,
         findings: record.findings,
-        final_message: record.final_message ?? null,
-        error: record.error ?? null,
-        skip_reason: record.skip_reason ?? null,
+        ...(desktop
+          ? { final_message: record.final_message ?? null, error: record.error ?? null, skip_reason: record.skip_reason ?? null }
+          : {}),
         ended_at_ms: record.ended_at_ms ?? null,
         project,
         summary,
@@ -1464,7 +1485,7 @@ async function handleLocalRequest(options: {
   if (req.method === "GET" && segments.length === 1 && segments[0] === "reports") {
     const afterRaw = parsedUrl.searchParams.get("after");
     const after = afterRaw !== null && /^-?\d+$/.test(afterRaw) ? Number(afterRaw) : 0;
-    return localReports(codexHome, machine, after, airgapped);
+    return localReports(codexHome, machine, after, airgapped, parsedUrl.searchParams.get("desktop") === "1");
   }
   if (req.method === "POST" && segments.length === 3 && segments[0] === "runs") {
     const [, runId, action] = segments;
@@ -1780,7 +1801,7 @@ export class AutomationReportPoller {
         codexHome,
         home: this.deps.home,
         airgapped: false,
-        request: { method: "GET", path: `${ROUTE}/reports?after=${queryAfter}` },
+        request: { method: "GET", path: `${ROUTE}/reports?after=${queryAfter}&desktop=1` },
         env: this.deps.env,
       })) as typeof response;
     } catch {

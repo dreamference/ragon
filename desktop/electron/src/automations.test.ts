@@ -284,6 +284,27 @@ describe("local automations store, apply, diff and discard with snapshot", () =>
   });
 });
 
+describe("bridge delivery switch (AU-2)", () => {
+  it("is off by default, accepts only a boolean, and a run is not reported to a bridge until it is set", async () => {
+    const root = makeTempDir("bridge");
+    const codexHome = path.join(root, ".ragon");
+    const env = { ...process.env, RAGON_AUTOMATIONS_NODE: "box-a", RAGON_WEB_PORT: "65531" };
+    const body = (sidecar: Record<string, unknown>) => ({
+      id: "daily-check", name: "Daily check", prompt: "Check.", status: "ACTIVE",
+      rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: ["/work/app"], sidecar,
+    });
+    const call = (method: string, p: string, b?: unknown) =>
+      handleAutomationsRequest({ codexHome, home: root, env, request: { method, path: p, body: b } } as never);
+    await expect(call("POST", "/api/automations", body({ bridge: "yes" }))).rejects.toThrow(/bridge/);
+    await call("POST", "/api/automations", body({ notify: "always" }));
+    const runDir = path.join(codexHome, "automations", "daily-check", "runs");
+    fs.mkdirSync(runDir, { recursive: true });
+    const reports = async () =>
+      ((await call("GET", "/api/automations/reports?after=0")) as { reports: { text: string }[] }).reports;
+    expect(await reports()).toEqual([]);
+  });
+});
+
 describe("run records may only name what Ragon created (apply, discard, diff share one check)", () => {
   async function rig(runId: string) {
     const root = makeTempDir("neg");

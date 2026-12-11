@@ -28,7 +28,7 @@ pub const HELP: &str = "Write a question and Ragon answers it in this conversati
 /threads — your recent threads\n\
 /use N — continue thread N\n\
 /night add <task> — queue a task for Night Shift tonight, with this thread's last exchange; /night status — the queue\n\
-/auto list — scheduled automations; /auto show|pause|resume|run <id>\n\
+/auto list — scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>], /auto edit <id> name|schedule|prompt|dir <text>, /auto delete <id> (each asks YES/NO first)\n\
 /help — this list\n\n\
 When Ragon asks to run something, reply YES or NO.";
 

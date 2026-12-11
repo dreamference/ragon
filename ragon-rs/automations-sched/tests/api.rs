@@ -172,6 +172,10 @@ fn runs_actions_and_reports() {
     assert_eq!(call(&rig, "POST", "/api/automations/runs/run-9/read", &[], Value::Null).status, 404);
     assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/apply", &[], Value::Null).status, 409);
 
+    // The bridge switch is off by default: nothing is reported until it is set (AU-2).
+    assert!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().is_empty());
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true}}));
+
     // Default notify = findings: only run-1.
     let reports = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
     let names: Vec<&str> = reports.body["reports"].as_array().unwrap().iter().map(|item| item["run_id"].as_str().unwrap()).collect();
@@ -179,12 +183,12 @@ fn runs_actions_and_reports() {
     let latest = reports.body["latest"].as_i64().unwrap();
     assert!(call(&rig, "GET", "/api/automations/reports", &[("after", &latest.to_string())], Value::Null).body["reports"].as_array().unwrap().is_empty());
 
-    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"notify": "always"}}));
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true, "notify": "always"}}));
     assert_eq!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().len(), 2);
-    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"notify": "never"}}));
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true, "notify": "never"}}));
     assert!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().is_empty());
 
-    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"notify": "always"}}));
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true, "notify": "always"}}));
     rig.airgapped.store(true, Ordering::SeqCst);
     let silent = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
     assert!(silent.body["reports"].as_array().unwrap().is_empty(), "no notifications at /airgapped on");
@@ -197,6 +201,7 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     let mut app_auto = standalone("audit-deps");
     app_auto["name"] = json!("Audit dependencies");
     app_auto["cwds"] = json!(["/work/app", "/work/lib"]);
+    app_auto["sidecar"] = json!({ "bridge": true });
     assert_eq!(call(&rig, "POST", "/api/automations", &[], app_auto).status, 201);
 
     let mut night_auto = standalone("night-shift");
@@ -220,6 +225,7 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     let mut slow = finished("run-slow", "audit-deps", NOW, true);
     slow.ended_at_ms = Some(NOW + 9_000);
     slow.final_message = Some("\n  Two vulnerable crates found  \n\nDetails follow".to_string());
+    slow.diff_stat = Some(" src/a.rs | 2 +-\n 3 files changed, 10 insertions(+), 1 deletion(-)".to_string());
     rig.store.save_run(&slow).unwrap();
 
     let mut huge = finished("run-fast", "audit-deps", NOW + 2_000, true);
@@ -235,18 +241,17 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     assert_eq!(items[0]["run_id"], "run-fast");
     assert_eq!(items[1]["run_id"], "run-slow");
 
-    let capped = items[0]["text"].as_str().unwrap();
-    assert_eq!(capped.chars().count(), ragon_automations_sched::api::REPORT_CHARS);
-    assert!(capped.starts_with("**Audit dependencies** (app, lib)\n"));
-    assert!(capped.ends_with("\nragon://automations/run-fast"), "{capped}");
+    // A bridge gets counts and the title, never the run's message (AU-2).
+    assert_eq!(items[0]["text"], "**Audit dependencies** (app, lib)\nDone, findings\nragon://automations/run-fast");
+    assert!(items[0].get("final_message").is_none() && items[0].get("error").is_none());
 
     assert_eq!(items[1]["project"], "app, lib");
-    assert_eq!(items[1]["summary"], "Two vulnerable crates found");
+    assert_eq!(items[1]["summary"], "Done, 3 files changed, findings");
     assert_eq!(items[1]["link"], "ragon://automations/run-slow");
     assert_eq!(items[1]["stamp_ms"], NOW + 9_000);
     assert_eq!(
         items[1]["text"],
-        "**Audit dependencies** (app, lib)\nTwo vulnerable crates found\nragon://automations/run-slow"
+        "**Audit dependencies** (app, lib)\nDone, 3 files changed, findings\nragon://automations/run-slow"
     );
 }
 
@@ -833,4 +838,32 @@ fn hostile_night_task_json_never_reaches_git() {
     let branches = git_cmd(&repo, &["branch", "--list"]);
     assert!(branches.contains("develop") && branches.contains(&default_branch), "{branches}");
     assert!(!out_file.exists(), "a hostile base never reaches git");
+}
+
+#[test]
+fn bridge_switch_is_off_by_default_and_the_desktop_keeps_its_own_notifications() {
+    let rig = rig();
+    call(&rig, "POST", "/api/automations", &[], standalone("daily-check"));
+    let mut run = finished("run-1", "daily-check", NOW, true);
+    run.diff_stat = Some(" 1 file changed, 2 insertions(+)".to_string());
+    rig.store.save_run(&run).unwrap();
+
+    // Off by default: a bridge gets nothing; the desktop still gets its finding with the message.
+    assert!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().is_empty());
+    let desktop = call(&rig, "GET", "/api/automations/reports", &[("desktop", "1")], Value::Null);
+    assert_eq!(desktop.body["reports"][0]["summary"], "found something");
+    assert_eq!(desktop.body["reports"][0]["final_message"], "found something");
+
+    // Switched on: one line per finished run, counts and title only.
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true}}));
+    let bridge = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    let items = bridge.body["reports"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["text"], "**daily-check**\nDone, 1 file changed, findings\nragon://automations/run-1");
+    assert!(items[0].get("final_message").is_none());
+    assert!(!items[0].to_string().contains("found something"));
+
+    // Off again.
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": false}}));
+    assert!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().is_empty());
 }

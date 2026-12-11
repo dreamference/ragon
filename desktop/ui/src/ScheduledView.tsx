@@ -120,6 +120,7 @@ export function AutomationForm(props: AutomationFormProps) {
   const [model, setModel] = useState(file?.model ?? "");
   const [effort, setEffort] = useState(file?.reasoning_effort ?? "");
   const [notifyPolicy, setNotifyPolicy] = useState<NotifyPolicy>(editing?.sidecar.notify ?? "findings");
+  const [bridgeOn, setBridgeOn] = useState(editing?.sidecar.bridge === true);
   const [catchUp, setCatchUp] = useState<CatchUpPolicy>(editing?.sidecar.catch_up ?? "once");
   const [catchUpHours, setCatchUpHours] = useState(String(editing?.sidecar.catch_up_hours ?? 12));
   const [maxMinutes, setMaxMinutes] = useState(String(editing?.sidecar.max_minutes ?? 30));
@@ -188,6 +189,7 @@ export function AutomationForm(props: AutomationFormProps) {
     const sidecar: Record<string, unknown> = {
       run_in: runIn,
       notify: notifyPolicy,
+      bridge: bridgeOn,
       catch_up: catchUp,
       catch_up_hours: parsedCatchHours,
       max_minutes: parsedMaxMin,
@@ -478,6 +480,10 @@ export function AutomationForm(props: AutomationFormProps) {
               <option value="always">Every run</option>
               <option value="never">Never</option>
             </select>
+          </label>
+          <label className="schedule-row">
+            <span>Results to my phone</span>
+            <input type="checkbox" checked={bridgeOn} aria-label="Send results to my paired phone" onChange={(e) => setBridgeOn(e.target.checked)} />
           </label>
           <label className="schedule-row">
             <span>Missed runs</span>

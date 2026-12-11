@@ -65,7 +65,9 @@ pub fn night_status_text(value: &Value) -> String {
 }
 
 /// Help line when `/auto` is given without a valid subcommand (AUTOMATIONS §3.3).
-pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>.";
+pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>]; /auto edit <id> name|schedule|prompt|dir <text>; /auto delete <id>.";
+/// Longest prompt a phone may write: the whole text is shown in the question the owner answers.
+pub const AUTO_PHONE_PROMPT_CHARS: usize = 1_500;
 /// Cap on an automation report's text (AUTOMATIONS §4.7).
 pub const AUTO_REPORT_CHARS: usize = 3_500;
 
@@ -77,6 +79,10 @@ pub enum AutoOp {
     Pause(String),
     Resume(String),
     Run(String),
+    /// Create, edit and delete (AUTOMATIONS §3.3): the bridge asks YES/NO before it sends any.
+    Add { name: String, rrule: String, prompt: String, dir: Option<String> },
+    Edit { id: String, field: String, value: String },
+    Delete(String),
 }
 
 /// An automation id is `[A-Za-z0-9_-]`, at most 128 characters, and never a route name (§3.1).
@@ -96,9 +102,185 @@ pub fn parse_auto_op(rest: &str) -> Result<AutoOp, &'static str> {
         ["pause", id] => valid_auto_id(id).then(|| AutoOp::Pause((*id).to_string())).ok_or("Invalid automation id."),
         ["resume", id] => valid_auto_id(id).then(|| AutoOp::Resume((*id).to_string())).ok_or("Invalid automation id."),
         ["run", id] => valid_auto_id(id).then(|| AutoOp::Run((*id).to_string())).ok_or("Invalid automation id."),
+        ["delete", id] => valid_auto_id(id).then(|| AutoOp::Delete((*id).to_string())).ok_or("Invalid automation id."),
+        ["add", ..] => parse_auto_add(rest.trim_start()["add".len()..].trim()),
+        ["edit", id, field, ..] => {
+            if !valid_auto_id(id) {
+                return Err("Invalid automation id.");
+            }
+            let field = match *field {
+                "name" => "name",
+                "schedule" | "rrule" => "rrule",
+                "prompt" => "prompt",
+                "dir" | "project" => "cwds",
+                _ => return Err(AUTO_USAGE),
+            };
+            let value = rest.trim_start()["edit".len()..].trim_start()[id.len()..].trim_start()[words[2].len()..].trim();
+            if value.is_empty() {
+                return Err(AUTO_USAGE);
+            }
+            if field == "prompt" && value.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+                return Err("That prompt is too long for the phone; edit it in Work.");
+            }
+            Ok(AutoOp::Edit { id: (*id).to_string(), field: field.to_string(), value: value.to_string() })
+        }
         _ => Err(AUTO_USAGE),
     }
 }
+
+/// `<name> | <RRULE> | <prompt> [| <dir>]`.
+fn parse_auto_add(rest: &str) -> Result<AutoOp, &'static str> {
+    let parts: Vec<&str> = rest.splitn(4, '|').map(str::trim).collect();
+    let [name, rrule, prompt, ..] = parts.as_slice() else { return Err(AUTO_USAGE) };
+    if name.is_empty() || name.chars().count() > 80 || prompt.is_empty() || !rrule.to_ascii_uppercase().contains("FREQ=") {
+        return Err(AUTO_USAGE);
+    }
+    if prompt.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+        return Err("That prompt is too long for the phone; create it in Work.");
+    }
+    let dir = parts.get(3).copied().filter(|d| !d.is_empty()).map(str::to_string);
+    Ok(AutoOp::Add { name: (*name).to_string(), rrule: (*rrule).to_string(), prompt: (*prompt).to_string(), dir })
+}
+
+/// The dynamic tool a phone thread is offered (AUTOMATIONS §5): the name `ragon web`'s policy
+/// defines under `windowTools`.
+pub const AUTOMATION_TOOL: &str = "automation_update";
+
+/// What a call of [`AUTOMATION_TOOL`] from a phone thread asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolCall {
+    /// `view`: the list, or one automation.
+    View(Option<String>),
+    /// `create`, `update`, `delete`: each is asked as YES/NO before it is sent.
+    Write(AutoOp),
+}
+
+fn plain_line(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
+}
+
+/// Reads the tool's arguments. Strict on purpose: a key the phone may not set (model, effort,
+/// destination, target thread, extra settings), a second field in one update, a second project or
+/// a text the owner could not read whole in the question is refused, so the model sees why and the
+/// owner is never asked about something the question does not show.
+pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
+    let object = args.as_object().ok_or_else(|| "The arguments must be an object.".to_string())?;
+    let mode = object.get("mode").and_then(Value::as_str).ok_or_else(|| "mode must be view, create, update or delete.".to_string())?;
+    let allowed: &[&str] = match mode {
+        "view" | "delete" => &["mode", "id"],
+        "create" => &["mode", "kind", "name", "rrule", "prompt", "cwds"],
+        "update" => &["mode", "id", "name", "rrule", "prompt", "status", "cwds"],
+        _ => return Err("mode must be view, create, update or delete.".to_string()),
+    };
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!("`{key}` cannot be set from the phone; use Work for it."));
+    }
+    let text = |key: &str| -> Result<Option<&str>, String> {
+        match object.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.as_str())),
+            Some(_) => Err(format!("`{key}` must be text.")),
+        }
+    };
+    let id = || -> Result<String, String> {
+        text("id")?.filter(|id| valid_auto_id(id)).map(str::to_string).ok_or_else(|| "id must name one automation.".to_string())
+    };
+    let cwds = || -> Result<Option<String>, String> {
+        match object.get("cwds") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Array(list)) if list.len() <= 1 => match list.first() {
+                None => Ok(None),
+                Some(Value::String(dir)) if plain_line(dir, 500) => Ok(Some(dir.trim().to_string())),
+                Some(_) => Err("cwds must hold one plain folder path.".to_string()),
+            },
+            Some(_) => Err("cwds may hold one folder from the phone.".to_string()),
+        }
+    };
+    let name = |value: &str| -> Result<String, String> {
+        if plain_line(value, 80) { Ok(value.trim().to_string()) } else { Err("name must be one plain line of at most 80 characters.".to_string()) }
+    };
+    let rrule = |value: &str| -> Result<String, String> {
+        if plain_line(value, 500) && value.to_ascii_uppercase().contains("FREQ=") { Ok(value.trim().to_string()) } else { Err("rrule must be an RFC 5545 rule with FREQ=.".to_string()) }
+    };
+    let prompt = |value: &str| -> Result<String, String> {
+        if value.trim().is_empty() || value.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+            return Err("prompt must be text.".to_string());
+        }
+        if value.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+            return Err("That prompt is too long for the phone; create it in Work.".to_string());
+        }
+        Ok(value.trim().to_string())
+    };
+    match mode {
+        "view" => Ok(ToolCall::View(match text("id")? {
+            None => None,
+            Some(_) => Some(id()?),
+        })),
+        "delete" => Ok(ToolCall::Write(AutoOp::Delete(id()?))),
+        "create" => {
+            if text("kind")?.is_some_and(|kind| kind != "cron") {
+                return Err("Only scheduled (cron) automations can be created from the phone.".to_string());
+            }
+            Ok(ToolCall::Write(AutoOp::Add {
+                name: name(text("name")?.unwrap_or_default())?,
+                rrule: rrule(text("rrule")?.unwrap_or_default())?,
+                prompt: prompt(text("prompt")?.unwrap_or_default())?,
+                dir: cwds()?,
+            }))
+        }
+        _ => {
+            let id = id()?;
+            let mut edits = Vec::new();
+            if let Some(value) = text("name")? {
+                edits.push(("name", name(value)?));
+            }
+            if let Some(value) = text("rrule")? {
+                edits.push(("rrule", rrule(value)?));
+            }
+            if let Some(value) = text("prompt")? {
+                edits.push(("prompt", prompt(value)?));
+            }
+            if let Some(value) = text("status")? {
+                match value.to_ascii_uppercase().as_str() {
+                    status @ ("ACTIVE" | "PAUSED") => edits.push(("status", status.to_string())),
+                    _ => return Err("status must be ACTIVE or PAUSED.".to_string()),
+                }
+            }
+            if object.get("cwds").is_some_and(|v| !v.is_null()) {
+                edits.push(("cwds", cwds()?.ok_or_else(|| "cwds must hold one folder path.".to_string())?));
+            }
+            match <[(&str, String); 1]>::try_from(edits) {
+                Ok([(field, value)]) => Ok(ToolCall::Write(AutoOp::Edit { id, field: field.to_string(), value })),
+                Err(_) => Err("An update changes one thing at a time: name, rrule, prompt, status or cwds.".to_string()),
+            }
+        }
+    }
+}
+
+/// The answer to a tool call.
+pub fn tool_result(success: bool, text: &str) -> Value {
+    json!({ "success": success, "contentItems": [{ "type": "inputText", "text": text }] })
+}
+
+/// The JSON a confirmed phone write sends, and the question's text: the whole name, schedule and
+/// prompt, never a cut preview (AUTOMATIONS §5). `None` for the ops that need no question.
+pub fn auto_write_request(op: &AutoOp) -> Option<(&'static str, String, Option<Value>, String)> {
+    match op {
+        AutoOp::Add { name, rrule, prompt, dir } => {
+            let cwds: Vec<&str> = dir.iter().map(String::as_str).collect();
+            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"));
+            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds })), text))
+        }
+        AutoOp::Edit { id, field, value } => {
+            let body = if field == "cwds" { json!({ "cwds": [value] }) } else { json!({ field.as_str(): value }) };
+            let label = if field == "rrule" { "schedule" } else if field == "cwds" { "project" } else { field.as_str() };
+            Some(("PATCH", format!("/api/automations/{id}"), Some(body), format!("Change the {label} of {id} to:\n\n{value}")))
+        }
+        AutoOp::Delete(id) => Some(("DELETE", format!("/api/automations/{id}"), None, format!("Delete the scheduled automation {id}?"))),
+        _ => None,
+    }
+}
+
 
 fn short_projects(file: Option<&Value>) -> String {
     file.and_then(|f| f.get("cwds"))
@@ -353,6 +535,10 @@ pub enum AgentEvent {
     Activity { thread: String, text: String },
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
+    /// The model called a tool (`automation_update`, the only one a phone thread is offered).
+    ToolCall { id: Value, thread: String, turn: Option<String>, tool: String, arguments: Value },
+    /// The server resolved one of its requests (an owner answered it elsewhere, or it lapsed).
+    RequestResolved { id: Value },
     Approval { id: Value, thread: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, reason: Option<String> },
     /// The owner's attachments for this thread's next turn, after [`Action::Upload`].
     Uploaded { thread: String, uploads: Vec<Uploaded> },
@@ -485,6 +671,10 @@ pub enum Action {
     NightStatus,
     /// `/auto` from the phone (AUTOMATIONS §3.3).
     Auto(AutoOp),
+    /// The owner said YES to an automation create, edit or delete: send it with the YES on it.
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, call: Value },
+    /// The model's `automation_update` view: read the list (or one automation) and answer the call.
+    ToolView { call: Value, which: Option<String> },
     /// Look for the files the agent changed in `thread` since `since_ms`; report them as
     /// [`AgentEvent::Made`] (§19.6).
     FindFiles { thread: String, since_ms: u64, answer: String },
@@ -543,11 +733,26 @@ struct Approval {
     local: Option<Local>,
 }
 
+/// What a dropped question owes the agent: the cancel of an approval, or the refusal of the
+/// model's `automation_update` call that was waiting on the owner's YES.
+fn cancel_action(approval: Approval) -> Option<Action> {
+    match approval.local {
+        None => Some(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "cancel" }) }),
+        Some(Local::AutoWrite { call, .. }) if !call.is_null() => {
+            Some(Action::AnswerApproval { id: call, result: tool_result(false, "The conversation was stopped; nothing was changed.") })
+        }
+        Some(_) => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Local {
     File { thread: String, name: String },
     /// The task, and the repositories it may go to (path, name); one is chosen by YES or a number.
     Night { task: String, repos: Vec<(String, String)> },
+    /// An automation create, edit or delete the owner answers YES to before it is sent.
+    /// `thread` is the one a model's tool call (`call`) belongs to; empty for `/auto`.
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, call: Value, thread: String, turn: String },
 }
 
 #[derive(Clone, Debug)]
@@ -760,6 +965,27 @@ impl Bridge {
                             return actions;
                         }
                         Some(Local::Night { .. }) => actions.push(Action::Notice("Not queued.".to_string())),
+                        Some(Local::AutoWrite { call, .. }) if now >= approval.deadline_ms => {
+                            if !call.is_null() {
+                                actions.push(Action::AnswerApproval { id: call, result: tool_result(false, "The question expired; nothing was changed.") });
+                            }
+                            actions.push(Action::Notice("The automation is unchanged.".to_string()));
+                        }
+                        Some(Local::AutoWrite { method, path, body, done, call, thread, turn }) if input == Input::Yes => {
+                            // A tool call's write only runs while its own turn is still the running one.
+                            if !call.is_null() && !self.turn_is_live(&thread, Some(&turn)) {
+                                actions.push(Action::AnswerApproval { id: call, result: tool_result(false, "The turn ended; nothing was changed.") });
+                                actions.push(Action::Notice("Not changed.".to_string()));
+                            } else {
+                                actions.push(Action::AutoWrite { method, path, body, done, call });
+                            }
+                        }
+                        Some(Local::AutoWrite { call, .. }) => {
+                            if !call.is_null() {
+                                actions.push(Action::AnswerApproval { id: call, result: tool_result(false, "The owner said no; nothing was changed.") });
+                            }
+                            actions.push(Action::Notice("Not changed.".to_string()));
+                        }
                         None => {
                             let decision = if input == Input::Yes { "accept" } else { "decline" };
                             actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": decision }) });
@@ -794,7 +1020,20 @@ impl Bridge {
                 }
             }
             Input::Auto(rest) => match parse_auto_op(&rest) {
-                Ok(op) => actions.push(Action::Auto(op)),
+                Ok(op) => match auto_write_request(&op) {
+                    Some((method, path, body, text)) => {
+                        let done = match &op {
+                            AutoOp::Add { name, .. } => format!("Created {name}."),
+                            AutoOp::Edit { id, .. } => format!("Updated {id}."),
+                            AutoOp::Delete(id) => format!("Deleted {id}."),
+                            _ => String::new(),
+                        };
+                        let text = format!("{text}\n\nReply YES or NO.");
+                        self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: Value::Null, thread: String::new(), turn: String::new() }) });
+                        self.show_next_approval(&mut actions);
+                    }
+                    None => actions.push(Action::Auto(op)),
+                },
                 Err(help) => actions.push(Action::Notice(help.to_string())),
             },
             Input::Choice(n) => {
@@ -965,9 +1204,7 @@ impl Bridge {
         let dropped = self.queue.len();
         self.queue.clear();
         while let Some(approval) = self.approvals.pop_front() {
-            if approval.local.is_none() {
-                actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "cancel" }) });
-            }
+            actions.extend(cancel_action(approval));
         }
         match &mut self.phase {
             Phase::Running { thread, turn, stopping, .. } => {
@@ -1008,9 +1245,7 @@ impl Bridge {
             self.phase = Phase::Idle;
             self.queue.clear();
             while let Some(approval) = self.approvals.pop_front() {
-                if approval.local.is_none() {
-                    actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "cancel" }) });
-                }
+                actions.extend(cancel_action(approval));
             }
             actions.push(Action::Typing(false));
             self.close_status(&mut actions);
@@ -1026,6 +1261,13 @@ impl Bridge {
             actions.push(Action::Notice("Ragon's web server did not say whether this thread is air-gapped, so nothing was sent. Try again in a moment.".to_string()));
         }
         actions
+    }
+
+    /// Whether `thread` is the one whose turn is running now.
+    /// Whether `thread`'s turn `turn` is the running, not-stopping one; an unknown turn on either
+    /// side is not live (fail closed).
+    fn turn_is_live(&self, thread: &str, turn: Option<&str>) -> bool {
+        matches!((&self.phase, turn), (Phase::Running { thread: t, turn: Some(running), stopping: false, .. }, Some(asked)) if t == thread && running == asked)
     }
 
     fn show_next_approval(&mut self, actions: &mut Vec<Action>) {
@@ -1123,11 +1365,41 @@ impl Bridge {
                     answer.push_str(&text);
                 }
             }
+            AgentEvent::RequestResolved { id } => {
+                // Resolved by the server: the question it stood for can no longer be answered.
+                let gone = |a: &Approval| match &a.local {
+                    None => a.id == id,
+                    Some(Local::AutoWrite { call, .. }) => !call.is_null() && *call == id,
+                    Some(_) => false,
+                };
+                let was_front = self.approvals.front().is_some_and(&gone);
+                self.approvals.retain(|a| !gone(a));
+                if was_front {
+                    actions.push(Action::Notice("Answered elsewhere.".to_string()));
+                    self.show_next_approval(&mut actions);
+                }
+            }
             AgentEvent::TurnCompleted { thread, error } => {
                 let running = matches!(&self.phase, Phase::Running { thread: t, .. } if *t == thread);
                 if running && let Phase::Running { answer, stopping, watch, limit_reason, started_ms, asked, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
                     // The agent's requests end with its turn; the bridge's own offers stay.
-                    self.approvals.retain(|a| a.local.is_some());
+                    // A tool call's question ends with the turn too: its call is refused, a late YES writes nothing.
+                    let (ended, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.approvals).into_iter().partition(|a| match &a.local {
+                        None => true,
+                        Some(Local::AutoWrite { call, thread: t, .. }) => !call.is_null() && *t == thread,
+                        Some(_) => false,
+                    });
+                    let had_front = ended.iter().any(|a| a.shown && a.local.is_some());
+                    self.approvals = kept.into();
+                    for approval in ended {
+                        if let Some(Local::AutoWrite { call, .. }) = approval.local {
+                            actions.push(Action::AnswerApproval { id: call, result: tool_result(false, "The turn ended; nothing was changed.") });
+                        }
+                    }
+                    if had_front {
+                        actions.push(Action::Notice("That question ended with the turn; nothing was changed.".to_string()));
+                        self.show_next_approval(&mut actions);
+                    }
                     self.last_activity_ms = Some(now);
                     // Interrupted by its bounds (limits.rs): a final turn asks for the answer from what
                     // was found; the final turn out of time too ends with what it wrote.
@@ -1312,6 +1584,34 @@ impl Bridge {
                     }
                 }
             }
+            AgentEvent::ToolCall { id, thread, turn, tool, arguments } => {
+                let refuse = |why: &str| Action::AnswerApproval { id: id.clone(), result: tool_result(false, why) };
+                if !self.turn_is_live(&thread, turn.as_deref()) {
+                    // A call from a thread that is not the running turn (finished, stopped, unknown).
+                    actions.push(refuse("That turn is not running; nothing was changed."));
+                } else if tool != AUTOMATION_TOOL {
+                    actions.push(refuse("That tool is not available here."));
+                } else {
+                    match parse_tool_call(&arguments) {
+                        Err(why) => actions.push(refuse(&why)),
+                        Ok(ToolCall::View(which)) => actions.push(Action::ToolView { call: id, which }),
+                        Ok(ToolCall::Write(op)) => match auto_write_request(&op) {
+                            Some((method, path, body, text)) => {
+                                let done = match &op {
+                                    AutoOp::Add { name, .. } => format!("Created {name}."),
+                                    AutoOp::Edit { id, .. } => format!("Updated {id}."),
+                                    AutoOp::Delete(id) => format!("Deleted {id}."),
+                                    _ => String::new(),
+                                };
+                                let text = format!("{text}\n\nReply YES or NO.");
+                                self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: id, thread: thread.clone(), turn: turn.clone().unwrap_or_default() }) });
+                                self.show_next_approval(&mut actions);
+                            }
+                            None => actions.push(refuse("Nothing to ask.")),
+                        },
+                    }
+                }
+            }
             AgentEvent::Approval { id, thread: _, kind, command, cwd, reason } => {
                 if kind == ApprovalKind::Permissions || self.airgapped() {
                     actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
@@ -1350,9 +1650,7 @@ impl Bridge {
                 // Nothing is sent at `on`, not even the line's last edit; the next question opens a new one.
                 self.status = None;
                 while let Some(approval) = self.approvals.pop_front() {
-                    if approval.local.is_none() {
-                        actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "cancel" }) });
-                    }
+                    actions.extend(cancel_action(approval));
                 }
                 if let Phase::Running { thread, turn, stopping, .. } = &mut self.phase {
                     *stopping = true;
@@ -1471,6 +1769,12 @@ impl Bridge {
                 let line = match local {
                     Local::File { .. } => "No reply in 10 minutes; the file stays in the thread's folder.",
                     Local::Night { .. } => "No reply in 10 minutes; not queued.",
+                    Local::AutoWrite { call, .. } => {
+                        if !call.is_null() {
+                            actions.push(Action::AnswerApproval { id: call.clone(), result: tool_result(false, "The owner did not answer in time; nothing was changed.") });
+                        }
+                        "No reply in 10 minutes; the automation is unchanged."
+                    }
                 };
                 actions.push(Action::Notice(line.to_string()));
             } else {
@@ -2404,6 +2708,9 @@ mod tests {
         assert!(b.on_message(msg("/auto resume daily-1", 4), 13).contains(&Action::Auto(AutoOp::Resume("daily-1".to_string()))));
         assert!(b.on_message(msg("/auto run daily-1", 5), 14).contains(&Action::Auto(AutoOp::Run("daily-1".to_string()))));
         assert_eq!(notices(&b.on_message(msg("/auto", 6), 15)), vec![AUTO_USAGE]);
+        assert_eq!(notices(&b.on_message(msg("/auto add only a name", 6), 15)), vec![AUTO_USAGE]);
+        assert_eq!(notices(&b.on_message(msg("/auto add n | daily | do it", 6), 15)), vec![AUTO_USAGE]);
+        assert_eq!(notices(&b.on_message(msg("/auto edit daily-1 model gpt", 6), 15)), vec![AUTO_USAGE]);
         assert_eq!(notices(&b.on_message(msg("/auto run ../bad", 7), 16)), vec!["Invalid automation id."]);
         assert_eq!(notices(&b.on_message(msg("/auto show reports", 8), 17)), vec!["Invalid automation id."]);
 
@@ -2458,5 +2765,187 @@ mod tests {
         let capped_inline = auto_report_text(&inline_link_only).unwrap();
         assert_eq!(capped_inline.chars().count(), AUTO_REPORT_CHARS);
         assert!(capped_inline.ends_with("…\nragon://automations/run-9"), "{capped_inline}");
+    }
+
+    #[test]
+    fn an_automation_confirmation_expires_before_the_next_timer_tick() {
+        let mut bridge = connected();
+        bridge.on_message(msg("/auto delete daily-1", 1), 10);
+        let late = bridge.on_message(msg("yes", 2), 10 + APPROVAL_MS);
+        assert!(!late.iter().any(|a| matches!(a, Action::AutoWrite { .. })));
+        assert!(notices(&late).iter().any(|line| line.contains("unchanged")));
+    }
+
+    #[test]
+    fn a_phone_write_is_asked_first_and_sent_only_on_yes() {
+        let mut b = connected();
+        let asked = b.on_message(msg("/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app", 1), 10);
+        assert!(!asked.iter().any(|a| matches!(a, Action::AutoWrite { .. } | Action::Auto(_))), "{asked:?}");
+        let text = notices(&asked).join("\n");
+        assert!(text.contains("Morning") && text.contains("FREQ=DAILY;BYHOUR=9") && text.contains("check the build") && text.contains("YES"), "{text}");
+        let yes = b.on_message(msg("YES", 2), 11);
+        assert!(yes.iter().any(|a| matches!(a, Action::AutoWrite { method: "POST", path, body: Some(body), .. }
+            if path == "/api/automations" && body["cwds"] == json!(["/w/app"]) && body["kind"] == "cron" && body.get("model").is_none())), "{yes:?}");
+
+        b.on_message(msg("/auto delete daily-1", 3), 12);
+        let no = b.on_message(msg("NO", 4), 13);
+        assert!(!no.iter().any(|a| matches!(a, Action::AutoWrite { .. })), "{no:?}");
+        assert_eq!(notices(&no), vec!["Not changed."]);
+
+        b.on_message(msg("/auto edit daily-1 schedule FREQ=WEEKLY", 5), 14);
+        let yes = b.on_message(msg("yes", 6), 15);
+        assert!(yes.iter().any(|a| matches!(a, Action::AutoWrite { method: "PATCH", path, body: Some(body), .. }
+            if path == "/api/automations/daily-1" && body == &json!({ "rrule": "FREQ=WEEKLY" }))), "{yes:?}");
+
+        // No answer in ten minutes: nothing is sent.
+        b.on_message(msg("/auto delete daily-1", 7), 20);
+        let late = b.on_tick(20 + 11 * 60_000);
+        assert!(!late.iter().any(|a| matches!(a, Action::AutoWrite { .. })), "{late:?}");
+        assert!(notices(&late).iter().any(|n| n.contains("unchanged")), "{late:?}");
+    }
+
+    #[test]
+    fn the_automation_tool_is_asked_first_and_the_model_is_answered_after_the_owner() {
+        let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), turn: Some("u1".to_string()), tool: AUTOMATION_TOOL.to_string(), arguments };
+        let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
+        let mut b = connected();
+        b.on_message(msg("make me a check", 90), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
+        let asked = b.on_agent(call(7, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "cwds": ["/w/app"] })), 10);
+        assert!(!asked.iter().any(|a| matches!(a, Action::AutoWrite { .. } | Action::AnswerApproval { .. })), "nothing is sent or answered before the owner: {asked:?}");
+        let text = notices(&asked).join("\n");
+        assert!(text.contains("Morning") && text.contains("check the build") && text.contains("/w/app") && text.contains("YES"), "{text}");
+        let yes = b.on_message(msg("YES", 1), 11);
+        assert!(yes.iter().any(|a| matches!(a, Action::AutoWrite { method: "POST", call, body: Some(body), .. }
+            if *call == json!(7) && body["kind"] == "cron" && body.get("model").is_none())), "{yes:?}");
+
+        // NO and silence both answer the model with a refusal and send nothing.
+        b.on_agent(call(8, json!({ "mode": "delete", "id": "daily-1" })), 20);
+        let no = b.on_message(msg("NO", 2), 21);
+        assert!(refused(&no, 8) && !no.iter().any(|a| matches!(a, Action::AutoWrite { .. })), "{no:?}");
+        b.on_agent(call(9, json!({ "mode": "delete", "id": "daily-1" })), 30);
+        let late = b.on_tick(30 + 11 * 60_000);
+        assert!(refused(&late, 9) && !late.iter().any(|a| matches!(a, Action::AutoWrite { .. })), "{late:?}");
+        // A view is read without a question; a refused argument or another tool is answered at once.
+        let view = b.on_agent(call(11, json!({ "mode": "view", "id": "daily-1" })), 50);
+        assert!(view.iter().any(|a| matches!(a, Action::ToolView { call, which: Some(w) } if *call == json!(11) && w == "daily-1")), "{view:?}");
+        assert!(refused(&b.on_agent(call(12, json!({ "mode": "create", "name": "x", "rrule": "FREQ=DAILY", "prompt": "p", "model": "m" })), 51), 12));
+        let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), thread: "t1".to_string(), turn: None, tool: "other".to_string(), arguments: json!({}) }, 52);
+        assert!(refused(&other, 13));
+
+        // A stop while it waits refuses the call too.
+        b.on_agent(call(10, json!({ "mode": "delete", "id": "daily-1" })), 40);
+        let stopped = b.on_message(msg("/stop", 3), 41);
+        assert!(refused(&stopped, 10), "{stopped:?}");
+    }
+
+    fn running_with_a_write_waiting() -> Bridge {
+        let mut b = connected();
+        b.on_message(msg("make me a check", 90), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
+        let asked = b.on_agent(AgentEvent::ToolCall { id: json!(21), thread: "t1".to_string(), turn: Some("u1".to_string()), tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }, 10);
+        assert!(notices(&asked).join("\n").contains("YES"), "{asked:?}");
+        b
+    }
+
+    fn answered_no_write(actions: &[Action]) -> bool {
+        !actions.iter().any(|a| matches!(a, Action::AutoWrite { .. }))
+    }
+
+    #[test]
+    fn a_yes_after_the_turn_completed_writes_nothing_and_the_call_was_refused() {
+        let mut b = running_with_a_write_waiting();
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 20);
+        assert!(done.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(21) && result["success"] == false)), "{done:?}");
+        let late = b.on_message(msg("YES", 5), 30);
+        assert!(answered_no_write(&late), "{late:?}");
+    }
+
+    #[test]
+    fn a_yes_after_the_server_resolved_the_request_writes_nothing() {
+        let mut b = running_with_a_write_waiting();
+        b.on_agent(AgentEvent::RequestResolved { id: json!(21) }, 20);
+        let late = b.on_message(msg("YES", 5), 30);
+        assert!(answered_no_write(&late), "{late:?}");
+    }
+
+    #[test]
+    fn a_tool_call_of_another_or_a_finished_thread_is_refused_and_never_asked() {
+        let refuse_of = |thread: &str, running: bool| {
+            let mut b = connected();
+            if running {
+                b.on_message(msg("hi", 90), 0);
+                b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
+            }
+            b.on_agent(AgentEvent::ToolCall { id: json!(31), thread: thread.to_string(), turn: Some("u1".to_string()), tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }, 10)
+        };
+        for actions in [refuse_of("t9", true), refuse_of("t1", false)] {
+            assert!(actions.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(31) && result["success"] == false)), "{actions:?}");
+            assert!(notices(&actions).is_empty(), "{actions:?}");
+        }
+    }
+
+    fn call_on(turn: Option<&str>, id: i64) -> AgentEvent {
+        AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), turn: turn.map(str::to_string), tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }
+    }
+
+    fn was_refused(actions: &[Action], id: i64) -> bool {
+        actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false)) && notices(actions).is_empty()
+    }
+
+    #[test]
+    fn a_stale_or_unbound_turn_id_or_a_stopping_turn_is_refused_and_never_asked() {
+        let mut b = running_with_a_write_waiting();
+        b.on_agent(AgentEvent::RequestResolved { id: json!(21) }, 1);
+        // Another turn of the same thread, and a call with no turn id at all.
+        assert!(was_refused(&b.on_agent(call_on(Some("u0"), 32), 10), 32));
+        assert!(was_refused(&b.on_agent(call_on(None, 33), 11), 33));
+        // After Stop the turn is stopping: a call that arrives then is refused.
+        b.on_message(msg("/stop", 6), 12);
+        assert!(was_refused(&b.on_agent(call_on(Some("u1"), 34), 13), 34));
+    }
+
+    #[test]
+    fn a_write_asked_in_one_turn_is_not_sent_by_a_yes_given_in_the_next() {
+        let mut b = running_with_a_write_waiting();
+        // The turn ends without the bridge hearing (no TurnCompleted); a new turn of the same thread runs.
+        if let Phase::Running { turn, .. } = &mut b.phase {
+            *turn = Some("u2".to_string());
+        }
+        let late = b.on_message(msg("YES", 5), 30);
+        assert!(answered_no_write(&late), "{late:?}");
+        assert!(late.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(21) && result["success"] == false)), "{late:?}");
+    }
+
+    #[test]
+    fn a_yes_after_stop_writes_nothing() {
+        let mut b = running_with_a_write_waiting();
+        let stopped = b.on_message(msg("/stop", 6), 20);
+        assert!(stopped.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(21) && result["success"] == false)), "{stopped:?}");
+        assert!(answered_no_write(&b.on_message(msg("YES", 7), 21)));
+    }
+
+    #[test]
+    fn the_tool_arguments_are_read_strictly() {
+        assert_eq!(parse_tool_call(&json!({ "mode": "delete", "id": "daily" })), Ok(ToolCall::Write(AutoOp::Delete("daily".to_string()))));
+        assert_eq!(
+            parse_tool_call(&json!({ "mode": "update", "id": "daily", "status": "paused" })),
+            Ok(ToolCall::Write(AutoOp::Edit { id: "daily".to_string(), field: "status".to_string(), value: "PAUSED".to_string() }))
+        );
+        for bad in [
+            json!({ "mode": "delete", "id": "../x" }),
+            json!({ "mode": "delete", "id": "daily", "extra": 1 }),
+            json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "destination": "thread" }),
+            json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "kind": "heartbeat" }),
+            json!({ "mode": "create", "name": "n\nPrompt: fake", "rrule": "FREQ=DAILY", "prompt": "p" }),
+            json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p".repeat(1501) }),
+            json!({ "mode": "update", "id": "daily", "name": "a", "prompt": "b" }),
+            json!({ "mode": "update", "id": "daily" }),
+        ] {
+            assert!(parse_tool_call(&bad).is_err(), "{bad}");
+        }
     }
 }

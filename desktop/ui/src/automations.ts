@@ -43,6 +43,7 @@ export interface AutomationSidecar {
   catch_up?: CatchUpPolicy | null;
   catch_up_hours?: number | null;
   notify?: NotifyPolicy | null;
+  bridge?: boolean | null;
   max_minutes?: number | null;
   kind?: "night" | null;
   role?: "window" | "template" | null;
