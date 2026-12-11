@@ -28,20 +28,18 @@ use tokio_rustls::TlsConnector;
 const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
 const BOT: &str = "bot-1";
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
+/// A private scratch folder: created exclusively with a random name by `tempfile` (mode set to
+/// 0700 at once) and removed on drop; no predictable path is created or deleted.
+struct Scratch(PathBuf, #[allow(dead_code)] tempfile::TempDir);
 
 fn scratch() -> Scratch {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    Scratch(dir)
+    let held = tempfile::Builder::new().prefix("ragon-chat-kakao-").tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(held.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    Scratch(held.path().to_path_buf(), held)
 }
 
 // -- the stand-in callback receiver -----------------------------------------------------------
@@ -252,7 +250,7 @@ struct World {
     callbacks: Arc<Callbacks>,
     callback_port: u16,
     /// What the adapter forwarded to the hub.
-    inbound: mpsc::UnboundedReceiver<Inbound>,
+    inbound: mpsc::Receiver<Inbound>,
     /// What the hub says back.
     hub: mpsc::UnboundedSender<Outbound>,
     next: usize,
@@ -306,7 +304,7 @@ async fn world_with(tweak: impl FnOnce(&mut Options, &mut KakaoConfig)) -> World
     let mut options = quick_options(&config, callback_port, cdn_port);
     tweak(&mut options, &mut config);
     config.save(&dir).unwrap();
-    let (inbound_tx, inbound) = mpsc::unbounded_channel();
+    let (inbound_tx, inbound) = mpsc::channel(kakao::INBOUND_CAPACITY);
     let (hub, out_rx) = mpsc::unbounded_channel();
     let adapter = Kakao::new(dir.clone(), &config, inbound_tx, options);
     let handler = adapter.handler();
@@ -901,6 +899,27 @@ async fn forwarded_media(w: &mut World) -> (String, Vec<ragon_chat::attachments:
 }
 
 #[tokio::test]
+async fn request_identity_distinguishes_more_taps_and_replays_each_page() {
+    for identity in ["requestId", "timestamp"] {
+        let w = world_with(|options, _| options.duplicate_window = Duration::from_secs(30)).await;
+        let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+        let mut tap = skill(BOT, &user, "/more", None);
+        w.say(&user, "start", None).await;
+        w.hub_says(message(&long_text().repeat(3)));
+        w.settle().await;
+        tap["userRequest"][identity] = json!("one");
+        let first = w.send(&tap).await;
+        assert!(first.texts().len() == 3);
+        if identity == "requestId" { tap["userRequest"]["timestamp"] = json!("redelivered"); }
+        assert_eq!(w.send(&tap).await.body, first.body, "retry changed the page");
+        tap["userRequest"][identity] = json!("two");
+        let second = w.send(&tap).await;
+        assert_ne!(second.body, first.body, "distinct {identity} reused a page");
+        assert_eq!(w.send(&tap).await.body, second.body);
+    }
+}
+
+#[tokio::test]
 async fn an_image_the_user_sends_reaches_the_hub_byte_identical_and_the_request_is_answered_at_once() {
     let mut w = world().await;
     let (url, _) = w.callback_url();
@@ -1040,6 +1059,43 @@ async fn an_image_over_twenty_megabytes_is_refused_by_the_bytes_read_not_the_hea
 }
 
 #[tokio::test]
+async fn removed_recipient_loses_callback_and_pending_pages() {
+    let mut w = world().await;
+    let mut config = KakaoConfig::load(&w.dir).unwrap();
+    let user = config.users.iter().next().unwrap().clone();
+    let (url, path) = w.callback_url();
+    assert!(w.say(&user, "start", Some(&url)).await.uses_callback());
+    assert!(w.forwarded().is_some());
+    config.users.remove(&user);
+    config.save(&w.dir).unwrap();
+    w.hub_says(message(&long_text()));
+    w.settle().await;
+    assert_eq!(w.callbacks.count(&path), 0);
+    config.users.insert(user.clone());
+    config.save(&w.dir).unwrap();
+    assert_eq!(w.say(&user, "/answer", None).await.texts(), ["Nothing is waiting for your answer."]);
+}
+
+#[tokio::test]
+async fn stale_bot_or_withdrawn_consent_cannot_dispatch_or_post() {
+    for change_bot in [false, true] {
+        let mut w = world().await;
+        let mut config = KakaoConfig::load(&w.dir).unwrap();
+        let user = config.users.iter().next().unwrap().clone();
+        let (url, path) = w.callback_url();
+        assert!(w.say(&user, "start", Some(&url)).await.uses_callback());
+        assert!(w.forwarded().is_some());
+        if change_bot { config.bot_id.push('2'); } else { config.consented = 0; }
+        config.save(&w.dir).unwrap();
+        assert_eq!(w.say(&user, "new turn", None).await.status, 404);
+        w.hub_says(message("private answer"));
+        w.settle().await;
+        assert_eq!(w.callbacks.count(&path), 0);
+        assert!(w.forwarded().is_none());
+    }
+}
+
+#[tokio::test]
 async fn a_failed_download_without_a_callback_waits_for_the_answer_reply_and_a_redirect_is_not_followed() {
     let mut w = world().await;
     let answer = w.send_image("user1", "image", &w.cdn_url("redirect"), None).await;
@@ -1047,6 +1103,20 @@ async fn a_failed_download_without_a_callback_waits_for_the_answer_reply_and_a_r
     w.settle().await;
     assert_eq!(w.cdn.trap.load(Ordering::SeqCst), 0);
     assert_eq!(w.say("user1", "/answer", None).await.texts(), ["I couldn't receive that image; send it again."]);
+    assert!(w.forwarded().is_none());
+}
+
+#[tokio::test]
+async fn a_full_inbound_queue_refuses_the_next_turn() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    // The stand-in hub deliberately does not read until the bridge refuses.
+    for n in 0..kakao::INBOUND_CAPACITY {
+        w.say(&user, &format!("turn {n}"), None).await;
+    }
+    let (url, _) = w.callback_url();
+    assert!(!w.say(&user, "overflow", Some(&url)).await.uses_callback());
+    for _ in 0..kakao::INBOUND_CAPACITY { assert!(w.forwarded().is_some()); }
     assert!(w.forwarded().is_none());
 }
 
@@ -1592,4 +1662,85 @@ mod setup_command {
         assert_eq!(run(&home.0, "en", input).0, 1);
         assert_eq!(std::fs::read(&target).unwrap(), original);
     }
+}
+
+#[tokio::test]
+async fn oversized_utterance_cannot_start_a_partial_turn() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    let (url, _) = w.callback_url();
+    assert!(!w.say(&user, &"x".repeat(4001), Some(&url)).await.uses_callback());
+    assert!(w.forwarded().is_none());
+}
+
+#[test]
+fn oversized_config_is_unavailable_and_cannot_replace_the_last_setup() {
+    let dir = scratch();
+    let mut config = KakaoConfig::new(BOT);
+    config.save(&dir.0).unwrap();
+    let path = KakaoConfig::path(&dir.0);
+    let valid = std::fs::read(&path).unwrap();
+    config.callback_hosts.push("x".repeat(256 * 1024));
+    assert!(config.save(&dir.0).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), valid);
+    let mut padded = vec![b' '; 256 * 1024];
+    padded.extend(valid);
+    std::fs::write(path, padded).unwrap();
+    assert!(KakaoConfig::load(&dir.0).is_none());
+}
+
+#[tokio::test]
+async fn undisplayed_approval_cannot_be_answered_by_nonce() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    w.say(&user, "start", None).await;
+    assert!(w.forwarded().is_some());
+    w.hub_says(approval("queued"));
+    w.settle().await;
+    w.say(&user, "/approve queued", None).await;
+    assert!(w.forwarded().is_none());
+    assert!(!w.say(&user, "/answer", None).await.quick().is_empty());
+    w.say(&user, "/approve queued", None).await;
+    assert!(matches!(w.forwarded(), Some(Inbound::Answer { .. })));
+}
+
+#[test]
+fn scratch_folders_are_exclusive_private_and_never_predictable() {
+    let planted = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-0", std::process::id()));
+    let _ = std::fs::remove_dir_all(&planted);
+    std::fs::create_dir(&planted).unwrap();
+    std::fs::write(planted.join("keep"), "x").unwrap();
+    let (a, b) = (scratch(), scratch());
+    assert_ne!(a.0, b.0, "two scratch folders never share a path");
+    assert_ne!(a.0, planted, "the folder is not the old predictable name");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&a.0).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    drop((a, b));
+    assert!(planted.join("keep").exists(), "a planted folder is never deleted");
+    std::fs::remove_dir_all(&planted).unwrap();
+}
+
+#[tokio::test]
+async fn a_full_hub_queue_refuses_a_downloaded_image_and_queues_nothing() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    // The stand-in hub deliberately does not read: the queue fills to its bound.
+    for n in 0..kakao::INBOUND_CAPACITY {
+        w.say(&user, &format!("turn {n}"), None).await;
+    }
+    let (url, path) = w.callback_url();
+    w.send_image(&user, "image", &w.cdn_url("png"), Some(&url)).await;
+    until("the refusal line", || w.callbacks.count(&path) == 1).await;
+    let text = w.callbacks.body(&path).unwrap()["template"]["outputs"][0]["simpleText"]["text"].as_str().unwrap().to_string();
+    assert_eq!(text, "Something went wrong; please try again.", "one fixed failure line");
+    assert_eq!(w.fetched(), ["png"], "the image was downloaded, so the refusal came from the full queue");
+    let mut forwarded = 0;
+    while let Some(item) = w.forwarded() {
+        assert!(!matches!(item, Inbound::Media { .. }), "no image reached a full hub");
+        forwarded += 1;
+    }
+    assert_eq!(forwarded, kakao::INBOUND_CAPACITY, "the queue never grew past its bound");
 }
