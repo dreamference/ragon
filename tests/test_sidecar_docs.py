@@ -47,3 +47,15 @@ def test_no_address_host_or_person_in_the_text() -> None:
         text = _text(name)
         assert not re.search(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", text)
         assert not re.search(r"/home/|/Users/|C:\\Users|\.local\b|@\w+\.\w+", text)
+
+
+def test_planned_pages_render_links_to_the_shipped_node_instructions():
+    from xml.etree import ElementTree
+
+    import markdown
+
+    for page, target in (("mac-sidecars", "mac.md"), ("windows-sidecars", "windows.md")):
+        paragraph = _text(page).split("\n\n")[1]
+        rendered = ElementTree.fromstring(markdown.markdown(paragraph, extensions=["md_in_html"]))
+        assert [a.get("href") for a in rendered.iter("a")] == [target]
+        assert rendered.findtext("strong") == "Planned for 0.9.11"

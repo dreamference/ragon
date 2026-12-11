@@ -1,6 +1,6 @@
 # macOS node sidecars
 
-<p><strong>Planned for 0.9.11</strong> This page describes the design. macOS node sidecars are not part of 0.9.10; see [Apple silicon Mac](mac.md) for what 0.9.10 does.</p>
+**Planned for 0.9.11** This page describes the design. macOS node sidecars are not part of 0.9.10; see [Apple silicon Mac](mac.md) for what 0.9.10 does.
 
 On macOS every sidecar runs natively. There is no Docker Desktop and no Linux virtual machine, and no reboot is needed.
 
