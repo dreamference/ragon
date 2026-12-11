@@ -853,7 +853,12 @@ impl Hub {
     }
 
     /// Runs until both channels close.
-    pub async fn run(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>) {
+    pub async fn run(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>) {
+        self.run_with_kakao(inbound, events, None).await;
+    }
+
+    pub(crate) async fn run_with_kakao(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut kakao: Option<mpsc::Receiver<Inbound>>) {
+        let mut legacy_open = true;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut reports = tokio::time::interval_at(tokio::time::Instant::now() + self.config.report_interval, self.config.report_interval);
@@ -867,9 +872,15 @@ impl Hub {
         repo_notices.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                message = inbound.recv() => match message {
+                message = inbound.recv(), if legacy_open => match message {
                     Some(message) => self.on_inbound(message).await,
-                    None => break,
+                    None if kakao.is_none() => break,
+                    None => legacy_open = false,
+                },
+                message = async { kakao.as_mut()?.recv().await }, if kakao.is_some() => match message {
+                    Some(message) => self.on_inbound(message).await,
+                    None if !legacy_open => break,
+                    None => kakao = None,
                 },
                 event = events.recv() => match event {
                     Some(event) => self.on_event(event).await,

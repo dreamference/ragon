@@ -187,7 +187,7 @@ struct World {
     callbacks: Arc<Callbacks>,
     callback_port: u16,
     /// What the adapter forwarded to the hub.
-    inbound: mpsc::UnboundedReceiver<Inbound>,
+    inbound: mpsc::Receiver<Inbound>,
     /// What the hub says back.
     hub: mpsc::UnboundedSender<Outbound>,
     next: usize,
@@ -232,7 +232,7 @@ async fn world_with(tweak: impl FnOnce(&mut Options, &mut KakaoConfig)) -> World
     let mut options = quick_options(&config, callback_port);
     tweak(&mut options, &mut config);
     config.save(&dir).unwrap();
-    let (inbound_tx, inbound) = mpsc::unbounded_channel();
+    let (inbound_tx, inbound) = mpsc::channel(kakao::INBOUND_CAPACITY);
     let (hub, out_rx) = mpsc::unbounded_channel();
     let adapter = Kakao::new(dir.clone(), &config, inbound_tx, options);
     let handler = adapter.handler();
@@ -813,4 +813,116 @@ async fn kw5_a_group_shaped_request_gets_one_fixed_line_and_reaches_nothing() {
     let direct = w.say("alice", "hello", None).await;
     assert_eq!(direct.status, 200);
     assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "hello".into() }));
+}
+
+#[tokio::test]
+async fn request_identity_distinguishes_more_taps_and_replays_each_page() {
+    for identity in ["requestId", "timestamp"] {
+        let w = world_with(|options, _| options.duplicate_window = Duration::from_secs(30)).await;
+        let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+        let mut tap = skill(BOT, &user, "/more", None);
+        w.say(&user, "start", None).await;
+        w.hub_says(message(&long_text().repeat(3)));
+        w.settle().await;
+        tap["userRequest"][identity] = json!("one");
+        let first = w.send(&tap).await;
+        assert!(first.texts().len() == 3);
+        if identity == "requestId" { tap["userRequest"]["timestamp"] = json!("redelivered"); }
+        assert_eq!(w.send(&tap).await.body, first.body, "retry changed the page");
+        tap["userRequest"][identity] = json!("two");
+        let second = w.send(&tap).await;
+        assert_ne!(second.body, first.body, "distinct {identity} reused a page");
+        assert_eq!(w.send(&tap).await.body, second.body);
+    }
+}
+
+#[tokio::test]
+async fn removed_recipient_loses_callback_and_pending_pages() {
+    let mut w = world().await;
+    let mut config = KakaoConfig::load(&w.dir).unwrap();
+    let user = config.users.iter().next().unwrap().clone();
+    let (url, path) = w.callback_url();
+    assert!(w.say(&user, "start", Some(&url)).await.uses_callback());
+    assert!(w.forwarded().is_some());
+    config.users.remove(&user);
+    config.save(&w.dir).unwrap();
+    w.hub_says(message(&long_text()));
+    w.settle().await;
+    assert_eq!(w.callbacks.count(&path), 0);
+    config.users.insert(user.clone());
+    config.save(&w.dir).unwrap();
+    assert_eq!(w.say(&user, "/answer", None).await.texts(), ["Nothing is waiting for your answer."]);
+}
+
+#[tokio::test]
+async fn stale_bot_or_withdrawn_consent_cannot_dispatch_or_post() {
+    for change_bot in [false, true] {
+        let mut w = world().await;
+        let mut config = KakaoConfig::load(&w.dir).unwrap();
+        let user = config.users.iter().next().unwrap().clone();
+        let (url, path) = w.callback_url();
+        assert!(w.say(&user, "start", Some(&url)).await.uses_callback());
+        assert!(w.forwarded().is_some());
+        if change_bot { config.bot_id.push('2'); } else { config.consented = 0; }
+        config.save(&w.dir).unwrap();
+        assert_eq!(w.say(&user, "new turn", None).await.status, 404);
+        w.hub_says(message("private answer"));
+        w.settle().await;
+        assert_eq!(w.callbacks.count(&path), 0);
+        assert!(w.forwarded().is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_full_inbound_queue_refuses_the_next_turn() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    // The stand-in hub deliberately does not read until the bridge refuses.
+    for n in 0..kakao::INBOUND_CAPACITY {
+        w.say(&user, &format!("turn {n}"), None).await;
+    }
+    let (url, _) = w.callback_url();
+    assert!(!w.say(&user, "overflow", Some(&url)).await.uses_callback());
+    for _ in 0..kakao::INBOUND_CAPACITY { assert!(w.forwarded().is_some()); }
+    assert!(w.forwarded().is_none());
+}
+
+#[tokio::test]
+async fn oversized_utterance_cannot_start_a_partial_turn() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    let (url, _) = w.callback_url();
+    assert!(!w.say(&user, &"x".repeat(4001), Some(&url)).await.uses_callback());
+    assert!(w.forwarded().is_none());
+}
+
+#[test]
+fn oversized_config_is_unavailable_and_cannot_replace_the_last_setup() {
+    let dir = scratch();
+    let mut config = KakaoConfig::new(BOT);
+    config.save(&dir.0).unwrap();
+    let path = KakaoConfig::path(&dir.0);
+    let valid = std::fs::read(&path).unwrap();
+    config.callback_hosts.push("x".repeat(256 * 1024));
+    assert!(config.save(&dir.0).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), valid);
+    let mut padded = vec![b' '; 256 * 1024];
+    padded.extend(valid);
+    std::fs::write(path, padded).unwrap();
+    assert!(KakaoConfig::load(&dir.0).is_none());
+}
+
+#[tokio::test]
+async fn undisplayed_approval_cannot_be_answered_by_nonce() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    w.say(&user, "start", None).await;
+    assert!(w.forwarded().is_some());
+    w.hub_says(approval("queued"));
+    w.settle().await;
+    w.say(&user, "/approve queued", None).await;
+    assert!(w.forwarded().is_none());
+    assert!(!w.say(&user, "/answer", None).await.quick().is_empty());
+    w.say(&user, "/approve queued", None).await;
+    assert!(matches!(w.forwarded(), Some(Inbound::Answer { .. })));
 }

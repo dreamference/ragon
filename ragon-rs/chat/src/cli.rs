@@ -348,9 +348,10 @@ async fn serve(environment: &Environment) -> i32 {
     let telegram_config = TelegramConfig::load(&dir);
     let matrix_config = MatrixConfig::load(&dir);
     let discord_config = DiscordConfig::load(&dir);
+    let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
     let kakao_config = crate::kakao::KakaoConfig::load(&dir);
     let wechat_config = WechatConfig::load(&dir);
-    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && kakao_config.is_none() && wechat_config.is_none() {
+    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && hooks_config.is_none() && kakao_config.is_none() && wechat_config.is_none() {
         eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, `ragon chat wechat setup`, or `ragon-admin matrix start`.");
         return 1;
     }
@@ -439,20 +440,18 @@ async fn serve(environment: &Environment) -> i32 {
     }
     // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
     // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
-    let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
     let mut hooks_handler = crate::hooks::refuse_all();
+    let mut kakao_transport = None;
     if let Some(config) = kakao_config {
         if hooks_config.is_none() {
             eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
         } else {
             let (out_tx, out_rx) = mpsc::unbounded_channel();
             let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
-            let adapter = crate::kakao::Kakao::new(dir.clone(), &config, inbound_tx.clone(), options);
+            let (tx, rx) = mpsc::channel(crate::kakao::INBOUND_CAPACITY);
+            let adapter = crate::kakao::Kakao::new(dir.clone(), &config, tx, options);
             hooks_handler = adapter.handler();
-            tokio::spawn(adapter.run(out_rx));
-            hub.add_adapter(crate::kakao::ADAPTER, out_tx);
-            adapters += 1;
-            eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+            kakao_transport = Some((adapter, out_tx, out_rx, rx));
         }
     }
     if let Some(config) = wechat_config {
@@ -463,10 +462,7 @@ async fn serve(environment: &Environment) -> i32 {
         adapters += 1;
         eprintln!("ragon chat: WeChat: answering as bot {bot}");
     }
-    if adapters == 0 {
-        return 1;
-    }
-    let _hooks = match hooks_config {
+    let hooks = match hooks_config {
         None => None,
         Some(config) => match crate::hooks::start(config, hooks_handler).await {
             Ok(listener) => {
@@ -479,11 +475,24 @@ async fn serve(environment: &Environment) -> i32 {
             }
         },
     };
+    let mut kakao = None;
+    if hooks.is_some() && let Some((adapter, out_tx, out_rx, rx)) = kakao_transport {
+        tokio::spawn(adapter.run(out_rx));
+        hub.add_adapter(crate::kakao::ADAPTER, out_tx);
+        kakao = Some(rx);
+        adapters += 1;
+        eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+    }
+    if adapters == 0 {
+        if hooks.is_none() { return 1; }
+        let _ = tokio::signal::ctrl_c().await;
+        return 0;
+    }
     let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
     tokio::select! {
-        () = hub.run(inbound, events) => {}
+        () = hub.run_with_kakao(inbound, events, kakao) => {}
         _ = tokio::signal::ctrl_c() => {}
     }
     0

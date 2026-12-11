@@ -40,7 +40,8 @@ use tokio::sync::mpsc;
 use crate::hooks::{self, Gate, Handler};
 use crate::hub::{Inbound, Outbound};
 use crate::lines::{self, Lang, Line};
-use crate::store::{now_secs, private_dir, write_private};
+use crate::store::{now_secs, private_dir};
+use std::io::Write;
 
 /// The adapter's name in a chat key (`kakao:<botUserKey>`).
 pub const ADAPTER: &str = "kakao";
@@ -63,6 +64,10 @@ const MAX_OUTBOX: usize = 240;
 const MAX_STRANGERS: usize = 1024;
 /// Request replies kept for duplicates (§5.2).
 const SEEN: usize = 256;
+pub const INBOUND_CAPACITY: usize = 64;
+const MAX_CHATS: usize = 1024;
+const MAX_CONFIG_BYTES: usize = 256 * 1024;
+const MAX_POSTS: usize = 32;
 /// A request longer than this is cut before it reaches the hub.
 const MAX_UTTERANCE: usize = 4000;
 
@@ -103,7 +108,7 @@ impl KakaoConfig {
     /// The configuration, only when it is on, names a bot and records the consent: anything less is
     /// "not set up".
     pub fn load(dir: &Path) -> Option<KakaoConfig> {
-        let value: Value = std::fs::read_to_string(Self::path(dir)).ok().and_then(|text| serde_json::from_str(&text).ok())?;
+        let value: Value = serde_json::from_slice(&hooks::read_file(&Self::path(dir), MAX_CONFIG_BYTES, false)?).ok()?;
         if value.get("enabled") != Some(&Value::Bool(true)) {
             return None;
         }
@@ -125,12 +130,27 @@ impl KakaoConfig {
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let text = json!({ "enabled": true, "bot_id": self.bot_id, "consented": self.consented, "users": self.users, "callback_hosts": self.callback_hosts });
-        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+        let bytes = serde_json::to_vec_pretty(&text)?;
+        if bytes.len() > MAX_CONFIG_BYTES {
+            return Err(std::io::Error::other("Kakao configuration is too large"));
+        }
+        write_private(&Self::path(dir), &bytes)
     }
 
     pub fn new(bot_id: &str) -> KakaoConfig {
         KakaoConfig { bot_id: bot_id.to_string(), consented: now_secs(), ..KakaoConfig::default() }
     }
+}
+
+/// Publish the new contents atomically, through an exclusively created private file.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("missing parent"))?;
+    private_dir(dir)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    Ok(())
 }
 
 /// Where pending Kakao pairing codes live: their own folder, so no other messenger's code pairs a
@@ -228,24 +248,53 @@ struct Callback {
     at: Instant,
 }
 
+struct Approval {
+    choices: usize,
+    shown: bool,
+}
+
 #[derive(Default)]
 struct Chat {
     callback: Option<Callback>,
     /// What waits on the node for a callback, Answer or More.
     outbox: VecDeque<Item>,
     /// The approvals this adapter showed or queued for this chat, with their option counts.
-    approvals: BTreeMap<String, usize>,
+    approvals: BTreeMap<String, Approval>,
     /// A turn is running for this chat.
     working: bool,
     /// The language of the user's last message (fixed lines follow it).
     lang: Option<Lang>,
 }
 
+impl Chat {
+    fn mark_shown(&mut self, items: &[Item]) {
+        for item in items {
+            if let Item::Approval { id, .. } = item && let Some(approval) = self.approvals.get_mut(id) {
+                approval.shown = true;
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum RequestId {
+    Vendor(String),
+    Fallback { text: String, block: String, timestamp: Option<String>, callback: Option<String> },
+}
+
+struct Seen {
+    user: String,
+    id: RequestId,
+    at: Instant,
+    stable: bool,
+    reply: Vec<u8>,
+}
+
 #[derive(Default)]
 struct State {
     chats: HashMap<String, Chat>,
     strangers: HashMap<String, Instant>,
-    seen: VecDeque<(String, Instant, bool, Vec<u8>)>,
+    seen: VecDeque<Seen>,
     wrong_codes: u32,
 }
 
@@ -253,7 +302,9 @@ struct Shared {
     dir: PathBuf,
     bot_id: String,
     options: Options,
-    hub: mpsc::UnboundedSender<Inbound>,
+    hub: mpsc::Sender<Inbound>,
+    consented: u64,
+    posts: Arc<tokio::sync::Semaphore>,
     client: Option<reqwest::Client>,
     state: Mutex<State>,
 }
@@ -280,9 +331,9 @@ struct Page {
 }
 
 impl Kakao {
-    pub fn new(dir: PathBuf, config: &KakaoConfig, hub: mpsc::UnboundedSender<Inbound>, mut options: Options) -> Kakao {
+    pub fn new(dir: PathBuf, config: &KakaoConfig, hub: mpsc::Sender<Inbound>, mut options: Options) -> Kakao {
         let client = options.client.take().or_else(|| client_builder().build().ok());
-        Kakao { shared: Arc::new(Shared { dir, bot_id: config.bot_id.clone(), options, hub, client, state: Mutex::new(State::default()) }) }
+        Kakao { shared: Arc::new(Shared { dir, bot_id: config.bot_id.clone(), consented: config.consented, posts: Arc::new(tokio::sync::Semaphore::new(MAX_POSTS)), options, hub, client, state: Mutex::new(State::default()) }) }
     }
 
     /// The listener's handler: a skill request body in, a skill response (or nothing) out.
@@ -313,7 +364,7 @@ impl Kakao {
     /// callback is about to expire spends it: on what is stored if something is, else on "Still
     /// working" with the Answer reply.
     pub async fn tick(&self) {
-        let mut due: Vec<(String, reqwest::Url, Value, Vec<Item>)> = Vec::new();
+        let mut due: Vec<(String, Callback, Value, Vec<Item>)> = Vec::new();
         {
             let mut state = self.shared.lock();
             let options = &self.shared.options;
@@ -326,10 +377,10 @@ impl Kakao {
                     let lang = chat.lang.unwrap_or(Lang::En);
                     if chat.outbox.is_empty() {
                         let body = reply(&[lines::render(&Line::StillWorking, lang)], &[quick(Line::LabelAnswer, "/answer", lang)]);
-                        due.push((user.clone(), callback.url, body, Vec::new()));
+                        due.push((user.clone(), callback, body, Vec::new()));
                     } else {
                         let page = take_page(chat, lang);
-                        due.push((user.clone(), callback.url, reply(&page.texts, &page.quick), page.taken));
+                        due.push((user.clone(), callback, reply(&page.texts, &page.quick), page.taken));
                     }
                 }
             }
@@ -341,16 +392,19 @@ impl Kakao {
 
     /// Posts off the renderer's loop, so one slow callback holds up no other chat; a post Kakao did
     /// not take puts the page back for the Answer reply.
-    fn spawn_post(&self, user: String, url: reqwest::Url, body: Value, taken: Vec<Item>) {
+    fn spawn_post(&self, user: String, callback: Callback, body: Value, taken: Vec<Item>) {
         let shared = self.shared.clone();
+        let Ok(permit) = shared.posts.clone().try_acquire_owned() else {
+            shared.restore_page(&user, taken);
+            return;
+        };
         tokio::spawn(async move {
-            if !shared.post(url, &body).await && !taken.is_empty() {
-                let mut state = shared.lock();
-                if let Some(chat) = state.chats.get_mut(&user) {
-                    for item in taken.into_iter().rev() {
-                        chat.outbox.push_front(item);
-                    }
-                }
+            let _permit = permit;
+            if !shared.authorized(&user) { return; }
+            if callback.at.elapsed() >= shared.options.callback_window || !shared.post(callback.url, &body).await {
+                shared.restore_page(&user, taken);
+            } else if let Some(chat) = shared.lock().chats.get_mut(&user) {
+                chat.mark_shown(&taken);
             }
         });
     }
@@ -358,6 +412,7 @@ impl Kakao {
     async fn render(&self, out: Outbound) {
         let chat_key = out.chat().to_string();
         let Some(user) = chat_key.strip_prefix("kakao:").filter(|user| valid_user_key(user)) else { return };
+        if !self.shared.authorized(user) { return; }
         let user = user.to_string();
         {
             let mut state = self.shared.lock();
@@ -368,10 +423,10 @@ impl Kakao {
                 Outbound::Notice { text, .. } => push_text(chat, &flatten(&text)),
                 Outbound::RepoTypedRefusal { .. } => push_text(chat, "Repo work happens in the app."),
                 Outbound::Approval { id, text, options, .. } => {
-                    if !valid_nonce(&id) || options.is_empty() {
+                    if !valid_nonce(&id) || options.is_empty() || chat.approvals.len() >= MAX_OUTBOX {
                         return;
                     }
-                    chat.approvals.insert(id.clone(), options.len());
+                    chat.approvals.insert(id.clone(), Approval { choices: options.len(), shown: false });
                     chat.outbox.push_back(Item::Approval { id, text: cut(&flatten(&text), APPROVAL_TEXT), options });
                     cap(chat);
                 }
@@ -406,7 +461,7 @@ impl Kakao {
             }
             let Some(callback) = chat.callback.take() else { return };
             let lang = chat.lang.unwrap_or(Lang::En);
-            (callback.url, take_page(chat, lang))
+            (callback, take_page(chat, lang))
         };
         let body = reply(&page.texts, &page.quick);
         self.spawn_post(user.to_string(), url, body, page.taken);
@@ -419,7 +474,29 @@ impl Shared {
     }
 
     fn is_paired(&self, user: &str) -> bool {
-        !self.options.accounts && valid_user_key(user) && KakaoConfig::load(&self.dir).is_some_and(|config| config.bot_id == self.bot_id && config.users.contains(user))
+        !self.options.accounts && valid_user_key(user) && KakaoConfig::load(&self.dir).is_some_and(|config| config.bot_id == self.bot_id && config.consented == self.consented && config.users.contains(user))
+    }
+
+    /// Recheck the live setup and forget cached and undelivered data for a revoked key.
+    fn authorized(&self, user: &str) -> bool {
+        if self.is_paired(user) { return true; }
+        let mut state = self.lock();
+        state.chats.remove(user);
+        state.seen.retain(|entry| entry.user != user);
+        false
+    }
+
+    fn restore_page(&self, user: &str, taken: Vec<Item>) {
+        if taken.is_empty() || !self.authorized(user) { return; }
+        if let Some(chat) = self.lock().chats.get_mut(user) {
+            for item in taken.into_iter().rev() {
+                if matches!(&item, Item::Approval { id, .. } if !chat.approvals.contains_key(id)) {
+                    continue;
+                }
+                chat.outbox.push_front(item);
+            }
+            chat.outbox.truncate(MAX_OUTBOX);
+        }
     }
 
     /// Posts a callback reply; true when Kakao took it.
@@ -430,6 +507,9 @@ impl Shared {
 
     /// The listener's entry. Everything here is synchronous: it cannot wait on anything slow.
     fn handle(&self, body: &[u8]) -> Option<Vec<u8>> {
+        if body.len() > hooks::MAX_BODY { return None; }
+        let setup = KakaoConfig::load(&self.dir)?;
+        if setup.bot_id != self.bot_id || setup.consented != self.consented { return None; }
         // KW-5: channel chatbots are one-to-one only. A group-shaped request is never passed on; to the
         // configured bot it gets one fixed line, to anyone else nothing.
         if crate::groups::body_is_group_shaped(body) {
@@ -439,7 +519,7 @@ impl Shared {
             let utterance = Request::parse(body).map(|request| request.utterance).unwrap_or_default();
             return serde_json::to_vec(&reply(&[lines::render(&Line::GroupsUnsupported, lines::pick(&utterance, None))], &[])).ok();
         }
-        let paired = |user: &str| self.is_paired(user);
+        let paired = |user: &str| self.authorized(user);
         let value = match hooks::gate(body, Some(&self.bot_id), &paired) {
             Gate::Refuse => return self.stranger(body),
             Gate::Pair => self.pair(body),
@@ -507,18 +587,21 @@ impl Shared {
     fn pass(&self, body: &[u8]) -> Option<Value> {
         let request = Request::parse(body)?;
         let callback = request.callback.as_deref().and_then(|text| self.accept_callback(text));
-        let dedup_key = format!("{}\u{1}{}\u{1}{}\u{1}{}", request.user, request.callback.as_deref().unwrap_or(""), request.block, request.utterance);
+        let id = request.id.clone().map(RequestId::Vendor).unwrap_or_else(|| RequestId::Fallback {
+            text: request.utterance.clone(), block: request.block.clone(), timestamp: request.timestamp.clone(),
+            callback: if request.timestamp.is_none() { request.callback.clone() } else { None },
+        });
         let mut state = self.lock();
         let now = Instant::now();
-        let has_callback = request.callback.is_some();
-        // A callback url is unique to its request, so the same one is a retry however late; without
-        // one, only a repeat within the window is.
-        if let Some((_, _, _, reply)) = state.seen.iter().find(|(key, at, with_callback, _)| *key == dedup_key && (*with_callback || now.duration_since(*at) < self.options.duplicate_window)) {
-            return serde_json::from_slice(reply).ok();
+        if let Some(entry) = state.seen.iter().find(|entry| entry.user == request.user && entry.id == id
+            && (entry.stable || now.duration_since(entry.at) < self.options.duplicate_window)) {
+            return serde_json::from_slice(&entry.reply).ok();
         }
+        if !state.chats.contains_key(&request.user) && state.chats.len() >= MAX_CHATS { return None; }
         let value = self.route(&mut state, &request, callback);
         if let Ok(bytes) = serde_json::to_vec(&value) {
-            state.seen.push_back((dedup_key, now, has_callback, bytes));
+            let stable = request.id.is_some() || request.timestamp.is_some() || request.callback.is_some();
+            state.seen.push_back(Seen { user: request.user, id, at: now, stable, reply: bytes });
             while state.seen.len() > SEEN {
                 state.seen.pop_front();
             }
@@ -553,7 +636,7 @@ impl Shared {
             "/approve" | "/decline" | "/pick" => {
                 let mut words = argument.split_whitespace();
                 let nonce = words.next().unwrap_or("");
-                let options = chat.approvals.get(nonce).copied().filter(|_| valid_nonce(nonce));
+                let options = chat.approvals.get(nonce).filter(|a| a.shown).map(|a| a.choices);
                 let choice = match (command, options) {
                     (_, None) => None,
                     ("/approve", Some(_)) => Some(0),
@@ -561,11 +644,11 @@ impl Shared {
                     (_, Some(count)) => words.next().and_then(|n| n.parse::<usize>().ok()).filter(|n| *n < count),
                 };
                 let Some(choice) = choice else { return reply(&[lines::render(&Line::NothingPending, lang)], &[]) };
-                chat.approvals.remove(nonce);
-                chat.outbox.retain(|item| !matches!(item, Item::Approval { id, .. } if id == nonce));
-                if self.hub.send(Inbound::Answer { chat: chat_key(&user), approval: nonce.to_string(), choice }).is_err() {
+                if self.hub.try_send(Inbound::Answer { chat: chat_key(&user), approval: nonce.to_string(), choice }).is_err() {
                     return reply(&[lines::render(&Line::Failed, lang)], &[]);
                 }
+                chat.approvals.remove(nonce);
+                chat.outbox.retain(|item| !matches!(item, Item::Approval { id, .. } if id == nonce));
                 self.started(chat, callback, lang)
             }
             _ => {
@@ -578,8 +661,9 @@ impl Shared {
                 if !chat.outbox.is_empty() && !text.starts_with('/') {
                     return fetch(chat, lang);
                 }
-                let text: String = text.chars().take(MAX_UTTERANCE).collect();
-                if self.hub.send(Inbound::Text { chat: chat_key(&user), text }).is_err() {
+                if text.chars().count() > MAX_UTTERANCE { return reply(&[lines::render(&Line::Failed, lang)], &[]); }
+                let text = text.to_string();
+                if self.hub.try_send(Inbound::Text { chat: chat_key(&user), text }).is_err() {
                     return reply(&[lines::render(&Line::Failed, lang)], &[]);
                 }
                 self.started(chat, callback, lang)
@@ -605,6 +689,7 @@ impl Shared {
 fn fetch(chat: &mut Chat, lang: Lang) -> Value {
     if !chat.outbox.is_empty() {
         let page = take_page(chat, lang);
+        chat.mark_shown(&page.taken);
         return reply(&page.texts, &page.quick);
     }
     if chat.working {
@@ -687,7 +772,9 @@ fn push_text(chat: &mut Chat, text: &str) {
 
 fn cap(chat: &mut Chat) {
     while chat.outbox.len() > MAX_OUTBOX {
-        chat.outbox.pop_front();
+        if let Some(Item::Approval { id, .. }) = chat.outbox.pop_front() {
+            chat.approvals.remove(&id);
+        }
     }
 }
 
@@ -703,6 +790,8 @@ struct Request {
     utterance: String,
     callback: Option<String>,
     block: String,
+    id: Option<String>,
+    timestamp: Option<String>,
 }
 
 impl Request {
@@ -715,6 +804,12 @@ impl Request {
             utterance: text("/userRequest/utterance").unwrap_or_default(),
             callback: text("/userRequest/callbackUrl").filter(|url| !url.is_empty()),
             block: text("/userRequest/block/id").unwrap_or_default(),
+            id: text("/userRequest/requestId").or_else(|| text("/requestId")).filter(|id| !id.is_empty()),
+            timestamp: value.pointer("/userRequest/timestamp").or_else(|| value.get("timestamp")).and_then(|v| match v {
+                Value::Number(n) => Some(n.to_string()),
+                Value::String(s) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            }),
         })
     }
 }
