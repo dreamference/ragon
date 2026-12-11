@@ -58,6 +58,7 @@ struct Call {
 struct Stand {
     calls: Arc<Mutex<Vec<Call>>>,
     hold_media: Arc<Mutex<Option<(&'static str, Arc<tokio::sync::Notify>)>>>,
+    revoke_after_send: Arc<Mutex<Option<std::path::PathBuf>>>,
     hold_poll: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     hold_ticket: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     typing_error: Arc<Mutex<Option<String>>>,
@@ -101,6 +102,13 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
         if gate.as_ref().is_some_and(|(path, _)| *path == uri.path()) { gate.take() } else { None }
     };
     if let Some((_, release)) = media_gate { release.notified().await; }
+    if uri.path() == "/ilink/bot/sendmessage" {
+        if let Some(dir) = stand.revoke_after_send.lock().unwrap().take() {
+            let mut cfg = WechatConfig::load_unchecked(&dir).unwrap();
+            cfg.users.clear();
+            cfg.save(&dir).unwrap();
+        }
+    }
     if uri.path() == "/ilink/bot/getupdates" {
         let hold = stand.hold_poll.lock().unwrap().take();
         if let Some(hold) = hold { hold.notified().await; }
@@ -142,6 +150,14 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
         }
         ("GET", "/c2c/download") => {
             let param = call.query.strip_prefix("encrypted_query_param=").unwrap_or_default().to_string();
+            if param == "OPEN" {
+                use futures::StreamExt;
+                let block = Bytes::from(vec![0; 64 * 1024]);
+                let count = wechat_media::padded_len(wechat_media::LIMIT) / block.len() + 1;
+                // Cross the cap with chunked data, then leave the response open without sending more.
+                let chunks = futures::stream::iter((0..count).map(move |_| Ok::<_, std::io::Error>(block.clone())));
+                return axum::body::Body::from_stream(chunks.chain(futures::stream::pending())).into_response();
+            }
             if param == "HUGE" {
                 return vec![0u8; wechat_media::padded_len(wechat_media::LIMIT) + 16].into_response();
             }
@@ -657,6 +673,29 @@ async fn a_long_answer_is_split_under_the_limit() {
 }
 
 #[tokio::test]
+async fn removal_after_the_first_part_stops_a_split_answer() {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    let dir = scratch("split-removal");
+    let cfg = config(&root);
+    cfg.save(&dir).unwrap();
+    let shared: wechat_ilink::SharedRef = Arc::default();
+    let api = IlinkApi::new(&root, TOKEN);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api.clone(), &cfg, dir.to_path_buf(), tx, shared.clone());
+    stand.queue_updates(batch("c", vec![msg(1, USER, "start", "ctx")]));
+    poller.step().await;
+    *stand.revoke_after_send.lock().unwrap() = Some(dir.to_path_buf());
+    let mut renderer = Renderer::new(api, dir.to_path_buf(), shared);
+    renderer.render(ragon_chat::hub::Outbound::Message {
+        chat: wechat_ilink::chat_key(USER),
+        markdown: "word ".repeat(900),
+    }).await;
+    assert!(WechatConfig::load_unchecked(&dir).unwrap().users.is_empty());
+    assert_eq!(stand.sent_texts().len(), 1);
+}
+
+#[tokio::test]
 async fn nothing_is_pushed_into_a_conversation_the_user_has_not_opened() {
     let rig = rig("no-push", false, false).await;
     // The hub's morning push to a chat that never wrote since the bridge started: no token, no send.
@@ -1022,6 +1061,20 @@ async fn nothing_over_20_mb_is_taken_or_sent_and_one_line_says_so() {
     renderer.render(Outbound::File { chat: chat(), name: "z.bin".into(), bytes: vec![0; wechat_media::LIMIT + 1] }).await;
     assert!(rig.stand.calls_to("/ilink/bot/getuploadurl").is_empty());
     assert_eq!(rig.stand.sent_texts().iter().filter(|t| t.contains("20 MB")).count(), 3);
+}
+
+#[tokio::test]
+async fn chunked_media_is_rejected_as_soon_as_it_crosses_the_limit() {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    let api = IlinkApi::new(&root, TOKEN).with_cdn(&format!("{root}/c2c"));
+    let item = wechat_media::MediaRef {
+        kind: wechat_media::Kind::File, param: "OPEN".into(), key: KEY,
+        name: "sample.bin".into(), declared: None,
+    };
+    let result = tokio::time::timeout(Duration::from_secs(5), api.download_media(&item)).await
+        .expect("reject an oversized transfer before EOF");
+    assert!(matches!(result, Err(wechat_ilink::MediaError::TooBig)));
 }
 
 #[tokio::test]
