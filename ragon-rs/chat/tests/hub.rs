@@ -1679,3 +1679,25 @@ async fn kw5_help_on_kakao_and_wechat_says_there_are_no_groups_in_the_users_lang
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn kw8_a_groups_words_never_reach_the_message_log_on_a_logged_bridge() {
+    use ragon_chat::msglog::{Log, Reader};
+    let mut rig = rig("kw8grouplog", default_script(), false, |_| {});
+    // A logged direct message first: it creates the log directory (0700), as a running hub's would.
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.kakao).await, Outbound::Notice { .. }));
+    // A WeCom group's message, its stop word and an approval tap, all on a logged bridge, with the log on.
+    rig.inbound.send(Inbound::Group { chat: "wecom:~team".into(), sender: "u1".into(), tagged: true, text: "a sentence only the group may hold".into() }).unwrap();
+    rig.inbound.send(Inbound::GroupStop { chat: "wecom:~team".into(), sender: "u1".into() }).unwrap();
+    rig.inbound.send(Inbound::GroupAnswer { chat: "wecom:~team".into(), sender: "u1".into(), approval: "ap1".into(), choice: 0 }).unwrap();
+    // A second logged message behind them proves the group input was handled and the log is still on.
+    rig.inbound.send(text("kakao:alice", "/help again")).unwrap();
+    assert!(matches!(next_settled(&mut rig.kakao).await, Outbound::Notice { .. }));
+    settle().await;
+    let records = Log::open(&rig.dir).read(&Reader::admin(Some("admin")).unwrap(), ragon_chat::store::now_secs());
+    assert!(records.iter().any(|r| r.chat == "kakao:alice" && r.text == "/help again"), "the log is on: {records:?}");
+    let shape: Vec<(String, String, String)> = records.iter().map(|r| (r.direction.clone(), r.chat.clone(), r.text.chars().take(50).collect())).collect();
+    // Only what members said is held back; the hub's own one-line reply to the group is an outbound record.
+    assert!(!records.iter().filter(|r| r.direction == "in").any(|r| r.chat.contains('~') || r.text.contains("only the group may hold") || r.text.contains("[stop]") || r.text.contains("[approval answer")), "{shape:?}");
+}
