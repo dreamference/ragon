@@ -1,0 +1,87 @@
+"""Read certificate status and run scheduled renewal and expiry notices (PW3)."""
+
+from typing import Final
+
+from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
+from dreamference.remote.remote_public_web_notice import PublicWebNotice
+from dreamference.remote.remote_public_web_settings import PublicWebSettings
+from dreamference.remote.remote_public_web_store import PublicWebStore
+from dreamference.remote.remote_public_web_timer import PublicWebTimer
+
+EXIT_OK: Final[int] = 0
+EXIT_FAILED: Final[int] = 1
+OUTCOME_FAILED: Final[str] = "failed"
+
+
+class PublicWebAdmin:
+    """The three commands, on injected collaborators (the tests replace all of them)."""
+
+    def __init__(
+        self,
+        certificate: PublicWebCertificate | None = None,
+        settings: PublicWebSettings | None = None,
+        notice: PublicWebNotice | None = None,
+        timer: type[PublicWebTimer] = PublicWebTimer,
+    ) -> None:
+        """Takes the node's real folders and the real ACME transport when none are given."""
+        self.certificate = certificate or PublicWebCertificate(PublicWebStore())
+        self.settings = settings or PublicWebSettings()
+        self.notice = notice or PublicWebNotice()
+        self.timer = timer
+
+    def _current(self) -> tuple[str, bool] | None:
+        """The recorded name and authority; None (and a sentence) when off or the file is unusable."""
+        try:
+            return self.settings.read()
+        except PublicRouteError as error:
+            print(f"The public page is off: {error}")
+            return None
+
+    def status(self) -> int:
+        """Prints the lines of the page's certificate, "expired" first, then the setting and the timer."""
+        current = self._current()
+        if current is None:
+            print("The public page is off. `ragon-admin web public enable --name N` turns it on.")
+            return EXIT_OK
+        name, staging = current
+        report = self.certificate.report(name, staging=staging)
+        lines = report.lines if report else [f"no certificate is kept for {name}"]
+        print("\n".join(lines))
+        print(f"public page: on, name {name}, authority {'staging' if staging else 'production'}")
+        print(f"renewal timer: {self.timer.state()}")
+        return EXIT_OK
+
+    def schedule(self) -> int:
+        """Arm scheduled renewal only while a public start is authorized."""
+        if self._current() is None:
+            return EXIT_FAILED
+        return EXIT_OK if self.timer.install() else EXIT_FAILED
+
+    def renew(self) -> int:
+        """The timer's run: renew when due, then the notice when one is due."""
+        current = self._current()
+        if current is None:
+            return EXIT_OK
+        name, staging = current
+        outcome = self.certificate.renew_if_due(name, staging=staging)
+        print(f"renewal for {name}: {outcome}")
+        failed = outcome == OUTCOME_FAILED
+        return EXIT_FAILED if self._send_notice(name, staging) is False or failed else EXIT_OK
+
+    def _send_notice(self, name: str, staging: bool) -> bool:
+        """True when no notice was due or it was stored and recorded; False when it could not be stored."""
+        report = self.certificate.report(name, staging=staging)
+        if report is None or report.notice is None:
+            return True
+        if not self.notice.send(report.notice):
+            print(
+                "The expiry notice could not be stored in the node monitor's outbox; retried next run."
+            )
+            return False
+        try:
+            self.certificate.notice_sent(name, staging=staging)
+        except (PublicRouteError, OSError):
+            print("The notice went out but could not be recorded; it may repeat on the next run.")
+            return False
+        return True
