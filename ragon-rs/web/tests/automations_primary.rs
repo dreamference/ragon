@@ -1138,7 +1138,8 @@ async fn the_desktop_report_view_follows_the_caller_not_the_query() {
 
     let create = json!({ "id": "daily", "kind": "cron", "name": "daily", "prompt": "Check.", "status": "ACTIVE",
         "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "cwds": [], "model": null, "reasoning_effort": null,
-        "target_thread_id": null, "destination": null });
+        "target_thread_id": null, "destination": null,
+        "sidecar": { "node": "node-a", "placement": "computer" } });
     let (status, _, body) = call_router(&server, authed_req("POST", "/api/automations", &ctl, Some(create))).await;
     assert!(status.is_success(), "{body}");
     let runs = codex.join("ragon-automations/daily/runs");
