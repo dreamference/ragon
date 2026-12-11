@@ -269,7 +269,12 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         let dir = state_dir.to_path_buf();
         std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
     });
-    let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
+    // Whatever the reader drops leaves no file behind: the bridge acts on none of it (§19.1).
+    let discard: crate::rpc::Discard = {
+        let dir = state_dir.join("signal-cli").join("attachments");
+        std::sync::Arc::new(move |ids: &[String]| crate::rpc::remove_attachments(&dir, ids))
+    };
+    let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES, Some(discard)).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
     let mut gate = Gate::new(config.owner.clone());
     gate.binding = config.binding.clone();
     gate.restore_seen(&conversation.seen);
@@ -1301,13 +1306,9 @@ mod tests {
         assert_eq!(STATUS_EDITS, 8, "§19.8: at most 8 edits");
     }
 
-    #[tokio::test]
-    async fn automation_reports_push_once_and_respect_airgap_and_setting() {
+    /// A daemon over a stand-in signal-cli that logs every request it gets (`sent.log` in `dir`), talking to a web stand-in on `port`.
+    fn fake_daemon(dir: &std::path::Path, port: u16) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let dir = std::env::temp_dir().join(format!("ragon-signal-autorep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
         let state = dir.join("state");
         std::fs::create_dir_all(state.join("signal-cli")).unwrap();
         let log = dir.join("sent.log");
@@ -1318,32 +1319,6 @@ mod tests {
         );
         std::fs::write(&cli, script).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
-                let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
-                    json!({
-                        "reports": [{ "run_id": "run-old", "stamp_ms": 500, "text": "**Old**\nOld\nragon://automations/run-old" }],
-                        "latest": 500
-                    })
-                } else if first.starts_with("GET /api/automations/reports?after=500 ") {
-                    json!({
-                        "reports": [{ "run_id": "run-2", "stamp_ms": 900, "text": "**Audit** (app)\nTwo issues\nragon://automations/run-2" }],
-                        "latest": 900
-                    })
-                } else {
-                    json!({ "reports": [], "latest": 900 })
-                }
-                .to_string();
-                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                let _ = stream.write_all(reply.as_bytes()).await;
-            }
-        });
 
         let config = Config {
             mode: Mode::Dedicated,
@@ -1362,7 +1337,10 @@ mod tests {
             delivery: crate::bridge::Delivery::Messages,
         };
         let launch = Launch::json_rpc(cli, &state.join("signal-cli"), &config.account, vec![]);
-        let (signal, _rx) = SignalCli::spawn(&launch).unwrap();
+        // A parallel test's fork can hold the script open for writing for a moment ("Text file busy"): retry.
+        let (signal, _rx) = (0..40)
+            .find_map(|_| SignalCli::spawn(&launch).map_err(|_| std::thread::sleep(Duration::from_millis(50))).ok())
+            .expect("the stand-in signal-cli starts");
         let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
         let mut bridge = Bridge::new(None, vec![], info);
         bridge.on_airgap(false, 0);
@@ -1399,6 +1377,45 @@ mod tests {
             status: None,
             timing: None,
         };
+        daemon
+    }
+
+    #[tokio::test]
+    async fn automation_reports_push_once_and_respect_airgap_and_setting() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = std::env::temp_dir().join(format!("ragon-signal-autorep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
+                    json!({
+                        "reports": [{ "run_id": "run-old", "stamp_ms": 500, "text": "**Old**\nOld\nragon://automations/run-old" }],
+                        "latest": 500
+                    })
+                } else if first.starts_with("GET /api/automations/reports?after=500 ") {
+                    json!({
+                        "reports": [{ "run_id": "run-2", "stamp_ms": 900, "text": "**Audit** (app)\nTwo issues\nragon://automations/run-2" }],
+                        "latest": 900
+                    })
+                } else {
+                    json!({ "reports": [], "latest": 900 })
+                }
+                .to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let mut daemon = fake_daemon(&dir, port);
+        let state = dir.join("state");
+        let log = dir.join("sent.log");
 
         // First look notes `latest` (500) without sending old reports.
         daemon.push_automation_reports().await;
@@ -1423,6 +1440,42 @@ mod tests {
         assert_eq!(Conversation::load(&state).automation_seen, Some(900));
         let sent = std::fs::read_to_string(&log).unwrap_or_default();
         assert_eq!(sent.matches("ragon://automations/run-2").count(), 1, "{sent}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
+        let dir = std::env::temp_dir().join(format!("ragon-signal-drops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("sent.log");
+        let sent = || std::fs::read_to_string(&log).unwrap_or_default().matches("Some incoming messages were dropped").count();
+        let mut daemon = fake_daemon(&dir, 1);
+        daemon.runtime_dir = Some(dir.join("run"));
+        let status = || -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join("run/status.json")).unwrap()).unwrap() };
+
+        // Nothing dropped: no notice, and the status says 0.
+        daemon.tell_drops().await;
+        daemon.write_status(true);
+        assert_eq!((sent(), status()["notificationsDropped"].clone()), (0, json!(0)));
+
+        // Drops: told once however often the tick runs, and the count is in the status.
+        daemon.signal.dropped.store(5, std::sync::atomic::Ordering::Relaxed);
+        daemon.tell_drops().await;
+        daemon.tell_drops().await;
+        daemon.write_status(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(sent(), 1, "told exactly once");
+        assert_eq!(status()["notificationsDropped"], json!(5));
+        assert!(daemon.last_error.as_deref().is_some_and(|e| e.contains("5 incoming")));
+
+        // At /airgapped on the bridge sends nothing (the status still carries the count).
+        let mut sealed = fake_daemon(&dir.join("sealed"), 1);
+        sealed.bridge.on_airgap(true, 1);
+        sealed.signal.dropped.store(3, std::sync::atomic::Ordering::Relaxed);
+        sealed.tell_drops().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!sealed.drops_told, "not marked as told");
+        assert_eq!(std::fs::read_to_string(dir.join("sealed/sent.log")).unwrap_or_default().matches("Some incoming messages were dropped").count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
