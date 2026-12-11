@@ -182,6 +182,34 @@ impl Login {
         call(&self.addr, method, path, &[("Authorization", &bearer)], text.as_deref().map(|text| ("application/json", text))).await
     }
 
+    /// Resolve a public admin session only from a complete, bounded identity response.
+    pub(crate) async fn public_admin_identity(&self, token: &str) -> Result<(u16, Value), String> {
+        use axum::body::Body;
+        use axum::http::{Request, header};
+        use hyper_util::rt::TokioIo;
+
+        let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| "bad bearer")?;
+        bearer.set_sensitive(true);
+        let request = Request::get("/internal/admin/identity").header(header::HOST, &self.addr)
+            .header(header::AUTHORIZATION, bearer).header(header::ACCEPT, "application/json")
+            .header(header::CONNECTION, "close")
+            .body(Body::empty()).map_err(|_| "bad identity request")?;
+        let exchange = async {
+            let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr))
+                .await.map_err(|_| "identity connection timed out")?.map_err(|_| "identity service unavailable")?;
+            let (mut client, connection) = hyper::client::conn::http1::Builder::new().max_buf_size(32 * 1024)
+                .handshake(TokioIo::new(stream)).await.map_err(|_| "identity service unavailable")?;
+            let mut driver = tokio::task::JoinSet::new();
+            driver.spawn(connection);
+            let response = client.send_request(request).await.map_err(|_| "invalid identity response")?;
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(Body::new(response.into_body()), MAX_ANSWER_BYTES as usize)
+                .await.map_err(|_| "incomplete or oversized identity response")?;
+            Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+        };
+        tokio::time::timeout(ANSWER_TIMEOUT, exchange).await.map_err(|_| "identity response timed out")?
+    }
+
     /// Who the Bearer JWT is, asked of the service (so revoked sessions stop at once, after at most
     /// the short cache). None when the service refuses it or cannot be reached: it opens nothing.
     pub async fn verify(&self, token: &str) -> Option<Identity> {
