@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Final
 
+from dreamference.chat.sidecar_http_server import SidecarHTTPServer
 from dreamference.chat.speech_faster_whisper import MODEL, FasterWhisper
 from dreamference.chat.speech_stand_in import StandInTranscriber
 from dreamference.chat.speech_transcriber import Transcriber
@@ -116,8 +117,14 @@ class SpeechHandler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "not found"})
 
-    def _recording(self) -> tuple[str, bytes] | None:
-        """Reads and checks the upload; answers the refusal itself and returns None when refused."""
+    def _upload(self) -> bytes | None:
+        """Read one bounded, fixed-length upload."""
+        if (
+            self.headers.get("Transfer-Encoding") is not None
+            or len(self.headers.get_all("Content-Length", [])) > 1
+        ):
+            self._send(400, {"error": "ambiguous upload length"})
+            return None
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
@@ -127,6 +134,16 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self._send(413, {"error": "recording too large"})
             return None
         body = self.rfile.read(length)
+        if len(body) != length:
+            self._send(400, {"error": "incomplete upload"})
+            return None
+        return body
+
+    def _recording(self) -> tuple[str, bytes] | None:
+        """Reads and checks the upload; answers the refusal itself and returns None when refused."""
+        body = self._upload()
+        if body is None:
+            return None
         try:
             fields = parse_multipart(self.headers.get("Content-Type", ""), body)
         except ValueError as exc:
@@ -180,9 +197,7 @@ def make_server(
     if host != LOOPBACK:
         raise ValueError(f"the speech server listens on {LOOPBACK} only, not {host!r}")
     handler = type("BoundSpeechHandler", (SpeechHandler,), {"transcriber": transcriber})
-    server = ThreadingHTTPServer((host, port), handler)
-    server.daemon_threads = True
-    return server
+    return SidecarHTTPServer((host, port), handler)
 
 
 def launchd_plist(
