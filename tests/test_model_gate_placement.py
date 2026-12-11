@@ -25,6 +25,7 @@ from test_model_gate_session_ws import (
 )
 
 from dreamference.accounts.accounts_secondary import AccountsSecondary
+from dreamference.vllm_server import model_gate_io as gate_io
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
@@ -930,5 +931,131 @@ def test_cached_attach_fallback_depends_on_when_the_primary_times_out(
             assert decided.kind == (mgp.REFUSE if connected else mgp.LOCAL)
             if connected:
                 writer.close.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["missing-ca", "bad-status", "oversize"])
+def test_cached_attach_refuses_unusable_primary_answer(tmp_path, monkeypatch, failure):
+    async def go():
+        async with cluster(tmp_path) as c:
+            warm = await attach_at(c.nodes["S"], ALICE)
+            await say(warm[0], warm[1], b"warm")
+            warm[1].close()
+            c.accounts.down = True
+            if failure == "missing-ca":
+                config = c.nodes["S"]["state"] / mgp.PLACEMENT_FILE
+                data = json.loads(config.read_bytes())
+                data["primary"]["ca_file"] = str(tmp_path / "absent")
+                config.write_text(json.dumps(data))
+            else:
+
+                async def answer(writer, *args):
+                    raw = b'HTTP/1.1 200 OK\r\n\r\n{"node":"S"}'
+                    raw = (
+                        b"invalid\r\n\r\n"
+                        if failure == "bad-status"
+                        else raw.ljust(mgp.ANSWER_LIMIT + 1)
+                    )
+                    writer.write(raw)
+                    await writer.drain()
+
+                monkeypatch.setattr(c.nodes["P"]["gate"], "answer_place", answer)
+            _, writer, head = await attach_at(c.nodes["S"], ALICE)
+            writer.close()
+            # A primary CA that cannot be loaded makes the whole snapshot unusable (503): nothing
+            # is placed; a malformed or oversize answer is refused as unverified (502).
+            assert status(head) == (503 if failure == "missing-ca" else 502)
+            assert not c.nodes["S"]["app"].heads
+
+    run(go())
+
+
+@pytest.mark.parametrize("entry", ["P", "S"])
+def test_account_model_skips_incompatible_secondary(tmp_path, entry):
+    async def go():
+        async with cluster(tmp_path, capacity=1, models=["compatible"]) as c:
+            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+            data = json.loads(path.read_bytes())
+            # Both peers have the same measured load. The first by ID is incompatible.
+            other = {**data["peers"][0], "node_id": "A", "models": ["other"]}
+            other["key"] = "ab" * 32  # peers must not share a key (rs1 follow-up trust hardening)
+            data["peers"].append(other)
+            (path.parent / mgp.MODELS_FILE).write_text(json.dumps({"bob": "compatible"}))
+            path.write_text(json.dumps(data))
+            held = await attach_at(c.nodes["P"], ALICE)
+            await say(held[0], held[1], b"hold")
+            reader, writer, head = await attach_at(c.nodes[entry], BOB)
+            try:
+                assert status(head) == 101
+                assert await say(reader, writer, b"placed") == (TEXT, b"placed")
+                assert c.nodes["P"]["gate"].placement.last_table()["bob"] == "S"
+            finally:
+                writer.close()
+                held[1].close()
+
+    run(go())
+
+
+@pytest.mark.parametrize("entry", ["P", "S"])
+def test_failed_upgrade_preserves_previous_placement(tmp_path, entry):
+    async def go():
+        async with cluster(tmp_path) as c:
+            placement = c.nodes["P"]["gate"].placement
+            placement.remember_last("bob", "previous")
+            c.nodes["P"]["app"].status = b"503 Unavailable"
+            _, writer, head = await attach_at(c.nodes[entry], BOB)
+            writer.close()
+            assert status(head) == 503
+            assert json.loads((c.nodes["P"]["state"] / mgp.LAST_FILE).read_bytes()) == {
+                "bob": "previous"
+            }
+
+    run(go())
+
+
+def test_local_upgrade_receipt_is_bound_to_account_and_peer_and_expires(tmp_path):
+    now = [100.0]
+    placement = mgp.GatePlacement(str(tmp_path), lambda: now[0])
+    placement.pending["receipt"] = (101, "S", "bob")
+    assert not placement.confirm("receipt", "other", "bob")
+    assert not placement.confirm("receipt", "S", "other")
+    now[0] = 102
+    assert not placement.confirm("receipt", "S", "bob")
+    assert not (tmp_path / mgp.LAST_FILE).exists()
+
+
+@pytest.mark.parametrize("kind", ["oversize", "link", "peer-limit"])
+def test_invalid_placement_inputs_refuse_configuration(tmp_path, kind):
+    path = tmp_path / mgp.PLACEMENT_FILE
+    value = {"role": "primary", "node_id": "P"}
+    if kind == "peer-limit":
+        value["peers"] = [
+            {"node_id": str(i), "host": "peer", "port": 1, "key": KEY_HEX, "ca_file": "ca"}
+            for i in range(mgp.MAX_PEERS + 1)
+        ]
+    raw = json.dumps(value).encode()
+    if kind == "link":
+        target = tmp_path / "elsewhere"
+        target.write_bytes(raw)
+        path.symlink_to(target)
+    else:
+        path.write_bytes(raw.ljust(gate_io.STATE_LIMIT + 1) if kind == "oversize" else raw)
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.config() is None and placement.unusable
+
+
+@pytest.mark.parametrize("header", [b"Content-Length: 9", b"Transfer-Encoding: chunked", b"broken"])
+def test_unusable_response_framing_is_refused(header):
+    with pytest.raises(OSError):
+        mgp.GatePlacement.parse_answer(b"HTTP/1.1 200 OK\r\n" + header + b"\r\n\r\n{}")
+
+
+def test_invalid_account_model_refuses_before_upgrade(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            (c.nodes["P"]["state"] / mgp.MODELS_FILE).write_text('{"bob":[]}')
+            _, writer, head = await attach_at(c.nodes["P"], BOB)
+            writer.close()
+            assert status(head) == 503
+            assert not c.nodes["P"]["app"].heads and not c.nodes["S"]["app"].heads
 
     run(go())

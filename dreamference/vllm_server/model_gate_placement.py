@@ -31,6 +31,7 @@ import hmac
 import importlib
 import ipaddress
 import json
+import re
 import secrets
 import socket
 import ssl
@@ -46,6 +47,7 @@ except ImportError:  # standalone modules copied into the gate container
 
 
 PLACEMENT_FILE: Final[str] = "placement.json"
+MODELS_FILE: Final[str] = "account-models.json"
 LAST_FILE: Final[str] = "placement-last.json"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
 STATUS_PATH: Final[str] = "/ragon/v1/sessions/status"
@@ -53,6 +55,8 @@ TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
 NODE_HEADER: Final[bytes] = b"ragon-node"
 TIME_HEADER: Final[bytes] = b"ragon-node-time"
 MAC_HEADER: Final[bytes] = b"ragon-node-mac"
+ATTACHED: Final[str] = "attached"
+LENGTH_HEADER: Final[bytes] = b"content-length"
 CHUNKED_HEADER: Final[bytes] = b"transfer-encoding"
 TICKET_TTL_S: Final[float] = 30.0
 CALL_SKEW_S: Final[float] = 30.0
@@ -170,6 +174,7 @@ class Decision:
     status: int = 0
     message: str = ""
     code: str = ""
+    receipt: str | None = None
 
 
 def b64(raw: bytes) -> str:
@@ -323,6 +328,7 @@ class GatePlacement:
         self.parsed: tuple[tuple[int, ...], Config | None] | None = None
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
         self.unusable = False
+        self.pending: dict[str, tuple[float, str, str]] = {}
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
 
@@ -644,6 +650,21 @@ class GatePlacement:
         self.sweep(table, self.clock())
         return len(table) < TABLE_LIMIT
 
+    def account_model(self, user: str) -> str | None:
+        """Reads the primary's operator-managed model assignment for an authenticated account."""
+        try:
+            table = json.loads(
+                gate_io.read_regular(self.state_dir / MODELS_FILE, gate_io.STATE_LIMIT)
+            )
+        except FileNotFoundError:
+            return None
+        if not isinstance(table, dict):
+            raise ValueError("invalid account model table")
+        model = table.get(user)
+        if user in table and not (isinstance(model, str) and model.strip() and model.isprintable()):
+            raise ValueError("invalid account model")
+        return model
+
     async def place(
         self, config: Config, user: str, hint: dict[str, Any], via: str | None
     ) -> Decision:
@@ -655,13 +676,15 @@ class GatePlacement:
             hint: What the client or secondary asked for; only `model` is read.
             via: The secondary that asked, or None for an attach at the primary.
         """
-        model = hint.get("model") if isinstance(hint.get("model"), str) else None
+        try:
+            model = self.account_model(user) or hint.get("model")
+        except (OSError, ValueError, RecursionError):
+            return self.refusal(503, "Account model unavailable.", "no_node")
         chosen = Rule.choose(self.last_table().get(user), await self.views(config), model)
         if chosen is None or not self.room(self.issued):
             return Decision(
                 REFUSE, status=503, message="No node can take the session now.", code="no_node"
             )
-        self.remember_last(user, chosen.node_id)
         if via is None:
             if chosen.primary:
                 return Decision(LOCAL)
@@ -669,7 +692,7 @@ class GatePlacement:
             ticket = self.issue(peer.key, {"aud": peer.target.node_id, "sub": user})
             return Decision(FORWARD, peer.target, ticket)
         if chosen.node_id == via:
-            return Decision(LOCAL)
+            return self.local_receipt(via, user)
         # The secondary that asked reaches only the primary: the ticket is for the primary, which
         # hands the attach on to the chosen node.
         asker = config.peers[via]
@@ -678,6 +701,24 @@ class GatePlacement:
             {"aud": config.node_id, "sub": user, "iss": via, "to": chosen.node_id},
         )
         return Decision(FORWARD, None, ticket)
+
+    def local_receipt(self, via: str, user: str) -> Decision:
+        """Reserve a bounded, single-use confirmation for an upgrade on the asking node."""
+        if not self.room(self.pending):
+            return self.refusal(503, "Too many pending attaches.", "no_node")
+        receipt = secrets.token_urlsafe(24)
+        self.pending[receipt] = (self.clock() + TICKET_TTL_S, via, user)
+        return Decision(LOCAL, receipt=receipt)
+
+    def confirm(self, receipt: str, caller: str, user: str) -> bool:
+        """Records a successful secondary upgrade once, for the account and node placed there."""
+        self.sweep(self.pending, self.clock())
+        held = self.pending.get(receipt)
+        if held is None or held[1:] != (caller, user):
+            return False
+        del self.pending[receipt]
+        self.remember_last(user, caller)
+        return True
 
     # -- tickets ---------------------------------------------------------------------------
 
@@ -787,15 +828,29 @@ class GatePlacement:
                 raw = await self.read_all(reader)
         finally:
             writer.close()
-        head, _, answer = raw.partition(b"\r\n\r\n")
+        return self.parse_answer(raw)
+
+    @classmethod
+    def parse_answer(cls, raw: bytes) -> tuple[int, Any]:
+        """Checks the whole HTTP response before accepting the primary's decision."""
+        head, separator, answer = raw.partition(b"\r\n\r\n")
+        lines = head.split(b"\r\n")
+        match = re.fullmatch(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: [^\r\n]*)?", lines[0])
+        if not separator or match is None:
+            raise OSError("invalid node status")
+        lengths = []
+        for line in lines[1:]:
+            name, colon, value = line.partition(b":")
+            if not colon or not name or name.lower() == CHUNKED_HEADER:
+                raise OSError("invalid node response framing")
+            if name.lower() == LENGTH_HEADER:
+                lengths.append(value.strip())
+        if lengths and lengths != [str(len(answer)).encode()]:
+            raise OSError("invalid node response length")
         try:
-            status = int(head.split(b" ", 2)[1])
-        except (IndexError, ValueError) as error:
-            raise OSError("node answered nothing usable") from error
-        try:
-            return status, json.loads(answer)
+            return int(match[1]), json.loads(answer)
         except (ValueError, RecursionError):
-            return status, None
+            return int(match[1]), None
 
     @classmethod
     async def read_all(cls, reader: asyncio.StreamReader) -> bytes:
@@ -872,8 +927,8 @@ class GatePlacement:
             return self.refusal(HTTP_UNAUTHORIZED, "Incorrect API key provided.", "invalid_api_key")
         node = document.get("node") if isinstance(document, dict) and status == HTTP_OK else None
         ticket = document.get("ticket") if isinstance(document, dict) else None
-        if node == config.node_id:
-            return Decision(LOCAL)
+        if node == config.node_id and isinstance(document.get("receipt"), str):
+            return Decision(LOCAL, receipt=document["receipt"])
         if isinstance(node, str) and isinstance(ticket, str) and ticket:
             return Decision(FORWARD, primary, ticket)
         refused = status == HTTP_UNAVAILABLE
