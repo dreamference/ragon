@@ -492,3 +492,26 @@ def test_the_101_carries_codexs_size_header_for_the_router_frame_limit():
     ok = [(b"sec-websocket-key", KEY), (b"sec-websocket-version", b"13")]
     answer = mgr.Handshake.answer(ok).lower()
     assert b"x-codex-websocket-max-unfragmented-message-bytes: 16777216" in answer
+
+
+@pytest.mark.parametrize(
+    ("valid", "malformed"),
+    [
+        (b"101 Switching Protocols", b"101"),
+        (b"Connection: Upgrade", b" Connection: Upgrade"),
+        (b"Connection: Upgrade", b"Connection : Upgrade"),
+        (b"Connection: Upgrade", b"bad line\r\nConnection: Upgrade"),
+        (b"Connection: Upgrade", b"Connection: Upgrade\x0b"),
+    ],
+)
+def test_a_malformed_upgrade_response_never_completes_the_handshake(valid, malformed):
+    assert not mgr.Handshake.verify(head_of(KEY).replace(valid, malformed), KEY)
+
+
+def test_only_a_complete_upgrade_within_the_header_budget_is_accepted():
+    head = head_of(KEY)
+    prefix = head[:-2] + b"Field: "
+    exact = prefix + b"x" * (mgr.HEAD_MAX - len(prefix) - len(mgr.HEAD_END)) + mgr.HEAD_END
+    assert mgr.Handshake.verify(exact, KEY)
+    assert not mgr.Handshake.verify(exact.replace(b"Field: ", b"Field:  "), KEY)
+    assert not mgr.Handshake.verify(head[:-2], KEY)
