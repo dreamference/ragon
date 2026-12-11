@@ -16,6 +16,7 @@ from desk_office_pins import OFFICE_PINS
 def _pins(kind: str, key: str, data: bytes, url="https://example.invalid/x"):
     return {
         "approx_size_mb": 300,
+        "max_bytes": 512 * 1024 * 1024,
         "source": "the vendor",
         "targets": {key: {"kind": kind, "url": url, "sha256": hashlib.sha256(data).hexdigest()}},
     }
@@ -241,3 +242,120 @@ def test_setup_command_refuses_without_a_pin_and_leaves_home_alone(tmp_path):
     assert result.returncode == 1
     assert "Install LibreOffice yourself" in result.stderr or "only on macOS" in result.stderr
     assert not (tmp_path / "Applications").exists()
+
+
+def test_download_over_pin_is_refused_without_a_length_header(tmp_path, monkeypatch):
+    import urllib.request
+
+    class Stream(io.BytesIO):
+        def geturl(self):
+            return "https://example.invalid/x"
+
+    data = b"installer"
+    pins = _pins("msi", "x86_64-pc-windows-msvc", data)
+    pins["max_bytes"] = 4
+    reads = []
+
+    class Response(Stream):
+        def read(self, size):
+            reads.append(size)
+            return super().read(size)
+
+    def open_url(url, *, timeout):
+        assert 0 < timeout <= 30
+        return Response(data)
+
+    monkeypatch.setattr(urllib.request, "urlopen", open_url)
+    calls = []
+    code = install(
+        pins,
+        platform="win32",
+        machine="AMD64",
+        home=tmp_path,
+        env={"LOCALAPPDATA": str(tmp_path)},
+        consent=True,
+        airgapped=False,
+        run=calls.append,
+        out=io.StringIO(),
+    )
+    assert code == 1 and not calls
+    assert reads == [5]
+
+
+def test_local_installer_replacement_after_verification_cannot_change_installed_bytes(
+    tmp_path, monkeypatch
+):
+    import desk_office
+
+    source = tmp_path / "source.msi"
+    source.write_bytes(b"verified")
+    pins = _pins("msi", "x86_64-pc-windows-msvc", b"verified")
+    verify = desk_office.sha256_of
+    installed = []
+
+    def replace_after_hash(path):
+        digest = verify(path)
+        source.write_bytes(b"changed")
+        return digest
+
+    def run(argv):
+        staged = Path(argv[2])
+        assert staged != source
+        installed.append(staged.read_bytes())
+        return 0
+
+    monkeypatch.setattr(desk_office, "sha256_of", replace_after_hash)
+    common = {
+        "platform": "win32",
+        "machine": "AMD64",
+        "home": tmp_path,
+        "env": {"LOCALAPPDATA": str(tmp_path)},
+        "consent": True,
+        "airgapped": True,
+        "run": run,
+        "out": io.StringIO(),
+    }
+    assert install(pins, installer=source, **common) == 0
+    assert installed == [b"verified"]
+    link = tmp_path / "link.msi"
+    link.symlink_to(source)
+    source.write_bytes(b"verified")
+    assert install(pins, installer=link, **common) == 1
+    assert installed == [b"verified"]
+
+
+def test_failed_mac_promotion_keeps_the_installed_app(tmp_path, monkeypatch):
+    import desk_office
+
+    home = tmp_path / "home"
+    old = home / "Applications" / "LibreOffice.app" / "installed"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"previous")
+    calls = []
+    attempts = []
+
+    def fail(staged, final):
+        assert staged.parent.parent == final.parent
+        assert (staged / "Contents" / "MacOS" / "soffice").is_file()
+        assert old.read_bytes() == b"previous"
+        attempts.append(staged)
+        raise OSError("promotion failed")
+
+    monkeypatch.setattr(desk_office, "_swap_apps", fail)
+    data = b"installer"
+    code = install(
+        _pins("dmg", "aarch64-apple-darwin", data),
+        platform="darwin",
+        machine="arm64",
+        home=home,
+        env={},
+        consent=True,
+        airgapped=False,
+        run=_dmg_runner(tmp_path, calls),
+        fetch=lambda url, path: path.write_bytes(data),
+        out=io.StringIO(),
+    )
+    assert code == 1
+    assert old.read_bytes() == b"previous"
+    assert len(attempts) == 1 and not attempts[0].parent.exists()
+    assert calls[-1] == ["hdiutil", "detach"]
