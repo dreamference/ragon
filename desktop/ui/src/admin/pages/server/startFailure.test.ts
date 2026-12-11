@@ -16,16 +16,20 @@ describe("R3 start-failure recovery", () => {
   });
 
   it("maps each cause to its retry as typed server.start inputs", () => {
-    const status = { port: 8000, max_context: 65_536 };
-    expect(remedies("memory", status).map(item => item.inputs)).toEqual([{ maxContext: 32_768 }, { noDraft: true }]);
+    const status = { port: 8000 };
+    expect(remedies("memory", status, 65_536).map(item => item.inputs)).toEqual([{ maxContext: 32_768 }, { noDraft: true }]);
     expect(remedies("port", status).map(item => item.inputs)).toEqual([{ port: 8001 }]);
     expect(remedies("gpu", status).map(item => item.inputs)).toEqual([{ noDraft: true }]);
     expect(remedies(undefined, status)).toEqual([]);
   });
 
   it("falls back safely when the status names no context or port", () => {
-    expect(smallerContext(undefined)).toBe(16_384);
-    expect(smallerContext({ max_context: 100 })).toBe(16_384);
+    for (const bound of [undefined, 256, 200, 1.5, 4_194_305, "8192"]) {
+      expect(smallerContext(bound)).toBeUndefined();
+      expect(remedies("memory", { port: 8000 }, bound).map(r => r.key)).toEqual(["no-drafter"]);
+    }
+    expect(smallerContext(257)).toBe(256);
+    expect(smallerContext(8192)).toBe(4096);
     expect(otherPort(undefined)).toBeUndefined();
     expect(otherPort(80)).toBeUndefined();
     expect(otherPort(65_535)).toBe(65_534);
@@ -37,13 +41,13 @@ describe("R3 start-failure recovery", () => {
     const node = transport.nodes[0];
     const start = transport.catalogue(node.id).find(action => action.id === "server.start");
     const show = (failure: "memory" | "port" | "gpu" | undefined, action: typeof start | null = start) => render(h(StartRecovery, {
-      failure, status: { port: 8000 }, start: action ?? undefined, node, session: admin, transport, openJob: () => {},
+      failure, failedContext: 8192, status: { port: 8000 }, start: action ?? undefined, node, session: admin, transport, openJob: () => {},
     }));
     expect(show(undefined)).toBe("");
     expect(show("memory", null)).toBe("");
     const memory = show("memory");
     expect(memory).toContain("the host is short of memory");
-    expect(memory).toContain("Start with a smaller context (16,384 tokens)");
+    expect(memory).toContain("Start with a smaller context (4,096 tokens)");
     expect(memory).toContain("Start without the drafter");
     expect(show("port")).toContain("Start on port 8001");
     expect(show("gpu")).toContain("the GPU is taken");
@@ -55,7 +59,7 @@ describe("R3 start-failure recovery", () => {
     const transport = { ...base, run: async (request: Request): Promise<Result> => { seen.push(request); return { summary: "ok" }; } };
     const node = base.nodes[0];
     const start = base.catalogue(node.id).find(action => action.id === "server.start")!;
-    const element = StartRecovery({ failure: "memory", status: { port: 8000, max_context: 65_536 }, start,
+    const element = StartRecovery({ failure: "memory", status: { port: 8000 }, failedContext: 65_536, start,
       node, session: admin, transport, openJob: () => {} }) as { props: { children: unknown[] } };
     const forms = (element.props.children as unknown[]).flat().filter(Boolean) as Array<{ props: { transport?: typeof transport; action?: typeof start } }>;
     const retry = forms.find(child => child.props.action?.label.startsWith("Start with a smaller"))!;

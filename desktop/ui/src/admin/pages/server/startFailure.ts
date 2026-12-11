@@ -11,7 +11,7 @@ export interface Remedy {
   inputs: Inputs;
 }
 
-const fallbackContext = 16_384;
+const maxContextLimit = 4_194_304;
 const minContext = 256;
 
 /** `server.logs` names the cause and nothing else; anything but the three names is no cause. */
@@ -20,11 +20,10 @@ export function startFailureOf(logs: unknown): StartFailure | undefined {
   return cause === "memory" || cause === "port" || cause === "gpu" ? cause : undefined;
 }
 
-/** Half the running context when the status names it, else a fixed 16 384; never below 256. */
-export function smallerContext(status: Record<string, unknown> | undefined): number {
-  const current = status?.max_context;
-  return typeof current === "number" && Number.isInteger(current) && current >= 2 * minContext
-    ? Math.floor(current / 2) : fallbackContext;
+/** Reduce the failed attempt within the catalogue range. An unknown cap has no safe retry. */
+export function smallerContext(current: unknown): number | undefined {
+  if (typeof current !== "number" || !Number.isSafeInteger(current) || current <= minContext || current > maxContextLimit) return undefined;
+  return Math.max(minContext, Math.floor(current / 2));
 }
 
 /** The next port above the configured one, or the one below at the top of the range; none without a configured port. */
@@ -35,11 +34,12 @@ export function otherPort(port: unknown): number | undefined {
 }
 
 /** Memory short: a smaller context, or no drafter. Port busy: the other port. GPU taken: no drafter. */
-export function remedies(failure: StartFailure | undefined, status: Record<string, unknown> | undefined): Remedy[] {
+export function remedies(failure: StartFailure | undefined, status: Record<string, unknown> | undefined, failedContext?: unknown): Remedy[] {
   const noDrafter: Remedy = { key: "no-drafter", label: en.startWithoutDrafter,
     effect: en.startWithoutDrafterEffect, inputs: { noDraft: true } };
   if (failure === "memory") {
-    const maxContext = smallerContext(status);
+    const maxContext = smallerContext(failedContext);
+    if (maxContext === undefined) return [noDrafter];
     return [{ key: "smaller-context", label: en.startSmallerContext(maxContext),
       effect: node => en.startSmallerContextEffect(node, maxContext), inputs: { maxContext } }, noDrafter];
   }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ActionForm } from "../../ActionForm";
 import { en } from "../../english";
-import { startFailureOf, type StartFailure } from "./startFailure";
+import { startFailureOf } from "./startFailure";
 import { StartRecovery } from "./StartRecovery";
 import type { AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
 
@@ -32,7 +32,9 @@ export function ServerPage({ node, session, transport, openJob }: {
 }) {
   const [status, setStatus] = useState<Record<string, unknown>>();
   const [events, setEvents] = useState<string[]>();
-  const [failure, setFailure] = useState<StartFailure>();
+  const [snapshot, setSnapshot] = useState<{ node: string; logs?: Record<string, unknown> }>();
+  const logs = snapshot?.node === node.id ? snapshot.logs : undefined;
+  const failure = startFailureOf(logs);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -43,7 +45,7 @@ export function ServerPage({ node, session, transport, openJob }: {
       ]);
       if (!active) return;
       setStatus(summary.status === "fulfilled" ? asFields(summary.value) : undefined);
-      setFailure(logs.status === "fulfilled" ? startFailureOf(logs.value) : undefined);
+      setSnapshot({ node: node.id, logs: logs.status === "fulfilled" ? asFields(logs.value) : undefined });
       const tail = logs.status === "fulfilled" ? asFields(logs.value)?.events : undefined;
       setEvents(Array.isArray(tail) ? tail.slice(-tailLines).filter(event => eventLabels.has(event)) : undefined);
       timer = setTimeout(() => void refresh(), refreshMs);
@@ -105,7 +107,7 @@ export function ServerPage({ node, session, transport, openJob }: {
       <button disabled>{en.startServer}</button>
       <button disabled>{en.restartServer}</button>
     </>}
-    <StartRecovery {...{ failure, status, start, node, session, openJob }} transport={lifecycle} />
+    <StartRecovery failedContext={logs?.failed_context} {...{ failure, status, start, node, session, openJob }} transport={lifecycle} />
     {stop ? <ActionForm key={`stop-${port}`} action={stop} {...{ node, session, openJob }} transport={lifecycle} /> : <button disabled>{en.stop}</button>}
     {(!start || !stop) && <p>{en.serverControlsUnavailable}</p>}
   </>;
