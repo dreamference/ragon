@@ -1879,3 +1879,56 @@ def test_inconsistent_signed_page_state_is_refused_before_any_node_request(width
             )
 
     run(go())
+
+
+def test_ranked_pages_resume_with_a_width_sensitive_node_cursor_and_a_recovering_peer():
+    async def go():
+        size = 23
+        nodes = {
+            name: SimNode(name, [thread(f"{name}{i}", i) for i in range(size)])
+            for name in ("A", "B")
+        }
+        original = nodes["A"].page
+
+        def page(params, thread):
+            width = params["limit"]
+            opaque = params.get("cursor")
+            offset = 0
+            if opaque is not None:
+                saved_width, offset = map(int, opaque.split("/"))
+                if saved_width != width:
+                    return {"data": [], "nextCursor": None}
+            result = original({**params, "cursor": str(offset)}, thread)
+            if result["nextCursor"] is not None:
+                result["nextCursor"] = f"{width}/{result['nextCursor']}"
+            return result
+
+        nodes["A"].page = page
+        _, rig = make(nodes, broken={"B"})
+        async with rig:
+            await rig.start()
+            params = {"sortKey": "section_position", "limit": 10}
+            first = await rig.driver.call("thread/list", params)
+            got = ids(first)
+            assert got == [f"A{i}" for i in reversed(range(size - 10, size))]
+            rig.broken.clear()
+            cursor = first["result"]["nextCursor"]
+            limits = (1, 7, 3, 12)
+            for i in range(2 * size):
+                assert cursor is not None
+                limit = limits[i % len(limits)]
+                reply = await rig.driver.call(
+                    "thread/list", {**params, "limit": limit, "cursor": cursor}
+                )
+                batch = ids(reply)
+                assert 0 < len(batch) <= limit
+                got.extend(batch)
+                cursor = reply["result"]["nextCursor"]
+                if cursor is None:
+                    break
+            assert cursor is None
+            expected = [f"B{i}" for i in reversed(range(size - 10, size))]
+            expected.extend(f"{name}{i}" for i in reversed(range(size - 10)) for name in nodes)
+            assert got[10:] == expected
+
+    run(go())
