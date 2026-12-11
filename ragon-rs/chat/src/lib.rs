@@ -23,6 +23,7 @@ pub mod limits;
 pub mod lines;
 pub mod matrix;
 pub mod msglog;
+mod private_file;
 pub mod render;
 pub mod repo_notice;
 pub mod store;
@@ -34,3 +35,17 @@ pub use cli::check_primary_role;
 pub use cli::is_bridge_command;
 pub use cli::run_cli;
 pub use cli::run_cli_with_browse;
+
+/// Read one JSON response without allowing an absent or inaccurate length to bypass the limit.
+pub(crate) async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value, &'static str> {
+    const MAX_BYTES: usize = 1024 * 1024;
+    if response.content_length().is_some_and(|len| len > MAX_BYTES as u64) {
+        return Err("response too large");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "incomplete response")? {
+        if chunk.len() > MAX_BYTES - bytes.len() { return Err("response too large") }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "invalid JSON response")
+}

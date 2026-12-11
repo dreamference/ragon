@@ -50,6 +50,36 @@ async fn setup(tag: &str) -> (PathBuf, PathBuf, Seen) {
 }
 
 #[tokio::test]
+async fn wechat_redeem_cannot_install_a_binding_after_off_or_from_an_oversized_reply() {
+    use axum::body::{Body, Bytes};
+    use ragon_chat::store::WechatConfig;
+    for revoke in [true, false] {
+        let (home, dir, _) = setup(if revoke { "withdrawn" } else { "overflow" }).await;
+        let config = WechatConfig { bot_token: "token".into(), ilink_bot_id: "bot".into(), baseurl: "https://example.test".into(),
+            binder: "u".into(), consented: 1, users: vec!["u".into()] };
+        config.save(&dir).unwrap();
+        let file = WechatConfig::path(&dir);
+        let app = Router::new().route("/ragon/v1/bindings/redeem", post(move || {
+            let file = file.clone();
+            async move {
+                let value = Bytes::from_static(br#"{"username":"acct","key":"issued"}"#);
+                if revoke {
+                    std::fs::remove_file(file).unwrap();
+                    Body::from(value)
+                } else {
+                    Body::from_stream(futures::stream::iter([Ok::<_, std::io::Error>(Bytes::from(vec![b' '; 1024 * 1024])), Ok(value)]))
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        write_primary(&dir, &format!("http://{}", listener.local_addr().unwrap()), "node-one", None).unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert_eq!(pair(&dir, &home, "wechat", "ABC234", "u", "wechat:u").await.unwrap_err(), Refused::Unreachable);
+        assert!(!dir.join("bindings.json").exists());
+    }
+}
+
+#[tokio::test]
 async fn a_good_code_binds_the_chat_to_the_account_and_keeps_the_key_private() {
     let (home, dir, seen) = setup("good").await;
     let (redeemed, line) = pair(&dir, &home, "telegram", "ABC234", "42", "telegram:42").await.unwrap();

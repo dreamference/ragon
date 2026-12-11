@@ -34,7 +34,7 @@ use ragon_chat::wechat_ilink::SetupResult;
 use ragon_chat::wechat_ilink::Step;
 use serde_json::Value;
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const TOKEN: &str = "ilink-SECRET-bot-token";
 const BOT: &str = "bot@im.bot";
@@ -59,8 +59,8 @@ struct Stand {
     send_answer: Arc<Mutex<Option<Value>>>,
     /// Answers `getupdates` with a 302 to this address.
     redirect_to: Arc<Mutex<Option<String>>>,
-    /// Milliseconds `sendmessage` waits before answering (0 = none).
-    send_delay_ms: Arc<Mutex<u64>>,
+    /// Hold just the first send until the test revokes its receiver.
+    first_send: Arc<Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>>,
 }
 
 impl Stand {
@@ -94,9 +94,10 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
             stand.updates.lock().unwrap().pop_front().unwrap_or_else(|| json!({ "ret": 0, "msgs": [], "get_updates_buf": cursor }))
         }
         ("POST", "/ilink/bot/sendmessage") => {
-            let delay = *stand.send_delay_ms.lock().unwrap();
-            if delay > 0 {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
+            let gate = stand.first_send.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                entered.send(()).unwrap();
+                release.await.unwrap();
             }
             stand.send_answer.lock().unwrap().clone().unwrap_or_else(|| json!({ "ret": 0, "errmsg": "" }))
         }
@@ -140,6 +141,7 @@ fn batch(cursor: &str, messages: Vec<Value>) -> Value {
 // ---------------------------------------------------------------------------------- setup
 
 struct Script {
+    fail_after: Option<usize>,
     answers: VecDeque<Option<String>>,
     said: Vec<String>,
     asked: Vec<String>,
@@ -148,7 +150,7 @@ struct Script {
 
 impl Script {
     fn new(answers: &[&str]) -> Script {
-        Script { answers: answers.iter().map(|a| Some((*a).to_string())).collect(), said: vec![], asked: vec![], qr: vec![] }
+        Script { fail_after: None, answers: answers.iter().map(|a| Some((*a).to_string())).collect(), said: vec![], asked: vec![], qr: vec![] }
     }
 }
 
@@ -160,8 +162,26 @@ impl SetupIo for Script {
         self.asked.push(prompt.to_string());
         self.answers.pop_front().flatten()
     }
-    fn show_qr(&mut self, content: &str) {
+    fn show_qr(&mut self, content: &str) -> std::io::Result<()> {
+        if self.qr.len() == self.fail_after.unwrap_or(usize::MAX) { return Err(std::io::Error::other("image unavailable")) }
         self.qr.push(content.to_string());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn setup_stops_before_polling_an_undisplayed_qr() {
+    for displayed in [0, 1] {
+        let stand = Stand::default();
+        stand.statuses.lock().unwrap().push_back(json!({"status":"expired"}));
+        let root = serve(&stand).await;
+        let dir = scratch(&format!("no-qr-{displayed}"));
+        let mut io = Script::new(&["yes"]);
+        io.fail_after = Some(displayed);
+        let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, FAST, &mut io).await;
+        assert!(matches!(result, SetupResult::Failed(_)));
+        assert_eq!(stand.calls_to("/ilink/bot/get_qrcode_status").len(), displayed);
+        assert!(!WechatConfig::path(&dir).exists());
     }
 }
 
@@ -187,7 +207,7 @@ async fn setup_asks_for_the_consent_and_sends_nothing_without_the_typed_yes() {
     // End of input is no consent either.
     let stand = Stand::default();
     let root = serve(&stand).await;
-    let mut io = Script { answers: VecDeque::new(), said: vec![], asked: vec![], qr: vec![] };
+    let mut io = Script::new(&[]);
     assert_eq!(wechat_ilink::setup(&scratch("eof"), &root, &lenient(root.clone()), Lang::En, FAST, &mut io).await, SetupResult::NoConsent);
     assert_eq!(stand.all(), 0);
 }
@@ -304,6 +324,7 @@ struct Rig {
     stand: Stand,
     dir: std::path::PathBuf,
     poller: Poller,
+    shared: wechat_ilink::SharedRef,
     events: mpsc::UnboundedSender<Value>,
     hub_in: mpsc::UnboundedSender<Inbound>,
     agent_log: Arc<Mutex<Vec<(String, Value)>>>,
@@ -356,8 +377,8 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
     let api = IlinkApi::new(&root, TOKEN);
     let shared: wechat_ilink::SharedRef = Arc::default();
     tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_typing_every(Duration::from_millis(30)).with_accounts(accounts).run(out_rx));
-    let poller = Poller::new(api, &cfg, dir.clone(), hub_in.clone(), shared).with_accounts(accounts);
-    Rig { stand, dir, poller, events, hub_in, agent_log, responses, root }
+    let poller = Poller::new(api, &cfg, dir.clone(), hub_in.clone(), shared.clone()).with_accounts(accounts);
+    Rig { stand, dir, poller, shared, events, hub_in, agent_log, responses, root }
 }
 
 async fn settle() {
@@ -522,22 +543,132 @@ async fn a_removed_config_with_a_surviving_binding_sends_nothing_and_ticks_stop_
 #[tokio::test]
 async fn a_removal_between_the_parts_of_a_long_answer_stops_the_rest() {
     let mut rig = rig("removed-mid", false, false).await;
-    *rig.stand.send_delay_ms.lock().unwrap() = 100;
     rig.poll(batch("c1", vec![msg(1, USER, "tell me a lot", "ctx-1")])).await;
-    until("the agent got the task", || !rig.turn_starts().is_empty()).await;
-    let long = "word ".repeat(6000);
-    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": long, "phase": "final_answer" } }))).unwrap();
-    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
-    // Remove the pairing as soon as the first part is out.
-    until("first part sent", || !rig.stand.calls_to("/ilink/bot/sendmessage").is_empty()).await;
+    let (entered, first_part) = oneshot::channel();
+    let (release, wait) = oneshot::channel();
+    *rig.stand.first_send.lock().unwrap() = Some((entered, wait));
+    let mut renderer = Renderer::new(IlinkApi::new(&rig.root, TOKEN), rig.dir.clone(), rig.shared.clone());
+    let delivery = tokio::spawn(async move {
+        renderer.render(ragon_chat::hub::Outbound::Message { chat: format!("wechat:{USER}"), markdown: "word ".repeat(6000) }).await;
+    });
+    tokio::time::timeout(Duration::from_secs(5), first_part).await.unwrap().unwrap();
     let mut cfg = WechatConfig::load_unchecked(&rig.dir).unwrap();
     cfg.users.clear();
     cfg.save(&rig.dir).unwrap();
-    settle().await;
-    let parts = rig.stand.calls_to("/ilink/bot/sendmessage").len();
-    settle().await;
-    assert_eq!(rig.stand.calls_to("/ilink/bot/sendmessage").len(), parts);
-    assert!(parts < 4, "the later parts were not sent (sent {parts})");
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), delivery).await.unwrap().unwrap();
+    assert_eq!(rig.stand.sent_texts().len(), 1, "only the already in-flight part was delivered");
+}
+
+#[tokio::test]
+async fn oversized_declared_and_chunked_updates_are_refused_before_dispatch() {
+    use axum::body::Body;
+    for chunked in [false, true] {
+        let app = Router::new().fallback(move || async move {
+            let payload = batch("advanced", vec![msg(1, USER, "outside limit", "ctx")]).to_string();
+            let padding = Bytes::from(vec![b' '; 1024 * 1024]);
+            let body = if chunked {
+                Body::from_stream(futures::stream::iter([Ok::<_, std::io::Error>(padding), Ok(Bytes::from(payload))]))
+            } else {
+                Body::from([padding.as_ref(), payload.as_bytes()].concat())
+            };
+            Response::new(body)
+        });
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = scratch(if chunked { "chunked-limit" } else { "declared-limit" });
+        let cfg = config(&root);
+        cfg.save(&dir).unwrap();
+        let (inbound, mut events) = mpsc::unbounded_channel();
+        let mut poller = Poller::new(IlinkApi::new(&root, TOKEN), &cfg, dir.clone(), inbound, Arc::default());
+        assert_ne!(poller.step().await, Step::Again(Duration::ZERO));
+        assert!(events.try_recv().is_err());
+        assert!(!WechatState::path(&dir).exists());
+    }
+}
+
+#[tokio::test]
+async fn stale_or_unreadable_authority_cannot_deliver_a_cached_reply() {
+    for case in ["binding", "consent", "token", "root", "damaged", "state", "oversize-config"] {
+        let mut rig = rig(&format!("stale-{case}"), false, true).await;
+        let mut bindings = ragon_chat::bindings::Bindings::default();
+        let mut bound = ragon_chat::bindings::Binding { username: "acct-1".into(), key: "key-1".into(), chat: format!("wechat:{USER}") };
+        bindings.bind("wechat", USER, bound.clone());
+        bindings.save(&rig.dir).unwrap();
+        rig.poll(batch("old", vec![msg(1, USER, "first message", "old-context")])).await;
+        let mut cfg = WechatConfig::load_unchecked(&rig.dir).unwrap();
+        match case {
+            "binding" => {
+                bound.key = "key-2".into();
+                bindings.bind("wechat", USER, bound);
+                bindings.save(&rig.dir).unwrap();
+            }
+            "consent" => { cfg.consented += 1; cfg.save(&rig.dir).unwrap(); }
+            "token" => { cfg.bot_token.push('2'); cfg.save(&rig.dir).unwrap(); }
+            "root" => { cfg.baseurl.push_str("/changed"); cfg.save(&rig.dir).unwrap(); }
+            "damaged" => std::fs::write(rig.dir.join("bindings.json"), "{}").unwrap(),
+            "state" => std::fs::write(WechatState::path(&rig.dir), vec![b' '; 1024 * 1024 + 1]).unwrap(),
+            _ => {
+                let path = WechatConfig::path(&rig.dir);
+                let mut bytes = std::fs::read(&path).unwrap();
+                bytes.resize(1024 * 1024 + 1, b' ');
+                std::fs::write(path, bytes).unwrap();
+            }
+        }
+        let mut renderer = Renderer::new(IlinkApi::new(&rig.root, TOKEN), rig.dir.clone(), rig.shared.clone()).with_accounts(true);
+        renderer.render(ragon_chat::hub::Outbound::Notice { chat: format!("wechat:{USER}"), text: "private answer".into() }).await;
+        assert!(rig.stand.sent_texts().is_empty(), "{case}");
+        if case == "damaged" || case == "token" {
+            rig.poller.handle(wechat_ilink::Incoming { id: "another".into(), from: USER.into(), text: "pair me".into(), context: Some("new".into()), unsupported: false }).await;
+            assert!(rig.stand.sent_texts().is_empty(), "invalid authority must not send a pairing hint");
+            assert!(!rig.dir.join("pairing-hints.json").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cached_single_user_renderer_cannot_bypass_accounts_or_an_unknown_store() {
+    for case in ["account-marker", "damage", "unknown-marker"] {
+        let mut rig = rig(case, false, false).await;
+        rig.poll(batch("old", vec![msg(1, USER, "first", "ctx")])).await;
+        let (name, value) = match case {
+            "account-marker" => ("bindings.v2", "accounts"),
+            "damage" => ("bindings.json", "{}"),
+            _ => ("bindings.v2", "unknown"),
+        };
+        std::fs::write(rig.dir.join(name), value).unwrap();
+        assert!(ragon_chat::bindings::accounts_mode(&rig.dir, Some(false)));
+        let mut renderer = Renderer::new(IlinkApi::new(&rig.root, TOKEN), rig.dir.clone(), rig.shared.clone());
+        renderer.render(ragon_chat::hub::Outbound::Notice { chat: format!("wechat:{USER}"), text: "private".into() }).await;
+        assert!(rig.stand.sent_texts().is_empty(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn full_conversation_and_approval_tables_refuse_the_next_input() {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    let dir = scratch("capacity");
+    let mut cfg = config(&root);
+    cfg.users = (0..257).map(|id| format!("id-{id}")).collect();
+    cfg.save(&dir).unwrap();
+    let (inbound, mut events) = mpsc::unbounded_channel();
+    let shared: wechat_ilink::SharedRef = Arc::default();
+    let api = IlinkApi::new(&root, TOKEN);
+    let mut poller = Poller::new(api.clone(), &cfg, dir.clone(), inbound, shared.clone());
+    for id in &cfg.users {
+        poller.handle(wechat_ilink::Incoming { id: id.clone(), from: id.clone(), text: "message".into(), context: Some("ctx".into()), unsupported: false }).await;
+    }
+    for _ in 0..256 { assert!(events.try_recv().is_ok()) }
+    assert!(events.try_recv().is_err());
+    let mut renderer = Renderer::new(api, dir, shared);
+    for id in 0..33 {
+        renderer.render(ragon_chat::hub::Outbound::Approval {
+            chat: "wechat:id-0".into(), id: format!("request-{id}"), text: "approve".into(), options: vec!["allow".into(), "decline".into()]
+        }).await;
+    }
+    assert_eq!(stand.sent_texts().len(), 32);
 }
 
 #[tokio::test]

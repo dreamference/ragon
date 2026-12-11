@@ -639,7 +639,8 @@ pub fn chat_language(text: &str) -> Option<wechat_ilink::Lang> {
 
 /// The terminal, for `wechat setup`.
 struct TerminalIo {
-    png: PathBuf,
+    dir: PathBuf,
+    png: Option<crate::private_file::PrivateFile>,
 }
 
 impl wechat_ilink::SetupIo for TerminalIo {
@@ -649,47 +650,22 @@ impl wechat_ilink::SetupIo for TerminalIo {
     fn ask(&mut self, prompt: &str, secret: bool) -> Option<String> {
         read_line(prompt, secret)
     }
-    fn show_qr(&mut self, content: &str) {
-        // The private parent exists before the code is shown (first setup has no chat directory yet).
-        if let Some(parent) = self.png.parent() {
-            if let Err(err) = create_private_dir(parent) {
-                eprintln!("(The chat directory could not be prepared: {err}.)");
-            }
+    fn show_qr(&mut self, content: &str) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        if content.len() > 4096 || content.chars().any(char::is_control) {
+            return Err(Error::new(ErrorKind::InvalidData, "invalid QR content"));
         }
-        match ragon_web_server::qr::terminal(content) {
-            Some(code) => println!("{code}"),
-            None => println!("(The code is too long to draw here.)"),
-        }
-        if let Some(image) = ragon_web_server::qr::png(content) {
-            match write_private(&self.png, &image) {
-                Ok(()) => println!("The same code as an image: {}", self.png.display()),
-                Err(err) => eprintln!("(The code could not be saved as an image: {err}.)"),
-            }
-        }
+        let invalid = || Error::new(ErrorKind::InvalidData, "QR code too large");
+        let code = ragon_web_server::qr::terminal(content).ok_or_else(invalid)?;
+        let image = ragon_web_server::qr::png(content).ok_or_else(invalid)?;
+        let dir = crate::private_file::Directory::open(&self.dir, true)?;
+        let file = crate::private_file::PrivateFile::write(dir, "png", &image)?;
+        println!("{code}");
+        println!("The same code as an image: {}", file.path().display());
         println!("If it does not scan, open this address on the phone: {content}");
+        self.png = Some(file);
+        Ok(())
     }
-}
-
-/// Creates `dir` (and parents) when absent, the new directories readable by this user only.
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
-}
-
-/// Writes `bytes` to `path`, readable by this user only (the code is a one-time bind).
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt;
-    let _ = std::fs::remove_file(path);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    options.open(path)?.write_all(bytes)
 }
 
 /// The line after a successful `wechat setup`: with accounts the identity is paired by its
@@ -709,9 +685,8 @@ async fn wechat_setup(dir: &Path, user_config: &Path, accounts: bool) -> i32 {
     }
     let text = std::fs::read_to_string(user_config).unwrap_or_default();
     let lang = chat_language(&text).unwrap_or(wechat_ilink::Lang::En);
-    let png = dir.join("wechat-qr.png");
-    let result = wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo { png: png.clone() }).await;
-    let _ = std::fs::remove_file(&png);
+    let mut io = TerminalIo { dir: dir.to_owned(), png: None };
+    let result = wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut io).await;
     match result {
         wechat_ilink::SetupResult::Bound(_) => {
             println!("{}", wechat_setup_next(accounts));
@@ -745,7 +720,10 @@ fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
         return 1;
     };
     if accounts {
-        let mut bindings = crate::bindings::Bindings::load(dir);
+        let mut bindings = match crate::bindings::Bindings::load_strict(dir) {
+            Ok(bindings) => bindings,
+            Err(err) => { eprintln!("Cannot read chat pairings: {err}"); return 1 }
+        };
         if !bindings.remove("wechat", which) {
             eprintln!("{which} is not paired.");
             return 1;
@@ -775,34 +753,29 @@ fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
     }
 }
 
-fn wechat_off(dir: &Path) -> i32 {
-    let mut failed = Vec::new();
-    // Bindings of a node with accounts go too, so a later setup starts from nothing.
-    let mut bindings = match crate::bindings::Bindings::load_strict(dir) {
-        Ok(bindings) => bindings,
-        Err(err) => {
-            eprintln!("WeChat is NOT off: the pairings could not be read ({err}). Fix that and run `ragon chat wechat off` again.");
-            return 1;
-        }
+fn remove_wechat_files(path: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    let dir = match crate::private_file::Directory::open(path, false) {
+        Ok(dir) => dir,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
     };
-    let bound = bindings.identities("wechat");
-    if !bound.is_empty() {
-        for identity in bound {
-            bindings.remove("wechat", &identity);
+    crate::bindings::Bindings::change(&dir, |bindings| {
+        // Withdraw consent first. A failed cleanup can then be retried with delivery disabled.
+        for name in ["wechat.json", "wechat-state.json"] {
+            match dir.remove(name) {
+                Ok(()) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
         }
-        if let Err(err) = bindings.save(dir) {
-            failed.push(format!("the pairings could not be deleted ({err})"));
-        }
-    }
-    for path in [WechatConfig::path(dir), store::WechatState::path(dir)] {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => failed.push(format!("{} could not be deleted ({err})", path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))),
-        }
-    }
-    if !failed.is_empty() {
-        eprintln!("WeChat is NOT off: {}. Fix that and run `ragon chat wechat off` again.", failed.join("; "));
+        Ok(bindings.remove_kind("wechat") > 0)
+    })
+}
+
+fn wechat_off(dir: &Path) -> i32 {
+    if let Err(err) = remove_wechat_files(dir) {
+        eprintln!("WeChat is NOT off: {err}. Fix that and run `ragon chat wechat off` again.");
         return 1;
     }
     println!(
@@ -1596,22 +1569,26 @@ mod tests {
         std::fs::create_dir_all(WechatConfig::path(&dir).join("x")).unwrap();
         assert_eq!(wechat_off(&dir), 1);
         std::fs::remove_dir_all(WechatConfig::path(&dir)).unwrap();
-        // A binding file that cannot be rewritten.
-        let mut bindings = crate::bindings::Bindings::default();
-        bindings.bind("wechat", "u2@im.wechat", crate::bindings::Binding { username: "acct-1".into(), key: "sk-1".into(), chat: "wechat:u2@im.wechat".into() });
-        bindings.save(&dir).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        let file = dir.join("bindings.json");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
-        let denied = std::fs::OpenOptions::new().write(true).open(&file).is_err();
-        let result = wechat_off(&dir);
-        if denied {
-            assert_eq!(result, 1, "a pairing file that stays is not 'off'");
-            assert!(!crate::bindings::Bindings::load(&dir).identities("wechat").is_empty());
-        }
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(wechat_off(&dir), 0);
-        assert!(crate::bindings::Bindings::load(&dir).identities("wechat").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wechat_off_reports_a_failed_pairing_rewrite() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = kakao_dir("wechat-off-save-error");
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("wechat", "u", crate::bindings::Binding { username: "acct-1".into(), key: "key".into(), chat: "wechat:u".into() });
+        bindings.save(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let denied = std::fs::File::create(dir.join("probe")).is_err();
+        let result = wechat_off(&dir);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if denied {
+            assert_eq!(result, 1);
+            assert_eq!(crate::bindings::Bindings::load_strict(&dir).unwrap(), bindings);
+        }
+        assert_eq!(wechat_off(&dir), 0);
     }
 
     #[test]
@@ -1630,15 +1607,21 @@ mod tests {
 
     #[test]
     fn the_qr_step_creates_a_private_chat_directory_first() {
-        use std::os::unix::fs::PermissionsExt;
         use wechat_ilink::SetupIo;
         let base = kakao_dir("wechat-qr-absent");
         let chat = base.join("not-yet").join("chat");
-        let mut io = TerminalIo { png: chat.join("wechat-qr.png") };
-        io.show_qr("https://example.test/x");
-        assert!(chat.join("wechat-qr.png").exists(), "the image was written although the directory was absent");
-        assert_eq!(std::fs::metadata(&chat).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(std::fs::metadata(chat.join("wechat-qr.png")).unwrap().permissions().mode() & 0o777, 0o600);
+        let mut io = TerminalIo { dir: chat.clone(), png: None };
+        io.show_qr("https://example.test/x").unwrap();
+        let image = io.png.as_ref().unwrap().path();
+        assert_eq!(std::fs::read(&image).unwrap(), ragon_web_server::qr::png("https://example.test/x").unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&chat).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&image).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        drop(io);
+        assert!(!image.exists());
     }
 
     #[test]
@@ -1648,15 +1631,103 @@ mod tests {
     }
 
     #[test]
-    fn the_qr_image_is_written_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = kakao_dir("wechat-qr");
-        let file = dir.join("wechat-qr.png");
-        let image = ragon_web_server::qr::png("https://example.test/x").unwrap();
-        write_private(&file, &image).unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), image);
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        write_private(&file, &image).unwrap();
+    fn simultaneous_setups_only_clean_up_their_own_qr() {
+        use wechat_ilink::SetupIo;
+        let dir = kakao_dir("two-wechat-setups");
+        let mut first = TerminalIo { dir: dir.clone(), png: None };
+        let mut second = TerminalIo { dir, png: None };
+        for invalid in ["x".repeat(4097), "https://example.test/\x1b[2J".to_owned(), "x".repeat(4096)] {
+            assert!(first.show_qr(&invalid).is_err());
+            assert!(first.png.is_none());
+            assert_eq!(std::fs::read_dir(&first.dir).unwrap().count(), 0);
+        }
+        first.show_qr("https://example.test/first").unwrap();
+        second.show_qr("https://example.test/second").unwrap();
+        let image = second.png.as_ref().unwrap().path();
+        assert_ne!(first.png.as_ref().unwrap().path(), image);
+        drop(first);
+        assert_eq!(std::fs::read(image).unwrap(), ragon_web_server::qr::png("https://example.test/second").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_qr_does_not_follow_a_substituted_chat_directory() {
+        use std::os::unix::fs::symlink;
+        use wechat_ilink::SetupIo;
+        let base = kakao_dir("qr-link");
+        let target = base.join("outside");
+        std::fs::create_dir(&target).unwrap();
+        let chat = base.join("chat");
+        symlink(&target, &chat).unwrap();
+        let mut io = TerminalIo { dir: chat, png: None };
+        assert!(io.show_qr("https://example.test/x").is_err());
+        assert!(io.png.is_none());
+        assert_eq!(std::fs::read_dir(target).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wechat_off_refuses_linked_pairings_and_qr_cleanup_stays_in_its_directory() {
+        use std::os::unix::fs::symlink;
+        use wechat_ilink::SetupIo;
+        let base = kakao_dir("wechat-swap");
+        let chat = base.join("chat");
+        let outside = base.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let mut io = TerminalIo { dir: chat.clone(), png: None };
+        io.show_qr("https://example.test/one").unwrap();
+        let image = io.png.as_ref().unwrap().path();
+        let name = image.file_name().unwrap();
+        std::fs::rename(&chat, base.join("original")).unwrap();
+        symlink(&outside, &chat).unwrap();
+        std::fs::write(outside.join(name), b"sentinel").unwrap();
+        drop(io);
+        assert_eq!(std::fs::read(outside.join(name)).unwrap(), b"sentinel");
+        assert!(!base.join("original").join(name).exists());
+
+        let dir = base.join("original");
+        let bindings = dir.join("bindings.json");
+        let target = outside.join("data");
+        symlink(&target, &bindings).unwrap();
+        std::fs::write(WechatConfig::path(&dir), b"keep").unwrap();
+        assert_eq!(wechat_off(&dir), 1, "a dangling symlink is an existing entry");
+        std::fs::write(&target, br#"{"bindings":{}}"#).unwrap();
+        assert_eq!(wechat_off(&dir), 1, "do not trust a linked binding file");
+        assert_eq!(std::fs::read(WechatConfig::path(&dir)).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&target).unwrap(), br#"{"bindings":{}}"#);
+    }
+
+    #[test]
+    fn wechat_off_rejects_the_whole_damaged_document_without_changing_files() {
+        let dir = kakao_dir("wechat-malformed-bindings");
+        let path = dir.join("bindings.json");
+        let config = WechatConfig::path(&dir);
+        std::fs::write(&config, b"preserve").unwrap();
+        let valid = r#""wechat:u":{"username":"acct-1","key":"key","chat":"wechat:u"}"#;
+        let records = [
+            r#""matrix:m":{}"#, r#""kakao:k":{"username":"acct","key":false,"chat":"kakao:k"}"#,
+            r#""matrix:m":{"username":"","key":"k","chat":"matrix:r"}"#,
+            r#""matrix:m":{"username":"acct","key":" ","chat":"matrix:r"}"#,
+            r#""matrix:m":{"username":"acct","key":"k","chat":"wechat:u"}"#,
+            r#""wechat:":{"username":"acct","key":"k","chat":"wechat:u"}"#,
+            r#""matrix:m":["acct","k","matrix:r"]"#, valid,
+            r#""matrix:m":{"username":"a","key":"k","chat":"matrix:r","extra":false}"#,
+            r#""matrix:m":{"username":"a","key":"k","chat":"matrix:r","key":"other"}"#,
+        ];
+        let mut cases: Vec<String> = ["{}", "null", "[]", r#"{"bindings":null}"#, r#"{"bindings":{},"bindings":{}}"#, r#"[{}]"#].map(String::from).to_vec();
+        cases.extend(records.iter().map(|bad| format!(r#"{{"bindings":{{{valid},{bad}}}}}"#)));
+        cases.push(format!(r#"{{"bindings":{{{valid}}}}}{}"#, " ".repeat(crate::private_file::MAX_BYTES)));
+        for input in cases {
+            std::fs::write(&path, &input).unwrap();
+            assert_eq!(wechat_off(&dir), 1);
+            assert_eq!(std::fs::read(&path).unwrap(), input.as_bytes());
+            assert_eq!(std::fs::read(&config).unwrap(), b"preserve");
+        }
+        let other = serde_json::json!({"username":"acct","key":"other","chat":"matrix:r"});
+        std::fs::write(&path, format!(r#"{{"bindings":{{{valid},"matrix:m":{other}}}}}"#)).unwrap();
+        assert_eq!(wechat_off(&dir), 0);
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"bindings":{"matrix:m":other}}));
     }
 
     #[test]
