@@ -35,9 +35,18 @@ use crate::repo_notice::RepoNoticeKind;
 use crate::store::ThreadRef;
 use crate::store::Threads;
 
+/// The callback a WeCom reply answers and the member whose access it requires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WecomRequest {
+    pub id: String,
+    pub member: String,
+}
+
 /// What an adapter hands the hub, from a paired user only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
+    WecomText { chat: String, request: WecomRequest, text: String },
+    WecomAnswer { chat: String, request: WecomRequest, approval: String, choice: usize },
     /// A message, or a command (`/new`, …).
     Text { chat: String, text: String },
     /// A message with attachments (its caption as `text`), and what the adapter could not take,
@@ -53,6 +62,8 @@ pub enum Inbound {
 /// What the hub asks an adapter to show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outbound {
+    /// Orders the callback ID with the output produced while processing it.
+    WecomCallback { chat: String, request: WecomRequest },
     /// A turn is running; the answer so far (empty before the first word).
     Draft { chat: String, text: String },
     /// The final answer, in Markdown.
@@ -87,6 +98,7 @@ impl Outbound {
             | Outbound::RepoTypedRefusal { chat, .. }
             | Outbound::Approval { chat, .. }
             | Outbound::ApprovalClosed { chat, .. }
+            | Outbound::WecomCallback { chat, .. }
             | Outbound::ThreadNamed { chat, .. }
             | Outbound::File { chat, .. }
             | Outbound::TurnEnded { chat } => chat,
@@ -143,6 +155,16 @@ pub fn base_of(chat: &str) -> &str {
     match topic_of(chat) {
         Some(topic) => &chat[..chat.len() - topic.len() - 1],
         None => chat,
+    }
+}
+
+/// `/help` for a chat: KakaoTalk's also says, in all three languages, that only images are handled
+/// (KW-1), so the limit is known before a file is sent.
+pub fn help_for(chat: &str) -> String {
+    if adapter_of(chat) == "kakao" {
+        format!("{HELP}\n{}", crate::kakao::setup_notice())
+    } else {
+        HELP.to_string()
     }
 }
 
@@ -613,6 +635,9 @@ pub struct Hub {
     refused: HashMap<String, Instant>,
     threads: Threads,
     adapters: HashMap<String, mpsc::UnboundedSender<Outbound>>,
+    /// The 30-day message log of the logged bridges (KW-6), when switched on.
+    message_log: Option<std::sync::Arc<crate::msglog::Log>>,
+    /// When the log was last purged (seconds); 0 until the first tick.
     turns: HashMap<String, Turn>,
     /// Messages that arrived while a turn ran and could not steer it, as turn inputs.
     queued: HashMap<String, Vec<Value>>,
@@ -703,6 +728,7 @@ impl Hub {
             refused: HashMap::new(),
             threads,
             adapters: HashMap::new(),
+            message_log: None,
             turns: HashMap::new(),
             queued: HashMap::new(),
             approvals: HashMap::new(),
@@ -783,7 +809,56 @@ impl Hub {
         self.adapters.insert(prefix.to_string(), sender);
     }
 
+    /// Switches the 30-day message log (KW-6) on for the logged bridges (`msglog::LOGGED`).
+    pub fn enable_message_log(&mut self) {
+        self.message_log = Some(std::sync::Arc::new(crate::msglog::Log::open(&self.config.dir)));
+    }
+
+    fn log_message(&self, direction: crate::msglog::Direction, chat: &str, text: &str) {
+        let Some(log) = &self.message_log else { return };
+        if !crate::msglog::is_logged(chat) {
+            return;
+        }
+        let sender = match direction {
+            crate::msglog::Direction::In => chat.split_once(':').map_or(chat, |(_, rest)| rest.rsplit('/').next().unwrap_or(rest)),
+            crate::msglog::Direction::Out => "ragon",
+        };
+        let before = log.failures();
+        log.record(crate::store::now_secs(), direction, chat, sender, text);
+        // One line per failure, without the content.
+        if log.failures() > before {
+            eprintln!("ragon chat: the message log could not be written ({} failures so far)", log.failures());
+        }
+    }
+
+    fn log_inbound(&self, message: &Inbound) {
+        match message {
+            Inbound::Text { chat, text } => self.log_message(crate::msglog::Direction::In, chat, text),
+            Inbound::Media { chat, text, attachments, dropped } => {
+                let names: Vec<String> = attachments.iter().map(|m| format!("{} ({} bytes)", m.name, m.bytes.len())).collect();
+                let line = format!("{text}\n[attachments: {}; dropped: {}]", names.join(", "), dropped.join(", "));
+                self.log_message(crate::msglog::Direction::In, chat, &line);
+            }
+            Inbound::Stop { chat } => self.log_message(crate::msglog::Direction::In, chat, "[stop]"),
+            Inbound::WecomText { chat, text, .. } => self.log_message(crate::msglog::Direction::In, chat, text),
+            Inbound::WecomAnswer { chat, choice, .. } => self.log_message(crate::msglog::Direction::In, chat, &format!("[approval answer: option {}]", choice + 1)),
+            Inbound::Answer { chat, choice, .. } => self.log_message(crate::msglog::Direction::In, chat, &format!("[approval answer: option {}]", choice + 1)),
+        }
+    }
+
+    fn log_outbound(&self, out: &Outbound) {
+        let text = match out {
+            Outbound::Message { markdown, .. } => markdown.clone(),
+            Outbound::Notice { text, .. } => text.clone(),
+            Outbound::Approval { text, options, .. } => format!("{text}\n[options: {}]", options.join(" | ")),
+            Outbound::File { name, bytes, .. } => format!("[file: {name} ({} bytes)]", bytes.len()),
+            _ => return,
+        };
+        self.log_message(crate::msglog::Direction::Out, out.chat(), &text);
+    }
+
     fn send(&self, out: Outbound) {
+        self.log_outbound(&out);
         if let Some(adapter) = self.adapters.get(adapter_of(out.chat())) {
             let _ = adapter.send(out);
         }
@@ -803,7 +878,12 @@ impl Hub {
     }
 
     /// Runs until both channels close.
-    pub async fn run(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>) {
+    pub async fn run(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>) {
+        self.run_with_kakao(inbound, events, None).await;
+    }
+
+    pub(crate) async fn run_with_kakao(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut kakao: Option<mpsc::Receiver<Inbound>>) {
+        let mut legacy_open = true;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut reports = tokio::time::interval_at(tokio::time::Instant::now() + self.config.report_interval, self.config.report_interval);
@@ -817,9 +897,15 @@ impl Hub {
         repo_notices.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                message = inbound.recv() => match message {
+                message = inbound.recv(), if legacy_open => match message {
                     Some(message) => self.on_inbound(message).await,
-                    None => break,
+                    None if kakao.is_none() => break,
+                    None => legacy_open = false,
+                },
+                message = async { kakao.as_mut()?.recv().await }, if kakao.is_some() => match message {
+                    Some(message) => self.on_inbound(message).await,
+                    None if !legacy_open => break,
+                    None => kakao = None,
                 },
                 event = events.recv() => match event {
                     Some(event) => self.on_event(event).await,
@@ -851,32 +937,43 @@ impl Hub {
         let _ = self.threads.save_keeping_topics(&self.config.dir, touched_chat);
     }
 
+    async fn on_text(&mut self, chat: String, text: String) {
+        if off_node(adapter_of(&chat)) && self.airgapped {
+            self.notice(&chat, &airgap_pause(adapter_of(&chat)));
+            return;
+        }
+        let trimmed = text.trim();
+        if off_node(adapter_of(&chat))
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('/')
+            && let Some(repo) = self.active_repo_for_chat(&chat).await
+        {
+            self.send(Outbound::RepoTypedRefusal { chat, repo });
+            return;
+        }
+        if self.answer_by_text(&chat, &text) {
+            return;
+        }
+        if trimmed.starts_with('/') {
+            self.command(&chat, trimmed).await;
+        } else if !trimmed.is_empty() {
+            self.message(&chat, trimmed).await;
+        }
+    }
+
     pub async fn on_inbound(&mut self, message: Inbound) {
         // CHAT §3: read every minute and at every message. `airgap_read` stays the tick's clock.
         self.airgapped = (self.airgap)();
+        self.log_inbound(&message);
         match message {
-            Inbound::Text { chat, text } => {
-                if off_node(adapter_of(&chat)) && self.airgapped {
-                    self.notice(&chat, &airgap_pause(adapter_of(&chat)));
-                    return;
-                }
-                let trimmed = text.trim();
-                if off_node(adapter_of(&chat))
-                    && !trimmed.is_empty()
-                    && !trimmed.starts_with('/')
-                    && let Some(repo) = self.active_repo_for_chat(&chat).await
-                {
-                    self.send(Outbound::RepoTypedRefusal { chat, repo });
-                    return;
-                }
-                if self.answer_by_text(&chat, &text) {
-                    return;
-                }
-                if trimmed.starts_with('/') {
-                    self.command(&chat, trimmed).await;
-                } else if !trimmed.is_empty() {
-                    self.message(&chat, trimmed).await;
-                }
+            Inbound::Text { chat, text } => self.on_text(chat, text).await,
+            Inbound::WecomText { chat, request, text } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
+                self.on_text(chat, text).await;
+            }
+            Inbound::WecomAnswer { chat, request, approval, choice } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
+                self.answer(&chat, &approval, choice);
             }
             Inbound::Media { chat, text, attachments, dropped } => {
                 if off_node(adapter_of(&chat)) && self.airgapped {
@@ -1008,7 +1105,17 @@ impl Hub {
                 let rest = text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_string();
                 self.auto_command(chat, &rest).await;
             }
-            "/help" | "/start" => self.notice(chat, HELP),
+            "/help" | "/start" => {
+                // KW-5: where the vendor delivers no group chats, /help says so; KakaoTalk's also says
+                // that only images are handled (KW-1).
+                let help = help_for(chat);
+                if matches!(adapter_of(chat), "kakao" | "wechat") {
+                    let line = crate::lines::render(&crate::lines::Line::GroupsUnsupported, crate::lines::pick(&text, None));
+                    self.notice(chat, format!("{help}\n\n{line}"));
+                } else {
+                    self.notice(chat, help);
+                }
+            }
             "/pair" => self.notice(chat, "This chat is already paired."),
             "/whoami" | "/sessions" if self.factory.is_none() => self.notice(chat, crate::bindings::NO_ACCOUNTS.to_string()),
             "/whoami" => {
@@ -2395,6 +2502,10 @@ impl Hub {
 
     pub fn on_tick(&mut self) {
         let now = Instant::now();
+        if let Some(log) = &self.message_log {
+            let seconds = crate::store::now_secs();
+            log.purge_in_background(seconds);
+        }
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {
             self.airgapped = (self.airgap)();
@@ -2491,11 +2602,22 @@ mod tests {
     }
 
     #[test]
+    fn kakao_help_says_the_image_only_limit_in_all_three_languages_and_others_are_unchanged() {
+        let help = help_for("kakao:user1");
+        assert!(help.starts_with(HELP));
+        for line in ["KakaoTalk takes and sends images only; I can't handle this file.", "카카오톡에서는 이미지만 주고받을 수 있어 이 파일은 처리할 수 없습니다.", "KakaoTalk 只能收发图片,无法处理此文件。"] {
+            assert!(help.contains(line), "{line}");
+        }
+        assert_eq!(help_for("telegram:5"), HELP);
+    }
+
+    #[test]
     fn a_chat_key_says_its_adapter_and_whether_it_leaves_the_machine() {
         assert_eq!(adapter_of("telegram:5/7"), "telegram");
         assert_eq!(adapter_of("matrix:!room:server"), "matrix");
         assert_eq!(adapter_of("bare"), "bare");
-        assert!(off_node("telegram") && off_node("discord") && off_node("kakao") && off_node("wechat") && off_node("wecom"));
+        assert!(off_node("telegram") && off_node("discord") && off_node("kakao"));
+        assert!(off_node("telegram") && off_node("discord") && off_node("wechat") && off_node("wecom"));
         assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat") && !pushable("wecom"));
         assert!(!off_node("matrix") && !off_node("signal") && !off_node(""));
         assert!(airgap_pause("discord").contains("so Discord is paused"));

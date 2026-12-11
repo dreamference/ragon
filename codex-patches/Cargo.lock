@@ -10244,16 +10244,25 @@ dependencies = [
 name = "ragon-chat"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "axum",
  "futures",
  "libc",
+ "md-5 0.10.6",
+ "png",
+ "qrcodegen",
  "ragon-airgapped",
  "ragon-node-locator",
  "ragon-web-server",
+ "rand 0.9.3",
+ "rcgen",
  "reqwest 0.12.28",
+ "rustix 1.1.4",
  "rustls",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
 ]
 
@@ -10481,6 +10490,7 @@ dependencies = [
  "rand 0.9.3",
  "rcgen",
  "regex",
+ "rustix 1.1.4",
  "rustls",
  "serde",
  "serde_json",
@@ -10490,6 +10500,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml 0.9.11+spec-1.1.0",
  "tower",
+ "winapi-util",
 ]
 
 [[package]]

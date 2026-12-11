@@ -11,11 +11,16 @@ pub enum Lang {
     Zh,
 }
 
+/// SR-3 disclosure shared by the opt-in prompt, relay status and documentation.
+pub const KAKAO_SHARED_DISCLOSURE: &str = "The shared relay run by the Ragon project reads your KakaoTalk messages and the answers while it passes them on. It stores none of them. Use your own relay box to keep them from it.";
+
 /// Every fixed line an adapter says on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line<'a> {
-    /// The setup consent for KakaoTalk (Kakao's servers and the shared relay read the messages).
+    /// KakaoTalk through the user's private pass-through relay.
     ConsentKakao,
+    /// KakaoTalk through the opt-in project relay, which terminates TLS.
+    ConsentKakaoShared,
     /// The setup consent for personal WeChat through ClawBot (iLink).
     ConsentWeChat,
     /// The setup consent for WeCom.
@@ -56,16 +61,14 @@ pub enum Line<'a> {
     LabelApprove,
     /// A quick-reply label: decline the request.
     LabelDecline,
-    /// KakaoTalk takes and sends images only (KW8).
-    ImagesOnly,
-    /// An image over the 20 MB limit.
-    TooLarge,
-    /// An image the user sent could not be fetched (a host that is not allowed, a bad file).
-    ImageFailed,
-    /// An image the agent made could not be sent.
-    ImageNotSent,
-    /// The adapter takes text only (kept for adapters without media).
+    /// The adapter takes text only (files and images are KW5).
     TextOnly,
+    /// The standing warning on a bridge's status page (KW-8): the vendor reads every message.
+    VendorReadsKakao,
+    /// As above, for WeChat.
+    VendorReadsWeChat,
+    /// This messenger does not deliver group chats to the bot: one-to-one chats only (KW-5).
+    GroupsUnsupported,
     /// An item is over the 20 MB limit (KW-1): not taken, not sent.
     TooBig,
     /// A kind the vendor's media path does not deliver (a video, a voice message, a sticker).
@@ -82,6 +85,14 @@ pub enum Line<'a> {
     GroupUnknown,
     /// A group member the owner has not named tagged the bot: only named members start tasks and approve.
     NotNamed,
+    /// KakaoTalk takes and sends images only (KW8).
+    ImagesOnly,
+    /// An image over the 20 MB limit.
+    TooLarge,
+    /// An image the user sent could not be fetched (a host that is not allowed, a bad file).
+    ImageFailed,
+    /// An image the agent made could not be sent.
+    ImageNotSent,
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -109,9 +120,12 @@ pub fn pick(message: &str, config_override: Option<Lang>) -> Lang {
 pub fn render(line: &Line<'_>, lang: Lang) -> String {
     use Lang::{En, Ko, Zh};
     match (line, lang) {
-        (Line::ConsentKakao, En) => "KakaoTalk reads every message you and Ragon exchange, and so does the shared relay that passes it to this node. Type yes to continue.".into(),
-        (Line::ConsentKakao, Ko) => "카카오톡은 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있으며, 이 노드로 전달하는 공유 중계 서버도 읽을 수 있습니다. 계속하려면 yes 를 입력하세요.".into(),
-        (Line::ConsentKakao, Zh) => "KakaoTalk 会读取您与 Ragon 往来的所有消息,将消息转发到此节点的共享中继也会读取。要继续,请输入 yes。".into(),
+        (Line::ConsentKakao, En) => "KakaoTalk reads every message you and Ragon exchange. Your own relay box forwards encrypted traffic. TLS ends on your node. Type yes to continue.".into(),
+        (Line::ConsentKakao, Ko) => "카카오톡은 Ragon과 주고받는 모든 메시지를 읽을 수 있습니다. 개인 중계 서버는 암호화된 트래픽만 전달하며 TLS 연결은 노드에서 종료됩니다. 계속하려면 yes를 입력하세요.".into(),
+        (Line::ConsentKakao, Zh) => "KakaoTalk 可以读取您与 Ragon 往来的所有消息。您自己的中继仅转发加密流量，TLS 连接在您的节点上终止。要继续，请输入 yes。".into(),
+        (Line::ConsentKakaoShared, En) => format!("KakaoTalk reads every message you and Ragon exchange. {KAKAO_SHARED_DISCLOSURE} Type yes to continue."),
+        (Line::ConsentKakaoShared, Ko) => "카카오톡은 Ragon과 주고받는 모든 메시지를 읽을 수 있습니다. Ragon 프로젝트가 운영하는 공유 중계 서버는 카카오톡 메시지와 답변을 전달하는 동안 그 내용을 읽습니다. 메시지와 답변은 저장하지 않습니다. 공유 중계 서버가 읽지 못하게 하려면 개인 중계 서버를 사용하세요. 계속하려면 yes를 입력하세요.".into(),
+        (Line::ConsentKakaoShared, Zh) => "KakaoTalk 可以读取您与 Ragon 往来的所有消息。Ragon 项目运营的共享中继在转发时读取您的 KakaoTalk 消息和答复。它不存储这些内容。使用自己的中继可以避免让共享中继读取它们。要继续，请输入 yes。".into(),
         (Line::ConsentWeChat, En) => "Ragon presents itself to WeChat as the ClawBot plugin. Tencent reads every message you and Ragon exchange, and can stop this at any time. Type yes to continue.".into(),
         (Line::ConsentWeChat, Ko) => "Ragon은 WeChat에 ClawBot 플러그인으로 자신을 표시합니다. 텐센트는 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있으며 언제든지 이를 중단할 수 있습니다. 계속하려면 yes 를 입력하세요.".into(),
         (Line::ConsentWeChat, Zh) => "Ragon 会以 ClawBot 插件的身份向微信表明自己。腾讯会读取您与 Ragon 往来的所有消息,并可随时停止此功能。要继续,请输入 yes。".into(),
@@ -172,21 +186,18 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::LabelDecline, En) => "Decline".into(),
         (Line::LabelDecline, Ko) => "거절".into(),
         (Line::LabelDecline, Zh) => "拒绝".into(),
-        (Line::ImagesOnly, En) => "KakaoTalk takes and sends images only; I can't handle this file.".into(),
-        (Line::ImagesOnly, Ko) => "카카오톡에서는 이미지만 주고받을 수 있어 이 파일은 처리할 수 없습니다.".into(),
-        (Line::ImagesOnly, Zh) => "KakaoTalk 只能收发图片,无法处理此文件。".into(),
-        (Line::TooLarge, En) => "That image is over the 20 MB limit.".into(),
-        (Line::TooLarge, Ko) => "이미지가 20MB 제한을 넘습니다.".into(),
-        (Line::TooLarge, Zh) => "图片超过 20 MB 的限制。".into(),
-        (Line::ImageFailed, En) => "I couldn't receive that image; send it again.".into(),
-        (Line::ImageFailed, Ko) => "이미지를 받지 못했습니다. 다시 보내 주세요.".into(),
-        (Line::ImageFailed, Zh) => "未能收到图片,请重新发送。".into(),
-        (Line::ImageNotSent, En) => "I couldn't send that image.".into(),
-        (Line::ImageNotSent, Ko) => "이미지를 보내지 못했습니다.".into(),
-        (Line::ImageNotSent, Zh) => "无法发送图片。".into(),
         (Line::TextOnly, En) => "Only text messages work in this chat for now.".into(),
         (Line::TextOnly, Ko) => "지금은 이 대화에서 텍스트 메시지만 사용할 수 있습니다.".into(),
         (Line::TextOnly, Zh) => "目前此对话只支持文字消息。".into(),
+        (Line::VendorReadsKakao, En) => "Warning: KakaoTalk reads every message you and Ragon exchange.".into(),
+        (Line::VendorReadsKakao, Ko) => "경고: 카카오톡은 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있습니다.".into(),
+        (Line::VendorReadsKakao, Zh) => "警告:KakaoTalk 会读取您与 Ragon 往来的所有消息。".into(),
+        (Line::VendorReadsWeChat, En) => "Warning: Tencent reads every message you and Ragon exchange.".into(),
+        (Line::VendorReadsWeChat, Ko) => "경고: 텐센트는 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있습니다.".into(),
+        (Line::VendorReadsWeChat, Zh) => "警告:腾讯会读取您与 Ragon 往来的所有消息。".into(),
+        (Line::GroupsUnsupported, En) => "Group chats do not work with this messenger: Ragon answers in one-to-one chats only.".into(),
+        (Line::GroupsUnsupported, Ko) => "이 메신저에서는 단체 채팅을 사용할 수 없습니다. Ragon은 1:1 대화에서만 답합니다.".into(),
+        (Line::GroupsUnsupported, Zh) => "此通讯服务不支持群聊:Ragon 只在一对一对话中回答。".into(),
         (Line::TooBig, En) => "That is over the 20 MB limit, so it was not taken or sent; send something smaller.".into(),
         (Line::TooBig, Ko) => "20MB 제한을 넘어서 받거나 보내지 않았습니다. 더 작은 파일을 보내 주세요.".into(),
         (Line::TooBig, Zh) => "超过 20 MB 上限,因此未接收或发送。请发送更小的文件。".into(),
@@ -211,5 +222,17 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::NotNamed, Ko) => "소유자가 지정한 구성원만 여기서 작업을 시작하거나 승인에 답할 수 있습니다.".into(),
         (Line::NotNamed, Zh) => "只有所有者指定的成员才能在此发起任务或回复审批。".into(),
         (Line::PickNumber { request, code }, Zh) => format!("{request}\n请回复所选项的编号 (代码 {code})"),
+        (Line::ImagesOnly, En) => "KakaoTalk takes and sends images only; I can't handle this file.".into(),
+        (Line::ImagesOnly, Ko) => "카카오톡에서는 이미지만 주고받을 수 있어 이 파일은 처리할 수 없습니다.".into(),
+        (Line::ImagesOnly, Zh) => "KakaoTalk 只能收发图片,无法处理此文件。".into(),
+        (Line::TooLarge, En) => "That image is over the 20 MB limit.".into(),
+        (Line::TooLarge, Ko) => "이미지가 20MB 제한을 넘습니다.".into(),
+        (Line::TooLarge, Zh) => "图片超过 20 MB 的限制。".into(),
+        (Line::ImageFailed, En) => "I couldn't receive that image; send it again.".into(),
+        (Line::ImageFailed, Ko) => "이미지를 받지 못했습니다. 다시 보내 주세요.".into(),
+        (Line::ImageFailed, Zh) => "未能收到图片,请重新发送。".into(),
+        (Line::ImageNotSent, En) => "I couldn't send that image.".into(),
+        (Line::ImageNotSent, Ko) => "이미지를 보내지 못했습니다.".into(),
+        (Line::ImageNotSent, Zh) => "无法发送图片。".into(),
     }
 }

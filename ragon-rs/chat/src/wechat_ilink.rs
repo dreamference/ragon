@@ -167,6 +167,7 @@ pub struct IlinkApi {
     http: reqwest::Client,
     root: String,
     token: String,
+    consent: Option<u64>,
     cdn: String,
 }
 
@@ -189,7 +190,27 @@ impl IlinkApi {
     /// address); an empty `token` makes an unauthenticated client (the QR binding).
     pub fn new(root: &str, token: &str) -> IlinkApi {
         let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("the HTTP client builds (rustls)");
-        IlinkApi { http, root: root.trim_end_matches('/').to_string(), token: token.to_string(), cdn: CDN_ROOT.to_string() }
+        IlinkApi { http, root: root.trim_end_matches('/').to_string(), token: token.to_string(), consent: None, cdn: CDN_ROOT.to_string() }
+    }
+
+    fn active(&self, dir: &Path) -> Option<WechatConfig> {
+        WechatConfig::load_unchecked(dir).filter(|cfg| cfg.bot_token == self.token && cfg.baseurl == self.root && Some(cfg.consented) == self.consent)
+    }
+
+    fn authorized(&self, dir: &Path, user: &str, accounts: bool) -> bool {
+        let Some(config) = self.active(dir) else { return false };
+        if paused(dir) { return false; }
+        if accounts {
+            crate::bindings::Bindings::checked(dir).is_ok_and(|bindings| bindings.get("wechat", user).is_some())
+        } else { config.users.iter().any(|id| id == user) }
+    }
+
+    fn record_pause<T>(&self, dir: &Path, result: Result<T, ApiError>) -> Result<T, ApiError> {
+        if result.as_ref().is_err_and(|e| e.is_pause()) && self.active(dir).is_some() {
+            let until = store::now_secs() + PAUSE_SECS;
+            WechatState::update(dir, |state| state.paused_until = state.paused_until.max(until));
+        }
+        result
     }
 
     fn base_info() -> Value {
@@ -201,12 +222,18 @@ impl IlinkApi {
     }
 
     async fn finish(request: reqwest::RequestBuilder) -> Result<Value, ApiError> {
-        let response = request.send().await.map_err(|err| ApiError::plain(without_url(&err)))?;
+        let mut response = request.send().await.map_err(|err| ApiError::plain(without_url(&err)))?;
         let status = response.status();
         if !status.is_success() {
             return Err(ApiError::plain(format!("HTTP {}", status.as_u16())));
         }
-        let value: Value = response.json().await.map_err(|err| ApiError::plain(without_url(&err)))?;
+        const LIMIT: usize = 1024 * 1024;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|err| ApiError::plain(without_url(&err)))? {
+            if chunk.len() > LIMIT - bytes.len() { return Err(ApiError::plain("iLink response too large")); }
+            bytes.extend_from_slice(&chunk);
+        }
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| ApiError::plain("invalid iLink response"))?;
         // Either field equal to -14 is the pause; else the first non-zero one.
         let codes: Vec<i64> = ["errcode", "ret"].iter().filter_map(|key| value.get(*key).and_then(Value::as_i64)).filter(|code| *code != 0).collect();
         let code = codes.iter().copied().find(|code| *code == -14).or_else(|| codes.first().copied());
@@ -268,7 +295,12 @@ impl IlinkApi {
     /// Fetches and opens one inbound item. The declared size is checked first, then the bytes as
     /// they arrive (at most the limit plus one block of padding), then the padding.
     pub async fn download_media(&self, item: &MediaRef) -> Result<Vec<u8>, MediaError> {
-        if item.declared.is_some_and(|n| n > wechat_media::LIMIT as u64) {
+        // An image's `mid_size` is the sealed (padded) length, a file's `len` the plaintext length.
+        let declared_cap = match item.kind {
+            wechat_media::Kind::Image => wechat_media::padded_len(wechat_media::LIMIT),
+            _ => wechat_media::LIMIT,
+        };
+        if item.declared.is_some_and(|n| n > declared_cap as u64) {
             return Err(MediaError::TooBig);
         }
         let cap = wechat_media::padded_len(wechat_media::LIMIT);
@@ -296,7 +328,7 @@ impl IlinkApi {
 
     /// Sends a file or an image: encrypts under a fresh key, asks for an upload slot, puts the
     /// ciphertext on the CDN, then sends the message that points at it.
-    pub async fn send_media(&self, to: &str, name: &str, bytes: &[u8], context_token: &str) -> Result<(), MediaError> {
+    async fn send_media(&self, to: &str, name: &str, bytes: &[u8], context_token: &str, authorized: impl Fn() -> bool) -> Result<(), MediaError> {
         use md5::Digest;
         if bytes.len() > wechat_media::LIMIT {
             return Err(MediaError::TooBig);
@@ -305,25 +337,28 @@ impl IlinkApi {
         let (key_hex, filekey) = (wechat_media::hex(&key), wechat_media::hex(&filekey));
         let sealed = wechat_media::encrypt(&key, bytes);
         let image = wechat_media::sniff_image(bytes).is_some();
+        let sealed_len = sealed.len();
+        if !authorized() { return Ok(()); }
         let slot = self
             .bot(
                 "/ilink/bot/getuploadurl",
                 json!({
                     "filekey": filekey, "media_type": if image { 1 } else { 3 }, "to_user_id": to,
                     "rawsize": bytes.len(), "rawfilemd5": wechat_media::hex(&md5::Md5::digest(bytes)),
-                    "filesize": sealed.len(), "no_need_thumb": true, "aeskey": key_hex,
+                    "filesize": sealed_len, "no_need_thumb": true, "aeskey": key_hex,
                 }),
                 CALL_TIMEOUT,
             )
             .await?;
         let param = slot.get("upload_param").and_then(Value::as_str).filter(|p| !p.is_empty() && p.len() <= 4096).ok_or_else(|| ApiError::plain("iLink gave no upload slot"))?;
         let url = format!("{}/upload?encrypted_query_param={}&filekey={filekey}", self.cdn, wechat_media::percent(param));
+        if !authorized() { return Ok(()); }
         let response = self
             .http
             .post(url)
             .header("Content-Type", "application/octet-stream")
             .timeout(MEDIA_TIMEOUT)
-            .body(sealed.clone())
+            .body(sealed)
             .send()
             .await
             .map_err(|err| ApiError::plain(without_url(&err)))?;
@@ -334,23 +369,24 @@ impl IlinkApi {
         // The message names the key as base64 of its hex text (the plugin's form).
         let media = json!({ "encrypt_query_param": download, "aes_key": base64(key_hex.as_bytes()), "encrypt_type": 1 });
         let item = if image {
-            json!({ "type": 2, "image_item": { "media": media, "mid_size": sealed.len() } })
+            json!({ "type": 2, "image_item": { "media": media, "mid_size": sealed_len } })
         } else {
             json!({ "type": 4, "file_item": { "media": media, "file_name": wechat_media::clean_name(name, "file"), "len": bytes.len().to_string() } })
         };
+        if !authorized() { return Ok(()); }
         self.send_item(to, item, context_token).await?;
         Ok(())
     }
 
     /// The typing ticket for a user.
-    pub async fn typing_ticket(&self, user: &str, context_token: &str) -> Option<String> {
-        let answer = self.bot("/ilink/bot/getconfig", json!({ "ilink_user_id": user, "context_token": context_token }), CALL_TIMEOUT).await.ok()?;
-        answer.get("typing_ticket").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string)
+    pub async fn typing_ticket(&self, user: &str, context_token: &str) -> Result<Option<String>, ApiError> {
+        let answer = self.bot("/ilink/bot/getconfig", json!({ "ilink_user_id": user, "context_token": context_token }), CALL_TIMEOUT).await?;
+        Ok(answer.get("typing_ticket").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string))
     }
 
     /// `sendtyping`: `status` 1 types, 2 cancels.
-    pub async fn send_typing(&self, user: &str, ticket: &str, status: u8) {
-        let _ = self.bot("/ilink/bot/sendtyping", json!({ "ilink_user_id": user, "typing_ticket": ticket, "status": status }), CALL_TIMEOUT).await;
+    pub async fn send_typing(&self, user: &str, ticket: &str, status: u8) -> Result<(), ApiError> {
+        self.bot("/ilink/bot/sendtyping", json!({ "ilink_user_id": user, "typing_ticket": ticket, "status": status }), CALL_TIMEOUT).await.map(|_| ())
     }
 
     /// The binding's QR code: `(qrcode, qrcode_img_content)`. No token, no `base_info`.
@@ -394,7 +430,7 @@ fn without_url(err: &reqwest::Error) -> String {
 // Binding (`ragon chat wechat setup`)
 
 /// What setup says and asks, so a test can drive it.
-pub trait SetupIo {
+pub trait SetupIo: Send {
     fn say(&mut self, text: &str);
     /// A line of input after `prompt`; None at the end of input.
     fn ask(&mut self, prompt: &str, secret: bool) -> Option<String>;
@@ -539,6 +575,10 @@ pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
     let mut out = Vec::new();
     for message in response.get("msgs").and_then(Value::as_array).into_iter().flatten() {
         if message.get("message_type").and_then(Value::as_i64) != Some(1) {
+            continue;
+        }
+        // KW-5: iLink delivers direct messages only; anything that names a group is dropped unread.
+        if crate::groups::is_group_shaped(message) {
             continue;
         }
         let from = message.get("from_user_id").and_then(Value::as_str).unwrap_or_default();
@@ -692,7 +732,8 @@ pub enum Step {
 }
 
 impl Poller {
-    pub fn new(api: IlinkApi, config: &WechatConfig, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, shared: SharedRef) -> Poller {
+    pub fn new(mut api: IlinkApi, config: &WechatConfig, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, shared: SharedRef) -> Poller {
+        api.consent = Some(config.consented);
         Poller {
             api,
             dir,
@@ -714,16 +755,6 @@ impl Poller {
         self
     }
 
-    /// The identities that may talk: the bound ones on a node with accounts, `wechat.json`'s
-    /// `users` otherwise. Read at every message, so `wechat remove` takes effect at once.
-    fn paired(&self) -> Vec<String> {
-        if self.accounts {
-            crate::bindings::Bindings::load(&self.dir).identities("wechat")
-        } else {
-            WechatConfig::load_unchecked(&self.dir).map(|config| config.users).unwrap_or_default()
-        }
-    }
-
     pub async fn run(mut self) {
         loop {
             match self.step().await {
@@ -736,7 +767,7 @@ impl Poller {
 
     /// One round: honours a pause, polls once, handles the answer, keeps the cursor.
     pub async fn step(&mut self) -> Step {
-        if WechatConfig::load_unchecked(&self.dir).is_none() {
+        if self.api.active(&self.dir).is_none() {
             return Step::Stop;
         }
         let state = WechatState::load(&self.dir);
@@ -744,9 +775,12 @@ impl Poller {
         if state.paused_until > now {
             return Step::Again(Duration::from_secs((state.paused_until - now).min(60)));
         }
-        match self.api.get_updates(&state.cursor).await {
+        let response = self.api.get_updates(&state.cursor).await;
+        if self.api.active(&self.dir).is_none() { return Step::Stop; }
+        match response {
             Ok(response) => {
                 self.backoff = Duration::from_secs(1);
+                if paused(&self.dir) { return Step::Again(Duration::from_secs(60)); }
                 for message in parse_updates(&response, &self.bot_id) {
                     self.handle(message).await;
                 }
@@ -755,6 +789,7 @@ impl Poller {
                 let cursor = response.get("get_updates_buf").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
                 WechatState::update(&self.dir, |state| {
                     state.version_refused = false;
+                    if state.paused_until > store::now_secs() { return; }
                     state.paused_until = 0;
                     if let Some(cursor) = cursor {
                         state.cursor = cursor;
@@ -764,7 +799,7 @@ impl Poller {
             }
             Err(err) if err.is_pause() => {
                 let until = store::now_secs() + PAUSE_SECS;
-                WechatState::update(&self.dir, |state| state.paused_until = until);
+                WechatState::update(&self.dir, |state| state.paused_until = state.paused_until.max(until));
                 eprintln!("ragon chat: WeChat paused the session for one hour; the bridge resumes at {}.", until_text(until));
                 Step::Again(Duration::from_secs(60))
             }
@@ -780,8 +815,12 @@ impl Poller {
         }
     }
 
-    async fn reply(&self, to: &str, context: &str, text: &str) {
-        let _ = self.api.send_text(to, text, context).await;
+    async fn reply(&self, to: &str, context: &str, text: &str, pairing_hint: bool) {
+        let Some(config) = self.api.active(&self.dir) else { return };
+        let may_pair = pairing_hint && self.accounts && config.binder == to && config.users.iter().any(|id| id == to);
+        if paused(&self.dir) || (!may_pair && !self.api.authorized(&self.dir, to, self.accounts)) { return; }
+        let result = self.api.send_text(to, text, context).await;
+        let _ = self.api.record_pause(&self.dir, result);
     }
 
     fn lang(&self, text: &str) -> Lang {
@@ -799,11 +838,12 @@ impl Poller {
                 self.seen.pop_front();
             }
         }
-        let paired = self.paired();
-        if !paired.contains(&message.from) {
+        let Some(config) = self.api.active(&self.dir) else { return };
+        if paused(&self.dir) { return; }
+        if !self.api.authorized(&self.dir, &message.from, self.accounts) {
             // iLink delivers only the binder's direct messages, but the check stays. Anyone else is
             // ignored without an answer; the binder of an accounts node may redeem a pairing code.
-            if self.accounts && message.from == self.binder {
+            if self.accounts && message.from == self.binder && (config.users.contains(&message.from) || crate::bindings::looks_like_code(message.text.trim())) {
                 self.unpaired(&message).await;
             }
             return;
@@ -813,7 +853,11 @@ impl Poller {
             // Without the conversation's token there is nothing to answer into.
             return;
         };
-        lock(&self.shared).contexts.insert(chat.clone(), context.clone());
+        {
+            let mut shared = lock(&self.shared);
+            if shared.contexts.len() >= 4096 && !shared.contexts.contains_key(&chat) { return; }
+            shared.contexts.insert(chat.clone(), context.clone());
+        }
         let text = message.text.trim().to_string();
         if !text.is_empty() {
             let lang = self.lang(&text);
@@ -824,7 +868,7 @@ impl Poller {
             // A message that carried items never answers an approval, whether or not the items
             // arrived: its caption goes to the hub as the question.
             // (`Inbound::Media` with no attachments is a plain question: no approval reading, no command.)
-            if !attachments.is_empty() || !text.is_empty() {
+            if self.api.authorized(&self.dir, &message.from, self.accounts) && (!attachments.is_empty() || !text.is_empty()) {
                 let _ = self.hub.send(Inbound::Media { chat, text, attachments, dropped: Vec::new() });
             }
             return;
@@ -839,7 +883,7 @@ impl Poller {
             Reading::Answer { approval, choice } => {
                 let _ = self.hub.send(Inbound::Answer { chat, approval, choice });
             }
-            Reading::Refused => self.reply(&message.from, &context, &render(&Line::NothingPending, self.lang(&text))).await,
+            Reading::Refused => self.reply(&message.from, &context, &render(&Line::NothingPending, self.lang(&text)), false).await,
         }
     }
 
@@ -850,6 +894,7 @@ impl Poller {
         let lang = if text.is_empty() { self.language.or_else(|| lock(&self.shared).langs.get(chat).copied()).unwrap_or(Lang::En) } else { self.lang(text) };
         let (mut got, mut too_big, mut lost) = (Vec::new(), false, message.lost);
         for item in &message.media {
+            if !self.api.authorized(&self.dir, &message.from, self.accounts) { break; }
             match self.api.download_media(item).await {
                 Ok(bytes) => {
                     let (name, mime) = wechat_media::describe(item, &bytes);
@@ -863,13 +908,13 @@ impl Poller {
             }
         }
         if too_big {
-            self.reply(&message.from, context, &render(&Line::TooBig, lang)).await;
+            self.reply(&message.from, context, &render(&Line::TooBig, lang), false).await;
         }
         if message.dropped {
-            self.reply(&message.from, context, &render(&Line::CantTake, lang)).await;
+            self.reply(&message.from, context, &render(&Line::CantTake, lang), false).await;
         }
         if lost > 0 {
-            self.reply(&message.from, context, &render(&Line::NotReceived, lang)).await;
+            self.reply(&message.from, context, &render(&Line::NotReceived, lang), false).await;
         }
         got
     }
@@ -883,15 +928,15 @@ impl Poller {
             match crate::bindings::pair(&self.dir, &home, "wechat", text, &message.from, &chat_key(&message.from)).await {
                 Ok((_, line)) => {
                     self.wrong_codes = 0;
-                    self.reply(&message.from, &context, &line).await;
+                    self.reply(&message.from, &context, &line, false).await;
                 }
                 Err(_) => {
                     self.wrong_codes += 1;
-                    self.reply(&message.from, &context, &render(&Line::NotPaired, self.lang(text))).await;
+                    self.reply(&message.from, &context, &render(&Line::NotPaired, self.lang(text)), true).await;
                 }
             }
         } else if crate::bindings::hint_due(&self.dir, &chat_key(&message.from), store::now_secs()) {
-            self.reply(&message.from, &context, &render(&Line::NotPaired, self.lang(text))).await;
+            self.reply(&message.from, &context, &render(&Line::NotPaired, self.lang(text)), true).await;
         }
     }
 }
@@ -937,13 +982,20 @@ pub struct Renderer {
     language: Option<Lang>,
     typing: HashMap<String, tokio::task::JoinHandle<()>>,
     typing_every: Duration,
-    /// Chats whose running turn has had its one "working…" message (KW-3: no edit call).
     working: std::collections::HashSet<String>,
+    accounts: bool,
 }
 
 impl Renderer {
-    pub fn new(api: IlinkApi, dir: PathBuf, shared: SharedRef) -> Renderer {
-        Renderer { api, dir, shared, language: None, typing: HashMap::new(), typing_every: TYPING_EVERY, working: std::collections::HashSet::new() }
+    pub fn new(mut api: IlinkApi, dir: PathBuf, shared: SharedRef) -> Renderer {
+        api.consent = WechatConfig::load_unchecked(&dir).map(|config| config.consented);
+        Renderer { api, dir, shared, language: None, typing: HashMap::new(), typing_every: TYPING_EVERY, working: Default::default(), accounts: false }
+    }
+
+    #[must_use]
+    pub fn with_accounts(mut self, accounts: bool) -> Self {
+        self.accounts = accounts;
+        self
     }
 
     #[must_use]
@@ -981,13 +1033,10 @@ impl Renderer {
             return;
         }
         for part in crate::render::split(text, MESSAGE_LIMIT) {
-            match self.api.send_text(user, &part, &context).await {
+            if !self.api.authorized(&self.dir, user, self.accounts) { return; }
+            match self.api.record_pause(&self.dir, self.api.send_text(user, &part, &context).await) {
                 Ok(()) => {}
                 Err(err) => {
-                    if err.is_pause() {
-                        let until = store::now_secs() + PAUSE_SECS;
-                        WechatState::update(&self.dir, |state| state.paused_until = until);
-                    }
                     eprintln!("ragon chat: WeChat: could not send ({err})");
                     return;
                 }
@@ -1007,18 +1056,16 @@ impl Renderer {
             return;
         }
         let lang = self.language.or_else(|| lock(&self.shared).langs.get(chat).copied()).unwrap_or(Lang::En);
-        match self.api.send_media(user, name, bytes, &context).await {
+        match self.api.send_media(user, name, bytes, &context, || self.api.authorized(&self.dir, user, self.accounts)).await {
             Ok(()) => {}
             Err(MediaError::TooBig) => self.send(chat, &render(&Line::TooBig, lang)).await,
             Err(MediaError::Api(err)) => {
                 if err.is_pause() {
-                    let until = store::now_secs() + PAUSE_SECS;
-                    WechatState::update(&self.dir, |state| state.paused_until = until);
+                    let _ = self.api.record_pause(&self.dir, Err::<(), _>(err));
+                    return;
                 }
                 eprintln!("ragon chat: WeChat: could not send a file ({err})");
-                if !err.is_pause() {
-                    self.send(chat, &render(&Line::NotSent, lang)).await;
-                }
+                self.send(chat, &render(&Line::NotSent, lang)).await;
             }
         }
     }
@@ -1029,16 +1076,17 @@ impl Renderer {
         }
         let (Some(user), Some(context)) = (target(chat).map(str::to_string), self.context(chat)) else { return };
         let (api, every, dir) = (self.api.clone(), self.typing_every, self.dir.clone());
+        let accounts = self.accounts;
         let task = tokio::spawn(async move {
-            if paused(&dir) {
+            if !api.authorized(&dir, &user, accounts) {
                 return;
             }
-            let Some(ticket) = api.typing_ticket(&user, &context).await else { return };
+            let Ok(Some(ticket)) = api.record_pause(&dir, api.typing_ticket(&user, &context).await) else { return };
             loop {
-                if paused(&dir) {
+                if !api.authorized(&dir, &user, accounts) {
                     return;
                 }
-                api.send_typing(&user, &ticket, 1).await;
+                if api.record_pause(&dir, api.send_typing(&user, &ticket, 1).await).is_err() { return; }
                 tokio::time::sleep(every).await;
             }
         });
@@ -1053,6 +1101,13 @@ impl Renderer {
 
     pub async fn render(&mut self, out: Outbound) {
         let chat = out.chat().to_string();
+        if !target(&chat).is_some_and(|user| self.api.authorized(&self.dir, user, self.accounts)) {
+            self.stop_typing(&chat);
+            let mut shared = lock(&self.shared);
+            shared.contexts.remove(&chat);
+            shared.approvals.remove(&chat);
+            return;
+        }
         match out {
             Outbound::Draft { .. } => {
                 self.start_typing(&chat);
@@ -1068,7 +1123,7 @@ impl Renderer {
             }
             Outbound::Notice { text, .. } => {
                 // `/help` is the hub's list; here it also says what this messenger takes (KW-1).
-                let help = text == crate::hub::HELP;
+                let help = text.starts_with(crate::hub::HELP);
                 self.send(&chat, &text).await;
                 if help {
                     let lang = self.language.or_else(|| lock(&self.shared).langs.get(&chat).copied()).unwrap_or(Lang::En);
@@ -1078,7 +1133,7 @@ impl Renderer {
             // Repository work happens in the app; nothing about a repository goes to Tencent.
             Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.").await,
             Outbound::Approval { id, text, options, .. } => {
-                let code = self.new_code(&chat);
+                let Some(code) = self.new_code(&chat) else { return };
                 {
                     let mut shared = lock(&self.shared);
                     shared.approvals.entry(chat.clone()).or_default().push(Open { nonce: id, code: code.clone(), options: options.len() });
@@ -1098,6 +1153,7 @@ impl Renderer {
                 }
                 self.send(&chat, &outcome).await;
             }
+            Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { .. } => {}
             Outbound::File { name, bytes, .. } => self.send_file(&chat, &name, &bytes).await,
             Outbound::TurnEnded { .. } => {
@@ -1108,15 +1164,13 @@ impl Renderer {
     }
 
     /// A four-digit code no open approval of the chat has.
-    fn new_code(&self, chat: &str) -> String {
+    fn new_code(&self, chat: &str) -> Option<String> {
         let shared = lock(&self.shared);
         let taken: Vec<&str> = shared.approvals.get(chat).map(|list| list.iter().map(|open| open.code.as_str()).collect()).unwrap_or_default();
-        loop {
-            let code = format!("{:04}", random_u64() % 10_000);
-            if !taken.contains(&code.as_str()) {
-                return code;
-            }
-        }
+        if taken.len() >= 64 { return None; }
+        let start = random_u64() % 10_000;
+        (0..=taken.len() as u64).map(|offset| format!("{:04}", (start + offset) % 10_000))
+            .find(|code| !taken.contains(&code.as_str()))
     }
 }
 
@@ -1131,7 +1185,7 @@ pub fn start(
 ) -> String {
     let api = IlinkApi::new(&config.baseurl, &config.bot_token);
     let shared: SharedRef = Arc::default();
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_language(language).run(outbound));
+    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_accounts(accounts).with_language(language).run(outbound));
     let mut poller = Poller::new(api, config, dir, hub, shared).with_accounts(accounts);
     poller.language = language;
     tokio::spawn(poller.run());
@@ -1141,6 +1195,13 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn revoked_media_does_not_request_an_upload_slot() {
+        // Any attempted slot request would fail URL parsing.
+        let api = IlinkApi::new("", "unused");
+        assert!(api.send_media("recipient", "file", b"bytes", "context", || false).await.is_ok());
+    }
 
     #[test]
     fn only_tencents_names_get_the_token() {

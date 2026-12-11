@@ -23,6 +23,7 @@ from dreamference.remote import (
     RemoteSettings,
     RemoteTunnel,
 )
+from dreamference.remote.hooks_certificate import JOURNAL
 from dreamference.remote.remote_settings import HOOKS_ACCOUNT_ID
 
 BOX = "remote.example.org"
@@ -567,3 +568,135 @@ def test_the_renewal_timer_is_installed_by_on_and_kept_while_the_name_is_on(worl
     finally:
         monkey.undo()
     assert "off" not in world.timer, "the hooks certificate still needs the daily timer"
+
+
+@pytest.mark.parametrize("failure", ["lego", "tunnel"])
+def test_failed_setup_restores_only_displaced_records_on_retry(world, failure):
+    original = {
+        "type": "A",
+        "name": HOOKS,
+        "content": world.records[0]["content"],
+        "proxied": True,
+        "comment": "before",
+    }
+    caa = {
+        "type": "CAA",
+        "name": HOOKS,
+        "data": {"flags": 0, "tag": "issue", "value": "example.org"},
+    }
+    unrelated = {"type": "AAAA", "name": HOOKS, "content": "later-address"}
+    world.add(original)
+    world.add(caa)
+    world.fail.add(failure)
+    assert RemoteHooks.on() == 1
+    world.add(unrelated)
+    world.fail.clear()
+    assert RemoteHooks.off() == 0
+    restored = [
+        {k: v for k, v in r.items() if k != "id"} for r in world.records if r["name"] == HOOKS
+    ]
+    assert len(restored) == 3 and all(record in restored for record in (original, caa, unrelated))
+    assert not list(RemotePublicCertificate.folder().glob(f"certificates/{HOOKS}.*"))
+
+
+def test_pending_cleanup_cannot_reenable_the_listener(world):
+    assert RemoteHooks.on() == 0
+    world.cloudflare_delete_fails = True
+    assert RemoteHooks.off() == 1
+    assert not RemoteHooks.renew(_record())
+    assert not RemoteSettings.path("hooks_secret").exists()
+
+
+def test_linked_path_secret_is_replaced_without_changing_the_target(world, tmp_path):
+    target = tmp_path / "original"
+    target.write_text("x" * 43)
+    target.chmod(0o644)
+    RemoteSettings.path("hooks_secret").symlink_to(target)
+    assert RemoteHooks.on() == 0
+    assert RemoteSettings.read_private("hooks_secret") != target.read_text()
+    assert target.stat().st_mode & 0o777 == 0o644
+
+
+def test_overflowing_dns_response_fails_before_changes(monkeypatch):
+    from dreamference.remote.hooks_certificate import HooksCertificate
+
+    class Stream(io.BytesIO):
+        status = 200
+
+    # Exercise the actual transport against an unknown-length response.
+    monkeypatch.setattr(RemotePublicCertificate, "token", lambda: "test")
+    limit = HooksCertificate.dns_response_limit
+    stream = Stream(b" " * (limit + 1) + b'{"result":[{"id":"zone"}]}')
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: stream)
+    assert HooksCertificate._cloudflare("GET", "/zones?name=example.test")[0] == 0
+
+
+# -- KW6-R5: a setup rerun keeps an on hooks name -----------------------------------------------------
+
+
+def test_a_setup_rerun_on_the_same_box_carries_the_hooks_name_and_another_box_does_not():
+    old = {"dns_name": BOX, "hooks_name": HOOKS, "public_certificate": True, "relay_name": RELAY}
+    assert RemoteAccess._carried(old, BOX)["hooks_name"] == HOOKS
+    assert RemoteAccess._carried(old, BOX)["relay_name"] == RELAY
+    assert "hooks_name" not in RemoteAccess._carried(old, "other.example.org")
+    assert RemoteAccess._carried(None, BOX) == {}
+    assert RemoteAccess._carried({"dns_name": BOX}, BOX) == {}
+
+
+def test_a_setup_rerun_keeps_the_cleanup_journal_so_hooks_off_still_restores_the_records(world):
+    original = {
+        "type": "A",
+        "name": HOOKS,
+        "content": world.records[0]["content"],
+        "proxied": True,
+        "comment": "before",
+    }
+    caa = {"type": "CAA", "name": HOOKS, "data": {"flags": 0, "tag": "issue", "value": "example.org"}}
+    world.add(original)
+    world.add(caa)
+    assert RemoteHooks.on() == 0
+    old = _record()
+    assert old.get(JOURNAL) and old.get("hooks_name") == HOOKS
+    # What a same-box rerun writes: the base record plus what `_carried` keeps.
+    RemoteSettings.write({"dns_name": BOX, "ssh": "the-box", **RemoteAccess._carried(old, BOX)})
+    assert _record().get(JOURNAL) == old[JOURNAL]
+    assert RemoteHooks.off() == 0
+    restored = [{k: v for k, v in r.items() if k != "id"} for r in world.records if r["name"] == HOOKS]
+    assert original in restored and caa in restored
+
+
+def test_the_cleanup_journal_is_carried_even_when_the_box_changed():
+    old = {"dns_name": BOX, "hooks_name": HOOKS, "hooks_cleanup": {"name": HOOKS, "marker": "m"}}
+    carried = RemoteAccess._carried(old, "other.example.org")
+    assert carried == {"hooks_cleanup": {"name": HOOKS, "marker": "m"}}
+
+
+def test_reopen_gives_the_redeployed_box_and_tunnel_the_hooks_rule_again(world):
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    world.uploads.clear()
+    assert RemoteHooks.reopen(_record()) is True
+    assert world.events == ["box:upload", "box:script", "tunnel:hooks"]
+    assert HOOKS in world.uploads[-1]["haproxy.cfg"].decode()
+    # --box-only starts nothing on the node: the box only.
+    world.events.clear()
+    assert RemoteHooks.reopen(_record(), tunnel=False) is True
+    assert world.events == ["box:upload", "box:script"]
+
+
+def test_reopen_with_no_name_on_changes_nothing_and_a_refusing_box_leaves_it_closed(world, capsys):
+    assert RemoteHooks.reopen(_record()) is True and world.events == []
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    world.fail.add("box")
+    assert RemoteHooks.reopen(_record()) is False
+    assert "tunnel:hooks" not in world.events, "the tunnel's second port is not opened without the box's rule"
+    assert "stays closed" in capsys.readouterr().out
+
+
+def test_the_setup_stage_reopens_only_for_a_recorded_name(world):
+    assert RemoteAccess._stage_hooks({}) is True and world.events == []
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    assert RemoteAccess._stage_hooks({}) is True
+    assert world.events == ["box:upload", "box:script", "tunnel:hooks"]

@@ -214,6 +214,7 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     hub.add_adapter("discord", dc_tx);
     let (kk_tx, kakao) = mpsc::unbounded_channel();
     hub.add_adapter("kakao", kk_tx);
+    hub.enable_message_log();
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
@@ -1640,4 +1641,41 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
         assert!(!matches!(&out, Outbound::Message { markdown, .. } if markdown.contains("ragon://automations/")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
+}
+
+#[tokio::test]
+async fn kw6_the_logged_bridges_leave_a_record_of_each_message_in_and_out_and_telegram_does_not() {
+    use ragon_chat::msglog::{Log, Reader};
+    let mut rig = rig("kw6", default_script(), false, |_| {});
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.kakao).await, Outbound::Notice { .. }));
+    rig.inbound.send(text(CHAT, "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.telegram).await, Outbound::Notice { .. }));
+    settle().await;
+    let records = Log::open(&rig.dir).read(&Reader::admin(Some("admin")).unwrap(), ragon_chat::store::now_secs());
+    let shape: Vec<(&str, &str, &str)> = records.iter().map(|r| (r.direction.as_str(), r.chat.as_str(), r.sender.as_str())).collect();
+    assert_eq!(shape, vec![("in", "kakao:alice", "alice"), ("out", "kakao:alice", "ragon")], "{records:?}");
+    assert_eq!(records[0].text, "/help");
+    assert!(records.iter().all(|r| r.time > 0));
+    assert!(!records.iter().any(|r| r.chat.starts_with("telegram")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(Log::path(&rig.dir)).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[tokio::test]
+async fn kw5_help_on_kakao_and_wechat_says_there_are_no_groups_in_the_users_language() {
+    let mut rig = rig("kw5help", default_script(), false, |_| {});
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    match next_settled(&mut rig.kakao).await {
+        Outbound::Notice { text, .. } => assert!(text.contains("Group chats do not work with this messenger"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+    rig.inbound.send(text(CHAT, "/help")).unwrap();
+    match next_settled(&mut rig.telegram).await {
+        Outbound::Notice { text, .. } => assert!(!text.contains("Group chats do not work"), "Telegram has groups"),
+        other => panic!("{other:?}"),
+    }
 }

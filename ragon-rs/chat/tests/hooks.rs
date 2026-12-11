@@ -15,17 +15,24 @@ use tokio_rustls::TlsConnector;
 
 const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+fn scratch(tag: &str) -> tempfile::TempDir {
+    let held = tempfile::Builder::new().prefix(tag).tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(held.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
+    held
 }
-fn scratch(tag: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-hooks-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    Scratch(dir)
+
+#[test]
+fn same_tag_hooks_fixtures_have_separate_storage() {
+    let first = scratch("same-hooks");
+    std::fs::write(first.path().join("marker"), b"keep").unwrap();
+    let second = scratch("same-hooks");
+    assert_ne!(first.path(), second.path());
+    drop(second);
+    assert_eq!(std::fs::read(first.path().join("marker")).unwrap(), b"keep");
 }
 
 fn write_cert(dir: &Path) -> Vec<u8> {
@@ -99,7 +106,7 @@ const FIXED_404: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnec
 async fn the_right_path_reaches_the_handler_with_the_exact_body() {
     let dir = scratch("ok");
     let (handler, calls, seen) = counting();
-    let hooks = serve(&dir.0, handler).await;
+    let hooks = serve(dir.path(), handler).await;
     assert!(hooks.address.ip().is_loopback());
     let (reply, _) = exchange(hooks.address, &post(&right(), b"{\"a\":1}")).await;
     let text = String::from_utf8(reply).unwrap();
@@ -113,7 +120,7 @@ async fn the_right_path_reaches_the_handler_with_the_exact_body() {
 async fn anything_else_gets_the_same_fixed_404_and_no_handler_call() {
     let dir = scratch("404");
     let (handler, calls, _) = counting();
-    let hooks = serve(&dir.0, handler).await;
+    let hooks = serve(dir.path(), handler).await;
     let wrong_secret = format!("/kakao/{}", SECRET.replace('A', "B"));
     let truncated = format!("/kakao/{}", &SECRET[..SECRET.len() - 1]);
     let longer = format!("/kakao/{SECRET}x");
@@ -156,7 +163,7 @@ async fn anything_else_gets_the_same_fixed_404_and_no_handler_call() {
 async fn the_body_cap_counts_bytes_not_promises() {
     let dir = scratch("cap");
     let (handler, calls, seen) = counting();
-    let hooks = serve(&dir.0, handler).await;
+    let hooks = serve(dir.path(), handler).await;
     let at_cap = vec![b' '; hooks::MAX_BODY];
     let (reply, _) = exchange(hooks.address, &post(&right(), &at_cap)).await;
     assert!(reply.starts_with(b"HTTP/1.1 200"));
@@ -181,7 +188,7 @@ async fn the_body_cap_counts_bytes_not_promises() {
 async fn a_slow_client_and_a_hung_handler_are_cut_at_the_deadline() {
     let dir = scratch("slow");
     let (handler, calls, _) = counting();
-    let hooks = serve(&dir.0, handler).await;
+    let hooks = serve(dir.path(), handler).await;
     // Half a head, then silence: closed by the deadline, handler untouched.
     let started = Instant::now();
     let (reply, _) = exchange(hooks.address, b"POST /kakao/").await;
@@ -198,7 +205,7 @@ async fn a_slow_client_and_a_hung_handler_are_cut_at_the_deadline() {
     // A handler that never returns: the fixed 404 arrives inside the deadline.
     let hung: Handler = Arc::new(|_| Box::pin(std::future::pending()));
     let dir2 = scratch("hung");
-    let hooks2 = serve(&dir2.0, hung).await;
+    let hooks2 = serve(dir2.path(), hung).await;
     let started = Instant::now();
     let (reply, _) = exchange(hooks2.address, &post(&right(), b"{}")).await;
     assert_eq!(reply, FIXED_404);
@@ -208,7 +215,7 @@ async fn a_slow_client_and_a_hung_handler_are_cut_at_the_deadline() {
 #[tokio::test]
 async fn the_default_handler_refuses_even_the_right_path_and_plain_tcp_is_closed() {
     let dir = scratch("refuse");
-    let hooks = serve(&dir.0, hooks::refuse_all()).await;
+    let hooks = serve(dir.path(), hooks::refuse_all()).await;
     let (reply, _) = exchange(hooks.address, &post(&right(), b"{}")).await;
     assert_eq!(reply, FIXED_404);
     let mut plain = TcpStream::connect(hooks.address).await.unwrap();
@@ -222,16 +229,16 @@ async fn the_default_handler_refuses_even_the_right_path_and_plain_tcp_is_closed
 async fn a_renewed_certificate_is_served_without_a_restart() {
     let dir = scratch("reload");
     let (handler, _, _) = counting();
-    let hooks = serve(&dir.0, handler).await;
+    let hooks = serve(dir.path(), handler).await;
     let (_, first) = exchange(hooks.address, &post(&right(), b"{}")).await;
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let renewed = write_cert(&dir.0);
+    let renewed = write_cert(dir.path());
     assert_ne!(first, renewed);
     let (_, second) = exchange(hooks.address, &post(&right(), b"{}")).await;
     assert_eq!(second, renewed);
     // A half-written renewal keeps the last good certificate.
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    std::fs::write(dir.0.join(hooks::CERT_FILE), "-----BEGIN CERT").unwrap();
+    std::fs::write(dir.path().join(hooks::CERT_FILE), "-----BEGIN CERT").unwrap();
     let (_, third) = exchange(hooks.address, &post(&right(), b"{}")).await;
     assert_eq!(third, renewed);
 }
@@ -246,9 +253,9 @@ fn the_config_never_prints_its_secret() {
 #[tokio::test]
 async fn nothing_binds_without_a_loadable_certificate() {
     let dir = scratch("nocert");
-    std::fs::write(dir.0.join(hooks::CERT_FILE), "nope").unwrap();
-    std::fs::write(dir.0.join(hooks::KEY_FILE), "nope").unwrap();
-    let config = HooksConfig::new(0, dir.0.join(hooks::CERT_FILE), dir.0.join(hooks::KEY_FILE), SECRET).unwrap();
+    std::fs::write(dir.path().join(hooks::CERT_FILE), "nope").unwrap();
+    std::fs::write(dir.path().join(hooks::KEY_FILE), "nope").unwrap();
+    let config = HooksConfig::new(0, dir.path().join(hooks::CERT_FILE), dir.path().join(hooks::KEY_FILE), SECRET).unwrap();
     assert!(hooks::start(config, hooks::refuse_all()).await.is_err());
 }
 
@@ -257,40 +264,48 @@ async fn nothing_binds_without_a_loadable_certificate() {
 fn the_listener_is_configured_only_by_a_complete_private_setup() {
     use std::os::unix::fs::PermissionsExt;
     let home = scratch("load");
-    let folder = hooks::folder(&home.0);
+    let folder = hooks::folder(home.path());
     std::fs::create_dir_all(&folder).unwrap();
-    assert!(HooksConfig::load(&home.0).is_none(), "nothing present");
+    assert!(HooksConfig::load(home.path()).is_none(), "nothing present");
     let settings = |text: &str| std::fs::write(folder.join(hooks::SETTINGS_FILE), text).unwrap();
     settings(r#"{"enabled":true,"port":3110}"#);
     write_cert(&folder);
     let secret = folder.join(hooks::SECRET_FILE);
     std::fs::write(&secret, format!("{SECRET}\n")).unwrap();
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(HooksConfig::load(&home.0).is_none(), "a secret others can read");
+    assert!(HooksConfig::load(home.path()).is_none(), "a secret others can read");
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(HooksConfig::load(&home.0).is_some(), "complete");
-    assert_eq!(HooksConfig::load(&home.0).unwrap().name, None, "no name written");
+    assert!(HooksConfig::load(home.path()).is_some(), "complete");
+    assert_eq!(HooksConfig::load(home.path()).unwrap().name, None, "no name written");
     settings(r#"{"enabled":true,"port":3110,"name":"Hooks.Example.org"}"#);
-    assert_eq!(HooksConfig::load(&home.0).unwrap().name.as_deref(), Some("hooks.example.org"));
+    assert_eq!(HooksConfig::load(home.path()).unwrap().name.as_deref(), Some("hooks.example.org"));
     for bad in ["https://x.test/", "x.test:8443", "a b.test", "nodot"] {
         settings(&format!(r#"{{"enabled":true,"port":3110,"name":"{bad}"}}"#));
-        assert_eq!(HooksConfig::load(&home.0).unwrap().name, None, "{bad}: an odd name is dropped, the listener still runs");
+        assert_eq!(HooksConfig::load(home.path()).unwrap().name, None, "{bad}: an odd name is dropped, the listener still runs");
     }
     settings(r#"{"enabled":true,"port":3110}"#);
+    settings(&format!("{}{}", " ".repeat(4096), r#"{"enabled":true,"port":3110}"#));
+    assert!(HooksConfig::load(home.path()).is_none(), "oversized settings");
+    settings(r#"{"enabled":true,"port":3110}"#);
+    std::fs::rename(&secret, folder.join("private-target")).unwrap();
+    std::os::unix::fs::symlink(folder.join("private-target"), &secret).unwrap();
+    assert!(HooksConfig::load(home.path()).is_none(), "linked secret");
+    std::fs::remove_file(&secret).unwrap();
+    std::fs::rename(folder.join("private-target"), &secret).unwrap();
     for bad in [r#"{"enabled":false,"port":3110}"#, r#"{"port":3110}"#, r#"{"enabled":true}"#, r#"{"enabled":true,"port":80}"#, r#"{"enabled":true,"port":70000}"#, "not json"] {
         settings(bad);
-        assert!(HooksConfig::load(&home.0).is_none(), "{bad}");
+        assert!(HooksConfig::load(home.path()).is_none(), "{bad}");
     }
     settings(r#"{"enabled":true,"port":3110}"#);
     for short in ["", "short", &SECRET[..42], &format!("{SECRET}x"), &SECRET.replace('A', "/")] {
         std::fs::write(&secret, short).unwrap();
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(HooksConfig::load(&home.0).is_none(), "{short:?}");
+        assert!(HooksConfig::load(home.path()).is_none(), "{short:?}");
     }
     std::fs::write(&secret, SECRET).unwrap();
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::remove_file(folder.join(hooks::KEY_FILE)).unwrap();
-    assert!(HooksConfig::load(&home.0).is_none(), "no key");
+    assert!(HooksConfig::load(home.path()).is_none(), "no key");
 }
 
 #[test]
@@ -318,13 +333,13 @@ fn get(path: &str, extra: &str) -> Vec<u8> {
 #[tokio::test]
 async fn the_media_route_serves_a_taken_token_once_and_everything_else_stays_the_same_404() {
     let dir = scratch("media");
-    write_cert(&dir.0);
+    write_cert(dir.path());
     let token = "ab".repeat(32);
     let left = Arc::new(std::sync::Mutex::new(Some(hooks::MediaBody { mime: "image/png", bytes: b"\x89PNG-bytes".to_vec() })));
     let (l, expect) = (left.clone(), token.clone());
     let take: hooks::MediaTake = Arc::new(move |asked| if asked == expect { l.lock().unwrap().take() } else { None });
     let (handler, calls, _) = counting();
-    let config = HooksConfig::new(0, dir.0.join(hooks::CERT_FILE), dir.0.join(hooks::KEY_FILE), SECRET).unwrap();
+    let config = HooksConfig::new(0, dir.path().join(hooks::CERT_FILE), dir.path().join(hooks::KEY_FILE), SECRET).unwrap();
     let hooks = hooks::start_with_media(config, handler, Some(take)).await.unwrap();
     let path = format!("{}{token}", hooks::MEDIA_PREFIX);
     // Refused shapes first: none of them takes the image.
@@ -352,6 +367,114 @@ async fn the_media_route_serves_a_taken_token_once_and_everything_else_stays_the
 async fn without_a_media_store_the_media_path_is_a_404() {
     let dir = scratch("nomedia");
     let (handler, _, _) = counting();
-    let hooks = serve(&dir.0, handler).await;
+    let hooks = serve(dir.path(), handler).await;
     assert_eq!(exchange(hooks.address, &get(&format!("{}{}", hooks::MEDIA_PREFIX, "ab".repeat(32)), "")).await.0, FIXED_404);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_only_serve_stays_up_and_refuses_a_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = scratch("serve");
+    let folder = hooks::folder(home.path());
+    std::fs::create_dir_all(&folder).unwrap();
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let settings = serde_json::json!({"enabled": true, "port": address.port()});
+    std::fs::write(folder.join(hooks::SETTINGS_FILE), settings.to_string()).unwrap();
+    write_cert(&folder);
+    let secret = folder.join(hooks::SECRET_FILE);
+    std::fs::write(&secret, SECRET).unwrap();
+    std::fs::set_permissions(secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let environment = ragon_chat::Environment {
+        home: home.path().to_path_buf(), codex_home: home.path().join("state"),
+        ragon: home.path().join("absent"), accounts: Some(false),
+    };
+    drop(socket);
+    let task = tokio::spawn(async move {
+        ragon_chat::run_cli_with_browse(&["serve".into()], environment, &|_| None).await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while TcpStream::connect(address).await.is_err() {
+            assert!(!task.is_finished(), "serve exited before binding hooks");
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    let (reply, _) = exchange(address, &post("/unknown", b"{}")).await;
+    assert!(reply.starts_with(b"HTTP/1.1 404"));
+    assert!(!task.is_finished());
+    task.abort();
+    let _ = task.await;
+}
+
+// -- KW6-R4: `ragon chat status` checks the public handshake presents the node's current leaf -------
+
+async fn leaf(address: std::net::SocketAddr, cert: PathBuf) -> hooks::Leaf {
+    tokio::task::spawn_blocking(move || hooks::check_leaf(&address.to_string(), "hooks.test", &cert)).await.unwrap()
+}
+
+#[tokio::test]
+async fn kw6_the_handshake_is_current_other_silent_or_has_nothing_to_compare() {
+    let dir = scratch("leaf");
+    let listener = serve(&dir.path(), Arc::new(|_| Box::pin(async { None }))).await;
+    let node_cert = dir.path().join(hooks::CERT_FILE);
+    assert_eq!(leaf(listener.address, node_cert.clone()).await, hooks::Leaf::Current);
+
+    // The node's file says another leaf (a stale or foreign certificate is what the box shows).
+    let other = scratch("leaf-other");
+    write_cert(&other.path());
+    assert_eq!(leaf(listener.address, other.path().join(hooks::CERT_FILE)).await, hooks::Leaf::Other);
+
+    // No certificate on the node: nothing to compare, and that is a failure, not a pass.
+    assert_eq!(leaf(listener.address, dir.path().join("missing.pem")).await, hooks::Leaf::NoCertificate);
+    let empty = dir.path().join("empty.pem");
+    std::fs::write(&empty, "").unwrap();
+    assert_eq!(leaf(listener.address, empty).await, hooks::Leaf::NoCertificate);
+
+    // Nothing listens.
+    listener.stop();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(leaf(listener.address, node_cert).await, hooks::Leaf::NoAnswer);
+}
+
+#[test]
+fn kw6_the_recorded_name_comes_only_from_an_enabled_plain_host_name_and_the_lines_say_which_failure() {
+    let home = scratch("leaf-name");
+    let folder = hooks::folder(&home.path());
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |text: &str| std::fs::write(folder.join(hooks::SETTINGS_FILE), text).unwrap();
+    assert_eq!(hooks::recorded_name(&home.path()), None, "no file");
+    write(r#"{"enabled":true,"name":"hooks.example.org","port":3110}"#);
+    assert_eq!(hooks::recorded_name(&home.path()).as_deref(), Some("hooks.example.org"));
+    write(r#"{"enabled":false,"name":"hooks.example.org"}"#);
+    assert_eq!(hooks::recorded_name(&home.path()), None);
+    for bad in ["", "localhost", "a b.c", "x.y/z", "evil.example.org:1"] {
+        write(&format!(r#"{{"enabled":true,"name":"{bad}"}}"#));
+        assert_eq!(hooks::recorded_name(&home.path()), None, "{bad}");
+    }
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::Current).contains("presents the node's current certificate"));
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::Other).contains("not the node's current one"));
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::NoAnswer).contains("nothing answers"));
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::NoCertificate).contains("no certificate"));
+}
+
+#[test]
+fn scratch_folders_are_exclusive_private_and_never_predictable() {
+    // A predictable path (name + pid) can be pre-created by another local user; the folder must be
+    // new, random and private, and a planted folder at the old name must be left alone.
+    let planted = std::env::temp_dir().join(format!("ragon-chat-hooks-planted-{}", std::process::id()));
+    let _ = std::fs::remove_dir(&planted);
+    std::fs::create_dir(&planted).unwrap();
+    std::fs::write(planted.join("keep"), "x").unwrap();
+    let (a, b) = (scratch("planted"), scratch("planted"));
+    assert_ne!(a.path(), b.path(), "two scratch folders never share a path");
+    assert_ne!(a.path(), planted, "the folder is not the predictable name");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&a.path()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    drop((a, b));
+    assert!(planted.join("keep").exists(), "a planted folder is never deleted");
+    std::fs::remove_dir_all(&planted).unwrap();
 }

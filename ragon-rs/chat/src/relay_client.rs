@@ -27,7 +27,7 @@ pub const CONFIG_FILE: &str = "kakao_relay.json";
 
 /// SR-3's sentence, in the spec's words. Setup shows it, `relay status` repeats it, the docs page
 /// carries it: a test compares all of them to this constant.
-pub const SENTENCE: &str = "The shared relay run by the Ragon project reads your KakaoTalk messages and the answers while it passes them on. It stores none of them. Use your own relay box to keep them from it.";
+pub const SENTENCE: &str = crate::lines::KAKAO_SHARED_DISCLOSURE;
 
 const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
@@ -50,6 +50,14 @@ impl Endpoint {
         let url = chat_text(text, "kakao_relay_url")?;
         let domain = chat_text(text, "kakao_relay_domain")?.to_ascii_lowercase();
         (url.starts_with("wss://") && !domain.is_empty() && domain.contains('.') && !domain.contains('/')).then_some(Self { url, domain })
+    }
+}
+
+pub fn consent_language(config: &str) -> crate::lines::Lang {
+    match chat_text(config, "language").unwrap_or_default().to_ascii_lowercase().as_str() {
+        "ko" => crate::lines::Lang::Ko,
+        "zh" | "zh-cn" => crate::lines::Lang::Zh,
+        _ => crate::lines::Lang::En,
     }
 }
 
@@ -89,10 +97,8 @@ impl ClientConfig {
 
     pub fn load(dir: &Path) -> Option<Self> {
         let path = dir.join(CONFIG_FILE);
-        if !private(&path) {
-            return None;
-        }
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let text = relay::read_settings(&path, 16 * 1024, true).ok()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
         let get = |k: &str| value.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
         let (url, domain) = (get("url")?, get("domain")?);
         let secret = get("secret")?;
@@ -108,20 +114,13 @@ impl ClientConfig {
         relay::write_private(&dir.join(CONFIG_FILE), &text.to_string())
     }
 
-    pub fn remove(dir: &Path) {
-        let _ = std::fs::remove_file(dir.join(CONFIG_FILE));
+    /// Removes the setup; a file that is already gone is success, any other failure is returned.
+    pub fn remove(dir: &Path) -> io::Result<()> {
+        match std::fs::remove_file(dir.join(CONFIG_FILE)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        }
     }
-}
-
-#[cfg(unix)]
-fn private(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).map(|m| m.is_file() && m.mode() & 0o077 == 0).unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn private(path: &Path) -> bool {
-    path.is_file()
 }
 
 /// Verifies the server against `tls`, or the system roots when None.
@@ -174,12 +173,16 @@ impl std::fmt::Display for SetupError {
 /// Turns the shared relay on: shows SR-3's sentence through `say`, asks for the typed reply through
 /// `ask` and goes on only for exactly `yes`; then registers one random name and saves the setup.
 /// `relay_box_configured` (hooks.json present) refuses first. Returns the skill URL.
-pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> Result<String, SetupError> {
+pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, say: &(impl Fn(&str) + ?Sized), ask: &(impl Fn(&str) -> Option<String> + ?Sized)) -> Result<String, SetupError> {
+    setup_in(dir, endpoint, relay_box_configured, tls, crate::lines::Lang::En, say, ask).await
+}
+
+pub async fn setup_in(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, lang: crate::lines::Lang, say: &(impl Fn(&str) + ?Sized), ask: &(impl Fn(&str) -> Option<String> + ?Sized)) -> Result<String, SetupError> {
     if relay_box_configured {
         return Err(SetupError::RelayBoxConfigured);
     }
     let Some(endpoint) = endpoint else { return Err(SetupError::NotOffered) };
-    say(SENTENCE);
+    say(&crate::lines::render(&crate::lines::Line::ConsentKakaoShared, lang));
     if ask("Type yes to use the shared relay: ").as_deref().map(str::trim) != Some("yes") {
         return Err(SetupError::NotConfirmed);
     }
@@ -200,25 +203,41 @@ pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured
         return Err(SetupError::Refused("an unexpected answer".to_string()));
     }
     let config = ClientConfig { endpoint: endpoint.clone(), name: name.to_string(), token: token.to_string(), secret: ragon_web_server::auth::random_hex(24) };
-    config.save(dir).map_err(|e| SetupError::Local(e.to_string()))?;
+    if let Err(err) = config.save(dir) {
+        // The relay has issued the name; without a saved token nothing here can ever use or free it, so
+        // give it back now rather than leave it idle at the relay for 30 days.
+        let _ = release(endpoint, token, tls).await;
+        return Err(SetupError::Local(err.to_string()));
+    }
     Ok(config.skill_url())
 }
 
-/// `ragon chat kakao relay off`: frees the name at the relay (best effort) and always removes the
-/// local setup, so the node stops dialling. Returns whether the relay confirmed the release.
-pub async fn off(dir: &Path, tls: &Tls) -> Option<bool> {
-    let config = ClientConfig::load(dir)?;
-    let released = async {
-        let mut socket = connect(&config.endpoint, relay::RELEASE_PATH, Some(&config.token), tls).await.ok()?;
+/// `ragon chat kakao relay off`: removes the local setup FIRST, so a running node stops its tunnel
+/// and never dials again (fail closed), then frees the name at the relay (best effort). `Ok(None)`:
+/// it was already off; `Ok(Some(released))`: whether the relay confirmed the release; `Err`: the
+/// setup could not be removed, nothing was released and the node may still be connected.
+pub async fn off(dir: &Path, tls: &Tls) -> io::Result<Option<bool>> {
+    let Some(config) = ClientConfig::load(dir) else {
+        // An unreadable or half-written file also counts as on until it is gone.
+        ClientConfig::remove(dir)?;
+        return Ok(None);
+    };
+    ClientConfig::remove(dir)?;
+    let released = release(&config.endpoint, &config.token, tls).await;
+    Ok(Some(released))
+}
+
+/// Asks the relay to free the name `token` belongs to; whether it said it did.
+async fn release(endpoint: &Endpoint, token: &str, tls: &Tls) -> bool {
+    async {
+        let mut socket = connect(endpoint, relay::RELEASE_PATH, Some(token), tls).await.ok()?;
         match tokio::time::timeout(Duration::from_secs(15), socket.next()).await {
             Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Value>(&text).ok()?.get("released").and_then(Value::as_bool),
             _ => None,
         }
     }
     .await
-    .unwrap_or(false);
-    ClientConfig::remove(dir);
-    Some(released)
+    .unwrap_or(false)
 }
 
 /// `ragon chat kakao relay status`: always carries SR-3's sentence.
@@ -242,13 +261,26 @@ impl Drop for Tunnel {
 
 /// Keeps one outbound tunnel to the relay up, with back-off, answering through `handler`.
 pub fn run(config: ClientConfig, handler: Handler, tls: Tls) -> Tunnel {
+    run_watched(None, config, handler, tls)
+}
+
+/// As [`run`], and with `dir` the tunnel follows the setup on disk: it checks before every dial and
+/// every second while connected that the same setup is still there, and ends (closing the live
+/// session and its reconnect loop) as soon as `relay off` removed or changed it, even from another
+/// process.
+pub fn run_watched(dir: Option<std::path::PathBuf>, config: ClientConfig, handler: Handler, tls: Tls) -> Tunnel {
+    let expected = config.clone();
+    let enabled: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || dir.as_ref().is_none_or(|d| ClientConfig::load(d).as_ref() == Some(&expected)));
     Tunnel(tokio::spawn(async move {
         let mut wait = BACKOFF_FIRST;
         loop {
+            if !enabled() {
+                return;
+            }
             match connect(&config.endpoint, relay::TUNNEL_PATH, Some(&config.token), &tls).await {
                 Ok(socket) => {
                     wait = BACKOFF_FIRST;
-                    session(socket, &config, &handler).await;
+                    session(socket, &config, &handler, enabled.clone()).await;
                 }
                 Err(err) => eprintln!("ragon chat: KakaoTalk relay: not connected ({err})"),
             }
@@ -258,24 +290,42 @@ pub fn run(config: ClientConfig, handler: Handler, tls: Tls) -> Tunnel {
     }))
 }
 
-async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, config: &ClientConfig, handler: &Handler) {
+async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, config: &ClientConfig, handler: &Handler, enabled: Arc<dyn Fn() -> bool + Send + Sync>) {
     let expected: Arc<str> = Arc::from(format!("{}{}", hooks::PATH_PREFIX, config.secret));
     let (mut write, mut read) = socket.split();
     let (out, mut outgoing) = tokio::sync::mpsc::channel::<Vec<u8>>(CONCURRENT * 2);
     let permits = Arc::new(Semaphore::new(CONCURRENT));
+    let writer_enabled = enabled.clone();
     let writer = tokio::spawn(async move {
         while let Some(frame) = outgoing.recv().await {
+            let frame = if writer_enabled() { frame } else {
+                let Some((id, _, _)) = relay::decode_frame(&frame) else { break };
+                relay::encode_frame(id, KIND_REFUSE, b"")
+            };
             if write.send(Message::Binary(frame.into())).await.is_err() {
                 break;
             }
         }
     });
     let idle = Duration::from_secs(100);
+    let mut watch = tokio::time::interval(Duration::from_secs(1));
+    let mut heard = tokio::time::Instant::now();
+    let mut tasks = tokio::task::JoinSet::new();
     loop {
-        let message = match tokio::time::timeout(idle, read.next()).await {
-            Ok(Some(Ok(message))) => message,
-            _ => break,
+        let message = tokio::select! {
+            _ = tasks.join_next(), if !tasks.is_empty() => continue,
+            _ = watch.tick() => {
+                if !enabled() || heard.elapsed() > idle {
+                    break;
+                }
+                continue;
+            }
+            message = read.next() => match message {
+                Some(Ok(message)) => message,
+                _ => break,
+            },
         };
+        heard = tokio::time::Instant::now();
         let Message::Binary(bytes) = message else {
             if matches!(message, Message::Close(_)) {
                 break;
@@ -298,12 +348,16 @@ async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::M
             let _ = out.send(relay::encode_frame(id, KIND_REFUSE, b"")).await;
             continue;
         };
-        let (handler, out) = (handler.clone(), out.clone());
-        tokio::spawn(async move {
+        let (handler, out, enabled) = (handler.clone(), out.clone(), enabled.clone());
+        tasks.spawn(async move {
             let _permit = permit;
+            if !enabled() {
+                let _ = out.send(relay::encode_frame(id, KIND_REFUSE, b"")).await;
+                return;
+            }
             let limit = hooks::DEADLINE.saturating_sub(Duration::from_millis(700));
             let frame = match tokio::time::timeout(limit, handler(body)).await {
-                Ok(Some(answer)) => relay::encode_frame(id, KIND_ANSWER, &answer),
+                Ok(Some(answer)) if enabled() && answer.len() <= hooks::MAX_BODY => relay::encode_frame(id, KIND_ANSWER, &answer),
                 _ => relay::encode_frame(id, KIND_REFUSE, b""),
             };
             let _ = out.send(frame).await;
@@ -311,4 +365,3 @@ async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::M
     }
     writer.abort();
 }
-

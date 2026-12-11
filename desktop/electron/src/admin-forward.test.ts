@@ -74,6 +74,18 @@ describe("the forwarder checks in the main process", () => {
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/audit?days=7");
   });
 
+  it("forwards a message-log page as a GET with its cursor, and refuses a page the policy does not allow", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/messageLog", after: 4096, limit: 50 });
+    expect(seen[0].method).toBe("GET");
+    expect(seen[0].url).toBe("https://primary.example:3100/api/admin/messageLog?after=4096&limit=50");
+    expect(seen[0].body).toBeNull();
+    for (const bad of [{ limit: 201 }, { limit: 0 }, { after: -1 }, { after: 1.5 }, { chat: "wechat:u" }]) {
+      await expect(forwarder.forward({ type: "admin/messageLog", ...bad })).rejects.toThrow();
+    }
+    expect(seen).toHaveLength(1);
+  });
+
   it("is not connected without a target, and never sends plain HTTP", async () => {
     const none = new AdminForwarder(async () => null, async () => ({ status: 200, body: "{}" }), async () => CA);
     await expect(none.forward({ type: "admin/nodes" })).rejects.toThrow(/not connected/);
