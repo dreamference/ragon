@@ -198,6 +198,7 @@ impl<'a> MessagePrompts<'a> {
             inner: self,
             bridge,
             answers_only: false,
+            owned_thread: None,
             server: None,
         }
     }
@@ -209,6 +210,7 @@ pub struct TabPrompts<'a> {
     pub bridge: bool,
     /// A messenger group's answers-only link (`policy.json` `answersOnly`).
     pub answers_only: bool,
+    pub owned_thread: Option<String>,
     pub server: Option<&'a crate::server::Server>,
 }
 
@@ -317,6 +319,10 @@ impl PromptSource for TabPrompts<'_> {
         self.bridge
     }
 
+    fn owns_answers_thread(&self, thread_id: &str) -> bool {
+        self.owned_thread.as_deref() == Some(thread_id)
+    }
+
     fn is_answers_only(&self) -> bool {
         self.answers_only
     }
@@ -330,9 +336,74 @@ impl PromptSource for TabPrompts<'_> {
     }
 }
 
+/// Runs the sole external capability of an answers turn. The tool receives one query argument
+/// after the option terminator. It cannot select a command, a URL to fetch, or a result count.
+pub(crate) async fn answer_search(ragon: &Path, params: &serde_json::Value, active: Option<&str>, sealed: bool) -> serde_json::Value {
+    use serde_json::json;
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    let refused = || json!({"success": false, "contentItems": []});
+    let args = &params["arguments"];
+    let Some(query) = args.get("query").and_then(serde_json::Value::as_str) else { return refused() };
+    if sealed || active.is_none() || active != params["turnId"].as_str() || params["tool"] != "ragon_search"
+        || !params["namespace"].is_null() || !args.as_object().is_some_and(|fields| fields.len() == 1)
+        || query.trim().is_empty() || query.len() > 512 || query.chars().any(char::is_control)
+    {
+        return refused();
+    }
+    let program = ragon.with_file_name(format!("ragon-search{}", std::env::consts::EXE_SUFFIX));
+    let search = async {
+        let mut child = tokio::process::Command::new(program)
+            .args(["--json", "-n", "3", "--", query]).stdin(Stdio::null())
+            .stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().ok()?;
+        let mut bytes = Vec::new();
+        child.stdout.take()?.take(16385).read_to_end(&mut bytes).await.ok()?;
+        if bytes.len() > 16384 || !child.wait().await.ok()?.success() {
+            return None;
+        }
+        let result: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let rows = result.get("results")?.as_array()?;
+        (rows.len() <= 3).then(|| json!({"success":true, "contentItems":[{"type":"inputText","text":json!(rows).to_string()}]}))
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(12), search).await.ok().flatten().unwrap_or_else(refused)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scoped_search_requires_a_live_turn_and_open_air_gap() {
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("answer-search");
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("called");
+        let binary = dir.join("ragon-search");
+        std::fs::write(&binary, r#"#!/bin/sh
+[ "$#" = 5 ] && [ "$1" = --json ] && [ "$2" = -n ] && [ "$3" = 3 ] && [ "$4" = -- ] || exit 1
+touch "${0%/*}/called"
+if [ "$5" = large ]; then head -c 17000 /dev/zero; else echo '{"results":[]}'; fi
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let program = dir.join("ragon");
+        let mut params = json!({"tool":"ragon_search","turnId":"turn","arguments":{"query":"example"}});
+        for (active, sealed) in [(None,false), (Some("other"),false), (Some("turn"),true)] {
+            assert_eq!(answer_search(&program, &params, active, sealed).await["success"], false);
+            assert!(!marker.exists());
+        }
+        params["arguments"]["query"] = json!("x".repeat(513));
+        assert_eq!(answer_search(&program, &params, Some("turn"), false).await["success"], false);
+        assert!(!marker.exists());
+        params["arguments"]["query"] = json!("example");
+        assert_eq!(answer_search(&program, &params, Some("turn"), false).await["success"], true);
+        assert!(marker.is_file());
+        params["arguments"]["query"] = json!("large");
+        assert_eq!(answer_search(&program, &params, Some("turn"), false).await["success"], false);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-web-ask-{tag}-{}", std::process::id()));

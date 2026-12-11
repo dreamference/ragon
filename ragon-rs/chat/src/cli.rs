@@ -32,7 +32,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | <messenger> group allow|disallow|list|members ... | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -224,7 +224,7 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     }
     matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
-        (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
+        (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup")) | (Some("telegram" | "discord" | "matrix" | "signal"), Some("group"))
     )
 }
 
@@ -267,6 +267,19 @@ pub async fn run_cli_with_browse(
         return 2;
     }
     let dir = environment.dir();
+    if let (Some(messenger), Some("group")) = (args.first().map(String::as_str), args.get(1).map(String::as_str))
+        && crate::groups::MESSENGERS.contains(&messenger)
+    {
+        let (code, line) = crate::groups::run_command(&dir, messenger, &args[2..]);
+        if code == 0 {
+            if !line.is_empty() {
+                println!("{line}");
+            }
+        } else {
+            eprintln!("{line}");
+        }
+        return code;
+    }
     match args.first().map(String::as_str) {
         Some("serve") => serve(&environment).await,
         Some("start") => start(&environment),
@@ -982,6 +995,7 @@ mod tests {
             (&["serve"], "ragon chat serve"),
             (&["telegram", "setup"], "ragon chat telegram setup"),
             (&["discord", "setup"], "ragon chat discord setup"),
+            (&["telegram", "group", "allow", "-100"], "ragon chat telegram group allow -100"),
         ] {
             let args = words(cmd);
             assert_eq!(
@@ -1034,6 +1048,34 @@ mod tests {
         assert_eq!(run_cli_with_browse(&words(&["telegram", "remove", "42"]), env.clone(), &never_called).await, 1);
         assert_eq!(run_cli_with_browse(&words(&["discord", "remove", "123456789012345678"]), env, &never_called).await, 1);
 
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[tokio::test]
+    async fn the_group_commands_run_through_the_audited_store_on_the_primary() {
+        let scratch = std::env::temp_dir().join(format!("ragon-chat-group-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let env = Environment { codex_home: scratch.join("codex-home"), home: scratch.join("home"), ragon: PathBuf::from("/nonexistent/ragon"), accounts: None };
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let run = async |v: &[&str]| run_cli(&words(v), env.clone()).await;
+        assert_eq!(run(&["telegram", "group", "allow", "-100", "Room"]).await, 0);
+        assert_eq!(run(&["telegram", "group", "members", "add", "-100", "42"]).await, 0);
+        let groups = crate::groups::Groups::load(&env.dir());
+        assert_eq!(groups.role("telegram:-100", "42", false), crate::groups::Role::Member);
+        // Hostile or malformed input is refused and changes nothing.
+        assert_eq!(run(&["telegram", "group", "allow", "bad id"]).await, 2);
+        assert_eq!(run(&["telegram", "group", "bogus"]).await, 2);
+        assert_eq!(run(&["telegram", "group", "members", "add", "-100", "a\nb"]).await, 1);
+        assert_eq!(run(&["telegram", "group", "members", "remove", "-100", "42"]).await, 0);
+        let groups = crate::groups::Groups::load(&env.dir());
+        assert_eq!(groups.role("telegram:-100", "42", false), crate::groups::Role::AnswersOnly);
+        let log = std::fs::read_to_string(env.dir().join("group-admin.log")).unwrap();
+        assert_eq!(log.lines().count(), 3);
+        // An unwritable audit log fails the command with the policy unchanged.
+        std::fs::remove_file(env.dir().join("group-admin.log")).unwrap();
+        std::fs::create_dir(env.dir().join("group-admin.log")).unwrap();
+        assert_eq!(run(&["telegram", "group", "allow", "-200"]).await, 1);
+        assert!(!crate::groups::Groups::load(&env.dir()).is_allowed("telegram:-200"));
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }
