@@ -134,7 +134,6 @@ mv "$run_file.tmp" "$run_file"
                 .env("HOME", dir.path())
                 .env("CODEX_HOME", &codex_home)
                 .env("DREAMFERENCE_VLLM_HOST", format!("http://{address}"))
-                .env("DREAMFERENCE_MODEL_SESSIONS", "3")
                 .env("PATH", "/usr/bin:/bin")
                 .spawn()
                 .unwrap(),
@@ -176,9 +175,7 @@ mv "$run_file.tmp" "$run_file"
             break;
         }
     }
-    // The model check and the session-pool read are two requests; every one gets the deployed
-    // engine's answer, a bare `ok` (docs/dev/models-and-engines.md); the pool of three is the
-    // node's launch configuration, passed in the environment above.
+    // Match the launched engine: health says ok and metrics gives the allocated pool.
     let reply: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
     socket.write_all(reply).unwrap();
     drop(socket);
@@ -191,8 +188,12 @@ mv "$run_file.tmp" "$run_file"
                     extra.set_nonblocking(false).unwrap();
                     extra.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
                     let mut seen = [0u8; 512];
-                    let _ = std::io::Read::read(&mut extra, &mut seen);
-                    let _ = extra.write_all(reply);
+                    let n = std::io::Read::read(&mut extra, &mut seen).unwrap_or(0);
+                    if seen[..n].starts_with(b"GET /metrics ") {
+                        let _ = extra.write_all(&ok_reply(b"ragon:sessions{model_name=\"fixture\"} 3.000000\n"));
+                    } else {
+                        let _ = extra.write_all(reply);
+                    }
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(25)),
             }
@@ -407,18 +408,9 @@ fn ok_reply(body: &[u8]) -> Vec<u8> {
 
 #[cfg(unix)]
 #[test]
-fn the_deployed_engines_ok_health_answer_gives_the_configured_pool_through_the_host_machine() {
-    use ragon_automations_sched::engine::Machine;
-    // The engine's `/health` is `ok` and reports no pool: the node's launch configuration is the pool.
+fn a_configuration_alone_never_grants_unobserved_capacity() {
     let (url, handle) = serve_health(ok_reply(b"ok"));
-    let dir = tempfile::tempdir().unwrap();
-    let machine = host::HostMachine::new(dir.path(), dir.path()).with_model_host(Some(url)).with_session_pool(Some(6));
-    assert_eq!(machine.session_pool(), Some(6));
-    handle.join().unwrap();
-    // Healthy but no configured pool: unknown, so no automation slot.
-    let (url, handle) = serve_health(ok_reply(b"ok"));
-    let machine = host::HostMachine::new(dir.path(), dir.path()).with_model_host(Some(url)).with_session_pool(None);
-    assert_eq!(machine.session_pool(), None);
+    assert_eq!(host::model_session_pool(&url, 1, Some(6)), None);
     handle.join().unwrap();
 }
 
@@ -433,11 +425,11 @@ fn a_pool_the_engine_reports_wins_over_the_configuration() {
 #[cfg(unix)]
 #[test]
 fn a_health_answer_that_is_not_healthy_or_has_no_usable_pool_is_unknown() {
-    for body in [&br#"{}"#[..], br#"{"session_pool":0}"#, br#"{"session_pool":-3}"#, br#"{"session_pool":"4"}"#, b"not json", b"", b"error", br#"{"status":"down"}"#] {
-        assert_eq!(host::pool_from_health(body, Some(4)), None, "{}", String::from_utf8_lossy(body));
+    for body in [&br#"{}"#[..], br#"{"session_pool":0}"#, br#"{"session_pool":-3}"#, br#"{"session_pool":"4"}"#, b"not json", b"", b"error", br#"{"status":"down"}"#, br#"{"status":"down","session_pool":4}"#, br#"{"session_pool":4097}"#, br#"{"session_pool":6}"#] {
+        let (url, handle) = serve_health(ok_reply(body));
+        assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "{}", String::from_utf8_lossy(body));
+        handle.join().unwrap();
     }
-    assert_eq!(host::pool_from_health(b"ok", Some(0)), None, "a zero configured pool is no pool");
-    assert_eq!(host::pool_from_health(b"ok", Some(host::SESSION_POOL_MAX + 1)), None, "an absurd configured pool is no pool");
     let reply = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec();
     let (url, handle) = serve_health(reply);
     assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "a non-2xx answer is not trusted");
@@ -455,7 +447,6 @@ fn an_oversized_or_chunked_health_body_is_unknown() {
     let mut big = br#"{"session_pool":6,"pad":""#.to_vec();
     big.extend(std::iter::repeat_n(b'x', host::HEALTH_BODY_MAX as usize + 10));
     big.extend(br#""}"#);
-    assert_eq!(host::pool_from_health(&big, Some(4)), None);
     // Chunked, no Content-Length: the read stops at the cap and the truncated JSON does not parse.
     let mut reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
     reply.extend(format!("{:x}\r\n", big.len()).into_bytes());
@@ -464,4 +455,37 @@ fn an_oversized_or_chunked_health_body_is_unknown() {
     let (url, handle) = serve_health(reply);
     assert_eq!(host::model_session_pool(&url, 1, Some(4)), None);
     handle.join().unwrap();
+}
+
+#[test]
+fn a_chunked_or_incomplete_metrics_response_cannot_grant_capacity_from_its_prefix() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::time::Duration;
+    for truncated in [false, true] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for path in ["/health", "/metrics"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("GET {path} ")));
+                if path == "/health" {
+                    socket.write_all(&ok_reply(b"ok")).unwrap();
+                } else {
+                    let mut data = b"ragon:sessions 4\n".to_vec();
+                    if !truncated { data.resize(256 * 1024 + 1, b' '); }
+                    write!(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", data.len()).unwrap();
+                    let _ = socket.write_all(&data);
+                    let _ = socket.write_all(if truncated { b"\r\n" } else { b"\r\n0\r\n\r\n" });
+                }
+            }
+        });
+        let result = host::model_session_pool(&format!("http://{addr}"), addr.port(), None);
+        drop(TcpStream::connect(addr));
+        assert_eq!(result, None);
+        server.join().unwrap();
+    }
 }

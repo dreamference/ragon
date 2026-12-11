@@ -115,7 +115,7 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
 /// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
 /// answers 401 to a caller without its token and is up).
 pub fn model_answers(host: &str, port: u16) -> bool {
-    health_response(host, port).is_some_and(|(status, _)| status < 500)
+    probe_response(host, port, "/health", HEALTH_BODY_MAX).is_some_and(|(status, _)| status < 500)
 }
 
 /// Largest `/health` body read for the session pool; a longer body counts as unknown.
@@ -135,41 +135,66 @@ fn parse_pool(text: &str) -> Option<usize> {
     text.parse::<usize>().ok().filter(|pool| (1..=SESSION_POOL_MAX).contains(pool))
 }
 
-/// The node's model session pool (AU-3). The deployed engine answers `GET /health` with `ok`
-/// (docs/dev/models-and-engines.md) and does not report its sessions, so a healthy answer means the
-/// pool is the one the node launched with (`configured`); an engine that does report a positive
-/// `session_pool` in a JSON body is believed over the configuration. A missing, malformed,
-/// oversized, non-2xx or unhealthy answer, or a healthy one with no configured pool, is `None`:
-/// capacity unknown, which the scheduler treats as no automation slot.
+const METRICS_BODY_MAX: u64 = 256 * 1024;
+
+enum HealthPool {
+    Reported(usize),
+    ReadMetrics,
+}
+
+fn health_pool(body: &[u8]) -> Option<HealthPool> {
+    if body.len() as u64 > HEALTH_BODY_MAX { return None }
+    let text = std::str::from_utf8(body).ok()?.trim();
+    if text.eq_ignore_ascii_case("ok") { return Some(HealthPool::ReadMetrics) }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if let Some(status) = value.as_str() {
+        return status.eq_ignore_ascii_case("ok").then_some(HealthPool::ReadMetrics);
+    }
+    let object = value.as_object()?;
+    if let Some(status) = object.get("status")
+        && !status.as_str()?.eq_ignore_ascii_case("ok")
+    {
+        return None;
+    }
+    match object.get("session_pool") {
+        Some(count) => parse_pool(&count.as_u64()?.to_string()).map(HealthPool::Reported),
+        None if object.contains_key("status") => Some(HealthPool::ReadMetrics),
+        None => None,
+    }
+}
+
+fn metrics_pool(body: &[u8]) -> Option<usize> {
+    let mut pool = None;
+    for line in std::str::from_utf8(body).ok()?.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("ragon:sessions") else { continue };
+        if !rest.starts_with('{') && !rest.starts_with(char::is_whitespace) { continue }
+        let (series, sample) = line.rsplit_once(char::is_whitespace)?;
+        if series != "ragon:sessions" && !(series.starts_with("ragon:sessions{") && series.ends_with('}')) { return None }
+        let (whole, fraction) = sample.split_once('.').unwrap_or((sample, ""));
+        if pool.is_some() || !whole.bytes().all(|b| b.is_ascii_digit()) || !fraction.bytes().all(|b| b == b'0') { return None }
+        pool = Some(parse_pool(whole)?);
+    }
+    pool
+}
+
+/// The live engine reports its allocated resident slots in the ragon:sessions gauge.
+/// A configured limit can restrict admission, but cannot supply an unobserved capacity.
 pub fn model_session_pool(host: &str, port: u16, configured: Option<usize>) -> Option<usize> {
-    let (status, body) = health_response(host, port)?;
-    if !(200..300).contains(&status) {
-        return None;
-    }
-    pool_from_health(&body, configured)
-}
-
-/// Reads the pool out of a `/health` body; a body past `HEALTH_BODY_MAX` is unknown.
-pub fn pool_from_health(body: &[u8], configured: Option<usize>) -> Option<usize> {
-    if body.len() as u64 > HEALTH_BODY_MAX {
-        return None;
-    }
-    let configured = configured.and_then(|pool| parse_pool(&pool.to_string()));
-    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) {
-        if let Some(reported) = value.get("session_pool") {
-            return usize::try_from(reported.as_u64()?).ok().filter(|pool| *pool > 0);
+    let (status, body) = probe_response(host, port, "/health", HEALTH_BODY_MAX)?;
+    if !(200..300).contains(&status) { return None }
+    let count = match health_pool(&body)? {
+        HealthPool::Reported(pool) => pool,
+        HealthPool::ReadMetrics => {
+            let (status, metrics) = probe_response(host, port, "/metrics", METRICS_BODY_MAX)?;
+            if !(200..300).contains(&status) { return None }
+            metrics_pool(&metrics)?
         }
-        return match value {
-            serde_json::Value::String(text) if text.eq_ignore_ascii_case("ok") => configured,
-            serde_json::Value::Object(map) if map.get("status").and_then(|s| s.as_str()).is_some_and(|s| s.eq_ignore_ascii_case("ok")) => configured,
-            _ => None,
-        };
-    }
-    std::str::from_utf8(body).ok().filter(|text| text.trim().eq_ignore_ascii_case("ok")).and(configured)
+    };
+    (count <= configured.unwrap_or(SESSION_POOL_MAX)).then_some(count)
 }
 
-/// `GET /health`: the status and at most `HEALTH_BODY_MAX + 1` body bytes; `None` when it fails.
-fn health_response(host: &str, port: u16) -> Option<(u16, Vec<u8>)> {
+fn probe_response(host: &str, port: u16, route: &str, limit: u64) -> Option<(u16, Vec<u8>)> {
     let base = if host.contains("://") {
         host.to_string()
     } else if host.parse::<Ipv6Addr>().is_ok() {
@@ -180,7 +205,7 @@ fn health_response(host: &str, port: u16) -> Option<(u16, Vec<u8>)> {
         format!("http://{host}")
     };
     let mut url = reqwest::Url::parse(&base).ok()?;
-    url.set_path("/health");
+    url.set_path(route);
     url.set_query(None);
     url.set_fragment(None);
 
@@ -193,8 +218,8 @@ fn health_response(host: &str, port: u16) -> Option<(u16, Vec<u8>)> {
         .ok()?;
     let status = response.status().as_u16();
     let mut body = Vec::new();
-    // The body is capped (chunked included); a read error leaves a short buffer the parser rejects.
-    let _ = response.take(HEALTH_BODY_MAX + 1).read_to_end(&mut body);
+    response.take(limit + 1).read_to_end(&mut body).ok()?;
+    if body.len() as u64 > limit { return None }
     Some((status, body))
 }
 
@@ -605,4 +630,20 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
 #[cfg(not(unix))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    #[test]
+    fn ambiguous_or_out_of_range_capacity_is_unknown() {
+        for report in [
+            "ragon:sessions 0", "ragon:sessions 4097", "ragon:sessions 2.5",
+            "ragon:sessions NaN", "ragon:sessions_resident 4", "ragon:sessions 4\nragon:sessions 6",
+        ] {
+            assert_eq!(metrics_pool(report.as_bytes()), None);
+        }
+        assert!(health_pool(br#"{"status":"down","session_pool":4}"#).is_none());
+        assert!(health_pool(br#"{"session_pool":4097}"#).is_none());
+    }
 }

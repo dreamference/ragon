@@ -784,3 +784,83 @@ fn a_gate_note_does_not_count_toward_the_three_skip_alert() {
     let alerts = rig.records().into_iter().filter(|r| r.state == RunState::Skipped && !r.archived && r.skip_reason.as_deref() != Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).count();
     assert_eq!(alerts, 0, "the gate note plus two real skips is not three");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_launched_pool_reserves_two_live_sessions_for_interactive_requests() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use ragon_automations_sched::host::HostMachine;
+
+    let mut rig = rig(HOURLY);
+    for n in 1..5 {
+        create(&rig.store, &format!("extra-{n}"), AutomationKind::Cron, HOURLY, T0, None);
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (opened, sessions) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let mut running = Vec::new();
+        let mut people = 0;
+        for connection in listener.incoming() {
+            let mut socket = connection.unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut interactive = false;
+            for header in reader.lines() {
+                let header = header.unwrap();
+                if header.is_empty() { break }
+                interactive |= header.eq_ignore_ascii_case("x-fixture-person: yes");
+            }
+            let mut status = "200 OK";
+            let body = if first.starts_with("GET /metrics ") {
+                "ragon:sessions{model_name=\"fixture\"} 4.000000\n"
+            } else if first.starts_with("GET /health ") {
+                "ok"
+            } else if first.starts_with("POST /v1/chat/completions ") {
+                if running.len() + people >= 4 {
+                    status = "503 Service Unavailable";
+                } else if interactive {
+                    people += 1;
+                } else {
+                    running.push(socket);
+                    opened.send(()).unwrap();
+                    continue;
+                }
+                "{}"
+            } else {
+                panic!("unexpected fixture request: {first}");
+            };
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            if status.starts_with("503") { break }
+        }
+        // Release the two runner connections.
+        for mut socket in running {
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        }
+    });
+    let runner = r#"import os, urllib.request as http
+client = http.build_opener(http.ProxyHandler({}))
+client.open(http.Request(os.environ['DREAMFERENCE_VLLM_HOST'] + '/v1/chat/completions', method='POST'), timeout=8).read()
+"#;
+    let home = rig._dir.path();
+    let mut machine = HostMachine::new(home, home).with_model_host(Some(url.clone()))
+        .with_runner(vec!["python3".into(), "-c".into(), runner.into()]);
+    rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+    let tick = rig.scheduler.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+    assert_eq!(tick.started.len(), 2);
+    assert_eq!(rig.store.list_runs(None, None).unwrap().len(), 2);
+    for _ in 0..2 {
+        sessions.recv_timeout(Duration::from_secs(5)).expect("an automation opened its session");
+    }
+    let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+    for expected in [200, 200, 503] {
+        let response = client.post(format!("{url}/v1/chat/completions")).header("x-fixture-person", "yes").send().unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+    }
+    server.join().unwrap();
+}
