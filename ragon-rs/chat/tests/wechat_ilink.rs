@@ -16,6 +16,7 @@ use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::response::IntoResponse;
 use axum::response::Response;
+use ragon_chat::bindings::{Binding, Bindings};
 use ragon_chat::agent::AgentCommand;
 use ragon_chat::agent::AgentHandle;
 use ragon_chat::hub::Hub;
@@ -53,6 +54,11 @@ struct Call {
 #[derive(Clone, Default)]
 struct Stand {
     calls: Arc<Mutex<Vec<Call>>>,
+    revoke_after_send: Arc<Mutex<Option<std::path::PathBuf>>>,
+    hold_poll: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    hold_ticket: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    typing_error: Arc<Mutex<Option<String>>>,
+    oversized: Arc<Mutex<bool>>,
     updates: Arc<Mutex<VecDeque<Value>>>,
     statuses: Arc<Mutex<VecDeque<Value>>>,
     /// Answers `sendmessage` with this body instead of `{"ret":0}`.
@@ -80,6 +86,28 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
     let headers: HashMap<String, String> = headers.iter().map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or_default().to_string())).collect();
     let call = Call { path: uri.path().to_string(), query: uri.query().unwrap_or_default().to_string(), headers, body: serde_json::from_slice(&body).unwrap_or(Value::Null) };
     stand.calls.lock().unwrap().push(call.clone());
+    if uri.path() == "/ilink/bot/sendmessage" {
+        if let Some(dir) = stand.revoke_after_send.lock().unwrap().take() {
+            let mut cfg = WechatConfig::load_unchecked(&dir).unwrap();
+            cfg.users.clear();
+            cfg.save(&dir).unwrap();
+        }
+    }
+    if uri.path() == "/ilink/bot/getupdates" {
+        let hold = stand.hold_poll.lock().unwrap().take();
+        if let Some(hold) = hold { hold.notified().await; }
+        if *stand.oversized.lock().unwrap() {
+            let chunks = vec![Bytes::from_static(br#"{"ret":0,"get_updates_buf":"bad","msgs":[]}"#), Bytes::from(vec![b' '; 1024 * 1024])];
+            return axum::body::Body::from_stream(futures::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>))).into_response();
+        }
+    }
+    if uri.path() == "/ilink/bot/getconfig" {
+        let hold = stand.hold_ticket.lock().unwrap().take();
+        if let Some(hold) = hold { hold.notified().await; }
+    }
+    if stand.typing_error.lock().unwrap().as_deref() == Some(uri.path()) {
+        return axum::Json(json!({"errcode":-14})).into_response();
+    }
     let answer = match (method.as_str(), uri.path()) {
         ("POST", "/ilink/bot/get_bot_qrcode") => json!({ "qrcode": "QR1", "qrcode_img_content": "https://liteapp.weixin.qq.com/q/abc" }),
         ("GET", "/ilink/bot/get_qrcode_status") => stand.statuses.lock().unwrap().pop_front().unwrap_or_else(|| json!({ "status": "wait" })),
@@ -109,11 +137,19 @@ async fn serve(stand: &Stand) -> String {
     root
 }
 
-fn scratch(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-wechat-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+struct Scratch(tempfile::TempDir);
+
+impl std::ops::Deref for Scratch {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target { self.0.path() }
+}
+
+impl AsRef<std::path::Path> for Scratch {
+    fn as_ref(&self) -> &std::path::Path { self.0.path() }
+}
+
+fn scratch(tag: &str) -> Scratch {
+    Scratch(tempfile::Builder::new().prefix(tag).tempdir().unwrap())
 }
 
 fn config(root: &str) -> WechatConfig {
@@ -294,6 +330,7 @@ type Script2 = Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync>;
 
 struct Rig {
     stand: Stand,
+    _storage: Scratch,
     dir: std::path::PathBuf,
     poller: Poller,
     events: mpsc::UnboundedSender<Value>,
@@ -306,7 +343,8 @@ struct Rig {
 async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
     let stand = Stand::default();
     let root = serve(&stand).await;
-    let dir = scratch(tag);
+    let storage = scratch(tag);
+    let dir = storage.join("chat");
     let cfg = config(&root);
     cfg.save(&dir).unwrap();
     let (agent, mut commands) = AgentHandle::channel();
@@ -337,7 +375,7 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
             }
         }
     });
-    let mut hub_config = HubConfig::new(dir.clone());
+    let mut hub_config = HubConfig::new(dir.to_path_buf());
     hub_config.draft_interval = Duration::from_millis(10);
     let mut hub = Hub::new(hub_config, agent, Box::new(move || airgapped));
     let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -347,9 +385,9 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
     tokio::spawn(hub.run(inbound_rx, events_rx));
     let api = IlinkApi::new(&root, TOKEN);
     let shared: wechat_ilink::SharedRef = Arc::default();
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_typing_every(Duration::from_millis(30)).run(out_rx));
-    let poller = Poller::new(api, &cfg, dir.clone(), hub_in.clone(), shared).with_accounts(accounts);
-    Rig { stand, dir, poller, events, hub_in, agent_log, responses, root }
+    tokio::spawn(Renderer::new(api.clone(), dir.to_path_buf(), shared.clone()).with_accounts(accounts).with_typing_every(Duration::from_millis(30)).run(out_rx));
+    let poller = Poller::new(api, &cfg, dir.to_path_buf(), hub_in.clone(), shared).with_accounts(accounts);
+    Rig { _storage: storage, stand, dir, poller, events, hub_in, agent_log, responses, root }
 }
 
 async fn settle() {
@@ -429,7 +467,7 @@ async fn the_cursor_is_kept_after_each_batch_and_sent_back() {
     assert_eq!(WechatState::load(&rig.dir).cursor, "cur-2");
     // A fresh poller (a restart) starts from the saved cursor.
     let api = IlinkApi::new(&rig.root, TOKEN);
-    let mut again = Poller::new(api, &config(&rig.root), rig.dir.clone(), rig.hub_in.clone(), Arc::default());
+    let mut again = Poller::new(api, &config(&rig.root), rig.dir.to_path_buf(), rig.hub_in.clone(), Arc::default());
     again.step().await;
     assert_eq!(rig.stand.calls_to("/ilink/bot/getupdates")[2].body["get_updates_buf"], "cur-2");
 }
@@ -440,7 +478,7 @@ async fn only_paired_users_are_answered_and_a_redelivery_is_dropped() {
     rig.poll(batch("c1", vec![msg(1, "stranger@im.wechat", "do things", "ctx-x"), msg(2, BOT, "echo", "ctx-b")])).await;
     settle().await;
     assert!(rig.turn_starts().is_empty());
-    assert!(rig.stand.sent_texts().is_empty(), "a stranger gets no answer at all");
+    assert!(rig.stand.calls_to("/ilink/bot/sendmessage").is_empty(), "a stranger gets no answer at all");
     rig.poll(batch("c2", vec![msg(3, USER, "hello", "ctx-1"), msg(3, USER, "hello", "ctx-1")])).await;
     until("one turn", || !rig.turn_starts().is_empty()).await;
     settle().await;
@@ -466,7 +504,7 @@ async fn on_a_node_with_accounts_only_a_bound_identity_talks() {
     bindings.save(&rig.dir).unwrap();
     let (tx, mut seen) = mpsc::unbounded_channel();
     let api = IlinkApi::new(&rig.root, TOKEN);
-    let mut poller = Poller::new(api, &config(&rig.root), rig.dir.clone(), tx, Arc::default()).with_accounts(true);
+    let mut poller = Poller::new(api, &config(&rig.root), rig.dir.to_path_buf(), tx, Arc::default()).with_accounts(true);
     rig.stand.queue_updates(batch("c2", vec![msg(3, USER, "hello again", "ctx-3"), msg(4, "stranger@im.wechat", "hi", "ctx-4")]));
     poller.step().await;
     assert_eq!(seen.try_recv().unwrap(), Inbound::Text { chat: format!("wechat:{USER}"), text: "hello again".into() });
@@ -569,6 +607,29 @@ async fn a_long_answer_is_split_under_the_limit() {
     assert!(parts.iter().all(|p| p.chars().count() <= wechat_ilink::MESSAGE_LIMIT), "{:?}", parts.iter().map(|p| p.chars().count()).collect::<Vec<_>>());
     assert_eq!(parts.join(" ").split_whitespace().count(), 900, "no word is lost or cut in the split");
     assert!(parts.iter().all(|p| !p.trim().is_empty()));
+}
+
+#[tokio::test]
+async fn removal_after_the_first_part_stops_a_split_answer() {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    let dir = scratch("split-removal");
+    let cfg = config(&root);
+    cfg.save(&dir).unwrap();
+    let shared: wechat_ilink::SharedRef = Arc::default();
+    let api = IlinkApi::new(&root, TOKEN);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api.clone(), &cfg, dir.to_path_buf(), tx, shared.clone());
+    stand.queue_updates(batch("c", vec![msg(1, USER, "start", "ctx")]));
+    poller.step().await;
+    *stand.revoke_after_send.lock().unwrap() = Some(dir.to_path_buf());
+    let mut renderer = Renderer::new(api, dir.to_path_buf(), shared);
+    renderer.render(ragon_chat::hub::Outbound::Message {
+        chat: wechat_ilink::chat_key(USER),
+        markdown: "word ".repeat(900),
+    }).await;
+    assert!(WechatConfig::load_unchecked(&dir).unwrap().users.is_empty());
+    assert_eq!(stand.sent_texts().len(), 1);
 }
 
 #[tokio::test]
@@ -758,7 +819,7 @@ fn state_updates_keep_what_another_writer_saved() {
     // Many writers at once lose nothing and leave valid JSON.
     let threads: Vec<_> = (0..8)
         .map(|n| {
-            let dir = dir.clone();
+            let dir = dir.to_path_buf();
             std::thread::spawn(move || {
                 for i in 0..20 {
                     WechatState::update(&dir, |state| state.cursor = format!("t{n}-{i}"));
@@ -823,4 +884,160 @@ fn kw5_a_message_that_names_a_group_is_dropped_before_anything_reads_it() {
     let kept = wechat_ilink::parse_updates(&response, "bot");
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].text, "direct");
+}
+
+#[tokio::test]
+async fn stale_poll_success_cannot_clear_a_concurrent_send_suspension() {
+    let mut rig = rig("stale-poll", false, false).await;
+    rig.poll(batch("before", vec![msg(1, USER, "start", "ctx")])).await;
+    until("turn started", || !rig.turn_starts().is_empty()).await;
+    *rig.stand.send_answer.lock().unwrap() = Some(json!({"ret":-14}));
+    let release = Arc::new(tokio::sync::Notify::new());
+    *rig.stand.hold_poll.lock().unwrap() = Some(release.clone());
+    rig.stand.queue_updates(batch("stale", vec![msg(2, USER, "queued", "ctx")]));
+    let stand = rig.stand.clone();
+    let dir = rig.dir.to_path_buf();
+    let events = rig.events.clone();
+    let (_, until_time) = tokio::join!(rig.poller.step(), async {
+        until("second poll blocked", || stand.calls_to("/ilink/bot/getupdates").len() == 2).await;
+        events.send(event("item/completed", json!({"threadId":"th1","turnId":"tu1","item":{"type":"agentMessage","id":"a","text":"answer","phase":"final_answer"}}))).unwrap();
+        events.send(event("turn/completed", json!({"threadId":"th1","turn":{"id":"tu1","status":"completed"}}))).unwrap();
+        until("send suspended", || WechatState::load(&dir).paused_until > store::now_secs()).await;
+        let until_time = WechatState::load(&dir).paused_until;
+        release.notify_one();
+        until_time
+    });
+    let after = WechatState::load(&rig.dir);
+    assert_eq!(after.paused_until, until_time);
+    assert_eq!(after.cursor, "before");
+}
+
+#[tokio::test]
+async fn a_direct_refusal_records_vendor_suspension() {
+    let mut direct = rig("direct-pause", false, false).await;
+    *direct.stand.send_answer.lock().unwrap() = Some(json!({"errcode":-14}));
+    let mut image = msg(1, USER, "", "ctx");
+    image["item_list"] = json!([{"type":2,"image_item":{}}]);
+    direct.poll(batch("c", vec![image])).await;
+    assert!(WechatState::load(&direct.dir).paused_until > store::now_secs());
+}
+
+async fn check_typing_suspension(path: &str) {
+    let mut typing = rig("typing-pause", false, false).await;
+    *typing.stand.typing_error.lock().unwrap() = Some(path.to_string());
+    typing.poll(batch("c", vec![msg(1, USER, "start", "ctx")])).await;
+    until("typing suspended", || WechatState::load(&typing.dir).paused_until > store::now_secs()).await;
+    assert_eq!(typing.stand.calls_to(path).len(), 1);
+}
+
+#[tokio::test]
+async fn ticket_refusal_suspends_the_session() { check_typing_suspension("/ilink/bot/getconfig").await; }
+
+#[tokio::test]
+async fn typing_refusal_suspends_the_session() { check_typing_suspension("/ilink/bot/sendtyping").await; }
+
+#[tokio::test]
+async fn account_removal_and_off_revoke_queued_answers_and_typing() {
+    for off in [false, true] {
+        let mut rig = rig("revoked", false, true).await;
+        let mut bindings = Bindings::default();
+        bindings.bind("wechat", USER, Binding { username: "member".into(), key: "key".into(), chat: format!("wechat:{USER}") });
+        bindings.save(&rig.dir).unwrap();
+        rig.poll(batch("c", vec![msg(1, USER, "start", "ctx")])).await;
+        until("typing started", || !rig.stand.calls_to("/ilink/bot/sendtyping").is_empty()).await;
+        let args = if off { vec!["wechat".into(), "off".into()] } else { vec!["wechat".into(), "remove".into(), USER.into()] };
+        let home = rig.dir.parent().unwrap().to_path_buf();
+        let env = ragon_chat::cli::Environment { codex_home: home.clone(), ragon: home.join("unused"), home, accounts: Some(true) };
+        assert_eq!(ragon_chat::cli::run_cli(&args, env).await, 0);
+        assert!(Bindings::load(&rig.dir).get("wechat", USER).is_none());
+        let typing = rig.stand.calls_to("/ilink/bot/sendtyping").len();
+        let sent = rig.stand.calls_to("/ilink/bot/sendmessage").len();
+        rig.events.send(event("item/completed", json!({"threadId":"th1","turnId":"tu1","item":{"type":"agentMessage","id":"a","text":"private answer","phase":"final_answer"}}))).unwrap();
+        rig.events.send(event("turn/completed", json!({"threadId":"th1","turn":{"id":"tu1","status":"completed"}}))).unwrap();
+        rig.poll(batch("later", vec![msg(2, USER, "another task", "new-ctx")])).await;
+        settle().await;
+        assert_eq!(rig.stand.calls_to("/ilink/bot/sendtyping").len(), typing);
+        assert_eq!(rig.stand.calls_to("/ilink/bot/sendmessage").len(), sent);
+        assert_eq!(rig.turn_starts().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn oversized_chunked_poll_cannot_advance_the_cursor_or_dispatch() {
+    let mut rig = rig("large-poll", false, false).await;
+    *rig.stand.oversized.lock().unwrap() = true;
+    assert_ne!(rig.poller.step().await, Step::Again(Duration::ZERO));
+    assert!(WechatState::load(&rig.dir).cursor.is_empty());
+    assert!(rig.turn_starts().is_empty() && rig.stand.calls_to("/ilink/bot/sendmessage").is_empty());
+}
+
+#[tokio::test]
+async fn withdrawn_recipient_cannot_use_an_inflight_typing_ticket() {
+    let mut rig = rig("stale-ticket", false, false).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    *rig.stand.hold_ticket.lock().unwrap() = Some(release.clone());
+    rig.poll(batch("c", vec![msg(1, USER, "start", "ctx")])).await;
+    until("ticket requested", || !rig.stand.calls_to("/ilink/bot/getconfig").is_empty()).await;
+    let mut cfg = config(&rig.root);
+    cfg.users.clear();
+    cfg.save(&rig.dir).unwrap();
+    release.notify_one();
+    settle().await;
+    assert!(rig.stand.calls_to("/ilink/bot/sendtyping").is_empty());
+}
+
+#[tokio::test]
+async fn queued_answer_requires_current_recipient_and_setup() {
+    for disable in [false, true] {
+        let mut rig = rig("stale-answer", false, false).await;
+        rig.poll(batch("c", vec![msg(1, USER, "start", "ctx")])).await;
+        until("turn started", || !rig.turn_starts().is_empty()).await;
+        if disable {
+            std::fs::remove_file(WechatConfig::path(&rig.dir)).unwrap();
+        } else {
+            let mut cfg = config(&rig.root);
+            cfg.users.clear();
+            cfg.save(&rig.dir).unwrap();
+        }
+        let count = rig.stand.calls_to("/ilink/bot/sendmessage").len();
+        rig.events.send(event("item/completed", json!({"threadId":"th1","turnId":"tu1","item":{"type":"agentMessage","id":"a","text":"late answer","phase":"final_answer"}}))).unwrap();
+        rig.events.send(event("turn/completed", json!({"threadId":"th1","turn":{"id":"tu1","status":"completed"}}))).unwrap();
+        settle().await;
+        assert_eq!(rig.stand.calls_to("/ilink/bot/sendmessage").len(), count);
+    }
+}
+
+#[tokio::test]
+async fn late_pairing_reply_cannot_recreate_a_binding_after_off() {
+    use axum::{Router, routing::post};
+    use ragon_chat::bindings::{pair, write_primary};
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate = Router::new().route("/ragon/v1/bindings/redeem", post({
+        let entered = entered.clone();
+        let release = release.clone();
+        move || async move {
+            entered.notify_one();
+            release.notified().await;
+            axum::Json(json!({"username":"member","key":"bound"}))
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, gate).await.unwrap() });
+    let home = scratch("pair-off");
+    let dir = home.join("chat");
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
+    write_primary(&dir, &endpoint, "node", None).unwrap();
+    config(&endpoint).save(&dir).unwrap();
+    let (result, ()) = tokio::join!(pair(&dir, &home, "wechat", "ABC234", USER, "wechat:member"), async {
+        tokio::time::timeout(Duration::from_secs(3), entered.notified()).await.unwrap();
+        let env = ragon_chat::cli::Environment { codex_home: home.to_path_buf(), home: home.to_path_buf(), ragon: home.join("unused"), accounts: Some(true) };
+        assert_eq!(ragon_chat::cli::run_cli(&["wechat".into(), "off".into()], env).await, 0);
+        release.notify_one();
+    });
+    assert!(result.is_err());
+    assert!(!dir.join("bindings.json").exists());
 }
