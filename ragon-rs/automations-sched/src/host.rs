@@ -189,62 +189,6 @@ fn model_url(host: &str, port: u16, path: &str) -> Option<reqwest::Url> {
     Some(url)
 }
 
-/// The most sessions the engine may serve at once (AU-3): the `ragon:sessions` gauge of its
-/// `/metrics`, the slots it was started with. Whole numbers from 1 to 64 only; anything else (no
-/// gauge, a fraction, zero, a figure above the fleet's own ceiling) is "unknown", so the scheduler
-/// keeps its fixed cap instead of trusting a number it cannot account for.
-pub fn parse_session_total(metrics: &str) -> Option<usize> {
-    metrics.lines().find_map(|line| {
-        let (name, value) = line.trim().split_once(char::is_whitespace)?;
-        if name != "ragon:sessions" {
-            return None;
-        }
-        let total: f64 = value.trim().parse().ok()?;
-        (total.fract() == 0.0 && (1.0..=64.0).contains(&total)).then_some(total as usize)
-    })
-}
-
-/// Reads [`parse_session_total`] from the engine at `host`:`port`. `None` when it does not answer.
-pub fn engine_session_total(host: &str, port: u16) -> Option<usize> {
-    let url = model_url(host, port, "/metrics")?;
-    let response = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(3))
-        .build()
-        .and_then(|client| client.get(url).send())
-        .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    parse_session_total(&read_bounded(response, MAX_METRICS_BYTES)?)
-}
-
-/// The most of a `/metrics` body that is read (the gauge sits in the first lines); a larger body is
-/// "unknown", never buffered whole on a machine that shares its RAM with the model.
-pub const MAX_METRICS_BYTES: usize = 256 * 1024;
-
-/// Reads at most `limit` bytes of `body` as UTF-8 text, chunked or not (the limit counts the decoded
-/// bytes the reader yields). `None` when the body is longer than `limit`, not text, or unreadable.
-pub fn read_bounded(body: impl std::io::Read, limit: usize) -> Option<String> {
-    let mut bytes = Vec::new();
-    body.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > limit {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
-}
-
-/// The session pool the scheduler caps its runs by: the operator's own whole positive number
-/// (`operator`, the text of `RAGON_AUTOMATIONS_SESSION_POOL`) wins, else the engine's `engine_total`
-/// when known and positive. Pure: nothing here reads or writes the process environment.
-pub fn resolve_session_pool(operator: Option<&str>, engine_total: Option<usize>) -> Option<usize> {
-    operator
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|pool| *pool > 0)
-        .or(engine_total.filter(|total| *total > 0))
-}
-
 struct Child_ {
     run_id: String,
     automation_id: String,
@@ -265,8 +209,6 @@ pub struct HostMachine {
     /// Optional explicit path to `ragon` (Night Shift template queue writer).
     ragon_bin: Option<PathBuf>,
     codex_home: PathBuf,
-    /// The engine's session slots, handed in as data (never through the process environment).
-    engine_sessions: Option<usize>,
     children: Vec<Child_>,
 }
 
@@ -284,25 +226,8 @@ impl HostMachine {
             night_admin: None,
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
-            engine_sessions: None,
             children: Vec::new(),
         }
-    }
-
-    /// Gives the machine the engine's session slots; the operator's variable still wins.
-    pub fn with_engine_sessions(mut self, total: Option<usize>) -> Self {
-        self.engine_sessions = total;
-        self
-    }
-
-    /// The session pool the run cap is taken from: see [`resolve_session_pool`].
-    pub fn session_pool(&self) -> Option<usize> {
-        self.session_pool_with(std::env::var("RAGON_AUTOMATIONS_SESSION_POOL").ok().as_deref())
-    }
-
-    /// [`Self::session_pool`] with the operator's text passed in (tests need no environment).
-    pub fn session_pool_with(&self, operator: Option<&str>) -> Option<usize> {
-        resolve_session_pool(operator, self.engine_sessions)
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
