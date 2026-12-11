@@ -39,6 +39,10 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::PickNumber { request: "Pick", code },
         Line::GroupUnknown,
         Line::NotNamed,
+        Line::ImagesOnly,
+        Line::TooLarge,
+        Line::ImageFailed,
+        Line::ImageNotSent,
     ]
 }
 

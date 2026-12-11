@@ -158,6 +158,16 @@ pub fn base_of(chat: &str) -> &str {
     }
 }
 
+/// `/help` for a chat: KakaoTalk's also says, in all three languages, that only images are handled
+/// (KW-1), so the limit is known before a file is sent.
+pub fn help_for(chat: &str) -> String {
+    if adapter_of(chat) == "kakao" {
+        format!("{HELP}\n{}", crate::kakao::setup_notice())
+    } else {
+        HELP.to_string()
+    }
+}
+
 pub const HELP: &str = "Ragon, from your phone. Each conversation is an Ask thread on your machine.\n\
 /new — the next message starts a new thread\n\
 /stop — stop the running answer\n\
@@ -1096,12 +1106,14 @@ impl Hub {
                 self.auto_command(chat, &rest).await;
             }
             "/help" | "/start" => {
-                // KW-5: where the vendor delivers no group chats, /help says so.
+                // KW-5: where the vendor delivers no group chats, /help says so; KakaoTalk's also says
+                // that only images are handled (KW-1).
+                let help = help_for(chat);
                 if matches!(adapter_of(chat), "kakao" | "wechat") {
                     let line = crate::lines::render(&crate::lines::Line::GroupsUnsupported, crate::lines::pick(&text, None));
-                    self.notice(chat, format!("{HELP}\n\n{line}"));
+                    self.notice(chat, format!("{help}\n\n{line}"));
                 } else {
-                    self.notice(chat, HELP);
+                    self.notice(chat, help);
                 }
             }
             "/pair" => self.notice(chat, "This chat is already paired."),
@@ -2587,6 +2599,16 @@ mod tests {
         for message in &messages {
             assert_eq!(message.chat(), "matrix:!room");
         }
+    }
+
+    #[test]
+    fn kakao_help_says_the_image_only_limit_in_all_three_languages_and_others_are_unchanged() {
+        let help = help_for("kakao:user1");
+        assert!(help.starts_with(HELP));
+        for line in ["KakaoTalk takes and sends images only; I can't handle this file.", "카카오톡에서는 이미지만 주고받을 수 있어 이 파일은 처리할 수 없습니다.", "KakaoTalk 只能收发图片,无法处理此文件。"] {
+            assert!(help.contains(line), "{line}");
+        }
+        assert_eq!(help_for("telegram:5"), HELP);
     }
 
     #[test]

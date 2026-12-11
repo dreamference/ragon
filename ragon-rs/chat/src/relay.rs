@@ -658,7 +658,7 @@ async fn answer<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, name: &str, sha
         return TOO_MANY.to_vec();
     }
     let mut target = String::new();
-    let body = match hooks::read_post(stream, &|t| t.starts_with(hooks::PATH_PREFIX) && t.len() <= 128, &mut target).await {
+    let body = match hooks::read_post(stream, &|t| t.starts_with(hooks::PATH_PREFIX) && t.len() <= 128, &mut target, false).await {
         Ok(hooks::Parsed::Body(body)) => body,
         Ok(hooks::Parsed::TooLarge) => {
             shared.record(name, 0, true);

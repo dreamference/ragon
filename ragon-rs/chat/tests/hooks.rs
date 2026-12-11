@@ -16,7 +16,13 @@ use tokio_rustls::TlsConnector;
 const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
 
 fn scratch(tag: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(tag).tempdir().unwrap()
+    let held = tempfile::Builder::new().prefix(tag).tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(held.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    held
 }
 
 #[test]
@@ -270,6 +276,14 @@ fn the_listener_is_configured_only_by_a_complete_private_setup() {
     assert!(HooksConfig::load(home.path()).is_none(), "a secret others can read");
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(HooksConfig::load(home.path()).is_some(), "complete");
+    assert_eq!(HooksConfig::load(home.path()).unwrap().name, None, "no name written");
+    settings(r#"{"enabled":true,"port":3110,"name":"Hooks.Example.org"}"#);
+    assert_eq!(HooksConfig::load(home.path()).unwrap().name.as_deref(), Some("hooks.example.org"));
+    for bad in ["https://x.test/", "x.test:8443", "a b.test", "nodot"] {
+        settings(&format!(r#"{{"enabled":true,"port":3110,"name":"{bad}"}}"#));
+        assert_eq!(HooksConfig::load(home.path()).unwrap().name, None, "{bad}: an odd name is dropped, the listener still runs");
+    }
+    settings(r#"{"enabled":true,"port":3110}"#);
     settings(&format!("{}{}", " ".repeat(4096), r#"{"enabled":true,"port":3110}"#));
     assert!(HooksConfig::load(home.path()).is_none(), "oversized settings");
     settings(r#"{"enabled":true,"port":3110}"#);
@@ -310,6 +324,51 @@ fn the_gate_wants_the_configured_bot_and_a_paired_user() {
     assert_eq!(hooks::gate(&body("b1", "", "hello"), Some("b1"), &|_| true), Gate::Refuse);
     assert_eq!(hooks::gate(b"{", Some("b1"), &paired), Gate::Refuse);
     assert_eq!(hooks::gate(b"{}", Some("b1"), &paired), Gate::Refuse);
+}
+
+fn get(path: &str, extra: &str) -> Vec<u8> {
+    format!("GET {path} HTTP/1.1\r\nHost: hooks.test\r\n{extra}\r\n").into_bytes()
+}
+
+#[tokio::test]
+async fn the_media_route_serves_a_taken_token_once_and_everything_else_stays_the_same_404() {
+    let dir = scratch("media");
+    write_cert(dir.path());
+    let token = "ab".repeat(32);
+    let left = Arc::new(std::sync::Mutex::new(Some(hooks::MediaBody { mime: "image/png", bytes: b"\x89PNG-bytes".to_vec() })));
+    let (l, expect) = (left.clone(), token.clone());
+    let take: hooks::MediaTake = Arc::new(move |asked| if asked == expect { l.lock().unwrap().take() } else { None });
+    let (handler, calls, _) = counting();
+    let config = HooksConfig::new(0, dir.path().join(hooks::CERT_FILE), dir.path().join(hooks::KEY_FILE), SECRET).unwrap();
+    let hooks = hooks::start_with_media(config, handler, Some(take)).await.unwrap();
+    let path = format!("{}{token}", hooks::MEDIA_PREFIX);
+    // Refused shapes first: none of them takes the image.
+    for raw in [
+        get(&path, "Content-Length: 5\r\n"),
+        get(&path, "Transfer-Encoding: chunked\r\n"),
+        get(&format!("{path}?a=1"), ""),
+        get(&format!("{path}/"), ""),
+        post(&path, b"{}"),
+        format!("HEAD {path} HTTP/1.1\r\nHost: hooks.test\r\n\r\n").into_bytes(),
+        get(&format!("{}{}", hooks::MEDIA_PREFIX, "AB".repeat(32)), ""),
+    ] {
+        assert_eq!(exchange(hooks.address, &raw).await.0, FIXED_404);
+    }
+    assert!(left.lock().unwrap().is_some(), "no refused request took the image");
+    let (reply, _) = exchange(hooks.address, &get(&path, "")).await;
+    let text = String::from_utf8_lossy(&reply).to_string();
+    assert!(text.starts_with("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n") && text.ends_with("\r\n\r\n\u{fffd}PNG-bytes"), "{text}");
+    assert!(text.contains("X-Content-Type-Options: nosniff") && text.contains("Cache-Control: no-store"));
+    assert_eq!(exchange(hooks.address, &get(&path, "")).await.0, FIXED_404, "once");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the skill handler never saw a media request");
+}
+
+#[tokio::test]
+async fn without_a_media_store_the_media_path_is_a_404() {
+    let dir = scratch("nomedia");
+    let (handler, _, _) = counting();
+    let hooks = serve(dir.path(), handler).await;
+    assert_eq!(exchange(hooks.address, &get(&format!("{}{}", hooks::MEDIA_PREFIX, "ab".repeat(32)), "")).await.0, FIXED_404);
 }
 
 #[cfg(unix)]
@@ -397,4 +456,25 @@ fn kw6_the_recorded_name_comes_only_from_an_enabled_plain_host_name_and_the_line
     assert!(hooks::leaf_line("h.example.org", hooks::Leaf::Other).contains("not the node's current one"));
     assert!(hooks::leaf_line("h.example.org", hooks::Leaf::NoAnswer).contains("nothing answers"));
     assert!(hooks::leaf_line("h.example.org", hooks::Leaf::NoCertificate).contains("no certificate"));
+}
+
+#[test]
+fn scratch_folders_are_exclusive_private_and_never_predictable() {
+    // A predictable path (name + pid) can be pre-created by another local user; the folder must be
+    // new, random and private, and a planted folder at the old name must be left alone.
+    let planted = std::env::temp_dir().join(format!("ragon-chat-hooks-planted-{}", std::process::id()));
+    let _ = std::fs::remove_dir(&planted);
+    std::fs::create_dir(&planted).unwrap();
+    std::fs::write(planted.join("keep"), "x").unwrap();
+    let (a, b) = (scratch("planted"), scratch("planted"));
+    assert_ne!(a.path(), b.path(), "two scratch folders never share a path");
+    assert_ne!(a.path(), planted, "the folder is not the predictable name");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&a.path()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    drop((a, b));
+    assert!(planted.join("keep").exists(), "a planted folder is never deleted");
+    std::fs::remove_dir_all(&planted).unwrap();
 }

@@ -16,6 +16,11 @@
 //! - the certificate files are re-read when they change, so a renewal needs no restart;
 //! - the listener logs no path, secret or body.
 //!
+//! A second route serves what the adapter queued for Kakao to fetch (KW8, KW-2): `GET
+//! /kakao-media/<token>`, a 256-bit random hex token that is not the path secret, answered once from
+//! the adapter's store and then gone; a wrong, spent or expired token, a wrong method and every
+//! other path get the same fixed 404. Nothing else is added to the listener.
+//!
 //! What the Kakao adapter does with a body (KW7) is behind [`Handler`]; [`refuse_all`] is the
 //! default. [`gate`] is the rule of §4's exposure paragraph: the configured `bot.id` and a paired
 //! `botUserKey`.
@@ -42,6 +47,12 @@ use tokio_rustls::TlsAcceptor;
 pub const DEFAULT_PORT: u16 = 3110;
 /// The one path prefix; the secret follows it.
 pub const PATH_PREFIX: &str = "/kakao/";
+/// The media route's prefix; the token follows it.
+pub const MEDIA_PREFIX: &str = "/kakao-media/";
+/// A media token: 32 random bytes in lowercase hex.
+pub const MEDIA_TOKEN_LEN: usize = 64;
+/// Writing one image to the peer, after the request was read and the token taken.
+const MEDIA_WRITE: Duration = Duration::from_secs(30);
 /// Request bodies over this many bytes are refused.
 pub const MAX_BODY: usize = 64 * 1024;
 /// Request line and headers together.
@@ -74,6 +85,9 @@ pub struct HooksConfig {
     pub port: u16,
     pub cert: PathBuf,
     pub key: PathBuf,
+    /// The public name `ragon-admin remote hooks on` made (`hooks.<domain>`), when it is a bare DNS
+    /// name; image URLs are built on it (KW8).
+    pub name: Option<String>,
     secret: String,
 }
 
@@ -87,7 +101,11 @@ impl std::fmt::Debug for HooksConfig {
 impl HooksConfig {
     /// A config with an explicit secret (tests; the loader checks the file's mode).
     pub fn new(port: u16, cert: PathBuf, key: PathBuf, secret: &str) -> Option<Self> {
-        valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string() })
+        valid_secret(secret).then(|| Self { port, cert, key, name: None, secret: secret.to_string() })
+    }
+
+    pub(crate) fn skill_url(&self) -> Option<String> {
+        Some(format!("https://{}{PATH_PREFIX}{}", self.name.as_ref()?, self.secret))
     }
 
     /// The path the skill URL ends in (`/kakao/<secret>`), for `ragon chat kakao setup` to print once
@@ -101,7 +119,8 @@ impl HooksConfig {
     /// file that no other user can read. None means: open no socket.
     pub fn load(home: &Path) -> Option<Self> {
         let dir = folder(home);
-        let settings: serde_json::Value = serde_json::from_slice(&read_file(&dir.join(SETTINGS_FILE), 4096, false)?).ok()?;
+        let directory = crate::private_file::Directory::open(&dir, false).ok()?;
+        let settings: serde_json::Value = serde_json::from_slice(&directory.read(SETTINGS_FILE, 4096, false).ok()?).ok()?;
         if settings.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
             return None;
         }
@@ -111,8 +130,10 @@ impl HooksConfig {
         if !cert.is_file() || !key.is_file() {
             return None;
         }
-        let secret = read_file(&dir.join(SECRET_FILE), SECRET_LEN + 2, true)?;
-        Self::new(port, cert, key, std::str::from_utf8(&secret).ok()?.trim())
+        let secret = String::from_utf8(directory.read(SECRET_FILE, SECRET_LEN + 2, true).ok()?).ok()?;
+        let mut config = Self::new(port, cert, key, secret.trim())?;
+        config.name = settings.get("name").and_then(serde_json::Value::as_str).map(str::to_ascii_lowercase).filter(|name| crate::kakao::valid_public_host(name));
+        Some(config)
     }
 }
 
@@ -349,6 +370,15 @@ pub fn gate(body: &[u8], bot_id: Option<&str>, paired: &dyn Fn(&str) -> bool) ->
 /// What the adapter answers to an accepted body: `Some(json)` is sent as 200, None is the fixed 404.
 pub type Handler = Arc<dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>> + Send + Sync>;
 
+/// One image served once: its sniffed type and its bytes.
+pub struct MediaBody {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// Takes the image for a token, removing it: a second call for the same token must give None.
+pub type MediaTake = Arc<dyn Fn(&str) -> Option<MediaBody> + Send + Sync>;
+
 /// The handler until KW7: answers nothing.
 pub fn refuse_all() -> Handler {
     Arc::new(|_| Box::pin(async { None }))
@@ -375,6 +405,11 @@ impl Drop for Hooks {
 
 /// Binds the loopback and serves. Fails (binds nothing) when the certificate or key does not load.
 pub async fn start(config: HooksConfig, handler: Handler) -> io::Result<Hooks> {
+    start_with_media(config, handler, None).await
+}
+
+/// [`start`] with the media route (KW8) when `media` is given; without it that path is a 404 too.
+pub async fn start_with_media(config: HooksConfig, handler: Handler, media: Option<MediaTake>) -> io::Result<Hooks> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let resolver = ReloadingCertificate::new(&config.cert, &config.key)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the hooks certificate or key does not load"))?;
@@ -388,32 +423,63 @@ pub async fn start(config: HooksConfig, handler: Handler) -> io::Result<Hooks> {
         loop {
             let Ok((stream, _)) = listener.accept().await else { continue };
             let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
-            let (acceptor, expected, handler) = (acceptor.clone(), expected.clone(), handler.clone());
+            let (acceptor, expected, handler, media) = (acceptor.clone(), expected.clone(), handler.clone(), media.clone());
             tokio::spawn(async move {
                 let _permit = permit;
                 let deadline = Instant::now() + DEADLINE;
-                let _ = tokio::time::timeout(DEADLINE, connection(stream, acceptor, &expected, handler, deadline)).await;
+                let _ = tokio::time::timeout(DEADLINE + MEDIA_WRITE, connection(stream, acceptor, &expected, handler, media, deadline)).await;
             });
         }
     });
     Ok(Hooks { address, task })
 }
 
-async fn connection(stream: TcpStream, acceptor: TlsAcceptor, expected: &str, handler: Handler, deadline: Instant) {
-    let Ok(mut tls) = acceptor.accept(stream).await else { return };
-    let reply = match request(&mut tls, expected).await {
-        Ok(Parsed::Body(body)) => {
-            let left = deadline.saturating_duration_since(Instant::now()).saturating_sub(WRITE_MARGIN);
-            match tokio::time::timeout(left, handler(body)).await {
-                Ok(Some(answer)) => ok_response(&answer),
-                _ => NOT_FOUND.to_vec(),
-            }
-        }
-        Ok(Parsed::TooLarge) => TOO_LARGE.to_vec(),
-        Ok(Parsed::Refuse) | Err(_) => NOT_FOUND.to_vec(),
+async fn connection(stream: TcpStream, acceptor: TlsAcceptor, expected: &str, handler: Handler, media: Option<MediaTake>, deadline: Instant) {
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let Ok(Ok(mut tls)) = tokio::time::timeout(left(), acceptor.accept(stream)).await else { return };
+    let parsed = match tokio::time::timeout(left(), request(&mut tls, expected, media.is_some())).await {
+        Ok(Ok(parsed)) => parsed,
+        Ok(Err(_)) => Parsed::Refuse,
+        Err(_) => return,
     };
-    let _ = tls.write_all(&reply).await;
-    let _ = tls.shutdown().await;
+    let reply = match parsed {
+        Parsed::Body(body) => match tokio::time::timeout(left().saturating_sub(WRITE_MARGIN), handler(body)).await {
+            Ok(Some(answer)) => ok_response(&answer),
+            _ => NOT_FOUND.to_vec(),
+        },
+        // The token is taken before anything is written: two requests cannot both be served.
+        Parsed::Media(token) => match media.as_ref().and_then(|take| take(&token)) {
+            Some(image) => {
+                let _ = tokio::time::timeout(MEDIA_WRITE, async {
+                    let _ = tls.write_all(&media_response(&image)).await;
+                    let _ = tls.shutdown().await;
+                })
+                .await;
+                return;
+            }
+            None => NOT_FOUND.to_vec(),
+        },
+        Parsed::TooLarge => TOO_LARGE.to_vec(),
+        Parsed::Refuse => NOT_FOUND.to_vec(),
+    };
+    // Only a valid image token gets the longer write bound above; every other reply is inside the
+    // four seconds.
+    let _ = tokio::time::timeout(left(), async {
+        let _ = tls.write_all(&reply).await;
+        let _ = tls.shutdown().await;
+    })
+    .await;
+}
+
+fn media_response(image: &MediaBody) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Disposition: inline\r\nConnection: close\r\n\r\n",
+        image.mime,
+        image.bytes.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(&image.bytes);
+    out
 }
 
 fn ok_response(body: &[u8]) -> Vec<u8> {
@@ -425,19 +491,22 @@ fn ok_response(body: &[u8]) -> Vec<u8> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {
     Body(Vec<u8>),
+    /// A well-formed media token (its presence is for the store to decide).
+    Media(String),
     TooLarge,
     Refuse,
 }
 
 /// Reads one request: the head (at most 8 KiB), the method and path, then the body by its length.
 /// No body byte is read before the method and path are right.
-async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str) -> io::Result<Parsed> {
-    read_post(stream, &|target| constant_time_eq(target.as_bytes(), expected.as_bytes()), &mut String::new()).await
+async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str, media: bool) -> io::Result<Parsed> {
+    read_post(stream, &|target| constant_time_eq(target.as_bytes(), expected.as_bytes()), &mut String::new(), media).await
 }
 
 /// [`request`] with the path rule as a predicate; the accepted target is left in `target_out`
-/// (the shared relay forwards it, the node's listener checks the secret in it).
-pub(crate) async fn read_post<S: AsyncReadExt + Unpin>(stream: &mut S, path_ok: &(dyn Fn(&str) -> bool + Sync), target_out: &mut String) -> io::Result<Parsed> {
+/// (the shared relay forwards it, the node's listener checks the secret in it). `media` allows the
+/// token GET of an image URL (never on the shared relay).
+pub(crate) async fn read_post<S: AsyncReadExt + Unpin>(stream: &mut S, path_ok: &(dyn Fn(&str) -> bool + Sync), target_out: &mut String, media: bool) -> io::Result<Parsed> {
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let end = loop {
@@ -466,7 +535,13 @@ pub(crate) async fn read_post<S: AsyncReadExt + Unpin>(stream: &mut S, path_ok: 
         && matches!(version, Some("HTTP/1.1" | "HTTP/1.0"))
         && target.is_some_and(path_ok);
     if !right {
-        return Ok(Parsed::Refuse);
+        let token = target.and_then(|target| target.strip_prefix(MEDIA_PREFIX)).filter(|token| valid_media_token(token));
+        let get = method == Some("GET") && extra.is_none() && matches!(version, Some("HTTP/1.1" | "HTTP/1.0"));
+        let served = media && get && no_body(lines);
+        return Ok(match token {
+            Some(token) if served => Parsed::Media(token.to_string()),
+            _ => Parsed::Refuse,
+        });
     }
     target_out.clear();
     target_out.push_str(target.unwrap_or_default());
@@ -502,6 +577,23 @@ pub(crate) async fn read_post<S: AsyncReadExt + Unpin>(stream: &mut S, path_ok: 
         body.extend_from_slice(&chunk[..n]);
     }
     Ok(Parsed::Body(body))
+}
+
+/// A media token's shape, checked before any lookup.
+pub fn valid_media_token(token: &str) -> bool {
+    token.len() == MEDIA_TOKEN_LEN && token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A GET that declares no body and no chunked framing.
+fn no_body<'a>(headers: impl Iterator<Item = &'a str>) -> bool {
+    for header in headers {
+        let Some((name, value)) = header.split_once(':') else { return false };
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") || (name.eq_ignore_ascii_case("content-length") && value.trim() != "0") {
+            return false;
+        }
+    }
+    true
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

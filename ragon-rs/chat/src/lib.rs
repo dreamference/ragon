@@ -27,6 +27,7 @@ pub mod relay;
 pub mod relay_client;
 pub mod render;
 pub mod repo_notice;
+mod private_file;
 pub mod store;
 pub mod telegram;
 pub mod wecom;

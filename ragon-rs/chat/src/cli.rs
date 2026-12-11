@@ -18,10 +18,10 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::lines::Lang;
 use crate::agent::AgentHandle;
 use crate::agent::WebTarget;
 use crate::hub::Hub;
+use crate::lines::Lang;
 use crate::hub::HubConfig;
 use crate::store;
 use crate::discord;
@@ -711,6 +711,7 @@ async fn serve(environment: &Environment) -> i32 {
     // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
     // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
     let mut hooks_handler = crate::hooks::refuse_all();
+    let mut hooks_media: Option<crate::hooks::MediaTake> = None;
     let mut kakao_transport = None;
     let relay_config = if hooks_config.is_none() { crate::relay_client::ClientConfig::load(&dir) } else { None };
     let mut _relay_tunnel = None;
@@ -719,10 +720,13 @@ async fn serve(environment: &Environment) -> i32 {
             eprintln!("ragon chat: KakaoTalk is set up but no way in is: run `ragon-admin remote hooks on` (own relay box) or `ragon chat kakao relay on`; no Kakao request can arrive.");
         } else {
             let (out_tx, out_rx) = mpsc::unbounded_channel();
-            let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
+            // Image URLs are built on the name `kakao.json` gives, else the one the hooks setup made.
+            let media_base = config.public_host.clone().or_else(|| hooks_config.as_ref().and_then(|hooks| hooks.name.clone())).map(|host| format!("https://{host}"));
+            let options = crate::kakao::Options { accounts, media_base, ..crate::kakao::Options::new(&config) };
             let (tx, rx) = mpsc::channel(crate::kakao::INBOUND_CAPACITY);
             let adapter = crate::kakao::Kakao::new(dir.clone(), &config, tx, options);
             hooks_handler = adapter.handler();
+            hooks_media = Some(adapter.media());
             kakao_transport = Some((adapter, out_tx, out_rx, rx));
         }
     }
@@ -745,7 +749,7 @@ async fn serve(environment: &Environment) -> i32 {
     let relay_handler = hooks_handler.clone();
     let hooks = match hooks_config {
         None => None,
-        Some(config) => match crate::hooks::start(config, hooks_handler).await {
+        Some(config) => match crate::hooks::start_with_media(config, hooks_handler, hooks_media).await {
             Ok(listener) => {
                 eprintln!("ragon chat: hooks listener on {}", listener.address);
                 Some(listener)
@@ -1353,6 +1357,7 @@ pub fn kakao_setup_with(
         return 1;
     };
     say(&format!("{}\n", kakao_warning(lang)));
+    say(&format!("{}\n", crate::kakao::setup_notice()));
     if ask("Type yes to turn KakaoTalk on: ").as_deref().map(str::trim) != Some("yes") {
         say("KakaoTalk stays off.");
         return 1;
@@ -1664,7 +1669,7 @@ mod tests {
         assert!(!off.contains("reads every message"), "no warning for a bridge that is off: {off}");
         assert!(!a_messenger_is_set_up(&dir));
 
-        let kakao = crate::kakao::KakaoConfig { bot_id: "b".into(), consented: 5, setup_id: String::new(), pairing_revision: 0, users: Default::default(), callback_hosts: Vec::new() };
+        let kakao = crate::kakao::KakaoConfig { bot_id: "b".into(), consented: 5, setup_id: String::new(), pairing_revision: 0, media_hosts: Vec::new(), public_host: None, users: Default::default(), callback_hosts: Vec::new() };
         kakao.save(&dir).unwrap();
         let wechat = WechatConfig { bot_token: "t".into(), ilink_bot_id: "i".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u".into(), consented: 5, users: vec!["u".into()] };
         wechat.save(&dir).unwrap();
