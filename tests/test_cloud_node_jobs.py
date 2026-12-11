@@ -84,6 +84,7 @@ def node(tmp_path, platform="linux", runner=None, namespaces=None):
     sandbox = Sandbox(
         platform,
         {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"},
+        ragon="C:/tools/ragon.exe" if platform == "win32" else "ragon",
         exists=lambda path: True,
         windows_verified=True,
     )
@@ -120,7 +121,10 @@ def test_a_task_id_is_used_once_and_bad_ids_are_refused(tmp_path):
     for bad in ("", "..", "../x", "a/b", "a b", "x" * 65, None, 7):
         assert jobs.isolation.create(bad) is None
     (jobs.isolation.root / "task_old").mkdir()  # left from a crashed run: never adopted
+    sentinel = jobs.isolation.root / "task_old" / "existing"
+    sentinel.write_bytes(b"keep")
     assert jobs.isolation.create("task_old") is None
+    assert sentinel.read_bytes() == b"keep"
 
 
 def test_a_failed_namespace_leaves_no_folder(tmp_path):

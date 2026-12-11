@@ -23,8 +23,10 @@ def job(task_id="task_a"):
     return {"task_id": task_id, "repo_url": REPO, "branch": "main", "prompt": "add y"}
 
 
-def rig(tmp_path, platform, *, exists=lambda p: True, model=MODEL, ragon="ragon"):
+def rig(tmp_path, platform, *, exists=lambda p: True, model=MODEL, ragon=None):
     runner = Runner()
+    if ragon is None:
+        ragon = "C:/tools/ragon.exe" if platform == "win32" else "ragon"
     sandbox = Sandbox(platform, model, ragon=ragon, exists=exists, windows_verified=True)
     jobs = NodeJob(
         Isolation(str(tmp_path / "jobs"), plat.own_sandbox_namespace, plat.keep_namespace),
@@ -270,6 +272,11 @@ def test_tools_root_is_the_binary_never_its_folder_or_the_disk():
         plat.tools_root("/")
 
 
+def test_seatbelt_tool_rule_covers_only_the_executable():
+    assert '(subpath (param "TOOLS"))' not in plat.SEATBELT
+    assert '(literal (param "TOOLS"))' in plat.SEATBELT
+
+
 def test_mac_inner_command_uses_the_configured_absolute_ragon_not_the_path(tmp_path):
     jobs, runner, _ = rig(tmp_path, "darwin", ragon="/opt/ragon/bin/ragon")
     assert jobs.run(job(), lambda d: True).status == "completed"
@@ -302,3 +309,38 @@ def test_windows_stays_refused_without_the_recorded_proof_even_when_verified(tmp
     with pytest.raises(plat.SandboxUnavailableError):
         sandbox.wrap(space(tmp_path), ["x"])
     assert not Sandbox("win32", MODEL).ready()
+
+
+def test_unapproved_windows_profile_creates_no_space_and_runs_no_clone(tmp_path):
+    jobs, runner, sandbox = rig(tmp_path, "win32", ragon="C:/tools/ragon.exe")
+    sandbox.profile = ":read-only"
+    assert jobs.run(job(), lambda _: True).status == "failed"
+    assert runner.calls == []
+    assert not jobs.isolation.root.exists()
+
+
+@pytest.mark.parametrize(
+    ("platform", "tool"),
+    [
+        ("win32", "ragon"),
+        ("win32", "relative/ragon.exe"),
+        ("win32", "/tools/ragon"),
+        ("darwin", "relative/ragon"),
+        ("darwin", "/"),
+    ],
+)
+def test_unusable_host_tool_refuses_the_job_before_any_write(tmp_path, platform, tool):
+    jobs, runner, _ = rig(tmp_path, platform, ragon=tool)
+    assert jobs.run(job(), lambda _: True).status == "failed"
+    assert not runner.calls
+    assert not jobs.isolation.root.exists()
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_endpoint_settings_do_not_forward_other_node_settings(tmp_path, platform):
+    model = {**MODEL, "RAGON_NODE_TOKEN": "fixture", "RAGON_OTHER": "private"}
+    jobs, runner, _ = rig(tmp_path, platform, model=model)
+    assert jobs.run(job(), lambda _: True).status == "completed"
+    for call in runner.calls:
+        assert {"RAGON_NODE_TOKEN", "RAGON_OTHER"}.isdisjoint(call["env"])
+        assert call["env"]["RAGON_API_BASE"] == MODEL["RAGON_API_BASE"]
