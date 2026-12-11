@@ -32,6 +32,8 @@ use crate::repo_notice::RefusedAction;
 use crate::repo_notice::RepoName;
 use crate::repo_notice::RepoNotice;
 use crate::repo_notice::RepoNoticeKind;
+use crate::groups::Groups;
+use crate::groups::Role;
 use crate::store::ThreadRef;
 use crate::store::Threads;
 
@@ -48,6 +50,12 @@ pub enum Inbound {
     /// A button pressed or a reaction on an approval: `choice` indexes its options.
     /// `approval` is the nonce the hub gave the request (never a counter, MOONSHOT §3.2).
     Answer { chat: String, approval: String, choice: usize },
+    /// A message in a group (MESSENGER_GROUPS): `sender` is the messenger's stable user id (the
+    /// identity a pairing binds), `tagged` whether it mentions the bot or replies to it (GR-3). The
+    /// hub decides what the group is allowed and what role the turn has, the owner included.
+    Group { chat: String, sender: String, tagged: bool, text: String },
+    /// The stop control in a group: only the owner and named members may stop its turn.
+    GroupStop { chat: String, sender: String },
 }
 
 /// What the hub asks an adapter to show.
@@ -228,6 +236,8 @@ struct Turn {
     limit_reason: Option<String>,
     /// When it started (milliseconds since the epoch): files changed since are the agent's.
     started_ms: u64,
+    /// The role of the person who sent the message that started it; `None` in a one-to-one chat.
+    role: Option<Role>,
 }
 
 impl Turn {
@@ -292,6 +302,10 @@ impl Turn {
         self.dirty = true;
     }
 }
+
+/// How many messages may wait behind a group thread's running turn, and how many of them one sender's.
+pub const GROUP_QUEUE_PER_THREAD: usize = 8;
+pub const GROUP_QUEUE_PER_SENDER: usize = 2;
 
 /// When no repository can take a phone's Night Shift task.
 pub const NO_NIGHT_REPOS: &str = "Night Shift has no repository to queue in from the phone yet. Queue one task from a checkout on the node (`ragon`, then /night add), or list it as night_repos = [\"~/path/to/repo\"] under [chat] in ~/.config/dreamference/config.toml.";
@@ -591,6 +605,10 @@ pub struct Hub {
     turns: HashMap<String, Turn>,
     /// Messages that arrived while a turn ran and could not steer it, as turn inputs.
     queued: HashMap<String, Vec<Value>>,
+    /// A group thread's messages that arrived during a turn, as (chat, sender, input): they never
+    /// steer the running turn nor merge with each other, and each takes its sender's role when it
+    /// starts, not when it arrived (GR-10).
+    group_queue: HashMap<String, std::collections::VecDeque<(String, String, Value)>>,
     /// The names the user's own attachments were saved under, per thread: never offered back.
     uploaded: HashMap<String, HashSet<String>>,
     /// Pending approvals by their nonce.
@@ -680,6 +698,7 @@ impl Hub {
             adapters: HashMap::new(),
             turns: HashMap::new(),
             queued: HashMap::new(),
+            group_queue: HashMap::new(),
             approvals: HashMap::new(),
             next_approval: 0,
             uploaded: HashMap::new(),
@@ -724,7 +743,13 @@ impl Hub {
     fn agent_for(&self, chat: &str) -> AgentHandle {
         let Some(factory) = &self.factory else { return self.agent.clone() };
         let bindings = crate::bindings::Bindings::load(&self.config.dir);
-        let Some(binding) = bindings.for_chat(base_of(chat)) else { return AgentHandle::channel().0 };
+        let Some(binding) = bindings.for_chat(base_of(chat)) else {
+            // An allowed group has no binding: it rides on the node's own link, as the owner's.
+            if Groups::load(&self.config.dir).is_allowed(chat) {
+                return self.agent.clone();
+            }
+            return AgentHandle::channel().0;
+        };
         let mut agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         agents.entry(binding.key.clone()).or_insert_with(|| factory(&binding.key)).clone()
     }
@@ -829,6 +854,17 @@ impl Hub {
     pub async fn on_inbound(&mut self, message: Inbound) {
         // CHAT §3: read every minute and at every message. `airgap_read` stays the tick's clock.
         self.airgapped = (self.airgap)();
+        // A group is only spoken to through `Inbound::Group`: any other message naming an allowed
+        // group's key would get a turn with no sender role, so it is dropped here.
+        let named = match &message {
+            Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
+            Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
+        };
+        if let Some(chat) = named
+            && Groups::load(&self.config.dir).is_allowed(chat)
+        {
+            return;
+        }
         match message {
             Inbound::Text { chat, text } => {
                 if off_node(adapter_of(&chat)) && self.airgapped {
@@ -875,7 +911,109 @@ impl Hub {
             }
             Inbound::Stop { chat } => self.stop(&chat).await,
             Inbound::Answer { chat, approval, choice } => self.answer(&chat, &approval, choice),
+            Inbound::GroupStop { chat, sender } => {
+                if Groups::load(&self.config.dir).is_allowed(&chat) && self.group_role(&chat, &sender) == Role::Member {
+                    self.stop(&chat).await;
+                }
+            }
+            Inbound::Group { chat, sender, tagged, text } => self.group_message(&chat, &sender, tagged, &text).await,
         }
+    }
+
+    /// A group message (GR-1, GR-3, GR-4, GR-10). A group not allowed is told one line, once, and
+    /// then ignored unstored; an untagged message is dropped; a tagged one becomes a turn in the
+    /// group's one thread, with the role of its own sender read when the turn starts.
+    async fn group_message(&mut self, chat: &str, sender: &str, tagged: bool, text: &str) {
+        let groups = Groups::load(&self.config.dir);
+        let Some(group) = groups.group(chat).cloned() else {
+            if Groups::tell_unknown(&self.config.dir, chat) {
+                self.notice(chat, crate::groups::UNKNOWN_GROUP);
+            }
+            return;
+        };
+        let text = text.trim();
+        if !tagged || text.is_empty() {
+            return;
+        }
+        // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
+        // until the answers-only profile (GR1) can run one without tools.
+        let role = self.group_role(chat, sender);
+        if role != Role::Member {
+            return;
+        }
+        // The air gap holds in a group as in a chat (CHAT §3).
+        if off_node(adapter_of(chat)) && self.airgapped {
+            self.notice(chat, airgap_pause(adapter_of(chat)));
+            return;
+        }
+        if !self.current_open_here(chat).await {
+            return;
+        }
+        let thread = match self.ensure_group_thread(chat, &group.name).await {
+            Ok(thread) => thread,
+            Err(err) => {
+                self.notice(chat, format!("Ragon is not reachable right now: {err}"));
+                return;
+            }
+        };
+        let input = text_input(text);
+        if self.turns.contains_key(&thread) {
+            let waiting = self.group_queue.entry(thread).or_default();
+            if waiting.len() >= GROUP_QUEUE_PER_THREAD || waiting.iter().filter(|(_, from, _)| from == sender).count() >= GROUP_QUEUE_PER_SENDER {
+                self.notice(chat, "Too many messages are waiting here: ask again when the current answer is done.");
+                return;
+            }
+            waiting.push_back((chat.to_string(), sender.to_string(), input));
+            self.notice(chat, "Noted: this goes in as soon as the current answer is done.");
+            return;
+        }
+        self.start_group_turn(chat, &thread, role, input).await;
+    }
+
+    /// Whether `sender` is the owner: the identity a pairing bound on this messenger, and, with
+    /// accounts on, bound to the account that owns this home.
+    fn is_owner(&self, chat: &str, sender: &str) -> bool {
+        let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).get(adapter_of(chat), sender).cloned() else { return false };
+        self.factory.is_none() || self.owner.as_ref().and_then(|owner| owner()).is_some_and(|owner| binding.username == owner)
+    }
+
+    /// The role of `sender` in `chat` now (GR-2, GR-10).
+    fn group_role(&self, chat: &str, sender: &str) -> Role {
+        Groups::load(&self.config.dir).role(chat, sender, self.is_owner(chat, sender))
+    }
+
+    async fn start_group_turn(&mut self, chat: &str, thread: &str, role: Role, input: Value) {
+        self.start_turn(chat, thread, input).await;
+        if let Some(turn) = self.turns.get_mut(thread) {
+            turn.role = Some(role);
+        }
+    }
+
+    /// The group's one thread, on the node's own link (a group has no binding), named for the group.
+    async fn ensure_group_thread(&mut self, chat: &str, name: &str) -> Result<String, String> {
+        if let Some(thread) = self.current(chat) {
+            if !self.subscribed.contains(&thread) {
+                self.agent.request("thread/resume", json!({ "threadId": thread })).await?;
+                self.subscribed.insert(thread.clone());
+            }
+            return Ok(thread);
+        }
+        let started = match self.agent.request("thread/start", json!({ "prompt": "chat" })).await {
+            Err(err) if err.contains("no prompt named") => self.agent.request("thread/start", json!({ "prompt": "ask" })).await?,
+            other => other?,
+        };
+        let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
+        self.subscribed.insert(thread.clone());
+        let name = thread_name(name);
+        let _ = self.agent.request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
+        self.threads.started(chat, ThreadRef { id: thread.clone(), name }, self.config.max_threads);
+        self.save_threads(Some(chat));
+        Ok(thread)
+    }
+
+    /// The role the thread's running turn has (None in a one-to-one chat or when none runs).
+    pub fn turn_role(&self, thread: &str) -> Option<Role> {
+        self.turns.get(thread).and_then(|turn| turn.role)
     }
 
     async fn command(&mut self, chat: &str, text: &str) {
@@ -1270,6 +1408,7 @@ impl Hub {
                 watch: Watch::new(now_ms()),
                 limit_reason: None,
                 started_ms: now_ms(),
+                role: None,
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
@@ -2118,6 +2257,48 @@ impl Hub {
                 self.close(pending.chat, id, "The turn ended.");
             }
         }
+        // The next waiting group message starts its own turn, as its sender is now; one the group
+        // no longer allows is dropped, and a turn that fails to start does not strand the rest.
+        while let Some((group, sender, input)) = self.group_queue.get_mut(thread).and_then(std::collections::VecDeque::pop_front) {
+            if !Groups::load(&self.config.dir).is_allowed(&group) {
+                continue;
+            }
+            let role = self.group_role(&group, &sender);
+            if role != Role::Member {
+                continue;
+            }
+            // The air gap and the thread's own level are read again now, not when the message
+            // waited: an off-node messenger starts nothing at `/airgapped on`, and nothing
+            // when the web server does not say (SIGNAL §11, fail closed).
+            if off_node(adapter_of(&group)) {
+                if (self.airgap)() {
+                    self.airgapped = true;
+                    self.notice(&group, airgap_pause(adapter_of(&group)));
+                    continue;
+                }
+                self.airgapped = false;
+                match self.thread_sealed(thread).await {
+                    Some(false) => {}
+                    Some(true) => {
+                        if let Some(entry) = self.threads.chats.get_mut(&group) {
+                            entry.current = None;
+                        }
+                        self.save_threads(Some(&group));
+                        let name = messenger_name(adapter_of(&group));
+                        self.notice(&group, format!("This thread is air-gapped (/airgapped on in Ragon), so it isn't used from {name}; a waiting message was not sent. The next one starts a new thread."));
+                        continue;
+                    }
+                    None => {
+                        self.notice(&group, "Ragon's web server did not say whether this thread is air-gapped, so a waiting message was not sent.");
+                        continue;
+                    }
+                }
+            }
+            self.start_group_turn(&group, thread, role, input).await;
+            if self.turns.contains_key(thread) {
+                return;
+            }
+        }
         if let Some(queued) = self.queued.remove(thread)
             && !queued.is_empty()
         {
@@ -2151,6 +2332,17 @@ impl Hub {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
         let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
+        // A group's turn asks no one: approvals in groups are GR2's, and until then every request
+        // is declined, so a button in a group never runs anything for a stranger.
+        if self.turns.get(&thread).is_some_and(|t| t.role.is_some()) || Groups::load(&self.config.dir).is_allowed(&chat) {
+            let payload = match method {
+                "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
+                "item/tool/requestUserInput" => json!({ "answers": {} }),
+                _ => json!({ "decision": "decline" }),
+            };
+            self.agent.respond(id, payload);
+            return;
+        }
         let (text, options, replies, free_text) = match method {
             "item/commandExecution/requestApproval" => {
                 let mut text = "Ragon wants to run a command".to_string();
@@ -2423,6 +2615,7 @@ mod tests {
             watch: Watch::new(0),
             limit_reason: None,
             started_ms: 0,
+            role: None,
         }
     }
 

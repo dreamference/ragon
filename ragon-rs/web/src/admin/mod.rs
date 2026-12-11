@@ -1658,6 +1658,12 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     if action == "diag.bundle" && inputs.get("node").and_then(Value::as_str) != Some(node.as_str()) {
         return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "wrong node", json!({ "refused": "wrong_node" }));
     }
+    if action.starts_with("chat.group.") {
+        let home_owner = caller.owner || server.served_account().as_deref() == Some(&caller.user_id);
+        if !home_owner || authoritative_primary(parts.fleet.as_ref()).as_deref() != Some(&node) {
+            return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "group policy belongs to the primary owner", json!({}));
+        }
+    }
     let needs_step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
     // An admin API key has no password to type again: it never runs what needs one, nor what grants access.
     if let Some(key) = caller.key.as_deref() {
