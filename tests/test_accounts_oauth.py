@@ -1128,3 +1128,52 @@ def test_mint_own_key_records_ordinary_provenance_in_same_transaction(oauth, use
         ).fetchone()[0]
         == 1
     )
+
+
+def test_remote_feedback_and_updates_require_authorized_accounts(oauth, store, admin_token):
+    bob = sign_in(oauth, "t-bob", BOB_PW)["access_token"]
+    feedback = "/ragon/v1/feedback"
+    switch = "/ragon/v1/update-policy"
+    admin = {"authorization": f"Bearer {admin_token}"}
+    regular = {"authorization": f"Bearer {bob}"}
+    assert post_json(oauth, feedback, {"text": "private"})[0] == 401
+    assert post_json(oauth, feedback, {"text": "private"}, bob)[0] == 201
+    assert oauth.handle("GET", feedback, regular, b"")[0] == 403
+    listed = oauth.handle("GET", feedback, admin, b"")[2]
+    assert [entry["text"] for entry in listed["entries"]] == ["private"]
+    assert post_json(oauth, switch, {"enabled": True}, bob)[0] == 403
+    assert oauth.handle("GET", switch, {}, b"")[2] == {"enabled": False}
+    assert post_json(oauth, switch, {"enabled": True}, admin_token)[0] == 200
+    assert oauth.handle("GET", switch, {}, b"")[2] == {"enabled": True}
+
+
+def test_site_registration_refuses_unknown_overlay_before_creating_service(
+    oauth, store, admin_token
+):
+    route = "/ragon/v1/nodes"
+    primary = {"site_role": "primary", "node_id": oauth.signer.node_id}
+    assert post_json(oauth, route, primary, admin_token)[0] == 200
+    assert post_json(oauth, route, {**primary, "node_id": NODE}, admin_token)[0] == 403
+    secondary = {"site_role": "secondary", "node_id": NODE, "site": "office", "over_overlay": True}
+    assert post_json(oauth, route, secondary, admin_token)[0] == 403
+    assert store.service_name(NODE) not in [u["username"] for u in store.list_users()]
+
+
+def test_registered_secondary_requires_actual_overlay_peer(oauth, store, admin_token, monkeypatch):
+    from dreamference.node.node_pairing import NodePairing
+
+    route = "/ragon/v1/nodes"
+    assert (
+        post_json(
+            oauth, route, {"site_role": "primary", "node_id": oauth.signer.node_id}, admin_token
+        )[0]
+        == 200
+    )
+    site = "office.overlay.invalid"
+    monkeypatch.setattr(NodePairing, "is_overlay_name", lambda value: value == site)
+    monkeypatch.setattr(NodePairing, "_monitor_overlay_peers", lambda names: {site: "peer"})
+    data = {"node_id": NODE, "site_role": "secondary", "site": site}
+    headers = {"authorization": f"Bearer {admin_token}", "content-type": "application/json"}
+    raw = json.dumps(data).encode()
+    assert oauth.handle("POST", route, {**headers, "x-ragon-site-peer": "different"}, raw)[0] == 403
+    assert oauth.handle("POST", route, {**headers, "x-ragon-site-peer": "peer"}, raw)[0] == 200

@@ -1369,3 +1369,47 @@ def test_cloud_task_routes_get_the_404_shape_and_the_token_stays_here(live, path
     assert error["message"] == f"Not found: {path.split('?', 1)[0]}"
     assert b"token-secret" not in raw
     assert StandIn.seen == []
+
+
+def test_placed_gate_refuses_install_until_accounts_enable_updates(live):
+    (live["state"] / "placement.json").write_text('{"role":"primary","node_id":"P"}')
+    url = f"http://127.0.0.1:{live['port']}/ragon/v1/install.sh"
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(url, timeout=5)
+    assert refused.value.code == 403
+    assert b"exec " not in refused.value.read()
+
+
+def test_account_proxy_replaces_site_peer_from_client():
+    marked = model_gate_service.ModelGateService.mark_local(
+        b"POST /ragon/v1/nodes HTTP/1.1\r\nX-Ragon-Site-Peer: forged\r\n\r\n", False, "actual"
+    )
+    assert b"forged" not in marked
+    assert marked.count(b"X-Ragon-Site-Peer: actual") == 1
+
+
+@pytest.mark.parametrize(
+    "role,enabled,expected",
+    [("primary", True, 200), ("primary", "true", 403), ("secondary", True, 403)],
+)
+def test_install_reply_obeys_primary_boolean_switch(live, monkeypatch, role, enabled, expected):
+    record = {"role": role, "node_id": "P"}
+    if role == "secondary":
+        record.update(
+            key="ab" * 24, primary={"node_id": "other", "host": "peer", "port": 1, "ca_file": "ca"}
+        )
+    (live["state"] / "placement.json").write_text(json.dumps(record))
+
+    async def lookup(self, path, bearer=None):
+        assert path == "/ragon/v1/update-policy"
+        return 200, {"enabled": enabled}
+
+    monkeypatch.setattr(model_gate_service.GateAuth, "fetch", lookup)
+    url = f"http://127.0.0.1:{live['port']}/ragon/v1/install.sh"
+    if expected == 200:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            assert response.read() == model_gate_service.INSTALL_SCRIPT
+    else:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(url, timeout=5)
+        assert refused.value.code == 403
