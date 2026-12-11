@@ -59,8 +59,17 @@ pub fn is_desk_folder(folder: &Path, user_home: Option<&Path>) -> bool {
 }
 
 /// Takes the run's undo snapshot of `folder` under `codex_home`, task id = `run_id`.
-pub fn snapshot_before_run(codex_home: &Path, folder: &Path, run_id: &str) -> Result<u64, String> {
+pub fn snapshot_before_run(codex_home: &Path, folder: &Path, run_id: &str) -> Result<Vec<String>, String> {
     let store = SnapshotStore::open(codex_home, folder).map_err(|e| e.to_string())?;
     let outcome = store.snapshot(Some(run_id)).map_err(|e| e.to_string())?;
-    Ok(outcome.snapshot.id)
+    // A retry can reuse the retained task start. A saturated or pruned history
+    // can still accept another change snapshot without granting task-level undo.
+    let retained = store.list().map_err(|error| error.to_string())?;
+    if !retained.iter().any(|entry| entry.task_start && entry.task_id == run_id && entry.kind == ragon_desk::undo::SnapshotKind::BeforeChange) {
+        return Err("no retained undo baseline for this run".into());
+    }
+    if outcome.snapshot.oversized.len() > 32 {
+        return Err("more than 32 files are excluded from undo; inspect the folder before running".into());
+    }
+    Ok(outcome.oversized_notices())
 }
