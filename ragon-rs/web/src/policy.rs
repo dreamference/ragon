@@ -56,6 +56,9 @@ pub trait PromptSource: Send + Sync {
     fn repo_thread_cwd(&self, _thread_id: &str) -> Option<String> {
         None
     }
+    fn checked_thread_cwd(&self, thread: &str) -> Result<Option<String>, String> {
+        Ok(self.repo_thread_cwd(thread))
+    }
     /// Whether `thread_id` is a repository thread whose checkout is currently granted Full Access.
     fn repo_thread_full_access(&self, _thread_id: &str) -> bool {
         false
@@ -69,6 +72,12 @@ pub trait PromptSource: Send + Sync {
     /// project's primary folder, DESKTOP §16 B33). An implementation that cannot tell answers false.
     fn work_folder(&self, _cwd: &str) -> bool {
         false
+    }
+    /// The folder a desk task from a phone works in (desk_phone.rs): the one the user chose on this
+    /// machine, checked now, or the sentence that says why there is none. Never a folder the
+    /// message named. A source that does not know desk work refuses.
+    fn desk_folder(&self) -> Result<String, String> {
+        Err(crate::desk_phone::NO_FOLDER.to_string())
     }
     /// The workspace sandbox the policy writes on a repository thread's `turn/start` without Full
     /// Access, as the thread `thread_id` would get it from `sandbox: "workspace-write"`: the user's
@@ -122,6 +131,10 @@ pub struct Policy {
     pub named_prompts: BTreeSet<String>,
     pub scratch_prompts: BTreeSet<String>,
     pub repo_prompts: BTreeSet<String>,
+    /// The prompts of a desk task started from a phone (desk_phone.rs): the thread works in the
+    /// folder the user chose on this machine, which the phone cannot name, with a repository
+    /// thread's pinned sandbox and approvals.
+    pub desk_prompts: BTreeSet<String>,
     pub repo_thread_params: Map<String, Value>,
     pub repo_read_only_thread_params: Map<String, Value>,
     pub pinned_turn_fields: Vec<String>,
@@ -266,6 +279,9 @@ impl Policy {
             named_prompts: strings(&value, "namedPrompts")?.into_iter().collect(),
             scratch_prompts: strings(&value, "scratchPrompts")?.into_iter().collect(),
             repo_prompts: strings(&value, "repoPrompts")?.into_iter().collect(),
+            // Not in policy.json: the owner's own windows' copies of that file (desktop, the IDE
+            // extension) carry its prompt names, and only a phone bridge may start a desk thread.
+            desk_prompts: BTreeSet::from([crate::desk_phone::PROMPT.to_string()]),
             repo_thread_params: value
                 .get("repoThreadParams")
                 .and_then(Value::as_object)
@@ -339,6 +355,9 @@ impl Policy {
         }
         if !policy.repo_prompts.is_subset(&policy.named_prompts) {
             return Err("policy.json: every repo prompt must also be a named prompt".to_string());
+        }
+        if !policy.desk_prompts.is_disjoint(&policy.named_prompts) {
+            return Err("policy.json: a desk prompt is not a named prompt".to_string());
         }
         if !policy.repo_prompts.is_disjoint(&policy.scratch_prompts) {
             return Err("policy.json: a repo prompt cannot also be a scratch prompt".to_string());
@@ -462,7 +481,8 @@ impl Policy {
                     let repo_thread = params
                         .get("threadId")
                         .and_then(Value::as_str)
-                        .and_then(|id| prompts.repo_thread_cwd(id).map(|cwd| (id.to_string(), cwd)));
+                        .map(|id| prompts.checked_thread_cwd(id).map(|place| place.map(|cwd| (id.to_string(), cwd))))
+                        .transpose()?.flatten();
                     let is_repo = repo_thread.is_some();
                     // An Ask thread keeps the folder and sandbox it was started with: a turn's
                     // `sandboxPolicy` would hold for the turns after it.
@@ -533,7 +553,7 @@ impl Policy {
             self.confine(&mut params, folder);
         }
         // A resumed or forked chat-work thread stays in its recorded checkout with its sandbox and on-request approvals.
-        let existing_repo_cwd = params.get("threadId").and_then(Value::as_str).and_then(|id| prompts.repo_thread_cwd(id));
+        let existing_repo_cwd = params.get("threadId").and_then(Value::as_str).map(|id| prompts.checked_thread_cwd(id)).transpose()?.flatten();
         if let Some(ref repo_cwd) = existing_repo_cwd {
             for field in &self.scratch_fields {
                 params.remove(field);
@@ -586,6 +606,7 @@ impl Policy {
         };
         if let Some(ref name) = name
             && !self.named_prompts.contains(name)
+            && !self.desk_prompts.contains(name)
         {
             return Err(format!(
                 "no prompt named \"{name}\" may be chosen here; named prompts: {}",
@@ -596,9 +617,9 @@ impl Policy {
             && prompts.is_bridge()
             && !name
                 .as_deref()
-                .is_some_and(|n| self.scratch_prompts.contains(n) || self.repo_prompts.contains(n))
+                .is_some_and(|n| self.scratch_prompts.contains(n) || self.repo_prompts.contains(n) || self.desk_prompts.contains(n))
         {
-            return Err("a phone bridge starts only Ask threads or chat-work threads in a forge checkout".to_string());
+            return Err("a phone bridge starts only Ask threads, chat-work threads in a forge checkout, or desk threads".to_string());
         }
         if !self.prompt_openers.contains(method)
             && prompts.is_bridge()
@@ -607,13 +628,31 @@ impl Policy {
         {
             return Err("a phone bridge resumes only Ask threads or chat-work threads".to_string());
         }
-        if let Some(prompt_config) = name.as_ref().and_then(|name| self.prompt_thread_config.get(name)) {
+        // A desk thread has the config of the prompt whose text it uses.
+        let config_prompt = name.as_deref().map(|name| if self.desk_prompts.contains(name) { crate::desk_phone::PROMPT_TEXT } else { name });
+        if let Some(prompt_config) = config_prompt.and_then(|name| self.prompt_thread_config.get(name)) {
             config.extend(prompt_config.clone());
         }
         if !config.is_empty() {
             params.insert("config".to_string(), Value::Object(config));
         }
         let Some(name) = name else { return Ok(params) };
+        if self.desk_prompts.contains(&name) {
+            // Only a phone bridge asks for one, and where it works is never what the message says:
+            // the chosen folder replaces any `cwd`, and the pinned sandbox and approvals every
+            // permission field, as for a repository thread.
+            if !prompts.is_bridge() {
+                return Err("desk work from a phone starts from a phone bridge".to_string());
+            }
+            let folder = prompts.desk_folder()?;
+            for field in self.scratch_fields.iter() {
+                params.remove(field);
+            }
+            params.insert("cwd".to_string(), Value::String(folder));
+            for (k, v) in &self.repo_thread_params {
+                params.insert(k.clone(), v.clone());
+            }
+        }
         if self.repo_prompts.contains(&name) {
             let Some(read_only) = params.get("cwd").and_then(Value::as_str).and_then(|cwd| prompts.repo_checkout(cwd)) else {
                 return Err("a chat-work thread starts only in a checkout ragon web made for it".to_string());
@@ -1888,5 +1927,96 @@ mod tests {
         let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
         file.as_object_mut().unwrap().remove("adminActions");
         assert!(Policy::parse(&file.to_string()).is_err());
+    }
+
+    /// A desk source: one chosen folder (None: nothing chosen), the desk threads recorded under it.
+    struct Desk {
+        folder: Option<String>,
+        bridge: bool,
+        threads: Vec<String>,
+    }
+
+    impl PromptSource for Desk {
+        fn composed(&self, name: &str) -> Result<String, String> {
+            Ok(format!("PROMPT:{name}"))
+        }
+        fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+            Ok("SCRATCH/1".to_string())
+        }
+        fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+            None
+        }
+        fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+            false
+        }
+        fn is_bridge(&self) -> bool {
+            self.bridge
+        }
+        fn repo_thread_cwd(&self, thread_id: &str) -> Option<String> {
+            self.threads.iter().any(|t| t == thread_id).then(|| self.folder.clone()).flatten()
+        }
+        fn desk_folder(&self) -> Result<String, String> {
+            self.folder.clone().ok_or_else(|| crate::desk_phone::NO_FOLDER.to_string())
+        }
+    }
+
+    fn desk(folder: Option<&str>, bridge: bool) -> Desk {
+        Desk { folder: folder.map(str::to_string), bridge, threads: vec!["d1".to_string()] }
+    }
+
+    /// DW6: a phone's desk thread works in the folder the primary chose and nowhere else, whatever
+    /// the phone sent; the sandbox and approvals are the pinned ones; the text is the Work prompt's.
+    #[test]
+    fn a_desk_thread_starts_in_the_chosen_folder_whatever_the_phone_sent() {
+        let policy = Policy::embedded();
+        let start = serde_json::json!({"id": 1, "method": "thread/start", "params": {
+            "prompt": "desk-work", "cwd": "/etc", "sandbox": "danger-full-access", "permissions": ":danger-full-access",
+            "approvalPolicy": "never", "runtimeWorkspaceRoots": ["/"], "config": {"x": 1}}});
+        let params = policy.vet_outgoing(&start, &mut HashSet::new(), &desk(Some("/desk"), true)).unwrap()["params"].clone();
+        assert_eq!(params["cwd"], "/desk");
+        assert_eq!(params["sandbox"], "workspace-write");
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["approvalsReviewer"], "user");
+        assert_eq!(params["baseInstructions"], "PROMPT:desk-work");
+        assert_eq!(params["config"]["approval_policy"], "on-request", "the Work-from-a-phone config, never the scratch `never`");
+        for field in ["permissions", "runtimeWorkspaceRoots"] {
+            assert!(params.get(field).is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_desk_thread_is_refused_with_nothing_chosen_and_to_anyone_but_a_bridge() {
+        let policy = Policy::embedded();
+        let start = serde_json::json!({"id": 1, "method": "thread/start", "params": {"prompt": "desk-work"}});
+        let none = policy.vet_outgoing(&start, &mut HashSet::new(), &desk(None, true)).unwrap_err();
+        assert_eq!(none, crate::desk_phone::NO_FOLDER);
+        let window = policy.vet_outgoing(&start, &mut HashSet::new(), &desk(Some("/desk"), false)).unwrap_err();
+        assert!(window.contains("phone bridge"), "{window}");
+        // The owner's windows' prompt list does not carry it: it is not a named prompt.
+        assert!(!policy.named_prompts.contains("desk-work"));
+    }
+
+    /// A resume or fork of a recorded desk thread is pinned to its folder; a thread nobody recorded
+    /// is not resumed by a bridge, and a turn on a desk thread carries the pinned sandbox.
+    #[test]
+    fn a_desk_thread_resumes_and_takes_turns_pinned_to_its_folder() {
+        let policy = Policy::embedded();
+        let source = desk(Some("/desk"), true);
+        let resume = |id: &str, method: &str| {
+            let message = serde_json::json!({"id": 2, "method": method, "params": {"threadId": id, "cwd": "/home/user", "sandbox": "danger-full-access"}});
+            policy.vet_outgoing(&message, &mut HashSet::new(), &source)
+        };
+        let params = resume("d1", "thread/resume").unwrap()["params"].clone();
+        assert_eq!((params["cwd"].as_str(), params["sandbox"].as_str()), (Some("/desk"), Some("workspace-write")));
+        // A bridge does not fork at all; the owner's window forking a desk thread stays in its folder too.
+        assert!(resume("d1", "thread/fork").is_err());
+        let window = desk(Some("/desk"), false);
+        let fork = serde_json::json!({"id": 2, "method": "thread/fork", "params": {"threadId": "d1", "cwd": "/home/user"}});
+        assert_eq!(policy.vet_outgoing(&fork, &mut HashSet::new(), &window).unwrap()["params"]["cwd"], "/desk");
+        assert!(resume("other", "thread/resume").is_err(), "an unrecorded thread is not a bridge's to resume");
+        let turn = serde_json::json!({"id": 3, "method": "turn/start", "params": {"threadId": "d1", "input": [], "cwd": "/etc", "sandboxPolicy": {"type": "dangerFullAccess"}, "approvalPolicy": "never"}});
+        let params = policy.vet_outgoing(&turn, &mut HashSet::new(), &source).unwrap()["params"].clone();
+        assert_eq!(params["sandboxPolicy"]["type"], "workspaceWrite");
+        assert!(params.get("cwd").is_none() && params.get("approvalPolicy").is_none(), "{params}");
     }
 }

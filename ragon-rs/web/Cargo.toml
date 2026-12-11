@@ -22,6 +22,8 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 ragon-airgapped = { path = "../airgapped" }
+# The one working-folder file check the send verbs use (DW2), reused for a desk file sent to a phone (desk_phone.rs).
+ragon-apps = { path = "../apps" }
 ragon-automations-sched = { path = "../automations-sched" }
 # The log writer's redaction (app_server.rs): the child's stderr is masked before it is kept or relayed.
 ragon-log = { path = "../log" }
@@ -46,6 +48,7 @@ toml = "0.9.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
+rustix = { version = "1.1.4", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The fleet notices route reads the monitor's outbox through its read-only store API.
