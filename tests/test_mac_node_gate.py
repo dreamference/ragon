@@ -78,6 +78,29 @@ def stand_in() -> Iterator[str]:
     server.server_close()
 
 
+def _fit_fixture(
+    tmp_path: Path,
+    name: str,
+    *,
+    cpu_brand: str = "Apple M5 Max",
+    memsize: str = "137438953472",
+    os_version: str = "26.2",
+) -> Path:
+    """Write a self-contained `RAGON_FIT_FIXTURES` folder so `fit.sh` never probes the host."""
+    folder = tmp_path / name
+    folder.mkdir(exist_ok=True)
+    (folder / "uname_s").write_text("Darwin\n")
+    (folder / "sw_vers").write_text(f"{os_version}\n")
+    (folder / "cpu_brand").write_text(f"{cpu_brand}\n")
+    (folder / "ioreg_agx").write_text('"gpu-core-count" = 40\n')
+    (folder / "memsize").write_text(f"{memsize}\n")
+    (folder / "df").write_text(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+        "/dev/disk3s1 976490576 544477264 432013312 54% /\n"
+    )
+    return folder
+
+
 def _env(tmp_path: Path) -> dict[str, str]:
     """Stub every command that would touch the machine; each stub logs its call to `ran`."""
     stubs = tmp_path / "stubs"
@@ -93,6 +116,7 @@ def _env(tmp_path: Path) -> dict[str, str]:
     uname.write_text("#!/bin/sh\necho Linux\n")
     uname.chmod(0o755)
     env["UNAME"] = str(uname)
+    env["RAGON_FIT_FIXTURES"] = str(_fit_fixture(tmp_path, "fit_node"))
     return env
 
 
@@ -193,22 +217,52 @@ def test_one_report_per_run(tmp_path: Path, stand_in: str) -> None:
 
 
 def test_an_engine_that_does_not_answer_fails_the_run(tmp_path: Path) -> None:
-    """A failure exits non-zero and the report still has all twenty rows."""
+    """On a node host, a failure exits non-zero and the report still has all twenty rows."""
     code, rows, text = _gate(tmp_path, "--dry-run", "--engine-url", "http://127.0.0.1:9")
     assert code == 1
     assert list(rows) == ALL_CHECKS
     assert rows["G1"][0] == "fail"
-    assert "no stand-in engine here (client-only host?)" in rows["G1"][1]
+    assert "no answer from http://127.0.0.1:9/v1/models" in rows["G1"][1]
+    assert "client-only host" not in rows["G1"][1]
     assert "FAIL" in text
 
 
-def _mac_stand_ins(tmp_path: Path, memsize: str, console: str) -> dict[str, str]:
+def test_client_tier_dry_run_skips_missing_engine_with_diagnostic(tmp_path: Path) -> None:
+    """On a client-tier host (M1 8 GiB or M2 Ultra), dry-run G1 skips the missing engine cleanly."""
+    cases = (
+        ("fit_m1_8gb", "Apple M1", "8589934592", "12.3"),
+        ("fit_m2ultra_128gb", "Apple M2 Ultra", "137438953472", "26.2"),
+    )
+    for label, cpu_brand, memsize, os_version in cases:
+        fit_dir = _fit_fixture(
+            tmp_path, label, cpu_brand=cpu_brand, memsize=memsize, os_version=os_version
+        )
+        code, rows, text = _gate(
+            tmp_path,
+            "--dry-run",
+            "--engine-url",
+            "http://127.0.0.1:9",
+            env_extra={"RAGON_FIT_FIXTURES": str(fit_dir)},
+        )
+        assert code == 0, (label, text)
+        assert list(rows) == ALL_CHECKS
+        assert rows["G1"][0] == "dry"
+        assert "no stand-in engine here (client-only host)" in rows["G1"][1]
+        assert "PASS (dry run)" in text
+    assert _ran(tmp_path) == "", "a dry run ran a command"
+
+
+def _mac_stand_ins(
+    tmp_path: Path, memsize: str, console: str, *, arm64: str = "1"
+) -> dict[str, str]:
     """Stand-in macOS probes: a Darwin uname, sysctl, launchctl, fdesetup and stat."""
     stubs = tmp_path / "stubs"
     stubs.mkdir(exist_ok=True)
     bodies = {
         "UNAME": "echo Darwin",
-        "SYSCTL": f'case "$2" in hw.optional.arm64) echo 1;; hw.memsize) echo {memsize};; esac',
+        "SYSCTL": (
+            f'case "$2" in hw.optional.arm64) echo {arm64};; hw.memsize) echo {memsize};; esac'
+        ),
         "LAUNCHCTL": "exit 0",
         "FDESETUP": "echo FileVault is On.",
         "STAT": f"echo {console}",
@@ -232,6 +286,19 @@ def test_real_run_g1_reports_hardware_in_gb_before_the_unset_limit(tmp_path: Pat
     assert "memory=8GB<128GB" in detail
     assert "8589934592" not in detail
     assert detail.index("memory=8GB<128GB") < detail.index("limit not set")
+
+
+def test_real_run_g1_reports_decimal_gb_and_arch_before_the_unset_limit(tmp_path: Path) -> None:
+    """Non-arm64 and fractional-GiB memory both appear ahead of the unset-limit reason."""
+    env = _mac_stand_ins(tmp_path, "1610612736", "root", arm64="0")
+    code, rows, _ = _gate(tmp_path, "--stage", "preview", env_extra=env)
+    assert code == 1
+    status, detail = rows["G1"]
+    assert status == "fail"
+    assert "not-apple-silicon" in detail
+    assert "memory=1.5GB<128GB" in detail
+    assert detail.index("not-apple-silicon") < detail.index("limit not set")
+    assert detail.index("memory=1.5GB<128GB") < detail.index("limit not set")
 
 
 def test_real_run_g1_on_a_clean_host_still_needs_the_limit(tmp_path: Path) -> None:
