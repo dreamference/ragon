@@ -245,6 +245,25 @@ def test_chunked_response_limit_before_json(monkeypatch, status):
         sc.decode_response(response)
 
 
+@pytest.mark.parametrize("base", ["http://sidecar.invalid", f"https://{sc.LOOPBACK}"])
+def test_request_refuses_the_destination_before_connecting(base, monkeypatch):
+    from unittest.mock import Mock
+
+    connection = Mock()
+    monkeypatch.setattr(sc, "HTTPConnection", connection)
+    case = DATA["sidecars"]["image"]["cases"][1]
+    with pytest.raises(ValueError, match="loopback"):
+        sc.request(base, case, sc.image_headers(case, "test-node-value"))
+    connection.assert_not_called()
+
+
+@pytest.mark.parametrize("token", ["v" * 1025, "caf\u00e9"], ids=["oversized", "non-ascii"])
+def test_image_headers_refuses_unusable_credentials(token):
+    case = DATA["sidecars"]["image"]["cases"][1]
+    with pytest.raises(ValueError, match="credential"):
+        sc.image_headers(case, token)
+
+
 def test_live_credential_and_invalid_case_remain_distinct():
     cases = DATA["sidecars"]["image"]["cases"]
     live = sc.LivePlatform("linux", image_token="test-node-value")
