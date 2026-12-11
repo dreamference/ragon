@@ -308,6 +308,16 @@ mod tests {
     }
 
     #[test]
+    fn chunked_or_otherwise_ambiguous_responses_are_refused() {
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        assert_eq!(read_response(chunked.as_bytes()).unwrap_err(), "unsupported response framing");
+        let lower = "HTTP/1.1 200 OK\r\ntransfer-encoding: Chunked\r\nContent-Length: 5\r\n\r\nhello";
+        assert!(read_response(lower.as_bytes()).is_err());
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        assert_eq!(read_response(ok.as_bytes()).unwrap(), (200, "hello".to_string()));
+    }
+
+    #[test]
     fn incomplete_or_ambiguous_request_framing_is_refused() {
         for header in ["Content-Length: 1\r\nContent-Length: 1\r\n\r\na", "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "X-Test: value", "Content-Length: 4097\r\n\r\n"] {
             let input = format!("POST /v1/claim HTTP/1.1\r\n{header}");
