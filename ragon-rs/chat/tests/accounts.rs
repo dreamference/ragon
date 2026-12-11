@@ -358,3 +358,44 @@ async fn a_typed_yes_never_answers_an_automation_write_on_discord() {
         assert_eq!(wrote, !discord, "typed yes on {chat}: wrote={wrote}");
     }
 }
+
+#[tokio::test]
+async fn a_typed_yes_on_discord_never_falls_through_to_an_older_approval() {
+    let base = ok_script();
+    let script: Reply = Arc::new(move |method| if method == "configRequirements/read" { Ok(json!({ "requirements": null })) } else { base(method) });
+    let chat = "discord:7";
+    let mut rig = rig("fall-dc", Some("account-one"), &[(chat, "account-one", "initial-key", chat)], script, |_| {});
+    rig.inbound.send(text(chat, "make me a check")).unwrap();
+    pause(300).await;
+    let asked = rig.link("initial-key").expect("the asking link");
+    asked.emit.as_ref().unwrap()(json!({ "id": 40, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "turnId": "tu1", "itemId": "i1", "command": "rm -rf build" } }));
+    pause(200).await;
+    let call = json!({ "threadId": "th1", "turnId": "tu1", "tool": "automation_update", "arguments": { "mode": "delete", "id": "daily" } });
+    asked.emit.as_ref().unwrap()(json!({ "id": 41, "method": "item/tool/call", "params": call }));
+    pause(300).await;
+    let _ = all(&mut rig.discord);
+    for word in ["yes", "1", "no"] {
+        rig.inbound.send(text(chat, word)).unwrap();
+        pause(300).await;
+    }
+    let answers = asked.responses.lock().unwrap().clone();
+    assert!(answers.is_empty(), "a typed answer resolved an approval on a Discord chat: {answers:?}");
+    let wrote = rig.links.lock().unwrap().iter().any(|(_, link)| link.requests.lock().unwrap().iter().any(|r| r == "web_request"));
+    assert!(!wrote, "an automation write went out");
+}
+
+#[tokio::test]
+async fn a_typed_yes_on_discord_never_answers_a_plain_command_approval() {
+    let base = ok_script();
+    let script: Reply = Arc::new(move |method| if method == "configRequirements/read" { Ok(json!({ "requirements": null })) } else { base(method) });
+    let chat = "discord:7";
+    let mut rig = rig("cmd-dc", Some("account-one"), &[(chat, "account-one", "initial-key", chat)], script, |_| {});
+    rig.inbound.send(text(chat, "make me a check")).unwrap();
+    pause(300).await;
+    let asked = rig.link("initial-key").expect("the asking link");
+    asked.emit.as_ref().unwrap()(json!({ "id": 40, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "turnId": "tu1", "itemId": "i1", "command": "rm -rf build" } }));
+    pause(300).await;
+    rig.inbound.send(text(chat, "yes")).unwrap();
+    pause(300).await;
+    assert!(asked.responses.lock().unwrap().is_empty(), "typed yes answered a Discord approval");
+}

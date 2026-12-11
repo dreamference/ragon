@@ -874,11 +874,11 @@ fn duration(ms: u64) -> String {
     }
 }
 
-/// A typed "yes" never answers an automation write question on a Discord chat: its
-/// card may have been withheld after a refused part, so only the button nonce of a
-/// card that was shown whole answers it (fail closed).
-fn typed_answer_refused(chat: &str, pending: &Pending) -> bool {
-    chat.starts_with("discord:") && matches!(pending.local, Some(Local::AutoWrite { .. }))
+/// A typed answer never resolves an approval of a Discord chat: every approval there carries
+/// buttons, and a card may have been withheld (more than four parts, or a refused part), so only
+/// the button nonce of a card that was shown whole answers it (fail closed).
+fn typed_answer_refused(chat: &str, _pending: &Pending) -> bool {
+    chat.starts_with("discord:")
 }
 
 /// An automation write the model's `automation_update` call is waiting on.
@@ -2806,11 +2806,16 @@ impl Hub {
         let Some((approval, pending)) = self
             .approvals
             .iter()
-            .filter(|(_, p)| p.chat == chat && !matches!(p.local, Some(Local::LaunchPair { .. })) && !typed_answer_refused(chat, p))
+            .filter(|(_, p)| p.chat == chat && !matches!(p.local, Some(Local::LaunchPair { .. })))
             .max_by_key(|(_, p)| p.seq)
         else {
             return false;
         };
+        // The newest approval decides: a refused one is never skipped for an older one the
+        // owner did not aim the answer at.
+        if typed_answer_refused(chat, pending) {
+            return false;
+        }
         let approval = approval.clone();
         let word = text.trim().to_ascii_lowercase();
         if pending.free_text && !word.starts_with('/') {
