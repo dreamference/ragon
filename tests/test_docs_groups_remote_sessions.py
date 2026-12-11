@@ -1,6 +1,9 @@
 """Docs for messenger groups (GR10) and remote sessions (RS15): the words the specs require."""
+
 import re
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 GROUPS = (ROOT / "docs/apps/messengers/groups.md").read_text()
@@ -46,6 +49,39 @@ def test_groups_page_has_roles_warning_and_every_messenger():
         assert word in GROUPS
     for m in ("Telegram", "Discord", "Matrix", "Signal", "WeCom", "WeChat", "KakaoTalk"):
         assert m in GROUPS
+
+
+@pytest.mark.parametrize(
+    "disclosure",
+    [
+        "Every member of the group can read the bot's answers.",
+        "Signal group messages are end-to-end encrypted. The Signal service cannot read them.",
+        "Your linked device can read every message in every Signal group you belong to.",
+        "Telegram can read messages in its cloud groups.",
+        "Discord can read messages in its server channels.",
+        "Your Matrix homeserver on the node can read messages in the bridge's rooms.",
+        "Tencent can read messages in WeCom internal groups.",
+        "Ragon does not answer in WeChat or KakaoTalk groups.",
+    ],
+)
+def test_group_allow_warning_explains_who_can_read(disclosure):
+    setup = GROUPS.split("## Allowing a group", 1)[1].split("\n## ", 1)[0]
+    warning = setup.split("!!! warning", 1)[1]
+    assert disclosure in _flat(warning)
+
+
+def test_groups_page_does_not_claim_every_provider_can_read_group_messages():
+    assert "Each messenger's own vendor can also read" not in _flat(GROUPS)
+
+
+def test_group_allow_explains_who_can_start_tasks_with_and_without_a_folder():
+    setup = _flat(GROUPS.split("## Allowing a group", 1)[1].split("\n## ", 1)[0])
+    assert "When you allow the group, you can bind it to one folder or repository" in setup
+    assert "The owner and named members can start tasks in that folder." in setup
+    assert (
+        "Without a bound folder, everyone gets answers only, including the owner and named members."
+        in setup
+    )
 
 
 def test_docs_do_not_claim_the_features_in_0910():
