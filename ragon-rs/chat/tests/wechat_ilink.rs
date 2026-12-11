@@ -1466,6 +1466,29 @@ async fn late_pairing_reply_cannot_recreate_a_binding_after_off() {
     assert!(!dir.join("bindings.json").exists());
 }
 
+/// The WeChat redeem reply is bounded like WeCom's: a chunked body past the cap is refused and nothing is bound.
+#[tokio::test]
+async fn oversized_chunked_wechat_pairing_reply_cannot_write_a_binding() {
+    use axum::{Router, body::{Body, Bytes}, routing::post};
+    use ragon_chat::bindings::{pair, write_primary};
+    let app = Router::new().route("/ragon/v1/bindings/redeem", post(|| async {
+        let chunks = vec![Bytes::from_static(br#"{"username":"member","key":"key"}"#), Bytes::from(vec![b' '; 65536])];
+        Body::from_stream(futures::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>)))
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let home = scratch("pair-big");
+    let dir = home.join("chat");
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
+    write_primary(&dir, &endpoint, "node", None).unwrap();
+    config(&endpoint).save(&dir).unwrap();
+    assert!(pair(&dir, &home, "wechat", "ABC234", USER, "wechat:member").await.is_err());
+    assert!(!dir.join("bindings.json").exists());
+}
+
 #[test]
 fn same_tag_fixtures_own_distinct_roots_and_cleanup_only_their_own_files() {
     let first = scratch("same-tag");
