@@ -11,12 +11,15 @@ written), and removes the lot to return the node to single-node behaviour.
 """
 
 import contextlib
+import heapq
 import ipaddress
 import json
+import os
 import re
 import secrets
 import shutil
 import ssl
+import stat
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,14 +29,15 @@ from dreamference.config.file_lock import FileLock
 from dreamference.node.node_placement_error import PlacementRefusedError
 from dreamference.node.node_placement_plan import Provision
 from dreamference.node.node_placement_record import NodeRecord
+from dreamference.vllm_server import model_gate_io
 from dreamference.vllm_server.model_gate import CONTAINER_STATE_DIR, GATE_DIR
 from dreamference.vllm_server.model_gate_placement import (
+    MAX_PEERS,
     PLACEMENT_FILE,
     PRIMARY,
     SECONDARY,
     GatePlacement,
 )
-from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 CA_DIR: Final[str] = "placement"
 KEY_BYTES: Final[int] = 32
@@ -47,7 +51,7 @@ PRIVATE_MARK: Final[str] = "PRIVATE KEY"
 LOCK_FILE: Final[str] = ".placement.lock"
 GENERATION_PREFIX: Final[str] = "g-"
 CA_SUFFIX: Final[str] = ".pem"
-GRACE_S: Final[int] = 24 * 3600  # a reader may hold an older placement.json this long
+GRACE_S: Final[int] = 24 * 3600  # on-disk grace for previous versions
 MAX_KEPT: Final[int] = 8  # most unreferenced-but-recent CA folders or files kept at all
 
 
@@ -79,6 +83,8 @@ class NodePlacement:
     def check_ca(cls, pem: bytes) -> None:
         """Refuses anything that is not exactly one PEM certificate."""
         try:
+            if len(pem) > model_gate_io.CA_LIMIT:
+                raise ValueError("CA exceeds the size limit")
             text = pem.decode("ascii")
             if text.count("-----BEGIN CERTIFICATE-----") != 1 or PRIVATE_MARK in text:
                 raise ValueError("not one certificate")
@@ -91,12 +97,12 @@ class NodePlacement:
             raise PlacementRefusedError("the CA is not one PEM certificate") from exc
 
     @classmethod
-    def record_of(cls, other: NodeRecord, gate_dir: Path, generation: str) -> dict[str, Any]:
-        """One node's entry for `placement.json`, after the checks; its CA is written to disk.
+    def record_of(cls, other: NodeRecord, generation: str) -> dict[str, Any]:
+        """One validated node entry for the placement document.
 
         The CA goes into the folder of this generation, which no earlier file shares.
         """
-        if not NODE_ID.match(other.node_id):
+        if not NODE_ID.fullmatch(other.node_id):
             raise PlacementRefusedError(f"node id {other.node_id!r} is not a plain lower-case name")
         if not other.host or not cls.local_host(other.host):
             raise PlacementRefusedError(
@@ -109,9 +115,6 @@ class NodePlacement:
                 f"{other.node_id}: the pair key is not 16 or more bytes of hex"
             )
         cls.check_ca(other.ca_pem)
-        folder = gate_dir / CA_DIR / generation
-        folder.mkdir(parents=True, exist_ok=True)
-        ModelGateTls.write_private(folder / f"{other.node_id}.pem", other.ca_pem)
         record: dict[str, Any] = {
             "node_id": other.node_id,
             "host": other.host,
@@ -126,14 +129,16 @@ class NodePlacement:
         return record
 
     @classmethod
-    def document(cls, plan: Provision, gate_dir: Path, generation: str) -> dict[str, Any]:
+    def document(cls, plan: Provision, generation: str) -> dict[str, Any]:
         """The `placement.json` object for a plan, or `PlacementRefusedError`."""
-        if not NODE_ID.match(plan.node_id):
+        if not NODE_ID.fullmatch(plan.node_id):
             raise PlacementRefusedError("this node's id is not a plain lower-case name")
         if plan.role not in (PRIMARY, SECONDARY):
             raise PlacementRefusedError("the role is neither primary nor secondary")
         if plan.role == SECONDARY and len(plan.others) != 1:
             raise PlacementRefusedError("a secondary is paired with exactly one primary")
+        if len(plan.others) > MAX_PEERS:
+            raise PlacementRefusedError("too many paired nodes")
         ids = [other.node_id for other in plan.others]
         if plan.node_id in ids or len(set(ids)) != len(ids):
             raise PlacementRefusedError("node ids must be distinct")
@@ -141,7 +146,7 @@ class NodePlacement:
         keys = [GatePlacement.key_of(other.key) or other.key for other in plan.others]
         if len(set(keys)) != len(keys):
             raise PlacementRefusedError("every pair needs its own key")
-        records = [cls.record_of(other, gate_dir, generation) for other in plan.others]
+        records = [cls.record_of(other, generation) for other in plan.others]
         data: dict[str, Any] = {
             "node_id": plan.node_id,
             "role": plan.role,
@@ -163,7 +168,16 @@ class NodePlacement:
     def locked(cls, gate_dir: Path) -> Iterator[None]:
         """Holds the writers' lock of the gate folder: one provision or removal at a time."""
         gate_dir.mkdir(parents=True, exist_ok=True)
-        with (gate_dir / LOCK_FILE).open("a") as handle:
+        lock = gate_dir / LOCK_FILE
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(lock, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            fd = os.open(lock, flags)
+        with os.fdopen(fd, "r+b") as handle:
+            info = lock.lstat()
+            if not stat.S_ISREG(info.st_mode) or not os.path.samestat(info, os.fstat(fd)):
+                raise PlacementRefusedError("unusable placement lock")
             FileLock.lock(handle)
             try:
                 yield
@@ -186,31 +200,57 @@ class NodePlacement:
         """
         with cls.locked(gate_dir):
             root = gate_dir / CA_DIR
-            generation = GENERATION_PREFIX + secrets.token_hex(8)
-            held = cls.referenced(gate_dir / PLACEMENT_FILE)
-            try:
-                data = cls.document(plan, gate_dir, generation)
-                target = gate_dir / PLACEMENT_FILE
-                ModelGateTls.write_private(target, (json.dumps(data, indent=2) + "\n").encode())
-            except BaseException:
-                shutil.rmtree(root / generation, ignore_errors=True)
-                raise
+            root.mkdir(mode=0o700, exist_ok=True)
+            generation = GENERATION_PREFIX + secrets.token_hex(16)
+            data = cls.document(plan, generation)
+            encoded = (json.dumps(data, indent=2) + "\n").encode()
+            if len(encoded) > model_gate_io.STATE_LIMIT:
+                raise PlacementRefusedError("placement exceeds the size limit")
+            target = gate_dir / PLACEMENT_FILE
+            held = cls.referenced(target)
+            cls.publish_generation(plan, root, generation, target, encoded)
             cls.prune(root, {generation} | held)
             return target
+
+    @classmethod
+    def publish_generation(
+        cls, plan: Provision, root: Path, generation: str, target: Path, encoded: bytes
+    ) -> None:
+        """Publish the document only after its complete generation is in place."""
+        with model_gate_io.directory_fd(root) as root_fd:
+            folder = Path(generation) if root_fd is not None else root / generation
+            os.mkdir(folder, mode=0o700, dir_fd=root_fd)
+            try:
+                cls.stage_cas(plan, folder, root_fd)
+                if root_fd is not None and not os.path.samestat(root.lstat(), os.fstat(root_fd)):
+                    raise PlacementRefusedError("placement CA folder changed during staging")
+                model_gate_io.write_private(target, encoded)
+            except BaseException:
+                shutil.rmtree(folder, dir_fd=root_fd, ignore_errors=True)
+                raise
+
+    @classmethod
+    def stage_cas(cls, plan: Provision, folder: Path, parent: int | None) -> None:
+        """Create private files exclusively inside the unpublished generation."""
+        with model_gate_io.directory_fd(folder, parent) as directory:
+            for other in plan.others:
+                name = Path(f"{other.node_id}.pem")
+                path = name if directory is not None else folder / name
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(other.ca_pem)
 
     @classmethod
     def referenced(cls, path: Path) -> set[str]:
         """The names under the CA folder that a placement file points at (empty when unusable)."""
         try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
+            data = json.loads(model_gate_io.read_regular(path, model_gate_io.STATE_LIMIT))
+        except (OSError, ValueError, RecursionError):
             return set()
         if not isinstance(data, dict):
             return set()
-        records = [
-            data.get("primary"),
-            *(data.get("peers") if isinstance(data.get("peers"), list) else []),
-        ]
+        peers = data.get("peers")
+        records = [data.get("primary"), *(peers if isinstance(peers, list) else [])]
         prefix = f"{CONTAINER_STATE_DIR}/{CA_DIR}/"
         names: set[str] = set()
         for record in records:
@@ -223,41 +263,48 @@ class NodePlacement:
 
     @classmethod
     def prune(cls, root: Path, keep: set[str], now: float | None = None) -> None:
-        """Removes CA folders and flat files no reader can still need.
+        """Retire old on-disk CA material. Gate snapshots own their loaded TLS contexts.
 
         Kept: what the current file and the one it replaced point at (`keep`), and anything
         younger than `GRACE_S` (a reader may hold an older file across several switches, and a
         flat file of an old version across the first upgrade), newest `MAX_KEPT` of those.
         An abandoned folder of a crashed writer is not counted as the previous generation.
         """
-        if not root.is_dir():
+        if root.is_symlink() or not root.is_dir():
             return
         stamp = time.time() if now is None else now
         recent: list[tuple[int, Path]] = []
-        for path in root.iterdir():
-            if path.name in keep or not (
-                path.name.startswith(GENERATION_PREFIX) or path.suffix == CA_SUFFIX
-            ):
-                continue
-            try:
-                modified = path.lstat().st_mtime_ns
-            except OSError:
-                continue
-            if stamp - modified / 1e9 <= GRACE_S:
-                recent.append((modified, path))
-            else:
-                cls.discard(path)
-        recent.sort(key=lambda item: item[0], reverse=True)
-        for _, path in recent[MAX_KEPT:]:
-            cls.discard(path)
+        with (
+            model_gate_io.directory_fd(root) as directory,
+            os.scandir(root if directory is None else directory) as entries,
+        ):
+            for entry in entries:
+                name = entry.name
+                if name in keep or not (
+                    name.startswith(GENERATION_PREFIX) or name.endswith(CA_SUFFIX)
+                ):
+                    continue
+                try:
+                    modified = entry.stat(follow_symlinks=False).st_mtime_ns
+                except FileNotFoundError:
+                    continue
+                path = Path(name) if directory is not None else root / name
+                if stamp - modified / 1e9 > GRACE_S:
+                    cls.discard(path, directory)
+                    continue
+                heapq.heappush(recent, (modified, path))
+                if len(recent) > MAX_KEPT:
+                    cls.discard(heapq.heappop(recent)[1], directory)
 
     @classmethod
-    def discard(cls, path: Path) -> None:
-        """Removes one CA folder or file; a symlink is unlinked, never followed."""
-        if path.is_symlink() or path.is_file():
-            path.unlink(missing_ok=True)
-        else:
-            shutil.rmtree(path, ignore_errors=True)
+    def discard(cls, path: Path, directory: int | None) -> None:
+        """Unlink a retired file or link, or remove a retired directory under its pinned parent."""
+        try:
+            os.unlink(path, dir_fd=directory)
+        except (IsADirectoryError, PermissionError):
+            shutil.rmtree(path, dir_fd=directory, ignore_errors=True)
+        except FileNotFoundError:
+            pass
 
     @classmethod
     def remove(cls, gate_dir: Path = GATE_DIR) -> bool:
@@ -277,11 +324,7 @@ class NodePlacement:
         Empty without a file or when the file is unusable (the gate then dials nobody). A
         primary's peers, or a secondary's primary.
         """
-        try:
-            data = json.loads((gate_dir / PLACEMENT_FILE).read_text())
-        except (OSError, ValueError):
-            return []
-        config = GatePlacement.parse(data) if isinstance(data, dict) else None
+        config = GatePlacement(str(gate_dir)).config()
         if config is None:
             return []
         targets = [peer.target for peer in config.peers.values()]

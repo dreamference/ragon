@@ -28,9 +28,9 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import importlib
 import ipaddress
 import json
-import os
 import secrets
 import socket
 import ssl
@@ -38,6 +38,12 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
+
+try:
+    from . import model_gate_io as gate_io
+except ImportError:  # standalone modules copied into the gate container
+    gate_io = importlib.import_module("model_gate_io")
+
 
 PLACEMENT_FILE: Final[str] = "placement.json"
 LAST_FILE: Final[str] = "placement-last.json"
@@ -55,6 +61,7 @@ STATUS_TTL_S: Final[float] = 5.0
 BODY_LIMIT: Final[int] = 4096
 ANSWER_LIMIT: Final[int] = 64 * 1024
 TABLE_LIMIT: Final[int] = 4096
+MAX_COUNT: Final[int] = (1 << 31) - 1
 DEFAULT_CAPACITY: Final[int] = 12
 TICKET_KEY_LABEL: Final[bytes] = b"ragon-session-ticket"
 CALL_KEY_LABEL: Final[bytes] = b"ragon-node-call"
@@ -68,10 +75,16 @@ HTTP_UNAUTHORIZED: Final[int] = 401
 HTTP_BAD_GATEWAY: Final[int] = 502
 HTTP_UNAVAILABLE: Final[int] = 503
 MIN_KEY_BYTES: Final[int] = 16
+MAX_PEERS: Final[int] = 64
+MANAGED_CA_ROOT: Final[Path] = Path("/ragon-gate/placement")
 MAX_DIAL_ADDRESSES: Final[int] = 8
 SCOPED_SOCKADDR_LEN: Final[int] = 4
 SCOPE_MARK: Final[str] = "%"
 OVERLAY_NET: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+class NodeUnavailableError(OSError):
+    """No connection to the node could be established."""
 
 
 def derive(key: bytes, label: bytes) -> bytes:
@@ -89,12 +102,23 @@ class Target:
     ca_file: str
     server_name: str
 
-    def context(self) -> ssl.SSLContext:
-        """The client context: this node's CA only, the certificate and its name verified."""
-        context = ssl.create_default_context(cafile=self.ca_file)
-        context.check_hostname = True
-        context.verify_mode = ssl.CERT_REQUIRED
+    _trust: ssl.SSLContext | None = field(default=None, init=False, repr=False, compare=False)
+
+    def load_trust(self, ca: bytes) -> ssl.SSLContext:
+        """Pin the trust for this target before its placement snapshot becomes visible."""
+        pem = ca.decode("ascii")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=pem)
+        if not context.cert_store_stats()["x509_ca"]:
+            raise ValueError("node trust has no CA")
+        self._trust = context
         return context
+
+    def context(self) -> ssl.SSLContext:
+        """Return this target's pinned client context, also for directly constructed targets."""
+        return self._trust or self.load_trust(
+            gate_io.read_regular(Path(self.ca_file), gate_io.CA_LIMIT)
+        )
 
 
 @dataclass
@@ -104,6 +128,7 @@ class Peer:
     target: Target
     key: bytes
     models: list[str] | None = None
+    status: tuple[float, dict[str, Any] | None] | None = None
 
 
 @dataclass
@@ -295,12 +320,11 @@ class GatePlacement:
         self.clock = clock
         self.sessions = 0
         self.forwarded: dict[str, int] = {}
-        self.parsed: tuple[tuple[float, int], Config | None] | None = None
+        self.parsed: tuple[tuple[int, ...], Config | None] | None = None
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
         self.unusable = False
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
-        self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
     # -- the file --------------------------------------------------------------------------
 
@@ -340,13 +364,20 @@ class GatePlacement:
         The name is resolved now and every address it gives must be local (loopback, private,
         link-local, overlay); one that is not refuses the dial (`OSError`), so a name that
         resolves outside the local network is never connected to. Each address keeps its IPv6
-        scope id (`fe80::1%2`), duplicates are dropped and at most `MAX_DIAL_ADDRESSES` are
-        returned. The caller connects to them in order and keeps the host name for TLS.
+        numeric scope suffix. Oversized responses are refused. The caller tries the distinct
+        answers in order and keeps the host name for TLS.
         """
-        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(
+                host, port, type=socket.SOCK_STREAM
+            )
+        except socket.gaierror as error:
+            raise NodeUnavailableError("node address unavailable") from error
+        if len(infos) > MAX_DIAL_ADDRESSES:
+            raise OSError("too many resolved node addresses")
         addresses: list[str] = []
         for info in infos:
-            sockaddr = info[4]
+            sockaddr: tuple[Any, ...] = info[4]
             text = str(sockaddr[0])
             scope = sockaddr[3] if len(sockaddr) >= SCOPED_SOCKADDR_LEN else 0
             if scope and SCOPE_MARK not in text:
@@ -357,7 +388,7 @@ class GatePlacement:
                 addresses.append(text)
         if not addresses:
             raise OSError(f"{host} does not resolve to a local address")
-        return addresses[:MAX_DIAL_ADDRESSES]
+        return addresses
 
     @classmethod
     async def open_connection(
@@ -375,9 +406,11 @@ class GatePlacement:
         for address in await cls.dial_addresses(host, port):
             try:
                 return await asyncio.open_connection(address, port, **kwargs)
+            except ssl.SSLError:
+                raise
             except OSError as error:
                 last = error
-        raise last or OSError(f"{host} has no address to dial")
+        raise NodeUnavailableError(str(last)) from last
 
     @classmethod
     def key_of(cls, text: Any) -> bytes | None:  # noqa: ANN401
@@ -390,10 +423,10 @@ class GatePlacement:
 
     @classmethod
     def models_of(cls, value: Any) -> list[str] | None:  # noqa: ANN401
-        """A model list from the file; None (all) when absent or not a list of text."""
+        """A model list, unrestricted when absent and empty when malformed."""
         if isinstance(value, list) and all(isinstance(item, str) for item in value):
             return list(value)
-        return None
+        return None if value is None else []
 
     def config(self) -> Config | None:
         """The parsed file, re-read when it changes; None when there is none or it is unusable.
@@ -404,35 +437,61 @@ class GatePlacement:
         path = self.state_dir / PLACEMENT_FILE
         self.unusable = False
         try:
-            info = path.stat()
-            stamp = (info.st_mtime, info.st_size)
-            if self.parsed is not None and self.parsed[0] == stamp:
-                self.unusable = self.parsed[1] is None
-                return self.parsed[1]
-            data = json.loads(path.read_text())
+            info = path.lstat()
         except FileNotFoundError:
+            self.parsed = None
             return None
-        except (OSError, ValueError):
+        except OSError:
             self.unusable = True
             return None
-        config = self.parse(data) if isinstance(data, dict) else None
+        stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if self.parsed is not None and self.parsed[0] == stamp:
+            self.unusable = self.parsed[1] is None
+            return self.parsed[1]
+        try:
+            data = json.loads(gate_io.read_regular(path, gate_io.STATE_LIMIT, info))
+            config = self.parse(data) if isinstance(data, dict) else None
+            if config is not None:
+                self.load_trust(config)
+        except (OSError, ValueError, RecursionError):
+            self.unusable = True
+            return None
         self.parsed = (stamp, config)
         self.unusable = config is None
         return config
+
+    def load_trust(self, config: Config) -> None:
+        """Load all trust before publishing the snapshot, including a legacy flat CA."""
+        targets = [peer.target for peer in config.peers.values()]
+        if config.primary is not None:
+            targets.append(config.primary)
+        for target in targets:
+            path = Path(target.ca_file)
+            if path.is_relative_to(MANAGED_CA_ROOT):
+                relative = path.relative_to(MANAGED_CA_ROOT)
+                root = self.state_dir / MANAGED_CA_ROOT.name
+                ca = gate_io.read_managed_ca(root, relative)
+            else:
+                ca = gate_io.read_regular(path, gate_io.CA_LIMIT)
+            target.load_trust(ca)
 
     @classmethod
     def peers_of(cls, value: Any, node_id: str) -> dict[str, Peer] | None:  # noqa: ANN401
         """A primary's peers from the file; None when the container or any record is unusable."""
         if value is None:
             return {}
-        if not isinstance(value, list):
+        if not isinstance(value, list) or len(value) > MAX_PEERS:
             return None
+        keys: set[bytes] = set()
         peers: dict[str, Peer] = {}
         for record in value:
             target = cls.target_of(record)
             key = cls.key_of(record.get("key") if isinstance(record, dict) else None)
             if target is None or key is None or target.node_id == node_id:
                 return None
+            if target.node_id in peers or key in keys:
+                return None
+            keys.add(key)
             peers[target.node_id] = Peer(target, key, cls.models_of(record.get("models")))
         return peers
 
@@ -443,7 +502,11 @@ class GatePlacement:
         capacity = data.get("capacity", DEFAULT_CAPACITY)
         if not isinstance(node_id, str) or not node_id or role not in (PRIMARY, SECONDARY):
             return None
-        if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
+        if (
+            not isinstance(capacity, int)
+            or isinstance(capacity, bool)
+            or not 1 <= capacity <= MAX_COUNT
+        ):
             return None
         config = Config(node_id, role, capacity, cls.models_of(data.get("models")))
         if role == SECONDARY:
@@ -465,8 +528,10 @@ class GatePlacement:
         """Where each account last attached (kept in a file, so a restart keeps it)."""
         if self.last is None:
             try:
-                data = json.loads((self.state_dir / LAST_FILE).read_text())
-            except (OSError, ValueError):
+                data = json.loads(
+                    gate_io.read_regular(self.state_dir / LAST_FILE, gate_io.STATE_LIMIT)
+                )
+            except (OSError, ValueError, RecursionError):
                 data = {}
             self.last = (
                 {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
@@ -483,16 +548,16 @@ class GatePlacement:
             table.pop(next(iter(table)))
         table[user] = node_id
         target = self.state_dir / LAST_FILE
-        staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        encoded = json.dumps(table).encode()
+        if len(encoded) > gate_io.STATE_LIMIT:
+            return
         with contextlib.suppress(OSError):
-            staging.write_text(json.dumps(table))
-            staging.replace(target)
+            gate_io.write_private(target, encoded)
 
     async def report(self, config: Config, peer: Peer) -> dict[str, Any] | None:
         """A secondary's status (`sessions`, `capacity`, `models`), kept 5 s; None when down."""
-        node_id = peer.target.node_id
         now = self.clock()
-        held = self.reports.get(node_id)
+        held = peer.status
         if held is not None and now - held[0] < STATUS_TTL_S:
             return held[1]
         report: dict[str, Any] | None = None
@@ -504,7 +569,7 @@ class GatePlacement:
             status, document = 0, None
         if status == HTTP_OK and isinstance(document, dict):
             report = self.read_report(document)
-        self.reports[node_id] = (now, report)
+        peer.status = (now, report)
         return report
 
     @classmethod
@@ -516,7 +581,7 @@ class GatePlacement:
                 return None
         if not isinstance(capacity, int) or not isinstance(sessions, int):
             return None
-        if capacity < 1 or sessions < 0:
+        if not 1 <= capacity <= MAX_COUNT or not 0 <= sessions <= MAX_COUNT:
             return None
         return {
             "sessions": sessions,
@@ -708,24 +773,17 @@ class GatePlacement:
         lines += [f"Content-Length: {len(body)}", "Connection: close"]
         request = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body
 
-        async def run() -> bytes:
-            reader, writer = await self.open_connection(
-                target.host,
-                target.port,
-                ssl=target.context(),
-                server_hostname=target.server_name,
-            )
-            try:
+        connect = self.open_connection(
+            target.host, target.port, ssl=target.context(), server_hostname=target.server_name
+        )
+        reader, writer = await asyncio.wait_for(connect, CALL_TIMEOUT_S)
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT_S):
                 writer.write(request)
                 await writer.drain()
-                return await self.read_all(reader)
-            finally:
-                writer.close()
-
-        try:
-            raw = await asyncio.wait_for(run(), CALL_TIMEOUT_S)
-        except TimeoutError as error:
-            raise OSError("node call timed out") from error
+                raw = await self.read_all(reader)
+        finally:
+            writer.close()
         head, _, answer = raw.partition(b"\r\n\r\n")
         try:
             status = int(head.split(b" ", 2)[1])
@@ -733,19 +791,13 @@ class GatePlacement:
             raise OSError("node answered nothing usable") from error
         try:
             return status, json.loads(answer)
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     @classmethod
     async def read_all(cls, reader: asyncio.StreamReader) -> bytes:
         """The answer up to its end (the call says `Connection: close`), at most `ANSWER_LIMIT`."""
-        taken = b""
-        while len(taken) < ANSWER_LIMIT:
-            piece = await reader.read(ANSWER_LIMIT - len(taken))
-            if not piece:
-                break
-            taken += piece
-        return taken
+        return await gate_io.read_response(reader, ANSWER_LIMIT)
 
     def verify_call(
         self, config: Config, request: tuple[str, str, bytes], values: dict[bytes, bytes]
@@ -802,8 +854,12 @@ class GatePlacement:
             return self.refusal(
                 HTTP_BAD_GATEWAY, "The primary's certificate is not trusted.", "placement_refused"
             )
-        except (OSError, TimeoutError, ssl.SSLError):
+        except NodeUnavailableError:
             return None
+        except (OSError, ValueError):
+            return self.refusal(
+                HTTP_BAD_GATEWAY, "The primary's answer was not usable.", "placement_refused"
+            )
         return self.interpret(config, status, document)
 
     def interpret(self, config: Config, status: int, document: Any) -> Decision:  # noqa: ANN401

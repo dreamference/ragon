@@ -15,10 +15,17 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import importlib
 import json
 import time
 from pathlib import Path
 from typing import Any, Final
+
+try:
+    from . import model_gate_io as gate_io
+except ImportError:  # standalone modules copied into the gate container
+    gate_io = importlib.import_module("model_gate_io")
+
 
 AUTH_FILE: Final[str] = "auth.json"
 # Who the node is, written by `ModelGate.write_node_info` beside `auth.json`.
@@ -270,7 +277,7 @@ class ModelGateAuth:
             try:
                 writer.write(request)
                 await writer.drain()
-                return await reader.read(-1)
+                return await gate_io.read_response(reader, gate_io.STATE_LIMIT)
             finally:
                 writer.close()
 
@@ -285,7 +292,7 @@ class ModelGateAuth:
             raise OSError("accounts service answered nothing usable") from error
         try:
             return status, json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     async def keys(self) -> tuple[dict[str, Any], str]:
@@ -422,8 +429,10 @@ class ModelGateAuth:
         if asked is not None:
             return asked
         try:
-            table = json.loads((Path(self.state_dir) / MODELS_FILE).read_text())
-        except (OSError, ValueError):
+            table = json.loads(
+                gate_io.read_regular(Path(self.state_dir) / MODELS_FILE, gate_io.STATE_LIMIT)
+            )
+        except (OSError, ValueError, RecursionError):
             return None
         return self.model_id(table.get(user.get("name"))) if isinstance(table, dict) else None
 
