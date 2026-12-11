@@ -1,0 +1,63 @@
+# The desk environment archives: ragon-desk-<target>.tar.zst for the five client targets
+# (specs/DREAMFERENCE_RAGON_DESK_WORK.md §4.2). Each is one relocatable CPython 3.12, the 29 hashed
+# wheels, the Node 24 pack and the desk commands (ragon-rs/desk-env/), assembled by
+# scripts/build_desk_bundle.py after its licence and pin gate. Every input is checked against the
+# SHA-256 pinned in ragon-rs/desk-env/pins/; nothing runs from the network unchecked.
+#
+# All five build on one Linux runner: pip and npm select the target's wheels and native packages,
+# and the Windows commands are cross-compiled with MinGW. Each job leaves the archive and a
+# ragon-desk-<target>.sha256 line; release.yml adds that line to ragon-<target>.sha256sums, the file
+# `ragon update` and install.sh check every archive against.
+#
+# Runs on its own for changes to the desk environment, by hand, and from release-build.yml.
+name: Desk bundles
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/desk-bundles.yml"
+      - "scripts/build_desk_bundle.py"
+      - "ragon-rs/desk-env/**"
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-gnu
+          - target: x86_64-unknown-linux-gnu
+          - target: aarch64-apple-darwin
+          - target: x86_64-apple-darwin
+          - target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y zstd gcc-mingw-w64-x86-64
+      - name: Licence and pin gate
+        run: python3 scripts/build_desk_bundle.py --target "${{ matrix.target }}" --out dist --gate-only
+      - name: Build the archive
+        run: python3 scripts/build_desk_bundle.py --target "${{ matrix.target }}" --out dist
+      - name: Check the archive against its checksum line
+        run: |
+          (cd dist && sha256sum -c "ragon-desk-${{ matrix.target }}.sha256")
+          zstd -t "dist/ragon-desk-${{ matrix.target }}.tar.zst"
+          ls -l dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ragon-desk-${{ matrix.target }}
+          path: dist/ragon-desk-${{ matrix.target }}.*
+          if-no-files-found: error

@@ -6,6 +6,7 @@
 pub mod canary;
 pub mod cli;
 pub mod core;
+pub mod distribution;
 pub mod job_cli;
 pub mod job_exec;
 pub mod job_runner;

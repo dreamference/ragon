@@ -94,6 +94,7 @@ jobs:
       # Everything a release can build, the clients and the Mac dmgs included (a release dispatch
       # leaves build_clients off by default); the rest at the release's defaults.
       build_clients: true
+      build_desk: true
       test_release_notes: true
       sign: false
       # Scheduled and pushed runs have no inputs: the variable decides.

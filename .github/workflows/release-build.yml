@@ -28,6 +28,10 @@ on:
         description: "Gate the builds on the test suite"
         type: boolean
         default: true
+      build_desk:
+        description: "Build the desk environment archives, ragon-desk-<target>.tar.zst (desk-bundles.yml)"
+        type: boolean
+        default: true
       build_desktop:
         description: "Build the Linux desktop app (.deb; needs the ragon build, which it bundles)"
         type: boolean
@@ -444,6 +448,13 @@ jobs:
       # and the Apple secrets are in the release environment; unsigned while they are not
       # (docs/dev/macos-signing.md).
       sign: ${{ inputs.sign }}
+
+  # The desk environment of the five client targets (specs/DREAMFERENCE_RAGON_DESK_WORK.md §4.2);
+  # release.yml adds each archive's checksum to ragon-<target>.sha256sums.
+  desk-bundles:
+    if: ${{ inputs.build_desk && !failure() && !cancelled() }}
+    uses: ./.github/workflows/desk-bundles.yml
+
 
   # The Mac node's engine, ragon-engine-macos-arm64-<version>.tar.gz (scripts/mac_engine_tarball.py),
   # which install.sh --role node checks against SHA256SUMS. Needs RAGON_ENGINE_READ_TOKEN and, to be

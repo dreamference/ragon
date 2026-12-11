@@ -1,0 +1,49 @@
+{
+  "sidecars": {
+    "search": {
+      "port": 8888,
+      "cases": [
+        {"name": "search json", "method": "GET", "path": "/search?q=conformance&format=json", "status": 200,
+         "shape": {"query": "str", "results": [{"url": "str", "title": "str", "content": "str"}]}}
+      ]
+    },
+    "image": {
+      "port": 8768,
+      "cases": [
+        {"name": "health", "method": "GET", "path": "/health", "status": 200, "shape": {"status": "str"}},
+        {"name": "search", "method": "POST", "path": "/search", "auth": "authorized",
+         "body": {"queries": ["a red bicycle"], "count": 2}, "status": 200,
+         "shape": {"response": "str", "instructions": "str"}},
+        {"name": "bad token", "method": "POST", "path": "/search", "auth": "invalid",
+         "body": {"queries": ["x"]}, "status": 403, "shape": {"error": "str"}},
+        {"name": "empty queries", "method": "POST", "path": "/search", "auth": "authorized",
+         "body": {"queries": []}, "status": 400, "shape": {"error": "str"}}
+      ]
+    },
+    "speech": {
+      "port": 8100,
+      "cases": [
+        {"name": "transcription", "method": "POST", "path": "/v1/audio/transcriptions", "multipart_audio": true,
+         "status": 200, "shape": {"text": "str"}}
+      ]
+    },
+    "forge": {
+      "port": 3200,
+      "extra_ports": [2222],
+      "cases": [
+        {"name": "version", "method": "GET", "path": "/api/v1/version", "status": 200, "shape": {"version": "str"}}
+      ]
+    }
+  },
+  "registry": {
+    "linux": {"search": 1024, "image": 2048, "speech": 2048, "forge": 1024},
+    "windows": {"search": 1024, "image": 2048, "speech": 2048, "forge": 1024},
+    "macos": {"search": 1024, "image": 2048, "speech": 2048, "forge": 1024}
+  },
+  "not_available": {
+    "search": "ragon-search",
+    "image": "image_search",
+    "speech": "/api/transcribe",
+    "forge": "/forge/"
+  }
+}

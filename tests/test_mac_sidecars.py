@@ -1,0 +1,295 @@
+"""The three Apple-silicon daemons as one set: caps (C3), plists, installer and status lines (M1)."""
+
+import json
+import plistlib
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from dreamference.chat import mac_sidecars, siglip_onnx_server
+from dreamference.chat.mac_sidecars import (
+    DEFAULT_CAPS,
+    GIB,
+    IMAGES,
+    SEARXNG,
+    SPEECH,
+    CapError,
+    MacSidecars,
+    PlatformCaps,
+)
+from dreamference.chat.searxng_macos import LayoutError
+from tests.test_searxng_macos import FakeLaunchctl, make_bundle
+
+RUNNING_TEXT = "ai.dreamference.x = {\n\tstate = running\n\tpid = 412\n\tlast exit code = 0\n}\n"
+
+
+class PerLabelLaunchctl:
+    """A fake launchctl that answers `print` per label."""
+
+    def __init__(self, texts: dict[str, str], bootstrap_codes: dict[str, int] | None = None):
+        self.texts, self.codes, self.calls = texts, bootstrap_codes or {}, []
+
+    def __call__(self, argv):
+        self.calls.append(argv)
+        if argv[1] == "print":
+            text = self.texts.get(argv[2].split("/", 1)[1])
+            return subprocess.CompletedProcess(argv, 0 if text is not None else 113, text or "", "")
+        if argv[1] == "bootstrap":
+            label = Path(argv[3]).stem
+            return subprocess.CompletedProcess(argv, self.codes.get(label, 0), "", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def test_caps_default_without_an_entry():
+    caps = PlatformCaps.parse(None)
+    assert caps.limits == DEFAULT_CAPS
+    assert PlatformCaps.parse({"platform": "darwin"}).limits == DEFAULT_CAPS
+
+
+def test_registry_entry_overrides_each_cap_and_sums_them():
+    caps = PlatformCaps.parse(
+        {"platform": "darwin", "sidecar_memory_bytes": {SPEECH: 3 * GIB, SEARXNG: GIB // 2}}
+    )
+    assert caps.limits[SPEECH] == 3 * GIB and caps.limits[SEARXNG] == GIB // 2
+    assert caps.limits[IMAGES] == DEFAULT_CAPS[IMAGES]
+    assert caps.total == sum(caps.limits.values())
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "x",
+        {"platform": "linux"},
+        {"sidecar_memory_bytes": []},
+        {"sidecar_memory_bytes": {"forge": GIB}},
+        {"sidecar_memory_bytes": {SPEECH: 0}},
+        {"sidecar_memory_bytes": {SPEECH: -1}},
+        {"sidecar_memory_bytes": {SPEECH: True}},
+        {"sidecar_memory_bytes": {SPEECH: "1024"}},
+        {"sidecar_memory_bytes": {SPEECH: 1.5 * GIB}},
+        {"sidecar_memory_bytes": {SPEECH: 17 * GIB}},
+    ],
+)
+def test_a_bad_entry_is_refused(entry):
+    with pytest.raises(CapError):
+        PlatformCaps.parse(entry)
+
+
+def test_plists_carry_the_registry_caps_and_the_bundle_python(tmp_path):
+    layout = make_bundle(tmp_path / "bundle")
+    caps = PlatformCaps.parse(
+        {"sidecar_memory_bytes": {SPEECH: 3 * GIB, IMAGES: 5 * GIB, SEARXNG: 2 * GIB}}
+    )
+    docs = {k: plistlib.loads(v) for k, v in MacSidecars.plists(layout, caps).items()}
+    assert docs[SEARXNG]["HardResourceLimits"]["Data"] == 2 * GIB
+    assert docs[IMAGES]["HardResourceLimits"]["ResidentSetSize"] == 5 * GIB
+    assert docs[SPEECH]["HardResourceLimits"]["ResidentSetSize"] == 3 * GIB
+    python = str(layout.python)
+    for doc in docs.values():
+        assert doc["ProgramArguments"][0] == python
+        assert doc["UserName"] == "_ragon" and doc["KeepAlive"] is True
+    assert len({d["Label"] for d in docs.values()}) == 3
+
+
+def test_default_searxng_plist_is_unchanged(tmp_path):
+    from dreamference.chat.searxng_macos import MEMORY_LIMIT_BYTES, SearxngMacDaemon
+
+    doc = plistlib.loads(SearxngMacDaemon.plist(make_bundle(tmp_path / "b")))
+    assert doc["HardResourceLimits"]["Data"] == MEMORY_LIMIT_BYTES
+    with pytest.raises(ValueError):
+        SearxngMacDaemon.plist(make_bundle(tmp_path / "c"), memory_limit_bytes=0)
+
+
+def test_images_plist_refuses_relative_paths_and_bad_limit():
+    with pytest.raises(ValueError):
+        mac_sidecars.images_plist("python3", "/m", "/l", GIB)
+    with pytest.raises(ValueError):
+        mac_sidecars.images_plist("/p", "/m", "/l", 0)
+
+
+def test_install_writes_all_three_and_bootstraps(tmp_path):
+    layout = make_bundle(tmp_path / "bundle")
+    run = PerLabelLaunchctl({})
+    out = MacSidecars.install(
+        layout, PlatformCaps.parse(None), run, tmp_path / "ld", tmp_path / "data", tmp_path / "log"
+    )
+    assert out == {SEARXNG: True, IMAGES: True, SPEECH: True}
+    assert len(list((tmp_path / "ld").glob("*.plist"))) == 3
+    assert [c[1] for c in run.calls].count("bootstrap") == 3
+    assert not list((tmp_path / "ld").glob("*.new"))
+
+
+def test_a_bad_layout_installs_nothing(tmp_path):
+    layout = make_bundle(tmp_path / "bundle", with_searx=False)
+    run = PerLabelLaunchctl({})
+    with pytest.raises(LayoutError):
+        MacSidecars.install(layout, PlatformCaps.parse(None), run, tmp_path / "ld")
+    assert not (tmp_path / "ld").exists() and run.calls == []
+
+
+def test_a_failed_bootstrap_is_reported_per_daemon_and_a_loaded_one_is_booted_out(tmp_path):
+    layout = make_bundle(tmp_path / "bundle")
+    run = PerLabelLaunchctl(
+        {mac_sidecars.IMAGES_LABEL: RUNNING_TEXT}, {"ai.dreamference.ragon.speech": 5}
+    )
+    out = MacSidecars.install(
+        layout, PlatformCaps.parse(None), run, tmp_path / "ld", tmp_path / "data", tmp_path / "log"
+    )
+    assert out == {SEARXNG: True, IMAGES: True, SPEECH: False}
+    assert ["launchctl", "bootout", f"system/{mac_sidecars.IMAGES_LABEL}"] in run.calls
+
+
+def test_uninstall_removes_plists_and_boots_out(tmp_path):
+    layout = make_bundle(tmp_path / "bundle")
+    MacSidecars.install(
+        layout,
+        PlatformCaps.parse(None),
+        PerLabelLaunchctl({}),
+        tmp_path / "ld",
+        tmp_path / "d",
+        tmp_path / "l",
+    )
+    run = PerLabelLaunchctl({mac_sidecars._label(SPEECH): RUNNING_TEXT})
+    MacSidecars.uninstall(run, tmp_path / "ld")
+    assert not list((tmp_path / "ld").glob("*.plist"))
+    assert [c for c in run.calls if c[1] == "bootout"] == [
+        ["launchctl", "bootout", "system/ai.dreamference.ragon.speech"]
+    ]
+
+
+def test_status_lines_running_absent_stopped_and_crashed():
+    run = PerLabelLaunchctl(
+        {
+            mac_sidecars._label(SEARXNG): RUNNING_TEXT,
+            mac_sidecars._label(SPEECH): "state = waiting\nlast exit code = 9\n",
+        }
+    )
+    lines = MacSidecars.status_lines(run, PlatformCaps.parse(None))
+    assert "running (pid 412)" in lines[0] and "memory limit 1024 MiB" in lines[0]
+    assert lines[1].startswith("Image search") and ": absent," in lines[1]
+    assert "stopped, last exit 9" in lines[2]
+    assert lines[3].startswith("Sidecar memory budget: ")
+    assert MacSidecars.status_lines(run, PlatformCaps.parse(None), only=IMAGES) == [lines[1]]
+
+
+def test_an_unreadable_launchctl_reads_as_absent_never_running():
+    def broken(argv):
+        return subprocess.CompletedProcess(argv, 1, "state = running\n", "boom")
+
+    assert all(": absent," in line for line in MacSidecars.status_lines(broken)[:3])
+
+
+def test_status_wiring_on_darwin_only(monkeypatch):
+    from dreamference.chat.speech_sidecar import SpeechSidecar
+
+    seen = []
+    monkeypatch.setattr(
+        MacSidecars,
+        "status_lines",
+        classmethod(lambda cls, run, caps=None, only=None: seen.append(only) or ["x"]),
+    )
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert SpeechSidecar.status_lines() == ["x"] and seen == [SPEECH]
+    monkeypatch.setattr(SpeechSidecar, "state", classmethod(lambda cls: ""))
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert SpeechSidecar.status_lines() != ["x"]
+
+
+def test_installer_main(tmp_path, monkeypatch, capsys):
+    layout = make_bundle(tmp_path / "bundle")
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", tmp_path / "ld")
+    monkeypatch.setattr(mac_sidecars, "DATA_ROOT", tmp_path / "data")
+    monkeypatch.setattr(mac_sidecars, "LOG_DIR", tmp_path / "log")
+    run = PerLabelLaunchctl({})
+    assert mac_sidecars.main(["install", "--bundle", str(layout.root)], run) == 0
+    assert "bootstrapped" in capsys.readouterr().out
+    assert mac_sidecars.main(["install", "--bundle", "relative"], run) == 2
+    bad = tmp_path / "e.json"
+    bad.write_text(json.dumps({"sidecar_memory_bytes": {SPEECH: 0}}))
+    assert (
+        mac_sidecars.main(["install", "--bundle", str(layout.root), "--entry", str(bad)], run) == 2
+    )
+    assert mac_sidecars.main(["bogus"], run) == 2
+    assert mac_sidecars.main(["status"], PerLabelLaunchctl({})) == 1
+
+
+def test_siglip_main_refuses_relative_and_incomplete_folders(tmp_path, capsys):
+    assert siglip_onnx_server.main(["--model-dir", "rel"]) == 2
+    assert siglip_onnx_server.main(["--model-dir", str(tmp_path)]) == 2
+    assert "lacks" in capsys.readouterr().err
+
+
+def test_fake_launchctl_helper_still_imports():
+    assert FakeLaunchctl(loaded=False)(["launchctl", "print", "x"]).returncode == 113
+
+
+def test_node_status_uses_installed_limits_and_refuses_untrusted_plist(
+    tmp_path, monkeypatch, capsys
+):
+    from dreamference.node import NodeAdvertiser
+    from tests.test_cli_controller_node_dispatch import _go
+
+    ld = tmp_path / "daemons"
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", ld)
+    caps = PlatformCaps.parse({"sidecar_memory_bytes": {IMAGES: 3 * GIB}})
+    run = PerLabelLaunchctl({})
+    MacSidecars.install(
+        make_bundle(tmp_path / "runtime"), caps, run, ld, tmp_path / "data", tmp_path / "log"
+    )
+    monkeypatch.setattr(NodeAdvertiser, "status", classmethod(lambda cls: "node available"))
+    monkeypatch.setattr(mac_sidecars.searxng_macos, "_run", run)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert _go(tmp_path, "node", "status") == 0
+    assert "3072 MiB" in capsys.readouterr().out
+    plist = ld / f"{mac_sidecars.IMAGES_LABEL}.plist"
+    moved = plist.rename(tmp_path / "moved")
+    plist.symlink_to(moved)
+    assert "memory limit unknown" in MacSidecars.status_lines(run, only=IMAGES)[0]
+    plist.unlink()
+    plist.write_bytes(b"x" * 65537)
+    assert "memory limit unknown" in MacSidecars.status_lines(run, only=IMAGES)[0]
+
+
+def test_failed_bootout_keeps_plist_and_cli_reports_retry(tmp_path, monkeypatch):
+    ld = tmp_path / "daemons"
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", ld)
+    MacSidecars.install(
+        make_bundle(tmp_path / "runtime"),
+        PlatformCaps.parse(None),
+        PerLabelLaunchctl({}),
+        ld,
+        tmp_path / "data",
+        tmp_path / "log",
+    )
+    plist = ld / f"{mac_sidecars.IMAGES_LABEL}.plist"
+    original = plist.read_bytes()
+    running = PerLabelLaunchctl({mac_sidecars.IMAGES_LABEL: RUNNING_TEXT})
+
+    def busy(argv):
+        if argv[1] == "bootout":
+            return subprocess.CompletedProcess(argv, 5, "", "")
+        return running(argv)
+
+    assert mac_sidecars.main(["uninstall"], busy) == 1
+    assert plist.read_bytes() == original
+    assert mac_sidecars.main(["uninstall"], running) == 0
+    assert not plist.exists()
+
+
+def test_stale_plist_temporary_link_is_never_followed(tmp_path):
+    ld = tmp_path / "daemons"
+    ld.mkdir()
+    target = tmp_path / "other"
+    target.write_bytes(b"untouched")
+    (ld / f"{mac_sidecars.IMAGES_LABEL}.plist.new").symlink_to(target)
+    MacSidecars.install(
+        make_bundle(tmp_path / "runtime"),
+        PlatformCaps.parse(None),
+        PerLabelLaunchctl({}),
+        ld,
+        tmp_path / "data",
+        tmp_path / "log",
+    )
+    assert target.read_bytes() == b"untouched"
