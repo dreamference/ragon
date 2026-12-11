@@ -254,7 +254,9 @@ class StandInAuthority:
         cert = (
             x509.CertificateBuilder()
             .subject_name(
-                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)] if len(name) <= 64 else [])
+                x509.Name(
+                    [x509.NameAttribute(NameOID.COMMON_NAME, name)] if len(name) <= 64 else []
+                )
             )
             .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Stand-in CA")]))
             .public_key(public)

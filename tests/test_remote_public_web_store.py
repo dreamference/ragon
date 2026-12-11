@@ -181,3 +181,15 @@ def test_concurrent_writers_all_succeed_and_leave_no_temporary_file(store: Publi
     served = store.serving(NAME, staging=False)
     assert served is not None
     assert served.startswith(b"K")
+
+
+def test_an_oversized_saved_account_is_refused_without_replacing_it(store):
+    from dreamference.remote.remote_public_web_store import MAX_FILE
+
+    store.save_account_key(b"original", staging=True)
+    with pytest.raises(PublicRouteError):
+        store.save_account_key(b"x" * (MAX_FILE + 1), staging=True)
+    assert store.account_key(staging=True) == b"original"
+    (store.root / "staging" / "account.key").write_bytes(b"x" * (MAX_FILE + 1))
+    with pytest.raises(PublicRouteError):
+        store.account_key(staging=True)
