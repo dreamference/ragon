@@ -518,3 +518,19 @@ def test_the_model_goes_where_the_daemon_looks():
     engine = (REPO_ROOT / "ragon-rs/src/mac_engine.rs").read_text()
     assert 'pub const MODEL_DIR: &str = "model";' in engine
     assert 'pub const DRAFTER_DIR: &str = "drafter";' in engine
+
+
+def test_mac_node_installer_propagates_packed_sidecar_install_failure(tmp_path, release_server):
+    # The next release's signed engine includes the packed sidecars. Record the
+    # invocation and fail as a failed launchctl bootstrap would.
+    tarball = engine_tarball(
+        {
+            "bin/ragon-serve": b"#!/bin/sh\n",
+            "sidecars/python/bin/python3": b'#!/bin/sh\necho "$*" > "$HOME/sidecars.args"\nexit 1\n',
+        }
+    )
+    result = installed(tmp_path, release_server, "--no-model", release=mac_release(tarball=tarball))
+    assert result.returncode != 0
+    args = (tmp_path / "sidecars.args").read_text().split()
+    assert args[:4] == ["-I", "-m", "dreamference.chat.mac_sidecars", "install"]
+    assert args[4:] == ["--bundle", str(tmp_path / "mac/lib/engine/sidecars")]

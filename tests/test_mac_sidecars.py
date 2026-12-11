@@ -166,12 +166,12 @@ def test_status_lines_running_absent_stopped_and_crashed():
             mac_sidecars._label(SPEECH): "state = waiting\nlast exit code = 9\n",
         }
     )
-    lines = MacSidecars.status_lines(run)
+    lines = MacSidecars.status_lines(run, PlatformCaps.parse(None))
     assert "running (pid 412)" in lines[0] and "memory limit 1024 MiB" in lines[0]
     assert lines[1].startswith("Image search") and ": absent," in lines[1]
     assert "stopped, last exit 9" in lines[2]
     assert lines[3].startswith("Sidecar memory budget: ")
-    assert MacSidecars.status_lines(run, only=IMAGES) == [lines[1]]
+    assert MacSidecars.status_lines(run, PlatformCaps.parse(None), only=IMAGES) == [lines[1]]
 
 
 def test_an_unreadable_launchctl_reads_as_absent_never_running():
@@ -234,3 +234,61 @@ def test_siglip_main_refuses_relative_and_incomplete_folders(tmp_path, capsys):
 
 def test_fake_launchctl_helper_still_imports():
     assert FakeLaunchctl(loaded=False)(["launchctl", "print", "x"]).returncode == 113
+
+
+def test_node_status_uses_installed_limits_and_refuses_untrusted_plist(
+    tmp_path, monkeypatch, capsys
+):
+    from dreamference.node import NodeAdvertiser
+    from tests.test_cli_controller_node_dispatch import _go
+
+    ld = tmp_path / "daemons"
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", ld)
+    caps = PlatformCaps.parse({"sidecar_memory_bytes": {IMAGES: 3 * GIB}})
+    run = PerLabelLaunchctl({})
+    MacSidecars.install(make_bundle(tmp_path / "runtime"), caps, run, ld)
+    monkeypatch.setattr(NodeAdvertiser, "status", classmethod(lambda cls: "node available"))
+    monkeypatch.setattr(mac_sidecars.searxng_macos, "_run", run)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert _go(tmp_path, "node", "status") == 0
+    assert "3072 MiB" in capsys.readouterr().out
+    plist = ld / f"{mac_sidecars.IMAGES_LABEL}.plist"
+    moved = plist.rename(tmp_path / "moved")
+    plist.symlink_to(moved)
+    assert "memory limit unknown" in MacSidecars.status_lines(run, only=IMAGES)[0]
+    plist.unlink()
+    plist.write_bytes(b"x" * 65537)
+    assert "memory limit unknown" in MacSidecars.status_lines(run, only=IMAGES)[0]
+
+
+def test_failed_bootout_keeps_plist_and_cli_reports_retry(tmp_path, monkeypatch):
+    ld = tmp_path / "daemons"
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", ld)
+    MacSidecars.install(
+        make_bundle(tmp_path / "runtime"), PlatformCaps.parse(None), PerLabelLaunchctl({}), ld
+    )
+    plist = ld / f"{mac_sidecars.IMAGES_LABEL}.plist"
+    original = plist.read_bytes()
+    running = PerLabelLaunchctl({mac_sidecars.IMAGES_LABEL: RUNNING_TEXT})
+
+    def busy(argv):
+        if argv[1] == "bootout":
+            return subprocess.CompletedProcess(argv, 5, "", "")
+        return running(argv)
+
+    assert mac_sidecars.main(["uninstall"], busy) == 1
+    assert plist.read_bytes() == original
+    assert mac_sidecars.main(["uninstall"], running) == 0
+    assert not plist.exists()
+
+
+def test_stale_plist_temporary_link_is_never_followed(tmp_path):
+    ld = tmp_path / "daemons"
+    ld.mkdir()
+    target = tmp_path / "other"
+    target.write_bytes(b"untouched")
+    (ld / f"{mac_sidecars.IMAGES_LABEL}.plist.new").symlink_to(target)
+    MacSidecars.install(
+        make_bundle(tmp_path / "runtime"), PlatformCaps.parse(None), PerLabelLaunchctl({}), ld
+    )
+    assert target.read_bytes() == b"untouched"

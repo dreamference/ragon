@@ -1522,6 +1522,19 @@ if [ "$MAC_NODE" = 1 ]; then
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
     fi
 
+    # Releases carrying the packed sidecars install them from the verified,
+    # root-owned engine payload. Older payloads contain only the engine.
+    sidecars="$MAC_PREFIX/engine/sidecars"
+    if [ -z "$MAC_BROKEN" ] && [ -d "$sidecars" ]; then
+        sidecar_args=(install --bundle "$sidecars")
+        if [ -f "$sidecars/platform.json" ]; then sidecar_args+=(--entry "$sidecars/platform.json"); fi
+        if mac_root "$sidecars/python/bin/python3" -I -m dreamference.chat.mac_sidecars "${sidecar_args[@]}"; then
+            step done "sidecar daemons installed"
+        else
+            step failed "sidecar daemons: the packed runtime could not install them"
+        fi
+    fi
+
     # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this
     # one is for Windows" and exit 2 anywhere else) and `ragon-admin audit egress` traces with strace,
     # which macOS has not. Said as off, not failed, so a good install ends with exit 0.

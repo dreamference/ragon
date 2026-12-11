@@ -10,9 +10,12 @@ daemon whose state cannot be read is reported, never assumed fine.
 import json
 import os
 import plistlib
+import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import Final
+from xml.parsers.expat import ExpatError
 
 from dreamference.chat import searxng_macos, speech_native
 from dreamference.chat.mac_cap_error import CapError
@@ -103,6 +106,45 @@ def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: 
     )
 
 
+LAUNCHCTL_NOT_FOUND: Final[int] = 113
+MAX_CONFIG_BYTES: Final[int] = 65536
+
+
+def _read_config(path: Path) -> bytes:
+    """Read one bounded regular file without following its final symlink."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("configuration must be a regular file")
+        data = stream.read(MAX_CONFIG_BYTES + 1)
+    if len(data) > MAX_CONFIG_BYTES:
+        raise ValueError("configuration exceeds the size limit")
+    return data
+
+
+def _installed_limit(name: str) -> int | None:
+    try:
+        doc = plistlib.loads(_read_config(LAUNCH_DAEMONS / f"{_label(name)}.plist"))
+        if doc["Label"] != _label(name):
+            return None
+        key = "Data" if name == SEARXNG else "ResidentSetSize"
+        value = doc["HardResourceLimits"][key]
+        return PlatformCaps.parse({"sidecar_memory_bytes": {name: value}}).limits[name]
+    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException, ExpatError):
+        return None
+
+
+def _write_plist(path: Path, content: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o644)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 class MacSidecars:
     """Builds, installs and reports the three LaunchDaemons."""
 
@@ -155,12 +197,10 @@ class MacSidecars:
         results: dict[str, bool] = {}
         for name in names:
             path = launch_daemons / f"{_label(name)}.plist"
-            temporary = path.with_name(path.name + ".new")
-            temporary.write_bytes(documents[name])
-            os.chmod(temporary, 0o644)  # noqa: PTH101 - launchd refuses a group-writable plist
-            temporary.replace(path)
-            if cls._loaded(name, run):
-                run(["launchctl", "bootout", f"system/{_label(name)}"])
+            if not cls._unload(name, run):
+                results[name] = False
+                continue
+            _write_plist(path, documents[name])
             results[name] = run(["launchctl", "bootstrap", "system", str(path)]).returncode == 0
         return results
 
@@ -170,16 +210,23 @@ class MacSidecars:
         run: Runner,
         launch_daemons: Path = LAUNCH_DAEMONS,
         names: tuple[str, ...] = SIDECAR_NAMES,
-    ) -> None:
-        """Boots the named daemons out and removes their plists."""
+    ) -> bool:
+        """Remove a plist only after launchd confirms absence or unloads the daemon."""
+        success = True
         for name in names:
-            if cls._loaded(name, run):
-                run(["launchctl", "bootout", f"system/{_label(name)}"])
+            if not cls._unload(name, run):
+                success = False
+                continue
             (launch_daemons / f"{_label(name)}.plist").unlink(missing_ok=True)
+        return success
 
     @classmethod
-    def _loaded(cls, name: str, run: Runner) -> bool:
-        return cls.state(name, run).loaded
+    def _unload(cls, name: str, run: Runner) -> bool:
+        service = f"system/{_label(name)}"
+        status = run(["launchctl", "print", service]).returncode
+        return status == LAUNCHCTL_NOT_FOUND or (
+            status == 0 and run(["launchctl", "bootout", service]).returncode == 0
+        )
 
     @classmethod
     def state(cls, name: str, run: Runner) -> DaemonState:
@@ -198,7 +245,9 @@ class MacSidecars:
         A daemon that is loaded but not running, or whose last exit was not 0, says so; a daemon
         that is not loaded reads `absent`.
         """
-        caps = caps or PlatformCaps.parse(None)
+        limits: dict[str, int | None] = {
+            name: caps.limits[name] if caps else _installed_limit(name) for name in SIDECAR_NAMES
+        }
         lines = []
         for name in (only,) if only else SIDECAR_NAMES:
             state = cls.state(name, run)
@@ -210,11 +259,15 @@ class MacSidecars:
                 text = "stopped"
             if state.loaded and state.last_exit not in (None, 0):
                 text += f", last exit {state.last_exit}"
-            lines.append(
-                f"{_title(name)} ({_label(name)}): {text}, memory limit {caps.limits[name] // 1024**2} MiB"
-            )
+            limit = limits[name]
+            amount = "unknown" if limit is None else f"{limit // 1024**2} MiB"
+            lines.append(f"{_title(name)} ({_label(name)}): {text}, memory limit {amount}")
         if not only:
-            lines.append(f"Sidecar memory budget: {caps.total // 1024**2} MiB of the node's memory")
+            values = [v for v in limits.values() if v is not None]
+            total = (
+                f"{sum(values) // 1024**2} MiB" if len(values) == len(SIDECAR_NAMES) else "unknown"
+            )
+            lines.append(f"Sidecar memory budget: {total} of the node's memory")
         return lines
 
 
@@ -257,7 +310,7 @@ def main(argv: list[str], run: Runner = searxng_macos._run) -> int:
     options = dict(zip(argv[1::2], argv[2::2], strict=False))
     try:
         entry = (
-            json.loads(Path(options[ENTRY_OPTION]).read_text("utf-8"))
+            json.loads(_read_config(Path(options[ENTRY_OPTION])))
             if ENTRY_OPTION in options
             else None
         )
@@ -266,12 +319,11 @@ def main(argv: list[str], run: Runner = searxng_macos._run) -> int:
         _err(f"refused: {exc}")
         return 2
     if argv[0] == STATUS_COMMAND:
-        lines = MacSidecars.status_lines(run, caps)
+        lines = MacSidecars.status_lines(run)
         _out("\n".join(lines))
         return 0 if all(RUNNING_MARKER in line for line in lines[:-1]) else 1
     if argv[0] == UNINSTALL_COMMAND:
-        MacSidecars.uninstall(run)
-        return 0
+        return 0 if MacSidecars.uninstall(run, LAUNCH_DAEMONS) else 1
     return _install(options, caps, run)
 
 

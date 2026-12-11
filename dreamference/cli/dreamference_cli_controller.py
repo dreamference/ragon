@@ -144,6 +144,7 @@ _ARG_SERVER_NAME: Final[str] = "server_name="
 _ARG_SERVICE_INITIALIZED_AS_CLIENT: Final[str] = "Service initialized as client"
 _ARG_SET: Final[str] = "set"
 _ARG_START: Final[str] = "start"
+_DARWIN: Final[str] = "darwin"
 _ARG_STATUS: Final[str] = "status"
 WHEEL_ONLY_COMMANDS: Final[frozenset[str]] = frozenset({_ARG_INIT, _ARG_RUN, _ARG_STATUS})
 _ARG_STOP: Final[str] = "stop"
@@ -5127,6 +5128,14 @@ class DreamferenceCLIController:
                 sys.exit(0 if disabled else 1)
             if args.node_command == _ARG_STATUS and not args.name:
                 print(NodeAdvertiser.status())
+                if sys.platform == _DARWIN:
+                    from dreamference.chat import mac_sidecars
+
+                    print(
+                        "\n".join(
+                            mac_sidecars.MacSidecars.status_lines(mac_sidecars.searxng_macos._run)
+                        )
+                    )
                 sys.exit(0)
             if args.node_command == _ARG_ID:
                 from dreamference.node import NodeIdentity
