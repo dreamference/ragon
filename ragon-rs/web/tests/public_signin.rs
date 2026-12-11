@@ -1040,3 +1040,43 @@ fn a_turn_already_running_in_the_attached_session_can_be_interrupted_from_the_pa
     assert_eq!(idle["stopShown"], false);
     assert!(idle["frames"].as_array().unwrap().iter().all(|f| f["message"]["message"]["method"] != "turn/interrupt"), "nothing runs, nothing is interrupted");
 }
+
+
+#[test]
+fn switching_sessions_ignores_a_delayed_start_and_an_older_turn_completion() {
+    for csrf in ["none", "tok"] {
+        let page = run_phone_page(csrf, "switch");
+        assert_eq!(page["stopShown"], true);
+        let interrupts: Vec<_> = page["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| &f["message"]["message"])
+            .filter(|m| m["method"] == "turn/interrupt")
+            .collect();
+        assert_eq!(interrupts.len(), 1);
+        assert_eq!(interrupts[0]["params"], serde_json::json!({ "threadId": "t2", "turnId": "turn-7" }));
+    }
+}
+
+
+#[test]
+fn the_phone_stops_without_a_public_token_and_cancels_an_oversized_streamed_answer() {
+    let page = run_phone_page("tok", "missing-token");
+    assert!(page["sockets"].as_array().unwrap().is_empty());
+    assert!(page["fetches"].as_array().unwrap().iter().all(|f| f["method"] == "GET"));
+    let page = run_phone_page("tok", "oversized");
+    assert_eq!(page["cancelled"], true);
+    assert_eq!(page["taskout"], "Response is too large.");
+}
+
+
+#[test]
+fn a_completion_before_the_start_reply_applies_only_to_the_turn_it_names() {
+    for (mode, running) in [("ended", false), ("older", true)] {
+        let page = run_phone_page("tok", mode);
+        assert_eq!(page["stopShown"], running);
+        let sent = page["frames"].as_array().unwrap().iter().any(|f| f["message"]["message"]["method"] == "turn/interrupt");
+        assert_eq!(sent, running);
+    }
+}

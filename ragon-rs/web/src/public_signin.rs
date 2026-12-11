@@ -502,6 +502,10 @@ impl Service {
 }
 
 impl crate::public_relay::Caps for Service {
+    fn frame_limit(&self) -> usize {
+        usize::try_from(self.limiter().config().ws_frame_max).unwrap_or(usize::MAX)
+    }
+
     fn ws_open(&self, account: &str, id: u64) -> Result<Option<u64>, ()> {
         self.limiter().ws_open(account, id)
     }

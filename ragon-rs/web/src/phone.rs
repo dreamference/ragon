@@ -133,8 +133,8 @@ pub fn cloud_task_body(input: &Value) -> Result<Value, &'static str> {
 /// The primary's address for cloud tasks: loopback only, so the call never leaves the machine and
 /// the credential of the page is never sent to another host.
 pub fn primary_address(state: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(state.join(PRIMARY_MARKER)).ok()?;
-    let text = text.trim();
+    let bytes = crate::public_relay::read_plain(&state.join(PRIMARY_MARKER), 256).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?.trim();
     let (host, port) = text.rsplit_once(':')?;
     let loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
     (loopback && port.parse::<u16>().is_ok_and(|p| p != 0)).then(|| text.to_string())
@@ -170,7 +170,7 @@ pub async fn post_to_primary(authority: &str, payload: &Value) -> Result<(u16, V
         .await
         .map_err(|_| "the primary did not answer in time".to_string())?
         .map_err(|_| "the primary's answer was too large".to_string())?;
-    let answer = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "error": "the primary's answer was not JSON" }));
+    let answer = serde_json::from_slice(&bytes).map_err(|_| "the primary's answer was not JSON".to_string())?;
     Ok((status, answer))
 }
 

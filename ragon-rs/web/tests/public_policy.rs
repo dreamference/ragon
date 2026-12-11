@@ -38,9 +38,8 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = PathBuf::from("/tmp").join(format!("lw-pw8-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::env::temp_dir().join(format!("pw-{tag}-{}", auth::random_hex(6)));
+    std::fs::create_dir(&dir).unwrap();
     Scratch(dir)
 }
 
@@ -163,7 +162,7 @@ async fn accounts(users: HashMap<String, Value>) -> String {
                 let head = String::from_utf8_lossy(&buffer).into_owned();
                 let token = head.lines().find_map(|line| line.strip_prefix("Authorization: Bearer ")).unwrap_or_default().trim().to_string();
                 let (status, body) = match users.get(&token) {
-                    Some(profile) if head.starts_with("GET /internal/admin/identity ") => ("200 OK", profile.to_string()),
+                    Some(profile) if head.starts_with("GET /internal/admin/identity ") || head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
                     _ => ("401 Unauthorized", "{}".to_string()),
                 };
                 let reply = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
@@ -209,6 +208,7 @@ struct Env {
 async fn env(tag: &str, public_names: &[&str]) -> Env {
     let dir = scratch(tag);
     let mut users = HashMap::new();
+    users.insert("local-session".into(), json!({"user_id":"account-id","username":"account-a","role":"user"}));
     users.insert(ANA.to_string(), json!({ "user_id": "u1", "username": "ana", "role": "admin" }));
     users.insert(CY.to_string(), json!({ "user_id": "u3", "username": "cy", "role": "user" }));
     let config = Config {
@@ -1115,6 +1115,128 @@ async fn an_accounts_sessions_are_listed_and_reattached_after_a_restart() {
     let listed = events_until(&mut b_stream, 20).await.pop().unwrap();
     assert!(listed["result"]["data"].as_array().unwrap().iter().all(|t| t["id"] != json!(thread)), "{listed}");
     assert!(send_message(&mut b_sink, &mut b_stream, 4, resume).await.get("error").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn a_lan_session_uses_its_home_account_on_the_phone_after_restart() {
+    let env = env("lan-owner", &[NAME]).await;
+    let _received = recording_app_server(&env.server.config.socket).await;
+    let mut local = env.server.config.clone();
+    local.public_names.clear();
+    let local = Server::new(local).unwrap();
+    let owner = format!("{}={}", auth::SESSION_COOKIE, local.mint_internal_session());
+    let port = serve_app(server::router(local)).await;
+    let (mut sink, mut stream) = tab(port, Side::Lan, &owner).await.unwrap();
+    assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
+    let record = env.server.config.state_dir.join(server::SERVED_ACCOUNT);
+    let unknown = start_thread(&mut sink, &mut stream, 2, 10).await;
+    std::fs::write(&record, json!({ "user_id": "u1", "username": "account-a" }).to_string()).unwrap();
+    let owned = start_thread(&mut sink, &mut stream, 3, 11).await;
+    // A changed home must never retroactively change who owns an existing session.
+    std::fs::write(&record, json!({ "user_id": "u2", "username": "account-b" }).to_string()).unwrap();
+    let foreign = start_thread(&mut sink, &mut stream, 4, 12).await;
+    // A malformed or oversized identity cannot make any public claim.
+    std::fs::write(&record, " ".repeat(8193) + &json!({ "user_id": "u1", "username": "account-a" }).to_string()).unwrap();
+    let ambiguous = start_thread(&mut sink, &mut stream, 5, 13).await;
+    std::fs::remove_file(record).unwrap();
+    let home_auth = env.server.config.codex_home.join("auth.json");
+    let active = |account: &str| {
+        json!({"active":"chosen","entries":{"chosen":{"tokens":{
+            "account_id":account,"access_token":"local-session"
+        }}}})
+        .to_string()
+    };
+    std::fs::write(&home_auth, active("different-id")).unwrap();
+    let mismatched = start_thread(&mut sink, &mut stream, 6, 14).await;
+    std::fs::write(&home_auth, active("account-id")).unwrap();
+    let verified = start_thread(&mut sink, &mut stream, 7, 15).await;
+    drop((sink, stream));
+    let restarted = Server::new(env.server.config.clone()).unwrap();
+    let app =
+        public::public_app(restarted, PublicConfig::new(NAME, true).unwrap(), env.connect.clone(), Arc::new(PublicSession::default()))
+            .unwrap();
+    let port = serve_app(app).await;
+    for (cookie, mine, other) in [(PUBLIC_COOKIE, &owned, &foreign), (ACCOUNT_B_COOKIE, &foreign, &owned)] {
+        let (mut sink, mut stream) = open_account(port, cookie).await;
+        assert!(
+            send_message(&mut sink, &mut stream, 2, json!({"method":"thread/list","id":20,"params":{"limit":30}}))
+                .await
+                .get("error")
+                .is_none()
+        );
+        let reply = events_until(&mut stream, 20).await.pop().unwrap();
+        let data = reply["result"]["data"].as_array().unwrap();
+        let ids: std::collections::BTreeSet<_> = data.iter().map(|t| t["id"].as_str().unwrap()).collect();
+        let mut expected = std::collections::BTreeSet::from([mine.as_str()]);
+        if cookie == PUBLIC_COOKIE {
+            expected.insert(verified.as_str());
+        }
+        assert_eq!(ids, expected);
+        for (i, thread) in [other, &mismatched, &ambiguous, &unknown, mine].iter().enumerate() {
+            let frame = json!({"method":"thread/resume","id":30+i,"params":{"threadId":thread}});
+            let response = send_message(&mut sink, &mut stream, 3 + i as u64, frame).await;
+            assert_eq!(response.get("error").is_none(), *thread == mine);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn every_public_rpc_reserves_its_id_until_reply_or_teardown() {
+    let env = env("request-ids", &[NAME]).await;
+    let mut received = recording_app_server(&env.server.config.socket).await;
+    let (mut sink, mut stream) = open_account(serve_app(public_app(&env)).await, PUBLIC_COOKIE).await;
+    // The stand-in leaves initialize unanswered. Both request kinds use the same id space.
+    let first = json!({"id":21,"method":"initialize","params":{"clientInfo":{"name":"ui","version":"1"}}});
+    let list = json!({"id":21,"method":"thread/list","params":{"limit":30}});
+    assert!(send_message(&mut sink, &mut stream, 2, first).await.get("error").is_none());
+    assert_eq!(received.recv().await.unwrap()["method"], "initialize");
+    assert!(send_message(&mut sink, &mut stream, 3, list.clone()).await.get("error").is_some());
+    assert!(received.try_recv().is_err());
+    for (i, kind) in ["work/stop", "work/start"].iter().enumerate() {
+        assert!(call(&mut sink, &mut stream, 4 + i as u64, json!({"type":kind})).await.get("error").is_none());
+    }
+    for call_id in [6, 7] {
+        assert!(send_message(&mut sink, &mut stream, call_id, list.clone()).await.get("error").is_none());
+        assert_eq!(events_until(&mut stream, 21).await.pop().unwrap()["id"], 21);
+    }
+}
+
+#[tokio::test]
+async fn a_chunked_phone_task_above_the_limit_never_reaches_a_primary() {
+    let env = env("phone-body", &[NAME]).await;
+    let limit = ragon_web_server::phone::PROMPT_MAX + 1024;
+    let chunks = [axum::body::Bytes::from(vec![b' '; limit]), axum::body::Bytes::from_static(b"x")];
+    let body = Body::from_stream(futures::stream::iter(chunks.map(Ok::<_, std::io::Error>)));
+    let request = Request::post("/api/phone/cloud-task")
+        .header(header::HOST, NAME)
+        .header(header::ORIGIN, format!("https://{NAME}"))
+        .header(header::COOKIE, PUBLIC_COOKIE)
+        .extension(ClientAddr(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 1234))))
+        .body(body)
+        .unwrap();
+    let response = public_app(&env).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn an_oversized_public_socket_message_closes_before_dispatch() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let env = env("frame-limit", &[NAME]).await;
+    let mut received = recording_app_server(&env.server.config.socket).await;
+    let (mut sink, mut stream) = open_account(serve_app(public_app(&env)).await, PUBLIC_COOKIE).await;
+    let text = " ".repeat((1 << 20) + 1);
+    // A listener can close as soon as it reads the length, before the client finishes the write.
+    if let Err(error) = sink.send(Message::Text(text.into())).await {
+        use tokio_tungstenite::tungstenite::Error;
+        assert!(matches!(error, Error::ConnectionClosed | Error::Io(_)), "{error}");
+    }
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next()).await.unwrap();
+    assert!(matches!(closed, None | Some(Err(_)) | Some(Ok(Message::Close(_)))));
+    assert!(received.try_recv().is_err());
 }
 
 /// Finding 7 of the #402 review: the node announces threads with the id nested (`thread/started`);

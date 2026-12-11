@@ -517,7 +517,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/phone", get(phone_page))
         .route("/phone.js", get(phone_js))
         .route("/api/phone/route", get(phone_route))
-        .route("/api/phone/cloud-task", post(phone_cloud_task))
+        .route("/api/phone/cloud-task", post(phone_cloud_task).layer(DefaultBodyLimit::max(crate::phone::PROMPT_MAX + 1024)))
         .route("/login", get(login))
         .route("/signin", get(signin_page))
         .route("/signin.js", get(signin_js))
@@ -1280,8 +1280,13 @@ async fn websocket(
         Some(protocol) => upgrade.protocols([protocol]),
         None => upgrade,
     };
+    let upgrade = if let Some(account) = &bound {
+        let limit = account.caps.frame_limit();
+        upgrade.max_frame_size(limit).max_message_size(limit)
+    } else {
+        upgrade.max_message_size(64 << 20)
+    };
     upgrade
-        .max_message_size(64 << 20)
         .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, bridge, watch, bound))
 }
 

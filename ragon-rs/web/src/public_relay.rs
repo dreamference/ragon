@@ -7,9 +7,8 @@
 //!
 //! Ownership is durable: each claim is appended to a file in the node's private state folder
 //! before the page learns the thread's id, and the file is read again at start, so a restart
-//! loses no account's list. A thread no public account claimed (one started on the LAN, say) is
-//! nobody's here. A file that is too large, is not a plain file or cannot be written leaves the
-//! public side owning nothing and refusing every new claim.
+//! loses no account's list. The LAN relay records new sessions under the verified home account
+//! in the same store. Sessions without positive ownership evidence stay private to the LAN.
 //!
 //! Running turns are counted per account and thread here, not per tab: a closed tab does not end
 //! the node's turn, so the count is given back only when the node says the turns are over. Each
@@ -28,6 +27,10 @@ use tokio::sync::Notify;
 
 /// The per-account caps the relay counts against (the sign-in service's limiter).
 pub trait Caps: Send + Sync {
+    fn frame_limit(&self) -> usize {
+        crate::public_limits::Config::default().ws_frame_max as usize
+    }
+
     /// A socket opened for `account`; `Ok(Some(id))` names the oldest socket to close, `Err` refuses.
     fn ws_open(&self, account: &str, id: u64) -> Result<Option<u64>, ()>;
     fn ws_close(&self, account: &str, id: u64);
@@ -58,6 +61,9 @@ struct Running {
     turns: std::collections::HashSet<String>,
     /// Starts sent and not yet answered.
     unanswered: u32,
+    uncertain: bool,
+    /// Completions observed before the corresponding start reply on another connection.
+    early_ends: std::collections::HashSet<String>,
 }
 
 /// The running turns, and when each thread's count was last touched (a counter, not a clock).
@@ -76,7 +82,7 @@ impl Turns {
 
     /// Gives the thread's count back (once) when nothing is left to wait for.
     fn release_if_idle(&mut self, thread: &str, account: &str) -> bool {
-        let idle = self.running.get(thread).is_some_and(|r| r.account == account && r.turns.is_empty() && r.unanswered == 0);
+        let idle = self.running.get(thread).is_some_and(|r| r.account == account && r.turns.is_empty() && r.unanswered == 0 && !r.uncertain);
         if !idle {
             return false;
         }
@@ -99,6 +105,8 @@ pub struct PublicRelay {
     turns: Mutex<Turns>,
     /// Where claims are kept; None keeps them in memory only (tests).
     file: Option<PathBuf>,
+    // A changed file is re-read under its writer lock before another owner is assigned.
+    file_stamp: Mutex<Option<FileStamp>>,
     /// The file could not be trusted: nothing is owned and no claim is taken.
     sealed: bool,
 }
@@ -137,12 +145,44 @@ impl PublicRelay {
         self.sealed
     }
 
+    /// One ownership snapshot for a whole list or event, including claims written by a
+    /// different relay since startup. On contention or a damaged store the caller gets none.
+    fn snapshot(&self, for_claim: bool) -> Option<std::sync::MutexGuard<'_, HashMap<String, String>>> {
+        if self.sealed {
+            return None;
+        }
+        let mut owners = lock(&self.owners);
+        if let Some(path) = &self.file {
+            let input = match open_plain(std::fs::OpenOptions::new().read(true), path) {
+                Ok(input) => input,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && owners.is_empty() => return Some(owners),
+                Err(_) => return None,
+            };
+            input.try_lock_shared().ok()?;
+            let result = refresh_claims(&input, &mut owners, &mut lock(&self.file_stamp));
+            input.unlock().ok()?;
+            let complete = result.ok()?;
+            if for_claim && (!complete || input.metadata().ok()?.len() >= OWNERS_FILE_MAX) {
+                return None;
+            }
+        }
+        Some(owners)
+    }
+
     pub fn owns(&self, thread: &str, account: &str) -> bool {
-        lock(&self.owners).get(thread).is_some_and(|owner| *owner == key(account))
+        self.owns_all(&[thread], account)
+    }
+
+    pub(crate) fn owns_all(&self, threads: &[&str], account: &str) -> bool {
+        if threads.is_empty() {
+            return true;
+        }
+        let who = key(account);
+        account.trim().to_lowercase() == who && self.snapshot(false).is_some_and(|owners| threads.iter().all(|id| owners.get(*id) == Some(&who)))
     }
 
     pub fn has_room(&self) -> bool {
-        !self.sealed && lock(&self.owners).len() < MAX_OWNED
+        self.snapshot(true).is_some_and(|owners| owners.len() < MAX_OWNED)
     }
 
     /// Records `account` as the owner of a thread it just opened, durably; false when another
@@ -150,19 +190,17 @@ impl PublicRelay {
     /// (then nothing is owned).
     pub fn claim(&self, thread: &str, account: &str) -> bool {
         let who = key(account);
-        if self.sealed || thread.is_empty() || thread.len() > NAME_MAX || who.is_empty() || who.len() > NAME_MAX {
+        if self.sealed || thread.is_empty() || thread.len() > NAME_MAX || who.is_empty() || who.len() > NAME_MAX || account.trim().to_lowercase() != who {
             return false;
         }
         let mut owners = lock(&self.owners);
+        if let Some(file) = &self.file {
+            return record_claim(file, &mut owners, &mut lock(&self.file_stamp), thread, &who).unwrap_or(false);
+        }
         if let Some(owner) = owners.get(thread) {
             return *owner == who;
         }
         if owners.len() >= MAX_OWNED {
-            return false;
-        }
-        if let Some(file) = &self.file
-            && append_claim(file, thread, &who).is_err()
-        {
             return false;
         }
         owners.insert(thread.to_string(), who);
@@ -176,13 +214,21 @@ impl PublicRelay {
         let who = key(account);
         let mut t = lock(&self.turns);
         match t.running.get_mut(thread) {
-            Some(r) if r.account == who => r.unanswered += 1,
+            Some(r) if r.account == who => {
+                if !r.counted {
+                    return Err("The account is at its running turn limit.".into());
+                }
+                if r.unanswered as usize + r.turns.len() >= 4096 {
+                    return Err("Too many unresolved turns.".into());
+                }
+                r.unanswered += 1;
+            }
             Some(_) => return Err("That session is not yours.".to_string()),
             None => {
                 if !caps.turn_start(&who) {
                     return Err("This account is at its running turns.".to_string());
                 }
-                t.running.insert(thread.to_string(), Running { account: who, caps: caps.clone(), counted: true, turns: Default::default(), unanswered: 1 });
+                t.running.insert(thread.to_string(), Running { account: who, caps: caps.clone(), counted: true, turns: Default::default(), unanswered: 1, uncertain: false, early_ends: Default::default() });
             }
         }
         t.touch(thread);
@@ -197,10 +243,14 @@ impl PublicRelay {
             && r.account == who
         {
             r.unanswered = r.unanswered.saturating_sub(1);
-            if let Some(id) = turn {
-                r.turns.insert(id.to_string());
+            if let Some(id) = turn.filter(|id| !id.is_empty() && id.len() <= NAME_MAX) {
+                if !r.early_ends.remove(id) { r.turns.insert(id.to_string()); }
+            } else {
+                r.uncertain = true;
             }
+            if r.unanswered == 0 { r.early_ends.clear(); }
         }
+        t.release_if_idle(thread, &who);
         t.touch(thread);
     }
 
@@ -228,10 +278,10 @@ impl PublicRelay {
             Some(r) if r.account == who => {
                 match turn {
                     Some(id) => {
-                        r.turns.remove(id);
+                        if !r.turns.remove(id) && r.unanswered > 0 && id.len() <= NAME_MAX && r.early_ends.len() < 4096 {
+                            r.early_ends.insert(id.to_owned());
+                        }
                     }
-                    // A completion that names no turn ends the only one it can be about.
-                    None if r.turns.len() == 1 => r.turns.clear(),
                     None => {}
                 }
             }
@@ -264,57 +314,130 @@ impl PublicRelay {
         }
         let who = key(account);
         let Some(data) = answer.pointer("/result/data").and_then(Value::as_array) else { return };
+        if data.len() > 1 || (data.is_empty() && !answer["result"]["nextCursor"].is_null()) { return }
         let mut t = lock(&self.turns);
         if t.touched.get(thread).is_some_and(|at| *at > stamp) {
             return;
         }
         match data.first().map(|turn| (turn.get("status").and_then(Value::as_str), turn.get("id").and_then(Value::as_str))) {
-            Some((Some("inProgress"), id)) => {
+            Some((Some("inProgress"), Some(id))) if !id.is_empty() && id.len() <= NAME_MAX => {
                 if !t.running.contains_key(thread) {
                     let counted = caps.turn_start(&who);
-                    let turns = id.map(str::to_string).into_iter().collect();
-                    t.running.insert(thread.to_string(), Running { account: who, caps: caps.clone(), counted, turns, unanswered: 0 });
+                    let turns = [id.to_string()].into_iter().collect();
+                    t.running.insert(thread.to_string(), Running { account: who, caps: caps.clone(), counted, turns, unanswered: 0, uncertain: false, early_ends: Default::default() });
+                    t.touch(thread);
+                } else if let Some(r) = t.running.get_mut(thread) && r.uncertain && r.unanswered == 0 {
+                    r.turns.clear();
+                    r.turns.insert(id.into());
+                    r.uncertain = false;
                     t.touch(thread);
                 }
             }
-            None | Some((Some(_), _)) => {
+            None | Some((Some("completed" | "interrupted" | "failed"), Some(_))) => {
                 if let Some(r) = t.running.get_mut(thread)
                     && r.account == who
                 {
                     r.turns.clear();
+                    // A terminal snapshot cannot identify a start whose reply was lost.
+                    // Keep its reservation until we can associate it with a named turn.
                 }
                 t.release_if_idle(thread, &who);
             }
-            Some((None, _)) => {}
+            _ => {}
         }
     }
 }
 
 /// Every claim of `file`, or Err when the file cannot be trusted.
-fn read_claims(file: &Path) -> Result<HashMap<String, String>, ()> {
+/// Only an unfiltered first page sorted newest first can speak for the current turn.
+pub(crate) fn latest_page(message: &Value) -> bool {
+    message["params"].as_object().is_some_and(|p| {
+        p.get("sortDirection").and_then(Value::as_str) == Some("desc")
+            && p.get("limit").and_then(Value::as_u64) == Some(1)
+            && p.keys().all(|k| matches!(k.as_str(), "threadId" | "sortDirection" | "limit"))
+    })
+}
+
+/// The LAN owner comes from this home's provisioned account record, or from the primary's
+/// verification of its active credential. A damaged provisioned record cannot select a fallback.
+pub(crate) async fn lan_account(server: &crate::server::Server) -> Option<String> {
+    let config = &server.config;
+    let record = config.state_dir.join(crate::server::SERVED_ACCOUNT);
+    let name = match read_plain(&record, 8192) {
+        Ok(bytes) => {
+            let doc: Value = serde_json::from_slice(&bytes).ok()?;
+            if !doc["user_id"].as_str().is_some_and(|id| !id.is_empty()) && !doc["user_id"].is_u64() {
+                return None;
+            }
+            doc["username"].as_str()?.to_owned()
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let bytes = read_plain(&config.codex_home.join("auth.json"), 1 << 20).ok()?;
+            let doc: Value = serde_json::from_slice(&bytes).ok()?;
+            let entry = if doc.get("entries").is_some() || doc.get("active").is_some() || doc["version"] == 2 {
+                doc["entries"].get(doc["active"].as_str()?)?
+            } else {
+                &doc
+            };
+            let tokens = &entry["tokens"];
+            let token = tokens["access_token"].as_str()?;
+            if token.len() > 16384 || token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                return None;
+            }
+            let identity = server.login.verify(token).await?;
+            if tokens["account_id"].as_str()? != identity.user_id {
+                return None;
+            }
+            identity.username
+        }
+        Err(_) => return None,
+    };
+    let name = name.trim().to_lowercase();
+    crate::public_limits::name_is_canonical(&name).then_some(name)
+}
+
+pub(crate) fn read_plain(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    let file = open_plain(std::fs::OpenOptions::new().read(true), path)?;
+    read_bounded(&file, max)
+}
+
+fn read_bounded(file: &std::fs::File, max: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    let opened = open_plain(std::fs::OpenOptions::new().read(true), file);
-    let opened = match opened {
-        Ok(f) => f,
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > max {
+        return Err(std::io::Error::other("invalid account state file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(std::io::Error::other("account state too large"));
+    }
+    Ok(bytes)
+}
+
+fn read_claims(file: &Path) -> Result<HashMap<String, String>, ()> {
+    let input = match open_plain(std::fs::OpenOptions::new().read(true), file) {
+        Ok(input) => input,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
         Err(_) => return Err(()),
     };
-    let meta = opened.metadata().map_err(|_| ())?;
-    if !meta.is_file() || meta.len() > OWNERS_FILE_MAX {
-        return Err(());
-    }
-    let mut bytes = Vec::new();
-    opened.take(OWNERS_FILE_MAX + 1).read_to_end(&mut bytes).map_err(|_| ())?;
-    if bytes.len() as u64 > OWNERS_FILE_MAX {
-        return Err(());
-    }
+    input.try_lock_shared().map_err(|_| ())?;
+    let bytes = read_bounded(&input, OWNERS_FILE_MAX);
+    input.unlock().map_err(|_| ())?;
+    parse_claims(&bytes.map_err(|_| ())?)
+}
+
+fn parse_claims(bytes: &[u8]) -> Result<HashMap<String, String>, ()> {
     let mut owners = HashMap::new();
-    for line in String::from_utf8_lossy(&bytes).lines() {
-        if let Ok(claim) = serde_json::from_str::<Claim>(line)
+    for line in bytes.split(|&byte| byte == b'\n') {
+        if let Ok(claim) = serde_json::from_slice::<Claim>(line)
             && !claim.thread.is_empty()
             && claim.thread.len() <= NAME_MAX
-            && owners.len() < MAX_OWNED
+            && crate::public_limits::name_is_canonical(&claim.account)
         {
+            if owners.len() == MAX_OWNED && !owners.contains_key(&claim.thread) {
+                return Err(());
+            }
             owners.entry(claim.thread).or_insert(key(&claim.account));
         }
     }
@@ -327,29 +450,124 @@ fn open_plain(options: &std::fs::OpenOptions, file: &Path) -> std::io::Result<st
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    options.open(file)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let opened = options.open(file)?;
+    let meta = opened.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err(std::io::Error::other("linked account state file"));
+        }
+    }
+    if !meta.is_file() {
+        return Err(std::io::Error::other("expected a plain file"));
+    }
+    Ok(opened)
 }
 
-/// Appends one claim line (0600, no link followed) and syncs it before returning.
-fn append_claim(file: &Path, thread: &str, account: &str) -> std::io::Result<()> {
-    use std::io::Write;
+#[derive(PartialEq)]
+struct FileStamp {
+    size: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+impl FileStamp {
+    fn read(file: &std::fs::File) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        Ok(Self {
+            size: meta.len(), modified: meta.modified()?,
+            #[cfg(unix)]
+            inode: (meta.dev(), meta.ino()),
+        })
+    }
+}
+
+/// Compare, append and sync on the same plain-file handle; two relays sharing a home
+/// cannot both assign a previously unseen thread. A busy writer refuses this claim.
+fn record_claim(
+    file: &Path,
+    owners: &mut HashMap<String, String>,
+    cached: &mut Option<FileStamp>,
+    thread: &str,
+    account: &str,
+) -> std::io::Result<bool> {
     let mut options = std::fs::OpenOptions::new();
-    options.append(true).create(true);
+    options.read(true).append(true).create(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
     let mut out = open_plain(&options, file)?;
-    if !out.metadata()?.is_file() {
-        return Err(std::io::Error::other("the owners file is not a plain file"));
+    out.try_lock()?;
+    let result = append_locked(&mut out, owners, cached, thread, account);
+    // An app-server child can briefly inherit the open descriptor between fork and exec.
+    // Release explicitly so the next claim never waits for a child's copy to close.
+    out.unlock()?;
+    result
+}
+
+fn append_locked(
+    out: &mut std::fs::File,
+    owners: &mut HashMap<String, String>,
+    cached: &mut Option<FileStamp>,
+    thread: &str,
+    account: &str,
+) -> std::io::Result<bool> {
+    use std::io::Write;
+    if !refresh_claims(out, owners, cached)? {
+        return Ok(false);
     }
-    let mut line = serde_json::to_string(&Claim { thread: thread.to_string(), account: account.to_string() }).map_err(std::io::Error::other)?;
+    if let Some(existing) = owners.get(thread) {
+        return Ok(existing == account);
+    }
+    if owners.len() >= MAX_OWNED {
+        return Ok(false);
+    }
+    let mut line =
+        serde_json::to_string(&Claim { thread: thread.to_string(), account: account.to_string() }).map_err(std::io::Error::other)?;
     line.push('\n');
+    if out.metadata()?.len().saturating_add(line.len() as u64) > OWNERS_FILE_MAX {
+        return Err(std::io::Error::other("owners file is full"));
+    }
     out.write_all(line.as_bytes())?;
-    out.sync_data()
+    out.sync_data()?;
+    *cached = Some(FileStamp::read(out)?);
+    owners.insert(thread.into(), account.into());
+    Ok(true)
+}
+
+/// Reads a changed file while the caller holds its lock. An incomplete final line can be
+/// ignored when listing existing owners, but the next writer must never append to that line.
+fn refresh_claims(file: &std::fs::File, owners: &mut HashMap<String, String>, cached: &mut Option<FileStamp>) -> std::io::Result<bool> {
+    let stamp = FileStamp::read(file)?;
+    if cached.as_ref() == Some(&stamp) {
+        return Ok(true);
+    }
+    use std::io::Seek;
+    let mut reader = file;
+    reader.rewind()?;
+    let bytes = read_bounded(reader, OWNERS_FILE_MAX)?;
+    let disk = parse_claims(&bytes).map_err(|_| std::io::Error::other("invalid ownership record"))?;
+    if owners.iter().any(|(id, name)| disk.get(id) != Some(name)) {
+        return Err(std::io::Error::other("ownership record changed"));
+    }
+    *owners = disk;
+    let complete = bytes.is_empty() || bytes.ends_with(b"\n");
+    *cached = complete.then_some(stamp);
+    Ok(complete)
 }
 
 /// What one public tab carries: the verified account and the caps it counts against.
@@ -435,30 +653,39 @@ pub fn event_threads(event: &Value) -> Option<Vec<&str>> {
 /// Why a public account's request is refused, or None. `message` is the vetted request.
 pub fn refuse(relay: &PublicRelay, account: &str, message: &Value) -> Option<&'static str> {
     let method = message.get("method").and_then(Value::as_str)?;
-    let params = message.get("params");
-    if params.is_some_and(|p| p.get("path").is_some() || p.get("history").is_some()) && method == "thread/resume" {
+    let params = &message["params"];
+    if matches!(method, "thread/resume" | "thread/fork") && (params.get("path").is_some() || params.get("history").is_some()) {
         return Some("A session is attached by its id on this page.");
     }
-    if matches!(method, "thread/resume" | "thread/fork") && thread_of(message).is_none() {
+    if matches!(method, "thread/resume" | "thread/fork" | "turn/start" | "turn/interrupt") && thread_of(message).is_none() {
         return Some("A session is named by its id on this page.");
     }
-    match thread_of(message) {
-        Some(thread) if !relay.owns(thread, account) => Some("That session is not yours."),
-        None if params.is_some_and(|p| p.get("threadId").is_some() || p.get("conversationId").is_some()) => {
-            Some("That session is not yours.")
+    for field in ["threadId", "conversationId"] {
+        if let Some(value) = params.get(field)
+            && !value.as_str().is_some_and(|id| relay.owns(id, account))
+        {
+            return Some("That session is not yours.");
         }
-        _ => None,
     }
+    None
 }
 
 /// Keeps only the threads `account` owns in a `thread/list` style answer's `data`.
 pub fn filter_list(relay: &PublicRelay, account: &str, value: &mut Value) {
-    if let Some(data) = value.pointer_mut("/result/data").and_then(Value::as_array_mut) {
-        data.retain(|item| {
-            let id = item.as_str().or_else(|| item.get("id").and_then(Value::as_str));
-            id.is_some_and(|id| relay.owns(id, account))
-        });
-    }
+    if value.get("error").is_some() { return }
+    let Some(data) = value.pointer_mut("/result/data").and_then(Value::as_array_mut) else {
+        *value = serde_json::json!({ "id": value["id"], "error": { "code": -32000, "message": "Invalid session list." } });
+        return;
+    };
+    let who = key(account);
+    let Some(owners) = relay.snapshot(false).filter(|_| account.trim().to_lowercase() == who) else {
+        *value = serde_json::json!({ "id": value["id"], "error": { "code": -32000, "message": "Session ownership is unavailable." } });
+        return;
+    };
+    data.retain(|item| {
+        let id = item.as_str().or_else(|| item.get("id").and_then(Value::as_str));
+        id.is_some_and(|id| owners.get(id) == Some(&who))
+    });
 }
 
 /// The `ragon-csrf.<token>` subprotocol a WebSocket upgrade offered, to be echoed back: a browser
@@ -505,9 +732,8 @@ mod tests {
     }
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("pr-owners-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("pr-owners-{tag}-{}", crate::auth::random_hex(8)));
+        std::fs::create_dir(&dir).unwrap();
         dir
     }
 
@@ -651,6 +877,102 @@ mod tests {
 
     /// Finding 3 of the #402 review: a count outlives the tab and is given back once, by the
     /// node's own word about the turn it describes.
+    #[test]
+    fn concurrent_relays_keep_the_first_owner_and_never_grow_an_oversized_file() {
+        let dir = scratch("writers");
+        let file = dir.join(OWNERS_FILE);
+        let first = PublicRelay::durable(&file);
+        let second = PublicRelay::durable(&file);
+        assert!(first.claim("one", "account-a"));
+        assert!(second.owns("one", "account-a"), "a live relay reads another listener’s new claim");
+        let size = std::fs::metadata(&file).unwrap().len();
+        assert!(!second.claim("one", "account-b"));
+        assert!(!second.owns("one", "account-b"));
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), size);
+        let handle = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        handle.set_len(OWNERS_FILE_MAX).unwrap();
+        assert!(!first.claim("two", "account-a"));
+        assert!(!first.owns("two", "account-a"));
+        assert_eq!(handle.metadata().unwrap().len(), OWNERS_FILE_MAX);
+        handle.set_len(OWNERS_FILE_MAX + 1).unwrap();
+        assert!(!first.owns("one", "account-a"), "oversized state must invalidate a cached grant");
+        assert!(!first.has_room());
+        let mut reply = json!({"id":8,"result":{"data":[{"id":"one"}]}});
+        filter_list(&first, "account-a", &mut reply);
+        assert!(reply.get("result").is_none() && reply.get("error").is_some());
+        drop(handle);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_cannot_supply_or_receive_an_owner_claim() {
+        let dir = scratch("link");
+        let target = dir.join("other");
+        let file = dir.join(OWNERS_FILE);
+        let original = br#"{"thread":"one","account":"account-a"}"#;
+        std::fs::write(&target, original).unwrap();
+        std::fs::hard_link(&target, &file).unwrap();
+        let relay = PublicRelay::durable(&file);
+        assert!(relay.is_sealed());
+        assert!(!relay.owns("one", "account-a") && !relay.claim("two", "account-b"));
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn malformed_thread_references_and_list_results_are_refused() {
+        let relay = PublicRelay::default();
+        relay.claim("one", "account-a");
+        let params = json!({"threadId":"one","conversationId":"other"});
+        assert!(refuse(&relay, "account-a", &json!({"method":"thread/resume","params":params})).is_some());
+        assert!(refuse(&relay, "account-a", &json!({"method":"thread/fork","params":{"threadId":"one","path":"other"}})).is_some());
+        let mut bad = json!({"id":1,"result":{"data":{"id":"other"}}});
+        filter_list(&relay, "account-a", &mut bad);
+        assert!(bad.get("result").is_none() && bad.get("error").is_some());
+    }
+
+    #[test]
+    fn only_the_matching_early_completion_settles_a_pending_start() {
+        let relay = PublicRelay::default();
+        let (_, caps) = counting();
+        for (thread, completion, expected) in [("one", "old", true), ("two", "new", false)] {
+            relay.claim(thread, "account-a");
+            relay.turn_begin(thread, "account-a", &caps).unwrap();
+            relay.turn_completed(thread, "account-a", Some(completion));
+            assert!(relay.turn_counted(thread, "account-a"));
+            relay.start_answered(thread, "account-a", Some("new"));
+            assert_eq!(relay.turn_counted(thread, "account-a"), expected);
+        }
+    }
+
+    #[test]
+    fn only_a_current_known_turn_state_settles_an_uncertain_start() {
+        let relay = PublicRelay::default();
+        relay.claim("one", "account-a");
+        let (_, caps) = counting();
+        relay.turn_begin("one", "account-a", &caps).unwrap();
+        relay.start_answered("one", "account-a", None);
+        let stamp = relay.stamp();
+        relay.reconcile("one", stamp, "account-a", &caps, &list("unknown"));
+        relay.reconcile("one", stamp, "account-a", &caps, &list("completed"));
+        relay.reconcile("one", stamp, "account-a", &caps, &json!({"result":{"data":[]}}));
+        relay.turn_completed("one", "account-a", None);
+        assert!(relay.turn_counted("one", "account-a"));
+        for params in [
+            json!({"threadId":"one","limit":1,"sortDirection":"asc"}),
+            json!({"threadId":"one","limit":1,"sortDirection":"desc","cursor":"older"}),
+            json!({"threadId":"one","limit":0,"sortDirection":"desc"}),
+        ] {
+            assert!(!latest_page(&json!({"params":params})));
+        }
+        relay.reconcile("one", relay.stamp(), "account-a", &caps, &list("inProgress"));
+        relay.turn_completed("one", "account-a", None);
+        assert!(relay.turn_counted("one", "account-a"));
+        relay.turn_completed("one", "account-a", Some("u1"));
+        assert!(!relay.turn_counted("one", "account-a"));
+    }
+
     #[test]
     fn a_running_turn_is_counted_once_per_thread_and_given_back_once() {
         let relay = PublicRelay::default();
