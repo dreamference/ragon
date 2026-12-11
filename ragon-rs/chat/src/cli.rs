@@ -543,7 +543,7 @@ async fn kakao_relay_on(dir: &Path, environment: &Environment) -> i32 {
 
 /// The guarded consent step behind `kakao setup` and `kakao relay on`: with a relay box configured
 /// the shared relay is refused before anything is asked; otherwise SR-3's sentence and a typed `yes`.
-async fn kakao_consent(dir: &Path, endpoint: Option<&crate::relay_client::Endpoint>, relay_box: bool, tls: &crate::relay_client::Tls, lang: crate::lines::Lang, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> i32 {
+async fn kakao_consent(dir: &Path, endpoint: Option<&crate::relay_client::Endpoint>, relay_box: bool, tls: &crate::relay_client::Tls, lang: crate::lines::Lang, say: &(impl Fn(&str) + ?Sized), ask: &(impl Fn(&str) -> Option<String> + ?Sized)) -> i32 {
     match crate::relay_client::setup_in(dir, endpoint, relay_box, tls, lang, say, ask).await {
         Ok(url) => {
             println!("The shared relay is on. Paste this skill URL into the chatbot admin center (keep it private):\n{url}\nThen `ragon chat kakao pair` and `ragon chat start`.");

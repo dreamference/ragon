@@ -510,7 +510,7 @@ pub enum SetupResult {
 
 /// The consent, the BotID and Secret, the member to pair, and a test connection (spec §7). Nothing
 /// goes to `url` before the typed `yes`; nothing is saved unless WeCom accepted the subscription.
-pub async fn setup(dir: &Path, url: &str, lang: Lang, io: &mut dyn SetupIo) -> SetupResult {
+pub async fn setup(dir: &Path, url: &str, lang: Lang, io: &mut (impl SetupIo + ?Sized)) -> SetupResult {
     io.say(&render(&Line::ConsentWeCom, lang));
     if io.ask("Type yes to turn WeCom on: ", false).as_deref() != Some("yes") {
         io.say("WeCom stays off.");

@@ -469,7 +469,7 @@ impl Default for SetupTiming {
 /// The consent, the QR code and the binding (spec §6.1). `root` is where the QR flow starts
 /// ([`API_ROOT`]); `check` validates the `baseurl` and any redirect host the server names before
 /// the token or the polling goes there. Nothing is sent to `root` before the typed `yes`.
-pub async fn setup(dir: &Path, root: &str, check: RootCheck<'_>, lang: Lang, timing: SetupTiming, io: &mut dyn SetupIo) -> SetupResult {
+pub async fn setup(dir: &Path, root: &str, check: RootCheck<'_>, lang: Lang, timing: SetupTiming, io: &mut (impl SetupIo + ?Sized)) -> SetupResult {
     io.say(&render(&Line::ConsentWeChat, lang));
     if io.ask("Type yes to turn WeChat on: ", false).as_deref() != Some("yes") {
         io.say("WeChat stays off.");
