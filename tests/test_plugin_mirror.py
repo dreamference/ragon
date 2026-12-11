@@ -9,9 +9,12 @@ import io
 import json
 import shutil
 import socket
+import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 SPEC = importlib.util.spec_from_file_location(
     "plugin_mirror", Path(__file__).resolve().parent.parent / "scripts" / "plugin_mirror.py"
@@ -45,13 +48,6 @@ def catalogue_bytes(**override) -> bytes:
             "license": "Proprietary",
             "source_url": "https://vendor.invalid/b.tgz",
             "sha256": digest(b"plugin-b"),
-        },
-        {
-            "name": "gamma",
-            "version": "3",
-            "license": "Apache-2.0",
-            "source_url": "https://vendor.invalid/a.tgz",
-            "sha256": "0" * 64,
         },
         {
             "name": "nodigest",
@@ -114,7 +110,6 @@ def test_drops_are_logged_and_notes_stay_outside_the_uploaded_directory(tmp_path
     archive = built(tmp_path)
     err = capsys.readouterr().err
     assert "dropped beta: licence Proprietary" in err
-    assert "dropped gamma: source does not match" in err
     assert "dropped nodigest: the catalogue gives no source checksum" in err
     assert sorted(p.name for p in (tmp_path / "dist").iterdir()) == [mirror.ARCHIVE_NAME]
     notes = (tmp_path / "notes" / mirror.EGRESS_NOTES_NAME).read_text()
@@ -128,6 +123,31 @@ def test_notes_into_the_uploaded_directory_are_refused(tmp_path):
             CATALOGUE_URL, PIN, "2026-12-01", tmp_path, tmp_path / "n.txt", HOSTS, Transport()
         )
     assert not (tmp_path / mirror.ARCHIVE_NAME).exists()
+
+
+@pytest.mark.parametrize("kind", ["archive", "notes"])
+def test_build_replaces_output_symlinks_without_writing_the_target(tmp_path, kind):
+    target = tmp_path / "existing"
+    target.write_bytes(b"untouched")
+    path = (
+        tmp_path / "dist" / mirror.ARCHIVE_NAME
+        if kind == "archive"
+        else tmp_path / "notes" / mirror.EGRESS_NOTES_NAME
+    )
+    path.parent.mkdir()
+    path.symlink_to(target)
+    built(tmp_path)
+    assert target.read_bytes() == b"untouched"
+    assert not path.is_symlink()
+
+
+def test_notes_below_dist_are_refused(tmp_path):
+    dist = tmp_path / "dist"
+    with pytest.raises(mirror.MirrorError):
+        mirror.build(
+            CATALOGUE_URL, PIN, "date", dist, dist / "nested" / "notes", HOSTS, Transport()
+        )
+    assert not dist.exists()
 
 
 def test_shipped_catalogue_lists_only_kept_plugins_with_local_paths(tmp_path):
@@ -153,10 +173,78 @@ def test_changed_catalogue_fails_against_the_same_pin(tmp_path):
 
 
 def test_changed_source_under_the_same_pin_is_not_shipped(tmp_path):
-    members = mirror.read_archive(
+    with pytest.raises(mirror.MirrorError, match="checksum"):
         built(tmp_path, Transport({"https://vendor.invalid/a.tgz": b"swapped"}))
+    assert not (tmp_path / "dist" / mirror.ARCHIVE_NAME).exists()
+    assert not (tmp_path / "notes" / mirror.EGRESS_NOTES_NAME).exists()
+
+
+def test_archive_rejects_repeated_members(tmp_path):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as archive:
+        for _ in range(2):
+            archive.addfile(tarfile.TarInfo("catalogue.json"))
+    path = tmp_path / "mirror.zst"
+    path.write_bytes(subprocess.check_output(["zstd", "-qc"], input=raw.getvalue()))
+    with pytest.raises(mirror.MirrorError, match="duplicate"):
+        mirror.read_archive(path)
+
+
+def workflows():
+    directory = Path(__file__).resolve().parents[1] / ".github/workflows"
+    return [
+        yaml.safe_load((directory / name).read_text())["jobs"]
+        for name in ("release-build.yml", "release.yml")
+    ]
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "PLUGIN_CATALOGUE_URL",
+        "PLUGIN_CATALOGUE_DATE",
+        "PLUGIN_CATALOGUE_SHA256",
+        "PLUGIN_ALLOWED_HOSTS",
+    ],
+)
+def test_missing_release_pin_stops_before_build(tmp_path, missing):
+    build, _ = workflows()
+    step = next(s for s in build["ragon"]["steps"] if s.get("name") == "Build plugin mirror")
+    env = dict.fromkeys(step["env"], "example")
+    env.pop(missing)
+    result = subprocess.run(
+        ["bash", "-ec", step["run"]], env=env, cwd=tmp_path, capture_output=True
     )
-    assert "plugins/alpha/source.tar.gz" not in members
+    assert result.returncode != 0 and missing.encode() in result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_egress_artifact_comes_from_binary_job_and_is_required():
+    build, _ = workflows()
+    uploads = [
+        (job, step)
+        for job, spec in build.items()
+        for step in spec.get("steps", [])
+        if step.get("with", {}).get("name") == "plugins-mirror-egress"
+    ]
+    assert len(uploads) == 1
+    job, step = uploads[0]
+    assert job == "ragon"
+    assert step["with"]["if-no-files-found"] == "error"
+    assert step["with"]["path"].endswith("/plugin-egress/" + mirror.EGRESS_NOTES_NAME)
+
+
+def test_release_requires_mirror_before_signing(tmp_path):
+    _, publish = workflows()
+    steps = publish["release"]["steps"]
+    gate = next(s for s in steps if s.get("name") == "Require release plugin mirror")
+    assert steps.index(gate) < next(
+        i for i, s in enumerate(steps) if "sign SHA256SUMS" in s.get("name", "")
+    )
+    (tmp_path / "artifacts").mkdir()
+    assert subprocess.run(["bash", "-ec", gate["run"]], cwd=tmp_path).returncode != 0
+    (tmp_path / "artifacts" / mirror.ARCHIVE_NAME).write_bytes(b"mirror")
+    assert subprocess.run(["bash", "-ec", gate["run"]], cwd=tmp_path).returncode == 0
 
 
 def test_a_malformed_pin_or_missing_host_is_refused(tmp_path):
