@@ -530,7 +530,8 @@ class NightShiftAutomations:
             return None
         try:
             lines = (cls._read_window_file(timer_path) or "").splitlines()
-        except OSError:
+        except (OSError, ValueError):
+            # unreadable, oversized, not a regular file or not UTF-8: no marker, never an error
             return None
         for line in lines:
             if line.startswith(TIMER_MARKER_PREFIX):
