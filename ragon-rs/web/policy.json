@@ -177,6 +177,11 @@
       "approval_policy": "on-request"
     }
   },
+  "browserField": "browserUse",
+  "browserThreadConfig": {
+    "features.browser_use": true,
+    "mcp_servers.ragon_browser.enabled": true
+  },
   "windowToolsField": "windowTools",
   "windowTools": {
     "ragon_terminal_output": {

@@ -17,7 +17,7 @@ import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { HomeSuggestions, StartRow, type StartNode } from "./StartRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
-import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, withPastes, type SlashCommand } from "./composer";
+import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, withPastes, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
@@ -119,6 +119,8 @@ import {
 } from "./repos";
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
+import { BrowserFirstRunCard } from "./BrowserFirstRun";
+import { decodeFirstRun, firstRunPath, firstRunToShow, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
@@ -129,6 +131,8 @@ import { AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
+import { BrowserCard } from "./BrowserCard";
+import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCard";
 import { toolView, type ToolView } from "./toolitems";
 import { latestFindings } from "./findings";
 import { threadContext, withThreadContext } from "./tonight";
@@ -955,6 +959,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [search, view, askRoot, state.server, client, notice]);
 
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
+  // Browser use in this window: the launcher's first-run note exists only while it is on (BU28).
+  // undefined: not read yet; null: off.
+  const [browserNote, setBrowserNote] = useState<BrowserFirstRun | null | undefined>(undefined);
+  const [browserSwitchable, setBrowserSwitchable] = useState(false);
+  // The chats `@Browser` turned browser use on for when they started (BROWSER_USE §10.3).
+  const [browserChats, setBrowserChats] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (HOST === "web" || state.server !== "ready" || !askRoot) return;
+    let current = true;
+    const codexHome = askRoot.replace(/[\\/]+ask[\\/]*$/, "");
+    client.request("fs/readFile", { path: firstRunPath(codexHome) })
+      .then((answer) => current && setBrowserNote(parseFirstRun(decodeFirstRun(answer.dataBase64))), () => current && setBrowserNote(null));
+    // The launcher's note that only the user's own settings keep it off: `@Browser` may turn it on for one chat.
+    client.request("fs/readFile", { path: switchablePath(codexHome) })
+      .then(() => current && setBrowserSwitchable(true), () => current && setBrowserSwitchable(false));
+    return () => {
+      current = false;
+    };
+  }, [state.server, askRoot, client]);
+  const browserCard = browserNote ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
   const composeRoot = view === "work" ? (selected?.thread.cwd ?? (newCwd.trim() || null)) : (selected?.thread.cwd ?? null);
   // The tabs beside the thread are one list; each view shows its own part of it: Ask the files of the
   // question in front (DESKTOP_PARITY_CLAUDE §4.1), Work everything else.
@@ -1075,7 +1099,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   // A second send while the first one's thread is still starting starts no second thread.
   const startingThread = useRef(false);
-  const startThread = async (): Promise<Thread | null> => {
+  const startThread = async (browserUse = false): Promise<Thread | null> => {
     if (startingThread.current) return null;
     const cwd = (startingProject ? primaryFolder(startingProject) : null) ?? newCwd.trim();
     if (startingProject && !primaryFolder(startingProject)) {
@@ -1089,9 +1113,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     dispatch({ type: "dropNotice", message: NAME_THE_FOLDER });
     startingThread.current = true;
     try {
-      if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd);
+      if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, browserUse);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields() } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}) } as ParamsOf<"thread/start">);
+      if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -1115,9 +1140,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
-  const startInWorktree = async (cwd: string): Promise<Thread> => {
+  const startInWorktree = async (cwd: string, browserUse = false): Promise<Thread> => {
     const created = await bridge.worktrees.create(cwd, newChoice.base, newChoice.withChanges && !newChoice.base, wtSettings.root);
-    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields() } as ParamsOf<"thread/start">);
+    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}) } as ParamsOf<"thread/start">);
+    if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });
@@ -1363,7 +1389,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     const from = draftKeyRef.current;
     const starting = !selected;
-    const target = selected?.thread ?? (await startThread());
+    // `@Browser` in a new chat turns browser use on for that chat when only the user's own settings had it off (§10.3).
+    const target = selected?.thread ?? (await startThread(browserSwitchable && browserNote === null && browserMentioned(message)));
     if (!target) return;
     // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
     let images: string[];
@@ -3487,13 +3514,32 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <button className="icon" aria-label="Close find" onClick={() => setFindOpen(false)}><Icon name="x" size={14} /></button>
           </div>
         ) : null}
-        <OpenFileContext.Provider value={view === "work" ? { open: (path, line) => {
-          if (plainWork && selected) setDeskDetails(selected.thread.id);
-          openFile(path, line);
-        }, cwd: selected?.thread.cwd ?? null, ask: false, viewChanges: () => {
-          if (plainWork && selected) setDeskDetails(selected.thread.id);
-          setReviewOpen(true);
-        } } : askFolder ? { open: openFile, cwd: askFolder, ask: true } : null}>
+        <OpenFileContext.Provider value={view === "work" ? {
+          open: (path, line) => {
+            if (plainWork && selected) setDeskDetails(selected.thread.id);
+            openFile(path, line);
+          },
+          cwd: selected?.thread.cwd ?? null,
+          ask: false,
+          viewChanges: () => {
+            if (plainWork && selected) setDeskDetails(selected.thread.id);
+            setReviewOpen(true);
+          },
+          ...(HOST !== "web" ? {
+            browserModes: selected ? threadBrowserModes(selected.turns, airgap?.level === "on") : new Map<string, BrowserModeState>(),
+            airgappedOn: airgap?.level === "on",
+            codexHome: askRoot ? askRoot.replace(/[\\/]+ask[\\/]*$/, "") : null,
+            scopeBucket: selected?.thread.id ?? null,
+            readShot: async (rawPath: string) => {
+              const codexHome = askRoot ? askRoot.replace(/[\\/]+ask[\\/]*$/, "") : null;
+              if (!codexHome) return null;
+              const vetted = vettedBrowserShotPath(rawPath, { codexHome, scopeBucket: selected?.thread.id ?? null });
+              if (!vetted) return null;
+              const answer = await client.request("fs/readFile", { path: vetted });
+              return answer.dataBase64;
+            },
+          } : {}),
+        } : askFolder ? { open: openFile, cwd: askFolder, ask: true } : null}>
         <div className="turns" ref={turnsRef} onScroll={onTurnsScroll}>
           {incognitoShown || (view === "ask" && !selected && incognitoNext) ? (
             <div className="incognito-banner" role="note">
@@ -3564,6 +3610,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               request={request}
               airgappedOn={airgap?.level === "on"}
               phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
+              browserCards={HOST !== "web" && view !== "ask"}
               onAnswer={(result) => answer(request, result)}
             />
           </div>
@@ -3622,6 +3669,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               else document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
             }} />
         ) : null}
+        {view === "work" && browserCard ? (
+          <BrowserFirstRunCard note={browserCard} onDismiss={() => updatePrefs({ browserFirstRunSeen: withSeen(prefs.browserFirstRunSeen, browserCard.key) })} />
+        ) : null}
         {canCompose && !selected ? (
           <StartRow mode={view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? newChoice.mode : null}
             onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes}
@@ -3656,6 +3706,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             running={Boolean(selected?.activeTurnId)} sending={sending}
             enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
             root={view === "work" ? composeRoot : null}
+            browser={view === "work" && HOST !== "web" && browserNote !== undefined ? browserState(browserNote !== null, browserSwitchable, selected?.thread.id ?? null, browserChats) : null}
             context={{ view, hasThread: selected !== null }}
             history={promptHistory} threadTexts={userTexts(selected)}
             attachments={attachments} onRemoveAttachment={removeFile}
@@ -4133,7 +4184,17 @@ function VersionSwitch(props: { versions: MessageVersions; onVersion?: (threadId
  * Opens a file in a tab (Phase 3 item 1), for the items of the stream: Work's threads, and Ask's
  * questions beside their answers (`ask`, DESKTOP_PARITY_CLAUDE §4.1); null with no thread shown.
  */
-const OpenFileContext = createContext<{ open: (path: string, line: number | null) => void; cwd: string | null; ask: boolean; viewChanges?: () => void } | null>(null);
+const OpenFileContext = createContext<{
+  open: (path: string, line: number | null) => void;
+  cwd: string | null;
+  ask: boolean;
+  viewChanges?: () => void;
+  browserModes?: ReadonlyMap<string, BrowserModeState>;
+  airgappedOn?: boolean;
+  codexHome?: string | null;
+  scopeBucket?: string | null;
+  readShot?: (path: string) => Promise<string | null>;
+} | null>(null);
 
 /** A file an Ask answer made, as a card that opens it beside the answer, the diff folded under it. */
 function MadeFile(props: { path: string; diff: string; onOpen: () => void }) {
@@ -4243,7 +4304,24 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
         </div>
       );
     }
-    case "mcpToolCall":
+    case "mcpToolCall": {
+      if (files?.browserModes && isBrowserToolCall(item)) {
+        return (
+          <BrowserCard
+            item={item}
+            progress={progress}
+            inheritedMode={files.browserModes.get(item.id) ?? null}
+            airgappedOn={files.airgappedOn}
+            codexHome={files.codexHome}
+            scopeBucket={files.scopeBucket}
+            onOpenShot={(path) => files.open(path, null)}
+            readShot={files.readShot}
+          />
+        );
+      }
+      const view = toolView(item, progress);
+      return view ? <ToolItem view={view} status={item.status} /> : null;
+    }
     case "dynamicToolCall":
     case "imageView":
     case "hookPrompt":
@@ -4318,7 +4396,7 @@ function Diff({ text: diff }: { text: string }) {
   );
 }
 
-function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneRepo?: boolean; onAnswer: (result: unknown) => void }) {
+function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneRepo?: boolean; browserCards?: boolean; onAnswer: (result: unknown) => void }) {
   const { request, onAnswer } = props;
   const params = request.params as Record<string, unknown>;
   switch (request.method) {
@@ -4367,7 +4445,7 @@ function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneR
         </div>
       );
     case "mcpServer/elicitation/request":
-      return <ElicitationCard params={params} airgappedOn={props.airgappedOn} onAnswer={onAnswer} />;
+      return <ElicitationCard params={params} airgappedOn={props.airgappedOn} browserCards={props.browserCards === true} onAnswer={onAnswer} />;
     case "item/tool/requestUserInput":
       return <QuestionCard params={params} onAnswer={onAnswer} />;
     default:

@@ -1636,3 +1636,40 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
   .desk-columns { grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr); grid-template-rows: minmax(0, 1fr) minmax(0, 32%); }
   .desk-steps { grid-column: 1 / -1; border-top: 1px solid var(--line); border-left: 0; }
 }
+
+/* Browser Use Work cards, inline thumbnails and approval prompts (BU26). */
+div.item.tool.browser-card { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); }
+.browser-card.failed { border-color: var(--danger); }
+.browser-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.browser-verb { padding: 1px 6px; border-radius: 999px; background: var(--code-bg); color: var(--muted); font-size: 11.5px; font-weight: 500; }
+.browser-label { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-origin { padding: 1px 6px; border-radius: var(--radius-sm); background: var(--code-bg); color: var(--muted); font-size: 12px; }
+.browser-badge { padding: 1px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 500; border: 1px solid var(--line); background: var(--code-bg); color: var(--muted); }
+.browser-badge.mode-own { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
+.browser-snap-stat { color: var(--muted); font-size: 12px; }
+.browser-fallback-notice { margin: 0; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--code-bg); color: var(--muted); font-size: 12px; }
+.browser-status { margin: 0; color: var(--muted); font-size: 12.5px; }
+.browser-status.failed { color: var(--danger); }
+.browser-shot { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 2px; }
+.browser-shot-trigger { padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--code-bg); overflow: hidden; cursor: pointer; max-width: 100%; }
+.browser-shot-img { display: block; max-width: min(360px, 100%); max-height: 220px; width: auto; height: auto; object-fit: contain; }
+.browser-shot.expanded .browser-shot-img { max-width: 100%; max-height: 520px; }
+.browser-shot-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.browser-shot-path { font-size: 11.5px; color: var(--muted); word-break: break-all; }
+.browser-fold { margin: 0; }
+.browser-fold > summary { cursor: pointer; color: var(--muted); font-size: 12px; user-select: none; }
+.browser-page-text { margin: 4px 0 0; background: var(--code-bg); border: 1px solid var(--line); padding: 8px 10px; border-radius: var(--radius-sm); max-height: 260px; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--text); }
+.browser-approval-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.browser-category { padding: 1px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--code-bg); color: var(--muted); }
+.browser-category.tone-warn { background: var(--accent-soft); color: var(--accent-text); }
+.browser-category.tone-danger { background: var(--del); color: var(--danger); }
+.browser-approval-fields { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.browser-safe-default { font-weight: 600; border-color: var(--line-strong); }
+
+
+/* Browser use in Work: the @Browser note under the message and the first-run card (BU28). */
+.browser-chip { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; color: var(--muted, #6b7280); }
+.browser-chip.off { color: var(--warning, #b45309); }
+.browser-first-run { margin: 8px 16px; padding: 10px 14px; border: 1px solid var(--border, #d1d5db); border-radius: 10px; background: var(--surface, transparent); font-size: 13px; }
+.browser-first-run header { display: flex; align-items: center; gap: 8px; }
+.browser-first-run ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
