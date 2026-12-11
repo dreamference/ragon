@@ -1,6 +1,7 @@
 package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.ActiveFile
+import ai.dreamference.ragon.ide.ContextSources
 import ai.dreamference.ragon.ide.DiagnosticLine
 import ai.dreamference.ragon.ide.FileDescriptor
 import ai.dreamference.ragon.ide.IdeContext
@@ -68,11 +69,10 @@ object ContextCollector {
             val path = relative(project, file)
             tabs.putIfAbsent(path, FileDescriptor(file.name, path))
         }
-        val sources = ArrayList<Editor>()
-        if (editor != null) sources.add(editor)
-        for (other in manager.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().map { it.editor }) {
-            if (other !== editor && hasSelection(other)) sources.add(other)
-        }
+        // Visible editors only (the split panes on screen), as the VS Code collector does: a background tab's selection is not shown, so its problems are not read.
+        val visible = FileEditorManager.getInstance(project).selectedEditors
+            .filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().map { it.editor }
+        val sources = ContextSources.select(editor, visible, ::hasSelection)
         val diagnostics = ArrayList<DiagnosticLine>()
         val done = HashSet<VirtualFile>()
         for (source in sources) {

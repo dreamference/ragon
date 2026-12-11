@@ -90,6 +90,7 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
             EditorPrompts(null, true, AskFolders.askRoot(ragonHome()))
         }, cwd = projectDir())
         synchronized(lock) { session = next }
+        synchronized(turnLock) { threadId = null; threadStartId = null; pending = null }
         next.start()
         if (!next.running) {
             set(RagonState.Failed(found, "ragon did not start"))
@@ -108,16 +109,69 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
         }
     }
 
+    /** The composer's editor-context chip (spec §4.1): on by default; the panel's checkbox flips it. */
+    val composer = ai.dreamference.ragon.ide.ComposerContext(true)
+    private val turnLock = Any()
+    private var threadId: String? = null
+    private var threadStartId: Any? = null
+    private var pending: String? = null
+    private var nextId = 1000L
+
     /** One protocol message from the panel, through the filter; the refusal comes back, or null. Blocking. */
-    fun send(message: Any?, withContext: Boolean = true): Map<String, Any?>? {
+    fun send(message: Any?): Map<String, Any?>? {
         val s = session ?: return mapOf("__ragonFailed" to "ragon app-server is not running")
         val found = (state as? RagonState.Ready)?.found ?: return mapOf("__ragonFailed" to "ragon app-server is not ready")
-        // The editor's context goes in front of a turn's text before the policy sees the message (spec §4.1); the composer's toggle turns it off.
-        val sent = if (withContext) ai.dreamference.ragon.ide.ContextInjector.inject(message, ContextCollector.collect(project)) else message
+        // The editor's context goes in front of a turn's text before the policy sees the message; with the chip off the collector is not called.
+        val sent = composer.apply(message) { ContextCollector.collect(project) }
         return EditorHost(s, found.path, projectDir()).send(sent)
     }
 
-    override fun message(message: Map<String, Any?>) = log(ai.dreamference.ragon.ide.Json.stringify(message))
+    /** The composer's Send: a turn with the typed text, after a thread is started when there is none. Blocking; the refusal comes back, or null. */
+    fun submit(text: String): Map<String, Any?>? {
+        if (text.isBlank()) return null
+        val known: String?
+        val startId: Long
+        synchronized(turnLock) {
+            known = threadId
+            if (known == null) {
+                if (threadStartId != null) return mapOf("__ragonFailed" to "a conversation is already starting")
+                pending = text
+                startId = nextId++
+                threadStartId = startId
+            } else {
+                startId = 0
+            }
+        }
+        if (known != null) return send(ai.dreamference.ragon.ide.ComposerContext.turn(synchronized(turnLock) { nextId++ }, known, text))
+        val refusal = send(linkedMapOf("id" to startId, "method" to "thread/start", "params" to linkedMapOf<String, Any?>()))
+        if (refusal != null) synchronized(turnLock) { pending = null; threadStartId = null }
+        return refusal
+    }
+
+    private fun threadStarted(message: Map<String, Any?>) {
+        val text: String
+        val id: String
+        val turnId: Long
+        synchronized(turnLock) {
+            val waiting = threadStartId ?: return
+            if (message["id"] != waiting) return
+            threadStartId = null
+            val got = (((message["result"] as? Map<*, *>)?.get("thread")) as? Map<*, *>)?.get("id") as? String
+            val queued = pending
+            pending = null
+            if (got == null || queued == null) return
+            threadId = got
+            text = queued
+            id = got
+            turnId = nextId++
+        }
+        send(ai.dreamference.ragon.ide.ComposerContext.turn(turnId, id, text))?.let { log("not sent: " + ai.dreamference.ragon.ide.Json.stringify(it)) }
+    }
+
+    override fun message(message: Map<String, Any?>) {
+        log(ai.dreamference.ragon.ide.Json.stringify(message))
+        if (message["method"] == null && message["id"] != null) threadStarted(message)
+    }
     override fun diagnostic(text: String) = log(text)
     override fun exited(code: Int?) {
         log("ragon app-server exited" + (code?.let { " with code $it" } ?: ""))
