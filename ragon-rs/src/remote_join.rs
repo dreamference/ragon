@@ -522,7 +522,7 @@ pub fn one_certificate(text: &[u8]) -> Result<String, String> {
 /// Writes the checked `certificate` to a new private folder in the temporary directory, readable
 /// (0644) for `install`; the folder is new (never one that already exists), so nobody else's file
 /// is copied. The caller removes the folder.
-fn stage(certificate: &str) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn stage(certificate: &str) -> Result<(PathBuf, PathBuf), String> {
     static STAGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let serial = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::temp_dir().join(format!("ragon-trust-ca-{}-{serial}", std::process::id()));
@@ -693,7 +693,12 @@ fn trust_user_store_for(
 ) -> Result<(i32, Vec<String>), String> {
     use crate::remote_attach::{Host, ensure_user_store_trust, load_pin};
     if remove {
-        return Ok((0, vec!["Remove the certificate from your own store with the system's certificate manager.".to_string()]));
+        let store = match Host::parse(os).map_err(|why| why.to_string())? {
+            Host::MacOs => "Keychain Access in the login keychain",
+            Host::Windows => "certmgr.msc in Current User > Trusted Root Certification Authorities",
+            Host::Linux => return Err("Use the system trust store on Linux.".into()),
+        };
+        return Ok((1, vec![format!("Manual removal required. In {store}, verify the primary CA fingerprint and remove that certificate.")]));
     }
     let Some(id) = primary else {
         return Ok((NOTHING_PINNED, vec!["No CA is pinned for the primary you signed in to yet: `ragon login` pins it, then run this again.".to_string()]));
@@ -1890,7 +1895,11 @@ mod tests {
         // Nothing pinned for a primary: the installer's "step still to take" code, nothing run.
         let mut never = |_: &[String]| -> crate::remote_attach::CommandResult { panic!("nothing may run") };
         assert_eq!(trust_user_store_for("macos", false, dir.path(), user, None, &mut never).unwrap().0, NOTHING_PINNED);
-        assert!(trust_user_store_for("macos", true, dir.path(), user, Some("p1"), &mut never).is_ok());
+        for (os, utility) in [("macos", "Keychain Access"), ("windows", "certmgr.msc")] {
+            let (code, lines) = trust_user_store_for(os, true, dir.path(), user, Some("p1"), &mut never).unwrap();
+            assert_ne!(code, 0);
+            assert!(lines.join(" ").contains(utility));
+        }
         // No pin file for that id, or an unknown system: errors, nothing run.
         assert!(trust_user_store_for("macos", false, dir.path(), user, Some("nope"), &mut never).unwrap_err().contains("No certificate is pinned"));
         assert!(trust_user_store_for("plan9", false, dir.path(), user, Some("p1"), &mut never).is_err());

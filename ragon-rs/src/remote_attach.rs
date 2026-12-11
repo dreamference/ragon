@@ -21,6 +21,7 @@
 //! so the Windows and macOS rules run in the Linux suite against stand-ins; the runs on the real
 //! systems are the later box rows of the spec's section 14.4 (RS8).
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -133,11 +134,15 @@ pub fn parse_target(address: &str) -> Result<Target, Refusal> {
     if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
         return Err(Refusal::BadAddress("it must not carry user information, a query or a fragment"));
     }
-    // The URL parser writes a missing path as `/`; Codex wants it spelled out, so the text must.
-    if url.path() != "/" || !text.ends_with('/') {
-        return Err(Refusal::BadAddress("its path must be /"));
+    // URL canonicalization erases default ports and can simplify path segments.
+    let authority = text.split_once("://").and_then(|(_, rest)| rest.strip_suffix('/'))
+        .filter(|s| !s.contains(['/', '@', '?', '#']))
+        .ok_or(Refusal::BadAddress("it needs an authority and the path /"))?;
+    let (_, digits) = authority.rsplit_once(':').ok_or(Refusal::BadAddress("it needs an explicit port"))?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Refusal::BadAddress("it needs an explicit port"));
     }
-    let port = url.port().ok_or(Refusal::BadAddress("it needs an explicit port"))?;
+    let port = url.port_or_known_default().ok_or(Refusal::BadAddress("it has no effective port"))?;
     let raw = url.host_str().unwrap_or_default();
     let host = raw.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() {
@@ -172,13 +177,8 @@ pub fn pin_path_ok(host: Host, text: &str) -> Result<(), Refusal> {
     }
     match host {
         Host::Windows => {
-            let bytes = text.as_bytes();
-            let drive = bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/');
-            let verbatim_drive = text.starts_with("\\\\?\\") && text.len() > 7 && text.as_bytes()[4].is_ascii_alphabetic() && text.as_bytes()[5] == b':';
-            if text.starts_with("\\\\") && !verbatim_drive || text.starts_with("//") {
-                return Err(Refusal::PinPath("it is on a network share"));
-            }
-            if !drive && !verbatim_drive {
+            let drive = text.strip_prefix(r"\\?\").unwrap_or(text).as_bytes();
+            if drive.len() < 3 || !drive[0].is_ascii_alphabetic() || drive[1] != b':' || !matches!(drive[2], b'\\' | b'/') {
                 return Err(Refusal::PinPath("it is not an absolute drive path"));
             }
         }
@@ -215,11 +215,33 @@ pub fn load_pin(host: Host, ragon_home: &Path, node_id: &str) -> Result<Pin, Ref
     if Host::current().ok() == Some(host) {
         pin_path_ok(host, &ca_path.to_string_lossy())?;
     }
-    let text = match std::fs::read(&ca_path) {
-        Ok(bytes) => bytes,
+    const MAX_PIN: u64 = 64 << 10;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = match options.open(&ca_path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Refusal::NotPinned(node_id.to_string())),
         Err(error) => return Err(Refusal::PinUnreadable(error.kind().to_string())),
     };
+    let unreadable = |error: std::io::Error| Refusal::PinUnreadable(error.kind().to_string());
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err(Refusal::PinUnreadable("not a regular file".into()));
+    }
+    let mut text = Vec::new();
+    file.take(MAX_PIN + 1).read_to_end(&mut text).map_err(unreadable)?;
+    if text.len() as u64 > MAX_PIN {
+        return Err(Refusal::PinUnreadable("the pin exceeds the size limit".into()));
+    }
     let pem = crate::remote_join::one_certificate(&text).map_err(|_| Refusal::PinNotOneCertificate)?;
     let fingerprint = fingerprint(&pem)?;
     Ok(Pin { ca_path, fingerprint, pem })
@@ -324,7 +346,10 @@ pub fn ensure_user_store_trust(os: &str, home: &Path, pin: &Pin, run: &mut dyn F
     if list(run)? {
         return Ok(false);
     }
-    match run(&import_command(host, home, &pin.ca_path)?) {
+    let (folder, staged) = crate::remote_join::stage(&pin.pem).map_err(Refusal::StoreCommandFailed)?;
+    let result = import_command(host, home, &staged).map(|command| run(&command));
+    let _ = std::fs::remove_dir_all(folder);
+    match result? {
         Ok((true, _)) => (),
         Ok((false, _)) => return Err(Refusal::StoreCommandFailed("the system refused the certificate".into())),
         Err(error) => return Err(Refusal::StoreCommandFailed(error.kind().to_string())),
@@ -337,8 +362,19 @@ pub fn run_command(argv: &[String]) -> CommandResult {
     let Some((program, args)) = argv.split_first() else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty command"));
     };
-    let output = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output()?;
-    Ok((output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()))
+    use std::process::{Command, Stdio};
+    const MAX_LISTING: u64 = 4 << 20;
+    let mut child = Command::new(program).args(args).stdin(Stdio::null())
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut output = Vec::new();
+    let read = child.stdout.take().expect("piped stdout").take(MAX_LISTING + 1).read_to_end(&mut output);
+    if read.is_err() || output.len() as u64 > MAX_LISTING {
+        let _ = child.kill();
+        let _ = child.wait();
+        read?;
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "store listing too large"));
+    }
+    Ok((child.wait()?.success(), String::from_utf8_lossy(&output).into_owned()))
 }
 
 // -- the dial -------------------------------------------------------------------------------------
@@ -411,15 +447,7 @@ pub async fn probe(plan: &Plan, bearer: &str) -> Result<(), Refusal> {
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|error| Refusal::Unreachable(error.to_string()))?;
-    // A fresh key per dial (RFC 6455 §4.1): the clock, the process and a counter, hashed.
-    static DIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nonce = format!(
-        "{}|{}|{}",
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()),
-        std::process::id(),
-        DIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
-    let key = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(nonce.as_bytes()).get(..16).unwrap_or_default());
+    let key = base64::engine::general_purpose::STANDARD.encode(rand::random::<[u8; 16]>());
     let response = client
         .get(plan.target.http_url())
         .header(CONNECTION, "Upgrade")
@@ -434,8 +462,17 @@ pub async fn probe(plan: &Plan, bearer: &str) -> Result<(), Refusal> {
     if status != 101 {
         return Err(Refusal::NotAnUpgrade(format!("it answered {status}")));
     }
-    let accepted = response.headers().get("sec-websocket-accept").and_then(|v| v.to_str().ok());
-    if accepted != Some(accept_for(&key).as_str()) {
+    let headers = response.headers();
+    let mut upgrades = headers.get_all(UPGRADE).iter();
+    let websocket = upgrades.next().and_then(|v| v.to_str().ok()).is_some_and(|s| s.eq_ignore_ascii_case("websocket"));
+    let connection = headers.get_all(CONNECTION).iter().filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(',')).any(|s| s.trim().eq_ignore_ascii_case("upgrade"));
+    if !websocket || upgrades.next().is_some() || !connection {
+        return Err(Refusal::NotAnUpgrade("its upgrade headers do not select WebSocket".into()));
+    }
+    let mut accepts = headers.get_all("sec-websocket-accept").iter();
+    let accepted = accepts.next().and_then(|v| v.to_str().ok());
+    if accepted != Some(accept_for(&key).as_str()) || accepts.next().is_some() {
         return Err(Refusal::NotAnUpgrade("its handshake answer is wrong".into()));
     }
     Ok(())

@@ -50,6 +50,7 @@ fn acceptor(ca: &Ca, names: &[&str]) -> TlsAcceptor {
 enum Answer {
     Upgrade,
     WrongAccept,
+    Headers(&'static str),
     Ok200,
     Redirect,
 }
@@ -83,6 +84,9 @@ async fn node(ca: &Ca, names: &[&str], answer: Answer) -> (SocketAddr, Seen) {
                     Answer::Upgrade => format!(
                         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {}\r\n\r\n",
                         attach::accept_for(&key)
+                    ),
+                    Answer::Headers(headers) => format!(
+                        "HTTP/1.1 101 Switching Protocols\r\n{headers}Sec-WebSocket-Accept: {}\r\n\r\n", attach::accept_for(&key)
                     ),
                     Answer::WrongAccept => "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: AAAA\r\n\r\n".to_string(),
                     Answer::Ok200 => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
@@ -198,6 +202,25 @@ async fn only_a_websocket_upgrade_counts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn upgrade_requires_both_protocol_headers() {
+    let home = tempfile::tempdir().unwrap();
+    let gate = ca("node ca");
+    pin(home.path(), &gate);
+    for headers in [
+        "Connection: Upgrade\r\n", "Upgrade: websocket\r\n",
+        "Connection: keep-alive\r\nUpgrade: websocket\r\n",
+        "Connection: Upgrade\r\nUpgrade: h2c\r\n",
+    ] {
+        let (addr, _) = node(&gate, &["localhost"], Answer::Headers(headers)).await;
+        let plan = plan("macos", home.path(), addr.port()).unwrap();
+        assert!(matches!(attach::probe(&plan, BEARER).await, Err(Refusal::NotAnUpgrade(_))), "{headers}");
+    }
+    let headers = "Connection: keep-alive, UpGrAdE\r\nUpgrade: WebSocket\r\n";
+    let (addr, _) = node(&gate, &["localhost"], Answer::Headers(headers)).await;
+    attach::probe(&plan("macos", home.path(), addr.port()).unwrap(), BEARER).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn system_roots_are_never_used() {
     // The stand-in's CA is in no store anywhere; only the pin could make this pass. With the pin of
     // another CA the dial fails, so nothing but the pin decides.
@@ -280,8 +303,65 @@ fn addresses_follow_codexs_checks() {
 }
 
 #[test]
+fn explicit_default_ports_are_accepted_only_in_the_authority() {
+    for (url, port) in [("wss://node.example:443/", 443), ("ws://localhost:80/", 80), ("ws://[::1]:80/", 80)] {
+        assert_eq!(attach::parse_target(url).unwrap().port, port);
+    }
+    for bad in ["ws://localhost/", "wss://node.example:/", "wss://node.example:443/extra/../",
+                "wss://@node.example:443/", "ws://[::1]/"] {
+        assert!(attach::parse_target(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn oversized_pins_are_refused_even_when_the_extra_bytes_are_whitespace() {
+    let home = tempfile::tempdir().unwrap();
+    let original = pinned(home.path());
+    std::fs::write(&original.ca_path, original.pem + &" ".repeat(1 << 20)).unwrap();
+    assert!(attach::load_pin(Host::Linux, home.path(), NODE).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_oversized_store_listing_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let listing = dir.path().join("listing");
+    std::fs::File::create(&listing).unwrap().set_len((4 << 20) + 1).unwrap();
+    assert!(attach::run_command(&["cat".into(), listing.display().to_string()]).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_certificate_is_not_a_pin() {
+    let home = tempfile::tempdir().unwrap();
+    let original = pinned(home.path());
+    let other = home.path().join("other.pem");
+    std::fs::rename(&original.ca_path, &other).unwrap();
+    std::os::unix::fs::symlink(other, &original.ca_path).unwrap();
+    assert!(attach::load_pin(Host::Linux, home.path(), NODE).is_err());
+}
+
+#[test]
+fn import_uses_the_checked_bytes_even_if_the_pin_path_has_changed() {
+    let home = tempfile::tempdir().unwrap();
+    let pin = pinned(home.path());
+    std::fs::write(&pin.ca_path, ca("replacement").cert.pem()).unwrap();
+    let mut tool = Tool::new(Host::MacOs, &pin);
+    let mut imported = None;
+    attach::ensure_user_store_trust("macos", home.path(), &pin, &mut |args| {
+        if args.iter().any(|a| a == "add-trusted-cert") {
+            let path = PathBuf::from(args.last().unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), pin.pem);
+            imported = Some(path);
+        }
+        tool.run(args)
+    }).unwrap();
+    assert!(!imported.unwrap().exists());
+}
+
+#[test]
 fn the_pin_path_given_to_codex_is_local_and_absolute() {
-    for bad in [r"\\server\share\ca.pem", "//server/share/ca.pem", r"ca.pem", r"..\ca.pem", r"C:ca.pem", "", "C:\\a\nb"] {
+    for bad in [r"\\server\share\ca.pem", "//server/share/ca.pem", r"ca.pem", r"..\ca.pem", r"C:ca.pem", r"\\?\C:relative.pem", "", "C:\\a\nb"] {
         assert!(attach::pin_path_ok(Host::Windows, bad).is_err(), "{bad:?}");
     }
     for ok in [r"C:\Users\x\.ragon\nodes\n\ca.pem", r"c:/Users/x/ca.pem", r"\\?\C:\Users\x\ca.pem"] {
