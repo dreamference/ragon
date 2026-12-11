@@ -67,3 +67,9 @@ from the environment by the Gradle `signPlugin` task, which is skipped without t
 `.github/workflows/jetbrains-plugin.yml` (by hand or called) builds, packages, runs the smoke test
 on Linux, macOS and Windows and ends in the dry-run job or, with `upload`, the `release`-environment
 upload. What needs a live account, certificate or machine is listed in the IX4d report as later rows.
+
+## Languages (IE-9)
+
+Every string the plugin shows is in `core/src/main/resources/ai/dreamference/ragon/ide/i18n/<code>.json`, one file per language of the site (20), `en` the base, read through `Messages`. `MessagesTest` checks that each file has every key, no other, no blank or untranslated value, the same `{placeholders}` as English, and that the language set is the site's. The language follows the IDE's UI language; a missing key falls back to English.
+
+A locale maps to its language by the first part of its tag, so `zh-TW` and `zh-Hant` show Simplified Chinese (the site has one Chinese language).

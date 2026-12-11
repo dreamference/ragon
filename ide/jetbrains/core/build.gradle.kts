@@ -27,8 +27,19 @@ val policyResource = tasks.register<Copy>("policyResource") {
 }
 sourceSets.main { resources.srcDir(policyResource.map { it.destinationDir }) }
 
+// Exercise the real UI-locale entry points in a separate JVM.
+val germanMessagesTest = tasks.register<Test>("germanMessagesTest") {
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useTestNG { includeGroups("germanMessages") }
+    systemProperty("user.language", "de")
+    systemProperty("user.country", "DE")
+}
+
 tasks.test {
-    useTestNG()
+    dependsOn(germanMessagesTest)
+    useTestNG { excludeGroups("germanMessages") }
+    jvmArgs("-Duser.language=en", "-Duser.country=US")
     systemProperty("ragon.repo", repoRoot.asFile.canonicalPath)
     testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }

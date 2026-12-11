@@ -1,5 +1,6 @@
 package ai.dreamference.ragon.ide.plugin
 
+import ai.dreamference.ragon.ide.Messages as M
 import ai.dreamference.ragon.ide.ApprovalEvent
 import ai.dreamference.ragon.ide.ApprovalSource
 import ai.dreamference.ragon.ide.FoundVia
@@ -40,12 +41,12 @@ class RagonToolWindowFactory : ToolWindowFactory, DumbAware {
 class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout()), RagonProjectService.Observer {
     private val status = JBLabel()
     private val help = JBLabel()
-    private val install = JButton("Open the release page")
+    private val install = JButton(M.text("openReleasePage"))
     private val log = JBTextArea().apply { isEditable = false; lineWrap = true }
-    private val restart = JButton("Restart")
+    private val restart = JButton(M.text("restart"))
     private var link: String? = null
-    private val review = JButton("Review changes")
-    private val undo = JButton("Undo turn's changes")
+    private val review = JButton(M.text("reviewChanges"))
+    private val undo = JButton(M.text("undoTurn"))
     private val approvalsBox = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
 
     init {
@@ -73,7 +74,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
                 this,
                 when {
                     result == null -> ai.dreamference.ragon.ide.ApprovalText.NO_TURN_TO_UNDO
-                    else -> (if (result.applied.isNotEmpty()) "Undone: ${result.applied.joinToString()}. Edit > Undo reverts it.\n" else "") + (result.note ?: "")
+                    else -> (if (result.applied.isNotEmpty()) M.text("undone", "files" to result.applied.joinToString()) + "\n" else "") + (result.note ?: "")
                 },
             )
         }
@@ -104,10 +105,10 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private fun card(a: PendingApproval): JPanel {
         val row = JPanel(FlowLayout(FlowLayout.LEFT))
         val file = a.command == null
-        row.add(JBLabel(if (file) "Ragon wants to change " + a.files.joinToString().ifEmpty { "files" } else "Ragon wants to run ${a.command} in ${a.cwd}"))
+        row.add(JBLabel(if (file) (if (a.files.isEmpty()) M.text("wantsChangeFiles") else M.text("wantsChange", "files" to a.files.joinToString())) else M.text("wantsRun", "command" to "${a.command}", "cwd" to "${a.cwd}")))
         a.dirtyMessage?.let { row.add(JBLabel(it)) }
-        val accept = JButton("Accept").apply { isEnabled = !a.acceptDisabled }
-        val decline = JButton("Decline")
+        val accept = JButton(M.text("accept")).apply { isEnabled = !a.acceptDisabled }
+        val decline = JButton(M.text("decline"))
         fun answer(d: String) {
             val refusal = if (file) service.answerFileChange(a, d, ApprovalSource.PANEL) else service.answerCommand(a, d)
             if (refusal != null) JOptionPane.showMessageDialog(this, refusal)
@@ -115,7 +116,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         }
         accept.addActionListener { answer("accept") }
         decline.addActionListener { answer("decline") }
-        if (file) JButton("Open diff").also { b -> b.addActionListener { service.openDiff(a.threadId, a.itemId) }; row.add(b) }
+        if (file) JButton(M.text("openDiff")).also { b -> b.addActionListener { service.openDiff(a.threadId, a.itemId) }; row.add(b) }
         row.add(accept); row.add(decline)
         return row
     }
@@ -128,22 +129,22 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         help.text = ""
         install.isVisible = false
         status.text = when (state) {
-            RagonState.Idle -> "Ragon is not started"
+            RagonState.Idle -> M.text("notStarted")
             is RagonState.MissingBinary -> {
-                help.text = "<html>${state.help.message}.<br>Install it with <code>${state.help.command}</code> from the release.</html>"
+                help.text = M.text("installIt", "command" to state.help.command)
                 link = state.help.link
                 install.isVisible = true
                 state.help.message
             }
-            is RagonState.Starting -> "Starting ${state.found.path} (${via(state.found.via)})"
-            is RagonState.Ready -> "Connected to ${state.found.path} (${via(state.found.via)}): ${state.server}"
-            is RagonState.Failed -> "Not connected: ${state.reason}"
+            is RagonState.Starting -> M.text("starting", "path" to state.found.path, "via" to via(state.found.via))
+            is RagonState.Ready -> M.text("connected", "path" to state.found.path, "via" to via(state.found.via), "server" to "${state.server}")
+            is RagonState.Failed -> M.text("notConnected", "reason" to "${state.reason}")
         }
     }
 
     private fun via(via: FoundVia) = when (via) {
-        FoundVia.SETTING -> "from the setting"
-        FoundVia.PATH -> "on the PATH"
-        FoundVia.INSTALL -> "in the installer's folder"
+        FoundVia.SETTING -> M.text("viaSetting")
+        FoundVia.PATH -> M.text("viaPath")
+        FoundVia.INSTALL -> M.text("viaInstall")
     }
 }

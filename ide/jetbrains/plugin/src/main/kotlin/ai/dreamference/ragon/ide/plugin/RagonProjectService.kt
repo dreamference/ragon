@@ -7,6 +7,8 @@ import ai.dreamference.ragon.ide.ApprovalEvent
 import ai.dreamference.ragon.ide.ApprovalHost
 import ai.dreamference.ragon.ide.ApprovalIdentity
 import ai.dreamference.ragon.ide.ApprovalSource
+import ai.dreamference.ragon.ide.ApprovalText
+import ai.dreamference.ragon.ide.Messages
 import ai.dreamference.ragon.ide.PendingApproval
 import ai.dreamference.ragon.ide.UndoResult
 import ai.dreamference.ragon.ide.ClientInfo
@@ -70,13 +72,13 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
     fun answerFileChange(approval: PendingApproval, decision: String, source: ApprovalSource): String? =
         when (val r = approvals.answerFileChange(ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision, source)) {
             is AnswerResult.Won -> null
-            is AnswerResult.Lost -> r.message ?: r.reason
+            is AnswerResult.Lost -> ApprovalText.refusal(r)
         }
 
     fun answerCommand(approval: PendingApproval, decision: String): String? =
         when (val r = approvals.answerCommand(ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision)) {
             is AnswerResult.Won -> null
-            is AnswerResult.Lost -> r.message ?: r.reason
+            is AnswerResult.Lost -> ApprovalText.refusal(r)
         }
 
     fun openDiff(threadId: String, itemId: String): Boolean =
@@ -140,19 +142,19 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
         synchronized(lock) { session = next }
         next.start()
         if (!next.running) {
-            set(RagonState.Failed(found, "ragon did not start"))
+            set(RagonState.Failed(found, Messages.text("ragonDidNotStart")))
             return
         }
         try {
             val answer = next.handshake()
             if (isRefusal(answer) || answer["error"] != null) {
-                set(RagonState.Failed(found, "ragon app-server refused initialize"))
+                set(RagonState.Failed(found, Messages.text("initializeRefused")))
             } else {
                 val server = (answer["result"] as? Map<*, *>)?.get("userAgent") as? String ?: "ragon app-server"
                 set(RagonState.Ready(found, server))
             }
         } catch (e: Exception) {
-            set(RagonState.Failed(found, "no answer to initialize: ${e.message}"))
+            set(RagonState.Failed(found, Messages.text("initializeNoAnswer", "message" to e.message.toString())))
         }
     }
 
@@ -172,16 +174,21 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
     override fun diagnostic(text: String) = log(text)
     override fun exited(code: Int?) {
         approvals.reset()
-        log("ragon app-server exited" + (code?.let { " with code $it" } ?: ""))
+        log(
+            if (code == null) Messages.text("appServerExited")
+            else Messages.text("appServerExitedWithCode", "code" to code.toString()),
+        )
         val found = (state as? RagonState.Ready)?.found ?: (state as? RagonState.Starting)?.found
         // Stopped by the window (restart or close) leaves the state to the caller; an exit of its own is shown.
-        if (found != null && session?.running != true && !stopping) set(RagonState.Failed(found, "ragon app-server exited; waiting for it to restart"))
+        if (found != null && session?.running != true && !stopping) {
+            set(RagonState.Failed(found, Messages.text("appServerWaitingForRestart")))
+        }
     }
 
     override fun reconnected(answer: Map<String, Any?>) {
         val found = (state as? RagonState.Failed)?.found ?: return
         if (isRefusal(answer) || answer["error"] != null) {
-            set(RagonState.Failed(found, "ragon app-server refused initialize after a restart"))
+            set(RagonState.Failed(found, Messages.text("initializeRefusedAfterRestart")))
         } else {
             set(RagonState.Ready(found, (answer["result"] as? Map<*, *>)?.get("userAgent") as? String ?: "ragon app-server"))
         }

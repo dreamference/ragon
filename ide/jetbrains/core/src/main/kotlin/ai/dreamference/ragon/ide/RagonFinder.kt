@@ -22,11 +22,8 @@ enum class Platform { LINUX, MAC, WINDOWS;
 }
 
 object Strings {
-    const val NOT_INSTALLED = "Ragon is not installed on this machine"
     const val INSTALL_COMMAND_POSIX = "bash install.sh"
     const val INSTALL_COMMAND_WINDOWS = "powershell -ExecutionPolicy Bypass -File .\\install.ps1"
-    const val EXECUTABLE_MUST_BE_ABSOLUTE = "ragon.executable must be an absolute path (~ is not expanded)"
-    const val EXECUTABLE_NOT_RUNNABLE = "ragon.executable is not an executable file"
 }
 
 /** The release page: the only link the panel offers when nothing is found (§3.2 step 4). */
@@ -112,9 +109,9 @@ object RagonFinder {
     fun notInstalled(setting: String? = null, platform: Platform = Platform.current()): NotInstalled {
         val named = setting?.trim().orEmpty()
         val message = when {
-            named.isEmpty() -> Strings.NOT_INSTALLED
-            isAbsolute(named, platform) -> "${Strings.EXECUTABLE_NOT_RUNNABLE}: $named"
-            else -> "${Strings.EXECUTABLE_MUST_BE_ABSOLUTE}: $named"
+            named.isEmpty() -> Messages.text("notInstalled")
+            isAbsolute(named, platform) -> Messages.text("executableNotRunnable", "path" to named)
+            else -> Messages.text("executableMustBeAbsolute", "path" to named)
         }
         return NotInstalled(
             message,

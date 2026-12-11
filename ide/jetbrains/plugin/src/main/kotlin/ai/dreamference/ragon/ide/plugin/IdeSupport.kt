@@ -1,5 +1,6 @@
 package ai.dreamference.ragon.ide.plugin
 
+import ai.dreamference.ragon.ide.Messages as M
 import ai.dreamference.ragon.ide.ApprovalCoordinator
 import ai.dreamference.ragon.ide.BufferState
 import ai.dreamference.ragon.ide.UndoApplier
@@ -39,7 +40,7 @@ object IdeBuffers : BufferState {
 class IdeUndoApplier(private val project: Project) : UndoApplier {
     override fun apply(steps: List<UndoStep>): Boolean {
         var ok = true
-        WriteCommandAction.runWriteCommandAction(project, "Undo Ragon turn's changes", "ragon.undo", Runnable {
+        WriteCommandAction.runWriteCommandAction(project, M.text("undoCommand"), "ragon.undo", Runnable {
             val lfs = LocalFileSystem.getInstance()
             for (s in steps) {
                 try {
@@ -86,15 +87,15 @@ object DiffOpener {
                 f.displayPath,
                 factory.create(project, f.left, type),
                 factory.create(project, f.right, type),
-                if (waiting) "Now" else "Before",
-                if (waiting) "Proposed" else "Now",
+                M.text(if (waiting) "diffNow" else "diffBefore"),
+                M.text(if (waiting) "diffProposed" else "diffNow"),
             )
             if (waiting) {
                 request.putUserData(
                     DiffUserDataKeys.CONTEXT_ACTIONS,
                     listOf(
-                        object : AnAction("Accept") { override fun actionPerformed(e: AnActionEvent) = accept("accept") },
-                        object : AnAction("Decline") { override fun actionPerformed(e: AnActionEvent) = accept("decline") },
+                        object : AnAction(M.text("accept")) { override fun actionPerformed(e: AnActionEvent) = accept("accept") },
+                        object : AnAction(M.text("decline")) { override fun actionPerformed(e: AnActionEvent) = accept("decline") },
                     ),
                 )
             }
