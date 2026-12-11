@@ -2,6 +2,8 @@
 // follows it): how much of the model's window (`max_model_len`) the NEXT prompt would fill. Pure
 // arithmetic here; ComposerView.tsx draws it and recounts after a typing pause.
 
+import { useEffect, useMemo, useState } from "react";
+import { withPastes } from "./composer";
 import type { ThreadTokenUsage } from "./protocol/v2/ThreadTokenUsage";
 
 /** The pause after the last keystroke before the draft is recounted. */
@@ -75,4 +77,26 @@ export function debounce<T extends unknown[]>(fn: (...args: T) => void, ms: numb
   let timer: ReturnType<typeof setTimeout> | null = null;
   const cancel = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
   return { call: (...args) => { cancel(); timer = setTimeout(() => { timer = null; fn(...args); }, ms); }, cancel };
+}
+
+/** Work sends the fenced paste text inline. Ask uploads the same attachment as a file. */
+export function usePromptEstimate(usage: ThreadTokenUsage | null, draft: string,
+  pending: readonly { kind: string; text?: string }[], effort: string | null, inlinePastes: boolean) {
+  const block = useMemo(() => inlinePastes
+    ? withPastes("", pending.flatMap(item => item.text === undefined ? [] : [item.text]))
+    : "", [inlinePastes, pending]);
+  const messageForSend = useMemo(() => (message: string) => {
+    if (!block) return message;
+    return message.trim() ? `${message.trim()}\n\n${block}` : block;
+  }, [block]);
+  const [settled, setSettled] = useState(draft);
+  useEffect(() => {
+    const update = debounce(setSettled, TYPING_PAUSE_MS);
+    update.call(draft);
+    return update.cancel;
+  }, [draft]);
+  const images = pending.filter(item => item.kind === "image").length;
+  const count = useMemo(() => countContext(usage, messageForSend(settled), images, effort),
+    [usage, messageForSend, settled, images, effort]);
+  return { count, messageForSend };
 }
