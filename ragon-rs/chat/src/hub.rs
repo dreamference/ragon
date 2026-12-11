@@ -2483,7 +2483,8 @@ impl Hub {
         // The next waiting group message starts its own turn, as its sender is now; one the group
         // no longer allows is dropped, and a turn that fails to start does not strand the rest.
         while let Some((group, sender, input)) = self.group_queue.get_mut(thread).and_then(std::collections::VecDeque::pop_front) {
-            if !Groups::load(&self.config.dir).is_allowed(&group) {
+            let groups = Groups::load(&self.config.dir);
+            if !groups.folder(&group).is_some_and(|folder| crate::groups::bound_thread(&self.config.dir, &group, folder, thread)) {
                 continue;
             }
             let role = self.task_role(&group, &sender);
