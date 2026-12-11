@@ -7,11 +7,9 @@
 //!   unreadable file is said on stderr);
 //! - `/airgapped on` (or a level that cannot be read): no public listener, and a running one is closed
 //!   within `AIRGAP_CHECK` of the level turning on (PW-55);
-//! - no usable certificate pair in the name's folder (the staging folder under `staging = true`,
-//!   PW-26): no public listener, because a TLS listener with nothing to present is not a page;
-//! - otherwise the TLS listener on loopback `TLS_PORT` (certificate through `CertStore`, swapped by the
-//!   watch task without dropping a session) and the port-80 responder on loopback `HTTP_PORT`
-//!   (`PlainListener`, the challenge folder answered, everything else redirected to the name).
+//! - with restart permission and a tunnel credential, loopback HTTP answers live HTTP-01 challenges;
+//! - TLS binds when the first recorded name has a usable pair for the selected authority. The
+//!   listener selects certificates by SNI and refreshes the served names and renewed pairs.
 //!
 //! The TLS side serves `deny_router` (401 everywhere) until the sign-in page (row PW6) exists: nothing
 //! of the LAN server is reachable from the internet through this wiring. HSTS is sent for a production
@@ -26,14 +24,14 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::public::{self, PublicConfig, PublicListener};
-use crate::public_cert::{self, CertStore, PlainListener};
+use crate::public_cert::{self, PlainListener};
+use crate::public_names::LiveNames;
 use crate::public_restart::RestartPermit;
 
 /// The node's setting, under the home directory.
 pub const SETTINGS: &str = ".config/dreamference/web-public.toml";
 /// The certificate folders (`remote_public_web_store.ROOT`).
 pub const STORE: &str = ".config/dreamference/web-public";
-const CHALLENGES: &str = "acme-challenge";
 /// The node's loopback ports the box's tunnel reaches (`remote_public_route.NODE_PUBLIC_PORT`, `NODE_HTTP_PORT`).
 pub const TLS_PORT: u16 = 3443;
 pub const HTTP_PORT: u16 = 3480;
@@ -136,7 +134,7 @@ pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
     home.join(STORE).join(if staging { "staging" } else { "production" }).join(name)
 }
 
-/// The two listeners, running.
+/// The authenticated HTTP responder and its certificate-dependent TLS listener.
 #[derive(Debug)]
 pub struct Running {
     stop: tokio::sync::watch::Sender<bool>,
@@ -144,7 +142,7 @@ pub struct Running {
     permit: RestartPermit,
     tripped: Arc<AtomicBool>,
     /// The bound TLS and port-80 addresses.
-    pub tls_addr: SocketAddr,
+    tls_addr: Arc<std::sync::OnceLock<SocketAddr>>,
     pub http_addr: SocketAddr,
     pub name: String,
     pub staging: bool,
@@ -154,6 +152,9 @@ pub struct Running {
 }
 
 impl Running {
+    /// TLS becomes available only once a recorded name has a usable certificate.
+    pub fn tls_addr(&self) -> Option<SocketAddr> { self.tls_addr.get().copied() }
+
     /// The reason the page is closed but still recorded as on, or None when the record is durable.
     pub fn unrecorded_off(&self) -> Option<String> {
         self.unrecorded.lock().ok().and_then(|slot| slot.clone())
@@ -240,45 +241,64 @@ pub async fn start_on(
         });
     }
     let permit = permit?;
-    let folder = name_folder(home, &settings.name, settings.staging);
-    let store = CertStore::open(folder.join(public_cert::SERVING))
-        .map_err(|error| format!("no usable certificate for {} ({error}); the public page is not served", settings.name))?;
-    let tls = public_cert::reloadable_tls_config(store.clone()).map_err(|error| error.to_string())?;
-    let config = PublicConfig::new(&settings.name, !settings.staging).ok_or("not a usable public name")?;
+    let names = LiveNames::open(home.join(STORE), &settings.name, settings.staging);
+    let tls = public_cert::reloadable_tls_config(names.clone()).map_err(|error| error.to_string())?;
     let secret_path = home.join(".config/dreamference/remote/public/route-secret");
     let (secret, _) = public_cert::read_input(&secret_path, true, 65).map_err(|e| format!("cannot read tunnel credential: {e}"))?;
     let secret = secret.strip_suffix(b"\n").unwrap_or(&secret);
     if !public::valid_secret(secret) { return Err("invalid tunnel credential".into()); }
     permit.spend()?;
-    let tls_listener = public::bind_loopback(tls_addr).map_err(|error| format!("cannot listen on {tls_addr}: {error}"))?;
+    if !tls_addr.ip().is_loopback() { return Err("public TLS requires a loopback address".into()); }
+    let bound_tls = Arc::new(std::sync::OnceLock::new());
+    let bound = bound_tls.clone();
+    let tag = secret.to_vec();
+    let bind_tls = move || -> std::io::Result<PublicListener> {
+        let socket = public::bind_loopback(tls_addr)?;
+        let addr = socket.local_addr()?;
+        let listener = PublicListener::new(socket, tls.clone(), tag.clone())?;
+        let _ = bound.set(addr);
+        Ok(listener)
+    };
+    let initial = if names.can_serve_tls() { Some(bind_tls().map_err(|e| e.to_string())?) } else { None };
     let http_listener = public::bind_loopback(http_addr).map_err(|error| format!("cannot listen on {http_addr}: {error}"))?;
-    let (tls_addr, http_addr) = (
-        tls_listener.local_addr().map_err(|e| e.to_string())?,
-        http_listener.local_addr().map_err(|e| e.to_string())?,
-    );
-    let tls_listener = PublicListener::new(tls_listener, tls, secret.to_vec()).map_err(|error| error.to_string())?;
+    let http_addr = http_listener.local_addr().map_err(|e| e.to_string())?;
     let http_listener = PlainListener::new(http_listener, secret.to_vec()).map_err(|error| error.to_string())?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let stop_signal = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|stopped| *stopped).await;
     };
     let mut tasks = Vec::new();
-    let watch = store.watch(reload_every);
+    let http_router = names.router(false);
+    let tls_router = names.router(true);
     {
-        let stopped = stopped.clone();
+        let names = names.clone();
+        let mut stopped = stopped.clone();
         tasks.push(tokio::spawn(async move {
-            stop_signal(stopped).await;
-            watch.abort();
+            loop {
+                tokio::select! {
+                    _ = stopped.wait_for(|s| *s) => return,
+                    _ = tokio::time::sleep(reload_every) => names.refresh(),
+                }
+            }
         }));
     }
-    let tls_router = public::public_router(config, public::deny_router());
-    let challenges = home.join(STORE).join(CHALLENGES);
-    let http_router = public_cert::challenge_router(&settings.name, challenges);
+    let mut tls_stop = stopped.clone();
+    let tls_task = tokio::spawn(async move {
+        let listener = match initial {
+            Some(listener) => listener,
+            None => loop {
+                tokio::select! {
+                    _ = tls_stop.wait_for(|s| *s) => return Ok(()),
+                    _ = tokio::time::sleep(reload_every) => {
+                        if names.can_serve_tls() { break bind_tls()?; }
+                    }
+                }
+            }
+        };
+        public::serve_public(listener, tls_router, stop_signal(tls_stop)).await
+    });
     for (serve, what) in [
-        (
-            tokio::spawn(public::serve_public(tls_listener, tls_router, stop_signal(stopped.clone()))),
-            "the public TLS listener",
-        ),
+        (tls_task, "the public TLS listener"),
         (
             tokio::spawn(public_cert::serve_plain(http_listener, http_router, stop_signal(stopped.clone()))),
             "the port-80 responder",
@@ -338,7 +358,7 @@ pub async fn start_on(
             }
         }));
     }
-    Ok(Some(Running { stop, tasks, permit, tripped, tls_addr, http_addr, name: settings.name, staging: settings.staging, unrecorded }))
+    Ok(Some(Running { stop, tasks, permit, tripped, tls_addr: bound_tls, http_addr, name: settings.name, staging: settings.staging, unrecorded }))
 }
 
 #[cfg(all(test, unix))]

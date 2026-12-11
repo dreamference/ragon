@@ -44,9 +44,8 @@ fn issue(authority: &Authority, dir: &Path, name: &str) -> (PathBuf, Vec<u8>) {
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("pw5-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::env::temp_dir().join(format!("pw5-{tag}-{}", rand::random::<u128>()));
+    std::fs::create_dir(&dir).unwrap();
     dir
 }
 
@@ -209,7 +208,10 @@ async fn a_host_being_issued_its_first_certificate_gets_the_challenge_answer_onl
     let path = "/.well-known/acme-challenge/tok_en-1";
     // Not yet marked: 404, as before.
     assert_eq!(port80(&router, path, Some(OWN)).await.0, StatusCode::NOT_FOUND);
-    std::fs::write(pending.join(OWN), "").unwrap();
+    let marker = std::fs::OpenOptions::new().write(true).create_new(true).open(pending.join(OWN)).unwrap();
+    marker.set_permissions(std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(port80(&router, path, Some(OWN)).await.0, StatusCode::NOT_FOUND, "a crashed issuer leaves no permission");
+    marker.lock().unwrap();
     let (status, _, body) = port80(&router, path, Some(OWN)).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "tok_en-1.thumb"));
     // Challenge only: no redirect, no other path; another host is still refused.
@@ -222,4 +224,15 @@ async fn a_host_being_issued_its_first_certificate_gets_the_challenge_answer_onl
     std::fs::remove_file(pending.join(OWN)).unwrap();
     assert_eq!(port80(&router, path, Some(OWN)).await.0, StatusCode::NOT_FOUND);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn simultaneous_test_folders_are_exclusively_owned() {
+    let first = scratch("same");
+    std::fs::write(first.join("sentinel"), b"keep").unwrap();
+    let second = scratch("same");
+    assert_ne!(first, second);
+    assert_eq!(std::fs::read(first.join("sentinel")).unwrap(), b"keep");
+    std::fs::remove_dir_all(first).unwrap();
+    std::fs::remove_dir_all(second).unwrap();
 }
