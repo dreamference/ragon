@@ -127,6 +127,7 @@ pub struct Store {
     high: u64,
     sessions: BTreeMap<String, Entry>,
     revoke: Vec<Tokens>,
+    revocations_in_flight: usize,
 }
 
 /// The store key of a cookie id.
@@ -141,7 +142,7 @@ pub fn id_shape_ok(id: &str) -> bool {
 
 impl Store {
     pub fn new(cfg: Config) -> Result<Store, String> {
-        Ok(Store { cfg: cfg.validated()?, high: 0, sessions: BTreeMap::new(), revoke: Vec::new() })
+        Ok(Store { cfg: cfg.validated()?, high: 0, sessions: BTreeMap::new(), revoke: Vec::new(), revocations_in_flight: 0 })
     }
 
     pub fn config(&self) -> &Config {
@@ -305,12 +306,26 @@ impl Store {
     /// Whether the revoke queue is at its limit (the primary has not confirmed revokes for long):
     /// the caller must not ask the primary for another grant, and [`Store::create`] refuses.
     pub fn backlogged(&self) -> bool {
-        self.revoke.len() >= self.backlog_limit()
+        self.pending_revocations() >= self.backlog_limit()
     }
 
-    /// Token sets waiting to be revoked.
+    /// Token sets queued or awaiting confirmation from the primary.
     pub fn pending_revocations(&self) -> usize {
-        self.revoke.len()
+        self.revoke.len() + self.revocations_in_flight
+    }
+
+    pub(super) fn begin_revocations(&mut self) -> Vec<Tokens> {
+        self.revocations_in_flight += self.revoke.len();
+        self.take_revocations()
+    }
+
+    pub(super) fn confirm_revocation(&mut self) {
+        self.revocations_in_flight -= 1;
+    }
+
+    pub(super) fn retry_revocations(&mut self, tokens: Vec<Tokens>) {
+        self.revocations_in_flight -= tokens.len();
+        self.requeue(tokens);
     }
 
     /// The token sets of every session that ended since the last call: the caller revokes each

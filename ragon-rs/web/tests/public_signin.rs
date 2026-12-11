@@ -82,6 +82,7 @@ impl StandIn {
             seq: AtomicU64::new(0),
         });
         s.add("ann", GOOD, "user");
+        s.add("member", GOOD, "user");
         s.add("root", GOOD, "admin");
         s
     }
@@ -983,13 +984,13 @@ async fn an_outage_past_the_queue_limit_keeps_every_token_and_holds_new_grants_b
     // The primary does not confirm a revoke.
     r.accts.inner.lock().unwrap().revoke_failures = usize::MAX;
     for _ in 0..limit {
-        let (id, csrf) = signed_in(&r, &app, "ann").await;
+        let (id, csrf) = signed_in(&r, &app, "member").await;
         assert_eq!(send(&app, post_with("/auth/logout", &id, Some(&csrf), "")).await.status, 200);
     }
     assert_eq!(r.svc.sessions().pending_revocations(), limit);
     assert_eq!(r.accts.real.load(Ordering::SeqCst), limit);
     // At the limit no grant is asked for: the sign-in is refused with the usual answer.
-    let (refused, why) = r.svc.signin("198.51.100.1".parse().unwrap(), "ann", GOOD).await;
+    let (refused, why) = r.svc.signin(IpAddr::from([192, 0, 2, 1]), "member", GOOD).await;
     assert_eq!((refused.status, why), (401, Why::RevokeBacklog));
     assert!(refused.set_cookie.is_none());
     assert_eq!(r.accts.real.load(Ordering::SeqCst), limit);
@@ -1000,15 +1001,31 @@ async fn an_outage_past_the_queue_limit_keeps_every_token_and_holds_new_grants_b
     }
     assert_eq!(r.svc.sessions().pending_revocations(), limit);
     // After recovery every token that was issued is revoked, once.
-    r.accts.inner.lock().unwrap().revoke_failures = 0;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut primary = r.accts.inner.lock().unwrap();
+        primary.revoke_failures = 0;
+        primary.revoke_gate = Some(gate.clone());
+    }
     r.advance(31);
-    r.svc.flush_revocations().await;
+    let mut flush = Box::pin(r.svc.flush_revocations());
+    tokio::select! {
+        biased;
+        () = &mut flush => panic!("the primary has not confirmed the batch"),
+        () = std::future::ready(()) => (),
+    }
+    let (refused, why) = r.svc.signin(IpAddr::from([192, 0, 2, 1]), "member", GOOD).await;
+    assert_eq!((refused.status, why), (401, Why::RevokeBacklog));
+    assert!(refused.set_cookie.is_none());
+    assert_eq!(r.accts.real.load(Ordering::SeqCst), limit);
+    gate.notify_one();
+    flush.await;
     let mut got = r.accts.revoked();
     got.sort();
     got.dedup();
     assert_eq!(got.len(), limit);
     assert_eq!(r.svc.sessions().pending_revocations(), 0);
-    assert_eq!(login(&app, "ann", GOOD).await.status, 200);
+    assert_eq!(login(&app, "member", GOOD).await.status, 200);
 }
 
 // ---- password change and sign-in share the account guard ----
@@ -1017,8 +1034,8 @@ async fn an_outage_past_the_queue_limit_keeps_every_token_and_holds_new_grants_b
 async fn a_password_change_in_flight_holds_the_account_guard_against_sign_in_and_a_second_change() {
     let r = rig();
     let app = r.app();
-    let (id, csrf) = signed_in(&r, &app, "ann").await;
-    let (id2, csrf2) = signed_in(&r, &app, "ann").await;
+    let (id, csrf) = signed_in(&r, &app, "member").await;
+    let (id2, csrf2) = signed_in(&r, &app, "member").await;
     let gate = Arc::new(tokio::sync::Notify::new());
     r.accts.inner.lock().unwrap().change_gate = Some(gate.clone());
     let body = serde_json::json!({ "old": "nope", "new": "a brand new password" }).to_string();
@@ -1033,7 +1050,7 @@ async fn a_password_change_in_flight_holds_the_account_guard_against_sign_in_and
     assert_eq!(r.accts.changes.load(Ordering::SeqCst), 1);
     // A sign-in for the same name is refused before a grant is asked.
     let real = r.accts.real.load(Ordering::SeqCst);
-    let (reply, why) = r.svc.signin("198.51.100.9".parse().unwrap(), "ann", GOOD).await;
+    let (reply, why) = r.svc.signin(IpAddr::from([192, 0, 2, 9]), "member", GOOD).await;
     assert_eq!((reply.status, why), (401, Why::InFlight));
     assert_eq!(r.accts.real.load(Ordering::SeqCst), real);
     gate.notify_one();
@@ -1048,8 +1065,8 @@ async fn overlapping_wrong_old_passwords_share_one_failure_budget() {
     let limits = public_limits::Config { pair_failures: 1, account_failures: 1, signin_per_addr_per_min: 10_000, api_per_session_per_min: 10_000, ..Default::default() };
     let r = rig_with(limits, public_session::Config::default(), 500);
     let app = r.app();
-    let (id, csrf) = signed_in(&r, &app, "ann").await;
-    let (id2, csrf2) = signed_in(&r, &app, "ann").await;
+    let (id, csrf) = signed_in(&r, &app, "member").await;
+    let (id2, csrf2) = signed_in(&r, &app, "member").await;
     let gate = Arc::new(tokio::sync::Notify::new());
     r.accts.inner.lock().unwrap().change_gate = Some(gate.clone());
     let body = serde_json::json!({ "old": "nope", "new": "a brand new password" }).to_string();
