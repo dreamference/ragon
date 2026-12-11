@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 chrono = { version = "0.4.43", default-features = false, features = ["std", "clock"] }
-ragon-airgapped = { path = "../airgapped" }
+ragon-airgapped = { path = "../airgapped", features = ["automation-reader"] }
 ragon-automations = { package = "ragon-automations-contract", path = "../../contracts/ragon-rs-automations/v1" }
 ragon-safegit = { path = "../safegit" }
 serde_json = "1"
