@@ -155,7 +155,7 @@ def install(
 
 
 def _install_dmg(file: Path, home: Path, scratch: Path, run, out) -> int:
-    mount = scratch / "mount"
+    mount = scratch.resolve() / "mount"
     mount.mkdir()
     if run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noverify", "-mountpoint", str(mount), str(file)]):
         print("Could not open the LibreOffice disk image.", file=out)
