@@ -30,20 +30,29 @@ impl Requirements {
             Some(r) if r.is_object() => r,
             _ => return Requirements::default(),
         };
+        // Fail closed: a restriction of the wrong type, or with a non-string entry, is "nothing allowed",
+        // never "no restriction" (which would send `never`).
         let list = |key: &str| {
-            req.get(key).and_then(Value::as_array).map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect::<Vec<_>>()
+            req.get(key).filter(|value| !value.is_null()).map(|value| {
+                value
+                    .as_array()
+                    .filter(|items| items.iter().all(Value::is_string))
+                    .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
+                    .unwrap_or_default()
             })
         };
+        // The switch may sit under either spelling; anything but a real `true` once present turns automations off.
+        let features = req.get("featureRequirements");
+        let in_app_local_automation = ["in_app_local_automation", "inAppLocalAutomation"]
+            .iter()
+            .filter_map(|key| features.and_then(|f| f.get(*key)))
+            .filter(|value| !value.is_null())
+            .map(|value| value.as_bool().unwrap_or(false))
+            .fold(None, |acc: Option<bool>, on| Some(acc.unwrap_or(true) && on));
         Requirements {
             allowed_approval_policies: list("allowedApprovalPolicies"),
             allowed_sandbox_modes: list("allowedSandboxModes"),
-            in_app_local_automation: req
-                .get("featureRequirements")
-                .and_then(|f| f.get("in_app_local_automation"))
-                .and_then(Value::as_bool),
+            in_app_local_automation,
         }
     }
 
@@ -104,11 +113,15 @@ pub fn policy_is_full_access(policy: &Value) -> bool {
 }
 
 /// Whether a resolved sandbox is one Ragon can hold without a network at `/airgapped on`:
-/// read-only or workspace-write. Anything else (full access, an external sandbox, a profile the
+/// read-only, or workspace-write with the network stated off. Anything else (full access, an external sandbox, a profile the
 /// legacy field cannot express, a missing field) is refused: the rule fails closed.
 pub fn policy_is_contained(policy: &Value) -> bool {
-    matches!(
-        policy.get("type").and_then(Value::as_str),
-        Some("readOnly" | "workspaceWrite")
-    )
+    let network = policy.get("networkAccess");
+    match policy.get("type").and_then(Value::as_str) {
+        // Read-only has no network unless the field says so.
+        Some("readOnly") => network.is_none_or(|value| value.as_bool() == Some(false)),
+        // Workspace-write must say that the network is off; a missing field is not enough.
+        Some("workspaceWrite") => network.and_then(Value::as_bool) == Some(false),
+        _ => false,
+    }
 }

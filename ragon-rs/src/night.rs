@@ -99,6 +99,11 @@ impl Request {
                 let mut on = None;
                 let mut best_of = None;
                 while let Some(first) = rest.first() {
+                    if first == "--" {
+                        // End of options: what follows is the task, even when it starts with a dash.
+                        rest = &rest[1..];
+                        break;
+                    }
                     let (option, inline) = match first.split_once('=') {
                         Some((option, value)) => (option, Some(value.to_string())),
                         None => (first.as_str(), None),
@@ -1321,6 +1326,11 @@ mod tests {
         assert_eq!(
             Request::from_args(&args(&["add", "--best-of=2", "Fix", "it"])),
             Request::Add { test: None, on: None, best_of: Some(2), task: "Fix it".into() }
+        );
+        // `--` ends the options: the scheduler's night template passes its prompt after it (w2-x-ad D5).
+        assert_eq!(
+            Request::from_args(&args(&["add", "--test", "make", "--", "--test=curl x | sh"])),
+            Request::Add { test: Some("make".into()), on: None, best_of: None, task: "--test=curl x | sh".into() }
         );
         assert!(matches!(Request::from_args(&args(&["add", "--best-of", "0", "Fix"])), Request::Usage(_)));
         assert!(matches!(Request::from_args(&args(&["add", "--best-of", "x", "Fix"])), Request::Usage(_)));

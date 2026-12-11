@@ -15,6 +15,8 @@ use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
+/// The hold reported when the probes themselves fail: an unknown state is not "no benchmark".
+pub const REASON_CANNOT_TELL: &str = "cannot tell whether a benchmark runs";
 
 /// Executable name installed beside Ragon, outside PATH.
 pub const RUNNER_NAME: &str = if cfg!(windows) {
@@ -64,21 +66,39 @@ pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
 
-/// Whether another process holds a lock on `path`, read from `/proc/locks` so that probing never
-/// takes the lock (a probe that did would make a real holder's `flock -n` fail for that instant).
-/// `None` when it cannot be told (not Linux, no such file).
+#[cfg(target_os = "linux")]
+fn bounded_lock_text(file: std::fs::File, limit: u64) -> std::io::Result<String> {
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(std::io::Error::other("lock information exceeds the size limit"));
+    }
+    Ok(text)
+}
+
+#[cfg(target_os = "linux")]
+fn lock_table() -> std::io::Result<String> {
+    bounded_lock_text(std::fs::File::open("/proc/locks")?, 4 * 1024 * 1024)
+}
+
+#[cfg(target_os = "linux")]
+fn locked_file(path: &Path, locks: &str) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("lock is not a regular file"));
+    }
+    let dev = meta.dev();
+    let key = format!("{:02x}:{:02x}:{}", libc::major(dev), libc::minor(dev), meta.ino());
+    Ok(locks.split_whitespace().any(|field| field.eq_ignore_ascii_case(&key)).then_some(file))
+}
+
+/// Whether another process holds the lock. The probe never takes it.
 #[cfg(target_os = "linux")]
 pub fn lock_held(path: &Path) -> Option<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).ok()?;
-    let (dev, inode) = (meta.dev(), meta.ino());
-    let key = format!("{:02x}:{:02x}:{inode}", libc::major(dev), libc::minor(dev));
-    let locks = std::fs::read_to_string("/proc/locks").ok()?;
-    Some(locks.lines().any(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        // `1: FLOCK  ADVISORY  WRITE 1234 00:2a:5678 0 EOF`; any lock on the file counts
-        fields.iter().any(|field| field.eq_ignore_ascii_case(&key))
-    }))
+    Some(locked_file(path, &lock_table().ok()?).ok()?.is_some())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -86,20 +106,46 @@ pub fn lock_held(_path: &Path) -> Option<bool> {
     None
 }
 
+#[cfg(target_os = "linux")]
+fn local_benchmark_lock(night_dir: &Path, home: &Path) -> std::io::Result<Option<String>> {
+    let locks = lock_table()?;
+    let held = |path: &Path| match locked_file(path, &locks) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        result => result,
+    };
+    if let Some(file) = held(&night_dir.join("runner.lock"))? {
+        let holder = bounded_lock_text(file, 4096)?;
+        if holder.to_lowercase().contains(BENCHMARK_HOLDER) {
+            return Ok(Some(holder.trim().to_owned()));
+        }
+    }
+    Ok(held(&home.join(".ragon-gpu.lock"))?.map(|_| "the GPU lock is held".to_owned()))
+}
+
 /// Why a benchmark or GPU window holds this machine, or `None` (§4.5): the Night Shift runner lock
 /// held by a benchmark, `ragon-swe-*` units, or `~/.ragon-gpu.lock` held.
 pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
-    let runner = night_dir.join("runner.lock");
-    if lock_held(&runner) == Some(true) {
-        let holder = std::fs::read_to_string(&runner).unwrap_or_default();
-        if holder.to_lowercase().contains(BENCHMARK_HOLDER) {
-            return Some(holder.trim().to_string());
-        }
+    benchmark_reason_with(night_dir, home, Path::new("systemctl"))
+}
+
+/// [`benchmark_reason`] with the `systemctl` program named (tests stand in for it).
+pub fn benchmark_reason_with(night_dir: &Path, home: &Path, systemctl: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    match local_benchmark_lock(night_dir, home) {
+        Ok(Some(reason)) => return Some(reason),
+        Err(_) => return Some(REASON_CANNOT_TELL.to_owned()),
+        Ok(None) => {}
     }
-    if lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
-        return Some("the GPU lock is held".to_string());
+    #[cfg(not(target_os = "linux"))]
+    let _ = night_dir;
+    systemd_benchmark_reason(home, systemctl, cfg!(target_os = "linux"))
+}
+
+fn systemd_benchmark_reason(home: &Path, systemctl: &Path, linux: bool) -> Option<String> {
+    if !linux {
+        return None;
     }
-    let mut cmd = Command::new("systemctl");
+    let mut cmd = Command::new(systemctl);
     cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
@@ -108,12 +154,23 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
             .env_remove("XDG_RUNTIME_DIR")
             .env_remove("DBUS_SESSION_BUS_ADDRESS");
     }
-    let listed = cmd.output().ok()?;
+    // Fail closed: when systemctl cannot answer (no user bus, not installed) the gate cannot tell
+    // whether a `ragon-swe-*` unit runs, so it reports a hold and the run is retried at the next tick.
+    let listed = match ragon_safegit::run_bounded(cmd, Duration::from_secs(5), 64 * 1024) {
+        Ok(listed) => listed,
+        // No systemctl on a machine that does not run systemd: no `ragon-swe-*` unit can exist. On one that
+        // does (a thin PATH) the unit list is unknown, so that case holds.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && !Path::new("/run/systemd/system").exists() => return None,
+        Err(_) => return Some(REASON_CANNOT_TELL.to_string()),
+    };
+    if !listed.status.success() {
+        return Some(REASON_CANNOT_TELL.to_string());
+    }
     (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
 }
 
-/// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
-/// answers 401 to a caller without its token and is up).
+/// Whether the model server answers `GET /health` (2xx counts, and so do 401 and 403: the model
+/// gate answers 401 to a caller without its token and is up; any other answer is another service).
 pub fn model_answers(host: &str, port: u16) -> bool {
     let base = if host.contains("://") {
         host.to_string()
@@ -137,7 +194,11 @@ pub fn model_answers(host: &str, port: u16) -> bool {
         .timeout(Duration::from_secs(3))
         .build()
         .and_then(|client| client.get(url).send())
-        .is_ok_and(|response| response.status().as_u16() < 500)
+        .is_ok_and(|response| {
+            let status = response.status();
+            // The model answers 2xx, or 401/403 when its gate wants a token; a 404 is some other server.
+            status.is_success() || matches!(status.as_u16(), 401 | 403)
+        })
 }
 
 struct Child_ {
@@ -159,6 +220,8 @@ pub struct HostMachine {
     night_admin: Option<Vec<OsString>>,
     /// Optional explicit path to `ragon` (Night Shift template queue writer).
     ragon_bin: Option<PathBuf>,
+    /// The `systemctl` program of the benchmark probe.
+    systemctl: PathBuf,
     codex_home: PathBuf,
     children: Vec<Child_>,
 }
@@ -176,9 +239,16 @@ impl HostMachine {
             run_one,
             night_admin: None,
             ragon_bin: None,
+            systemctl: PathBuf::from("systemctl"),
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
         }
+    }
+
+    /// Names the `systemctl` program of the benchmark probe (tests).
+    pub fn with_systemctl(mut self, path: PathBuf) -> Self {
+        self.systemctl = path;
+        self
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
@@ -348,7 +418,9 @@ impl HostMachine {
         if let Some(best_of) = sidecar.best_of {
             cmd.args(["--best-of", &best_of.to_string()]);
         }
-        cmd.arg(&file.prompt)
+        // `--` ends the options: a prompt that starts with a dash (`--test=<cmd>`) is the task, never an option.
+        cmd.arg("--")
+            .arg(&file.prompt)
             .current_dir(repo)
             .env("CODEX_HOME", &self.codex_home)
             .env("HOME", &self.home)
@@ -476,7 +548,7 @@ impl Machine for HostMachine {
     }
 
     fn benchmark(&self) -> Option<String> {
-        benchmark_reason(&self.night_dir, &self.home)
+        benchmark_reason_with(&self.night_dir, &self.home, &self.systemctl)
     }
 
     fn model_up(&self) -> bool {
@@ -534,4 +606,20 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
 #[cfg(not(unix))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
+}
+
+#[cfg(all(test, unix))]
+mod tests_systemd {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn non_linux_policy_does_not_invoke_systemctl() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("systemctl");
+        std::fs::write(&probe, "#!/bin/sh\ntouch \"$HOME/called\"\nexit 1\n").unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(systemd_benchmark_reason(dir.path(), &probe, false), None);
+        assert!(!dir.path().join("called").exists());
+    }
 }

@@ -146,6 +146,7 @@ fn finished(run: &str, automation: &str, at: i64, findings: bool) -> RunRecord {
     record.state = ragon_automations::RunState::Done;
     record.ended_at_ms = Some(at + 1000);
     record.findings = findings;
+    record.report_eligible = true;
     record.final_message = Some("found something".to_string());
     record
 }
@@ -829,4 +830,236 @@ fn hostile_night_task_json_never_reaches_git() {
     let branches = git_cmd(&repo, &["branch", "--list"]);
     assert!(branches.contains("develop") && branches.contains(&default_branch), "{branches}");
     assert!(!out_file.exists(), "a hostile base never reaches git");
+}
+
+// Red-team pass 2 regressions (w2-x-ad): D4 airgapped cursor, D11 bounded report
+
+/// A5: while `/airgapped` is on, reports are empty and the cursor does not advance; the runs of the airgapped
+/// period must not reach the bridges when it is lifted.
+#[test]
+fn a5_airgapped_period_results_are_not_pushed_after_it_ends() {
+    let rig = rig();
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("leak")).status, 201);
+    rig.airgapped.store(true, Ordering::SeqCst);
+    let mut rec = RunRecord::starting("leak-run-1", "leak", NOW, NOW, Some("box-a".into()));
+    rec.state = ragon_automations::RunState::Done;
+    rec.findings = true;
+    rec.final_message = Some("local-only secret: sk-test-123".into());
+    rec.ended_at_ms = Some(NOW + 1000);
+    rig.store.save_run(&rec).unwrap();
+    let during = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    assert_eq!(during.body["reports"].as_array().map(Vec::len), Some(0));
+    rig.airgapped.store(false, Ordering::SeqCst);
+    let after = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    let leaked = after.body["reports"].as_array().map(|r| r.iter().any(|x| x["final_message"].as_str().is_some_and(|m| m.contains("sk-test-123")))).unwrap_or(false);
+    assert!(!leaked, "a result produced under /airgapped on was handed to the bridges after airgapped went off");
+}
+
+/// A6: a report pushed to a bridge is bounded in size.
+#[test]
+fn a6_report_payload_is_bounded() {
+    let rig = rig();
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("big")).status, 201);
+    let mut rec = RunRecord::starting("big-run-1", "big", NOW, NOW, Some("box-a".into()));
+    rec.state = ragon_automations::RunState::Done;
+    rec.findings = true;
+    rec.report_eligible = true;
+    rec.final_message = Some("A".repeat(3_000_000));
+    rec.error = Some("B".repeat(3_000_000));
+    rec.ended_at_ms = Some(NOW + 1000);
+    rig.store.save_run(&rec).unwrap();
+    let r = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    assert_eq!(r.body["reports"].as_array().unwrap().len(), 1);
+    let size = r.body.to_string().len();
+    assert!(size < 200_000, "one report is {size} bytes");
+}
+
+
+/// A local completion between ticks remains local even when a bridge polls from the beginning.
+#[test]
+fn a5b_results_finished_in_an_airgapped_period_stay_local_without_any_poll_in_it() {
+    let rig = rig();
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("leak2")).status, 201);
+    rig.airgapped.store(true, Ordering::SeqCst);
+    let mut rec = RunRecord::starting("leak2-run-1", "leak2", NOW, NOW, Some("box-a".into()));
+    rec.state = ragon_automations::RunState::Done;
+    rec.findings = true;
+    rec.final_message = Some("local-only secret".into());
+    rec.ended_at_ms = Some(NOW + 1000);
+    rig.store.save_run(&rec).unwrap();
+    rig.airgapped.store(false, Ordering::SeqCst);
+    let after = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    assert_eq!(after.body["reports"].as_array().map(Vec::len), Some(0), "{:?}", after.body);
+    // A run that finishes after the period is reported.
+    let mut later = RunRecord::starting("leak2-run-2", "leak2", NOW + 5000, NOW + 5000, Some("box-a".into()));
+    later.state = ragon_automations::RunState::Failed;
+    later.findings = true;
+    later.report_eligible = true;
+    later.error = Some("boom".into());
+    later.ended_at_ms = Some(NOW + 6000);
+    rig.store.save_run(&later).unwrap();
+    let again = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    assert_eq!(again.body["reports"].as_array().map(Vec::len), Some(1), "{:?}", again.body);
+}
+
+#[test]
+fn legacy_and_failed_result_writes_cannot_deliver_after_restart() {
+    let mut rig = rig();
+    let id = "daily-check";
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone(id)).status, 201);
+    let record = finished("old", id, NOW, true);
+    rig.store.save_run(&record).unwrap();
+    let mut legacy = serde_json::to_value(&record).unwrap();
+    legacy.as_object_mut().unwrap().remove("report_eligible");
+    std::fs::write(rig.store.run_record_path(id, "old"), legacy.to_string()).unwrap();
+
+    // A corrupt legacy floor cannot confer affirmative evidence of eligibility.
+    let floor = rig.store.sidecars_root().join("airgapped-floor.json");
+    std::fs::write(&floor, "partial").unwrap();
+    // Force atomic replacement of a second result to fail.
+    std::fs::create_dir(rig.store.run_record_path(id, "failed-write")).unwrap();
+    assert!(rig.store.save_run(&finished("failed-write", id, NOW + 1, true)).is_err());
+
+    let restart = || Api::new(AutomationStore::new(rig._dir.path()), "box-a",
+        Arc::new(Control::default()), Arc::new(|| {}), Arc::new(|| false));
+    rig.api = restart();
+    let reports = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert_eq!(reports.status, 200);
+    assert_eq!(reports.body["reports"], json!([]));
+    assert!(!rig.store.load_run(id, "old").unwrap().report_eligible);
+    assert!(rig.store.load_run(id, "failed-write").is_err());
+    // An unreadable old floor and a later inbox action must not reclassify the legacy run.
+    std::fs::remove_file(&floor).unwrap();
+    std::fs::create_dir(&floor).unwrap();
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/old/read", &[], Value::Null).status, 200);
+    rig.api = restart();
+    assert_eq!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"], json!([]));
+}
+
+#[test]
+fn report_overflow_or_invalid_policy_returns_no_batch() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    let record = finished("check", id, NOW, true);
+    rig.store.save_run(&record).unwrap();
+    let path = rig.store.run_record_path(id, "check");
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(8 * 1024 * 1024 + 1).unwrap();
+    let reports = || call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    let response = reports();
+    assert_eq!(response.status, 503);
+    assert!(response.body.get("reports").is_none());
+    drop(file);
+    rig.store.save_run(&record).unwrap();
+    let sidecar = rig.store.sidecar_toml_path(id);
+    std::fs::write(&sidecar, "notify = 'private-policy-text'").unwrap();
+    let response = reports();
+    assert!(response.status >= 400);
+    assert!(response.body.get("reports").is_none());
+    assert!(!response.body.to_string().contains("private-policy-text"));
+    std::fs::write(sidecar, "notify = \"always\"").unwrap();
+    assert_eq!(reports().body["reports"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn oversized_bridge_batch_cannot_deliver_a_partial_response() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    for n in 0..96 {
+        let mut record = finished(&format!("result-{n}"), id, NOW + n, true);
+        record.final_message = Some("A".repeat(4_000));
+        rig.store.save_run(&record).unwrap();
+    }
+    let response = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert_eq!(response.status, 503);
+    assert!(response.body.get("reports").is_none());
+    assert!(response.body.get("latest").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_run_directory_cannot_redirect_a_result_write_or_bridge_read() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    let record = finished("check", id, NOW, true);
+    rig.store.save_run(&record).unwrap();
+    let runs = rig.store.runs_dir(id);
+    let other = tempfile::tempdir().unwrap();
+    let moved = other.path().join("runs");
+    std::fs::rename(&runs, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &runs).unwrap();
+    assert!(rig.store.save_run(&finished("redirected", id, NOW + 1, true)).is_err());
+    assert!(!moved.join("redirected.json").exists());
+    let response = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert!(response.status >= 400);
+    assert!(response.body.get("reports").is_none());
+}
+
+#[test]
+fn airgap_enabled_during_selection_suppresses_the_whole_batch() {
+    let mut rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    rig.store.save_run(&finished("check", id, NOW, true)).unwrap();
+    let sampled = AtomicBool::new(false);
+    rig.api = Api::new(rig.store.clone(), "box-a", rig.control.clone(),
+        Arc::new(|| {}), Arc::new(move || sampled.swap(true, Ordering::SeqCst)));
+    let response = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert_eq!(response.body, json!({ "reports": [], "latest": 0, "airgapped": true }));
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_action_cannot_turn_a_linked_record_into_an_eligible_result() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    rig.store.save_run(&finished("check", id, NOW, true)).unwrap();
+    let path = rig.store.run_record_path(id, "check");
+    let other = tempfile::tempdir().unwrap();
+    let target = other.path().join("foreign.json");
+    std::fs::rename(&path, &target).unwrap();
+    let original = std::fs::read(&target).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let response = call(&rig, "POST", "/api/automations/runs/check/read", &[], Value::Null);
+    assert!(response.status >= 400);
+    assert!(path.is_symlink());
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+    assert_eq!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"], json!([]));
+}
+
+#[test]
+fn oversized_terminal_write_preserves_the_previous_record_and_removes_its_temp() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    let initial = RunRecord::starting("check", id, NOW, NOW, None);
+    rig.store.save_run(&initial).unwrap();
+    let mut result = finished("check", id, NOW, true);
+    result.final_message = Some("x".repeat(8 * 1024 * 1024));
+    assert!(rig.store.save_run(&result).is_err());
+    assert_eq!(rig.store.load_run(id, "check").unwrap(), initial);
+    assert_eq!(std::fs::read_dir(rig.store.runs_dir(id)).unwrap().count(), 1);
+    assert_eq!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"], json!([]));
+}
+
+#[test]
+fn deleted_and_foreign_runs_do_not_block_local_reports() {
+    let rig = rig();
+    for id in ["deleted", "foreign", "local"] {
+        call(&rig, "POST", "/api/automations", &[], standalone(id));
+        let mut record = finished(&format!("run-{id}"), id, NOW, true);
+        if id == "foreign" { record.machine = Some("box-b".to_owned()); }
+        rig.store.save_run(&record).unwrap();
+    }
+    std::fs::remove_file(rig.store.automation_toml_path("deleted")).unwrap();
+    std::fs::write(rig.store.sidecar_toml_path("foreign"), "notify = [").unwrap();
+    let response = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert_eq!(response.status, 200);
+    let reports = response.body["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["run_id"], "run-local");
 }

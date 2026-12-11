@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ragon_automations::{
     AutomationFile, AutomationKind, AutomationStatus, AutomationStore, LoadedAutomation, NightRole, Result, RunRecord, RunState, SchedulerState,
@@ -27,8 +27,15 @@ pub const ON_TIME_GRACE_MS: i64 = 2 * 60_000;
 pub const MAX_SLEEP_MS: i64 = 10_000;
 /// Skips in a row that raise one inbox item (§4.5).
 pub const SKIP_STREAK: usize = 3;
+/// A clock this far ahead of the last tick, or of what `scheduler.json` holds, is a clock step
+/// (an RTC fault, a bad NTP step), never a real tick.
+pub const CLOCK_STEP_TOLERANCE_MS: i64 = 5 * 60_000;
+/// Missed times of one automation written as one record each in one tick; older ones get one summary record.
+pub const MAX_MISSED_RECORDS: usize = 100;
 
 pub const REASON_BENCHMARK: &str = "benchmark running";
+/// A "run now" is refused while a benchmark holds the machine; it is never caught up later.
+pub const REASON_BENCHMARK_MANUAL: &str = "benchmark running: run now refused";
 pub const REASON_BUSY: &str = "node busy";
 pub const REASON_MODEL_DOWN: &str = "model down";
 pub const REASON_STILL_RUNNING: &str = "the previous run is still running";
@@ -168,6 +175,7 @@ pub struct TickReport {
 pub struct Scheduler {
     store: AutomationStore,
     settings: Settings,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
     booted: bool,
     last_tick_ms: Option<i64>,
     /// Per automation, the time from which due times are looked for next.
@@ -181,7 +189,11 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(store: AutomationStore, settings: Settings) -> Self {
-        Self { store, settings, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new() }
+        Self::with_airgapped(store, settings, Arc::new(|| ragon_airgapped::resolve(&[]).level == ragon_airgapped::Level::On))
+    }
+
+    pub fn with_airgapped(store: AutomationStore, settings: Settings, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        Self { store, settings, airgapped, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new() }
     }
 
     pub fn store(&self) -> &AutomationStore {
@@ -219,6 +231,8 @@ impl Scheduler {
             let ours = record.machine.as_deref().is_none_or(|machine_name| machine_name == self.settings.machine);
             if in_flight && ours && !machine.run_alive(&record) {
                 record.state = RunState::Failed;
+                // Recovery cannot establish the airgap at the time the runner stopped.
+                record.report_eligible = false;
                 record.error = Some(REASON_INTERRUPTED.to_string());
                 record.ended_at_ms = Some(now_ms);
                 self.store.save_run(&record)?;
@@ -256,8 +270,32 @@ impl Scheduler {
         if !self.booted {
             self.boot(machine, now_ms, &mut report)?;
         }
-        let state = self.store.load_scheduler_state().unwrap_or_default();
-        let prev_tick = self.last_tick_ms.or(state.last_tick_ms).unwrap_or(now_ms);
+        let state = match self.store.load_scheduler_state() {
+            Ok(state) => state,
+            Err(err) => {
+                // An unreadable state must not forget the off period: fall back to the newest run record.
+                report.errors.push(format!("scheduler.json unreadable: {err}"));
+                let newest = self
+                    .store
+                    .list_runs(None, None)
+                    .unwrap_or_default()
+                    .iter()
+                    .flat_map(|record| [Some(record.scheduled_at_ms), record.started_at_ms, record.ended_at_ms])
+                    .flatten()
+                    .max();
+                ragon_automations::SchedulerState { last_tick_ms: newest, next_due_ms: BTreeMap::new() }
+            }
+        };
+        let mut prev_tick = self.last_tick_ms.or(state.last_tick_ms).unwrap_or(now_ms);
+        if prev_tick > now_ms + CLOCK_STEP_TOLERANCE_MS {
+            // A tick stamped in the future (clock fault): trusting it would ratchet every automation off
+            // until real time caught up, and `scheduler.json` would carry it across a restart.
+            report.errors.push(format!("clock stepped back by {} min: the last tick is ahead of now", (prev_tick - now_ms) / 60_000));
+            prev_tick = now_ms;
+            for armed in self.armed.values_mut() {
+                *armed = (*armed).min(now_ms);
+            }
+        }
         let loaded = self.store.list()?;
         let by_id: HashMap<&str, &LoadedAutomation> = loaded.iter().map(|automation| (automation.id.as_str(), automation)).collect();
 
@@ -381,7 +419,12 @@ impl Scheduler {
             return Ok(());
         }
 
-        for time in older {
+        // Bounded catch-up: one record per older time only for the newest MAX_MISSED_RECORDS, one summary for the rest.
+        let keep_from = older.len().saturating_sub(MAX_MISSED_RECORDS - 1);
+        if keep_from > 0 {
+            self.record_missed_summary(&automation.id, older[0], keep_from, now_ms, report)?;
+        }
+        for time in &older[keep_from..] {
             self.record_missed(&automation.id, *time, now_ms, report)?;
         }
         let window_ms = self.catch_up_window_ms(automation, file, anchor_ms, latest);
@@ -437,10 +480,13 @@ impl Scheduler {
         let Some(&latest) = times.iter().next_back() else { return Ok(()) };
         let window = self.catch_up_window_ms(automation, file, anchor_ms, latest);
         let wanted = Self::catch_up_wanted(automation);
-        for time in &times {
-            if *time != latest {
-                self.record_missed(&automation.id, *time, now_ms, report)?;
-            }
+        let older: Vec<i64> = times.iter().copied().filter(|time| *time != latest).collect();
+        let keep_from = older.len().saturating_sub(MAX_MISSED_RECORDS - 1);
+        if keep_from > 0 {
+            self.record_missed_summary(&automation.id, older[0], keep_from, now_ms, report)?;
+        }
+        for time in &older[keep_from..] {
+            self.record_missed(&automation.id, *time, now_ms, report)?;
         }
         if !wanted || now_ms - latest > window {
             self.record_missed(&automation.id, latest, now_ms, report)?;
@@ -462,6 +508,21 @@ impl Scheduler {
         Ok(())
     }
 
+    /// One record for `count` missed times starting at `first_ms`, so a long off period cannot flood the store.
+    fn record_missed_summary(&mut self, id: &str, first_ms: i64, count: usize, now_ms: i64, report: &mut TickReport) -> Result<()> {
+        let mut record = RunRecord::missed(make_run_id(now_ms), id, first_ms, now_ms, Some(self.settings.machine.clone()));
+        record.error = Some(format!("{count} earlier times missed while off, not listed one by one"));
+        self.store.save_run(&record)?;
+        self.seen.insert((id.to_string(), first_ms));
+        report.missed += 1;
+        Ok(())
+    }
+
+    fn save_result(&self, mut record: RunRecord) -> Result<()> {
+        record.report_eligible = !(self.airgapped)();
+        self.store.save_run(&record)
+    }
+
     /// Writes a skipped record (archived) and, on the third skip in a row, raises one inbox item.
     fn record_skip(&mut self, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64, reason: &str, run_id: Option<String>, report: &mut TickReport) -> Result<()> {
         let id = automation.id.as_str();
@@ -471,7 +532,7 @@ impl Scheduler {
             record.archived = false;
             record.error = Some(format!("skipped {SKIP_STREAK} times in a row; the last reason: {reason}"));
         }
-        self.store.save_run(&record)?;
+        self.save_result(record)?;
         if deferred {
             self.deferred.entry(id.to_string()).or_default().insert(scheduled_ms);
         } else {
@@ -507,8 +568,8 @@ impl Scheduler {
         if heartbeat && machine.automation_running(&automation.id) {
             return Decision::Skip(REASON_STILL_RUNNING.to_string());
         }
-        if !pending.manual && machine.benchmark().is_some() {
-            return Decision::Skip(REASON_BENCHMARK.to_string());
+        if machine.benchmark().is_some() {
+            return Decision::Skip(if pending.manual { REASON_BENCHMARK_MANUAL } else { REASON_BENCHMARK }.to_string());
         }
         // A Night Shift template only queues a task into `night/tasks/`; it runs no model turn and
         // completes synchronously before `night-shift` claims the night runner slot (§4.8).
@@ -541,11 +602,18 @@ impl Scheduler {
         let queue = std::mem::take(&mut self.queue);
         let mut keep: Vec<Pending> = Vec::new();
         for mut pending in queue {
-            let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else { continue };
-            if automation.sidecar.node.as_deref().is_some_and(|node| node != self.settings.machine) {
+            let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else {
+                self.drop_manual(&pending, now_ms, "the automation no longer exists")?;
+                continue;
+            };
+            if let Some(node) = automation.sidecar.node.as_deref().filter(|node| *node != self.settings.machine) {
+                self.drop_manual(&pending, now_ms, &format!("owned by {node}"))?;
                 continue;
             }
-            let Some(file) = automation.file.as_ref().filter(|_| automation.is_valid()) else { continue };
+            let Some(file) = automation.file.as_ref().filter(|_| automation.is_valid()) else {
+                self.drop_manual(&pending, now_ms, "invalid automation file")?;
+                continue;
+            };
             if !pending.manual && file.status != AutomationStatus::Active {
                 continue;
             }
@@ -568,6 +636,14 @@ impl Scheduler {
         Ok(())
     }
 
+    /// A manual run the API accepted under a run id must leave a record even when it is never started.
+    fn drop_manual(&mut self, pending: &Pending, now_ms: i64, reason: &str) -> Result<()> {
+        let (true, Some(run_id)) = (pending.manual, pending.run_id.as_ref()) else { return Ok(()) };
+        let record = RunRecord::skipped(run_id.clone(), pending.automation_id.clone(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()), reason);
+        self.save_result(record)?;
+        Ok(())
+    }
+
     fn start(&mut self, machine: &mut dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64, report: &mut TickReport) -> Result<()> {
         let run_id = pending.run_id.clone().unwrap_or_else(|| make_run_id(now_ms));
         let mut record = RunRecord::starting(run_id.clone(), automation.id.clone(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()));
@@ -579,7 +655,7 @@ impl Scheduler {
             record.archived = false;
             record.error = Some(reason);
             record.ended_at_ms = Some(now_ms);
-            self.store.save_run(&record)?;
+            self.save_result(record)?;
         }
         report.started.push(run_id);
         Ok(())

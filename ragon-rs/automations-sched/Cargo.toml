@@ -23,6 +23,7 @@ name = "ragon-automations-serve"
 path = "src/main.rs"
 
 [dependencies]
+ragon-airgapped = { path = "../airgapped" }
 iana-time-zone = "0.1.64"
 ragon-automations = { path = "../automations" }
 ragon-safegit = { path = "../safegit" }

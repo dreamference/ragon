@@ -641,3 +641,114 @@ fn night_templates_fire_ahead_of_night_shift_window_on_same_tick() {
     assert_eq!(machine.order, vec!["r999999999999".to_string(), "night-shift".to_string()]);
     assert_eq!(machine.night_running, 1);
 }
+
+// Red-team pass 2 regressions (w2-x-ad: D1 clock step, D6 bounded catch-up, D7 manual gate, D8 corrupt state, D9 vanished manual run).
+
+/// S1: one tick with a clock far in the future (RTC fault, bad NTP step) then the clock is corrected.
+#[test]
+fn s1_future_clock_tick_does_not_ratchet_the_scheduler_off() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + 400 * 24 * HOUR); // clock jumps a year ahead
+    let before = rig.machine.started.len();
+    rig.machine.running = 0;
+    for h in 1..=6 {
+        rig.machine.running = 0;
+        rig.tick(T0 + 2 * 24 * HOUR + h * HOUR + MIN); // clock corrected
+    }
+    let recorded = rig.records().iter().filter(|r| r.scheduled_at_ms > T0 + 2 * 24 * HOUR && r.scheduled_at_ms < T0 + 3 * 24 * HOUR).count();
+    assert!(rig.machine.started.len() > before && recorded > 0, "six due hours after the clock was corrected produced no run and no record");
+}
+
+/// S2: scheduler.json corrupt at restart: the off time is neither run nor recorded.
+#[test]
+fn s2_corrupt_scheduler_state_does_not_lose_the_missed_times_silently() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    std::fs::write(rig.store.scheduler_state_path(), b"{ not json").unwrap();
+    let mut again = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    let mut machine = Fake::new();
+    let report = again.tick(&mut machine, &rig.control, T0 + 5 * HOUR + 30 * MIN).unwrap();
+    assert!(!machine.started.is_empty() || report.missed > 0 || !report.errors.is_empty(), "5 due times vanished with no record and no error");
+}
+
+/// S3: a manual run during a benchmark.
+#[test]
+fn s3_manual_run_respects_the_benchmark_gate() {
+    let mut rig = rig(HOURLY);
+    rig.machine.benchmark = Some("ragon-swe-night".into());
+    rig.control.request_run("watch", "manual-1");
+    rig.tick(T0 + 10 * MIN);
+    assert!(rig.machine.started.is_empty(), "a run now started while a benchmark held the GPU");
+}
+
+/// S7: a MINUTELY cron left off for 30 days: how many records does the next tick write, and how long does it take?
+#[test]
+fn s7_minutely_cron_offline_month_is_bounded() {
+    let mut rig = rig("RRULE:FREQ=MINUTELY;INTERVAL=1");
+    rig.tick(T0 + MIN / 2);
+    let t = std::time::Instant::now();
+    let report = rig.tick(T0 + 30 * 24 * HOUR);
+    let n = rig.records().len();
+    assert!(n <= 2_000 && t.elapsed().as_secs() < 20, "{} missed records written in {:?} (report.missed {})", n, t.elapsed(), report.missed);
+}
+
+/// S11: a run requested for an automation another machine owns leaves a record.
+#[test]
+fn s11_foreign_manual_run_leaves_a_record() {
+    let sidecar = Sidecar { node: Some("box-b".into()), ..Sidecar::default() };
+    let mut rig = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(sidecar));
+    rig.control.request_run("watch", "manual-8");
+    rig.tick(T0 + 10 * MIN);
+    assert!(rig.machine.started.is_empty());
+    assert!(rig.store.find_run("manual-8").is_ok(), "accepted run manual-8 vanished");
+}
+
+
+/// D7: a "run now" during a benchmark is refused with its own reason, and the refusal is never caught up as a
+/// scheduled time, not even after a restart.
+#[test]
+fn a_refused_run_now_is_not_caught_up_after_the_benchmark_or_a_restart() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("ragon-swe-night".into());
+    rig.control.request_run("watch", "manual-5");
+    rig.tick(T0 + 20 * MIN);
+    let refused = rig.store.find_run("manual-5").unwrap();
+    assert_eq!(refused.state, RunState::Skipped);
+    assert_eq!(refused.skip_reason.as_deref(), Some(ragon_automations_sched::engine::REASON_BENCHMARK_MANUAL));
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 30 * MIN);
+    assert!(rig.machine.started.is_empty(), "the refused run now was started after the benchmark");
+}
+
+/// D6: a long off period writes at most MAX_MISSED_RECORDS + 1 records per automation, one of them a summary.
+#[test]
+fn a_long_off_period_is_summarised_in_one_record() {
+    let mut rig = rig("RRULE:FREQ=MINUTELY;INTERVAL=1");
+    rig.tick(T0 + MIN / 2);
+    rig.tick(T0 + 3 * 24 * HOUR);
+    let records = rig.records();
+    assert!(records.len() <= ragon_automations_sched::engine::MAX_MISSED_RECORDS + 2, "{} records", records.len());
+    assert!(records.iter().any(|record| record.error.as_deref().is_some_and(|text| text.contains("earlier times missed"))));
+}
+
+#[test]
+fn skipped_results_keep_the_completion_policy_after_restart() {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    let mut rig = rig(HOURLY);
+    let on = Arc::new(AtomicBool::new(true));
+    let probe = on.clone();
+    rig.scheduler = Scheduler::with_airgapped(rig.store.clone(), Settings::new("box-a", "UTC"),
+        Arc::new(move || probe.load(Ordering::SeqCst)));
+    rig.machine.benchmark = Some("busy".to_string());
+    rig.control.request_run("watch", "private-skip");
+    rig.tick(T0);
+    on.store(false, Ordering::SeqCst);
+    rig.control.request_run("watch", "public-skip");
+    rig.tick(T0 + MIN);
+    let reopened = AutomationStore::new(rig.store.codex_home());
+    assert!(!reopened.load_run("watch", "private-skip").unwrap().report_eligible);
+    assert!(reopened.load_run("watch", "public-skip").unwrap().report_eligible);
+}

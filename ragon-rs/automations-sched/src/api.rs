@@ -26,6 +26,8 @@ pub const MAX_ACTIVE_STANDALONE: usize = 50;
 pub const MAX_ACTIVE_HEARTBEATS: usize = 20;
 /// The character cap of a report text (§4.7, the same as the morning report).
 pub const REPORT_CHARS: usize = 3_500;
+/// A report's `final_message`, `error` and `summary` are each cut at this many characters.
+pub const REPORT_FIELD_CHARS: usize = 4_000;
 const ROUTE: &str = "/api/automations";
 const SNAPSHOTS_REF_PREFIX: &str = "refs/ragon/snapshots";
 const DIFF_LIMIT_BYTES: usize = 512 * 1024;
@@ -827,6 +829,7 @@ impl Api {
             sandbox: Some("workspace-write".to_owned()),
             approval_policy: Some("never".to_owned()),
             findings,
+            report_eligible: false,
             read: false,
             archived: !findings || dropped,
             pinned: false,
@@ -1394,36 +1397,45 @@ impl Api {
         text.chars().take(REPORT_CHARS).collect()
     }
 
+    /// One free-text field of a report, cut to [`REPORT_FIELD_CHARS`] so a report stays small for every bridge.
+    fn bounded_field(text: &str) -> String {
+        if text.chars().count() <= REPORT_FIELD_CHARS {
+            return text.to_string();
+        }
+        let mut cut: String = text.chars().take(REPORT_FIELD_CHARS).collect();
+        cut.push_str("\u{2026}(truncated)");
+        cut
+    }
+
     /// Runs worth a push to the bridges after `?after=<ms>` (§4.7): findings, or all, or none, as
     /// each automation's `notify` says, and the inbox item of three skips. None at `/airgapped on`.
     fn reports(&self, query: &HashMap<String, String>) -> ApiResponse {
         let after = query.get("after").and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+        let held = || reply(200, json!({ "reports": [], "latest": after, "airgapped": true }));
         if (self.airgapped)() {
-            return reply(200, json!({ "reports": [], "latest": after, "airgapped": true }));
+            return held();
         }
-        let (mut runs, automations) = match (self.store.list_runs(None, Some(after)), self.store.list()) {
-            (Ok(runs), Ok(automations)) => (runs, automations),
-            (Err(err), _) | (_, Err(err)) => return from_store(&err),
+        let Ok(inputs) = self.store.report_inputs(after, &self.machine) else {
+            // Parser errors can contain private text from the store.
+            return error(503, "automation report inputs could not be verified");
         };
+        let mut runs = inputs.runs;
         runs.sort_by(|a, b| (Self::stamp(a), &a.run_id).cmp(&(Self::stamp(b), &b.run_id)));
         let mut latest = after;
         let mut reports = Vec::new();
+        let mut report_bytes = 0;
         for record in runs {
-            let finished = matches!(record.state, RunState::Done | RunState::Failed | RunState::TimedOut | RunState::NeedsApproval | RunState::Skipped);
-            if !finished {
+            if !record.report_eligible {
+                latest = latest.max(Self::stamp(&record));
                 continue;
             }
-            if record.automation_id == "night-shift" || record.night_task_id.is_some() {
-                continue;
-            }
-            let Some(automation) = automations.iter().find(|automation| automation.id == record.automation_id) else { continue };
-            if automation.sidecar.is_night()
-                || automation.sidecar.node.as_deref().is_some_and(|node| node != self.machine)
-                || record.machine.as_deref().is_some_and(|machine| machine != self.machine)
+            let Some((file, sidecar)) = inputs.automations.get(&record.automation_id) else { continue };
+            if sidecar.is_night()
+                || sidecar.node.as_deref().is_some_and(|node| node != self.machine)
             {
                 continue;
             }
-            let wanted = match automation.sidecar.effective_notify() {
+            let wanted = match sidecar.effective_notify() {
                 NotifyPolicy::Never => false,
                 NotifyPolicy::Always => record.state != RunState::Skipped || !record.archived,
                 NotifyPolicy::Findings => {
@@ -1433,28 +1445,36 @@ impl Api {
             };
             latest = latest.max(Self::stamp(&record));
             if wanted {
-                let display_name = automation.file.as_ref().map(|file| file.name.clone()).filter(|name| !name.is_empty()).unwrap_or(record.automation_id.clone());
-                let project = Self::project_names(&automation.file.as_ref().map(|f| f.cwds.clone()).unwrap_or_default());
+                let display_name = if file.name.is_empty() { &record.automation_id } else { &file.name };
+                let project = Self::bounded_field(&Self::project_names(&file.cwds));
                 let summary = Self::report_summary(&record);
                 let link = format!("ragon://automations/{}", record.run_id);
                 let stamp = Self::stamp(&record);
-                reports.push(json!({
+                let item = json!({
                     "run_id": record.run_id,
                     "automation_id": record.automation_id,
-                    "name": automation.file.as_ref().map(|file| file.name.clone()),
+                    "name": Self::bounded_field(&file.name),
                     "state": record.state,
                     "findings": record.findings,
-                    "final_message": record.final_message,
-                    "error": record.error,
-                    "skip_reason": record.skip_reason,
+                    "final_message": record.final_message.as_deref().map(Self::bounded_field),
+                    "error": record.error.as_deref().map(Self::bounded_field),
+                    "skip_reason": record.skip_reason.as_deref().map(Self::bounded_field),
                     "ended_at_ms": record.ended_at_ms,
                     "project": project,
-                    "summary": summary,
+                    "summary": Self::bounded_field(&summary),
                     "link": link,
-                    "text": Self::format_report_text(&display_name, &project, &summary, &link),
+                    "text": Self::format_report_text(display_name, &project, &summary, &link),
                     "stamp_ms": stamp,
-                }));
+                });
+                report_bytes += item.to_string().len() + 1;
+                if report_bytes > 1024 * 1024 {
+                    return error(503, "automation report batch exceeds the byte limit");
+                }
+                reports.push(item);
             }
+        }
+        if (self.airgapped)() {
+            return held();
         }
         reply(200, json!({ "reports": reports, "latest": latest }))
     }

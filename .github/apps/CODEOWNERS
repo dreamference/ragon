@@ -71,6 +71,7 @@
 # Agent
 /ragon-rs/                                       @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
+/ragon-rs/automations/src/result_store.rs        @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent
 /ragon-rs/desk/src/undo/workspace.rs              @dreamference/agent
