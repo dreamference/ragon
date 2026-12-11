@@ -163,17 +163,25 @@ fn stage_private(path: &Path, text: &str) -> std::io::Result<PathBuf> {
         private_dir(parent)?;
     }
     let staging = path.with_extension(format!("tmp-{}-{}", std::process::id(), random_hex(4)));
+    write_new_private(&staging, text)?;
+    Ok(staging)
+}
+
+fn write_new_private(staging: &Path, text: &str) -> std::io::Result<()> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
     use std::io::Write;
-    let mut file = options.open(&staging)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    Ok(staging)
+    let mut file = options.open(staging)?;
+    let result = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+    if result.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(staging);
+    }
+    result
 }
 
 /// The owner token, created on first use. Callers creating it at once all get the first one
@@ -541,6 +549,22 @@ pub fn device_cookie<'a>(state: &Path, header: Option<&'a str>) -> Option<(&'a s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_staging_collision_preserves_the_existing_file() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("stage");
+        std::fs::write(&path, "original").unwrap();
+        assert_eq!(write_new_private(&path, "replacement").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+        #[cfg(unix)]
+        {
+            let link = home.path().join("stage-link");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(write_new_private(&link, "replacement").is_err());
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+        }
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-web-auth-{tag}-{}", std::process::id()));

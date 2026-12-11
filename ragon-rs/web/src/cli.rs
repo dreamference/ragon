@@ -40,10 +40,11 @@ use crate::server;
 use crate::server::Config;
 use crate::server::DEFAULT_PORT;
 use crate::server::Server;
+use crate::public::{PublicOptions, PUBLIC_DIR, bind_public_deny, load_public_tls, parse_public_options, serve_public};
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] [--public <name> [--public-port N]] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] [--public <name> [--public-port N]] | ask [--port N] <question>";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -191,11 +192,21 @@ fn server_file(state: &Path) -> PathBuf {
     state.join("server.json")
 }
 
-/// Removes `server.json` at exit, when this process (`pid`) wrote it.
+/// The owner-token file is linked into place before serving and stays on the same inode
+/// across restarts. Serialize publication and compare-and-remove without a stale lock file.
+fn state_writer(state: &Path) -> std::io::Result<std::fs::File> {
+    let files = crate::public::InputDirectory::open(&state.canonicalize()?)?;
+    let guard = files.regular("token", false)?;
+    guard.try_lock()?;
+    Ok(guard)
+}
+
+/// Removes `server.json` only while its writer still owns the published record.
 fn remove_server_file_if_ours(state: &Path, pid: u32) {
-    let writer = std::fs::read_to_string(server_file(state))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    let Ok(_writer) = state_writer(state) else { return };
+    let writer = crate::public::InputDirectory::open(state).ok()
+        .and_then(|files| files.read("server.json", false, MAX_READY_BYTES).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| value.get("pid")?.as_u64());
     if writer == Some(u64::from(pid)) {
         let _ = std::fs::remove_file(server_file(state));
@@ -238,7 +249,18 @@ pub fn unit_text(ragon: &Path, lan: bool) -> String {
 
 /// The user unit's text; `--port` only when it is not the default, so the default unit is as it was.
 pub fn unit_text_on(ragon: &Path, lan: bool, port: u16) -> String {
+    unit_text_with(ragon, lan, port, None)
+}
+
+/// `unit_text_on` with the public listener's options (`--public <name>` and, off the default, `--public-port`).
+pub fn unit_text_with(ragon: &Path, lan: bool, port: u16, public: Option<&PublicOptions>) -> String {
+    unit_for_serve(ragon, lan, port, &public.map(PublicOptions::words).unwrap_or_default())
+}
+
+fn unit_for_serve(ragon: &Path, lan: bool, port: u16, words: &[String]) -> String {
     let lan = if lan { " --lan" } else { "" };
+    let public = words.iter().map(|word| format!(" {word}")).collect::<String>();
+    let lan = format!("{lan}{public}");
     let port = if port == DEFAULT_PORT { String::new() } else { format!(" --port {port}") };
     format!(
         "# Written by `ragon web start`; `ragon web stop` stops it.\n\
@@ -287,7 +309,18 @@ pub const LAUNCHD_LABEL: &str = "ai.dreamference.ragon-web";
 
 /// The launchd agent's property list: the same command as the user unit, restarted on failure.
 pub fn launchd_plist(ragon: &Path, lan: bool, port: u16, log: &Path) -> String {
+    launchd_plist_with(ragon, lan, port, None, log)
+}
+
+/// `launchd_plist` with the public listener's options.
+pub fn launchd_plist_with(ragon: &Path, lan: bool, port: u16, public: Option<&PublicOptions>, log: &Path) -> String {
+    plist_for_serve(ragon, lan, port, &public.map(PublicOptions::words).unwrap_or_default(), log)
+}
+
+fn plist_for_serve(ragon: &Path, lan: bool, port: u16, words: &[String], log: &Path) -> String {
     let lan = if lan { "\n        <string>--lan</string>" } else { "" };
+    let public: String = words.iter().map(|w| format!("\n        <string>{w}</string>")).collect();
+    let lan = format!("{lan}{public}");
     let port = if port == DEFAULT_PORT { String::new() } else { format!("\n        <string>--port</string>\n        <string>{port}</string>") };
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     format!(
@@ -363,7 +396,7 @@ fn stop_windows(state: &Path) -> Result<(), String> {
 
 /// Starts `ragon web serve` detached from this console, on Windows, after stopping one running.
 #[cfg(windows)]
-fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
+fn start_windows(environment: &Environment, lan: bool, port: u16, words: &[String]) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     /// `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW`.
     const FLAGS: u32 = 0x0000_0200 | 0x0000_0008 | 0x0800_0000;
@@ -383,6 +416,7 @@ fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), 
     if port != DEFAULT_PORT {
         command.args(["--port", &port.to_string()]);
     }
+    command.args(words);
     command
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(|err| err.to_string())?)
@@ -420,25 +454,25 @@ fn stop(state: &Path) -> i32 {
 
 /// Starts the server detached on Windows, which has no user unit.
 #[cfg(windows)]
-fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
-    start_windows(environment, lan, port)
+fn install_and_restart(environment: &Environment, lan: bool, port: u16, words: &[String]) -> Result<(), String> {
+    start_windows(environment, lan, port, words)
 }
 
 /// Writes the service definition and (re)starts it: a user unit on Linux, a launchd agent on macOS.
 #[cfg(not(windows))]
-fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
+fn install_and_restart(environment: &Environment, lan: bool, port: u16, words: &[String]) -> Result<(), String> {
     let macos = cfg!(target_os = "macos");
     let (path, text) = if macos {
         let log = environment.home.join("Library/Logs/ragon-web.log");
-        (launchd_plist_path(&environment.home), launchd_plist(&environment.ragon, lan, port, &log))
+        (launchd_plist_path(&environment.home), plist_for_serve(&environment.ragon, lan, port, words, &log))
     } else {
-        (environment.home.join(".config/systemd/user").join(UNIT_NAME), unit_text_on(&environment.ragon, lan, port))
+        (environment.home.join(".config/systemd/user").join(UNIT_NAME), unit_for_serve(&environment.ragon, lan, port, words))
     };
     let written = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| if macos { std::fs::create_dir_all(environment.home.join("Library/Logs")) } else { Ok(()) })
-        .and_then(|()| std::fs::write(&path, text));
+        .and_then(|()| if words.is_empty() { std::fs::write(&path, text) } else { replace_public_file(&path, &text) });
     if let Err(err) = written {
         return Err(format!("Could not write {}: {err}", path.display()));
     }
@@ -450,6 +484,14 @@ fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Resul
     } else {
         systemctl(&["daemon-reload"]).and_then(|()| systemctl(&["restart", UNIT_NAME]))
     }
+}
+
+/// Publish a complete managed configuration or readiness record, even on overlapping starts.
+fn replace_public_file(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| std::io::Error::other("missing parent"))?)?;
+    temp.write_all(text.as_bytes())?;
+    temp.persist(path)?;
+    Ok(())
 }
 
 /// Opens a URL in this machine's browser, without waiting for it.
@@ -483,7 +525,8 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn unexpected_argument(args: &[String]) -> Option<String> {
     let (command, rest) = args.split_first()?;
     let (switches, valued): (&[&str], &[&str]) = match command.as_str() {
-        "serve" | "start" => (&["--lan"], &["--port"]),
+        "serve" => (&["--lan"], &["--port", "--public", "--public-port", "--public-launch-id"]),
+        "start" => (&["--lan"], &["--port", "--public", "--public-port"]),
         "open" => (&["--no-browser", "--print-url"], &[]),
         "stop" | "status" | "pair" => (&[], &[]),
         "revoke" => return (rest.len() != 1 || rest[0].starts_with('-')).then(|| "Usage: ragon web revoke <device id or name>".to_string()),
@@ -621,6 +664,48 @@ fn https_urls(port: u16, lan: bool) -> Vec<String> {
 }
 
 async fn serve_command(args: &[String], environment: &Environment, runner_gate: RunnerGate) -> i32 {
+    let shutdown = async {
+        #[cfg(unix)]
+        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        // Windows' stand-in for SIGTERM: the console closing.
+        #[cfg(windows)]
+        let mut terminate = tokio::signal::windows::ctrl_close().ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => {}
+        }
+    };
+    serve_command_until(args, environment, runner_gate, shutdown, None).await
+}
+
+/// `ragon web serve <args>` stopping when `shutdown` resolves instead of on a signal: the same
+/// serving path (listeners, public listener, drain), so a test can drive a shutdown through it.
+/// `args` are the words after `serve`. `drain_hold` is a test seam: when given, the public task
+/// stays alive after its listener has stopped until the hold resolves, so a test can tell whether
+/// serve waits for the public drain (production passes none).
+pub async fn run_serve_until(
+    args: &[String],
+    environment: Environment,
+    runner_gate: RunnerGate,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    drain_hold: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> i32 {
+    let mut full = vec!["serve".to_string()];
+    full.extend(args.iter().cloned());
+    if let Some(problem) = unexpected_argument(&full) {
+        eprintln!("{problem}\n{USAGE}");
+        return 2;
+    }
+    serve_command_until(args, &environment, runner_gate, shutdown, drain_hold).await
+}
+
+async fn serve_command_until(
+    args: &[String],
+    environment: &Environment,
+    runner_gate: RunnerGate,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    drain_hold: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
         eprintln!(
@@ -635,6 +720,30 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             eprintln!("--port takes a port number");
             return 2;
         }
+    };
+    let public = match parse_public_options(args, port) {
+        Ok(public) => public,
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
+    let launch_id = flag_value(args, "--public-launch-id");
+    if let Some(id) = launch_id
+        && (public.is_none() || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        eprintln!("Invalid managed public launch ID.");
+        return 2;
+    }
+    let public_tls = match &public {
+        Some(_) => match load_public_tls(&environment.home.join(PUBLIC_DIR)) {
+            Ok(tls) => Some(tls),
+            Err(err) => {
+                eprintln!("The public certificate is not usable ({err}); not serving.");
+                return 1;
+            }
+        },
+        None => None,
     };
     let state = environment.state_dir();
     let config = Config {
@@ -661,7 +770,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         monitor_store: None,
         accounts_url: std::env::var("RAGON_ACCOUNTS_URL").ok(),
     };
-    let server = match Server::new(config.clone()) {
+    let server = match Server::for_launch(config.clone(), launch_id.map(str::to_owned)) {
         Ok(server) => server,
         Err(err) => {
             eprintln!("Could not prepare {}: {err}", state.display());
@@ -676,6 +785,17 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 1;
         }
     };
+    // The public listener binds before anything reports readiness: an occupied port fails startup.
+    let public_bound = match (&public, public_tls) {
+        (Some(options), Some(public_tls)) => match bind_public_deny(options, public_tls) {
+            Ok(bound) => Some(bound),
+            Err(err) => {
+                eprintln!("Could not listen on public port {}: {err}", options.port);
+                return 1;
+            }
+        },
+        _ => None,
+    };
     let tls = match crate::tls::load(&environment.home.join(crate::tls::TLS_DIR)) {
         Ok(tls) => tls,
         Err(err) => {
@@ -687,25 +807,22 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         .chain(config.lan_names.iter().map(|name| format!("http://{name}:{port}/")))
         .collect();
     let https_urls = if tls.is_some() { https_urls(port, lan) } else { Vec::new() };
-    let _ = auth::write_private(
-        &server_file(&state),
-        &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
-    );
+    let mut record = json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls });
+    if let Some(options) = &public {
+        record["public_port"] = json!(options.port);
+        record["public_name"] = json!(options.name);
+        record["launch_id"] = json!(launch_id);
+        if let Err(err) = state_writer(&state).and_then(|_guard| replace_public_file(&server_file(&state), &record.to_string())) {
+            eprintln!("Could not publish public listener state: {err}");
+            return 1;
+        }
+    } else {
+        let _ = state_writer(&state).and_then(|_guard| auth::write_private(&server_file(&state), &record.to_string()));
+    }
     eprintln!("Ragon web server on {}", urls.join(", "));
     if !https_urls.is_empty() {
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
-    let shutdown = async {
-        #[cfg(unix)]
-        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        // Windows' stand-in for SIGTERM: the console closing.
-        #[cfg(windows)]
-        let mut terminate = tokio::signal::windows::ctrl_close().ok();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => {}
-        }
-    };
     #[cfg(target_os = "linux")]
     let scheduler = {
         let model_host = environment.child_env.iter()
@@ -726,7 +843,35 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             runner_gate,
         )
     };
-    let result = server::serve_with(server, listeners, tls, shutdown).await;
+    // One stop signal for the UI listeners and the public one.
+    let (stop_tx, mut stop_ui) = tokio::sync::watch::channel(false);
+    let mut stop_public = stop_tx.subscribe();
+    tokio::spawn(async move {
+        shutdown.await;
+        let _ = stop_tx.send(true);
+    });
+    let public_task = match (public, public_bound) {
+        (Some(options), Some((listener, router))) => {
+            eprintln!("Public listener on 127.0.0.1:{} for {}", options.port, options.name);
+            Some(tokio::spawn(async move {
+                let stopped = async move {
+                    let _ = stop_public.wait_for(|stop| *stop).await;
+                };
+                if let Err(err) = serve_public(listener, router, stopped).await {
+                    eprintln!("The public listener stopped: {err}");
+                }
+                if let Some(hold) = drain_hold {
+                    let _ = hold.await;
+                }
+            }))
+        }
+        _ => None,
+    };
+    let ui_stop = async move {
+        let _ = stop_ui.wait_for(|stop| *stop).await;
+    };
+    let result = server::serve_with(server, listeners, tls, ui_stop).await;
+    finish_public(public_task, PUBLIC_STOP_DEADLINE).await;
     #[cfg(target_os = "linux")]
     scheduler.stop().await;
     remove_server_file_if_ours(&state, std::process::id());
@@ -736,6 +881,18 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             eprintln!("{err}");
             1
         }
+    }
+}
+
+/// How long the public listener gets to drain its connections after the stop signal: the
+/// connection grace plus the drain's own one-second margin, and a little more.
+const PUBLIC_STOP_DEADLINE: Duration = Duration::from_secs(8);
+
+/// Waits for the public task (already told to stop) to drain, aborting it only past `deadline`.
+async fn finish_public(task: Option<tokio::task::JoinHandle<()>>, deadline: Duration) {
+    let Some(mut task) = task else { return };
+    if tokio::time::timeout(deadline, &mut task).await.is_err() {
+        task.abort();
     }
 }
 
@@ -797,6 +954,12 @@ fn spawn_gated_scheduler(
 }
 
 fn start(args: &[String], environment: &Environment) -> i32 {
+    start_with(args, environment, &install_and_restart, START_READY_DEADLINE)
+}
+
+type Install<'a> = &'a dyn Fn(&Environment, bool, u16, &[String]) -> Result<(), String>;
+
+fn start_with(args: &[String], environment: &Environment, install: Install<'_>, ready_within: Duration) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
     let port = match flag_value(args, "--port").map(str::parse::<u16>) {
         None => DEFAULT_PORT,
@@ -810,15 +973,121 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         eprintln!("--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first.");
         return 1;
     }
-    if let Err(err) = install_and_restart(environment, lan, port) {
+    let public = match parse_public_options(args, port) {
+        Ok(public) => public,
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
+    if public.is_some() {
+        // Fail before the unit is written: a public name with no usable certificate never starts.
+        if let Err(err) = load_public_tls(&environment.home.join(PUBLIC_DIR)) {
+            eprintln!("The public certificate is not usable ({err}); nothing was started.");
+            return 1;
+        }
+    }
+    let launch_id = public.as_ref().map(|_| auth::random_hex(16));
+    let mut words = public.as_ref().map(PublicOptions::words).unwrap_or_default();
+    if let Some(id) = &launch_id {
+        words.extend(["--public-launch-id".into(), id.clone()]);
+    }
+    if let Err(err) = install(environment, lan, port, &words) {
         eprintln!("{err}");
+        return 1;
+    }
+    if let (Some(options), Some(id)) = (&public, launch_id)
+        && !wait_public_ready(&environment.state_dir(), port, lan, options, &id, ready_within)
+    {
+        eprintln!("The managed public listener did not become ready (see its log).");
         return 1;
     }
     println!(
         "Ragon web server started on http://127.0.0.1:{port}/{}. Sign this machine in with `ragon web open`.",
         if lan { ", and on the LAN" } else { "" }
     );
+    if let Some(public) = &public {
+        println!("The public listener is on 127.0.0.1:{} for {} (loopback only; the relay route reaches it).", public.port, public.name);
+    }
     0
+}
+
+/// How long `ragon web start` waits for the new server before it reports a failure.
+const START_READY_DEADLINE: Duration = Duration::from_secs(20);
+
+const MAX_READY_BYTES: usize = 16 * 1024;
+
+#[derive(serde::Deserialize)]
+struct PublicReadyRecord {
+    pid: u32,
+    port: u16,
+    public_port: u16,
+    public_name: String,
+    lan: bool,
+    launch_id: String,
+}
+
+/// Both the post-bind record and the responding server must belong to this dispatch.
+fn wait_public_ready(state: &Path, port: u16, lan: bool, public: &PublicOptions, id: &str, within: Duration) -> bool {
+    let deadline = std::time::Instant::now() + within;
+    let check = || -> Option<()> {
+        let files = crate::public::InputDirectory::open(state).ok()?;
+        let data = files.read("server.json", true, MAX_READY_BYTES).ok()?;
+        let record: PublicReadyRecord = serde_json::from_slice(&data).ok()?;
+        if record.launch_id != id || record.public_name != public.name || record.lan != lan
+            || record.port != port || record.public_port != public.port
+        {
+            return None;
+        }
+        let token = files.read("token", true, 128).ok()?;
+        let health = public_health(port, std::str::from_utf8(&token).ok()?.trim(), deadline)?;
+        if health["ok"] != true || health["launch_id"] != id || health["pid"].as_u64() != Some(record.pid.into()) {
+            return None;
+        }
+        let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+        let addr = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, public.port));
+        TcpStream::connect_timeout(&addr, remaining).ok()?;
+        Some(())
+    };
+    while std::time::Instant::now() < deadline {
+        if check().is_some() {
+            return true;
+        }
+        std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()).min(Duration::from_millis(50)));
+    }
+    false
+}
+
+fn public_health(port: u16, token: &str, deadline: std::time::Instant) -> Option<Value> {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let remaining = || deadline.checked_duration_since(std::time::Instant::now());
+    let addr = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&addr, remaining()?).ok()?;
+    stream.set_write_timeout(Some(remaining()?)).ok()?;
+    write!(stream, "GET /healthz HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").ok()?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 1024];
+    loop {
+        stream.set_read_timeout(Some(remaining()?)).ok()?;
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 { break; }
+        if bytes.len() + n > MAX_READY_BYTES { return None; }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    let (headers, body) = std::str::from_utf8(&bytes).ok()?.split_once("\r\n\r\n")?;
+    let mut lines = headers.split("\r\n");
+    if lines.next()?.split_whitespace().take(2).ne(["HTTP/1.1", "200"]) { return None; }
+    // The local health route always sends fixed-length JSON. Reject ambiguous framing.
+    let mut length = None;
+    for line in lines {
+        let (key, value) = line.split_once(':')?;
+        if key.eq_ignore_ascii_case("transfer-encoding") { return None; }
+        if key.eq_ignore_ascii_case("content-length") && length.replace(value.trim().parse::<usize>().ok()?).is_some() { return None; }
+    }
+    if length != Some(body.len()) { return None; }
+    serde_json::from_str(body).ok()
 }
 
 fn status(state: &Path) -> i32 {
@@ -1030,11 +1299,237 @@ fn ago(seconds: u64) -> String {
 mod tests {
     use super::*;
 
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-web-cli-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    #[test]
+    fn the_public_options_reach_every_service_definition_and_the_checker() {
+        let public = PublicOptions { name: "chat.example.org".to_string(), port: 4000 };
+        let unit = unit_text_with(Path::new("/x/ragon"), false, DEFAULT_PORT, Some(&public));
+        assert!(unit.contains("ExecStart=/x/ragon web serve --public chat.example.org --public-port 4000\n"), "{unit}");
+        assert_eq!(unit_text_with(Path::new("/x/ragon"), true, 3102, None), unit_text_on(Path::new("/x/ragon"), true, 3102));
+        let plist = launchd_plist_with(Path::new("/x/ragon"), true, DEFAULT_PORT, Some(&public), Path::new("/x/log"));
+        assert!(plist.contains("<string>--lan</string>\n        <string>--public</string>\n        <string>chat.example.org</string>\n        <string>--public-port</string>\n        <string>4000</string>"), "{plist}");
+        let words = |text: &[&str]| text.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(unexpected_argument(&words(&["serve", "--public", "a.example.org", "--public-port", "4000"])), None);
+        assert_eq!(unexpected_argument(&words(&["start", "--public"])).is_some(), true);
+        assert!(unexpected_argument(&words(&["stop", "--public", "a.example.org"])).is_some());
+    }
+
+    fn scratch(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(tag).tempdir().unwrap()
+    }
+
+    #[cfg(unix)]
+    fn write_public_files(home: &Path, secret_mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = home.join(PUBLIC_DIR);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["chat.example.org".to_string()]).unwrap().self_signed(&key).unwrap();
+        for (name, text) in [(crate::public::CHAIN_FILE, cert.pem()), (crate::public::KEY_FILE, key.serialize_pem()), (crate::public::SECRET_FILE, "tag-value".to_string())] {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            let mode = if name == crate::public::CHAIN_FILE { 0o644 } else { secret_mode };
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn loopback_socket() -> std::net::TcpListener {
+        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn public_start_args(port: u16, name: &str, public: u16) -> Vec<String> {
+        vec!["--port".into(), port.to_string(), "--public".into(), name.into(), "--public-port".into(), public.to_string()]
+    }
+
+    #[cfg(unix)]
+    fn public_environment(home: &Path) -> Environment {
+        write_public_files(home, 0o600);
+        Environment { codex_home: home.join(".ragon"), home: home.into(), ragon: home.join("absent-runner"), child_env: Vec::new() }
+    }
+
+    /// The manager supplies the exact arguments it received from start to the foreground service.
+    #[cfg(unix)]
+    fn foreground_child(environment: &Environment, port: u16, words: &[String], stopped: tokio::sync::oneshot::Receiver<()>) -> std::thread::JoinHandle<i32> {
+        let environment = environment.clone();
+        let mut args = vec!["--port".into(), port.to_string()];
+        args.extend_from_slice(words);
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
+            runtime.block_on(run_serve_until(&args, environment, gate, async move { let _ = stopped.await; }, None))
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn public_start_without_the_route_secret_never_dispatches() {
+        let fixture = scratch("missing-route");
+        let env = public_environment(fixture.path());
+        std::fs::remove_file(env.home.join(PUBLIC_DIR).join(crate::public::SECRET_FILE)).unwrap();
+        let args = public_start_args(3000, "chat.example.org", 3001);
+        assert_eq!(start_with(&args, &env, &|_, _, _, _| panic!("unusable public configuration was dispatched"), Duration::ZERO), 1);
+        assert!(!server_file(&env.state_dir()).exists());
+    }
+
+    #[tokio::test]
+    async fn malformed_managed_launch_arguments_publish_no_state() {
+        let fixture = scratch("invalid-launch");
+        let home = fixture.path();
+        let env = Environment { codex_home: home.join(".ragon"), home: home.into(), ragon: home.join("absent-runner"), child_env: vec![] };
+        for args in [
+            vec!["serve", "--public", "chat.example.org", "--public-launch-id", "invalid"],
+            vec!["serve", "--public-launch-id", "00112233445566778899aabbccddeeff"],
+            vec!["start", "--public-launch-id", "00112233445566778899aabbccddeeff"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(run_cli(&args, env.clone()).await, 2);
+            assert!(!server_file(&env.state_dir()).exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_fails_when_the_public_port_is_taken_and_succeeds_when_it_is_free() {
+        let fixture = scratch("start-public");
+        let environment = public_environment(fixture.path());
+        let taken = loopback_socket();
+        let args = public_start_args(loopback_socket().local_addr().unwrap().port(), "chat.example.org", taken.local_addr().unwrap().port());
+        let mut holder = Some(taken);
+        for expected in [1, 0] {
+            if expected == 0 { drop(holder.take()); }
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let stopped = std::cell::RefCell::new(Some(stopped));
+            let child = std::cell::RefCell::new(None);
+            let install = |env: &Environment, _, port, words: &[String]| {
+                *child.borrow_mut() = Some(foreground_child(env, port, words, stopped.borrow_mut().take().unwrap()));
+                Ok(())
+            };
+            let code = start_with(&args, &environment, &install, Duration::from_secs(3));
+            let _ = stop.send(());
+            assert_eq!(child.into_inner().unwrap().join().unwrap(), expected);
+            assert_eq!(code, expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_public_starts_only_acknowledge_the_dispatched_launch() {
+        let fixture = scratch("overlapping-starts");
+        let env = public_environment(fixture.path());
+        let first = loopback_socket();
+        let second = loopback_socket();
+        let port = first.local_addr().unwrap().port();
+        let public_port = second.local_addr().unwrap().port();
+        drop((first, second));
+        let args = public_start_args(port, "chat.example.org", public_port);
+        // Both invocations enter the manager before it runs only the winning dispatch.
+        let barrier = std::sync::Barrier::new(2);
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let stopped = std::cell::RefCell::new(Some(stopped));
+        let child = std::cell::RefCell::new(None);
+        std::thread::scope(|scope| {
+            let losing = scope.spawn(|| {
+                start_with(&args, &env, &|_, _, _, _| { barrier.wait(); Ok(()) }, Duration::from_secs(2))
+            });
+            let winner = start_with(&args, &env, &|env, _, port, words| {
+                barrier.wait();
+                *child.borrow_mut() = Some(foreground_child(env, port, words, stopped.borrow_mut().take().unwrap()));
+                Ok(())
+            }, Duration::from_secs(4));
+            assert_eq!(winner, 0);
+            assert_eq!(losing.join().unwrap(), 1, "identical configuration still requires a distinct launch");
+        });
+        let _ = stop.send(());
+        assert_eq!(child.into_inner().unwrap().join().unwrap(), 0);
+    }
+
+    #[test]
+    fn public_health_rejects_oversized_and_ambiguously_framed_replies() {
+        let reply = |headers: &str, body: &str| {
+            let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = socket.local_addr().unwrap().port();
+            let bytes = format!("HTTP/1.1 200 OK\r\n{headers}\r\n\r\n{body}");
+            let peer = std::thread::spawn(move || {
+                let (mut stream, _) = socket.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = std::io::BufReader::new(&stream);
+                let mut line = String::new();
+                while std::io::BufRead::read_line(&mut reader, &mut line).unwrap() > 0 {
+                    if line == "\r\n" { break; }
+                    line.clear();
+                }
+                let _ = stream.write_all(bytes.as_bytes());
+            });
+            let health = public_health(port, "fixture", std::time::Instant::now() + Duration::from_secs(2));
+            peer.join().unwrap();
+            health
+        };
+        assert_eq!(reply("Content-Length: 2", "{}"), Some(json!({})));
+        let padded = format!("{{}}{}", " ".repeat(MAX_READY_BYTES));
+        assert!(reply(&format!("Content-Length: {}", padded.len()), &padded).is_none());
+        assert!(reply("Transfer-Encoding: chunked", &padded).is_none());
+        assert!(reply("Content-Length: 2\r\nTransfer-Encoding: chunked", "{}").is_none());
+        assert!(reply("Content-Length: 2\r\nContent-Length: 2", "{}").is_none());
+        assert!(reply("Content-Length: 3", "{}").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readiness_rejects_a_stale_live_child_even_when_the_record_matches() {
+        let fixture = scratch("stale-launch");
+        let env = public_environment(fixture.path());
+        let ui = loopback_socket();
+        let relay = loopback_socket();
+        let port = ui.local_addr().unwrap().port();
+        let public_port = relay.local_addr().unwrap().port();
+        drop((ui, relay));
+        let args = public_start_args(port, "chat.example.org", public_port);
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let stopped = std::cell::RefCell::new(Some(stopped));
+        let child = std::cell::RefCell::new(None);
+        assert_eq!(start_with(&args, &env, &|env, _, port, words| {
+            *child.borrow_mut() = Some(foreground_child(env, port, words, stopped.borrow_mut().take().unwrap()));
+            Ok(())
+        }, Duration::from_secs(4)), 0);
+        let path = server_file(&env.state_dir());
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let id = record["launch_id"].as_str().unwrap().to_owned();
+        let options = PublicOptions { name: "chat.example.org".into(), port: public_port };
+        let check = |id| wait_public_ready(&env.state_dir(), port, false, &options, id, Duration::from_millis(350));
+        let good = record.to_string();
+        replace_public_file(&path, &format!("{good}{}", " ".repeat(MAX_READY_BYTES))).unwrap();
+        assert!(!check(&id), "oversized state, even with valid JSON");
+        for (field, invalid) in [("launch_id", json!("old")), ("public_name", json!("other.example.org")), ("port", json!(0)), ("public_port", json!(0)),
+            ("lan", json!(true)), ("pid", json!(0))] {
+            let mut wrong = record.clone();
+            wrong[field] = invalid;
+            replace_public_file(&path, &wrong.to_string()).unwrap();
+            assert!(!check(&id), "mismatched {field}");
+        }
+        let stale_id = auth::random_hex(16);
+        record["launch_id"] = json!(stale_id);
+        replace_public_file(&path, &record.to_string()).unwrap();
+        assert!(!check(&stale_id), "state alone cannot speak for the live service");
+        let _ = stop.send(());
+        assert_eq!(child.into_inner().unwrap().join().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_public_task_is_awaited_to_drain_and_aborted_only_past_the_deadline() {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        let draining = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        finish_public(Some(draining), Duration::from_secs(5)).await;
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst), "the drain finished before shutdown returned");
+        let stuck = tokio::spawn(std::future::pending::<()>());
+        let started = std::time::Instant::now();
+        finish_public(Some(stuck), Duration::from_millis(200)).await;
+        assert!(started.elapsed() < Duration::from_secs(3), "a stuck task is aborted at the deadline");
+        finish_public(None, Duration::from_millis(1)).await;
     }
 
     #[test]
@@ -1051,7 +1546,9 @@ mod tests {
 
     #[test]
     fn a_server_leaves_the_server_file_another_server_wrote() {
-        let state = scratch("server-file");
+        let fixture = scratch("server-file");
+        let state = fixture.path().to_owned();
+        auth::owner_token(&state).unwrap();
         std::fs::write(server_file(&state), r#"{"pid": 4242, "port": 8788}"#).unwrap();
         remove_server_file_if_ours(&state, 4141);
         assert_eq!(
@@ -1059,13 +1556,18 @@ mod tests {
             8788,
             "a server that exits leaves the file of the one still running"
         );
+        let updating = state_writer(&state).unwrap();
+        remove_server_file_if_ours(&state, 4242);
+        assert!(server_file(&state).exists(), "cleanup must not race a publisher");
+        drop(updating);
         remove_server_file_if_ours(&state, 4242);
         assert!(!server_file(&state).exists());
     }
 
     #[test]
     fn only_an_advertised_node_that_shares_its_web_ui_serves_the_lan() {
-        let home = scratch("advertise");
+        let fixture = scratch("advertise");
+        let home = fixture.path().to_owned();
         assert!(!advertised_web(&home));
         let file = home.join(".config/dreamference/node-advertise.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1081,7 +1583,8 @@ mod tests {
 
     #[test]
     fn a_node_in_the_overlay_answers_to_its_overlay_name() {
-        let home = scratch("overlay");
+        let fixture = scratch("overlay");
+        let home = fixture.path().to_owned();
         assert_eq!(overlay_name(&home), None);
         let file = home.join(".config/dreamference/remote/remote.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1100,7 +1603,8 @@ mod tests {
 
     #[test]
     fn a_peer_enrolled_under_an_earlier_prefix_still_answers_to_its_name() {
-        let home = scratch("overlay-earlier");
+        let fixture = scratch("overlay-earlier");
+        let home = fixture.path().to_owned();
         let file = home.join(".config/dreamference/remote/remote.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let name = "old-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
@@ -1168,7 +1672,8 @@ mod tests {
 
     #[tokio::test]
     async fn serve_refuses_the_lan_on_a_machine_that_is_not_an_advertised_node() {
-        let home = scratch("refuse");
+        let fixture = scratch("refuse");
+        let home = fixture.path().to_owned();
         let environment = Environment {
             codex_home: home.join(".ragon"),
             home: home.clone(),
@@ -1200,7 +1705,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_without_the_lan_names_no_lan_address() {
-        let home = scratch("loopback-only");
+        let fixture = scratch("loopback-only");
+        let home = fixture.path().to_owned();
         let environment = Environment {
             codex_home: home.join(".ragon"),
             home: home.clone(),
@@ -1223,7 +1729,6 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         let urls = serde_json::from_str::<Value>(&text).unwrap()["urls"].clone();
         assert_eq!(urls, json!(["http://127.0.0.1:0/"]), "{text}");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(target_os = "linux")]
@@ -1248,7 +1753,8 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let home = scratch(scratch_tag);
+        let fixture = scratch(scratch_tag);
+        let home = fixture.path().to_owned();
         let codex_home = home.join(".ragon");
         let bin_dir = home.join(OsStr::from_bytes(b"bin-\xff"));
         let project_dir = home.join("project");
@@ -1474,7 +1980,6 @@ for line in sys.stdin:
         if packaged_runner.is_none() {
             serve_task.abort();
             model_task.abort();
-            let _ = std::fs::remove_dir_all(&home);
             return;
         }
 
@@ -1535,6 +2040,5 @@ for line in sys.stdin:
 
         serve_task.abort();
         model_task.abort();
-        let _ = std::fs::remove_dir_all(&home);
     }
 }
