@@ -34,6 +34,9 @@ Commands:
       Import automations from ~/.codex/automations as PAUSED without touching originals.
   doctor [--json]
       Report the age of the scheduler's last tick, invalid files, requirements and blockers.
+  enable [--dry-run]
+      Keep the scheduler loop running on a machine with no `ragon web`: a systemd user unit on
+      Linux, a LaunchAgent on a Mac. Windows registers its task from the installer.
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +52,7 @@ pub enum Command {
     Rm { id: String, json: bool },
     Import { from: Option<String>, json: bool },
     Doctor { json: bool },
+    Enable { dry_run: bool },
     Serve,
     RunOne { args: Vec<String> },
 }
@@ -126,6 +130,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         "import" => parse_import(rest),
         "add" => parse_add(rest).map(Command::Add),
+        "enable" => match rest {
+            [] => Ok(Command::Enable { dry_run: false }),
+            [flag] if flag == "--dry-run" => Ok(Command::Enable { dry_run: true }),
+            [extra, ..] => Err(format!("ragon automations enable: unexpected argument `{extra}`")),
+        },
         "serve" => {
             if let Some(extra) = rest.first() {
                 return Err(format!("ragon automations serve: unexpected argument `{extra}`"));

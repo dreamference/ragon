@@ -4,12 +4,16 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use ragon_automations::{
     AutomationCreate, AutomationError, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, LoadedAutomation, MAX_PROJECTS_PER_AUTOMATION,
-    MAX_STANDALONE_PROMPT_CHARS, NO_FINDINGS_SENTINEL, NotifyPolicy, RunRecord, RunState, Sidecar, make_run_id, validate_heartbeat_prompt,
+    MAX_STANDALONE_PROMPT_CHARS, NO_FINDINGS_SENTINEL, NotifyPolicy, RunRecord, RunState, Sidecar, make_run_id, validate_automation_id, validate_heartbeat_prompt,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +27,10 @@ pub const MAX_ACTIVE_HEARTBEATS: usize = 20;
 /// The character cap of a report text (§4.7, the same as the morning report).
 pub const REPORT_CHARS: usize = 3_500;
 const ROUTE: &str = "/api/automations";
+const SNAPSHOTS_REF_PREFIX: &str = "refs/ragon/snapshots";
+const DIFF_LIMIT_BYTES: usize = 512 * 1024;
+const GIT_LONG_TIMEOUT: Duration = Duration::from_secs(120);
+static NEXT_GIT_INDEX: AtomicU64 = AtomicU64::new(1);
 
 /// A status and a JSON body.
 #[derive(Debug, Clone, PartialEq)]
@@ -181,6 +189,7 @@ impl Api {
             ("GET", []) => self.list(),
             ("POST", []) => self.create(body, now_ms),
             ("GET", ["runs"]) => self.runs(query),
+            ("GET", ["runs", run, "diff"]) => self.run_diff(run),
             ("GET", ["reports"]) => self.reports(query),
             ("POST", ["runs", run, action]) => self.run_action(run, action, body),
             ("PATCH", [id]) => self.patch(id, body, now_ms),
@@ -228,7 +237,7 @@ impl Api {
                 }
                 Some(self.create(body, now_ms))
             }
-            ("GET", ["runs"]) | ("GET", ["reports"]) | ("POST", ["runs", _, _]) => {
+            ("GET", ["runs"]) | ("GET", ["runs", _, "diff"]) | ("GET", ["reports"]) | ("POST", ["runs", _, _]) => {
                 self.handle(method, path, query, body, now_ms)
             }
             ("PATCH" | "DELETE", [id]) | ("POST", [id, "run"]) if !matches!(*id, "runs" | "reports") => {
@@ -563,39 +572,755 @@ impl Api {
 
     fn runs(&self, query: &HashMap<String, String>) -> ApiResponse {
         let after = query.get("after").and_then(|value| value.parse::<i64>().ok());
-        match self.store.list_runs(None, after) {
+        match self.store.list_runs(None, None) {
             Ok(mut runs) => {
+                runs.extend(self.synthesize_legacy_night_runs(&runs));
+                if let Some(floor) = after {
+                    runs.retain(|record| Self::stamp(record) > floor);
+                }
                 if query.get("archived").is_some_and(|value| value == "false") {
                     runs.retain(|record| !record.archived);
                 }
+                runs.sort_by(|a, b| {
+                    a.scheduled_at_ms
+                        .cmp(&b.scheduled_at_ms)
+                        .then_with(|| a.run_id.cmp(&b.run_id))
+                });
                 let latest = runs.iter().map(Self::stamp).max().or(after);
-                reply(200, json!({ "runs": runs, "latest": latest }))
+                let out: Vec<Value> = runs.iter().map(|record| self.enrich_run_json(record)).collect();
+                reply(200, json!({ "runs": out, "latest": latest }))
             }
             Err(err) => from_store(&err),
         }
     }
 
     fn run_action(&self, run_id: &str, action: &str, body: &[u8]) -> ApiResponse {
+        if let Err(err) = validate_automation_id(run_id) {
+            return from_store(&err);
+        }
         if matches!(action, "apply" | "discard") {
-            return error(501, format!("{action} comes with the Scheduled view (phase 4)"));
+            let record = match self.find_run_with_night(run_id) {
+                Ok(record) => record,
+                Err(err) => return from_store(&err),
+            };
+            if let Some(refused) = self.run_owned_elsewhere(&record) {
+                return refused;
+            }
+            return if action == "apply" {
+                self.apply_run(&record, body)
+            } else {
+                self.discard_run(record)
+            };
         }
         if !matches!(action, "read" | "archive" | "pin") {
             return error(404, "no such run action");
         }
         let value = serde_json::from_slice::<Value>(body).ok().and_then(|parsed| parsed.get("value").and_then(Value::as_bool)).unwrap_or(true);
-        let mut record = match self.store.find_run(run_id) {
+        let mut record = match self.find_run_with_night(run_id) {
             Ok(record) => record,
             Err(err) => return from_store(&err),
         };
+        if let Some(refused) = self.run_owned_elsewhere(&record) {
+            return refused;
+        }
         match action {
             "read" => record.read = value,
             "archive" => record.archived = value,
             _ => record.pinned = value,
         }
-        match self.store.save_run(&record) {
-            Ok(()) => reply(200, json!({ "run": record })),
+        match self.save_run_with_night(&record) {
+            Ok(()) => reply(200, json!({ "run": self.enrich_run_json(&record) })),
             Err(err) => from_store(&err),
         }
+    }
+
+    fn find_run_with_night(&self, run_id: &str) -> Result<RunRecord, AutomationError> {
+        match self.store.find_run(run_id) {
+            Ok(record) => Ok(record),
+            Err(AutomationError::NotFound(_)) => {
+                if let Some(task_id) = run_id.strip_prefix("night-")
+                    && let Some(synthesized) = self.synthesize_night_run_for_task(task_id)
+                {
+                    return Ok(synthesized);
+                }
+                Err(AutomationError::NotFound(format!("run '{run_id}'")))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn save_run_with_night(&self, record: &RunRecord) -> Result<(), AutomationError> {
+        if record.automation_id == "night-shift" {
+            let sidecar_dir = self.store.codex_home().join("ragon-automations/night-shift");
+            if !sidecar_dir.exists() {
+                std::fs::create_dir_all(&sidecar_dir)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&sidecar_dir, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+        }
+        self.store.save_run(record)
+    }
+
+    fn read_night_task_json(&self, task_id: &str, include_archive: bool) -> Option<(Value, Option<i64>)> {
+        if validate_automation_id(task_id).is_err() {
+            return None;
+        }
+        let night = self.store.codex_home().join("night");
+        let primary = night.join("tasks").join(format!("{task_id}.json"));
+        let path = if primary.is_file() {
+            primary
+        } else if include_archive {
+            let archived = night.join("archive/tasks").join(format!("{task_id}.json"));
+            if archived.is_file() { archived } else { return None }
+        } else {
+            return None;
+        };
+        let mtime_ms = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        let raw = std::fs::read_to_string(&path).ok()?;
+        let parsed = serde_json::from_str::<Value>(&raw).ok()?;
+        parsed.is_object().then_some((parsed, mtime_ms))
+    }
+
+    fn enrich_run_json(&self, record: &RunRecord) -> Value {
+        let mut val = serde_json::to_value(record).unwrap_or(Value::Null);
+        if let Some(task_id) = record.night_task_id.as_deref()
+            && let Some((parsed, _)) = self.read_night_task_json(task_id, true)
+            && let Some(obj) = val.as_object_mut()
+        {
+            if let Some(repo) = parsed.get("repo").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                obj.insert("night_repo".to_owned(), Value::String(repo.to_owned()));
+            }
+            if let Some(task) = parsed.get("task").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                obj.insert("night_task".to_owned(), Value::String(task.to_owned()));
+            }
+        }
+        val
+    }
+
+    fn synthesize_legacy_night_runs(&self, existing: &[RunRecord]) -> Vec<RunRecord> {
+        let tasks_dir = self.store.codex_home().join("night/tasks");
+        let Ok(entries) = std::fs::read_dir(&tasks_dir) else { return Vec::new() };
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            {
+                names.push(stem.to_owned());
+            }
+        }
+        names.sort();
+        let mut out = Vec::new();
+        for task_id in names {
+            let expected_run_id: String = format!("night-{task_id}").chars().take(128).collect();
+            if existing.iter().any(|r| r.night_task_id.as_deref() == Some(task_id.as_str()) || r.run_id == expected_run_id) {
+                continue;
+            }
+            if let Some(rec) = self.synthesize_night_run_for_task(&task_id) {
+                out.push(rec);
+            }
+        }
+        out
+    }
+
+    fn synthesize_night_run_for_task(&self, task_id: &str) -> Option<RunRecord> {
+        let (parsed, mtime_ms) = self.read_night_task_json(task_id, false)?;
+        let raw_id = parsed.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(task_id);
+        if raw_id != task_id || validate_automation_id(task_id).is_err() {
+            return None;
+        }
+        let status = parsed.get("status").and_then(Value::as_str).unwrap_or("");
+        if status.is_empty() || matches!(status, "queued" | "running") {
+            return None;
+        }
+        let result = parsed.get("result");
+        let (state, findings, error_msg, skip_reason) = match status {
+            "done" => (RunState::Done, true, None, None),
+            "no-change" => (RunState::Done, false, None, None),
+            "cancelled" | "cancel-requested" => (RunState::Skipped, false, None, Some("cancelled".to_owned())),
+            "interrupted" => (RunState::TimedOut, true, Some("interrupted at window end".to_owned()), None),
+            "stalled" => (RunState::Failed, true, Some("stalled".to_owned()), None),
+            _ => {
+                let hint = result
+                    .and_then(|r| r.get("hint").and_then(Value::as_str).or_else(|| r.get("error").and_then(Value::as_str)))
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(status);
+                (RunState::Failed, true, Some(hint.to_owned()), None)
+            }
+        };
+        let dropped = parsed.get("decision").and_then(Value::as_str) == Some("dropped");
+        let fallback = mtime_ms.unwrap_or(0);
+        let sched_ms = night_history_ms(&parsed, Some("queued"))
+            .or_else(|| night_history_ms(&parsed, None))
+            .unwrap_or(fallback);
+        let start_ms = night_history_ms(&parsed, Some("running")).unwrap_or(sched_ms);
+        let end_ms = night_history_ms(&parsed, None).unwrap_or(fallback.max(start_ms));
+
+        let chosen = result
+            .and_then(|r| r.get("best_of"))
+            .and_then(|b| b.get("chosen"))
+            .and_then(Value::as_u64)
+            .filter(|n| *n >= 1);
+        let night_dir = self.store.codex_home().join("night");
+        let thread_id = parsed
+            .get("session")
+            .and_then(Value::as_str)
+            .or_else(|| result.and_then(|r| r.get("session")).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| night_session_from_logs(&night_dir, task_id, chosen));
+        let wt_dir = night_dir.join("worktrees").join(task_id);
+        let worktree = wt_dir.is_dir().then(|| wt_dir.to_string_lossy().into_owned());
+        let branch = if status == "done" && !dropped {
+            result
+                .and_then(|r| r.get("branch"))
+                .and_then(Value::as_str)
+                .or_else(|| parsed.get("branch").and_then(Value::as_str))
+                .filter(|s| is_night_branch(s))
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let diff_stat = result
+            .and_then(|r| r.get("diff_stat"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let final_message = result
+            .and_then(|r| r.get("last_message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| night_last_message_from_logs(&night_dir, task_id, chosen))
+            .or_else(|| {
+                let task_txt = parsed.get("task").and_then(Value::as_str).unwrap_or("").trim();
+                let fallback_msg = format!("{task_txt} ({status})").trim().to_owned();
+                (!fallback_msg.is_empty()).then_some(fallback_msg)
+            });
+        let run_id: String = format!("night-{task_id}").chars().take(128).collect();
+        validate_automation_id(&run_id).ok()?;
+
+        Some(RunRecord {
+            run_id,
+            automation_id: "night-shift".to_owned(),
+            scheduled_at_ms: sched_ms,
+            started_at_ms: Some(start_ms),
+            ended_at_ms: Some(end_ms),
+            state,
+            machine: Some(self.machine.clone()),
+            thread_id,
+            worktree,
+            branch,
+            diff_stat,
+            final_message,
+            error: error_msg,
+            sandbox: Some("workspace-write".to_owned()),
+            approval_policy: Some("never".to_owned()),
+            findings,
+            read: false,
+            archived: !findings || dropped,
+            pinned: false,
+            skip_reason,
+            night_task_id: Some(task_id.to_owned()),
+        })
+    }
+
+    fn run_owned_elsewhere(&self, record: &RunRecord) -> Option<ApiResponse> {
+        if let Some(owner) = record.machine.as_deref().filter(|m| !m.is_empty() && *m != self.machine) {
+            return Some(error(409, format!("owned by {owner}")));
+        }
+        if let Ok(automation) = self.store.load(&record.automation_id)
+            && let Some(refused) = self.owned_elsewhere(&automation)
+        {
+            return Some(refused);
+        }
+        None
+    }
+
+    fn night_task_meta(&self, record: &RunRecord) -> (Option<PathBuf>, Option<String>, Option<u64>) {
+        let Some(task_id) = record.night_task_id.as_deref() else { return (None, None, None) };
+        let Some((parsed, _)) = self.read_night_task_json(task_id, true) else { return (None, None, None) };
+        let repo = parsed.get("repo").and_then(Value::as_str).filter(|s| Path::new(s).is_absolute()).map(PathBuf::from);
+        let base = parsed.get("base").and_then(Value::as_str).filter(|s| is_object_id(s)).map(str::to_owned);
+        let chosen = parsed
+            .get("result")
+            .and_then(|r| r.get("best_of"))
+            .and_then(|b| b.get("chosen"))
+            .and_then(Value::as_u64)
+            .filter(|n| *n >= 1);
+        (repo, base, chosen)
+    }
+
+    /// The branch the Night task recorded for itself (`result.branch`), if the record is a Night one.
+    fn night_task_branch(&self, record: &RunRecord) -> Option<String> {
+        let task_id = record.night_task_id.as_deref()?;
+        validate_automation_id(task_id).ok()?;
+        let path = self.store.codex_home().join("night/tasks").join(format!("{task_id}.json"));
+        let parsed = serde_json::from_str::<Value>(&std::fs::read_to_string(path).ok()?).ok()?;
+        parsed.get("result")?.get("branch")?.as_str().filter(|s| is_night_branch(s)).map(str::to_owned)
+    }
+
+    /// One check shared by apply, discard and diff: a run record only names a worktree and a branch
+    /// that Ragon itself made (`<codex_home>/session-worktrees/<run>` or `night/worktrees/<task>`,
+    /// `automation/<id>/<run>` or the Night task's own branch). Anything else is a 409 and nothing is
+    /// touched. `linked_only` also demands a registered linked (never main) worktree, for discard.
+    fn validate_run_paths(&self, record: &RunRecord, linked_only: bool) -> Result<(), ApiResponse> {
+        let refuse = |what: &str| Err(error(409, format!("not touched: the run's {what} is not one Ragon created")));
+        if validate_automation_id(&record.run_id).is_err() {
+            return refuse("id");
+        }
+        if validate_automation_id(&record.automation_id).is_err() {
+            return refuse("automation id");
+        }
+        if let Some(raw) = record.worktree.as_deref() {
+            let sub = match record.night_task_id.as_deref() {
+                Some(task) if validate_automation_id(task).is_ok() => PathBuf::from("night/worktrees").join(task),
+                Some(_) => return refuse("worktree"),
+                None => PathBuf::from("session-worktrees").join(&record.run_id),
+            };
+            let home = self.store.codex_home();
+            let expected = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf()).join(sub);
+            let wt = Path::new(raw);
+            match std::fs::symlink_metadata(wt) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return refuse("worktree");
+                    }
+                    if std::fs::canonicalize(wt).ok().as_deref() != Some(expected.as_path()) {
+                        return refuse("worktree");
+                    }
+                    if linked_only {
+                        let linked = ragon_safegit::output(wt, &["worktree", "list", "--porcelain", "-z"]).ok().is_some_and(|out| {
+                            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                            let paths: Vec<PathBuf> = text
+                                .split('\0')
+                                .filter_map(|f| f.strip_prefix("worktree "))
+                                .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p)))
+                                .collect();
+                            paths.iter().skip(1).any(|p| *p == expected)
+                        });
+                        if !linked {
+                            return refuse("worktree");
+                        }
+                    }
+                }
+                Err(_) => {
+                    if wt != expected.as_path() {
+                        return refuse("worktree");
+                    }
+                }
+            }
+        }
+        if let Some(branch) = record.branch.as_deref() {
+            let ok = if record.night_task_id.is_some() {
+                is_night_branch(branch) && self.night_task_branch(record).as_deref() == Some(branch)
+            } else {
+                branch == format!("automation/{}/{}", record.automation_id, record.run_id)
+            };
+            if !ok {
+                return refuse("branch");
+            }
+        }
+        Ok(())
+    }
+
+    fn candidate_roots(&self, record: &RunRecord) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        let mut push_unique = |root: PathBuf| {
+            let canon = std::fs::canonicalize(&root).unwrap_or(root);
+            if !roots.contains(&canon) {
+                roots.push(canon);
+            }
+        };
+        if let Some(wt) = record.worktree.as_deref().map(Path::new).filter(|p| p.is_dir())
+            && let Some(main_root) = main_worktree_of(wt)
+        {
+            push_unique(main_root);
+        }
+        let (night_repo, _, _) = self.night_task_meta(record);
+        if let Some(repo) = night_repo.filter(|p| p.is_dir())
+            && let Some(top) = git_toplevel(&repo)
+        {
+            push_unique(top);
+        }
+        if let Ok(automation) = self.store.load(&record.automation_id)
+            && let Some(file) = automation.file.as_ref()
+        {
+            for cwd in &file.cwds {
+                let path = Path::new(cwd);
+                if path.is_dir()
+                    && let Some(top) = git_toplevel(path)
+                {
+                    push_unique(top);
+                }
+            }
+        }
+        roots
+    }
+
+    fn resolve_target_root(&self, record: &RunRecord, requested_cwd: Option<&str>) -> Result<PathBuf, ApiResponse> {
+        let allowed = self.candidate_roots(record);
+        if let Some(raw) = requested_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            let asked = Path::new(raw);
+            if !asked.is_absolute() || !asked.is_dir() {
+                return Err(error(400, "cwd must be an existing absolute directory"));
+            }
+            let Some(top) = git_toplevel(asked) else {
+                return Err(error(400, "cwd is not inside a Git work tree"));
+            };
+            let canon = std::fs::canonicalize(&top).unwrap_or(top);
+            if !allowed.contains(&canon) {
+                return Err(error(403, "cwd does not match a project of this run"));
+            }
+            return Ok(canon);
+        }
+        match allowed.len() {
+            0 => Err(error(409, "could not locate the project repository for this run")),
+            1 => Ok(allowed.into_iter().next().expect("single root")),
+            _ => {
+                if let Some(wt) = record.worktree.as_deref().map(Path::new).filter(|p| p.is_dir())
+                    && let Some(main_root) = main_worktree_of(wt)
+                {
+                    return Ok(std::fs::canonicalize(&main_root).unwrap_or(main_root));
+                }
+                if let Some(branch) = record.branch.as_deref() {
+                    let matching: Vec<PathBuf> = allowed
+                        .into_iter()
+                        .filter(|root| git_ok(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]))
+                        .collect();
+                    if matching.len() == 1 {
+                        return Ok(matching.into_iter().next().expect("single matching root"));
+                    }
+                }
+                Err(error(400, "choose which project checkout to apply into"))
+            }
+        }
+    }
+
+    fn apply_run(&self, record: &RunRecord, body: &[u8]) -> ApiResponse {
+        if matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval) {
+            return error(409, "the run is still in progress");
+        }
+        if let Err(refused) = self.validate_run_paths(record, false) {
+            return refused;
+        }
+        let requested_cwd = if body.is_empty() {
+            None
+        } else {
+            match serde_json::from_slice::<Value>(body) {
+                Ok(parsed) => match parsed.get("cwd") {
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(Value::Null) | None => None,
+                    _ => return error(400, "cwd must be a string"),
+                },
+                Err(err) => return error(400, format!("send JSON: {err}")),
+            }
+        };
+        let wt_dir = record.worktree.as_deref().map(Path::new).filter(|p| p.is_dir());
+        if wt_dir.is_none() && record.branch.is_none() {
+            return error(409, "the run has no worktree or branch to apply");
+        }
+        let into = match self.resolve_target_root(record, requested_cwd.as_deref()) {
+            Ok(root) => root,
+            Err(refused) => return refused,
+        };
+        let (_, night_base, _) = self.night_task_meta(record);
+        let (patch, label) = if let Some(wt) = wt_dir {
+            let (wt_head, _, tree) = match worktree_tree(wt) {
+                Ok(found) => found,
+                Err(msg) => return error(500, format!("could not read the run's worktree: {msg}")),
+            };
+            let base = night_base
+                .filter(|b| git_ok(&into, &["cat-file", "-e", &format!("{b}^{{commit}}")]))
+                .or_else(|| git_trimmed(&into, &["merge-base", "HEAD", &wt_head]).ok())
+                .unwrap_or(wt_head);
+            let diff = match git_long(&into, &["diff", "--binary", "--full-index", &base, &tree]) {
+                Ok(out) if out.status.success() => out.stdout,
+                _ => return error(500, "could not read the changes from the run's worktree"),
+            };
+            let name = record.branch.clone().unwrap_or_else(|| record.run_id.clone());
+            (diff, name)
+        } else {
+            let branch = record.branch.as_deref().expect("branch checked above");
+            let branch_ref = format!("refs/heads/{branch}");
+            if !git_ok(&into, &["rev-parse", "--verify", "--quiet", &branch_ref]) {
+                return error(409, format!("branch `{branch}` is not present in {}", into.display()));
+            }
+            let base = match night_base
+                .filter(|b| git_ok(&into, &["cat-file", "-e", &format!("{b}^{{commit}}")]))
+                .or_else(|| git_trimmed(&into, &["merge-base", "HEAD", &branch_ref]).ok())
+            {
+                Some(base) => base,
+                None => return error(500, format!("could not determine base commit for `{branch}`")),
+            };
+            let diff = match git_long(&into, &["diff", "--binary", "--full-index", &base, &branch_ref]) {
+                Ok(out) if out.status.success() => out.stdout,
+                _ => return error(500, format!("could not read the changes on `{branch}`")),
+            };
+            (diff, branch.to_owned())
+        };
+
+        if patch.is_empty() {
+            return reply(
+                200,
+                json!({
+                    "applied": false,
+                    "message": format!("Nothing to apply: {label} has no changes beyond {}.", into.display()),
+                    "run": self.enrich_run_json(record),
+                }),
+            );
+        }
+
+        let check = git_with_stdin(&into, &["apply", "--check", "--binary", "--whitespace=nowarn", "-"], &patch);
+        if !check.as_ref().is_ok_and(|out| out.status.success()) {
+            let detail = check
+                .ok()
+                .map(|out| String::from_utf8_lossy(&out.stderr).trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "patch does not apply cleanly".to_owned());
+            return error(
+                409,
+                format!("Not applied: the changes on {label} conflict with {} ({detail}). Nothing was changed.", into.display()),
+            );
+        }
+        let applied = git_with_stdin(&into, &["apply", "--binary", "--whitespace=nowarn", "-"], &patch);
+        if !applied.as_ref().is_ok_and(|out| out.status.success()) {
+            let detail = applied
+                .ok()
+                .map(|out| String::from_utf8_lossy(&out.stderr).trim().to_owned())
+                .unwrap_or_default();
+            return error(500, format!("Not applied: git apply failed in {} ({detail}).", into.display()));
+        }
+        reply(
+            200,
+            json!({
+                "applied": true,
+                "cwd": into.to_string_lossy(),
+                "message": format!("Applied {label} to {} as uncommitted changes.", into.display()),
+                "run": self.enrich_run_json(record),
+            }),
+        )
+    }
+
+    fn discard_run(&self, mut record: RunRecord) -> ApiResponse {
+        if matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval) {
+            return error(409, "the run is still in progress");
+        }
+        if record.pinned {
+            return error(409, "pinned runs keep their worktrees; unpin the run first");
+        }
+        if let Err(refused) = self.validate_run_paths(&record, true) {
+            return refused;
+        }
+        let wt_path = record.worktree.as_deref().map(PathBuf::from);
+        let wt_exists = wt_path.as_deref().is_some_and(Path::is_dir);
+        if !wt_exists && record.branch.is_none() && record.worktree.is_none() {
+            return reply(200, json!({ "discarded": false, "snapshot": null, "snapshot_ref": null, "run": self.enrich_run_json(&record) }));
+        }
+
+        let roots = self.candidate_roots(&record);
+        let repo_root = wt_path
+            .as_deref()
+            .filter(|p| p.is_dir())
+            .and_then(main_worktree_of)
+            .or_else(|| roots.into_iter().next());
+
+        let snapshot_ref_name = format!("{SNAPSHOTS_REF_PREFIX}/{}", record.run_id);
+        let mut snapshot_sha: Option<String> = None;
+
+        if let Some(wt) = wt_path.as_deref().filter(|p| p.is_dir()) {
+            let (wt_head, head_tree, tree) = match worktree_tree(wt) {
+                Ok(found) => found,
+                Err(msg) => return error(500, format!("not discarded: could not snapshot worktree ({msg})")),
+            };
+            let wt_head_for_branch = wt_head.clone();
+            if tree != head_tree {
+                let msg = format!("Ragon snapshot of {}", record.run_id);
+                let commit = match git_commit_tree(wt, &tree, &wt_head, &msg) {
+                    Ok(sha) => sha,
+                    Err(err) => return error(500, format!("not discarded: could not write snapshot commit ({err})")),
+                };
+                if let Err(err) = git_trimmed(wt, &["update-ref", &snapshot_ref_name, &commit]) {
+                    return error(500, format!("not discarded: could not update snapshot ref ({err})"));
+                }
+                snapshot_sha = Some(commit);
+            } else if record.branch.is_some()
+                || repo_root
+                    .as_deref()
+                    .is_some_and(|root| !git_ok(root, &["merge-base", "--is-ancestor", &wt_head, "HEAD"]))
+            {
+                if let Err(err) = git_trimmed(wt, &["update-ref", &snapshot_ref_name, &wt_head]) {
+                    return error(500, format!("not discarded: could not update snapshot ref ({err})"));
+                }
+                snapshot_sha = Some(wt_head);
+            }
+            let Some(root) = repo_root.as_deref() else {
+                return error(500, "not discarded: could not locate main repository to remove worktree");
+            };
+            if let Some(branch) = record.branch.as_deref()
+                && let Ok(tip) = git_trimmed(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+                && tip != wt_head_for_branch
+            {
+                let tip_ref = format!("{snapshot_ref_name}-branch");
+                if let Err(err) = git_trimmed(root, &["update-ref", &tip_ref, &tip]) {
+                    return error(500, format!("not discarded: could not snapshot branch ({err})"));
+                }
+                if snapshot_sha.is_none() {
+                    snapshot_sha = Some(tip);
+                }
+            }
+            let wt_str = wt.to_string_lossy();
+            let removed = git_long(root, &["-c", "core.hooksPath=/dev/null", "worktree", "remove", "--force", &wt_str])
+                .ok()
+                .filter(|o| o.status.success())
+                .or_else(|| {
+                    git_long(root, &["-c", "core.hooksPath=/dev/null", "worktree", "remove", "--force", "--force", &wt_str])
+                        .ok()
+                        .filter(|o| o.status.success())
+                });
+            if removed.is_none() && wt.exists() {
+                return error(500, "could not remove the run's worktree");
+            }
+        } else if let (Some(root), Some(branch)) = (repo_root.as_deref(), record.branch.as_deref()) {
+            let branch_ref = format!("refs/heads/{branch}");
+            if let Ok(sha) = git_trimmed(root, &["rev-parse", "--verify", "--quiet", &branch_ref]) {
+                if let Err(err) = git_trimmed(root, &["update-ref", &snapshot_ref_name, &sha]) {
+                    return error(500, format!("not discarded: could not snapshot branch ({err})"));
+                }
+                snapshot_sha = Some(sha);
+            }
+        }
+
+        if let (Some(root), Some(branch)) = (repo_root.as_deref(), record.branch.as_deref()) {
+            let _ = git_long(root, &["worktree", "prune"]);
+            let deleted = git_long(root, &["branch", "-D", "--", branch]).is_ok_and(|o| o.status.success());
+            if !deleted && git_ok(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
+                record.worktree = None;
+                let _ = self.store.save_run(&record);
+                return error(500, format!("not discarded: could not delete branch `{branch}`; it is kept on the run"));
+            }
+        }
+
+        record.worktree = None;
+        record.branch = None;
+        let snapshot_ref_out = snapshot_sha.as_ref().map(|_| snapshot_ref_name);
+        match self.save_run_with_night(&record) {
+            Ok(()) => reply(
+                200,
+                json!({
+                    "discarded": true,
+                    "snapshot": snapshot_sha,
+                    "snapshot_ref": snapshot_ref_out,
+                    "run": self.enrich_run_json(&record),
+                }),
+            ),
+            Err(err) => from_store(&err),
+        }
+    }
+
+    fn run_diff(&self, run_id: &str) -> ApiResponse {
+        if let Err(err) = validate_automation_id(run_id) {
+            return from_store(&err);
+        }
+        let record = match self.find_run_with_night(run_id) {
+            Ok(record) => record,
+            Err(err) => return from_store(&err),
+        };
+        if let Err(refused) = self.validate_run_paths(&record, false) {
+            return refused;
+        }
+        let (_, night_base, night_chosen) = self.night_task_meta(&record);
+        let roots = self.candidate_roots(&record);
+        let repo_root = roots.first().cloned();
+        let mut diff_text: Option<String> = None;
+
+        if let Some(wt) = record.worktree.as_deref().map(Path::new).filter(|p| p.is_dir())
+            && let Ok((wt_head, _, tree)) = worktree_tree(wt)
+        {
+            let diff_dir = repo_root.as_deref().unwrap_or(wt);
+            let base = night_base
+                .clone()
+                .filter(|b| git_ok(diff_dir, &["cat-file", "-e", &format!("{b}^{{commit}}")]))
+                .or_else(|| repo_root.as_deref().and_then(|r| git_trimmed(r, &["merge-base", "HEAD", &wt_head]).ok()))
+                .unwrap_or(wt_head);
+            if let Ok(out) = git_long(diff_dir, &["diff", "--no-color", &base, &tree])
+                && out.status.success()
+            {
+                diff_text = Some(cap_diff_bytes(&out.stdout));
+            }
+        }
+        if diff_text.is_none()
+            && let (Some(root), Some(branch)) = (repo_root.as_deref(), record.branch.as_deref())
+        {
+            let branch_ref = format!("refs/heads/{branch}");
+            if git_ok(root, &["rev-parse", "--verify", "--quiet", &branch_ref]) {
+                let base = night_base
+                    .clone()
+                    .filter(|b| git_ok(root, &["cat-file", "-e", &format!("{b}^{{commit}}")]))
+                    .or_else(|| git_trimmed(root, &["merge-base", "HEAD", &branch_ref]).ok());
+                if let Some(base) = base
+                    && let Ok(out) = git_long(root, &["diff", "--no-color", &format!("{base}..{branch_ref}")])
+                    && out.status.success()
+                {
+                    diff_text = Some(cap_diff_bytes(&out.stdout));
+                }
+            }
+        }
+        if diff_text.is_none()
+            && let Some(root) = repo_root.as_deref()
+        {
+            let snap_ref = format!("{SNAPSHOTS_REF_PREFIX}/{}", record.run_id);
+            if git_ok(root, &["rev-parse", "--verify", "--quiet", &snap_ref]) {
+                let spec = night_base
+                    .filter(|b| git_ok(root, &["cat-file", "-e", &format!("{b}^{{commit}}")]))
+                    .map(|b| format!("{b}..{snap_ref}"))
+                    .unwrap_or_else(|| format!("{snap_ref}^..{snap_ref}"));
+                if let Ok(out) = git_long(root, &["diff", "--no-color", &spec])
+                    && out.status.success()
+                {
+                    diff_text = Some(cap_diff_bytes(&out.stdout));
+                }
+            }
+        }
+        if diff_text.is_none()
+            && let Some(task_id) = record.night_task_id.as_deref()
+            && validate_automation_id(task_id).is_ok()
+        {
+            let night = self.store.codex_home().join("night");
+            for logs_dir in [night.join("logs"), night.join("archive/logs")] {
+                if let Some(chosen) = night_chosen
+                    && let Ok(bytes) = std::fs::read(logs_dir.join(format!("{task_id}-a{chosen}.diff")))
+                {
+                    diff_text = Some(cap_diff_bytes(&bytes));
+                    break;
+                }
+                if let Ok(bytes) = std::fs::read(logs_dir.join(format!("{task_id}.diff"))) {
+                    diff_text = Some(cap_diff_bytes(&bytes));
+                    break;
+                }
+            }
+        }
+
+        let diff_clean = diff_text.filter(|s| !s.trim().is_empty());
+        reply(
+            200,
+            json!({
+                "run_id": record.run_id,
+                "branch": record.branch,
+                "diff_stat": record.diff_stat,
+                "diff": diff_clean,
+            }),
+        )
     }
 
     /// The project(s) of an automation: the last path component of each cwd, joined with `, ` (§4.7).
@@ -688,6 +1413,9 @@ impl Api {
             if !finished {
                 continue;
             }
+            if record.automation_id == "night-shift" || record.night_task_id.is_some() {
+                continue;
+            }
             let Some(automation) = automations.iter().find(|automation| automation.id == record.automation_id) else { continue };
             if automation.sidecar.is_night()
                 || automation.sidecar.node.as_deref().is_some_and(|node| node != self.machine)
@@ -730,4 +1458,289 @@ impl Api {
         }
         reply(200, json!({ "reports": reports, "latest": latest }))
     }
+}
+
+fn night_history_ms(parsed: &Value, wanted_status: Option<&str>) -> Option<i64> {
+    let history = parsed.get("history")?.as_array()?;
+    let iter: Box<dyn Iterator<Item = &Value>> = if wanted_status.is_some() {
+        Box::new(history.iter())
+    } else {
+        Box::new(history.iter().rev())
+    };
+    for entry in iter {
+        if let Some(wanted) = wanted_status
+            && entry.get("status").and_then(Value::as_str) != Some(wanted)
+        {
+            continue;
+        }
+        if let Some(at) = entry.get("at").and_then(Value::as_str)
+            && let Some(ms) = parse_iso_ms(at)
+        {
+            return Some(ms);
+        }
+    }
+    None
+}
+
+fn parse_iso_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim().as_bytes();
+    if s.len() < 19 || s[4] != b'-' || s[7] != b'-' || (s[10] != b'T' && s[10] != b't' && s[10] != b' ') || s[13] != b':' || s[16] != b':' {
+        return None;
+    }
+    let dec = |slice: &[u8]| std::str::from_utf8(slice).ok()?.parse::<i64>().ok();
+    let year = dec(&s[0..4])?;
+    let month = dec(&s[5..7])?;
+    let day = dec(&s[8..10])?;
+    let hour = dec(&s[11..13])?;
+    let minute = dec(&s[14..16])?;
+    let second = dec(&s[17..19])?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=60).contains(&second) {
+        return None;
+    }
+    let mut idx = 19;
+    let mut frac_ms = 0i64;
+    if idx < s.len() && s[idx] == b'.' {
+        idx += 1;
+        let start = idx;
+        while idx < s.len() && s[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        let digits = &s[start..idx];
+        let mut mul = 100i64;
+        for &b in digits.iter().take(3) {
+            frac_ms += i64::from(b - b'0') * mul;
+            mul /= 10;
+        }
+    }
+    let offset_sec = if idx == s.len() || ((s[idx] == b'Z' || s[idx] == b'z') && idx + 1 == s.len()) {
+        0i64
+    } else if s[idx] == b'+' || s[idx] == b'-' {
+        let sign = if s[idx] == b'+' { 1i64 } else { -1i64 };
+        let tz = &s[idx + 1..];
+        let (oh, om) = if tz.len() == 5 && tz[2] == b':' {
+            (dec(&tz[0..2])?, dec(&tz[3..5])?)
+        } else if tz.len() == 4 {
+            (dec(&tz[0..2])?, dec(&tz[2..4])?)
+        } else if tz.len() == 2 {
+            (dec(&tz[0..2])?, 0)
+        } else {
+            return None;
+        };
+        sign * (oh * 3600 + om * 60)
+    } else {
+        return None;
+    };
+
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let utc_secs = days * 86_400 + hour * 3600 + minute * 60 + second - offset_sec;
+    Some(utc_secs * 1000 + frac_ms)
+}
+
+fn night_session_from_logs(night_dir: &Path, task_id: &str, chosen: Option<u64>) -> Option<String> {
+    let logs = night_dir.join("logs");
+    let mut paths = Vec::new();
+    if let Some(c) = chosen {
+        paths.push(logs.join(format!("{task_id}-a{c}.jsonl")));
+    }
+    paths.push(logs.join(format!("{task_id}.jsonl")));
+    for path in paths {
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        for line in raw.lines() {
+            if !line.contains("thread.started") {
+                continue;
+            }
+            if let Ok(event) = serde_json::from_str::<Value>(line)
+                && event.get("type").and_then(Value::as_str) == Some("thread.started")
+                && let Some(tid) = event.get("thread_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            {
+                return Some(tid.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn night_last_message_from_logs(night_dir: &Path, task_id: &str, chosen: Option<u64>) -> Option<String> {
+    let logs = night_dir.join("logs");
+    let mut paths = Vec::new();
+    if let Some(c) = chosen {
+        paths.push(logs.join(format!("{task_id}-a{c}.last.txt")));
+    }
+    paths.push(logs.join(format!("{task_id}.last.txt")));
+    for path in paths {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn cap_diff_bytes(bytes: &[u8]) -> String {
+    if bytes.len() <= DIFF_LIMIT_BYTES {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut text = String::from_utf8_lossy(&bytes[..DIFF_LIMIT_BYTES]).into_owned();
+    text.push_str("\n[cut at 512 KB]");
+    text
+}
+
+fn git_long(dir: &Path, args: &[&str]) -> Result<Output, String> {
+    ragon_safegit::run(ragon_safegit::command(dir, args), GIT_LONG_TIMEOUT).map_err(|err| err.to_string())
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    ragon_safegit::output(dir, args).is_ok_and(|out| out.status.success())
+}
+
+fn git_trimmed(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = ragon_safegit::output(dir, args).map_err(|err| err.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn git_toplevel(dir: &Path) -> Option<PathBuf> {
+    let top = git_trimmed(dir, &["rev-parse", "--show-toplevel"]).ok()?;
+    (!top.is_empty()).then(|| PathBuf::from(top))
+}
+
+fn main_worktree_of(wt: &Path) -> Option<PathBuf> {
+    let out = ragon_safegit::output(wt, &["worktree", "list", "--porcelain", "-z"]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first_record = text.split("\0\0").next()?;
+    let path_str = first_record
+        .split('\0')
+        .find_map(|field| field.strip_prefix("worktree "))?;
+    (!path_str.is_empty()).then(|| PathBuf::from(path_str))
+}
+
+fn worktree_tree(wt: &Path) -> Result<(String, String, String), String> {
+    let wt_head = git_trimmed(wt, &["rev-parse", "HEAD"])?;
+    let head_tree = git_trimmed(wt, &["rev-parse", "HEAD^{tree}"])?;
+    let git_dir = git_trimmed(wt, &["rev-parse", "--path-format=absolute", "--git-dir"])?;
+    let seq = NEXT_GIT_INDEX.fetch_add(1, Ordering::Relaxed);
+    let index_path = PathBuf::from(git_dir).join(format!("ragon-auto-index-{}-{seq}.idx", std::process::id()));
+
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _guard = Guard(index_path.clone());
+
+    let run_idx = |args: &[&str]| -> Result<Output, String> {
+        let mut cmd = ragon_safegit::command(wt, args);
+        cmd.env("GIT_INDEX_FILE", &index_path);
+        ragon_safegit::run(cmd, GIT_LONG_TIMEOUT).map_err(|e| e.to_string())
+    };
+    let rt = run_idx(&["read-tree", "HEAD"])?;
+    if !rt.status.success() {
+        return Err(String::from_utf8_lossy(&rt.stderr).trim().to_owned());
+    }
+    let add = run_idx(&["add", "-A"])?;
+    if !add.status.success() {
+        return Err(String::from_utf8_lossy(&add.stderr).trim().to_owned());
+    }
+    let wt_out = run_idx(&["write-tree"])?;
+    if !wt_out.status.success() {
+        return Err(String::from_utf8_lossy(&wt_out.stderr).trim().to_owned());
+    }
+    let tree = String::from_utf8_lossy(&wt_out.stdout).trim().to_owned();
+    Ok((wt_head, head_tree, tree))
+}
+
+fn git_commit_tree(wt: &Path, tree: &str, parent: &str, message: &str) -> Result<String, String> {
+    let mut cmd = ragon_safegit::command(wt, &["commit-tree", tree, "-p", parent, "-m", message]);
+    cmd.env("GIT_AUTHOR_NAME", "Ragon")
+        .env("GIT_AUTHOR_EMAIL", "ragon@localhost")
+        .env("GIT_COMMITTER_NAME", "Ragon")
+        .env("GIT_COMMITTER_EMAIL", "ragon@localhost");
+    let out = ragon_safegit::run(cmd, GIT_LONG_TIMEOUT).map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn git_with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Output, String> {
+    let mut cmd = ragon_safegit::command(dir, args);
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let payload = input.to_vec();
+    let writer = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&payload);
+        })
+    });
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let deadline = Instant::now() + GIT_LONG_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(w) = writer {
+                let _ = w.join();
+            }
+            let _ = (out.join(), err.join());
+            return Err("git apply timed out".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    Ok(Output {
+        status,
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
+    })
+}
+
+/// A full object id (SHA-1 or SHA-256), never anything that git could read as an option.
+/// A branch Night Shift manages: `night/<name>` in `git check-ref-format` shape (never `-`-leading,
+/// no `..`, `@{`, control characters or ref-special characters, no empty, dotted or `.lock` parts).
+fn is_night_branch(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("night/") else { return false };
+    if s.len() > 200 || rest.is_empty() || s.ends_with('.') || s.contains("..") || s.contains("@{") {
+        return false;
+    }
+    if s.bytes().any(|b| b <= b' ' || b == 0x7f || b"~^:?*[\\".contains(&b)) {
+        return false;
+    }
+    rest.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
+fn is_object_id(s: &str) -> bool {
+    (40..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }

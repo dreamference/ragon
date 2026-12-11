@@ -1,7 +1,10 @@
 # The automations scheduler (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §4.2, §4.5): the loop,
 # admission and catch-up, the `/api/automations` handlers and `ragon automations serve`. It is
 # shared by `ragon web` (a node) and the user service (a client), so both behave the same.
-# Versions match the Codex workspace. This crate can also be tested on its own.
+# Versions match the Codex workspace. It depends on sibling crates (ragon-automations, ragon-safegit)
+# by path, so it is built and tested in the Codex export workspace (where ragon-rs/ is copied in as
+# codex-rs/ragon), or in a copy of ragon-rs/ that keeps those siblings beside it (ragon-safegit has
+# no [workspace] of its own, so a lone checkout of this folder does not resolve).
 [workspace]
 
 [package]
@@ -22,10 +25,14 @@ path = "src/main.rs"
 [dependencies]
 iana-time-zone = "0.1.64"
 ragon-automations = { path = "../automations" }
+ragon-safegit = { path = "../safegit" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+ragon-supervisor = { path = "../supervisor" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"

@@ -767,6 +767,16 @@ async fn wait_for_stop(stop_rx: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
+/// Learns the engine's session slots from its `/metrics`. Handed to the scheduler as data: the
+/// process environment is never written (the operator's variable is read, and wins, in the
+/// scheduler's own machine).
+#[cfg(target_os = "linux")]
+fn engine_session_pool(model_host: Option<&str>) -> Option<usize> {
+    let port = std::env::var("DREAMFERENCE_VLLM_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(8000);
+    let host = model_host.map(str::to_string).unwrap_or_else(|| "127.0.0.1".to_string());
+    ragon_automations_sched::host::engine_session_total(&host, port)
+}
+
 #[cfg(target_os = "linux")]
 fn spawn_gated_scheduler(
     prepared: ragon_automations_sched::serve::PreparedScheduler,
@@ -784,7 +794,11 @@ fn spawn_gated_scheduler(
                 ready = (gate.check)() => ready,
             };
             if ready && let Some(runner) = executable_runner_beside(&ragon) {
-                return Some(prepared.start_with_runner_path(runner, model_host));
+                // AX3-1: the scheduler caps runs at the node's session pool minus two; the pool is
+                // read from the engine before the loop starts.
+                let host = model_host.clone();
+                let engine_sessions = tokio::task::spawn_blocking(move || engine_session_pool(host.as_deref())).await.ok().flatten();
+                return Some(prepared.start_with_runner_path(runner, model_host, engine_sessions));
             }
             tokio::select! {
                 () = wait_for_stop(&mut stop_rx) => return None,
@@ -1028,6 +1042,7 @@ fn ago(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
