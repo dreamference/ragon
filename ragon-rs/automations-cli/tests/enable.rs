@@ -40,12 +40,9 @@ struct Recorder {
 }
 
 impl System for Recorder {
-    fn read(&self, path: &Path) -> Option<String> {
-        self.files.borrow().get(path).cloned()
-    }
-    fn write(&self, path: &Path, text: &str) -> Result<(), String> {
-        self.files.borrow_mut().insert(path.to_path_buf(), text.to_string());
-        Ok(())
+    fn install(&self, _home: &Path, path: &Path, text: &str) -> Result<bool, String> {
+        let old = self.files.borrow_mut().insert(path.to_path_buf(), text.to_owned());
+        Ok(old.as_deref() != Some(text))
     }
     fn run(&self, argv: &[String]) -> Result<(), String> {
         self.ran.borrow_mut().push(argv.to_vec());
@@ -155,4 +152,73 @@ fn the_command_line_takes_only_dry_run() {
     assert_eq!(parse(&words(&["enable", "--dry-run"])), Ok(Command::Enable { dry_run: true }));
     assert!(parse(&words(&["enable", "--now"])).is_err());
     assert!(parse(&words(&["enable", "--dry-run", "x"])).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn unsafe_unit_destinations_are_refused_before_any_service_command() {
+    use ragon_automations_cli::enable::Host;
+    struct FilesOnly;
+    impl System for FilesOnly {
+        fn install(&self, home: &Path, path: &Path, text: &str) -> Result<bool, String> {
+            Host.install(home, path, text)
+        }
+        fn run(&self, _argv: &[String]) -> Result<(), String> {
+            panic!("a refused installation must never reload or enable the service")
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let mut env = env();
+    env.home = home.path().to_owned();
+    env.codex_home = home.path().join(".ragon");
+    let target = target(Platform::Linux);
+    let path = plan(&env, &target).unwrap().files[0].0.clone();
+    let config = home.path().join(".config");
+    std::os::unix::fs::symlink(outside.path(), &config).unwrap();
+    assert_ne!(enable(&env, &target, &FilesOnly, false).exit_code, 0);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    std::fs::remove_file(config).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = outside.path().join("original");
+    std::fs::write(&original, b"preserve").unwrap();
+    std::os::unix::fs::symlink(&original, &path).unwrap();
+    assert_ne!(enable(&env, &target, &FilesOnly, false).exit_code, 0);
+    assert!(path.is_symlink());
+    assert_eq!(std::fs::read(original).unwrap(), b"preserve");
+
+    std::fs::remove_file(&path).unwrap();
+    let oversized = vec![b'x'; 64 * 1024 + 1];
+    std::fs::write(&path, &oversized).unwrap();
+    assert_ne!(enable(&env, &target, &FilesOnly, false).exit_code, 0);
+    assert_eq!(std::fs::read(&path).unwrap(), oversized);
+    assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_unit_preserves_the_previous_inode_and_private_mode() {
+    use ragon_automations_cli::enable::Host;
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("nested/unit");
+    assert!(Host.install(home.path(), &path, "first").unwrap());
+    assert!(!Host.install(home.path(), &path, "first").unwrap());
+    let saved = home.path().join("saved");
+    std::fs::hard_link(&path, &saved).unwrap();
+    assert!(Host.install(home.path(), &path, "second").unwrap());
+    assert_eq!(std::fs::read(saved).unwrap(), b"first");
+    assert_eq!(std::fs::read(&path).unwrap(), b"second");
+    assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_oversized_new_definition_creates_no_directories() {
+    use ragon_automations_cli::enable::Host;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("nested/unit");
+    assert!(Host.install(home.path(), &path, &"x".repeat(64 * 1024 + 1)).is_err());
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }

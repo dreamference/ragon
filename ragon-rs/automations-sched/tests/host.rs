@@ -400,3 +400,10 @@ fn probing_a_free_lock_leaves_it_free_for_a_real_holder() {
         assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0, "a probe must never make a real `flock -n` fail");
     }
 }
+
+#[test]
+fn a_bounded_read_keeps_a_body_at_the_limit_and_refuses_one_past_it() {
+    assert_eq!(host::read_bounded(&b"abcd"[..], 4).as_deref(), Some("abcd"));
+    assert_eq!(host::read_bounded(&b"abcde"[..], 4), None);
+    assert_eq!(host::read_bounded(&[0xff, 0xfe][..], 4), None, "not text");
+}
