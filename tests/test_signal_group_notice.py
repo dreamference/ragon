@@ -1,5 +1,4 @@
-"""The Signal groups notice (MESSENGER_GROUPS GR-S1, section 6.1): `ragon signal group allow` prints
-it and the Signal docs page carries the same words."""
+"""Check the Signal group consent notice in the bridge and its documentation."""
 
 from pathlib import Path
 
