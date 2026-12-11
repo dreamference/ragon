@@ -68,11 +68,15 @@ class PublicWebAdmin:
         try:
             # The air gap is checked before anything listens: on or unreadable never binds (PW-27, PW-55).
             self.certificate.refuse_when_airgapped()
+            self.certificate.store.prepare(name, staging=staging)
             # No settings and no certificate yet, so `ragon web` has no port-80 responder: this one
             # answers the authority's HTTP-01 fetch and is closed whatever the outcome.
-            with ChallengeResponder(self.certificate.store.challenge_folder(), self.responder_port):
+            with ChallengeResponder(
+                self.certificate.store.challenge_folder(), self.responder_port
+            ) as responder:
                 self.certificate.obtain(name, staging=staging)
-            self.settings.write(name, staging=staging)
+            self.certificate.refuse_when_airgapped()
+            self.settings.write(name, staging=staging, live_responder=responder.reused)
         except (AcmeError, PublicRouteError, OSError, ValueError) as error:
             print(f"The public page is not enabled: {error}")
             return EXIT_FAILED

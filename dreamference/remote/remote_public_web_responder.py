@@ -47,6 +47,10 @@ def _fetch_answer(port: int, token: str) -> bytes | None:
     data = b""
     deadline = time.monotonic() + PROBE_S  # one bound for connect, send and the whole answer
     with socket.create_connection((_LOOPBACK, port), timeout=PROBE_S) as sock:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        sock.settimeout(remaining)
         sock.sendall(header + request)
         while len(data) < _PROBE_MAX:
             remaining = deadline - time.monotonic()
@@ -90,7 +94,7 @@ class ChallengeResponder:
                 self.reused = True
                 return self
             raise PublicRouteError(
-                f"cannot listen on 127.0.0.1:{self.port} for the certificate challenge ({error}); "
+                f"cannot listen on {_LOOPBACK}:{self.port} for the certificate challenge ({error}); "
                 "stop whatever holds it, or `ragon web`, and try again"
             ) from error
         self.port = self._server.server_address[1]
