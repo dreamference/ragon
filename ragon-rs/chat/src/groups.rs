@@ -11,9 +11,13 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 use serde_json::json;
 
@@ -37,7 +41,8 @@ impl Role {
 }
 
 /// One allowed group.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Group {
     /// The group's name, for the owner's thread list.
     pub name: String,
@@ -49,10 +54,84 @@ pub struct Group {
 pub const UNKNOWN_GROUP: &str = "I am not allowed in this group yet. The owner allows it on the primary with `ragon chat <messenger> group allow <group>`; until then I stay silent.";
 
 /// The allowed groups and the unknown ones already told.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Groups {
     allowed: BTreeMap<String, Group>,
     told: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<PendingAudit>,
+}
+
+const MAX_STORE_BYTES: usize = 1 << 20;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PendingAudit {
+    offset: u64,
+    at: u64,
+    change: String,
+    chat: String,
+    user: String,
+}
+
+fn invalid_store() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid group store or audit record")
+}
+
+fn private_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid_store());
+    }
+    Ok(file)
+}
+
+fn valid_chat(chat: &str) -> bool {
+    chat.split_once(':').is_some_and(|(messenger, id)| MESSENGERS.contains(&messenger) && valid_id(id))
+}
+
+fn valid_name(name: &str) -> bool {
+    name.len() <= 1024 && !name.chars().any(char::is_control)
+}
+
+impl PendingAudit {
+    fn valid(&self) -> bool {
+        valid_chat(&self.chat) && match self.change.as_str() {
+            "allow" | "disallow" => self.user.is_empty(),
+            "member-add" | "member-remove" => valid_id(&self.user),
+            _ => false,
+        }
+    }
+
+    fn log(dir: &Path) -> io::Result<File> {
+        private_file(&dir.join("group-admin.log"), OpenOptions::new().create(true).read(true).append(true))
+    }
+
+    fn finish(&self, mut file: File) -> io::Result<()> {
+        let mut line = serde_json::to_vec(&json!({
+            "at": self.at, "change": self.change, "chat": self.chat, "user": self.user,
+        }))?;
+        line.push(b'\n');
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut existing = Vec::new();
+        (&mut file).take(line.len() as u64 + 1).read_to_end(&mut existing)?;
+        if file.metadata()?.len() < self.offset || !line.starts_with(&existing) {
+            return Err(invalid_store());
+        }
+        file.write_all(&line[existing.len()..])?;
+        file.sync_all()
+    }
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -76,26 +155,33 @@ impl Groups {
     /// # Errors
     /// The file exists and cannot be read or parsed.
     pub fn try_load(dir: &Path) -> std::io::Result<Groups> {
-        let text = match std::fs::read_to_string(path(dir)) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Groups::default()),
+        let groups = Groups::read_store(dir)?;
+        if groups.pending.is_some() {
+            return Groups::locked(dir, |current| Ok(current.clone()));
+        }
+        Ok(groups)
+    }
+
+    fn read_store(dir: &Path) -> io::Result<Groups> {
+        let file = match private_file(&path(dir), OpenOptions::new().read(true)) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Groups::default()),
             Err(err) => return Err(err),
         };
-        let value: Value = serde_json::from_str(&text).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("groups.json is corrupt: {err}")))?;
-        if !value.is_object() {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "groups.json is corrupt: not an object"));
+        let mut bytes = Vec::new();
+        file.take(MAX_STORE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_STORE_BYTES {
+            return Err(invalid_store());
         }
-        let strings = |item: &Value, field: &str| -> BTreeSet<String> {
-            item.get(field).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
-        };
-        let mut allowed = BTreeMap::new();
-        if let Some(items) = value.get("allowed").and_then(Value::as_object) {
-            for (chat, item) in items {
-                let name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-                allowed.insert(chat.clone(), Group { name, members: strings(item, "members") });
-            }
+        let groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        if groups.allowed.iter().any(|(chat, group)| {
+            !valid_chat(chat) || !valid_name(&group.name) || group.members.iter().any(|id| !valid_id(id))
+        }) || groups.told.iter().any(|chat| !valid_chat(chat) || groups.allowed.contains_key(chat))
+            || groups.pending.as_ref().is_some_and(|record| !record.valid())
+        {
+            return Err(invalid_store());
         }
-        Ok(Groups { allowed, told: strings(&value, "told") })
+        Ok(groups)
     }
 
     /// Runs `f` on the groups as read under the store's lock, so every read-modify-write of
@@ -108,11 +194,13 @@ impl Groups {
         std::fs::create_dir_all(dir)?;
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let lock = options.open(dir.join("groups.lock"))?;
+        let lock = private_file(&dir.join("groups.lock"), &mut options)?;
         lock.lock()?;
-        let mut groups = Groups::try_load(dir)?;
+        let mut groups = Groups::read_store(dir)?;
+        if let Some(record) = groups.pending.take() {
+            record.finish(PendingAudit::log(dir)?)?;
+            groups.save(dir)?;
+        }
         let result = f(&mut groups);
         let _ = lock.unlock();
         result
@@ -124,13 +212,10 @@ impl Groups {
     /// # Errors
     /// The file cannot be written.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        use std::io::Write;
-        let allowed: serde_json::Map<String, Value> = self
-            .allowed
-            .iter()
-            .map(|(chat, group)| (chat.clone(), json!({ "name": group.name, "members": group.members })))
-            .collect();
-        let text = serde_json::to_string_pretty(&json!({ "allowed": allowed, "told": self.told }))?;
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() > MAX_STORE_BYTES {
+            return Err(invalid_store());
+        }
         std::fs::create_dir_all(dir)?;
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let tmp = dir.join(format!("groups.json.{}.{}.tmp", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
@@ -138,19 +223,19 @@ impl Groups {
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&tmp)?;
         let written = (|| {
-            let mut file = options.open(&tmp)?;
-            file.write_all(text.as_bytes())?;
+            file.write_all(&bytes)?;
             file.sync_all()?;
+            drop(file);
             std::fs::rename(&tmp, path(dir))
         })();
         if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
         written?;
-        if let Ok(handle) = std::fs::File::open(dir) {
-            let _ = handle.sync_all();
-        }
+        #[cfg(unix)]
+        File::open(dir)?.sync_all()?;
         Ok(())
     }
 
@@ -179,7 +264,7 @@ impl Groups {
 
     /// Allows a group (its name is for the thread list); false when it already was.
     fn allow(&mut self, chat: &str, name: &str) -> bool {
-        if self.allowed.contains_key(chat) {
+        if !valid_chat(chat) || !valid_name(name) || self.allowed.contains_key(chat) {
             return false;
         }
         self.told.remove(chat);
@@ -214,7 +299,7 @@ impl Groups {
 
     /// Notes that an unknown group was told the owner's step; true the first time only (GR-1).
     pub fn mark_told(&mut self, chat: &str) -> bool {
-        !self.is_allowed(chat) && self.told.insert(chat.to_string())
+        valid_chat(chat) && !self.is_allowed(chat) && self.told.insert(chat.to_string())
     }
 }
 
@@ -228,12 +313,9 @@ pub enum Change<'a> {
 }
 
 impl Groups {
-    /// Makes one change under the store's lock: read, change, write the `group-admin.log` line,
-    /// save (GR-2). The only way the groups change, so no caller can skip the log. The audit line
-    /// comes first and a log that cannot be written fails the change with nothing saved, so the
-    /// policy and its record stand or fall together; a save that fails after the line leaves a
-    /// `<change>-failed` line. False, with nothing written, when the change was not one (already
-    /// allowed, unknown group, not named).
+    /// Commits the new policy and a pending audit record in one atomic replacement. Before
+    /// any reader can use that policy, the log is synced and the pending record cleared.
+    /// A retry uses the recorded offset to finish an interrupted append exactly once.
     ///
     /// # Errors
     /// The groups are corrupt or cannot be saved, or the log cannot be written.
@@ -246,11 +328,16 @@ impl Groups {
                 Change::RemoveMember { chat, user } => (groups.remove_member(chat, user), "member-remove", chat, user.trim()),
             };
             if done {
-                log_change(dir, label, chat, user)?;
-                if let Err(err) = groups.save(dir) {
-                    let _ = log_change(dir, &format!("{label}-failed"), chat, user);
-                    return Err(err);
-                }
+                let log = PendingAudit::log(dir)?;
+                let record = PendingAudit {
+                    offset: log.metadata()?.len(), at: crate::store::now_secs(),
+                    change: label.to_owned(), chat: chat.to_owned(), user: user.to_owned(),
+                };
+                groups.pending = Some(record.clone());
+                groups.save(dir)?;
+                record.finish(log)?;
+                groups.pending = None;
+                groups.save(dir)?;
             }
             Ok(done)
         })
@@ -312,21 +399,6 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
         },
         _ => usage(),
     }
-}
-
-/// Appends one line to `group-admin.log` (GR-2, §7): the change, the group and the user id; never
-/// message text. The line is synced before the change is saved.
-fn log_change(dir: &Path, change: &str, chat: &str, user: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let line = json!({ "at": crate::store::now_secs(), "change": change, "chat": chat, "user": user });
-    std::fs::create_dir_all(dir)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(dir.join("group-admin.log"))?;
-    writeln!(file, "{line}")?;
-    file.sync_all()
 }
 
 #[cfg(test)]
@@ -404,6 +476,79 @@ mod tests {
         let _ = std::fs::remove_file(dir.join("groups.json"));
         assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_nested_policy_and_oversized_input_are_preserved() {
+        let dir = scratch("schema");
+        std::fs::create_dir_all(&dir).unwrap();
+        let chat = "matrix:!a";
+        for malformed in [
+            json!({"allowed":{chat:null},"told":[]}),
+            json!({"allowed":{chat:{"name":"Room","members":[42]}},"told":[]}),
+            json!({"allowed":{chat:{"name":"Room","members":[]}},"told":{}}),
+            json!({"allowed":{chat:{"name":"Room","members":["two words"]}},"told":[]}),
+            json!({"allowed":{chat:{"name":true,"members":[]}},"told":[]}),
+        ] {
+            let bytes = serde_json::to_vec(&malformed).unwrap();
+            std::fs::write(path(&dir), &bytes).unwrap();
+            assert!(!Groups::load(&dir).is_allowed(chat));
+            assert!(Groups::apply(&dir, &Change::Allow {chat:"matrix:!b", name:"B"}).is_err());
+            assert_eq!(std::fs::read(path(&dir)).unwrap(), bytes);
+            assert!(!dir.join("group-admin.log").exists());
+        }
+        let mut bytes = serde_json::to_vec(&json!({"allowed":{chat:{"name":"Room","members":[]}},"told":[]})).unwrap();
+        bytes.resize(MAX_STORE_BYTES + 1, b' ');
+        std::fs::write(path(&dir), &bytes).unwrap();
+        assert!(Groups::try_load(&dir).is_err());
+        assert!(!Groups::tell_unknown(&dir, "matrix:!b"));
+        assert_eq!(std::fs::read(path(&dir)).unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_audit_is_recovered_before_policy_use_and_never_duplicated() {
+        let dir = scratch("recover");
+        let chat = "matrix:!a";
+        let record = PendingAudit {
+            offset: 0, at: 1, change: "allow".into(), chat: chat.into(), user: String::new(),
+        };
+        let mut groups = Groups::default();
+        assert!(groups.allow(chat, "Room"));
+        groups.pending = Some(record);
+        groups.save(&dir).unwrap();
+        let log = dir.join("group-admin.log");
+        std::fs::create_dir(&log).unwrap();
+        assert!(!Groups::load(&dir).is_allowed(chat));
+        assert!(Groups::apply(&dir, &Change::AddMember {chat, user:"7"}).is_err());
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::write(&log, b"{").unwrap(); // interruption during append
+        assert!(Groups::try_load(&dir).unwrap().is_allowed(chat));
+        let committed = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&committed).unwrap()["change"], "allow");
+        groups.save(&dir).unwrap(); // interruption after log sync, before clearing pending
+        assert!(!Groups::apply(&dir, &Change::Allow {chat, name:"Room"}).unwrap());
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), committed);
+        assert!(Groups::read_store(&dir).unwrap().pending.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn policy_lock_and_audit_refuse_symlinks() {
+        let dir = scratch("links");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("other");
+        let bytes = br#"{"allowed":{},"told":[]}"#;
+        std::fs::write(&target, bytes).unwrap();
+        for name in ["groups.json", "groups.lock", "group-admin.log"] {
+            let _ = std::fs::remove_file(dir.join("groups.lock"));
+            std::os::unix::fs::symlink(&target, dir.join(name)).unwrap();
+            assert!(Groups::apply(&dir, &Change::Allow {chat:"matrix:!a", name:"Room"}).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), bytes);
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
