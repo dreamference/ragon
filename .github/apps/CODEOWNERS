@@ -168,6 +168,7 @@
 
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
+/ragon-rs/names/                                 @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
@@ -422,3 +423,11 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
+
+/dreamference/remote/remote_public_web_admin.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_notice.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_settings.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_timer.py @dreamference/nodes @dreamference/security
+/ragon-rs/web/src/public_restart.rs @dreamference/web
+/ragon-rs/web/src/public_wiring.rs @dreamference/web
+/ragon-rs/web/tests/public_wiring.rs @dreamference/web
