@@ -38,6 +38,7 @@ pub const STATE_TTL: Duration = Duration::from_secs(600);
 pub const MAX_PENDING: usize = 16;
 /// The longest `state` or `code` taken.
 const MAX_VALUE: usize = 1024;
+const MAX_URI_BYTES: usize = 8192;
 
 pub type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
@@ -108,6 +109,9 @@ fn value_ok(value: &str) -> bool {
 }
 
 fn query_of(uri: &Uri) -> HashMap<String, String> {
+    if uri.query().is_some_and(|query| query.len() > MAX_URI_BYTES) {
+        return HashMap::new();
+    }
     Query::<HashMap<String, String>>::try_from_uri(uri).map(|q| q.0).unwrap_or_default()
 }
 
@@ -122,7 +126,7 @@ async fn begin(server: Arc<Server>, state: Arc<ConnectState>, uri: Uri, headers:
     let Ok((url, token)) = state.service.begin(app, &state.redirect()).await else {
         return plain(StatusCode::BAD_GATEWAY, "The Google service did not answer.\n");
     };
-    if !value_ok(&token) || !url.starts_with("https://") {
+    if !value_ok(&token) || url.len() > MAX_URI_BYTES || !url.starts_with("https://") {
         return plain(StatusCode::BAD_GATEWAY, "The Google service did not answer.\n");
     }
     if !state.remember(&token) {
