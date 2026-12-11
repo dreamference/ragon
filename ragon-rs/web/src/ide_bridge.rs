@@ -39,13 +39,13 @@ const COMPOSE_TIMEOUT: Duration = Duration::from_secs(60);
 /// folder of each thread the server named (where its air-gap level is read).
 #[derive(Default)]
 pub struct State {
-    pub pending: HashSet<String>,
-    pub places: HashMap<String, String>,
+    pending: Mutex<HashSet<String>>,
+    places: Mutex<HashMap<String, String>>,
 }
 
-pub type Shared = Arc<Mutex<State>>;
+pub type Shared = Arc<State>;
 
-fn lock(state: &Shared) -> std::sync::MutexGuard<'_, State> {
+fn lock<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -131,8 +131,8 @@ pub fn vet_panel_line(policy: &Policy, host: &dyn Host, state: &Shared, line: &s
     let id = value.as_object().and_then(|o| o.get("id")).cloned();
     let prompts = host.prompts(state);
     let vetted = {
-        let mut guard = lock(state);
-        policy.vet_outgoing(&value, &mut guard.pending, prompts.as_ref())
+        let mut pending = lock(&state.pending);
+        policy.vet_outgoing(&value, &mut pending, prompts.as_ref())
     };
     match vetted {
         Ok(message) => Ok((Some(message.to_string()), None)),
@@ -153,23 +153,25 @@ pub fn route_server_line(state: &Shared, line: &str) -> Option<String> {
     if method.is_none() && !(id.is_some() && (object.contains_key("result") || object.contains_key("error"))) {
         return diagnostic(line);
     }
-    let mut guard = lock(state);
-    if let Some((thread, cwd)) = crate::policy::thread_place(&value)
-        && (guard.places.len() < MAX_PLACES || guard.places.contains_key(&thread))
-    {
-        guard.places.insert(thread, cwd);
+    if let Some((thread, cwd)) = crate::policy::thread_place(&value) {
+        let mut places = lock(&state.places);
+        if places.len() < MAX_PLACES || places.contains_key(&thread) {
+            places.insert(thread, cwd);
+        } else {
+            return diagnostic("too many thread folders");
+        }
     }
-    if method.is_some()
-        && let Some(id) = id
-        && (guard.pending.len() < MAX_PENDING)
-    {
-        guard.pending.insert(id.to_string());
+    let mut pending = lock(&state.pending);
+    if method.is_some() && let Some(id) = id {
+        if pending.len() >= MAX_PENDING {
+            return diagnostic("too many pending server requests");
+        }
+        pending.insert(id.to_string());
     }
-    if method == Some("serverRequest/resolved")
-        && id.is_none()
+    if method == Some("serverRequest/resolved") && id.is_none()
         && let Some(request) = object.get("params").and_then(|p| p.get("requestId"))
     {
-        guard.pending.remove(&request.to_string());
+        pending.remove(&request.to_string());
     }
     Some(line.to_string())
 }
@@ -191,7 +193,7 @@ where
     R: BufRead + Send + 'static,
     W: Write + Send + 'static,
 {
-    run_with_state(policy, host, child_command, cwd, panel_in, panel_out, Arc::new(Mutex::new(State::default())))
+    run_with_state(policy, host, child_command, cwd, panel_in, panel_out, Shared::default())
 }
 
 /// [`run`] with the filter's state given (the conformance runner seeds the requests the server is waiting on).
@@ -379,7 +381,16 @@ pub fn level_on_in(thread: Option<&str>, places: &[&Path]) -> bool {
 
 impl LivePrompts<'_> {
     fn on(&self, thread: Option<&str>) -> bool {
-        let named = thread.and_then(|t| lock(self.state).places.get(t).cloned()).map(PathBuf::from);
+        let named = if let Some(thread) = thread {
+            let places = lock(&self.state.places);
+            match places.get(thread) {
+                Some(folder) => Some(PathBuf::from(folder)),
+                None if places.len() >= MAX_PLACES => return true,
+                None => None,
+            }
+        } else {
+            None
+        };
         let mut places: Vec<&Path> = Vec::new();
         if let Some(named) = named.as_deref() {
             places.push(named);
@@ -594,7 +605,7 @@ mod tests {
                 },
                 made: made.clone(),
             };
-            let state: Shared = Arc::new(Mutex::new(State { pending: strings(case, "pending"), places: HashMap::new() }));
+            let state: Shared = Arc::new(State { pending: Mutex::new(strings(case, "pending")), ..State::default() });
             let (status, frames) = drive(Arc::new(host), &echo(), &format!("{}\n", case["message"]), state.clone());
             assert_eq!(status, 0, "{name}");
             if case["accept"].as_bool().unwrap() {
@@ -612,7 +623,7 @@ mod tests {
                     .filter(|f| f.get("method").is_some())
                     .filter_map(|f| f.get("id").map(|id| id.to_string()))
                     .collect();
-                let held: HashSet<String> = state.lock().unwrap().pending.difference(&echoed).cloned().collect();
+                let held: HashSet<String> = lock(&state.pending).difference(&echoed).cloned().collect();
                 assert_eq!(held, after, "{name}");
             }
         }
@@ -673,7 +684,7 @@ mod tests {
             std::thread::spawn(move || run_with_state(&Policy::embedded(), host, &child, None, std::io::BufReader::new(reader), sink, state))
         };
         let end = Instant::now() + Duration::from_secs(10);
-        while !state.lock().unwrap().pending.contains("\"a1\"") {
+        while !lock(&state.pending).contains("\"a1\"") {
             assert!(Instant::now() < end, "the server's request was never noted");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -684,7 +695,7 @@ mod tests {
         let refusals = frames.iter().filter(|f| f.get("__ragonFailed").is_some()).count();
         let echoed = frames.iter().filter(|f| f.get("result").is_some()).count();
         assert_eq!((refusals, echoed), (2, 1), "{frames:?}");
-        assert!(state.lock().unwrap().pending.is_empty());
+        assert!(lock(&state.pending).is_empty());
     }
 
     #[test]
@@ -744,8 +755,10 @@ mod tests {
         for n in 0..(MAX_PENDING + 5) {
             route_server_line(&state, &format!("{{\"id\":{n},\"method\":\"item/commandExecution/requestApproval\",\"params\":{{}}}}"));
         }
-        assert_eq!(state.lock().unwrap().pending.len(), MAX_PENDING);
-        assert!(!state.lock().unwrap().pending.contains(&format!("{}", MAX_PENDING + 1)));
+        assert_eq!(lock(&state.pending).len(), MAX_PENDING);
+        let frame = route_server_line(&state, r#"{"id":"extra","method":"item/fileChange/requestApproval"}"#).unwrap();
+        assert!(serde_json::from_str::<Value>(&frame).unwrap().get("__ragonDiagnostic").is_some());
+        assert!(!lock(&state.pending).contains(&format!("{}", MAX_PENDING + 1)));
         let (_, frames) = drive(Arc::new(VectorHost::default()), &echo(), &format!("{{\"id\":{},\"result\":{{\"decision\":\"accept\"}}}}\n", MAX_PENDING + 1), state);
         assert!(frames[0].get("__ragonFailed").is_some(), "{frames:?}");
     }
@@ -756,24 +769,55 @@ mod tests {
         for n in 0..(MAX_PLACES + 5) {
             route_server_line(&state, &format!("{{\"method\":\"thread/started\",\"params\":{{\"thread\":{{\"id\":\"t{n}\",\"cwd\":\"/w\"}}}}}}"));
         }
-        assert_eq!(state.lock().unwrap().places.len(), MAX_PLACES);
+        assert_eq!(lock(&state.places).len(), MAX_PLACES);
+        let frame = route_server_line(&state, r#"{"method":"thread/started","params":{"thread":{"id":"extra","cwd":"/w"}}}"#).unwrap();
+        assert!(serde_json::from_str::<Value>(&frame).unwrap().get("__ragonDiagnostic").is_some());
     }
 
     #[test]
-    fn a_folder_that_cannot_be_read_counts_as_air_gapped_on() {
-        let missing = Path::new("/nonexistent/ragon-fx134/project");
-        assert!(level_on_in(None, &[missing]));
-        assert!(level_on_in(Some("t1"), &[missing]));
-        // Through the host the policy asks: the project folder is gone, or the thread's own folder is.
+    fn live_thread_policy_uses_the_named_folder_and_refuses_a_missing_folder() {
+        // Run the real resolver with no ambient user configuration. Only the child has this environment.
+        if std::env::var_os("RAGON_BRIDGE_TEST_FIXTURE").is_none() {
+            let fixture = tempfile::tempdir().unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "ide_bridge::tests::live_thread_policy_uses_the_named_folder_and_refuses_a_missing_folder"])
+                .env_clear()
+                .env("RAGON_BRIDGE_TEST_FIXTURE", "1")
+                .env("XDG_RUNTIME_DIR", fixture.path())
+                .current_dir(fixture.path()).status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let root = std::env::current_dir().unwrap();
+        let workspace = tempfile::tempdir_in(&root).unwrap();
+        let config = workspace.path().join("dreamference.toml");
+        std::fs::File::create_new(config).unwrap().write_all(b"ragon_airgapped = \"off\"\n").unwrap();
         let state: Shared = Default::default();
-        let host = LiveHost { ragon: PathBuf::from("/nonexistent/ragon"), project: Some(missing.to_path_buf()), codex_home: PathBuf::from("/nonexistent/home") };
-        assert!(host.prompts(&state).airgapped_on(None));
-        assert!(host.prompts(&state).airgapped_on(Some("t1")));
-        assert!(!host.prompts(&state).workspace_sandbox("t1").network_access);
-        let here = std::env::temp_dir();
-        let host = LiveHost { ragon: PathBuf::from("/nonexistent/ragon"), project: Some(here), codex_home: PathBuf::from("/nonexistent/home") };
-        lock(&state).places.insert("t2".to_string(), missing.to_string_lossy().into_owned());
-        assert!(host.prompts(&state).airgapped_on(Some("t2")), "a thread whose folder is gone is unknown, and counts as on");
+        route_server_line(&state, &json!({"method":"thread/started","params":{"thread":{"id":"t1","cwd":workspace.path()}}}).to_string());
+        let host = Arc::new(LiveHost { ragon: root.join("unused"), project: Some(root.clone()), codex_home: root });
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let request = json!({"id": 7, "method": "plugin/install", "params": {"threadId": "t1"}});
+            let input = format!("{request}\n");
+            let (status, frames) = drive(host.clone(), &echo(), &input, state.clone());
+            assert_eq!(status, 0);
+            assert_eq!(frames, [request], "off control must reach the child");
+            {
+                let mut places = lock(&state.places);
+                for n in 1..MAX_PLACES {
+                    places.insert(n.to_string(), String::new());
+                }
+            }
+            assert!(host.prompts(&state).airgapped_on(Some("untracked")), "overflow must fail closed even with policy off");
+            workspace.close().unwrap();
+            let (status, frames) = drive(host, &echo(), &input, state);
+            assert_eq!(status, 0);
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0]["id"], 7);
+            assert!(frames[0].get("__ragonFailed").is_some(), "missing thread folder reached child: {frames:?}");
+            send.send(()).unwrap();
+        });
+        receive.recv_timeout(Duration::from_secs(10)).expect("live thread policy must complete");
     }
 
     #[test]
