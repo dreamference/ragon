@@ -200,18 +200,39 @@
     return JSON.parse(new TextDecoder().decode(bytes.subarray(0, size)));
   }
 
+  // A body that is not JSON is `empty`; one that is too large is an error, never read on.
+  async function jsonOr(response, empty) {
+    try { return await jsonBody(response); } catch (e) { if (e instanceof SyntaxError) return empty; throw e; }
+  }
+
   async function task() {
     const body = { environment_id: $("env").value.trim(), branch: $("branch").value.trim() || "main", prompt: $("prompt").value };
     const r = await fetch("/api/phone/cloud-task", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    const j = await jsonBody(r);
-    say($("taskout"), r.ok ? "Started: " + (j.id || j.task_id || "ok") : (j.error || "Refused"));
+    const j = await jsonOr(r, {});
+    if (!r.ok || j?.error != null) {
+      const why = typeof j?.error === "string" ? j.error : j?.error?.message;
+      say($("taskout"), (r.status === 429 ? "Too many tasks. " : "") + (why || "Refused"));
+      return;
+    }
+    const valid = (v) => typeof v === "string" && /^[A-Za-z0-9._:-]{1,200}$/.test(v);
+    const id = valid(j?.task?.id) ? j.task.id : j?.id;
+    say($("taskout"), valid(id) ? "Started: " + id : "The primary's answer had no task id.");
   }
   async function start() {
     const r = await fetch("/api/phone/route");
     if (!r.ok) { say($("route"), "Sign in first."); return; }
-    const j = await jsonBody(r);
+    const j = await jsonOr(r, null);
+    if (!["lan", "overlay", "internet"].includes(j?.route)) {
+      say($("route"), "Cannot determine the connection route.");
+      return;
+    }
     say($("route"), "Connected by " + j.route);
-    $("risk").hidden = j.route !== "internet";
+    // The internet route shows the risk sentence the node sends and nothing opens without it.
+    if (j.route === "internet") {
+      if (typeof j.risk !== "string" || !j.risk.trim()) { say($("route"), "The internet route cannot be used: no risk notice."); return; }
+      say($("risk"), j.risk);
+      $("risk").hidden = false;
+    }
     $("refresh").onclick = () => sessions().catch((e) => say($("route"), e.message));
     $("send").onclick = () => speak().catch((e) => say($("route"), e.message));
     $("task").onclick = () => task().catch((e) => say($("taskout"), e.message));

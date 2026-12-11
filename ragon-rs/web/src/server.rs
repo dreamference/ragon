@@ -746,7 +746,7 @@ async fn phone_js(State(server): State<Arc<Server>>, headers: HeaderMap) -> Resp
 
 async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     match phone_check(&server, "/api/phone/route", &headers, false) {
-        Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name() })),
+        Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name(), "risk": crate::phone::risk_for(route) })),
         Err(refused) => refused,
     }
 }

@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,9 +41,26 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("phone-{tag}-{:016x}", rand::random::<u64>()));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = std::env::temp_dir().join(format!("lw-phone-{tag}-{}", auth::random_hex(8)));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).expect("create a fresh private test directory");
     Scratch(dir)
+}
+
+#[test]
+fn same_tag_scratch_directories_have_independent_lifetimes() {
+    let first = scratch("same");
+    let marker = first.0.join("keep");
+    std::fs::write(&marker, b"first").unwrap();
+    let second = scratch("same");
+    assert_ne!(first.0, second.0);
+    drop(second);
+    assert_eq!(std::fs::read(marker).unwrap(), b"first");
 }
 
 fn config(dir: &Path, port: u16) -> Config {
@@ -152,7 +170,13 @@ async fn the_page_is_served_on_the_lan_and_the_overlay_and_the_internet_only_whe
     std::fs::write(server.config.state_dir.join(phone::INTERNET_MARKER), "").unwrap();
     let (status, body) = call(&server, by("internet", "GET", "/api/phone/route", Some(&cookie), Body::empty())).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["route"], "internet");
+    let told: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(told["route"], "internet");
+    assert_eq!(told["risk"], phone::RISK_SENTENCE, "the internet route carries the risk sentence");
+    let (_, lan) = call(&server, by("lan", "GET", "/api/phone/route", Some(&cookie), Body::empty())).await;
+    assert_eq!(serde_json::from_str::<Value>(&lan).unwrap()["risk"], "", "no risk sentence off the internet route");
+    let (_, script) = call(&server, by("internet", "GET", "/phone.js", Some(&cookie), Body::empty())).await;
+    assert!(script.contains("no risk notice"), "the page must refuse to open without the sentence");
     let (status, _) = call(&server, by("internet", "GET", "/phone", None, Body::empty())).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // A client on the LAN cannot pose as the overlay or the LAN by a header: forwarded is internet.
@@ -189,7 +213,7 @@ async fn fake_primary() -> (String, tokio::sync::oneshot::Receiver<String>) {
                 break;
             }
         }
-        let answer = r#"{"task":{"id":"task_1"}}"#;
+        let answer = r#"{"task":{"id":"task_1"},"id":"task_1"}"#;
         stream
             .write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
             .await
@@ -221,7 +245,7 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     ]);
     let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from_stream(chunks))).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" })] {
+    for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" }), json!({ "environment_id": "a.b", "prompt": "p" }), json!({ "environment_id": "e", "prompt": "p", "branch": ".x" }), json!({ "environment_id": "e", "prompt": "p", "branch": 7 }), json!({ "environment_id": "e", "prompt": "p", "branch": true }), json!({ "environment_id": "e", "prompt": "p", "branch": ["main"] }), json!({ "environment_id": "e", "prompt": "p", "branch": null })] {
         let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(bad))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
@@ -235,6 +259,22 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     assert_eq!(body["new_task"]["environment_id"], "env-1");
     assert_eq!(body["input_items"][0]["content"][0]["text"], "fix the build");
     assert!(!seen.contains("dropped"));
+    assert_eq!(body["new_task"]["branch"], "main");
+    // The primary's own refusal reaches the page with its status and its error shape (RS4: 429).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), listener.local_addr().unwrap().to_string()).unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buffer = [0u8; 8192];
+        let _ = stream.read(&mut buffer).await;
+        let answer = r#"{"error":{"message":"Too many tasks.","code":"too_many_tasks"}}"#;
+        let _ = stream
+            .write_all(format!("HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
+            .await;
+    });
+    let (status, answer) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(json!({ "environment_id": "env-1", "prompt": "p" })))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["error"]["code"], "too_many_tasks");
 }
 
 #[tokio::test]
@@ -370,4 +410,202 @@ async fn the_page_lists_attaches_and_answers_an_approval_through_the_relay() {
     assert_eq!(decided["result"]["decision"], "accept");
     let _ = stop.send(());
     let _ = serving.await;
+}
+
+/// A declared runtime is a file path (including a relative path). Otherwise let the OS
+/// search for an executable node on PATH when the child starts.
+fn node_command(declared: Option<PathBuf>) -> Command {
+    match declared {
+        Some(path) => Command::new(Path::new(".").join(path)),
+        None => Command::new("node"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn node_search_skips_a_non_executable_but_a_declared_runtime_must_run() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = scratch("runtime");
+    let first = dir.0.join("first");
+    let second = dir.0.join("second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let shadow = first.join("node");
+    std::fs::write(&shadow, b"").unwrap();
+    symlink("/bin/sh", second.join("node")).unwrap();
+    let both = std::env::join_paths([&first, &second]).unwrap();
+    let run = |declared, path: &std::ffi::OsStr| {
+        node_command(declared).env("PATH", path).args(["-c", "echo found"]).output()
+    };
+    // Root can execute any regular file with an execute bit. For an ordinary owner,
+    // group execute permission alone cannot make its own file executable.
+    // SAFETY: geteuid has no preconditions or side effects.
+    let modes: &[u32] = if unsafe { libc::geteuid() } == 0 { &[0o644] } else { &[0o644, 0o654] };
+    for &mode in modes {
+        std::fs::set_permissions(&shadow, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(run(Some(shadow.clone()), &both).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(run(None, first.as_os_str()).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        let output = run(None, &both).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"found\n");
+    }
+}
+
+const DRIVER: &str = r#"
+const fs = require("fs");
+const [, , script, scenario] = process.argv;
+const cfg = JSON.parse(scenario);
+const els = {};
+const element = () => ({ textContent: "", hidden: false, value: "", children: [], append(...items) { this.children.push(...items); }, remove() {} });
+const el = (id) => (els[id] ||= element());
+global.document = { getElementById: el, createElement: element };
+global.location = { protocol: "https:", host: "phone.example" };
+let sockets = 0, resumed = null, approval = null, posted = null;
+global.WebSocket = function () {
+  sockets++;
+  if (!cfg.session) throw new Error("no socket in the stand-in");
+  const frame = value => queueMicrotask(() => this.onmessage({ data: JSON.stringify(value) }));
+  const event = payload => frame({ event: { channel: "work://message", payload } });
+  this.send = data => {
+    const { call, message } = JSON.parse(data);
+    frame({ answer: call, result: {} });
+    if (message.type !== "work/send") return;
+    const rpc = message.message;
+    if (rpc.method === "initialize") event({ id: rpc.id, result: {} });
+    if (rpc.method === "thread/list") event({ id: rpc.id, result: { data: [{ id: "thread-1", preview: "Session" }] } });
+    if (rpc.method === "thread/resume") {
+      resumed = rpc.params.threadId;
+      event({ id: rpc.id, result: {} });
+      event({ id: "approval-1", method: "item/commandExecution/requestApproval", params: { threadId: "thread-1", command: "pwd" } });
+    }
+    if (!rpc.method && rpc.result) approval = rpc;
+  };
+  queueMicrotask(() => this.onopen());
+};
+global.fetch = async (url, init) => {
+  const create = url === "/api/phone/cloud-task";
+  if (create) posted = { method: init.method, body: JSON.parse(init.body) };
+  const reply = create ? cfg.task : cfg.route;
+  const bytes = new TextEncoder().encode(reply.raw ? "not json" : JSON.stringify(reply.body));
+  const reader = () => { let sent = false; return { read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }), cancel: async () => {}, releaseLock() {} }; };
+  return { ok: reply.status < 300, status: reply.status, body: { getReader: reader } };
+};
+(async () => {
+  new Function(fs.readFileSync(script, "utf8"))();
+  await new Promise(setImmediate);
+  if (cfg.session) {
+    el("sessions").children[0].onclick();
+    await new Promise(setImmediate);
+    el("approvals").children[0].children.find(button => button.textContent === "Approve").onclick();
+    await new Promise(setImmediate);
+  }
+  el("env").value = "env-1"; el("prompt").value = "p";
+  let taskout = null;
+  if (el("task").onclick) { el("task").onclick(); await new Promise(setImmediate); taskout = el("taskout").textContent; }
+  console.log(JSON.stringify({ refresh: !!el("refresh").onclick, send: !!el("send").onclick, task: !!el("task").onclick, sockets, route: el("route").textContent, risk: el("risk").hidden, taskout, resumed, approval, posted }));
+})();
+"#;
+
+fn run_page(scenario: Value) -> Value {
+    let mut node = node_command(std::env::var_os("RAGON_TEST_NODE").map(PathBuf::from));
+    let dir = scratch("node");
+    let driver = dir.0.join("driver.js");
+    std::fs::write(&driver, DRIVER).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("static/phone.js");
+    let out = node.arg(&driver).arg(script).arg(scenario.to_string()).output()
+        .expect("phone page tests need an executable RAGON_TEST_NODE or node on PATH");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn the_page_offers_no_action_on_the_internet_route_without_the_risk_notice() {
+    let lan = json!({ "status": 200, "body": { "route": "lan", "risk": "" } });
+    let control = run_page(json!({ "route": lan, "task": { "status": 200, "body": {} } }));
+    assert!(control["refresh"] == true && control["send"] == true && control["task"] == true, "{control}");
+    for risk in [json!(""), Value::Null, json!("   "), json!(true), json!({})] {
+        let internet = json!({ "status": 200, "body": { "route": "internet", "risk": risk } });
+        let seen = run_page(json!({ "route": internet, "task": { "status": 200, "body": { "task": { "id": "t1" } } } }));
+        assert!(seen["refresh"] == false && seen["send"] == false && seen["task"] == false, "{seen}");
+        assert_eq!(seen["sockets"], 0, "{seen}");
+        assert!(seen["route"].as_str().unwrap().contains("no risk notice"), "{seen}");
+    }
+    // With the sentence the same page is usable.
+    let internet = json!({ "status": 200, "body": { "route": "internet", "risk": phone::RISK_SENTENCE } });
+    let seen = run_page(json!({ "route": internet, "task": { "status": 200, "body": {} } }));
+    assert!(seen["task"] == true && seen["risk"] == false, "{seen}");
+}
+
+#[test]
+fn an_unrecognized_route_leaves_the_page_closed() {
+    for body in [json!({}), json!({ "route": "other" }), Value::Null] {
+        let seen = run_page(json!({ "route": { "status": 200, "body": body } }));
+        assert!(seen["refresh"] == false && seen["send"] == false && seen["task"] == false, "{seen}");
+        assert_eq!(seen["sockets"], 0, "{seen}");
+    }
+}
+
+#[test]
+fn the_page_announces_a_started_task_only_with_a_task_id() {
+    let lan = json!({ "status": 200, "body": { "route": "lan", "risk": "" } });
+    let started = |task: Value| run_page(json!({ "route": lan, "task": task }))["taskout"].as_str().unwrap().to_string();
+    assert_eq!(started(json!({ "status": 200, "body": { "task": { "id": "task_1" } } })), "Started: task_1");
+    assert_eq!(started(json!({ "status": 201, "body": { "id": "task_2" } })), "Started: task_2");
+    assert_eq!(started(json!({ "status": 429, "body": { "error": { "message": "try later" } } })), "Too many tasks. try later");
+    for answer in [
+        json!({ "status": 200, "body": {} }),
+        json!({ "status": 200, "body": { "error": "the primary's answer was not JSON" } }),
+        json!({ "status": 200, "body": { "task": { "id": 5 } } }),
+        json!({ "status": 200, "body": { "id": "" } }),
+        json!({ "status": 200, "body": { "id": "bad id" } }),
+        json!({ "status": 403, "body": { "id": "request-1" } }),
+        json!({ "status": 200, "body": { "id": "request-1", "error": { "message": "refused" } } }),
+        json!({ "status": 200, "body": null }),
+        json!({ "status": 200, "raw": true }),
+    ] {
+        let said = started(answer.clone());
+        assert!(!said.starts_with("Started"), "{answer}: {said}");
+    }
+}
+
+#[tokio::test]
+async fn a_success_from_the_primary_that_is_not_json_is_a_bad_gateway() {
+    let scratch = scratch("notjson");
+    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    let cookie = sign_in(&server).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), listener.local_addr().unwrap().to_string()).unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buffer = [0u8; 8192];
+        let _ = stream.read(&mut buffer).await;
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello").await;
+    });
+    let body = Body::from(json!({ "environment_id": "env-1", "prompt": "p" }).to_string());
+    let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), body)).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
+#[test]
+fn only_an_omitted_branch_defaults_to_main() {
+    let body = phone::cloud_task_body(&json!({ "environment_id": "e", "prompt": "p" })).unwrap();
+    assert_eq!(body["new_task"]["branch"], "main");
+    assert!(phone::cloud_task_body(&json!({ "environment_id": "e", "prompt": "p", "branch": null })).is_err());
+}
+
+#[test]
+fn the_page_drives_attach_approval_and_a_task_on_each_route() {
+    for route in ROUTES {
+        let seen = run_page(json!({
+            "route": { "status": 200, "body": { "route": route, "risk": phone::RISK_SENTENCE } },
+            "task": { "status": 201, "body": { "task": { "id": "task-1" } } },
+            "session": true,
+        }));
+        assert_eq!(seen["sockets"], 1, "{route}");
+        assert_eq!(seen["resumed"], "thread-1", "{route}");
+        assert_eq!(seen["approval"], json!({ "id": "approval-1", "result": { "decision": "accept" } }), "{route}");
+        assert_eq!(seen["posted"], json!({ "method": "POST", "body": { "environment_id": "env-1", "branch": "main", "prompt": "p" } }), "{route}");
+        assert_eq!(seen["taskout"], "Started: task-1", "{route}");
+    }
 }
