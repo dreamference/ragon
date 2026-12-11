@@ -34,6 +34,55 @@ fn read_json(path: &Path) -> Value {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
 }
 
+/// Open one regular settings file without following its final symlink. Limit the
+/// read itself so a growing file cannot outrun a prior metadata check.
+pub(crate) fn read_settings(path: &Path) -> std::io::Result<Value> {
+    use std::io::{Error, ErrorKind, Read};
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidData, "expected a regular settings file"));
+    }
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Error::new(ErrorKind::InvalidData, "settings file exceeds its limit"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Serialize opt-out, recipient removal and completion of an in-flight pairing.
+pub(crate) fn messenger_lock(dir: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir)?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join("wechat.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Publish the completed private file in the same directory.
+pub(crate) fn save_settings(path: &Path, value: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    private_dir(dir)?;
+    let bytes = serde_json::to_vec_pretty(value)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file exceeds its limit"));
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    staged.write_all(&bytes)?;
+    staged.persist(path)?;
+    Ok(())
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -121,7 +170,7 @@ impl WechatConfig {
     /// checked `load` and which only asks whether WeChat is still on and who is paired (tests build
     /// it against a loopback stand-in).
     pub fn load_unchecked(dir: &Path) -> Option<WechatConfig> {
-        let value = read_json(&Self::path(dir));
+        let value = read_settings(&Self::path(dir)).ok()?;
         let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
         let config = WechatConfig {
             bot_token: text("bot_token")?,
@@ -144,7 +193,7 @@ impl WechatConfig {
             "consented": self.consented,
             "users": self.users,
         });
-        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+        save_settings(&Self::path(dir), &text)
     }
 }
 
@@ -163,7 +212,11 @@ impl WechatState {
     }
 
     pub fn load(dir: &Path) -> WechatState {
-        let value = read_json(&Self::path(dir));
+        let value = match read_settings(&Self::path(dir)) {
+            Ok(value) if value.is_object() => value,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            _ => return Self { paused_until: u64::MAX, ..Default::default() },
+        };
         WechatState {
             cursor: value.get("cursor").and_then(Value::as_str).unwrap_or_default().to_string(),
             paused_until: value.get("paused_until").and_then(Value::as_u64).unwrap_or(0),
@@ -186,7 +239,7 @@ impl WechatState {
 
     pub fn save(&self, dir: &Path) {
         let text = json!({ "cursor": self.cursor, "paused_until": self.paused_until, "version_refused": self.version_refused });
-        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
+        let _ = save_settings(&Self::path(dir), &text);
     }
 }
 
