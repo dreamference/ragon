@@ -243,6 +243,7 @@ struct Turn {
     role: Option<Role>,
     /// The file changes the agent made, as (path, diff), for the group to see (GR-6).
     changes: Vec<(String, String)>,
+    changes_overflow: bool,
 }
 
 impl Turn {
@@ -287,10 +288,22 @@ impl Turn {
 
     /// The paths and diffs of a `fileChange` item.
     fn add_changes(&mut self, item: &Value) {
-        for change in item.get("changes").and_then(Value::as_array).into_iter().flatten() {
-            let path = change.get("path").and_then(Value::as_str).unwrap_or("(a file)").to_string();
-            let diff = change.get("diff").and_then(Value::as_str).unwrap_or_default().to_string();
-            self.changes.push((path, diff));
+        let Some(changes) = item.get("changes").and_then(Value::as_array) else { return };
+        if self.changes_overflow { return; }
+        if self.changes.len().saturating_add(changes.len()) > 32 {
+            self.changes_overflow = true;
+            self.changes.clear();
+            return;
+        }
+        for change in changes {
+            let path = change["path"].as_str().unwrap_or_default();
+            let diff = change["diff"].as_str().unwrap_or_default();
+            if path.is_empty() || path.len() > 4096 || diff.len() > 16_384 {
+                self.changes_overflow = true;
+                self.changes.clear();
+                return;
+            }
+            self.changes.push((path.to_owned(), diff.to_owned()));
         }
     }
 
@@ -339,7 +352,7 @@ fn text_choice(text: &str, replies: usize) -> Option<usize> {
 /// components (so `/srv/projectX` is not inside `/srv/project`).
 fn inside_folder(folder: &str, path: &str) -> bool {
     let path = std::path::Path::new(path);
-    path.is_absolute() && !path.components().any(|part| matches!(part, std::path::Component::ParentDir)) && path.starts_with(folder)
+    !folder.is_empty() && path.is_absolute() && !path.components().any(|part| matches!(part, std::path::Component::ParentDir)) && path.starts_with(folder)
 }
 
 fn diff_text(changes: &[(String, String)], folder: &str) -> String {
@@ -349,7 +362,8 @@ fn diff_text(changes: &[(String, String)], folder: &str) -> String {
         let shown = if inside_folder(folder, path) {
             std::path::Path::new(path).strip_prefix(folder).map_or_else(|_| path.clone(), |rest| rest.display().to_string())
         } else {
-            format!("{path} (OUTSIDE the group's folder)")
+            body.push_str("A change outside the group's folder was withheld.\n");
+            continue
         };
         body.push_str(&format!("--- {shown}\n{}\n", diff.trim_end().replace("```", "` ` `")));
     }
@@ -616,6 +630,7 @@ enum Reply {
 }
 
 struct Pending {
+    group_folder: Option<String>,
     chat: String,
     thread: String,
     request: Value,
@@ -1002,10 +1017,9 @@ impl Hub {
     /// then ignored unstored; an untagged message is dropped; a tagged one becomes a turn in the
     /// group's one thread, with the role of its own sender read when the turn starts.
     async fn group_message(&mut self, chat: &str, sender: &str, tagged: bool, text: &str) {
-        let mut groups = Groups::load(&self.config.dir);
+        let groups = Groups::load(&self.config.dir);
         let Some(group) = groups.group(chat).cloned() else {
-            if groups.mark_told(chat) {
-                let _ = groups.save(&self.config.dir);
+            if Groups::tell_unknown(&self.config.dir, chat) {
                 self.notice(chat, crate::groups::UNKNOWN_GROUP);
             }
             return;
@@ -1126,7 +1140,7 @@ impl Hub {
     async fn ensure_group_thread(&mut self, chat: &str, name: &str, folder: &str) -> Result<String, String> {
         // A thread runs where it began: a group whose folder changed (or whose thread's folder is
         // unknown) starts a new one rather than keep the old folder's reach (GR-6).
-        if let Some(thread) = self.current(chat).filter(|_| crate::groups::thread_folder(&self.config.dir, chat).as_deref() == Some(folder)) {
+        if let Some(thread) = self.current(chat).filter(|id| crate::groups::bound_thread(&self.config.dir, chat, folder, id)) {
             if !self.subscribed.contains(&thread) {
                 self.agent.request("thread/resume", json!({ "threadId": thread })).await?;
                 self.subscribed.insert(thread.clone());
@@ -1138,7 +1152,7 @@ impl Hub {
         let started = self.agent.request("thread/start", json!({ "prompt": "chat-work", "cwd": folder })).await?;
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
         self.subscribed.insert(thread.clone());
-        crate::groups::set_thread_folder(&self.config.dir, chat, folder);
+        crate::groups::bind_thread(&self.config.dir, chat, folder, &thread).map_err(|e| e.to_string())?;
         let name = thread_name(name);
         let _ = self.agent.request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
         self.threads.started(chat, ThreadRef { id: thread.clone(), name }, self.config.max_threads);
@@ -1545,6 +1559,7 @@ impl Hub {
                 started_ms: now_ms(),
                 role: None,
                 changes: Vec::new(),
+                changes_overflow: false,
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
@@ -1709,9 +1724,11 @@ impl Hub {
         }
         // A group is read by everyone in it: a file is never offered there (GR-5), the diff is shown instead.
         let in_group = Groups::load(&self.config.dir).is_allowed(&chat);
-        if turn.role == Some(Role::Member) && in_group && !turn.changes.is_empty() {
+        if turn.role == Some(Role::Member) && in_group && turn.changes_overflow {
+            self.notice(&chat, "The file-change report exceeded its limit and was withheld.");
+        } else if turn.role == Some(Role::Member) && in_group && !turn.changes.is_empty() {
             let folder = Groups::load(&self.config.dir).folder(&chat).unwrap_or_default().to_string();
-            self.send(Outbound::Message { chat: chat.clone(), markdown: diff_text(&turn.changes, &folder) });
+            self.send(Outbound::Message { chat: chat.clone(), markdown: if crate::groups::bound_thread(&self.config.dir, &chat, &folder, thread) { diff_text(&turn.changes, &folder) } else { "The group folder changed. File changes were withheld.".to_owned() } });
         }
         if status == "completed" && wrote && !in_group && !self.answers_threads.contains(thread) {
             self.offer_files(&chat, thread, turn.started_ms, &answer).await;
@@ -1746,6 +1763,7 @@ impl Hub {
             self.approvals.insert(
                 id.clone(),
                 Pending {
+                    group_folder: None,
                     local: Some(Local::SendFile { thread: thread.to_string(), name: file.name.clone() }),
                     chat: chat.to_string(),
                     thread: thread.to_string(),
@@ -1847,6 +1865,7 @@ impl Hub {
         self.approvals.insert(
             id.clone(),
             Pending {
+                group_folder: None,
                 local: Some(Local::NightAdd { task }),
                 chat: chat.to_string(),
                 thread,
@@ -1862,6 +1881,18 @@ impl Hub {
         self.send(Outbound::Approval { chat: chat.to_string(), id, text, options });
     }
 
+}
+
+fn automation_in_folder(listed: &Value, id: &str, folder: &str) -> bool {
+    let Some(items) = listed.get("automations").and_then(Value::as_array) else { return false };
+    if items.len() > 4096 { return false; }
+    let mut matched = items.iter().filter(|item| item.get("id").and_then(Value::as_str) == Some(id));
+    let Some(item) = matched.next() else { return false };
+    matched.next().is_none()
+        && matches!(item.get("foreign"), None | Some(Value::Bool(false)))
+        && item.pointer("/file/cwds").and_then(Value::as_array).is_some_and(|targets| {
+            !targets.is_empty() && targets.len() <= 256 && targets.iter().all(|cwd| cwd.as_str() == Some(folder))
+        })
 }
 
 /// `/auto pause|resume|run <id>` through `ragon web`, and what to tell the chat.
@@ -1905,11 +1936,13 @@ async fn last_exchange(agent: AgentHandle, thread: Option<String>) -> Option<(St
 
 impl Hub {
     /// Does a confirmed automation operation of a group and says what came of it (GR-8).
-    fn auto_confirmed(&self, chat: &str, op: AutoOp) {
+    fn auto_confirmed(&self, chat: &str, op: AutoOp, folder: String) {
         let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
         let (agent, chat) = (self.agent_for(chat), chat.to_string());
         tokio::spawn(async move {
-            let text = run_auto_write(agent, op).await;
+            let (AutoOp::Pause(id) | AutoOp::Resume(id) | AutoOp::Run(id)) = &op else { return };
+            let allowed = agent.web("/api/automations", None).await.is_ok_and(|list| automation_in_folder(&list, id, &folder));
+            let text = if allowed { run_auto_write(agent, op).await } else { "The automation targets changed. Nothing was dispatched.".to_owned() };
             let _ = adapter.send(Outbound::Notice { chat, text });
         });
     }
@@ -2209,6 +2242,7 @@ impl Hub {
         self.approvals.insert(
             nonce.clone(),
             Pending {
+                group_folder: None,
                 local: Some(Local::RepoConfirm { action, thread: thread.to_string(), confirm: confirm.to_string(), repo, notified }),
                 chat: chat.to_string(),
                 thread: String::new(),
@@ -2321,6 +2355,7 @@ impl Hub {
             self.approvals.insert(
                 nonce.clone(),
                 Pending {
+                    group_folder: None,
                     local: Some(Local::LaunchPair { id: id.to_string() }),
                     chat: chat.clone(),
                     thread: String::new(),
@@ -2436,6 +2471,33 @@ impl Hub {
             if role != Role::Member {
                 continue;
             }
+            // The air gap and the thread's own level are read again now, not when the message
+            // waited: an off-node messenger starts nothing at `/airgapped on`, and nothing
+            // when the web server does not say (SIGNAL §11, fail closed).
+            if off_node(adapter_of(&group)) {
+                if (self.airgap)() {
+                    self.airgapped = true;
+                    self.notice(&group, airgap_pause(adapter_of(&group)));
+                    continue;
+                }
+                self.airgapped = false;
+                match self.thread_sealed(thread).await {
+                    Some(false) => {}
+                    Some(true) => {
+                        if let Some(entry) = self.threads.chats.get_mut(&group) {
+                            entry.current = None;
+                        }
+                        self.save_threads(Some(&group));
+                        let name = messenger_name(adapter_of(&group));
+                        self.notice(&group, format!("This thread is air-gapped (/airgapped on in Ragon), so it isn't used from {name}; a waiting message was not sent. The next one starts a new thread."));
+                        continue;
+                    }
+                    None => {
+                        self.notice(&group, "Ragon's web server did not say whether this thread is air-gapped, so a waiting message was not sent.");
+                        continue;
+                    }
+                }
+            }
             self.start_group_turn(&group, thread, role, input).await;
             if self.turns.contains_key(thread) {
                 return;
@@ -2497,7 +2559,7 @@ impl Hub {
         let groups = Groups::load(&self.config.dir);
         let in_group = groups.is_allowed(&chat);
         let askable = matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/permissions/requestApproval");
-        let member_turn = self.turns.get(&thread).is_some_and(|t| t.role == Some(Role::Member)) && groups.folder(&chat).is_some();
+        let member_turn = self.turns.get(&thread).is_some_and(|t| t.role == Some(Role::Member)) && groups.folder(&chat).is_some_and(|folder| crate::groups::bound_thread(&self.config.dir, &chat, folder, &thread));
         // A request that names a place outside the group's folder is declined, never shown (GR-6).
         let strays = in_group
             && ["cwd", "grantRoot"].iter().any(|key| params.get(*key).is_some_and(|v| v.as_str().is_none_or(|path| !inside_folder(groups.folder(&chat).unwrap_or_default(), path))));
@@ -2592,6 +2654,7 @@ impl Hub {
         self.approvals.insert(
             approval.clone(),
             Pending {
+                group_folder: groups.folder(&chat).map(str::to_owned),
                 local: None,
                 chat: chat.clone(),
                 thread,
@@ -2660,7 +2723,7 @@ impl Hub {
                 }
                 (Local::RepoConfirm { .. }, _) => "Cancelled.",
                 (Local::AutoOp { op }, Reply::Approve) => {
-                    self.auto_confirmed(&pending.chat, op.clone());
+                    if let Some(folder) = pending.group_folder.clone() { self.auto_confirmed(&pending.chat, op.clone(), folder); }
                     "Doing it."
                 }
                 (Local::AutoOp { .. }, _) => "Not done.",
@@ -2684,6 +2747,11 @@ impl Hub {
     fn may_answer(&self, chat: &str, sender: &str, approval: &str) -> Result<(), &'static str> {
         if self.task_role(chat, sender) != Role::Member {
             return Err(WHO_MAY_APPROVE);
+        }
+        let current = Groups::load(&self.config.dir);
+        let requested = self.approvals.get(approval).and_then(|pending| pending.group_folder.as_deref());
+        if requested.is_none() || requested != current.folder(chat) {
+            return Err("The group's folder changed. Request a new confirmation.");
         }
         let owner_only = self.approvals.get(approval).is_some_and(|p| p.method == "item/permissions/requestApproval");
         if owner_only && !self.is_owner(chat, sender) {
@@ -2758,7 +2826,7 @@ impl Hub {
                     let base = std::path::Path::new(folder).file_name().map_or_else(|| "the group's folder".to_string(), |n| n.to_string_lossy().into_owned());
                     let text = format!("Queue this for Night Shift tonight, in {base}? Only the owner or a named member can confirm.\n\n{preview}");
                     let replies = vec![Reply::Answer(folder.to_string()), Reply::Decline];
-                    self.group_confirm(chat, Local::NightAdd { task: task.to_string() }, "local/nightAdd", text, vec!["Queue it".to_string(), "Cancel".to_string()], replies);
+                    self.group_confirm(chat, folder, Local::NightAdd { task: task.to_string() }, "local/nightAdd", text, vec!["Queue it".to_string(), "Cancel".to_string()], replies);
                 }
                 _ => self.notice(chat, "/night add <task> queues a task for Night Shift tonight, in this group's folder."),
             },
@@ -2781,11 +2849,7 @@ impl Hub {
                 return;
             }
         };
-        let in_folder = listed.get("automations").and_then(Value::as_array).into_iter().flatten().any(|item| {
-            item.get("id").and_then(Value::as_str) == Some(id.as_str())
-                && item.get("foreign") != Some(&Value::Bool(true))
-                && item.pointer("/file/cwds").and_then(Value::as_array).into_iter().flatten().any(|cwd| cwd.as_str() == Some(folder))
-        });
+        let in_folder = automation_in_folder(&listed, id, folder);
         if !in_folder {
             self.notice(chat, format!("No automation \"{id}\" belongs to this group's folder."));
             return;
@@ -2795,18 +2859,19 @@ impl Hub {
             AutoOp::Resume(_) => "Resume",
             _ => "Run",
         });
-        self.group_confirm(chat, Local::AutoOp { op }, "local/autoOp", text, vec!["Yes".to_string(), "Cancel".to_string()], vec![Reply::Approve, Reply::Decline]);
+        self.group_confirm(chat, folder, Local::AutoOp { op }, "local/autoOp", text, vec!["Yes".to_string(), "Cancel".to_string()], vec![Reply::Approve, Reply::Decline]);
     }
 
     /// The confirmation reply a group's queued task or automation waits for (GR-8, owner answer
     /// Q38): the bridge's own question, answered by a press or a reply of a member only.
-    fn group_confirm(&mut self, chat: &str, local: Local, method: &str, text: String, options: Vec<String>, replies: Vec<Reply>) {
+    fn group_confirm(&mut self, chat: &str, folder: &str, local: Local, method: &str, text: String, options: Vec<String>, replies: Vec<Reply>) {
         self.next_approval += 1;
         let id = ragon_web_server::auth::random_hex(8);
         let thread = self.current(chat).unwrap_or_default();
         self.approvals.insert(
             id.clone(),
             Pending {
+                group_folder: Some(folder.to_owned()),
                 local: Some(local),
                 chat: chat.to_string(),
                 thread,
@@ -2938,11 +3003,13 @@ mod tests {
             started_ms: 0,
             role: None,
             changes: Vec::new(),
+                changes_overflow: false,
         }
     }
 
     fn pending(method: &str, params: Value) -> Pending {
         Pending {
+            group_folder: None,
             chat: "telegram:1".to_string(),
             thread: "t1".to_string(),
             request: Value::Null,
