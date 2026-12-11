@@ -134,12 +134,31 @@ pub struct MatrixState {
 }
 
 impl MatrixState {
+    const LIMIT: usize = 1024 * 1024;
+
     pub fn path(dir: &Path) -> PathBuf {
         dir.join("matrix-state.json")
     }
 
     pub fn load(dir: &Path) -> MatrixState {
-        let value = read_json(&Self::path(dir));
+        use std::io::Read;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        let Ok(file) = options.open(Self::path(dir)) else { return Self::default() };
+        if !file.metadata().is_ok_and(|m| m.is_file()) { return Self::default(); }
+        let mut bytes = Vec::new();
+        if file.take(Self::LIMIT as u64 + 1).read_to_end(&mut bytes).is_err() || bytes.len() > Self::LIMIT { return Self::default(); }
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         MatrixState {
             next_batch: value.get("next_batch").and_then(Value::as_str).map(str::to_string),
             rooms: value
@@ -151,7 +170,24 @@ impl MatrixState {
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        write_private(&Self::path(dir), &json!({ "next_batch": self.next_batch, "rooms": self.rooms }).to_string())
+        use std::io::Write;
+        let bytes = serde_json::to_vec(&json!({ "next_batch": self.next_batch, "rooms": self.rooms }))?;
+        if bytes.len() > Self::LIMIT { return Err(std::io::Error::other("Matrix state too large")); }
+        ragon_web_server::auth::private_dir(dir)?;
+        let temp = dir.join(format!("matrix-state-{}.tmp", ragon_web_server::auth::random_hex(16)));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+        drop(file);
+        let result = result.and_then(|_| std::fs::rename(&temp, Self::path(dir)));
+        if result.is_err() { let _ = std::fs::remove_file(temp); }
+        result
     }
 }
 
