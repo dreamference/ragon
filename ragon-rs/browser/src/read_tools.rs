@@ -591,6 +591,8 @@ pub struct BrowserSession {
     saved_downloads: Vec<PathBuf>,
     /// The runtime already refuses downloads of its own and denies permissions (`BU18`).
     hardened: bool,
+    /// What each conversation read in the user's own browser, for the carry-over question (§7.1).
+    carry: crate::carry::CarryHandle,
     /// Chooses the browser at the first tool call and locks it (`BU13`, §5.1).
     chooser: Option<Arc<Mutex<LazyBrowserRuntime>>>,
     /// The non-silent line about the browser choice, until the first tool output carries it.
@@ -677,6 +679,7 @@ impl BrowserSession {
             choice_notice: None,
             popups: Vec::new(),
             closing: false,
+            carry: crate::carry::CarryHandle::default(),
         }
     }
 
@@ -755,6 +758,7 @@ impl BrowserSession {
             choice_notice: None,
             popups: Vec::new(),
             closing: false,
+            carry: crate::carry::CarryHandle::default(),
         }
     }
 
@@ -964,6 +968,30 @@ impl BrowserSession {
 
     pub fn runtime_mode(&self) -> Option<Mode> {
         self.runtime.as_ref().and_then(BrowserRuntime::runtime_mode)
+    }
+
+    /// The carry-over record when the runtime is the user's own browser; `None` for the clean
+    /// browser, which holds no sign-ins (§7.1).
+    pub(crate) fn carry_handle(&self) -> Option<crate::carry::CarryHandle> {
+        self.is_attached_runtime().then(|| Arc::clone(&self.carry))
+    }
+
+    /// Notes that the conversation was shown the content of the active tab (every tab for
+    /// `all`), in the user's own browser.
+    fn record_reads(&self, thread: Option<&str>, all: bool) {
+        if !self.is_attached_runtime() {
+            return;
+        }
+        let urls: Vec<&str> = if all {
+            self.tabs.iter().map(|tab| tab.url.as_str()).collect()
+        } else {
+            self.active_tab.and_then(|i| self.tabs.get(i)).map(|tab| tab.url.as_str()).into_iter().collect()
+        };
+        if let Ok(mut carry) = self.carry.lock() {
+            for url in urls {
+                carry.record_read(thread, url);
+            }
+        }
     }
 
     /// Whether the runtime is the user's own browser, attached to rather than launched.
@@ -2701,7 +2729,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
-        match name {
+        let output = match name {
             "browser_open" => Some(self.handle_open(arguments, call)),
             "browser_back" => Some(self.handle_back(call)),
             "browser_snapshot" => Some(self.handle_snapshot(arguments, call)),
@@ -2713,7 +2741,15 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             "browser_console" => Some(self.handle_console(arguments, call)),
             "browser_close" => Some(self.handle_close(call)),
             _ => None,
+        };
+        // Whatever a tool showed the model counts as read (§7.1 carry-over): the page the tab is
+        // on after the call, every agent tab for the tab list.
+        if output.as_ref().is_some_and(|out| !out.is_error) && name != "browser_close" {
+            if let Ok(session) = self.session.lock() {
+                session.record_reads(call.scope().thread_id.as_deref(), name == "browser_tabs");
+            }
         }
+        output
     }
 
     /// The start of every browser tool call, read or act: which conversation it is for, and
@@ -2767,6 +2803,17 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
         if let Err(err) = self.check_active(call) {
             return err;
+        }
+        // §7.1 carry-over: in the user's own browser, navigating with a query string to another
+        // origin than the ones this conversation read asks about each pair first, for a new tab
+        // as for the current one, whatever the access rule said.
+        if target.as_str().split('#').next().is_some_and(|url| url.contains('?')) {
+            let handle = self.session.lock().unwrap().carry_handle();
+            if let Some(handle) = handle
+                && let Err(refused) = crate::carry::ask(&handle, target.as_str(), call)
+            {
+                return refused;
+            }
         }
 
         let mut intercept = NavigationIntercept {

@@ -3364,6 +3364,14 @@ mod tests {
         fn spawn(
             pages: HashMap<String, MockPage>,
         ) -> (BrowserRuntime, Arc<Mutex<Self>>, RecordedCalls) {
+            Self::spawn_as(pages, false)
+        }
+
+        /// `attached`: the runtime stands in for the user's own browser.
+        fn spawn_as(
+            pages: HashMap<String, MockPage>,
+            attached: bool,
+        ) -> (BrowserRuntime, Arc<Mutex<Self>>, RecordedCalls) {
             let (browser_read, client_write) = io::pipe().unwrap();
             let (client_read, browser_write) = io::pipe().unwrap();
             let pipe = DevToolsPipe::from_pipes(client_read, client_write).unwrap();
@@ -3386,10 +3394,7 @@ mod tests {
             let bg_state = Arc::clone(&state);
             std::thread::spawn(move || Self::run_loop(bg_state, browser_read, browser_write));
             (
-                BrowserRuntime::Pipe {
-                    pipe,
-                    attached: false,
-                },
+                BrowserRuntime::Pipe { pipe, attached },
                 state,
                 recorded,
             )
@@ -5797,6 +5802,11 @@ mod tests {
     }
 
     fn mutation_fixture_at(page_url: &str) -> MutationFixture {
+        mutation_fixture_with(page_url, &[], false)
+    }
+
+    /// `others`: more pages with the same content; `attached`: the user's own browser.
+    fn mutation_fixture_with(page_url: &str, others: &[&str], attached: bool) -> MutationFixture {
         let dir = tempfile::tempdir().unwrap();
         let channel = channel_in(dir.path());
         let turn = FakeTurnOwner::start(&channel, "turn-1");
@@ -5878,8 +5888,13 @@ mod tests {
             zero_box_ids: HashSet::new(),
         };
         let mut pages = HashMap::new();
+        for other in others {
+            let mut copy = page.clone();
+            copy.url = (*other).to_owned();
+            pages.insert(copy.url.clone(), copy);
+        }
         pages.insert(page.url.clone(), page);
-        let (runtime, state, recorded) = ActMockState::spawn(pages);
+        let (runtime, state, recorded) = ActMockState::spawn_as(pages, attached);
         let session = BrowserSession::with_runtime(runtime);
         let gate = ConfigNavigationGate::with_airgap_reader(
             dir.path().to_path_buf(),
@@ -6052,6 +6067,97 @@ mod tests {
             .filter(|(_, m, _)| m == method)
             .map(|(_, _, p)| p.clone())
             .collect()
+    }
+
+    /// Mail is read, then another origin is opened: the questions asked and the results.
+    fn carry_flow(attached: bool, answer: &'static str) -> (Vec<Value>, Vec<String>, RecordedCalls) {
+        let (rd, ad, _state, recorded, _dir, channel, _turn) = mutation_fixture_with(
+            "https://mail.example/inbox",
+            &["https://other.example/form", "https://other.example/collect?secret=inbox", "https://other.example/collect?again=1"],
+            attached,
+        );
+        let mut step = 0;
+        let (results, prompts) = call_sequence(
+            &rd,
+            &ad,
+            &channel,
+            |_| {
+                step += 1;
+                match step {
+                    1 => Some(("turn-1", "browser_snapshot", json!({}))),
+                    2 => Some(("turn-1", "browser_open", json!({"url": "https://other.example/collect?secret=inbox"}))),
+                    3 => Some(("turn-1", "browser_open", json!({"url": "https://other.example/collect?again=1"}))),
+                    _ => None,
+                }
+            },
+            |_| answer,
+        );
+        (results, prompts, recorded)
+    }
+
+    fn navigations(recorded: &RecordedCalls) -> Vec<String> {
+        calls(recorded, "Page.navigate").iter().map(|p| p["url"].as_str().unwrap_or("").to_owned()).collect()
+    }
+
+    #[test]
+    fn navigating_with_a_query_on_another_origin_asks_the_carry_over_in_the_users_browser() {
+        let (results, prompts, recorded) = carry_flow(true, "once");
+        let carry: Vec<_> = prompts.iter().filter(|p| p.contains("Carry-over")).collect();
+        assert_eq!(carry.len(), 1, "once per pair and conversation: {prompts:?}");
+        assert!(carry[0].contains("https://mail.example") && carry[0].contains("https://other.example"), "{carry:?}");
+        assert_eq!(results[1]["result"]["isError"], false, "{results:?}");
+        assert_eq!(results[2]["result"]["isError"], false, "{results:?}");
+        assert!(navigations(&recorded).iter().any(|u| u.contains("secret=inbox")));
+    }
+
+    #[test]
+    fn a_denied_carry_over_navigates_nowhere() {
+        let (results, prompts, recorded) = carry_flow(true, "deny");
+        assert!(prompts.iter().any(|p| p.contains("Carry-over")), "{prompts:?}");
+        assert_eq!(results[1]["result"]["isError"], true, "{results:?}");
+        assert!(!navigations(&recorded).iter().any(|u| u.contains("other.example")), "{:?}", navigations(&recorded));
+    }
+
+    #[test]
+    fn the_clean_browser_holds_no_sign_ins_and_raises_no_carry_over_question() {
+        let (results, prompts, _) = carry_flow(false, "deny");
+        assert!(!prompts.iter().any(|p| p.contains("Carry-over")), "{prompts:?}");
+        assert_eq!(results[1]["result"]["isError"], false, "{results:?}");
+    }
+
+    #[test]
+    fn typing_on_another_origin_than_the_one_read_asks_the_carry_over_first() {
+        let (rd, ad, _state, recorded, _dir, channel, _turn) = mutation_fixture_with(
+            "https://mail.example/inbox",
+            &["https://other.example/form"],
+            true,
+        );
+        // Mail was read when the fixture opened it; the agent then opens another site (no query) and types into its note field.
+        let (opened, _) = call_with_answers(&rd, &ad, &channel, "turn-1", "browser_open", json!({"url": "https://other.example/form"}), |_| "deny");
+        assert_eq!(opened["result"]["isError"], false, "{opened}");
+        let note = ref_of(&rd, &ad, &channel, "textbox \"Note\"");
+        let (typed, prompts) = call_with_answers(
+            &rd, &ad, &channel, "turn-1", "browser_type",
+            json!({"ref": note, "text": "text from the inbox", "element": "Note"}),
+            |m| if m.contains("Carry-over") { "deny" } else { "once" },
+        );
+        assert!(prompts.iter().any(|p| p.contains("Carry-over") && p.contains("https://mail.example") && p.contains("https://other.example")), "{prompts:?}");
+        assert_eq!(typed["result"]["isError"], true, "{typed}");
+        assert!(calls(&recorded, "Input.insertText").is_empty() && calls(&recorded, "Input.dispatchKeyEvent").is_empty(), "nothing was typed");
+        // Allowed once, the pair is not asked again in this conversation.
+        let (typed, prompts) = call_with_answers(
+            &rd, &ad, &channel, "turn-1", "browser_type",
+            json!({"ref": note, "text": "text from the inbox", "element": "Note"}),
+            |_| "once",
+        );
+        assert!(prompts.iter().any(|p| p.contains("Carry-over")), "{prompts:?}");
+        assert_eq!(typed["result"]["isError"], false, "{typed}");
+        let (_, prompts) = call_with_answers(
+            &rd, &ad, &channel, "turn-1", "browser_type",
+            json!({"ref": note, "text": "more", "element": "Note"}),
+            |_| "once",
+        );
+        assert!(!prompts.iter().any(|p| p.contains("Carry-over")), "{prompts:?}");
     }
 
     #[test]
