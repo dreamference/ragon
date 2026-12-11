@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Final
 
+UPDATE_PATH: Final[str] = "/ragon/v1/update-policy"
 AUTH_FILE: Final[str] = "auth.json"
 # Who the node is, written by `ModelGate.write_node_info` beside `auth.json`.
 NODE_FILE: Final[str] = "node.json"
@@ -267,6 +268,14 @@ class ModelGateAuth:
             try:
                 writer.write(request)
                 await writer.drain()
+                if target == UPDATE_PATH:
+                    # The gate needs just the small status response, including its headers.
+                    limit = 8192
+                    try:
+                        await reader.readexactly(limit + 1)
+                    except asyncio.IncompleteReadError as end:
+                        return end.partial
+                    raise OSError("update switch response too large")
                 return await reader.read(-1)
             finally:
                 writer.close()

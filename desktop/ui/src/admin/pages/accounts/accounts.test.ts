@@ -1,6 +1,6 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AdminPage } from "../../AdminShell";
 import { submit } from "../../ActionForm";
 import { connectAdmin } from "../../production";
@@ -11,6 +11,7 @@ import {
   groupSetRequest,
   inviteRequest,
   loadAccounts,
+  readFeedbackPage,
   parseAccountsSnapshot,
   removedUserRequest,
   resetRequest,
@@ -181,4 +182,29 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     expect(() => userLimitsRequest(MEMBER, "ana", ["ana"], "99", "")).toThrow();
     expect(() => removedUserRequest(MEMBER, "node.user.purge", "missing", [])).toThrow();
   });
+});
+
+it("discards feedback on refused and oversized replies", async () => {
+  const signal = new AbortController().signal;
+  const fetcher = vi.spyOn(globalThis, "fetch");
+  try {
+    fetcher.mockResolvedValueOnce(new Response("{}", { status: 403 }));
+    await expect(readFeedbackPage("test", 0, signal)).rejects.toThrow();
+    fetcher.mockResolvedValueOnce(Response.json({ entries: Array(9).fill({}), next: null }));
+    await expect(readFeedbackPage("test", 0, signal)).rejects.toThrow();
+    const tooLarge = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"entries":[],"next":null}'));
+        controller.enqueue(new Uint8Array(4 * 1024 * 1024).fill(32));
+        controller.close();
+      },
+    });
+    fetcher.mockResolvedValueOnce(new Response(tooLarge));
+    await expect(readFeedbackPage("test", 0, signal)).rejects.toThrow("too large");
+    const page = { entries: [{ id: "one", username: "user", text: "example" }], next: null };
+    fetcher.mockResolvedValueOnce(Response.json(page));
+    expect(await readFeedbackPage("test", 0, signal)).toEqual(page);
+  } finally {
+    fetcher.mockRestore();
+  }
 });

@@ -20,6 +20,12 @@ from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE,
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import CLIENT_ID_PREFIX, AccountsForgejoClient
 from dreamference.accounts.accounts_jwt import ACCESS_LIFETIME_S, RAGON_AUTH_CLAIM, AccountsJwt
+from dreamference.accounts.accounts_remote_policy import (
+    FEEDBACK_PATH,
+    SITE_ROLE,
+    UPDATE_PATH,
+    AccountsRemotePolicy,
+)
 from dreamference.accounts.accounts_step_up import (
     LOCKED,
     NO_PASSWORD,
@@ -142,6 +148,7 @@ class AccountsOauth:
         self.device = device or AccountsDevice(
             issuer, f"{self.web_root}/device", forgejo=store.forgejo_client
         )
+        self.remote_policy = AccountsRemotePolicy(self)
         self.bindings = AccountsBindings(store)
         self.step_up = AccountsStepUp(store, log=self.log)
         self.usage = AccountsUsage(store)
@@ -165,6 +172,8 @@ class AccountsOauth:
             ADMIN_IDENTITY_PATH: ((GET,), lambda headers, _body: self.admin_identity(headers)),
             ADMIN_KEYS_PATH: ((GET, POST, DELETE), self.admin_keys),
             SETUP_PATH: ((GET,), lambda headers, _b: (200, {}, self.setup(headers))),
+            FEEDBACK_PATH: ((GET, POST), self.remote_policy.feedback_route),
+            UPDATE_PATH: ((GET, POST), self.remote_policy.update_route),
             NODES_PATH: ((POST,), self.register_node),
             FORGEJO_CLIENTS_PATH: ((POST,), self.register_forgejo),
             BINDINGS_PATH: ((GET, POST), self.bindings_root),
@@ -993,8 +1002,13 @@ class AccountsOauth:
         """
         fields = self.parse_body(headers, body)
         node_id = fields.get("node_id") if fields else None
-        if not isinstance(node_id, str) or not NODE_ID.match(node_id):
+        site_request = fields is not None and SITE_ROLE in fields
+        if not isinstance(node_id, str) or not (
+            NODE_ID.fullmatch(node_id) or (site_request and node_id == self.signer.node_id)
+        ):
             return self.api_error(400, "invalid_request", "Send the node's node_id.")
+        if fields is not None and site_request:
+            return self.remote_policy.register(headers, fields, node_id)
         name = self.store.service_name(node_id)
         existed = any(u["username"] == name for u in self.store.list_users())
         account = self.store.ensure_service_account(node_id)

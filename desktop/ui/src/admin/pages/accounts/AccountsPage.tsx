@@ -12,6 +12,7 @@ import {
   inviteRevokeRequest,
   inviteRoles,
   loadAccounts,
+  readFeedbackPage,
   removedUserRequest,
   removeUserRequest,
   resetRequest,
@@ -53,6 +54,29 @@ export function AccountsOnceDialog({ values, handOverUser, close }: {
     </section>)}
     <button type="button" onClick={close}>{en.close}</button>
   </Dialog>;
+}
+
+function PrimaryFeedback() {
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<Awaited<ReturnType<typeof readFeedbackPage>>>();
+  useEffect(() => {
+    const token = localStorage.getItem("ragon.account.token");
+    if (!token) return;
+    const controller = new AbortController();
+    setPage(undefined);
+    readFeedbackPage(token, offset, controller.signal).then(result => {
+      if (!controller.signal.aborted) setPage(result);
+    }).catch(() => { if (!controller.signal.aborted) setPage(undefined); });
+    return () => controller.abort();
+  }, [offset]);
+  if (!page) return null;
+  return <section aria-label={text.feedback}>
+    <h2>{text.feedback}</h2>
+    {page.entries.length ? <ul>{page.entries.map(entry =>
+      <li key={entry.id}><strong>{entry.username}</strong><p>{entry.text}</p></li>)}</ul> : <p>{text.noFeedback}</p>}
+    {offset > 0 && <button onClick={() => setOffset(0)}>{text.newestFeedback}</button>}
+    {page.next !== null && <button onClick={() => setOffset(page.next!)}>{text.olderFeedback}</button>}
+  </section>;
 }
 
 export function AccountsPage({ node, session, transport, openJob }: {
@@ -162,6 +186,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
 
   return <div className="admin-accounts">
     <p>{text.primaryNote(primaryNode?.name ?? transport.primary)}</p>
+    {session.signedIn && session.role === "admin" && !session.apiKey && <PrimaryFeedback key={session.user} />}
     <p>{text.fleetDefaults(fleetSessions, fleetTokens)}</p>
     {message && <p role="status">{message}</p>}
     {problem && <p role="alert">{problem}</p>}

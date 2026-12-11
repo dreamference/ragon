@@ -398,3 +398,41 @@ export function removedUserRequest(
   if (!removed.some(item => item.selector === selector)) throw new Error("removed");
   return { node, action, inputs: { name: selector } };
 }
+
+/** One authenticated page of feedback from the primary accounts service. */
+export async function readFeedbackPage(
+  token: string, offset: number, signal: AbortSignal,
+): Promise<{ entries: Array<{ id: string; username: string; text: string }>; next: number | null }> {
+  const reply = await fetch(`/ragon/v1/feedback?offset=${offset}`, {
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error", signal,
+  });
+  if (!reply.ok) throw new Error("Feedback is unavailable.");
+  if (!reply.body) throw new Error("Missing feedback page.");
+  const reader = reply.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const chunks: string[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 4 * 1024 * 1024) throw new Error("Feedback page is too large.");
+      chunks.push(decoder.decode(chunk.value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+  } catch (error) {
+    await reader.cancel();
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const page = JSON.parse(chunks.join(""));
+  if (!page || !Array.isArray(page.entries) || page.entries.length > 8 ||
+      !page.entries.every((e: Record<string, unknown> | null) =>
+        e && typeof e.id === "string" && typeof e.username === "string" && typeof e.text === "string") ||
+      !(page.next === null || (Number.isSafeInteger(page.next) && page.next > offset))) {
+    throw new Error("Invalid feedback page.");
+  }
+  return page;
+}
