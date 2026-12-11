@@ -397,6 +397,7 @@ impl Daemon {
         }
         let latest = value.get("latest").and_then(Value::as_i64).unwrap_or(after);
         if self.automation_seen.is_none() {
+            let latest = value.get("bootstrap_latest").and_then(Value::as_i64).unwrap_or(latest);
             self.automation_seen = Some(latest);
             self.save_conversation();
             return;
@@ -406,7 +407,7 @@ impl Daemon {
             let Some(text) = crate::bridge::auto_report_text(&report) else { continue };
             let reply = crate::format::reply(&text);
             self.carry_out(vec![Action::Reply(reply)]).await;
-            if let Some(stamp) = report.get("stamp_ms").or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
+            if let Some(stamp) = report.get("cursor").or_else(|| report.get("stamp_ms")).or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
                 next_seen = next_seen.max(stamp);
                 self.automation_seen = Some(next_seen);
                 self.save_conversation();
@@ -1130,7 +1131,7 @@ mod tests {
                 let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
                     json!({
                         "reports": [{ "run_id": "run-old", "stamp_ms": 500, "text": "**Old**\nOld\nragon://automations/run-old" }],
-                        "latest": 500
+                        "latest": 450, "bootstrap_latest": 500
                     })
                 } else if first.starts_with("GET /api/automations/reports?after=500 ") {
                     json!({
