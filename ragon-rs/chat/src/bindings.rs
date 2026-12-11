@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 4] = ["telegram", "discord", "matrix", "wecom"];
+pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "wechat", "wecom"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
@@ -401,7 +401,7 @@ impl Primary {
             .await
             .map_err(|_| Refused::Unreachable)?;
         let status = response.status();
-        let value: Value = if kind == "wecom" {
+        let value: Value = if matches!(kind, "wechat" | "wecom") {
             let mut response = response;
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|_| Refused::Unreachable)? {
@@ -479,11 +479,21 @@ impl Primary {
 /// # Errors
 /// [`Refused`], or `Unreachable` when the binding could not be saved.
 pub async fn pair(dir: &Path, home: &Path, kind: &str, code: &str, identity: &str, chat: &str) -> Result<(Redeemed, String), Refused> {
+    let setup = if kind == "wechat" {
+        Some(crate::store::WechatConfig::load_unchecked(dir).ok_or(Refused::Invalid)?)
+    } else { None };
     let primary = Primary::load(dir, home).ok_or(Refused::Unreachable)?;
     let redeemed = primary.redeem(code, kind, identity).await?;
-    let mut bindings = if kind == "wecom" { Bindings::checked(dir).map_err(|_| Refused::Unreachable)? } else { Bindings::load(dir) };
+    let _lock = if let Some(expected) = setup {
+        let lock = crate::store::messenger_lock(dir).map_err(|_| Refused::Unreachable)?;
+        if crate::store::WechatConfig::load_unchecked(dir).as_ref() != Some(&expected) {
+            return Err(Refused::Invalid);
+        }
+        Some(lock)
+    } else { None };
+    let mut bindings = if matches!(kind, "wechat" | "wecom") { Bindings::checked(dir).map_err(|_| Refused::Unreachable)? } else { Bindings::load(dir) };
     bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
-    if kind == "wecom" {
+    if matches!(kind, "wechat" | "wecom") {
         crate::store::save_settings(&path(dir), &bindings.value())
     } else {
         bindings.save(dir)
