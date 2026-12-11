@@ -90,6 +90,7 @@ fn mb(bytes: u64) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DState {
     Stopped,
+    Stopping,
     Running,
     /// A start failed; the next try is at `next_start`.
     Waiting,
@@ -100,6 +101,7 @@ pub enum DState {
 impl DState {
     pub fn as_str(self) -> &'static str {
         match self {
+            DState::Stopping => "stopping",
             DState::Stopped => "stopped",
             DState::Running => "running",
             DState::Waiting => "waiting",
@@ -116,6 +118,7 @@ pub struct DistributionSupervisor<D: Distribution, M: HostMemory> {
     backoff: Backoff,
     next_start: Option<Instant>,
     wanted: bool,
+    running_since: Option<Instant>,
     reason: Option<String>,
     engine_stop_requested: bool,
     memory_stops: u64,
@@ -132,6 +135,7 @@ impl<D: Distribution, M: HostMemory> DistributionSupervisor<D, M> {
             backoff: Backoff::new(Duration::from_secs(2), Duration::from_secs(60)),
             next_start: None,
             wanted: true,
+            running_since: None,
             reason: None,
             engine_stop_requested: false,
             memory_stops: 0,
@@ -151,17 +155,25 @@ impl<D: Distribution, M: HostMemory> DistributionSupervisor<D, M> {
     /// The node stops: stop the distribution with it and do not restart it.
     pub fn stop(&mut self) {
         self.wanted = false;
-        if let Err(e) = self.dist.stop() {
-            self.reason = Some(format!("stop: {e}"));
-        }
-        self.state = DState::Stopped;
         self.next_start = None;
+        self.running_since = None;
+        match self.dist.stop() {
+            Ok(()) => {
+                self.state = DState::Stopped;
+                self.reason = None;
+            }
+            Err(e) => {
+                self.state = DState::Stopping;
+                self.reason = Some(format!("stop: {e}"));
+            }
+        }
     }
 
     /// One step; returns when to tick next at the latest.
     pub fn tick(&mut self, now: Instant) -> Duration {
         let poll = Duration::from_secs(2);
         if !self.wanted {
+            if self.state == DState::Stopping { self.stop(); }
             return poll;
         }
         let running = match self.dist.running() {
@@ -171,6 +183,7 @@ impl<D: Distribution, M: HostMemory> DistributionSupervisor<D, M> {
                 return poll;
             }
         };
+        if !running { self.running_since = None; }
         if self.state == DState::Running && !running {
             // It exited on its own (a WSL shutdown, a crash): start again with backoff.
             self.reason = Some("the distribution exited".into());
@@ -184,7 +197,8 @@ impl<D: Distribution, M: HostMemory> DistributionSupervisor<D, M> {
                 if let Err(e) = self.dist.stop() {
                     self.reason = Some(format!("stop: {e}"));
                 } else {
-                    self.memory_stops += 1;
+                    self.running_since = None;
+                    self.memory_stops = self.memory_stops.saturating_add(1);
                     self.state = DState::MemoryStopped;
                     self.reason = Some(why);
                 }
@@ -208,6 +222,10 @@ impl<D: Distribution, M: HostMemory> DistributionSupervisor<D, M> {
             self.state = DState::Stopped;
         }
         if running {
+            let since = self.running_since.get_or_insert(now);
+            if now.saturating_duration_since(*since) >= Duration::from_secs(60) {
+                self.backoff.reset();
+            }
             self.state = DState::Running;
             return poll;
         }
@@ -218,7 +236,7 @@ impl<D: Distribution, M: HostMemory> DistributionSupervisor<D, M> {
             Ok(()) => {
                 self.state = DState::Running;
                 self.next_start = None;
-                self.backoff.reset();
+                self.running_since = Some(now);
                 self.reason = None;
             }
             Err(e) => {
@@ -275,6 +293,7 @@ mod tests {
     struct Shared {
         running: bool,
         fail_start: bool,
+        fail_stop: bool,
         starts: u32,
         stops: u32,
         committed: Option<u64>,
@@ -295,6 +314,7 @@ mod tests {
         fn stop(&mut self) -> std::io::Result<()> {
             let mut s = self.0.borrow_mut();
             s.stops += 1;
+            if s.fail_stop { return Err(std::io::Error::other("busy")); }
             s.running = false;
             Ok(())
         }
@@ -333,6 +353,45 @@ mod tests {
         assert_eq!(sup.state(), DState::Stopped);
         sup.tick(t0 + Duration::from_secs(5));
         assert_eq!(f.0.borrow().starts, 1, "a stopped node does not restart it");
+    }
+
+    #[test]
+    fn retries_shutdown_without_restarting() {
+        let (f, mut sup, t) = rig();
+        sup.tick(t);
+        f.0.borrow_mut().fail_stop = true;
+        sup.stop();
+        assert_ne!(sup.state(), DState::Stopped);
+        assert!(sup.status_lines(t).contains("busy"));
+        f.0.borrow_mut().fail_stop = false;
+        sup.tick(t + Duration::from_secs(2));
+        sup.tick(t + Duration::from_secs(4));
+        assert_eq!(sup.state(), DState::Stopped);
+        assert!(!f.0.borrow().running);
+        assert_eq!((f.0.borrow().stops, f.0.borrow().starts), (2, 1));
+    }
+
+    #[test]
+    fn repeated_exits_back_off_until_sustained_health() {
+        let (f, mut sup, t) = rig();
+        let tick = |sup: &mut DistributionSupervisor<Fake, Fake>, seconds| {
+            sup.tick(t + Duration::from_secs(seconds));
+        };
+        tick(&mut sup, 0);
+        f.0.borrow_mut().running = false;
+        tick(&mut sup, 1);
+        tick(&mut sup, 3);
+        tick(&mut sup, 4);
+        f.0.borrow_mut().running = false;
+        tick(&mut sup, 5);
+        tick(&mut sup, 7);
+        assert_eq!(f.0.borrow().starts, 2);
+        tick(&mut sup, 9);
+        tick(&mut sup, 70);
+        f.0.borrow_mut().running = false;
+        tick(&mut sup, 71);
+        tick(&mut sup, 73);
+        assert_eq!(f.0.borrow().starts, 4);
     }
 
     #[test]
