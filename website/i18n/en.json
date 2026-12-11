@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — Frontier AI on hardware you own",
- "meta.description": "Ragon is a coding agent, chat assistant and desktop app that runs on your own DGX Spark, and (New in 0.9.10) on Apple silicon Macs and Windows 11 or Linux with AMD Ryzen AI Max. Nothing goes to a cloud: no cloud account, no per-token bill and no tracking.",
- "meta.og_title": "Ragon — Frontier AI on hardware you own.",
- "meta.og_description": "Ragon is a coding agent, chat assistant and desktop app that runs on your own DGX Spark, and (New in 0.9.10) on Apple silicon Macs and Windows 11 or Linux with AMD Ryzen AI Max. Nothing goes to a cloud: no cloud account, no per-token bill and no tracking.",
+ "meta.description": "Fully compatible with Claude and OpenAI. Ragon is a coding agent, chat assistant and desktop app that runs on your own DGX Spark, and (New in 0.9.10) on Apple silicon Macs and Windows 11 or Linux with AMD Ryzen AI Max. Nothing goes to a cloud: no cloud account, no per-token bill and no tracking.",
+ "meta.og_title": "Ragon — Frontier AI on hardware you own. Fully compatible with Claude and OpenAI.",
+ "meta.og_description": "Fully compatible with Claude and OpenAI. Ragon is a coding agent, chat assistant and desktop app that runs on your own DGX Spark, and (New in 0.9.10) on Apple silicon Macs and Windows 11 or Linux with AMD Ryzen AI Max. Nothing goes to a cloud: no cloud account, no per-token bill and no tracking.",
  "ui.language": "Language",
  "ui.theme": "Theme",
  "ui.theme_system": "System",
@@ -14,7 +14,7 @@
  "header.a04": "Proof",
  "header.a06": "FAQ",
  "header.a07": "GitHub",
- "install.h101": "Frontier AI on hardware you own.",
+ "install.h101": "Frontier AI on hardware you own. Fully compatible with Claude and OpenAI.",
  "install.p02": "Ragon is a coding helper, a chat assistant and a desktop app that runs on your own DGX Spark (or a compatible machine), and — New in 0.9.10 — on Apple silicon Macs and on Windows 11 or Linux with AMD Ryzen AI Max. Nothing is sent to a cloud: no cloud account, no bill for each use, and no tracking.",
  "install.button03": "Copy",
  "install.span04": "# downloads the model once (~20 GB), then starts it",
@@ -140,5 +140,5 @@
  "workflows.t3": "Queue work for Night Shift",
  "surfaces.r3_h3": "JetBrains, VS Code, and your phone",
  "surfaces.r3_p": "You can connect JetBrains or VS Code through stdio MCP (<code>ragon-admin mcp</code>). You can also send messages to your DGX Spark from Signal (to yourself, in Note to Self), from Telegram (with the Mini App for working on repositories), and from Matrix over Tailscale. Every phone link is off until you turn it on. Signal is end-to-end encrypted, and Matrix runs on a server of your own. Telegram messages pass through Telegram's servers unencrypted, so use it only for things you would not mind sharing that way.",
-"footer.trust_old": "Ragon sends nothing"
+ "footer.trust_old": "Ragon sends nothing"
 }

@@ -1,0 +1,29 @@
+# The project subdomain service (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §13, rows PW4): the
+# free-name API (claim, update, release), the DNS-zone writes behind a `DnsZone` trait, the abuse
+# counters and the reserved list, plus the node's `name claim|update|release` client. A crate of its
+# own with no path dependency, so its tests run without the Codex workspace and no other crate
+# builds against it. Tested with an in-memory DNS stand-in; no network beyond loopback.
+[package]
+name = "ragon-names"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_names"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ragon-names-service"
+path = "src/main.rs"
+
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+getrandom = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -19,6 +19,18 @@ METAL_GATE_MEMORY_GB: Final[int] = 128
 # Where the vision tower and the sparse head sit; the directory is relative to the model's snapshot.
 METAL_SPARSE_HEAD_DIR: Final[str] = "sparse-head"
 
+# Owner ruling 2026-12-08: the 64 GB row (2 x 131,072) and the 128 GB row (four of 262,144 at idle) carry
+# no "sessions" or "batch": ragon-serve takes its own default and fits the count to the memory free at the
+# start, so the 64 GB tier drops to one session and the 128 GB tier to fewer when apps hold memory, and
+# says so on its start line. The 256 GB row keeps the table's eight; the 36 and 48 GB rows keep two.
+# A Mac below SMALL_MEMORY_BELOW_GB (32 GB) starts with a warning, it is not refused.
+SMALL_MEMORY_BELOW_GB: Final[int] = 36
+
+SMALL_MEMORY_WARNING: Final[str] = (
+    "This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short "
+    "conversation at a time and refused requests while other apps use memory."
+)
+
 _ROWS: Final[tuple[dict[str, Any], ...]] = (
     {
         "memory_gb": 36,
@@ -39,7 +51,6 @@ _ROWS: Final[tuple[dict[str, Any], ...]] = (
     {
         "memory_gb": 64,
         "gpu_cap_gb": 48,
-        "sessions": 2,
         "max_context": 131072,
         "prefill_chunk": 2048,
         "vision": True,
@@ -47,8 +58,6 @@ _ROWS: Final[tuple[dict[str, Any], ...]] = (
     {
         "memory_gb": 128,
         "gpu_cap_gb": 96,
-        "sessions": 4,
-        "batch": 4,
         "max_context": 262144,
         "prefill_chunk": 2048,
         "vision": True,
@@ -81,6 +90,8 @@ class MetalRecipes:
             "model": METAL_MODEL_KEY,
             "weights_sha256": None,
             "gate_memory_gb": METAL_GATE_MEMORY_GB,
+            "small_memory_below_gb": SMALL_MEMORY_BELOW_GB,
+            "small_memory_warning": SMALL_MEMORY_WARNING,
             "recipes": recipes,
         }
 
@@ -88,6 +99,18 @@ class MetalRecipes:
     def export_json(cls) -> str:
         """The export as the committed fixture's exact text."""
         return json.dumps(cls.export(), indent=2) + "\n"
+
+    @classmethod
+    def warning_for(cls, memory_gb: float) -> str | None:
+        """The plain warning a Mac below the model's size gets on start, shown by status and Admin.
+
+        Args:
+            memory_gb: The installed memory in GB.
+
+        Returns:
+            str | None: ``SMALL_MEMORY_WARNING``, or None when the Mac has 36 GB or more (or unknown, 0).
+        """
+        return SMALL_MEMORY_WARNING if 0 < memory_gb < SMALL_MEMORY_BELOW_GB else None
 
     @classmethod
     def recipe_for(cls, memory_gb: int) -> dict[str, Any] | None:

@@ -1,0 +1,77 @@
+# The launcher's and the supervisor's tests on macOS, in the same export the Codex build uses
+# (`cargo test --release -p ragon-launcher`, as windows.yml runs it on Windows). Nothing else ran
+# them on a Mac, which is how main stopped compiling for macOS and seven macOS-only test failures
+# went unseen. Never cargo inside codex/: the builder exports the pinned commit and the tests run
+# in the export.
+#
+# GitHub's hosted runner, never a self-hosted one: a pull request's workflow is the fork's own text
+# (docs/dev/ci-runners.md, "Never from a pull request"). A hosted macOS minute costs ten times a
+# Linux one and the export's first build is long, so the job runs only when the repository
+# variable LAUNCHER_MACOS_CI is `true` (Settings, Secrets and variables, Actions, Variables).
+name: Launcher on macOS
+
+on:
+  pull_request:
+    paths:
+      - "ragon-rs/**"
+      - "codex-patches/**"
+      - ".github/workflows/launcher-macos.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ragon-rs/**"
+      - "codex-patches/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  launcher:
+    if: ${{ vars.LAUNCHER_MACOS_CI == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Only the pinned upstream fork; the ragon-engine submodule plays no part in the tests.
+      - name: Codex submodule
+        run: git submodule update --init --depth 1 codex
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Builder
+        run: |
+          pip install --no-deps -e .
+          pip install rich requests toml pyyaml
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-launcher-macos-${{ hashFiles('codex-patches/**', 'ragon-rs/**/Cargo.toml') }}
+          restore-keys: cargo-registry-launcher-macos-
+      # The export: the pinned commit, ragon-rs/ copied in, the patches applied, the prebuilt V8
+      # fetched and verified. The environment is the one windows.yml's launcher tests use.
+      - name: Export
+        run: |
+          python - <<'EOF2'
+          import os
+          from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B
+          src = os.path.join(C, "src")
+          if not B.prepare_source(src):
+              raise SystemExit("the export failed")
+          v8 = B.fetch_rusty_v8(src)
+          if v8 is None:
+              raise SystemExit("the prebuilt V8 failed")
+          env = dict(v8, RAGON_EXPORT=os.path.join(src, "codex-rs"), CARGO_TARGET_DIR=os.path.join(C, "target"),
+                     CARGO_PROFILE_RELEASE_DEBUG="none", CARGO_PROFILE_RELEASE_STRIP="debuginfo")
+          open(os.environ["GITHUB_ENV"], "a").write("".join(f"{k}={v}\n" for k, v in env.items()))
+          EOF2
+      - name: Launcher and supervisor tests
+        run: |
+          cd "$RAGON_EXPORT"
+          cargo test --release -p ragon-launcher -p ragon-supervisor

@@ -40,10 +40,11 @@ use crate::server;
 use crate::server::Config;
 use crate::server::DEFAULT_PORT;
 use crate::server::Server;
+use crate::public::{PublicOptions, parse_public_options};
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] [--public <name> [--public-port N]] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] [--public <name> [--public-port N]] | ask [--port N] <question> | public deny|allow|unlock <user> | public denied | public status";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -238,7 +239,14 @@ pub fn unit_text(ragon: &Path, lan: bool) -> String {
 
 /// The user unit's text; `--port` only when it is not the default, so the default unit is as it was.
 pub fn unit_text_on(ragon: &Path, lan: bool, port: u16) -> String {
+    unit_text_with(ragon, lan, port, None)
+}
+
+/// `unit_text_on` with the public listener's options (`--public <name>` and, off the default, `--public-port`).
+pub fn unit_text_with(ragon: &Path, lan: bool, port: u16, public: Option<&PublicOptions>) -> String {
     let lan = if lan { " --lan" } else { "" };
+    let public = public.map(|p| format!(" {}", p.words().join(" "))).unwrap_or_default();
+    let lan = format!("{lan}{public}");
     let port = if port == DEFAULT_PORT { String::new() } else { format!(" --port {port}") };
     format!(
         "# Written by `ragon web start`; `ragon web stop` stops it.\n\
@@ -287,7 +295,14 @@ pub const LAUNCHD_LABEL: &str = "ai.dreamference.ragon-web";
 
 /// The launchd agent's property list: the same command as the user unit, restarted on failure.
 pub fn launchd_plist(ragon: &Path, lan: bool, port: u16, log: &Path) -> String {
+    launchd_plist_with(ragon, lan, port, None, log)
+}
+
+/// `launchd_plist` with the public listener's options.
+pub fn launchd_plist_with(ragon: &Path, lan: bool, port: u16, public: Option<&PublicOptions>, log: &Path) -> String {
     let lan = if lan { "\n        <string>--lan</string>" } else { "" };
+    let public: String = public.map(|p| p.words()).unwrap_or_default().iter().map(|w| format!("\n        <string>{w}</string>")).collect();
+    let lan = format!("{lan}{public}");
     let port = if port == DEFAULT_PORT { String::new() } else { format!("\n        <string>--port</string>\n        <string>{port}</string>") };
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     format!(
@@ -363,7 +378,7 @@ fn stop_windows(state: &Path) -> Result<(), String> {
 
 /// Starts `ragon web serve` detached from this console, on Windows, after stopping one running.
 #[cfg(windows)]
-fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
+fn start_windows(environment: &Environment, lan: bool, port: u16, public: Option<&PublicOptions>) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     /// `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW`.
     const FLAGS: u32 = 0x0000_0200 | 0x0000_0008 | 0x0800_0000;
@@ -382,6 +397,9 @@ fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), 
     }
     if port != DEFAULT_PORT {
         command.args(["--port", &port.to_string()]);
+    }
+    if let Some(public) = public {
+        command.args(public.words());
     }
     command
         .stdin(std::process::Stdio::null())
@@ -420,19 +438,19 @@ fn stop(state: &Path) -> i32 {
 
 /// Starts the server detached on Windows, which has no user unit.
 #[cfg(windows)]
-fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
-    start_windows(environment, lan, port)
+fn install_and_restart(environment: &Environment, lan: bool, port: u16, public: Option<&PublicOptions>) -> Result<(), String> {
+    start_windows(environment, lan, port, public)
 }
 
 /// Writes the service definition and (re)starts it: a user unit on Linux, a launchd agent on macOS.
 #[cfg(not(windows))]
-fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
+fn install_and_restart(environment: &Environment, lan: bool, port: u16, public: Option<&PublicOptions>) -> Result<(), String> {
     let macos = cfg!(target_os = "macos");
     let (path, text) = if macos {
         let log = environment.home.join("Library/Logs/ragon-web.log");
-        (launchd_plist_path(&environment.home), launchd_plist(&environment.ragon, lan, port, &log))
+        (launchd_plist_path(&environment.home), launchd_plist_with(&environment.ragon, lan, port, public, &log))
     } else {
-        (environment.home.join(".config/systemd/user").join(UNIT_NAME), unit_text_on(&environment.ragon, lan, port))
+        (environment.home.join(".config/systemd/user").join(UNIT_NAME), unit_text_with(&environment.ragon, lan, port, public))
     };
     let written = path
         .parent()
@@ -483,7 +501,7 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn unexpected_argument(args: &[String]) -> Option<String> {
     let (command, rest) = args.split_first()?;
     let (switches, valued): (&[&str], &[&str]) = match command.as_str() {
-        "serve" | "start" => (&["--lan"], &["--port"]),
+        "serve" | "start" => (&["--lan"], &["--port", "--public", "--public-port"]),
         "open" => (&["--no-browser", "--print-url"], &[]),
         "stop" | "status" | "pair" => (&[], &[]),
         "revoke" => return (rest.len() != 1 || rest[0].starts_with('-')).then(|| "Usage: ragon web revoke <device id or name>".to_string()),
@@ -580,6 +598,33 @@ pub async fn run_cli_with_runner_gate(
         },
         Some("devices") => devices(&state),
         Some("ask") => ask_command(&args[1..], &state).await,
+        Some("public") if cfg!(target_os = "macos") && words.as_slice() == ["public", "status"] => {
+            public_status(&environment.home)
+        }
+        Some("public") if words.get(1) == Some(&"serve") => {
+            public_agent_command(&words[2..], |name, port| async move {
+                match crate::public_wiring::start_agent(&environment.home, name, port).await {
+                    Ok(Some(running)) => {
+                        running.closed().await;
+                        match running.stop().await {
+                            Ok(()) => 0,
+                            Err(error) => {
+                                eprintln!("The public page did not stop cleanly: {error}");
+                                1
+                            }
+                        }
+                    }
+                    Ok(None) => { eprintln!("The public page is disabled."); 1 }
+                    Err(error) => { eprintln!("The public listener could not start: {error}"); 1 }
+                }
+            }).await
+        }
+        Some("public") => crate::public_control::run_cli(
+            &args[1..],
+            &crate::public_serve::state_dir_for(&public_state_root(&environment)),
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        ),
         Some("revoke") => match words.get(1) {
             Some(which) => revoke(&state, which),
             None => {
@@ -596,6 +641,34 @@ pub async fn run_cli_with_runner_gate(
             2
         }
     }
+}
+
+fn public_status(home: &Path) -> i32 {
+    match std::process::Command::new(home.join(".local/bin/ragon-admin"))
+        .args(["web", "public", "status"])
+        .status()
+    {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(error) => {
+            eprintln!("Cannot read public page status: {error}");
+            1
+        }
+    }
+}
+
+/// Dispatches the foreground launch agent to the public listener alone.
+async fn public_agent_command<'a, F: std::future::Future<Output = i32>>(
+    words: &[&'a str],
+    serve: impl FnOnce(&'a str, u16) -> F,
+) -> i32 {
+    let [name, raw_port] = words else { return 2 };
+    let Ok(port) = raw_port.parse::<u16>() else { return 2 };
+    if port != crate::public_wiring::TLS_PORT
+        || !crate::public::PublicConfig::new(name, false).is_some_and(|config| config.name() == *name)
+    {
+        return 2;
+    }
+    serve(name, port).await
 }
 
 /// The listeners a server binds: loopback alone, or every interface on an advertised node.
@@ -620,6 +693,12 @@ fn https_urls(port: u16, lan: bool) -> Vec<String> {
         .collect()
 }
 
+/// The state directory the public listener's files live under: `~/.local/state/dreamference`
+/// (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md PW-47).
+fn public_state_root(environment: &Environment) -> PathBuf {
+    environment.home.join(".local/state/dreamference")
+}
+
 async fn serve_command(args: &[String], environment: &Environment, runner_gate: RunnerGate) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
@@ -636,6 +715,18 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 2;
         }
     };
+    let public = match parse_public_options(args, port) {
+        Ok(public) => public,
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
+    if public.is_some() {
+        // The node's setting (`ragon-admin web public enable`) is the one way to serve the public page.
+        eprintln!("--public is not a serve option any more: the public page follows `ragon-admin web public enable`.");
+        return 2;
+    }
     let state = environment.state_dir();
     let config = Config {
         codex_home: environment.codex_home.clone(),
@@ -726,11 +817,57 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             runner_gate,
         )
     };
+    // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
+    // that cannot start is said once and the LAN server serves on without it.
+    // On macOS the dedicated public user agent owns both public sockets.
+    let public = if cfg!(target_os = "macos") { None } else { match crate::public_wiring::start(
+        &environment.home,
+        std::sync::Arc::new(server::public_airgap_on),
+    )
+    .await
+    {
+        Ok(running) => running,
+        Err(reason) => {
+            eprintln!("The public page is not served: {reason}");
+            None
+        }
+    }};
+    if let Some(running) = &public {
+        #[cfg(target_os = "linux")]
+        {
+            let admin = environment.home.join(".local/bin/ragon-admin");
+            tokio::spawn(async move {
+                let mut cmd = tokio::process::Command::new(admin);
+                cmd.args(["web", "public", "schedule-renewal"]).kill_on_drop(true);
+                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(130), cmd.status()).await, Ok(Ok(status)) if status.success()) {
+                    eprintln!("Could not arm the public certificate renewal timer");
+                }
+            });
+        }
+        let folder = crate::public_wiring::name_folder(&environment.home, &running.name, running.staging);
+        let _ = server.public_certificate.set((folder, running.name.clone()));
+        eprintln!(
+            "Public page for {} on loopback {} (TLS) and {} (port 80){}",
+            running.name,
+            running.tls_addr().map_or_else(|| "awaiting first certificate".to_string(), |addr| addr.to_string()),
+            running.http_addr,
+            if running.staging { ", staging certificate" } else { "" }
+        );
+    }
     let result = server::serve_with(server, listeners, tls, shutdown).await;
+    let mut unrecorded = false;
+    if let Some(running) = public {
+        if let Err(reason) = running.stop().await {
+            eprintln!("The public page is closed ({reason}). Fix the error and run `ragon-admin web public enable` before restarting");
+            unrecorded = true;
+        }
+    }
     #[cfg(target_os = "linux")]
     scheduler.stop().await;
     remove_server_file_if_ours(&state, std::process::id());
     match result {
+        // An unrecorded "off" is never a clean exit: a supervisor must not restart as if all were well.
+        Ok(()) if unrecorded => 1,
         Ok(()) => 0,
         Err(err) => {
             eprintln!("{err}");
@@ -810,7 +947,18 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         eprintln!("--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first.");
         return 1;
     }
-    if let Err(err) = install_and_restart(environment, lan, port) {
+    let public = match parse_public_options(args, port) {
+        Ok(public) => public,
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
+    if public.is_some() {
+        eprintln!("--public is not a start option any more: the public page follows `ragon-admin web public enable`.");
+        return 2;
+    }
+    if let Err(err) = install_and_restart(environment, lan, port, public.as_ref()) {
         eprintln!("{err}");
         return 1;
     }
@@ -818,6 +966,9 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         "Ragon web server started on http://127.0.0.1:{port}/{}. Sign this machine in with `ragon web open`.",
         if lan { ", and on the LAN" } else { "" }
     );
+    if let Some(public) = &public {
+        println!("The public listener is on 127.0.0.1:{} for {} (loopback only; the relay route reaches it).", public.port, public.name);
+    }
     0
 }
 
@@ -1030,11 +1181,62 @@ fn ago(seconds: u64) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_public_options_reach_every_service_definition_and_the_checker() {
+        let public = PublicOptions { name: "chat.example.org".to_string(), port: 4000 };
+        let unit = unit_text_with(Path::new("/x/ragon"), false, DEFAULT_PORT, Some(&public));
+        assert!(unit.contains("ExecStart=/x/ragon web serve --public chat.example.org --public-port 4000\n"), "{unit}");
+        assert_eq!(unit_text_with(Path::new("/x/ragon"), true, 3102, None), unit_text_on(Path::new("/x/ragon"), true, 3102));
+        let plist = launchd_plist_with(Path::new("/x/ragon"), true, DEFAULT_PORT, Some(&public), Path::new("/x/log"));
+        assert!(plist.contains("<string>--lan</string>\n        <string>--public</string>\n        <string>chat.example.org</string>\n        <string>--public-port</string>\n        <string>4000</string>"), "{plist}");
+        let words = |text: &[&str]| text.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(unexpected_argument(&words(&["serve", "--public", "a.example.org", "--public-port", "4000"])), None);
+        assert_eq!(unexpected_argument(&words(&["start", "--public"])).is_some(), true);
+        assert!(unexpected_argument(&words(&["stop", "--public", "a.example.org"])).is_some());
+    }
+
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-web-cli-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("ragon-web-cli-{tag}-{:016x}", rand::random::<u64>()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_public_status_propagates_the_admin_command_result() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = scratch("launchd-status");
+        let admin = home.join(".local/bin/ragon-admin");
+        std::fs::create_dir_all(admin.parent().unwrap()).unwrap();
+        assert_eq!(public_status(&home), 1);
+        std::fs::write(&admin, "#!/bin/sh\n[ \"$#\" = 3 ] && [ \"$*\" = 'web public status' ] || exit 99\nexit 37\n").unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(public_status(&home), 37);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn launchd_public_argv_dispatches_only_the_guarded_listener() {
+        let argv: Vec<String> = serde_json::from_str(include_str!("../vectors/launchd-public.json")).unwrap();
+        let words: Vec<_> = argv.iter().map(String::as_str).collect();
+        let ["web", "public", "serve", rest @ ..] = words.as_slice() else { panic!("wrong command") };
+        assert_eq!(public_agent_command(rest, |name, port| async move {
+            assert_eq!(port, 3443);
+            assert_eq!(name, "chat.example.org");
+            37
+        }).await, 37);
+        for bad in [&[][..], &["--lan"][..], &["chat.example.org", "--lan"][..], &["chat.example.org", "3100"][..]] {
+            assert_eq!(public_agent_command(bad, |_, _| async { panic!("started listener") }).await, 2);
+        }
+        let home = scratch("launchd-policy");
+        let environment = Environment { home: home.clone(), codex_home: home.join("state"),
+            ragon: home.join("ragon"), child_env: vec![] };
+        assert_eq!(run_cli(&argv[1..], environment.clone()).await, 1, "disabled setting");
+        assert!(!server_file(&environment.state_dir()).exists());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -1160,6 +1362,10 @@ mod tests {
         assert!(unexpected_argument(&words(&["devices", "--scope", "a", "watch", "more"])).is_some());
         assert!(unexpected_argument(&words(&["serve", "--lan", "--port"])).is_some(), "a flag with no value");
         assert!(unexpected_argument(&words(&["start", "--lan", "--port", "3101"])).is_none());
+        // the argv the launchd listener agent runs (remote_launchd.py `listener_arguments`)
+        assert_eq!(unexpected_argument(&words(&["serve", "--public", "a.example.org", "--public-port", "3443"])), None);
+        assert!(unexpected_argument(&words(&["serve", "--public"])).is_some(), "a name flag with no value");
+        assert!(unexpected_argument(&words(&["stop", "--public", "a.example.org"])).is_some());
         assert!(unexpected_argument(&words(&["open", "--print-url"])).is_none());
         assert!(unexpected_argument(&words(&["devices", "--scope", "a", "watch"])).is_none());
         assert!(unexpected_argument(&words(&["revoke", "phone"])).is_none());
@@ -1223,6 +1429,63 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         let urls = serde_json::from_str::<Value>(&text).unwrap()["urls"].clone();
         assert_eq!(urls, json!(["http://127.0.0.1:0/"]), "{text}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn the_public_commands_edit_the_control_files_and_refuse_bad_names() {
+        let home = scratch("public-commands");
+        let environment = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            child_env: Vec::new(),
+        };
+        let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let control = home.join(".local/state/dreamference/web-public/control");
+        assert_eq!(run_cli(&words(&["public", "deny", "Account-A"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "deny-v1 1\naccount-a\t1\tblocked\n");
+        assert_eq!(run_cli(&words(&["public", "unlock", "account-a"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_dir(control.join("unlock")).unwrap().count(), 1);
+        assert_eq!(run_cli(&words(&["public", "allow", "account-a"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "deny-v1 1\naccount-a\t1\tallowed\n");
+        assert_eq!(run_cli(&words(&["public", "deny"]), environment.clone()).await, 2);
+        assert_eq!(run_cli(&words(&["public", "deny", "two words"]), environment.clone()).await, 1);
+        assert_eq!(run_cli(&words(&["public", "frobnicate", "account-a"]), environment).await, 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn an_enabled_public_page_that_cannot_open_leaves_the_lan_server_running() {
+        let home = scratch("public-closed");
+        let environment = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            child_env: Vec::new(),
+        };
+        let config = crate::public_config::path_for(&home);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "enabled = true\nname = \"chat.example.org\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let file = server_file(&environment.state_dir());
+        let args = ["serve".to_string(), "--port".to_string(), "0".to_string()];
+        let serve = run_cli(&args, environment);
+        let written = async {
+            while !file.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            code = serve => panic!("the server stopped with {code}"),
+            () = written => {}
+            () = tokio::time::sleep(Duration::from_secs(20)) => panic!("no server file"),
+        }
+        assert!(!home.join(".local/state/dreamference/web-public").exists(), "a closed public listener leaves no state");
         let _ = std::fs::remove_dir_all(&home);
     }
 

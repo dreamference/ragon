@@ -64,6 +64,14 @@ on:
         description: "Build the Mac dmgs (mac-preview.yml); needs build_clients"
         type: boolean
         default: true
+      build_mac_engine:
+        description: "Build the Mac node's engine tarball (mac-engine.yml); needs the engine read token to build anything"
+        type: boolean
+        default: true
+      engine_ref:
+        description: "ragon-engine commit or tag for the Mac engine; empty for the commit the submodule pins"
+        type: string
+        default: ""
       sign:
         description: "Sign and notarise the macOS builds with the Developer ID when the release environment has the Apple secrets"
         type: boolean
@@ -435,6 +443,19 @@ jobs:
       # The macOS binaries signed and notarised with the Developer ID when the caller asks (a release)
       # and the Apple secrets are in the release environment; unsigned while they are not
       # (docs/dev/macos-signing.md).
+      sign: ${{ inputs.sign }}
+
+  # The Mac node's engine, ragon-engine-macos-arm64-<version>.tar.gz (scripts/mac_engine_tarball.py),
+  # which install.sh --role node checks against SHA256SUMS. Needs RAGON_ENGINE_READ_TOKEN and, to be
+  # Developer ID signed, the Apple secrets (docs/dev/macos-signing.md).
+  mac-engine:
+    needs: [test]
+    if: ${{ inputs.build_mac_engine && !failure() && !cancelled() }}
+    uses: ./.github/workflows/mac-engine.yml
+    with:
+      version: ${{ inputs.version }}
+      macos_runner: ${{ inputs.macos_runner }}
+      engine_ref: ${{ inputs.engine_ref }}
       sign: ${{ inputs.sign }}
 
   # The Mac desktop app: the Electron app with the macOS ragon of `ragon-clients` inside, one dmg per

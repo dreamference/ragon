@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::Form;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -110,8 +111,11 @@ pub struct Server {
     pub addresses: Addresses,
     pub app_server: AppServer,
     pub chat_repos: crate::chat_repos::ChatRepos,
+    /// Which public account owns which thread, and the public sockets' close signals (public_relay.rs).
+    pub public_relay: crate::public_relay::PublicRelay,
     owner_token: String,
     sessions: Mutex<HashSet<String>>,
+    pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
     pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
@@ -124,6 +128,7 @@ pub struct Server {
     pub forge: crate::forge::ForgeProxy,
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
+    pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(target_os = "linux")]
     monitor_notice_reads: Arc<tokio::sync::Semaphore>,
     /// The browser sign-in and the app-server's tokens (web_login.rs).
@@ -174,8 +179,10 @@ impl Server {
             addresses,
             app_server,
             chat_repos: crate::chat_repos::ChatRepos::new(),
+            public_relay: crate::public_relay::PublicRelay::durable(&config.state_dir.join(crate::public_relay::OWNERS_FILE)),
             owner_token,
             sessions: Mutex::new(HashSet::new()),
+            public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
@@ -184,6 +191,7 @@ impl Server {
             live: Mutex::new(None),
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
+            public_certificate: Default::default(),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
@@ -304,7 +312,13 @@ impl Server {
     /// `ragon_session` the request carries (auth::cookies).
     pub fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let sessions = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find(|token| sessions.contains(&auth::sha256_hex(token)))
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| {
+            if sessions.contains(&auth::sha256_hex(token)) {
+                Some(token)
+            } else {
+                self.public_requests.identity(token)
+            }
+        })
     }
 
     /// The paired device name when the request is authenticated by a paired device cookie and not
@@ -504,6 +518,10 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/forge", any(forge_proxy))
         .route("/forge/", any(forge_proxy))
         .route("/forge/{*path}", any(forge_proxy).layer(DefaultBodyLimit::disable()))
+        .route("/phone", get(phone_page))
+        .route("/phone.js", get(phone_js))
+        .route("/api/phone/route", get(phone_route))
+        .route("/api/phone/cloud-task", post(phone_cloud_task).layer(DefaultBodyLimit::max(crate::phone::PROMPT_MAX + 1024)))
         .route("/login", get(login))
         .route("/signin", get(signin_page))
         .route("/signin.js", get(signin_js))
@@ -708,6 +726,72 @@ async fn asset(axum::extract::Path(path): axum::extract::Path<String>) -> Respon
 
 async fn bridge_js() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::BRIDGE_JS).into_response()
+}
+
+/// The phone page's checks, run in the handler as well as in `guard`: the credential on every
+/// route, the internet route only when switched on, a watch device never changing anything.
+fn phone_check(server: &Server, path: &str, headers: &HeaderMap, changes: bool, public: bool) -> Result<crate::phone::Route, Response> {
+    // A request the public listener took (PW10, PW-58): the internet route, whatever its headers
+    // say, and the public listener's own switch (its existence, PUBLIC_WEB section 10) is the only
+    // switch: no second one (`phone-internet` is for a front the server does not know by name).
+    let route = if public { crate::phone::Route::Internet } else { crate::phone::route_of(
+        crate::phone::host_of(headers),
+        server.public_host(header_str(headers, header::HOST)),
+        server.through_proxy(headers) && !server.public_host(header_str(headers, header::HOST)),
+    ) };
+    let signed_in = server.authenticated(path, headers);
+    let internet = public || crate::phone::internet_on(&server.config.state_dir);
+    crate::phone::decide(route, signed_in, server.watch_device(headers), internet, changes).map_err(|refusal| {
+        secured(json_response(StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::FORBIDDEN), json!({ "error": refusal.sentence() })))
+    })?;
+    Ok(route)
+}
+
+async fn phone_page(State(server): State<Arc<Server>>, public: Option<Extension<crate::public::FromPublic>>, headers: HeaderMap) -> Response {
+    match phone_check(&server, "/phone", &headers, false, public.is_some()) {
+        Ok(_) => html(StatusCode::OK, crate::phone::PHONE_HTML),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_js(State(server): State<Arc<Server>>, public: Option<Extension<crate::public::FromPublic>>, headers: HeaderMap) -> Response {
+    match phone_check(&server, "/phone.js", &headers, false, public.is_some()) {
+        Ok(_) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_JS).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_route(State(server): State<Arc<Server>>, public: Option<Extension<crate::public::FromPublic>>, headers: HeaderMap) -> Response {
+    match phone_check(&server, "/api/phone/route", &headers, false, public.is_some()) {
+        Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name() })),
+        Err(refused) => refused,
+    }
+}
+
+/// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
+/// made on loopback with the page's own fields only; the page's credential is not passed on.
+async fn phone_cloud_task(State(server): State<Arc<Server>>, public: Option<Extension<crate::public::FromPublic>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if let Err(refused) = phone_check(&server, "/api/phone/cloud-task", &headers, true, public.is_some()) {
+        return refused;
+    }
+    let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
+    let Some(authority) = crate::phone::primary_address(&server.config.state_dir) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "No primary is set for cloud tasks on this node.");
+    };
+    if body.len() > crate::phone::PROMPT_MAX + 1024 {
+        return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
+    }
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return fail(StatusCode::BAD_REQUEST, "Not JSON.");
+    };
+    let payload = match crate::phone::cloud_task_body(&input) {
+        Ok(payload) => payload,
+        Err(why) => return fail(StatusCode::BAD_REQUEST, why),
+    };
+    match crate::phone::post_to_primary(&authority, &payload).await {
+        Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
+        Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
+    }
 }
 
 async fn pair_css() -> Response {
@@ -1165,21 +1249,49 @@ fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
     })
 }
 
-async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    let device_token = server
-        .paired_device_name(&headers)
-        .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
+async fn websocket(
+    State(server): State<Arc<Server>>,
+    public: Option<Extension<crate::public::FromPublic>>,
+    account: Option<Extension<crate::public::PublicAccount>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    // A socket the public listener took is bound to the verified account that signed in (PW-60);
+    // one with no account (never from the public layer) is refused, never run as a shared session.
+    let bound = match (public, account) {
+        (None, _) => None,
+        (Some(_), Some(Extension(account))) => Some(account),
+        (Some(_), None) => return StatusCode::UNAUTHORIZED.into_response(),
+    };
+    let device_token = if bound.is_some() {
+        None
+    } else {
+        server
+            .paired_device_name(&headers)
+            .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()))
+    };
     // A binding key (a phone bridge reaching `ragon web` as its bound user, AUTH §14.1) is held to
     // the phone-bridge limits as the bridge's device cookie was.
     let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
+        Some(token) if bound.is_none() && !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
         _ => false,
     };
-    let bridge = server.is_bridge_caller(&headers) || binding;
-    let watch = server.watch_device(&headers);
+    let bridge = bound.is_none() && (server.is_bridge_caller(&headers) || binding);
+    let watch = bound.is_none() && server.watch_device(&headers);
+    // The page offers the session's token as a subprotocol (a browser sets no header on a socket);
+    // the sign-in layer has checked it, and the answer must select it or the browser drops the socket.
+    let upgrade = match bound.as_ref().and_then(|_| crate::public_relay::offered_csrf_protocol(&headers)) {
+        Some(protocol) => upgrade.protocols([protocol]),
+        None => upgrade,
+    };
+    let upgrade = if let Some(account) = &bound {
+        let limit = account.caps.frame_limit();
+        upgrade.max_frame_size(limit).max_message_size(limit)
+    } else {
+        upgrade.max_message_size(64 << 20)
+    };
     upgrade
-        .max_message_size(64 << 20)
-        .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, bridge, watch))
+        .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, bridge, watch, bound))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
@@ -1450,6 +1562,12 @@ async fn night_reports(State(server): State<Arc<Server>>, Query(query): Query<Ha
 /// the file `DREAMFERENCE_CONFIG_PATH` names and the user-level file.
 pub fn user_airgap_level() -> ragon_airgapped::Resolved {
     let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
+    let files = user_airgap_files();
+    let configs: Vec<(PathBuf, String)> = files.into_iter().filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text))).collect();
+    ragon_airgapped::resolve_from(None, environment.as_deref(), &configs)
+}
+
+fn user_airgap_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Some(path) = std::env::var_os("DREAMFERENCE_CONFIG_PATH").filter(|path| !path.is_empty()) {
         files.push(PathBuf::from(path));
@@ -1459,8 +1577,27 @@ pub fn user_airgap_level() -> ragon_airgapped::Resolved {
     {
         files.push(user);
     }
-    let configs: Vec<(PathBuf, String)> = files.into_iter().filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text))).collect();
-    ragon_airgapped::resolve_from(None, environment.as_deref(), &configs)
+    files
+}
+
+/// The gate of the public page (PW-55): whether `/airgapped` is on, where a configuration file that
+/// exists and cannot be read counts as `on` (AIRGAPPED §6.5), unlike `user_airgap_level`, which skips it.
+/// A missing file is not an error. Asked at start and again on every poll of a running listener.
+pub fn public_airgap_on() -> bool {
+    airgap_on_strict(std::env::var(ragon_airgapped::ENV_VAR).ok().as_deref(), &user_airgap_files())
+}
+
+/// `public_airgap_on` for a given environment value and file list.
+pub fn airgap_on_strict(environment: Option<&str>, files: &[PathBuf]) -> bool {
+    let configs: Vec<(PathBuf, ragon_airgapped::FileRead)> = files
+        .iter()
+        .filter_map(|path| match std::fs::read_to_string(path) {
+            Ok(text) => Some((path.clone(), Ok(text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => Some((path.clone(), Err(format!("{}: {error}", path.display())))),
+        })
+        .collect();
+    ragon_airgapped::resolve_read(None, environment, &configs).level == ragon_airgapped::Level::On
 }
 
 /// Whether `/airgapped` is `on` for a thread (the configured level for none), as the launcher

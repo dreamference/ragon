@@ -26,6 +26,15 @@ BOX = "relay.example.org"
 PUBLIC = "home.example.net"
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGolden0000000000000000000000000000000000000"
 GOLDEN = Path(__file__).parent / "golden" / "public_route"
+SECRET = "0123456789abcdef" * 4
+
+
+@pytest.fixture(autouse=True)
+def _secret_file(tmp_path, monkeypatch):
+    """The node's route-secret file lives in a temporary folder, never the real one."""
+    path = tmp_path / "public" / "route-secret"
+    monkeypatch.setattr(RemotePublicRoute, "route_secret_path", staticmethod(lambda: path))
+    return path
 
 
 def _golden(name: str, text: str) -> None:
@@ -43,8 +52,11 @@ def _done(argv, out="", code=0, err=""):
 
 
 def test_the_generated_files_match_their_golden_files():
-    _golden("haproxy.cfg", RemotePublicRoute.haproxy_config(BOX, PUBLIC))
-    _golden("haproxy-no-box-log.cfg", RemotePublicRoute.haproxy_config(BOX, PUBLIC, box_log=False))
+    _golden("haproxy.cfg", RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET))
+    _golden(
+        "haproxy-no-box-log.cfg",
+        RemotePublicRoute.haproxy_config(BOX, PUBLIC, box_log=False, route_secret=SECRET),
+    )
     _golden("authorized_keys", RemotePublicRoute.authorized_line(KEY) + "\n")
     _golden("setup.sh", RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x"))
     _golden("remove.sh", RemotePublicRoute.remove_script())
@@ -56,13 +68,13 @@ def test_the_generated_files_match_their_golden_files():
 
 @pytest.fixture
 def box():
-    return StandInHaproxy(RemotePublicRoute.haproxy_config(BOX, PUBLIC))
+    return StandInHaproxy(RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET))
 
 
 def test_the_public_name_goes_to_the_second_port_with_the_real_client_address(box):
     decision = box.route(443, client_hello(PUBLIC), client=("203.0.113.9", 51000))
     assert decision.action == "forward" and decision.server == "127.0.0.1:8444"
-    header, rest = RemotePublicRoute.read_proxy_v2(decision.prefix, "127.0.0.1")
+    header, rest = RemotePublicRoute.read_proxy_v2(decision.prefix, "127.0.0.1", SECRET)
     assert (header.source, header.source_port) == ("203.0.113.9", 51000) and rest == b""
 
 
@@ -94,7 +106,7 @@ def test_a_connection_that_is_not_a_tls_hello_is_refused_on_443(box, junk):
 def test_port_80_passes_everything_to_the_third_port_with_the_proxy_header(box):
     decision = box.route(80, b"GET /.well-known/acme-challenge/x HTTP/1.1\r\n\r\n")
     assert decision.action == "forward" and decision.server == "127.0.0.1:8480"
-    header, _ = RemotePublicRoute.read_proxy_v2(decision.prefix, "127.0.0.1")
+    header, _ = RemotePublicRoute.read_proxy_v2(decision.prefix, "127.0.0.1", SECRET)
     assert header.destination_port == 80
 
 
@@ -368,7 +380,7 @@ def test_the_stand_in_finds_the_name_in_a_real_hello():
 
 
 @pytest.mark.parametrize("firewall", ["ufw", "firewalld"])
-def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp_path, firewall):
+def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp_path, firewall):  # noqa: PLR0915
     """Run the generated box scripts against private files and service stand-ins."""
     root = tmp_path / "box"
     commands = tmp_path / "bin"
@@ -377,9 +389,12 @@ def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp
         "/opt": root / "opt",
         "/etc": root / "etc",
         "/var/lib": root / "var/lib",
+        "/var/log": root / "var/log",
     }
     for path in resources.values():
         path.mkdir(parents=True)
+    for folder in ("etc/rsyslog.d", "etc/logrotate.d"):
+        (root / folder).mkdir(parents=True)
     config = root / "etc/haproxy/haproxy.cfg"
     drop = root / "etc/ssh/sshd_config.d/ragon-tunnel.conf"
     keys = root / "var/lib/ragon-tunnel/.ssh/authorized_keys"
@@ -390,6 +405,8 @@ def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp
     rules.write_text("80/tcp\n")
     scripts = {
         "sshd": "exit 0",
+        "rsyslogd": "exit 0",
+        "logrotate": "exit 0",
         "id": "exit 0",
         "userdel": 'touch "$BOX/deleted"',
         "haproxy": 'test ! -f "$BOX/invalid"',
@@ -440,6 +457,8 @@ done""",
                     "haproxy.cfg": b"public",
                     "sshd-tunnel.conf": b"Match User ragon-tunnel\n",
                     "authorized_keys": b"key",
+                    "rsyslog.conf": b"new-rsyslog\n",
+                    "logrotate.conf": b"new-logrotate\n",
                 }
             )
         )
@@ -453,6 +472,11 @@ done""",
     assert result.returncode == 0, result.stderr
     assert PUBLIC_READY_MARK in result.stdout
     assert sorted(rules.read_text().splitlines()) == ["443/tcp", "80/tcp"]
+    rsyslog_rules = root / "etc/rsyslog.d/48-ragon-relay-haproxy.conf"
+    logrotate_rules = root / "etc/logrotate.d/ragon-relay-haproxy"
+    assert rsyslog_rules.read_text() == "new-rsyslog\n"
+    assert logrotate_rules.read_text() == "new-logrotate\n"
+    (root / "var/log/ragon-relay-haproxy.log").write_text("connections")
     assert setup().returncode == 0
     (root / "restart-fails").touch()
     failed = run(RemotePublicRoute.remove_script())
@@ -464,6 +488,8 @@ done""",
     assert rules.read_text().splitlines() == ["80/tcp"]
     assert not (root / "deleted").exists()
     assert all(path.read_text() == "original" for path in (config, drop, keys))
+    assert not rsyslog_rules.exists() and not logrotate_rules.exists()
+    assert not (root / "var/log/ragon-relay-haproxy.log").exists()
 
 
 @pytest.mark.parametrize("destination", ["-invalid", "", "two words"])
@@ -473,6 +499,91 @@ def test_direct_operations_reject_an_invalid_destination_before_staging(monkeypa
     assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY, ssh_to=destination)
     assert not RemotePublicRoute.remove(BOX, ssh_to=destination)
     assert not calls
+
+
+def _retention_block():
+    text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
+    start = text.index('old="$stage"/old-rules')
+    end = text.index("exit 1\nfi\n", text.index("if ! systemctl restart rsyslog")) + len(
+        "exit 1\nfi\n"
+    )
+    return text[start:end]
+
+
+def _preamble_functions():
+    """The box preamble's `publish` function, as the box runs it."""
+    text = RemotePublicRoute._box_preamble()
+    return text[text.index("publish() {") : text.index("restore() {")]
+
+
+def _run_retention(tmp_path, rsyslogd_ok=True, restart_ok=True):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "rsyslog.conf").write_text("new-rsyslog\n")
+    (stage / "logrotate.conf").write_text("new-logrotate\n")
+    rs, lr = tmp_path / "rsyslog", tmp_path / "logrotate"
+    rs.write_text("old-rsyslog\n")
+    lr.write_text("old-logrotate\n")
+    pre = (
+        f"set -eu\nstage={stage}\nrsyslog={rs}\nlogrotate={lr}\n"
+        + _preamble_functions()
+        + f"rsyslogd() {{ return {0 if rsyslogd_ok else 1}; }}\n"
+        + "logrotate() { return 0; }\n"
+        + 'restarts=0\nsystemctl() { if [ "$1" = restart ]; then restarts=$((restarts+1)); '
+        + f'if [ "$restarts" = 1 ] && [ {0 if restart_ok else 1} = 1 ]; then return 1; fi; fi; }}\n'
+    )
+    result = subprocess.run(
+        ["bash", "-c", pre + _retention_block()], capture_output=True, text=True, check=False
+    )
+    return result, rs, lr
+
+
+def test_the_log_rules_are_installed_before_the_haproxy_file_is_replaced():
+    text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
+    rules = text.index('publish "$stage"/rsyslog.conf "$rsyslog"')
+    check = text.index("rsyslogd -N1 -q")
+    restart = text.index("systemctl restart rsyslog")
+    route = text.index('publish "$stage"/haproxy.cfg "$cfg"')
+    assert rules < check < restart < route
+
+
+def test_valid_log_rules_replace_the_old_ones(tmp_path):
+    result, rs, lr = _run_retention(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert rs.read_text() == "new-rsyslog\n" and lr.read_text() == "new-logrotate\n"
+
+
+def test_refused_log_rules_put_the_old_ones_back_and_stop_the_setup(tmp_path):
+    result, rs, lr = _run_retention(tmp_path, rsyslogd_ok=False)
+    assert result.returncode != 0
+    assert rs.read_text() == "old-rsyslog\n" and lr.read_text() == "old-logrotate\n"
+
+
+def test_an_rsyslog_that_does_not_restart_gets_the_old_rules_back_and_the_setup_stops(tmp_path):
+    result, rs, lr = _run_retention(tmp_path, restart_ok=False)
+    assert result.returncode != 0
+    assert rs.read_text() == "old-rsyslog\n" and lr.read_text() == "old-logrotate\n"
+
+
+def test_no_box_log_takes_the_rules_and_the_log_away_and_installs_nothing():
+    text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x", box_log=False)
+    assert 'rm -f "$rsyslog" "$logrotate" "$logfile" "$logfile".*' in text
+    assert "apt-get install -y -q rsyslog" not in text and "rsyslog-package" not in text
+    assert '"$stage"/rsyslog.conf' not in text
+
+
+def test_removal_restores_the_log_rules_and_deletes_the_log():
+    text = RemotePublicRoute.remove_script()
+    assert 'restore rsyslog "$rsyslog"' in text and 'restore logrotate "$logrotate"' in text
+    assert 'rm -f "$logfile" "$logfile".*' in text
+    assert text.index('restore rsyslog "$rsyslog"') < text.index('rm -rf "$state"')
+
+
+def test_only_an_rsyslog_the_setup_installed_is_purged_by_the_removal():
+    text = RemotePublicRoute.remove_script()
+    assert 'if [ -f "$state/rsyslog-package" ] && command -v rsyslogd' in text
+    assert "purge -y -q rsyslog" in text and "remove -y -q rsyslog" in text
+    assert "rsyslog-package" in RemotePublicRoute.setup_script("/tmp/x")
 
 
 def test_setup_command_asks_prints_the_box_log_sentence_and_sends_nothing_when_declined(
@@ -503,3 +614,125 @@ def test_setup_command_sets_up_with_the_nodes_tunnel_key(monkeypatch):
     assert len(calls) == 2
     monkeypatch.setattr(RemoteTunnel, "public_key", classmethod(lambda cls: None))
     assert RemotePublicRoute.setup_command(BOX, PUBLIC, yes=True) == 1
+
+
+# -- the route secret (D2): producer, config, node file ----------------------------------------------------------
+
+
+def test_the_secret_is_random_64_hex_and_never_repeats():
+    a, b = RemotePublicRoute.new_route_secret(), RemotePublicRoute.new_route_secret()
+    assert a != b and len(a) == 64 and int(a, 16) >= 0 and a == a.lower()
+
+
+def test_only_public_backend_servers_send_the_tunnel_tag():
+    lines = RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET).splitlines()
+    tagged = [line.strip().split() for line in lines if SECRET in line]
+    assert len(tagged) == 2
+    for words in tagged:
+        assert words[:2] == ["server", "tunnel"]
+        assert words[3:] == ["send-proxy-v2", "set-proxy-v2-tlv-fmt(0xE0)", SECRET]
+
+
+def test_secret_directory_symlink_is_refused(_secret_file, tmp_path):
+    other = tmp_path / "unrelated"
+    other.mkdir()
+    _secret_file.parent.symlink_to(other, target_is_directory=True)
+    assert not RemotePublicRoute.write_route_secret(SECRET)
+    assert not list(other.iterdir())
+
+
+def test_a_config_without_a_given_secret_gets_a_fresh_one_not_a_constant():
+    a = RemotePublicRoute.haproxy_config(BOX, PUBLIC)
+    b = RemotePublicRoute.haproxy_config(BOX, PUBLIC)
+    assert a != b
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "short",
+        "G" * 64,
+        SECRET.upper(),
+        SECRET + "0",
+        SECRET[:-1],
+        SECRET[:-1] + "\n",
+        " " + SECRET[1:],
+        5,
+    ],
+)
+def test_a_malformed_secret_makes_no_config(bad):
+    with pytest.raises(PublicRouteError):
+        RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=bad)
+    assert not RemotePublicRoute.write_route_secret(bad)
+
+
+def test_the_node_file_is_owner_only_and_replaced_atomically(_secret_file):
+    assert RemotePublicRoute.write_route_secret(SECRET)
+    assert _secret_file.read_text() == SECRET + "\n"
+    assert _secret_file.stat().st_mode & 0o777 == 0o600
+    assert _secret_file.parent.stat().st_mode & 0o777 == 0o700
+    other = "f" * 64
+    assert RemotePublicRoute.write_route_secret(other)
+    assert _secret_file.read_text() == other + "\n"
+    assert [p.name for p in _secret_file.parent.iterdir()] == ["route-secret"], (
+        "no temporary file is left"
+    )
+
+
+def test_setup_puts_the_same_secret_on_the_box_and_in_the_node_file(monkeypatch, _secret_file):
+    import io
+    import tarfile
+
+    calls = _seam(monkeypatch)
+    assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    with tarfile.open(fileobj=io.BytesIO(calls[0][1]), mode="r:gz") as tar:
+        cfg = tar.extractfile("haproxy.cfg").read().decode()
+    on_node = _secret_file.read_text().strip()
+    assert len(on_node) == 64 and cfg.count(on_node) == 2
+    assert _secret_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_setup_leaves_the_node_file_alone_when_the_box_fails(monkeypatch, _secret_file):
+    _seam(monkeypatch, ready=False)
+    assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    assert not _secret_file.exists()
+    _seam(monkeypatch, copy_code=1)
+    assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    assert not _secret_file.exists()
+
+
+def test_setup_is_false_when_the_secret_cannot_be_saved_on_the_node(monkeypatch):
+    _seam(monkeypatch)
+    monkeypatch.setattr(
+        RemotePublicRoute, "write_route_secret", classmethod(lambda cls, secret: False)
+    )
+    assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+
+
+def test_each_setup_makes_a_new_secret(monkeypatch, _secret_file):
+    _seam(monkeypatch)
+    assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    first = _secret_file.read_text()
+    assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    assert _secret_file.read_text() != first
+
+
+def test_the_box_installs_the_configuration_for_root_only():
+    text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
+    assert 'publish "$stage"/haproxy.cfg "$cfg" 0600' in text
+    assert '0644 "$stage"/haproxy.cfg' not in text
+
+
+def test_the_reader_with_a_secret_takes_only_the_header_the_box_writes(box):
+    prefix = box.route(443, client_hello(PUBLIC)).prefix
+    assert RemotePublicRoute.read_proxy_v2(prefix, "127.0.0.1", SECRET)[0].source == "203.0.113.9"
+    for secret in (None, "f" * 64, SECRET[:-1] + "0", ""):
+        with pytest.raises(PublicRouteError):
+            RemotePublicRoute.read_proxy_v2(prefix, "127.0.0.1", secret)
+    plain = RemotePublicRoute.proxy_v2(("203.0.113.9", 1), ("198.51.100.1", 443))
+    with pytest.raises(PublicRouteError):
+        RemotePublicRoute.read_proxy_v2(plain, "127.0.0.1", SECRET)
+    for cut in range(len(prefix)):
+        with pytest.raises(PublicRouteError):
+            RemotePublicRoute.read_proxy_v2(prefix[:cut], "127.0.0.1", SECRET)
