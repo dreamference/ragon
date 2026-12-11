@@ -173,6 +173,10 @@
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
+/ragon-rs/browser/src/ext_broker.rs                @dreamference/agent
+/ragon-rs/browser/src/ext_pair.rs                  @dreamference/agent
+/ragon-rs/browser/src/ext_tools.rs                 @dreamference/agent
+/ragon-rs/browser/src/ext_tools/tests.rs           @dreamference/agent
 /browser-extension/                              @dreamference/agent
 /docs/dev/browser-extension.md                   @dreamference/agent
 /scripts/build_firefox_extension.py              @dreamference/agent

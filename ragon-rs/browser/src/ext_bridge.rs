@@ -94,7 +94,7 @@ pub fn url_allowed(raw: &str) -> bool {
     }
 }
 
-fn valid_thread(t: &str) -> bool {
+pub(crate) fn valid_thread(t: &str) -> bool {
     !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
@@ -117,6 +117,46 @@ pub enum Command {
 }
 
 impl Command {
+    /// The command's name and arguments as sent, after the same checks `call` makes.
+    pub fn to_wire(&self) -> Result<(&'static str, Value), LinkError> {
+        self.parts()
+    }
+
+    /// Rebuilds a command from its name and arguments. The schema is closed: an unknown name or
+    /// field, a missing field or a wrong type is refused (the broker's receiving end uses this).
+    pub fn from_wire(name: &str, args: &Value) -> Result<Command, LinkError> {
+        let bad = LinkError::BadCommand;
+        let obj = args.as_object().ok_or(bad("args not an object"))?;
+        let allowed: &[&str] = match name {
+            "open_scope" => &["url"],
+            "close_scope" | "tabs" => &[],
+            "open_tab" => &["url"],
+            "close_tab" | "snapshot" => &["tab"],
+            "navigate" => &["tab", "url"],
+            "click" => &["tab", "ref"],
+            "type" => &["tab", "ref", "text"],
+            _ => return Err(bad("unknown command")),
+        };
+        if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
+            return Err(bad("unknown argument"));
+        }
+        let s = |k: &str| obj.get(k).and_then(Value::as_str).map(str::to_owned).ok_or(bad("missing or bad argument"));
+        let t = || obj.get("tab").and_then(Value::as_u64).ok_or(bad("missing or bad tab"));
+        let command = match name {
+            "open_scope" => Command::OpenScope { url: if obj.contains_key("url") { Some(s("url")?) } else { None } },
+            "close_scope" => Command::CloseScope,
+            "tabs" => Command::Tabs,
+            "open_tab" => Command::OpenTab { url: s("url")? },
+            "close_tab" => Command::CloseTab { tab: t()? },
+            "navigate" => Command::Navigate { tab: t()?, url: s("url")? },
+            "snapshot" => Command::Snapshot { tab: t()? },
+            "click" => Command::Click { tab: t()?, element: s("ref")? },
+            _ => Command::Type { tab: t()?, element: s("ref")?, text: s("text")? },
+        };
+        command.parts()?; // the value checks (url scheme, ref shape, text length)
+        Ok(command)
+    }
+
     fn parts(&self) -> Result<(&'static str, Value), LinkError> {
         let bad = LinkError::BadCommand;
         let url = |u: &str| if url_allowed(u) { Ok(()) } else { Err(bad("url not allowed")) };
@@ -331,14 +371,18 @@ impl ExtensionLink {
         }
         let (name, args) = command.parts()?;
         let id = self.next_id;
+        if id > (1_u64 << 53) - 1 {
+            return Err(self.close("command id limit reached"));
+        }
         self.next_id += 1;
         self.send(&json!({ "id": id, "thread": thread, "cmd": name, "args": args }).to_string(), deadline)?;
         loop {
             let m = self.receive_json(deadline)?;
             if m.get("type").and_then(Value::as_str) == Some("event") {
-                if self.events.len() < MAX_QUEUED_EVENTS {
-                    self.events.push_back(m);
+                if self.events.len() >= MAX_QUEUED_EVENTS {
+                    return Err(self.close("event queue full"));
                 }
+                self.events.push_back(m);
                 continue;
             }
             if m.get("id").and_then(Value::as_u64) != Some(id) {
@@ -526,24 +570,24 @@ fn parse_client_frame(buf: &[u8]) -> Result<Option<((bool, u8, Vec<u8>), usize)>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::thread;
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-    fn soon() -> Instant {
+    pub(crate) fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
     }
 
     /// The extension, played by a raw socket.
-    struct Ext {
+    pub(crate) struct Ext {
         s: TcpStream,
         buf: Vec<u8>,
     }
 
     impl Ext {
-        fn connect(port: u16, origin: Option<&str>, host: Option<&str>, path: &str) -> io::Result<Ext> {
+        pub(crate) fn connect(port: u16, origin: Option<&str>, host: Option<&str>, path: &str) -> io::Result<Ext> {
             let mut s = TcpStream::connect(("127.0.0.1", port))?;
             s.set_read_timeout(Some(Duration::from_secs(5)))?;
             let host = host.map(str::to_owned).unwrap_or(format!("127.0.0.1:{port}"));
@@ -589,11 +633,11 @@ mod tests {
             let _ = self.s.write_all(&out);
         }
 
-        fn send(&mut self, v: Value) {
+        pub(crate) fn send(&mut self, v: Value) {
             self.send_masked(0x1, v.to_string().as_bytes());
         }
 
-        fn read(&mut self) -> Option<Value> {
+        pub(crate) fn read(&mut self) -> Option<Value> {
             loop {
                 if self.buf.len() >= 2 {
                     let (b1, mut at) = ((self.buf[1] & 0x7F) as usize, 2usize);
@@ -628,7 +672,7 @@ mod tests {
         }
 
         /// The honest extension's handshake with `token`.
-        fn handshake(&mut self, token: &str) -> bool {
+        pub(crate) fn handshake(&mut self, token: &str) -> bool {
             if !self.head().starts_with("HTTP/1.1 101") {
                 return false;
             }
@@ -643,7 +687,7 @@ mod tests {
         }
     }
 
-    const EXT_ORIGIN: &str = "moz-extension://6f1c2a3e-0000-4000-8000-000000000000";
+    pub(crate) const EXT_ORIGIN: &str = "moz-extension://6f1c2a3e-0000-4000-8000-000000000000";
 
     fn paired() -> (ExtensionServer, thread::JoinHandle<Ext>) {
         let mut srv = ExtensionServer::bind_with(TOKEN.to_owned()).unwrap();
@@ -658,7 +702,7 @@ mod tests {
         (srv, t)
     }
 
-    fn linked() -> (ExtensionLink, Ext) {
+    pub(crate) fn linked() -> (ExtensionLink, Ext) {
         let (mut srv, t) = paired();
         let link = srv.accept(soon()).expect("handshake");
         (link, t.join().unwrap())
@@ -707,6 +751,23 @@ mod tests {
         let a = link.call("t1", &Command::Tabs, soon()).unwrap();
         assert!(a.untrusted);
         agent.join().unwrap();
+    }
+
+    #[test]
+    fn event_overflow_closes_the_link_instead_of_delivering_an_uncertain_answer() {
+        let (mut link, mut ext) = linked();
+        for _ in 0..MAX_QUEUED_EVENTS {
+            link.events.push_back(json!({"type": "event"}));
+        }
+        let peer = thread::spawn(move || {
+            ext.read().unwrap();
+            ext.send(json!({"type": "event", "event": "window_closed"}));
+            ext
+        });
+        let result = link.call("t1", &Command::Tabs, soon());
+        assert_eq!(result, Err(LinkError::Closed("event queue full")));
+        assert!(!link.is_open());
+        drop(peer.join().unwrap());
     }
 
     #[test]
