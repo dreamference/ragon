@@ -39,6 +39,7 @@ import json
 import os
 import secrets
 import ssl
+import stat
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -58,6 +59,7 @@ TICKET_TTL_S: Final[float] = 30.0
 CALL_SKEW_S: Final[float] = 30.0
 CALL_TIMEOUT_S: Final[float] = 3.0
 STATUS_TTL_S: Final[float] = 5.0
+CONFIG_LIMIT: Final[int] = 2 * 1024 * 1024
 BODY_LIMIT: Final[int] = 4096
 ANSWER_LIMIT: Final[int] = 64 * 1024
 TABLE_LIMIT: Final[int] = 4096
@@ -307,7 +309,7 @@ class GatePlacement:
         self.clock = clock
         self.sessions = 0
         self.forwarded: dict[str, int] = {}
-        self.parsed: tuple[tuple[float, int], Config | None] | None = None
+        self.parsed: tuple[tuple[int, ...], Config | None] | None = None
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
         self.unusable = False
         self.used: dict[str, float] = {}
@@ -350,6 +352,28 @@ class GatePlacement:
             return list(value)
         return None
 
+    @staticmethod
+    def config_stamp(info: os.stat_result) -> tuple[int, ...]:
+        """Identify a plain placement file, including atomic replacements of the same size."""
+        if not stat.S_ISREG(info.st_mode) or info.st_size > CONFIG_LIMIT:
+            raise ValueError("invalid placement file")
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    @classmethod
+    def read_config(cls, path: Path, stamp: tuple[int, ...]) -> dict[str, Any]:
+        """Read a bounded snapshot of the inspected file through the same descriptor."""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as handle:
+            if cls.config_stamp(os.fstat(handle.fileno())) != stamp:
+                raise ValueError("placement file changed")
+            raw = handle.read(CONFIG_LIMIT + 1)
+            if len(raw) > CONFIG_LIMIT or cls.config_stamp(os.fstat(handle.fileno())) != stamp:
+                raise ValueError("placement file changed while reading")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("placement file must be an object")
+        return data
+
     def config(self) -> Config | None:
         """The parsed file, re-read when it changes; None when there is none or it is unusable.
 
@@ -359,18 +383,17 @@ class GatePlacement:
         path = self.state_dir / PLACEMENT_FILE
         self.unusable = False
         try:
-            info = path.stat()
-            stamp = (info.st_mtime, info.st_size)
+            stamp = self.config_stamp(path.lstat())
             if self.parsed is not None and self.parsed[0] == stamp:
                 self.unusable = self.parsed[1] is None
                 return self.parsed[1]
-            data = json.loads(path.read_text())
+            data = self.read_config(path, stamp)
         except FileNotFoundError:
             return None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             self.unusable = True
             return None
-        config = self.parse(data) if isinstance(data, dict) else None
+        config = self.parse(data)
         self.parsed = (stamp, config)
         self.unusable = config is None
         return config
@@ -397,19 +420,22 @@ class GatePlacement:
             if key is None or primary is None:
                 return None
             config.key, config.primary = key, primary
-            return config
-        for record in data.get("peers") or []:
-            target = cls.target_of(record)
-            key = cls.key_of(record.get("key") if isinstance(record, dict) else None)
-            if target is None or key is None or target.node_id == node_id:
+        else:
+            peers = data.get("peers", [])
+            if not isinstance(peers, list):
                 return None
-            config.peers[target.node_id] = Peer(
-                target,
-                key,
-                cls.models_of(record.get("models")),
-                cls.models_of(record.get("repos")),
-                cls.models_of(record.get("accounts")),
-            )
+            for record in peers:
+                target = cls.target_of(record)
+                key = cls.key_of(record.get("key") if isinstance(record, dict) else None)
+                if target is None or key is None or target.node_id == node_id:
+                    return None
+                config.peers[target.node_id] = Peer(
+                    target,
+                    key,
+                    cls.models_of(record.get("models")),
+                    cls.models_of(record.get("repos")),
+                    cls.models_of(record.get("accounts")),
+                )
         return config
 
     # -- the primary's rule ----------------------------------------------------------------
@@ -749,23 +775,30 @@ class GatePlacement:
         """
         inventory = self.inventory_of(repos)
         path = self.state_dir / PLACEMENT_FILE
-        if inventory is None or self.config() is None:
+        if inventory is None:
             return False
         try:
-            data = json.loads(path.read_text())
+            stamp = self.config_stamp(path.lstat())
+            data = self.read_config(path, stamp)
+            if self.parse(data) is None:
+                return False
             data["repos"] = inventory
+            encoded = json.dumps(data).encode("utf-8")
+            if len(encoded) > CONFIG_LIMIT:
+                return False
             descriptor, name = tempfile.mkstemp(
                 dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
             )  # exclusive create (O_EXCL), mode 0600, an unpredictable name in the same directory
             staging = Path(name)
             try:
-                with os.fdopen(descriptor, "w") as handle:
-                    handle.write(json.dumps(data))
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(encoded)
+                if self.config_stamp(path.lstat()) != stamp:
+                    return False
                 staging.replace(path)
-            except BaseException:
+            finally:
                 staging.unlink(missing_ok=True)
-                raise
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
         self.parsed = None
         return True
