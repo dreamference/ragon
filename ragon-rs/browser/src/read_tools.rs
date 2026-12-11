@@ -591,6 +591,8 @@ pub struct BrowserSession {
     saved_downloads: Vec<PathBuf>,
     /// The runtime already refuses downloads of its own and denies permissions (`BU18`).
     hardened: bool,
+    /// What each conversation read in the user's own browser, for the carry-over question (§7.1).
+    carry: crate::carry::CarryHandle,
     /// Chooses the browser at the first tool call and locks it (`BU13`, §5.1).
     chooser: Option<Arc<Mutex<LazyBrowserRuntime>>>,
     /// The non-silent line about the browser choice, until the first tool output carries it.
@@ -677,6 +679,7 @@ impl BrowserSession {
             choice_notice: None,
             popups: Vec::new(),
             closing: false,
+            carry: crate::carry::CarryHandle::default(),
         }
     }
 
@@ -755,6 +758,7 @@ impl BrowserSession {
             choice_notice: None,
             popups: Vec::new(),
             closing: false,
+            carry: crate::carry::CarryHandle::default(),
         }
     }
 
@@ -964,6 +968,30 @@ impl BrowserSession {
 
     pub fn runtime_mode(&self) -> Option<Mode> {
         self.runtime.as_ref().and_then(BrowserRuntime::runtime_mode)
+    }
+
+    /// The carry-over record when the runtime is the user's own browser; `None` for the clean
+    /// browser, which holds no sign-ins (§7.1).
+    pub(crate) fn carry_handle(&self) -> Option<crate::carry::CarryHandle> {
+        self.is_attached_runtime().then(|| Arc::clone(&self.carry))
+    }
+
+    /// Notes that the conversation was shown the content of the active tab (every tab for
+    /// `all`), in the user's own browser.
+    fn record_reads(&self, thread: Option<&str>, all: bool) {
+        if !self.is_attached_runtime() {
+            return;
+        }
+        let urls: Vec<&str> = if all {
+            self.tabs.iter().map(|tab| tab.url.as_str()).collect()
+        } else {
+            self.active_tab.and_then(|i| self.tabs.get(i)).map(|tab| tab.url.as_str()).into_iter().collect()
+        };
+        if let Ok(mut carry) = self.carry.lock() {
+            for url in urls {
+                carry.record_read(thread, url);
+            }
+        }
     }
 
     /// Whether the runtime is the user's own browser, attached to rather than launched.
@@ -2701,7 +2729,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
-        match name {
+        let output = match name {
             "browser_open" => Some(self.handle_open(arguments, call)),
             "browser_back" => Some(self.handle_back(call)),
             "browser_snapshot" => Some(self.handle_snapshot(arguments, call)),
@@ -2713,7 +2741,15 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             "browser_console" => Some(self.handle_console(arguments, call)),
             "browser_close" => Some(self.handle_close(call)),
             _ => None,
+        };
+        // Whatever a tool showed the model counts as read (§7.1 carry-over): the page the tab is
+        // on after the call, every agent tab for the tab list.
+        if output.as_ref().is_some_and(|out| !out.is_error) && name != "browser_close" {
+            if let Ok(session) = self.session.lock() {
+                session.record_reads(call.scope().thread_id.as_deref(), name == "browser_tabs");
+            }
         }
+        output
     }
 
     /// The start of every browser tool call, read or act: which conversation it is for, and
@@ -2767,6 +2803,17 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
         if let Err(err) = self.check_active(call) {
             return err;
+        }
+        // §7.1 carry-over: in the user's own browser, navigating with a query string to another
+        // origin than the ones this conversation read asks about each pair first, for a new tab
+        // as for the current one, whatever the access rule said.
+        if target.as_str().split('#').next().is_some_and(|url| url.contains('?')) {
+            let handle = self.session.lock().unwrap().carry_handle();
+            if let Some(handle) = handle
+                && let Err(refused) = crate::carry::ask(&handle, target.as_str(), call)
+            {
+                return refused;
+            }
         }
 
         let mut intercept = NavigationIntercept {
@@ -4957,7 +5004,9 @@ mod tests {
                         });
                         return None;
                     }
-                    if url == "http://127.0.0.1:8080/files/report.zip" {
+                    if url == "http://127.0.0.1:8080/files/report.zip"
+                        || url == "https://new-site.example/files/report.zip"
+                    {
                         // Chromium answers `Page.navigate` only once the paused response is
                         // continued or failed.
                         let seq = self.next_pause_seq;
@@ -6875,6 +6924,100 @@ mod tests {
         );
     }
 
+    /// BR-3: a download on a site nothing has decided about asks exactly the download question
+    /// (no "open this origin" prompt), and a denial stops the transfer before a byte is read.
+    #[test]
+    fn a_download_on_a_new_internet_site_asks_only_the_download_prompt_and_denial_stops_it() {
+        let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        let home = dir.path().join("dlhome");
+        std::fs::create_dir_all(&home).unwrap();
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .set_download_home(home.clone());
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        client_read
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(client_read);
+        let disp = Arc::clone(&dispatcher);
+        let server = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(channel),
+                Duration::from_secs(5),
+                move |name, args, call| {
+                    disp.dispatch_read_tool(name, args, call)
+                        .unwrap_or_else(|| ToolOutput::error("unimplemented"))
+                },
+            )
+            .unwrap();
+        });
+        writeln!(
+            client_write,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "browser_open",
+                    "arguments": {"url": "https://new-site.example/files/report.zip"},
+                    "_meta": {
+                        "threadId": "thr-1",
+                        "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-dl"}
+                    }
+                }
+            })
+        )
+        .unwrap();
+        let mut prompts = Vec::new();
+        let result = loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            if msg["method"] == "elicitation/create" {
+                prompts.push(msg["params"]["message"].as_str().unwrap().to_owned());
+                writeln!(
+                    client_write,
+                    "{}",
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": msg["id"],
+                        "result": {"action": "accept", "content": {"decision": "deny"}}
+                    })
+                )
+                .unwrap();
+            } else if msg.get("result").is_some() {
+                break msg["result"].clone();
+            }
+        };
+        drop(client_write);
+        drop(reader);
+        server.join().unwrap();
+        assert_eq!(prompts.len(), 1, "{prompts:?} {result}");
+        assert!(
+            prompts[0].starts_with("download from https://new-site.example: report.zip"),
+            "{prompts:?}"
+        );
+        assert!(!prompts[0].contains("Open internet origin"), "{prompts:?}");
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(
+            recorded_methods(&recorded, "Fetch.takeResponseBodyAsStream").is_empty(),
+            "a denied download was fetched"
+        );
+        assert!(
+            recorded_methods(&recorded, "Fetch.failRequest")
+                .iter()
+                .any(|p| p["requestId"].as_str().is_some_and(|r| r.starts_with("pause-"))),
+            "the paused response was not cancelled"
+        );
+        assert!(!home.join("Downloads").exists(), "nothing is saved");
+    }
+
     #[test]
     fn a_denied_origin_saves_nothing_even_with_a_downloads_allow_rule() {
         let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(false);
@@ -7167,6 +7310,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         std::fs::write(
             home.join("config.toml"),
             r#"
@@ -7321,6 +7465,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         let channel = channel_in(dir.path());
         let _turn1 = FakeTurnOwner::start(&channel, "turn-redir-1");
         let _turn2 = FakeTurnOwner::start(&channel, "turn-redir-2");
@@ -7630,6 +7775,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         std::fs::write(
             &reqs,
             "[browser_use.default_origin_policy]\naccess_approval_lifetime = 'turn'\n",

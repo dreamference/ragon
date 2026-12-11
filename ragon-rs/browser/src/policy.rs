@@ -14,7 +14,13 @@ const MAX_POLICY_FILE_BYTES: u64 = 64 * 1024;
 
 /// The only top-level keys a policy document may carry; any other key is a typo that fails closed.
 const KNOWN_KEYS: &[&str] = &[
-    "browser", "submit", "purchase", "send", "delete", "download",
+    "browser",
+    "new_sites",
+    "submit",
+    "purchase",
+    "send",
+    "delete",
+    "download",
 ];
 
 /// What reading one policy file found.
@@ -61,10 +67,32 @@ impl BrowserSetting {
     }
 }
 
-/// The five policy keys and the browser choice, resolved across the user and managed copies.
+/// The `new_sites` key: what happens on the first visit to an internet site (BR-3, §15.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NewSiteSetting {
+    /// Reading pages of any site is allowed without a prompt (the default). Every gated action
+    /// still asks, on every site.
+    Read,
+    /// Ask before opening an internet origin (the earlier default); never looser than `Read`.
+    Ask,
+}
+
+impl NewSiteSetting {
+    /// Either copy asking wins; so does any value that is not `read`.
+    fn strictest(self, other: Self) -> Self {
+        if self == Self::Ask || other == Self::Ask {
+            Self::Ask
+        } else {
+            Self::Read
+        }
+    }
+}
+
+/// The five policy keys, the browser choice and the new-site setting, resolved across the user and managed copies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MutationPolicy {
     browser: BrowserSetting,
+    new_sites: NewSiteSetting,
     submit: CategoryPolicy,
     purchase: CategoryPolicy,
     send: CategoryPolicy,
@@ -81,6 +109,11 @@ impl MutationPolicy {
             browser: match value {
                 CategoryPolicy::Ask => BrowserSetting::User,
                 CategoryPolicy::Deny => BrowserSetting::Clean,
+            },
+            // A file that cannot be read gives no leave to open new sites unasked.
+            new_sites: match value {
+                CategoryPolicy::Ask => NewSiteSetting::Read,
+                CategoryPolicy::Deny => NewSiteSetting::Ask,
             },
             submit: value,
             purchase: value,
@@ -100,6 +133,7 @@ impl MutationPolicy {
     fn combine(self, other: Self) -> Self {
         Self {
             browser: self.browser.strictest(other.browser),
+            new_sites: self.new_sites.strictest(other.new_sites),
             submit: self.submit.strictest(other.submit),
             purchase: self.purchase.strictest(other.purchase),
             send: self.send.strictest(other.send),
@@ -142,8 +176,15 @@ impl MutationPolicy {
             // Not a word at all: no reading of it may let the user's browser in.
             Some(_) => BrowserSetting::Clean,
         };
+        let new_sites = match table.get("new_sites") {
+            None => NewSiteSetting::Read,
+            Some(toml::Value::String(s)) if s == "read" => NewSiteSetting::Read,
+            // `ask`, any other word and any other kind of value ask before a new site opens.
+            Some(_) => NewSiteSetting::Ask,
+        };
         Self {
             browser,
+            new_sites,
             submit: value("submit"),
             purchase: value("purchase"),
             send: value("send"),
@@ -155,6 +196,11 @@ impl MutationPolicy {
     /// Whose browser the agent works in (§5.1).
     pub fn browser(&self) -> BrowserSetting {
         self.browser
+    }
+
+    /// Whether a first visit to an internet site is read without a prompt (BR-3).
+    pub fn new_sites(&self) -> NewSiteSetting {
+        self.new_sites
     }
 
     /// What the policy says about downloads (`BU18`, §7.4).
@@ -245,6 +291,22 @@ fn read_regular_bounded(file: std::fs::File) -> PolicyFile {
 /// The managed copy: `browser-policy.toml` beside the requirements file (path fixed in `BU15`).
 pub fn managed_policy_path(requirements_file: &Path) -> PathBuf {
     requirements_file.with_file_name("browser-policy.toml")
+}
+
+/// Write the user's `browser/policy.toml` the way the saved-origins store expects its directory.
+#[cfg(test)]
+pub(crate) fn write_user_policy(home: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = home.join("browser");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.join("policy.toml"), text).unwrap();
+}
+
+/// Tests that exercise the per-origin prompt write this under `home`: the earlier default.
+#[cfg(test)]
+pub(crate) fn ask_on_new_sites(home: &Path) {
+    write_user_policy(home, "new_sites = \"ask\"\n");
 }
 
 #[cfg(test)]
@@ -453,5 +515,41 @@ mod tests {
         let managed = MutationPolicy::parse("browser = 'clean'");
         assert_eq!(user.combine(managed).browser(), BrowserSetting::Clean);
         assert_eq!(managed.combine(user).browser(), BrowserSetting::Clean);
+    }
+
+    #[test]
+    fn new_sites_read_by_default_and_only_ask_can_be_stricter() {
+        assert_eq!(MutationPolicy::parse("").new_sites(), NewSiteSetting::Read);
+        assert_eq!(
+            MutationPolicy::parse("new_sites = \"read\"").new_sites(),
+            NewSiteSetting::Read
+        );
+        for text in [
+            "new_sites = \"ask\"",
+            "new_sites = \"x\"",
+            "new_sites = 1",
+            "= broken",
+            "oops = 1",
+        ] {
+            assert_eq!(
+                MutationPolicy::parse(text).new_sites(),
+                NewSiteSetting::Ask,
+                "{text}"
+            );
+        }
+        // Reading a new site never loosens a gated category: they stay `ask` or `deny`.
+        let read = MutationPolicy::parse("new_sites = \"read\"\nsubmit = \"allow\"");
+        assert_eq!(read.for_category(Category::Submit), CategoryPolicy::Ask);
+        assert_eq!(read.download(), CategoryPolicy::Ask);
+        // Either copy asking wins.
+        assert_eq!(
+            MutationPolicy::parse("")
+                .combine(MutationPolicy::parse("new_sites = \"ask\""))
+                .new_sites(),
+            NewSiteSetting::Ask
+        );
+        // A file that cannot be read is not leave to open sites unasked.
+        assert_eq!(MutationPolicy::DENY.new_sites(), NewSiteSetting::Ask);
+        assert_eq!(MutationPolicy::ASK.new_sites(), NewSiteSetting::Read);
     }
 }
