@@ -4,7 +4,9 @@ Nothing here is run as root and no command reaches the machine: the namespace co
 seam, and a stand-in kernel keeps what the commands "applied" so the read-back can be checked.
 """
 
+import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -33,6 +35,8 @@ class Kernel:
         )  # resources another job owns: "netns:x", "link:x", "table:x"
         self.owned: set[str] = set()  # what our commands created
         self.deleted: list[str] = []
+        self.handles: dict[str, int] = {}
+        self.next_handle = 1
         self.stuck: set[str] = set()  # commands that fail (removal errors)
 
     def resources(self, argv):
@@ -44,11 +48,20 @@ class Kernel:
             claim = claim.replace("table:ip", "table:" + argv[-1])
             if claim in self.existing | self.owned:
                 return 1, "exists"
+            if key == "nft create table":
+                self.handles[claim] = self.next_handle
+                self.next_handle += 1
             self.owned.add(claim)
             return 0, ""
         gone = {"nft delete table": "table", "ip netns delete": "netns", "ip link delete": "link"}
         if key in gone:
             item = f"{gone[key]}:{argv[-1]}"
+            if key == "nft delete table" and argv[4] == "handle":
+                by_handle = {str(v): k for k, v in self.handles.items()}
+                if argv[5] not in by_handle:
+                    return 1, ""
+                item = by_handle[argv[5]]
+            self.handles.pop(item, None)
             self.deleted.append(item)
             self.owned.discard(item)
         return None
@@ -83,6 +96,16 @@ class Kernel:
     def probe(self, argv):
         """The read-backs of what still exists (veth, namespaces)."""
         alive = self.owned | self.existing
+        if argv == ["nft", "-j", "-a", "list", "tables"]:
+            tables = [
+                {"table": {"family": "ip", "name": k[6:], "handle": v}}
+                for k, v in self.handles.items()
+            ]
+            return 0, json.dumps({"nftables": tables})
+        if argv == ["ip", "-j", "link", "show"]:
+            return 0, json.dumps([{"ifname": k[5:]} for k in alive if k.startswith("link:")])
+        if argv == ["ip", "-j", "netns", "list"]:
+            return 0, json.dumps([{"name": k[6:]} for k in alive if k.startswith("netns:")])
         if argv[:4] == ["ip", "link", "show", "dev"]:
             return (0, "") if f"link:{argv[4]}" in alive else (1, "")
         if argv == ["ip", "netns", "list"]:
@@ -288,7 +311,17 @@ def test_a_reformatted_but_identical_ruleset_is_accepted():
 
 @pytest.mark.parametrize(
     "name",
-    ["", "task", "ragon-task-", "ragon-task-a b", "ragon-task-a;rm", "ragon-task-../x", None, 7],
+    [
+        "",
+        "task",
+        "ragon-task-",
+        "ragon-task-a b",
+        "ragon-task-a\n",
+        "ragon-task-a;rm",
+        "ragon-task-../x",
+        None,
+        7,
+    ],
 )
 def test_a_name_outside_the_task_pattern_runs_nothing(name):
     node, kernel = egress()
@@ -310,7 +343,7 @@ def test_drop_removes_the_rules_and_frees_the_slot_and_is_safe_twice():
     node.drop("ragon-task-a")
     node.drop("ragon-task-a")
     assert node.slots == {}
-    assert kernel.log.count(["nft", "delete", "table", "ip", "ragon_task_0"]) == 1
+    assert kernel.deleted.count("table:ragon_task_0") == 1
     assert node.make("ragon-task-b") and node.slots == {"ragon-task-b": 0}  # the slot is reused
 
 
@@ -422,7 +455,7 @@ def test_the_table_reservation_outlives_the_link_and_namespace_removal():
     assert deletes == [
         "ip link delete rth0",
         "ip netns delete ragon-task-a",
-        "nft delete table ip ragon_task_0",
+        "nft delete table ip handle 1",
     ]
     assert node.slots == {}
 
@@ -437,7 +470,10 @@ def test_an_overlapping_worker_cannot_take_the_slot_while_the_first_is_dropping(
 
     def run(argv, stdin=""):
         if argv[:3] == ["ip", "netns", "delete"]:  # mid-cleanup: the second worker tries
+            assert "table:ragon_task_0" in kernel.owned
+            start = len(kernel.log)
             seen["second"] = second.make("ragon-task-b")
+            assert kernel.log[start:] == [["nft", "create", "table", "ip", "ragon_task_0"]]
         return original(argv, stdin)
 
     first.run = run
@@ -477,3 +513,165 @@ def test_a_removal_that_raises_keeps_ownership():
     node.run = run
     node.drop("ragon-task-a")
     assert node.slots == {"ragon-task-a": 0} and "table:ragon_task_0" in kernel.owned
+
+
+@pytest.mark.parametrize(
+    ("resource", "delete", "inventory"),
+    [
+        ("link:rth0", "ip link delete rth0", ["ip", "-j", "link", "show"]),
+        ("netns:ragon-task-a", "ip netns delete ragon-task-a", ["ip", "-j", "netns", "list"]),
+    ],
+)
+@pytest.mark.parametrize(
+    ("rc", "output"),
+    [(1, "[]"), (0, "truncated"), (0, "[{}]"), (0, " " * 262145 + "[]")],
+    ids=["failed", "incomplete", "unknown-record", "oversized"],
+)
+def test_failed_removal_requires_a_complete_inventory(resource, delete, inventory, rc, output):
+    node, kernel = egress()
+    assert node.make("ragon-task-a")
+    kernel.stuck.add(delete)
+
+    def unreadable(argv, stdin=""):
+        if (
+            argv == inventory
+            or argv[:4] == ["ip", "link", "show", "dev"]
+            or argv == ["ip", "netns", "list"]
+        ):
+            return rc, output
+        return kernel(argv, stdin)
+
+    node.run = unreadable
+    node.drop("ragon-task-a")
+    assert resource in kernel.owned and "table:ragon_task_0" in kernel.owned
+    assert node.slots == {"ragon-task-a": 0}
+    assert not egress(kernel)[0].make("ragon-task-b")
+    kernel.stuck.clear()
+    node.run = kernel
+    node.drop("ragon-task-a")
+    assert not node.slots and not kernel.owned
+
+
+@pytest.mark.parametrize(
+    ("failure", "stuck"),
+    [
+        ("ip netns add", "nft delete table ip handle 1"),
+        ("ip link add", "ip netns delete ragon-task-a"),
+        ("ip addr add", "ip link delete rth0"),
+        ("nft list ruleset", "ip link delete rth0"),
+    ],
+)
+def test_failed_setup_keeps_only_the_acquired_resources_until_retry(failure, stuck):
+    kernel = Kernel(fail_on=failure)
+    node, _ = egress(kernel)
+    if failure == "ip netns add":
+        kernel.existing.add("netns:ragon-task-a")
+    if failure == "ip link add":
+        kernel.existing.add("link:rth0")
+    kernel.stuck.update(
+        {stuck, "nft delete table ip ragon_task_0"} if failure == "ip netns add" else {stuck}
+    )
+    assert not node.make("ragon-task-a")
+    assert node.slots == {"ragon-task-a": 0}
+    assert "table:ragon_task_0" in kernel.owned
+    kernel.fail_on = None
+    assert not egress(kernel)[0].make("ragon-task-b")
+    kernel.stuck.clear()
+    node.drop("ragon-task-a")
+    assert not node.slots and not kernel.owned
+    assert kernel.existing.isdisjoint(kernel.deleted)
+
+
+def test_retry_does_not_remove_a_resource_again_after_confirming_its_deletion():
+    node, kernel = egress()
+    assert node.make("ragon-task-a")
+    kernel.stuck.add("ip netns delete ragon-task-a")
+    node.drop("ragon-task-a")
+    kernel.existing.add("link:rth0")
+    kernel.deleted.clear()
+    kernel.stuck.clear()
+    node.drop("ragon-task-a")
+    assert "link:rth0" not in kernel.deleted and node.slots == {}
+
+
+def test_lost_table_delete_reply_cannot_release_another_workers_reservation():
+    first, kernel = egress()
+    second, _ = egress(kernel)
+    assert first.make("ragon-task-a")
+
+    def lost_reply(argv, stdin=""):
+        result = kernel(argv, stdin)
+        if argv[:3] == ["nft", "delete", "table"]:
+            assert second.make("ragon-task-b")
+            raise OSError("reply lost")
+        return result
+
+    first.run = lost_reply
+    first.drop("ragon-task-a")
+    first.run = kernel
+    first.drop("ragon-task-a")
+    assert first.slots == {}
+    assert {"link:rth0", "table:ragon_task_0", "netns:ragon-task-b"} == kernel.owned
+
+
+def test_runner_rejects_excess_output_before_accepting_a_successful_inventory():
+    rc, out = subprocess_runner(
+        [sys.executable, "-c", "import sys; sys.stdout.write(' ' * 262145 + '[]')"]
+    )
+    assert rc != 0 and out == ""
+
+
+def test_colliding_workspace_and_stale_release_preserve_the_live_task(tmp_path):
+    first, kernel = egress()
+    second, _ = egress(kernel)
+    root = str(tmp_path / "jobs")
+    left = Isolation(root, first.make, first.drop)
+    right = Isolation(root, second.make, second.drop)
+    space = left.create("work")
+    assert space is not None
+    marker = space.work / "marker"
+    marker.write_text("active")
+    assert right.create("work") is None
+    assert marker.read_text() == "active"
+    left.release(space)
+    replacement = right.create("work")
+    assert replacement is not None
+    marker.write_text("replacement")
+    left.release(space)
+    assert marker.read_text() == "replacement" and replacement.netns in second.slots
+
+
+@pytest.mark.parametrize("resource", ["link:rth0", "netns:ragon-task-a"])
+def test_confirmed_absence_releases_the_reservation(resource):
+    node, kernel = egress()
+    assert node.make("ragon-task-a")
+    kernel.owned.remove(resource)
+    kind, name = resource.split(":")
+    kernel.stuck.add(f"ip {kind} delete {name}")
+    node.drop("ragon-task-a")
+    assert not node.slots and not kernel.owned
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "{}",
+        '{"nftables":[{}]}',
+        '{"nftables":[{"table":{"family":"ip","name":"ragon_task_0","handle":true}}]}',
+    ],
+)
+def test_unreadable_table_identity_keeps_the_reservation(output):
+    node, kernel = egress()
+    assert node.make("ragon-task-a")
+
+    def invalid(argv, stdin=""):
+        if argv == ["nft", "-j", "-a", "list", "tables"]:
+            return 0, output
+        return kernel(argv, stdin)
+
+    node.run = invalid
+    node.drop("ragon-task-a")
+    assert node.slots == {"ragon-task-a": 0} and kernel.owned == {"table:ragon_task_0"}
+    node.run = kernel
+    node.drop("ragon-task-a")
+    assert not node.slots and not kernel.owned

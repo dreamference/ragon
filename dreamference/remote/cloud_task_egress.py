@@ -13,14 +13,23 @@ slot table, a failing command or a missing rule is a refusal and a clean-up, nev
 without its rules. IPv6 and a hostname for the primary are refused until a later row.
 """
 
+import contextlib
 import ipaddress
+import os
 import re
+import select
 import subprocess
+import tempfile
 import threading
-from collections.abc import Callable
+import time
 from typing import Final
 
-Run = Callable[[list[str], str], tuple[int, str]]  # (argv, stdin) -> (exit code, output)
+from dreamference.remote.cloud_task_reservation import (
+    ACQUISITIONS,
+    OUTPUT_LIMIT,
+    EgressReservation,
+    Run,
+)
 
 NAME_RE: Final[re.Pattern[str]] = re.compile(r"^ragon-task-[A-Za-z0-9_-]{1,64}$")
 SLOTS: Final[int] = 1024
@@ -42,22 +51,43 @@ _LOCK: Final[threading.RLock] = threading.RLock()  # one slot table decision at 
 FORWARD_FILE: Final[str] = "/proc/sys/net/ipv4/ip_forward"  # the node install turns it on
 
 
+READ_CHUNK: Final[int] = 16384
+
+
+def _read_output(process: subprocess.Popen[bytes]) -> tuple[int, str]:
+    """Collect at most one bounded kernel reply before the command deadline."""
+    assert process.stdout is not None
+    deadline = time.monotonic() + COMMAND_TIMEOUT_S
+    data = bytearray()
+    while len(data) <= OUTPUT_LIMIT:
+        remaining = max(0.0, deadline - time.monotonic())
+        if not select.select([process.stdout], [], [], remaining)[0] or remaining == 0:
+            break
+        chunk = os.read(process.stdout.fileno(), min(READ_CHUNK, OUTPUT_LIMIT + 1 - len(data)))
+        if not chunk:
+            return process.wait(timeout=remaining), data.decode()
+        data.extend(chunk)
+    return 124, ""
+
+
 def subprocess_runner(argv: list[str], stdin: str = "") -> tuple[int, str]:
-    """The real runner: no shell, a timeout, output captured; a missing program is exit 127."""
+    """Run one bounded command with no shell or unbounded output buffers."""
     try:
-        done = subprocess.run(
-            argv,
-            input=stdin,
-            capture_output=True,
-            text=True,
-            timeout=COMMAND_TIMEOUT_S,
-            check=False,
-        )
+        with contextlib.ExitStack() as stack:
+            source = stack.enter_context(tempfile.TemporaryFile())
+            source.write(stdin.encode())
+            source.seek(0)
+            process = stack.enter_context(
+                subprocess.Popen(
+                    argv, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+                )
+            )
+            stack.callback(process.kill)
+            return _read_output(process)
     except FileNotFoundError:
         return 127, ""
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError, ValueError):
         return 124, ""
-    return done.returncode, done.stdout
 
 
 Chains = dict[str, tuple[str, tuple[str, ...]]]  # chain -> (type, hook, priority, policy; rules)
@@ -108,6 +138,8 @@ def parse_ruleset(text: str) -> Ruleset | None:
     repeated table or chain, text after the last table) is None: an unreadable ruleset is never
     accepted.
     """
+    if len(text) > OUTPUT_LIMIT:
+        return None
     lines = _lines(text)
     tables: Ruleset = {}
     index = 0
@@ -170,6 +202,7 @@ class TaskEgress:
         self.port = port
         self.run = run
         self.slots: dict[str, int] = {}
+        self._cleanup: dict[str, EgressReservation] = {}
 
     # -- the pure parts ----------------------------------------------------------------------
 
@@ -235,14 +268,6 @@ class TaskEgress:
             (["nft", "-f", "-"], self.host_rules(slot)),
         ]
 
-    def undo_commands(self, name: str, slot: int) -> dict[int, tuple[list[str], str]]:
-        """What undoes each creating step of `setup_commands`, by its index (only these own anything)."""
-        return {
-            0: (["nft", "delete", "table", "ip", f"{TABLE}_{slot}"], ""),
-            1: (["ip", "netns", "delete", name], ""),
-            2: (["ip", "link", "delete", self.devices(slot)[0]], ""),
-        }
-
     def verify_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
         """The read-backs: the rules are really in place (checked by `verified`)."""
         return [
@@ -251,46 +276,9 @@ class TaskEgress:
             (["cat", FORWARD_FILE], ""),
         ]
 
-    def teardown_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
-        """The commands that remove it: veth, namespace, and the slot's table LAST.
-
-        The table is the shared reservation of the slot (`nft create table` refuses a second
-        worker while it exists), so it goes only after the veth and the namespace are gone.
-        """
-        return [
-            (["ip", "link", "delete", self.devices(slot)[0]], ""),
-            (["ip", "netns", "delete", name], ""),
-            (["nft", "delete", "table", "ip", f"{TABLE}_{slot}"], ""),
-        ]
-
-    def probe_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
-        """The read-backs that say whether the veth and the namespace still exist."""
-        return [
-            (["ip", "link", "show", "dev", self.devices(slot)[0]], ""),
-            (["ip", "netns", "list"], ""),
-        ]
-
-    def _gone(self, name: str, slot: int, index: int) -> bool:
-        """True when the veth (index 0) or the namespace (index 1) is confirmed absent."""
-        argv, stdin = self.probe_commands(name, slot)[index]
-        try:
-            code, out = self.run(argv, stdin)
-        except (OSError, ValueError):
-            return False
-        if index == 0:
-            return code != 0
-        return code == 0 and name not in [line.split(" ")[0] for line in out.splitlines()]
-
-    # -- the seams `Isolation` takes -------------------------------------------------------------
-
     def make(self, name: str) -> bool:
-        """Make the namespace and prove its rules; False on any failure.
-
-        The first three steps each create something and fail when it already exists (another
-        task's namespace, veth or table), so a collision is a refusal and only what this call
-        made is removed again. A full teardown follows only a failed read-back.
-        """
-        if not isinstance(name, str) or not NAME_RE.match(name):
+        """Reserve the slot and record each successful acquisition before the next step."""
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
             return False
         with _LOCK:
             if name in self.slots:
@@ -299,34 +287,24 @@ class TaskEgress:
             if free is None:
                 return False
             self.slots[name] = free
-            ok, owned = self._create(name, free)
-            if not ok:
-                del self.slots[name]
-                self._undo(name, free, owned)
-            return ok
+            cleanup = self._cleanup[name] = EgressReservation(
+                name, self.devices(free)[0], f"{TABLE}_{free}"
+            )
+            if self._create(name, free, cleanup):
+                return True
+            self.drop(name)
+            return False
 
-    def _undo(self, name: str, slot: int, owned: list[int]) -> None:
-        """Run the undo of each creating step this call completed, last first, whatever fails."""
-        undo = self.undo_commands(name, slot)
-        for index in reversed(owned):
-            try:
-                self.run(*undo[index])
-            except (OSError, ValueError):
-                continue
-
-    def _create(self, name: str, slot: int) -> tuple[bool, list[int]]:
-        """Run the setup and the read-back; (success, the indexes of the creating steps that ran)."""
-        undo = self.undo_commands(name, slot)
-        owned: list[int] = []
+    def _create(self, name: str, slot: int, cleanup: EgressReservation) -> bool:
         try:
             for index, (argv, stdin) in enumerate(self.setup_commands(name, slot)):
                 if self.run(argv, stdin)[0] != 0:
-                    return False, owned
-                if index in undo:
-                    owned.append(index)
-            return self.verified(name, slot), owned
+                    return False
+                if index < len(ACQUISITIONS):
+                    cleanup.owned.append(ACQUISITIONS[index])
+            return self.verified(name, slot)
         except (OSError, ValueError):
-            return False, owned
+            return False
 
     def verified(self, name: str, slot: int) -> bool:
         """True when both installed rulesets are exactly the expected ones and forwarding is on.
@@ -339,7 +317,13 @@ class TaskEgress:
         code_in, inside = self.run(inside_argv, "")
         code_host, host = self.run(host_argv, "")
         code_fwd, forward = self.run(forward_argv, "")
-        if code_in != 0 or code_host != 0 or code_fwd != 0 or forward.strip() != FORWARD_ON:
+        if (
+            code_in != 0
+            or code_host != 0
+            or code_fwd != 0
+            or len(forward) > OUTPUT_LIMIT
+            or forward.strip() != FORWARD_ON
+        ):
             return False
         want_in = parse_ruleset(self.inside_rules())
         want_host = parse_ruleset(self.host_rules(slot))
@@ -360,21 +344,7 @@ class TaskEgress:
         retries and no worker cleans up by name what a new owner of the slot has made.
         """
         with _LOCK:
-            slot = self.slots.get(name)
-            if slot is None:
-                return
-            link, netns, table = self.teardown_commands(name, slot)
-            for index, (argv, stdin) in enumerate((link, netns)):
-                try:
-                    code = self.run(argv, stdin)[0]
-                except (OSError, ValueError):
-                    code = 1
-                if code != 0 and not self._gone(name, slot, index):
-                    return
-            try:
-                code = self.run(*table)[0]
-            except (OSError, ValueError):
-                return
-            if code != 0:
-                return
-            del self.slots[name]
+            cleanup = self._cleanup.get(name)
+            if cleanup is not None and cleanup.release(self.run):
+                del self.slots[name]
+                del self._cleanup[name]

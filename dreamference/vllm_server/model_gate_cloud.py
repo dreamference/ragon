@@ -18,6 +18,7 @@ Every refusal is closed:
 * sizes are capped (prompt, turns, diff) and over-size input is refused, not cut.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -27,9 +28,11 @@ import secrets
 import stat
 import time
 from collections.abc import Awaitable, Callable
+from itertools import islice
 from pathlib import Path
 from typing import Any, Final
 
+SWITCH_LIMIT: Final[int] = 4096
 CLOUD_FILE: Final[str] = "cloud.json"
 STATE_FILE: Final[str] = "cloud-state.json"
 PENDING: Final[str] = "pending"
@@ -128,8 +131,16 @@ class CloudTasks:
     def enabled(self) -> bool:
         """True only when `cloud.json` says `{"enabled": true}`; anything else is off."""
         try:
-            document = json.loads((self.state_dir / CLOUD_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+            with os.fdopen(os.open(self.state_dir / CLOUD_FILE, flags), "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > SWITCH_LIMIT:
+                    return False
+                data = handle.read(SWITCH_LIMIT + 1)
+            if len(data) > SWITCH_LIMIT:
+                return False
+            document = json.loads(data)
+        except (AttributeError, OSError, ValueError, RecursionError):
             return False
         return isinstance(document, dict) and document.get("enabled") is True
 
@@ -255,7 +266,7 @@ class CloudTasks:
     @classmethod
     def owned(cls, user: str, state: dict[str, Any], identifier: str) -> dict[str, Any] | None:
         """The task when it is this user's; None for unknown, malformed and foreign ids alike."""
-        if not ID_RE.match(identifier):
+        if not ID_RE.fullmatch(identifier):
             return None
         task = state["tasks"].get(identifier)
         return task if isinstance(task, dict) and task.get("user") == user else None
@@ -288,23 +299,24 @@ class CloudTasks:
         """`POST /wham/tasks`: validate and store a pending task; `dispatch` places it."""
         try:
             document = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return self.bad("The body is not JSON.")
         new_task = document.get("new_task") if isinstance(document, dict) else None
         items = document.get("input_items") if isinstance(document, dict) else None
         if not isinstance(new_task, dict) or not isinstance(items, list):
             return self.bad("Missing new_task or input_items.")
-        environment = state["environments"].get(new_task.get("environment_id"))
+        env_id = new_task.get("environment_id")
+        environment = state["environments"].get(env_id) if isinstance(env_id, str) else None
         branch = new_task.get("branch") or "main"
         if (
             environment is None
             or not isinstance(branch, str)
-            or not BRANCH_RE.match(branch)
+            or not BRANCH_RE.fullmatch(branch)
             or PARENT in branch
         ):
             return self.bad("Unknown environment or bad branch.")
         prompt = self.prompt_of(items)
-        if not prompt or len(prompt) > PROMPT_LIMIT:
+        if not prompt.strip() or len(prompt) > PROMPT_LIMIT:
             return self.bad("The prompt is missing or too long.")
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
         if (
@@ -507,7 +519,7 @@ class CloudTasks:
         if task is None or task["status"] != PENDING or not environment:
             return False
         secret = task.get("secret")
-        if not (node and secret and isinstance(node, str) and ID_RE.match(node)):
+        if not (node and secret and isinstance(node, str) and ID_RE.fullmatch(node)):
             self.settle(user, identifier, FAILED)
             return False
         job = {
@@ -541,7 +553,11 @@ class CloudTasks:
     ) -> tuple[int, dict[str, Any]]:
         """A node's result for a task: accepted once, from the placed node, with the task's secret."""
         if not (
-            isinstance(node_id, str) and isinstance(secret, str) and ID_RE.match(identifier or "")
+            isinstance(node_id, str)
+            and isinstance(secret, str)
+            and len(secret) <= SECRET_MAX
+            and isinstance(identifier, str)
+            and ID_RE.fullmatch(identifier)
         ):
             return self.not_found("report")
         try:
@@ -574,7 +590,7 @@ class CloudTasks:
         """A node's signed report call: `{"task_id", "secret", "report"}`; `caller` is verified."""
         try:
             document = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return self.bad("The body is not JSON.")
         if not isinstance(document, dict) or set(document) != {"task_id", "secret", "report"}:
             return self.bad("Bad report call.")
@@ -589,10 +605,10 @@ class CloudTasks:
         branch = job["branch"]
         return (
             isinstance(job["task_id"], str)
-            and bool(ID_RE.match(job["task_id"]))
+            and bool(ID_RE.fullmatch(job["task_id"]))
             and repo_url_ok(job["repo_url"])
             and isinstance(branch, str)
-            and bool(BRANCH_RE.match(branch))
+            and bool(BRANCH_RE.fullmatch(branch))
             and PARENT not in branch
             and isinstance(prompt, str)
             and 0 < len(prompt) <= PROMPT_LIMIT
@@ -614,24 +630,36 @@ class CloudTasks:
         assert isinstance(job, dict)
         folder = self.state_dir / SPOOL_DIR
         try:
+            import fcntl
+
             folder.mkdir(mode=0o700, exist_ok=True)
-            info = folder.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-                return False
-            if sum(1 for _ in folder.glob("*.json")) >= SPOOL_MAX:
-                return False
-            final = folder / (job["task_id"] + ".json")
-            temp = folder / (job["task_id"] + ".tmp")
-            descriptor = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                    handle.write(json.dumps(job))
-                os.link(temp, final)  # never replaces: a task id is used once
-            finally:
-                temp.unlink(missing_ok=True)
-        except OSError:
+            directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            with contextlib.ExitStack() as stack:
+                stack.callback(os.close, directory)
+                info = os.fstat(directory)
+                if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                    return False
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                entries = stack.enter_context(os.scandir(directory))
+                if next(islice(entries, SPOOL_MAX - 1, SPOOL_MAX), None) is not None:
+                    return False
+                self._publish_job(directory, job)
+        except (ImportError, OSError):
             return False
         return True
+
+    @staticmethod
+    def _publish_job(directory: int, job: dict[str, Any]) -> None:
+        final = job["task_id"] + ".json"
+        temp = f".{secrets.token_hex(16)}.tmp"
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        fd = os.open(temp, flags, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(job, handle)
+            os.link(temp, final, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        finally:
+            os.unlink(temp, dir_fd=directory)
 
     @classmethod
     def check_report(
