@@ -61,6 +61,8 @@ CHUNKED_HEADER: Final[bytes] = b"transfer-encoding"
 TICKET_TTL_S: Final[float] = 30.0
 CALL_SKEW_S: Final[float] = 30.0
 CALL_TIMEOUT_S: Final[float] = 3.0
+HANDSHAKE_TIMEOUT_S: Final[float] = 3.0
+CONNECT_BACKSTOP_S: Final[float] = CALL_TIMEOUT_S + HANDSHAKE_TIMEOUT_S + 1.0
 STATUS_TTL_S: Final[float] = 5.0
 BODY_LIMIT: Final[int] = 4096
 ANSWER_LIMIT: Final[int] = 64 * 1024
@@ -408,14 +410,52 @@ class GatePlacement:
         Raises:
             OSError: The host resolves off the local network, or every address refused.
         """
+        context = kwargs.pop("ssl", None)
+        if context is None:
+            return await cls.connect_plain(host, port, kwargs)
+        server_hostname = kwargs.pop("server_hostname", None)
+        reader, writer = await cls.connect_plain(host, port, kwargs)
+        try:
+            async with asyncio.timeout(HANDSHAKE_TIMEOUT_S):
+                await writer.start_tls(
+                    context,
+                    server_hostname=server_hostname,
+                    ssl_handshake_timeout=HANDSHAKE_TIMEOUT_S,
+                )
+        except ssl.SSLError:
+            writer.transport.abort()
+            raise
+        except Exception as error:
+            writer.transport.abort()
+            # The node was reached, so a reset, EOF or stall in the handshake is not "no node":
+            # it is an `OSError` that is not `NodeUnavailableError` (a refusal, never a local serve).
+            raise ConnectionError("node TLS handshake failed") from error
+        except BaseException:
+            writer.transport.abort()
+            raise
+        return reader, writer
+
+    @classmethod
+    async def connect_plain(
+        cls, host: str, port: int, kwargs: dict[str, Any]
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The TCP connection alone: only a failure here means the node cannot be reached.
+
+        Raises:
+            NodeUnavailableError: Every validated address refused, or the connect timed out.
+        """
         last: OSError | None = None
-        for address in await cls.dial_addresses(host, port):
-            try:
-                return await asyncio.open_connection(address, port, **kwargs)
-            except ssl.SSLError:
-                raise
-            except OSError as error:
-                last = error
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT_S):
+                for address in await cls.dial_addresses(host, port):
+                    try:
+                        return await asyncio.open_connection(address, port, **kwargs)
+                    except ssl.SSLError:
+                        raise
+                    except OSError as error:
+                        last = error
+        except TimeoutError as error:
+            raise NodeUnavailableError("node connection timed out") from error
         raise NodeUnavailableError(str(last)) from last
 
     @classmethod
@@ -818,7 +858,7 @@ class GatePlacement:
             target.host, target.port, ssl=target.context(), server_hostname=target.server_name
         )
         try:
-            reader, writer = await asyncio.wait_for(connect, CALL_TIMEOUT_S)
+            reader, writer = await asyncio.wait_for(connect, CONNECT_BACKSTOP_S)
         except TimeoutError as error:
             raise NodeUnavailableError("node connection timed out") from error
         try:

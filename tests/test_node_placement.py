@@ -990,3 +990,79 @@ def test_a_changed_generation_root_aborts_publication(tmp_path, monkeypatch):
         assert list(root.iterdir()) == []
     else:  # Windows held the original directory against the rename.
         assert len(list(root.iterdir())) == 1
+
+
+# -- a failed TLS handshake is a refusal, never a local serve (#161.1) ------------------------
+
+
+def handshake_config(tmp_path, port):
+    target = mgp.Target("a", "127.0.0.1", port, "ca", "localhost")
+    target.load_trust(ca_pem(tmp_path))
+    return mgp.Config("b", mgp.SECONDARY, key=bytes(range(32)), primary=target)
+
+
+async def decide_with_listener(tmp_path, handler, monkeypatch, wait=0.0):
+    monkeypatch.setattr(mgp, "HANDSHAKE_TIMEOUT_S", 0.3)
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    config = handshake_config(tmp_path, port)
+    try:
+        return await mgp.GatePlacement(str(tmp_path)).ask_primary(config, "cached-bearer", {})
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def test_a_handshake_cut_by_the_node_is_a_refusal_not_a_local_serve(tmp_path, monkeypatch):
+    async def cut(reader, writer):
+        writer.close()
+
+    decided = asyncio.run(decide_with_listener(tmp_path, cut, monkeypatch))
+    assert decided is not None and decided.kind == mgp.REFUSE
+    assert decided.status == mgp.HTTP_BAD_GATEWAY
+
+
+def test_a_handshake_that_stalls_is_a_refusal_not_a_local_serve(tmp_path, monkeypatch):
+    async def stall(reader, writer):
+        await reader.read()  # takes the hello, never answers, ends when the gate gives up
+        writer.close()
+
+    decided = asyncio.run(decide_with_listener(tmp_path, stall, monkeypatch))
+    assert decided is not None and decided.kind == mgp.REFUSE
+    assert decided.status == mgp.HTTP_BAD_GATEWAY
+
+
+def test_a_handshake_failure_is_not_a_node_unavailable_error(tmp_path, monkeypatch):
+    async def junk(reader, writer):
+        writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    async def go():
+        monkeypatch.setattr(mgp, "HANDSHAKE_TIMEOUT_S", 0.3)
+        server = await asyncio.start_server(junk, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        target = handshake_config(tmp_path, port).primary
+        try:
+            await mgp.GatePlacement.open_connection(
+                "127.0.0.1", port, ssl=target.context(), server_hostname="localhost"
+            )
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    with pytest.raises(OSError) as raised:
+        asyncio.run(go())
+    assert not isinstance(raised.value, mgp.NodeUnavailableError)
+
+
+def test_only_a_tcp_connect_failure_still_means_the_primary_is_down(tmp_path):
+    async def go():
+        server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        server.close()
+        await server.wait_closed()
+        config = handshake_config(tmp_path, port)
+        return await mgp.GatePlacement(str(tmp_path)).ask_primary(config, "cached-bearer", {})
+
+    assert asyncio.run(go()) is None
