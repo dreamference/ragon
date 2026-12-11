@@ -1444,6 +1444,38 @@ mod tests {
         assert_eq!(child.into_inner().unwrap().join().unwrap(), 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn managed_service_definitions_keep_each_dispatch_identity_and_name() {
+        let home = scratch("managed-public-args");
+        let env = public_environment(home.path());
+        let port = 3102;
+        let public_port = 3103;
+        let mut ids = Vec::new();
+        for name in ["first.example.org", "second.example.org"] {
+            let args = public_start_args(port, name, public_port);
+            let captured = std::cell::RefCell::new(Vec::new());
+            assert_eq!(start_with(&args, &env, &|_, _, _, words| {
+                captured.replace(words.to_vec());
+                Ok(())
+            }, Duration::ZERO), 1, "manager acceptance alone must fail");
+            let words = captured.into_inner();
+            let id = flag_value(&words, "--public-launch-id").unwrap();
+            assert_eq!(id.len(), 32);
+            let unit = unit_for_serve(&env.ragon, false, port, &words);
+            let exec_line = unit.lines().find(|line| line.starts_with("ExecStart=")).unwrap();
+            assert!(exec_line.ends_with(&format!(" web serve --public {name} --public-port {public_port} --public-launch-id {id} --port {port}")));
+            let plist = plist_for_serve(&env.ragon, false, port, &words, &home.path().join("log"));
+            let arguments: Vec<_> = plist.split_once("<array>").unwrap().1.split_once("</array>").unwrap().0.lines()
+                .filter_map(|line| line.trim().strip_prefix("<string>")?.strip_suffix("</string>")).collect();
+            assert_eq!(&arguments[1..], &["web", "serve", "--public", name, "--public-port", "3103",
+                "--public-launch-id", id, "--port", "3102"]);
+            ids.push(id.to_owned());
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert!(!server_file(&env.state_dir()).exists());
+    }
+
     #[test]
     fn public_health_rejects_oversized_and_ambiguously_framed_replies() {
         let reply = |headers: &str, body: &str| {
