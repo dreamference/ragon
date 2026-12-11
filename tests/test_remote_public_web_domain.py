@@ -265,8 +265,9 @@ def test_the_first_issuance_goes_through_host_dispatch_and_leaves_no_marker(rig:
 
 def test_without_the_marker_dispatch_hides_the_new_host_and_issuance_fails(rig: Rig) -> None:
     rig.store.mark_pending = lambda name: None  # type: ignore[method-assign]
-    with pytest.raises(AcmeError):
+    with pytest.raises(FileNotFoundError):
         rig.names.add_own_domain(OWN)
+    assert rig.requests() == 0
     assert rig.store.names()["own"] is None
 
 
@@ -453,3 +454,99 @@ def test_the_air_gap_refuses_every_renewal(rig: Rig) -> None:
     count = rig.requests()
     assert rig.names.renew() == {OWN: "refused"}
     assert rig.requests() == count
+
+
+def test_overlapping_issuance_cannot_remove_the_live_marker(rig: Rig) -> None:
+    original = rig.fetch
+
+    def overlap(name: str, token: str) -> str | None:
+        before = rig.requests()
+        with pytest.raises(PublicRouteError, match="already in progress"):
+            rig.names.add_own_domain(name)
+        assert rig.requests() == before
+        return original(name, token)
+
+    rig.authority.fetch = overlap
+    assert rig.names.add_own_domain(OWN) == OWN
+    assert not list(rig.store.pending_folder().iterdir())
+
+
+def test_overflow_refuses_issuance_before_the_authority(rig: Rig) -> None:
+    for source in (rig.box, rig.dns[OWN]):
+        saved = list(source)
+        source[:] = [BOX] * (domain.MAX_ADDRESSES + 1)
+        with pytest.raises(DomainRefusedError, match="too many"):
+            rig.names.add_own_domain(OWN)
+        assert rig.requests() == 0
+        assert rig.store.names()["own"] is None
+        source[:] = saved
+
+
+def test_names_record_updates_with_the_windows_lock_backend(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import runpy
+    import sys
+
+    from dreamference.config import file_lock
+
+    calls = []
+
+    class WindowsLock:
+        LK_LOCK, LK_NBLCK, LK_UNLCK = range(3)
+
+        @staticmethod
+        def locking(fd: int, mode: int, size: int) -> None:
+            assert size == 1
+            calls.append(mode)
+
+    monkeypatch.setattr(file_lock, "fcntl", None)
+    monkeypatch.setattr(file_lock, "msvcrt", WindowsLock)
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    from dreamference.remote import remote_public_web_store
+
+    imported = runpy.run_path(remote_public_web_store.__file__)
+    store = imported["PublicWebStore"](rig.store.root)
+    with store.names_lock():
+        store.save_names(PROJECT, OWN)
+    assert store.names() == {"project": PROJECT, "own": OWN}
+    assert calls == [WindowsLock.LK_LOCK, WindowsLock.LK_UNLCK]
+
+
+def test_lock_link_never_writes_a_name(rig: Rig) -> None:
+    outside = rig.store.root.parent / "sentinel"
+    outside.write_bytes(b"untouched")
+    rig.store.root.mkdir(mode=0o700)
+    try:
+        (rig.store.root / "names.lock").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    with pytest.raises((OSError, PublicRouteError)), rig.store.names_lock():
+        rig.store.save_names(PROJECT, OWN)
+    assert outside.read_bytes() == b"untouched"
+    assert rig.store.names() == {"own": None, "project": None}
+
+
+def test_excess_project_domains_prevent_name_selection(rig: Rig) -> None:
+    with pytest.raises(DomainRefusedError, match="project domain list"):
+        PublicNames(
+            rig.store,
+            rig.certificate,
+            lambda: rig.box,
+            rig.resolve,
+            [PROJECT] * (domain.MAX_PROJECT_DOMAINS + 1),
+        )
+    assert rig.lookups == [] and rig.requests() == 0
+
+
+def test_stale_name_and_lock_handles_are_refused(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    rig.store.save_names(PROJECT, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "samestat", lambda _opened, _named: False)
+        with pytest.raises(PublicRouteError, match="changed during open"):
+            rig.store.names()
+        with pytest.raises(PublicRouteError, match="changed during open"), rig.store.names_lock():
+            rig.store.save_names(None, OWN)
+    assert rig.store.names() == {"project": PROJECT, "own": None}
