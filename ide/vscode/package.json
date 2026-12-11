@@ -12,13 +12,15 @@
   "main": "./dist/extension.js",
   "activationEvents": [],
   "scripts": {
-    "build": "tsc -p .",
+    "build": "tsc -p . && rolldown src/extension.ts --external vscode --platform node --format cjs --file dist/extension.js",
     "typecheck": "tsc --noEmit -p .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:ide-link": "node test/ide-link/run.cjs"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
     "@types/vscode": "1.96.0",
+    "rolldown": "1.3.4",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
   },
