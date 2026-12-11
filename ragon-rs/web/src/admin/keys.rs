@@ -414,7 +414,10 @@ mod tests {
     fn every_catalogue_action_is_in_the_reference() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("docs").join("dev").join("admin-api.md");
         // A copy of the crate built apart from the repository has no docs folder beside it.
-        let Ok(text) = std::fs::read_to_string(path) else { return };
+        let Ok(mut text) = std::fs::read_to_string(&path) else { return };
+        let groups = std::fs::read_to_string(path.with_file_name("admin-api-0.9.11.md"))
+            .expect("the 0.9.11 group action reference accompanies the base reference");
+        text.push_str(&groups);
         let catalogue = &Policy::embedded().admin_actions;
         let rows: Vec<Vec<&str>> = text.lines().filter(|line| line.starts_with("| `")).map(|line| line.split('|').map(str::trim).collect::<Vec<_>>()).filter(|row| row.get(1).is_some_and(|name| !name.contains(' '))).collect();
         assert_eq!(rows.len(), catalogue.actions().len(), "docs/dev/admin-api.md lists a different number of actions than the catalogue");
