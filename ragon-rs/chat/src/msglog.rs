@@ -593,6 +593,27 @@ mod tests {
         assert!(std::fs::read(Log::path(&d)).unwrap().is_empty());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn kw6_a_replaced_staging_entry_is_neither_published_nor_removed() {
+        let d = dir("replace-stage");
+        let log = Log::open(&d);
+        assert!(log.record(1, Direction::In, "wechat:u", "u", "expired"));
+        let original = std::fs::read(Log::path(&d)).unwrap();
+        let stage = d.join("message-log.jsonl.purge");
+        let mut replaced = false;
+        let result = log.purge_with(KEEP_SECS + 2, || {
+            if !replaced {
+                std::fs::rename(&stage, d.join("moved")).unwrap();
+                std::fs::write(&stage, b"replacement").unwrap();
+                replaced = true;
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(Log::path(&d)).unwrap(), original);
+        assert_eq!(std::fs::read(stage).unwrap(), b"replacement");
+    }
+
     #[test]
     fn kw6_the_purge_runs_off_the_caller_and_never_twice_at_once() {
         let d = dir("bg");
