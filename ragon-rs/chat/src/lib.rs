@@ -14,6 +14,8 @@ pub mod blocks;
 pub mod cli;
 pub mod discord;
 pub mod discord_gateway;
+pub mod grouplog;
+pub mod groups;
 pub mod hub;
 pub mod limits;
 pub mod matrix;

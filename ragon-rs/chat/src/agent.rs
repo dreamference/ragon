@@ -151,6 +151,9 @@ pub struct WebTarget {
     /// A bound user's binding key (AUTH §14.1): sent as `Authorization: Bearer <key>`, so the
     /// agent runs as that user. `None` keeps the device cookie of the loopback sign-in.
     pub key: Option<String>,
+    /// Signs in as the answers-only link (`/login?profile=answers`): `ragon web` holds every message
+    /// on it to the policy's `answersOnly` profile. Never combined with `key`.
+    pub answers: bool,
 }
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
@@ -170,6 +173,7 @@ async fn open(target: &WebTarget) -> Result<(Socket, u16, String), String> {
     let port = ragon_web_server::cli::running_port(&target.state);
     let cookie = match &target.key {
         Some(key) => format!("Bearer {key}"),
+        None if target.answers => ragon_web_server::ask_client::sign_in_answers(&target.state, port).await?,
         None => ragon_web_server::ask_client::sign_in(&target.state, port).await?,
     };
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
