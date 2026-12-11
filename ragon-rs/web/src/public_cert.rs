@@ -232,7 +232,7 @@ impl ResolvesServerCert for CertStore {
 }
 
 /// TLS 1.2 and 1.3 only (PW-13), HTTP/1.1, presenting whatever `store` holds at each handshake.
-pub fn reloadable_tls_config(store: Arc<CertStore>) -> io::Result<Arc<rustls::ServerConfig>> {
+pub fn reloadable_tls_config(store: Arc<dyn ResolvesServerCert>) -> io::Result<Arc<rustls::ServerConfig>> {
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|e| invalid(e.to_string()))?

@@ -42,6 +42,7 @@ struct Home(PathBuf);
 impl Home {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!("ragon-pw3wire-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir(&path).unwrap();
         std::fs::create_dir_all(path.join(".config/dreamference")).unwrap();
         let dir = path.join(".config/dreamference/remote/public");
         std::fs::create_dir_all(&dir).unwrap();
@@ -60,10 +61,14 @@ impl Home {
     }
     /// A self-signed pair for NAME under the given authority; returns its leaf.
     fn certificate(&self, staging: bool) -> Vec<u8> {
-        let folder = public_wiring::name_folder(&self.0, NAME, staging);
+        self.certificate_for(NAME, staging)
+    }
+
+    fn certificate_for(&self, name: &str, staging: bool) -> Vec<u8> {
+        let folder = public_wiring::name_folder(&self.0, name, staging);
         std::fs::create_dir_all(&folder).unwrap();
         let key = rcgen::KeyPair::generate().unwrap();
-        let certificate = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().self_signed(&key).unwrap();
+        let certificate = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap().self_signed(&key).unwrap();
         let file = folder.join("serving.pem");
         std::fs::write(&file, format!("{}{}", key.serialize_pem(), certificate.pem())).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -102,6 +107,10 @@ fn proxy_v2() -> Vec<u8> {
 
 /// A TLS request through the route's PROXY header; the served leaf and the whole answer.
 async fn tls_get(addr: SocketAddr, path: &str) -> (Vec<u8>, String) {
+    tls_for(addr, path, NAME).await
+}
+
+async fn tls_for(addr: SocketAddr, path: &str, host: &str) -> (Vec<u8>, String) {
     let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -110,18 +119,20 @@ async fn tls_get(addr: SocketAddr, path: &str) -> (Vec<u8>, String) {
         .with_no_client_auth();
     let mut tcp = TcpStream::connect(addr).await.unwrap();
     tcp.write_all(&proxy_v2()).await.unwrap();
-    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(client)).connect(ServerName::try_from(NAME.to_string()).unwrap(), tcp).await.unwrap();
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(client)).connect(ServerName::try_from(host.to_string()).unwrap(), tcp).await.unwrap();
     let leaf = tls.get_ref().1.peer_certificates().unwrap()[0].to_vec();
-    tls.write_all(format!("GET {path} HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    tls.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
     let mut answer = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(10), tls.read_to_end(&mut answer)).await;
     (leaf, String::from_utf8_lossy(&answer).to_string())
 }
 
-async fn plain_get(addr: SocketAddr, path: &str) -> String {
+async fn plain_get(addr: SocketAddr, path: &str) -> String { plain_for(addr, path, NAME).await }
+
+async fn plain_for(addr: SocketAddr, path: &str, host: &str) -> String {
     let mut tcp = TcpStream::connect(addr).await.unwrap();
     tcp.write_all(&proxy_v2()).await.unwrap();
-    tcp.write_all(format!("GET {path} HTTP/1.1\r\nHost: anything\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    tcp.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
     let mut answer = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut answer)).await;
     String::from_utf8_lossy(&answer).to_string()
@@ -141,12 +152,17 @@ async fn nothing_starts_without_the_setting_or_with_it_off() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn no_certificate_or_air_gap_or_a_bad_file_means_no_listener() {
+async fn tls_waits_for_a_certificate_and_all_listeners_obey_the_air_gap_and_settings() {
     let home = Home::new();
     home.settings(&enabled(false));
-    assert!(start(&home, Arc::default()).await.unwrap_err().contains("no usable certificate"));
+    let waiting = start(&home, Arc::default()).await.unwrap().unwrap();
+    assert!(waiting.tls_addr().is_none());
+    assert!(plain_get(waiting.http_addr, "/").await.starts_with("HTTP/1.1 404"));
+    waiting.stop().await.unwrap();
     home.certificate(true); // a staging pair does not serve a production setting
-    assert!(start(&home, Arc::default()).await.is_err(), "the other authority's folder is not used");
+    let waiting = start(&home, Arc::default()).await.unwrap().unwrap();
+    assert!(waiting.tls_addr().is_none(), "the other authority's folder is not used");
+    waiting.stop().await.unwrap();
     home.certificate(false);
     assert!(start(&home, Arc::new(AtomicBool::new(true))).await.unwrap_err().contains("airgapped"));
     home.settings("enabled = true\nname = ");
@@ -160,12 +176,12 @@ async fn the_page_serves_the_certificate_the_challenge_and_nothing_else() {
     let leaf = home.certificate(false);
     home.challenge("tok-1", "tok-1.thumb");
     let running = start(&home, Arc::default()).await.unwrap().expect("started");
-    assert!(running.tls_addr.ip().is_loopback() && running.http_addr.ip().is_loopback());
-    let (served, answer) = tls_get(running.tls_addr, "/").await;
+    assert!(running.tls_addr().unwrap().ip().is_loopback() && running.http_addr.ip().is_loopback());
+    let (served, answer) = tls_get(running.tls_addr().unwrap(), "/").await;
     assert_eq!(served, leaf, "the store's certificate is presented");
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
     assert!(answer.to_lowercase().contains("strict-transport-security"), "a production certificate pins HSTS");
-    let (_, node) = tls_get(running.tls_addr, "/api/monitor/notices").await;
+    let (_, node) = tls_get(running.tls_addr().unwrap(), "/api/monitor/notices").await;
     assert!(node.starts_with("HTTP/1.1 401"), "none of the LAN server is reachable: {node}");
     let challenge = plain_get(running.http_addr, "/.well-known/acme-challenge/tok-1").await;
     assert!(challenge.starts_with("HTTP/1.1 200") && challenge.ends_with("tok-1.thumb"), "{challenge}");
@@ -183,7 +199,7 @@ async fn staging_serves_the_staging_pair_and_never_pins_hsts() {
     assert_ne!(production, staging);
     let running = start(&home, Arc::default()).await.unwrap().expect("started");
     assert!(running.staging);
-    let (served, answer) = tls_get(running.tls_addr, "/").await;
+    let (served, answer) = tls_get(running.tls_addr().unwrap(), "/").await;
     assert_eq!(served, staging);
     assert!(!answer.to_lowercase().contains("strict-transport-security"), "{answer}");
     running.stop().await.unwrap();
@@ -196,7 +212,7 @@ async fn turning_the_air_gap_on_closes_the_page_at_once() {
     home.certificate(false);
     let level = Arc::new(AtomicBool::new(false));
     let running = start(&home, level.clone()).await.unwrap().expect("started");
-    let (tls, http) = (running.tls_addr, running.http_addr);
+    let (tls, http) = (running.tls_addr().unwrap(), running.http_addr);
     assert!(plain_get(http, "/").await.starts_with("HTTP/1.1 301"));
     level.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed within the check interval");
@@ -413,15 +429,75 @@ async fn running_page_presents_the_renewed_leaf_without_restarting() {
     home.settings(&enabled(true));
     let before = home.certificate(true);
     let running = start(&home, Arc::default()).await.unwrap().unwrap();
-    assert_eq!(tls_get(running.tls_addr, "/").await.0, before);
+    assert_eq!(tls_get(running.tls_addr().unwrap(), "/").await.0, before);
     let renewed = home.certificate(true);
     assert_ne!(before, renewed);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let (served, _) = tls_get(running.tls_addr, "/").await;
+            let (served, _) = tls_get(running.tls_addr().unwrap(), "/").await;
             if served == renewed { break; }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }).await.expect("running listener never switched to the renewed certificate");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_registry_serves_only_the_live_issuers_exact_challenge_then_activates_tls() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    let root = home.0.join(public_wiring::STORE);
+    std::fs::create_dir_all(root.join("acme-challenge")).unwrap();
+    std::fs::create_dir(root.join("acme-pending")).unwrap();
+    let record = root.join("names.json");
+    let path = "/.well-known/acme-challenge/tok-test";
+    let token = root.join("acme-challenge/tok-test");
+    std::fs::write(&token, "tok-test.thumb").unwrap();
+    std::fs::set_permissions(token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let running = start(&home, Arc::default()).await.unwrap().unwrap();
+    assert!(running.tls_addr().is_none());
+    let marker = std::fs::OpenOptions::new().write(true).create_new(true).open(root.join("acme-pending").join(NAME)).unwrap();
+    marker.set_permissions(std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(plain_get(running.http_addr, path).await.starts_with("HTTP/1.1 404"));
+    marker.lock().unwrap();
+    assert!(plain_get(running.http_addr, path).await.ends_with("tok-test.thumb"));
+    assert!(plain_get(running.http_addr, "/").await.starts_with("HTTP/1.1 404"));
+    assert!(plain_for(running.http_addr, path, "unknown.example").await.starts_with("HTTP/1.1 404"));
+    drop(marker);
+    assert!(plain_get(running.http_addr, path).await.starts_with("HTTP/1.1 404"));
+    let leaf = home.certificate(false);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(running.tls_addr().is_none(), "installation alone does not publish an unrecorded name");
+    std::fs::write(&record, format!(r#"{{"own":"{NAME}","project":null}}"#)).unwrap();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let addr = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(addr) = running.tls_addr() { break addr; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(tls_get(addr, "/").await.0, leaf);
+    assert!(plain_get(running.http_addr, "/").await.starts_with("HTTP/1.1 301"));
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_recorded_domains_are_served_with_distinct_certificates() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    let other = "second.example";
+    let primary = home.certificate(false);
+    let secondary = home.certificate_for(other, false);
+    let record = home.0.join(public_wiring::STORE).join("names.json");
+    std::fs::write(&record, format!(r#"{{"own":"{other}","project":"{NAME}"}}"#)).unwrap();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let running = start(&home, Arc::default()).await.unwrap().unwrap();
+    let addr = running.tls_addr().unwrap();
+    for (name, leaf) in [(NAME, primary), (other, secondary)] {
+        let (actual, answer) = tls_for(addr, "/", name).await;
+        assert_eq!(actual, leaf);
+        assert!(answer.starts_with("HTTP/1.1 401"));
+        assert!(plain_for(running.http_addr, "/", name).await.contains(&format!("https://{name}/")));
+    }
     running.stop().await.unwrap();
 }
