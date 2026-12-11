@@ -428,7 +428,7 @@ impl HostMachine {
         let (program, base_args) = admin_argv.split_first().ok_or_else(|| "no night runner is configured".to_string())?;
         let mut command = Command::new(program);
         command.args(base_args).args(["night", "run"]);
-        if let Some(end) = sidecar.window_end.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(end) = sidecar.effective_window_end() {
             command.args(["--until", end]);
         }
         if self.home.is_dir() {

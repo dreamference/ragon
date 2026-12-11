@@ -25,6 +25,12 @@ pub const MAX_MAX_MINUTES: u32 = 90;
 pub const DEFAULT_CATCH_UP_HOURS: u32 = 12;
 pub const DEFAULT_HEARTBEAT_FLOOR_MINUTES: u32 = 5;
 pub const DEFAULT_KEEP_WORKTREES: usize = 15;
+/// AU-4: attempts of a run when the user sets none. The `night` kind keeps Night Shift's own
+/// best-of-3 (`[night] best_of`); `best_of` in its sidecar is passed on when set.
+pub const DEFAULT_ATTEMPTS: u32 = 1;
+pub const MAX_STANDALONE_ATTEMPTS: u32 = 32;
+/// AU-4: the automation Night Shift window's default end (`HH:MM`, the next morning).
+pub const DEFAULT_NIGHT_WINDOW_END: &str = "08:00";
 pub const RUN_RETENTION_DAYS: u32 = 90;
 pub const TRASH_RETENTION_DAYS: u32 = 30;
 
@@ -280,6 +286,9 @@ impl Sidecar {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if !self.is_night() && self.best_of.is_some_and(|count| !(1..=MAX_STANDALONE_ATTEMPTS).contains(&count)) {
+            return Err(AutomationError::Validation(format!("best_of must be in 1..={MAX_STANDALONE_ATTEMPTS}")));
+        }
         crate::engine::sidecar_validate(self)
     }
 
@@ -307,8 +316,30 @@ impl Sidecar {
         self.max_minutes.unwrap_or(DEFAULT_MAX_MINUTES)
     }
 
+    /// AU-4: how many attempts the standalone runner makes: one unless `best_of` sets more. The
+    /// `night` kind is not run by the runner; Night Shift's own best-of-3 applies to it.
+    pub fn effective_attempts(&self) -> u32 {
+        self.best_of.unwrap_or(DEFAULT_ATTEMPTS).max(1)
+    }
+
     pub fn is_night(&self) -> bool {
         self.kind == Some(SidecarKind::Night)
+    }
+
+    /// AU-4: where the Night Shift window ends (`HH:MM`): the sidecar's own `window_end`, else the
+    /// automation default of 08:00 (the window runs 20:00 to 08:00). `None` for anything but the
+    /// window role. Night Shift's own 01:00-07:00 default does not apply to an automation.
+    pub fn effective_window_end(&self) -> Option<&str> {
+        if !self.is_night() || self.role != Some(NightRole::Window) {
+            return None;
+        }
+        Some(
+            self.window_end
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_NIGHT_WINDOW_END),
+        )
     }
 }
 
@@ -395,6 +426,28 @@ pub struct RunRecord {
     pub skip_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub night_task_id: Option<String>,
+    /// AU-4: attempts the run made (0 when not recorded, as in older records).
+    #[serde(default, skip_serializing_if = "attempts_unset")]
+    pub attempts: u32,
+    /// AU-4: the failed attempts before the last one, each with its own checkout (evidence kept).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_attempts: Vec<EarlierAttempt>,
+}
+
+/// One failed attempt of a run that was tried again: its own checkout and why it failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierAttempt {
+    pub attempt: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn attempts_unset(n: &u32) -> bool {
+    *n == 0
 }
 
 impl RunRecord {
@@ -427,6 +480,8 @@ impl RunRecord {
             pinned: false,
             skip_reason: None,
             night_task_id: None,
+            attempts: 0,
+            earlier_attempts: Vec::new(),
         }
     }
 
@@ -460,6 +515,8 @@ impl RunRecord {
             pinned: false,
             skip_reason: Some(reason.into()),
             night_task_id: None,
+            attempts: 0,
+            earlier_attempts: Vec::new(),
         }
     }
 
@@ -492,6 +549,8 @@ impl RunRecord {
             pinned: false,
             skip_reason: None,
             night_task_id: None,
+            attempts: 0,
+            earlier_attempts: Vec::new(),
         }
     }
 }

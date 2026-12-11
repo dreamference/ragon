@@ -357,7 +357,7 @@ class NightShiftScheduler:
         return True
 
     @classmethod
-    def enable(cls, window: str) -> bool:
+    def enable(cls, window: str | None = None) -> bool:
         """Enables the Night Shift window (`night-shift` automation on Linux, timer elsewhere).
 
         Args:
@@ -368,8 +368,12 @@ class NightShiftScheduler:
         """
         if cls._uses_automations():
             with cls.legacy_unit_lock():
+                if window is None:
+                    window = NightShiftAutomations.active_window(NightShiftAutomations.codex_home())
                 return cls._enable_linux(window)
 
+        if window is None:
+            window = NightShiftSettings().window
         try:
             timer, service = cls.render_units(window, cls.admin_executable())
         except ValueError as error:

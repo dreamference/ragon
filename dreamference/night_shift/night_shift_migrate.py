@@ -209,7 +209,7 @@ class NightShiftMigrate:
         if from_timer:
             return from_timer
         from_auto = NightShiftAutomations.window_from_automation(codex_home)
-        return from_auto[1] if from_auto else NightShiftSettings().window
+        return from_auto[1] if from_auto else NightShiftSettings().automation_window
 
     @classmethod
     def _defer_migration(
@@ -296,7 +296,7 @@ class NightShiftMigrate:
             window = (
                 existing_auto[1]
                 if existing_auto
-                else str(prior.get("window") or NightShiftSettings().window)
+                else str(prior.get("window") or NightShiftSettings().automation_window)
             )
             enabled = bool(prior.get("timer_enabled", False))
             active = existing_auto[0] == STATUS_ACTIVE if existing_auto else enabled
@@ -304,7 +304,7 @@ class NightShiftMigrate:
         if existing_auto is not None:
             is_on = existing_auto[0] == STATUS_ACTIVE
             return existing_auto[1], False, is_on, is_on
-        return NightShiftSettings().window, False, False, False
+        return NightShiftSettings().automation_window, False, False, False
 
     @staticmethod
     def _is_active_template_automation(

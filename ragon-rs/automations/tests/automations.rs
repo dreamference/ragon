@@ -1093,3 +1093,12 @@ fn night_sidecar_validation_anchor_and_local_date_helpers() {
         "2026-12-06"
     );
 }
+
+#[test]
+fn au4_attempts_default_to_one_unless_best_of_is_set() {
+    let plain = Sidecar::default();
+    assert!(Sidecar::parse("best_of = 33").is_err());
+    assert!(Sidecar::parse("best_of = 32").is_ok());
+    assert_eq!(plain.effective_attempts(), 1);
+    assert_eq!(Sidecar { best_of: Some(4), ..plain.clone() }.effective_attempts(), 4);
+}

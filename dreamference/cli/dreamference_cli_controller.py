@@ -2323,7 +2323,9 @@ class DreamferenceCLIController:
             "enable", help="Install the systemd user timer that runs the queue every night"
         )
         night_enable_parser.add_argument(
-            "--window", default=None, help="HH:MM-HH:MM (default: [night] window, 01:00-07:00)"
+            "--window",
+            default=None,
+            help="HH:MM-HH:MM (defaults to the configured Night Shift window)",
         )
         night_subparsers.add_parser("disable", help="Remove the Night Shift timer")
         night_subparsers.add_parser(
@@ -5266,15 +5268,10 @@ class DreamferenceCLIController:
             from dreamference.night_shift import (
                 NightShiftRunner,
                 NightShiftScheduler,
-                NightShiftSettings,
             )
 
             if args.night_command == _ARG_ENABLE:
-                sys.exit(
-                    0
-                    if NightShiftScheduler.enable(args.window or NightShiftSettings().window)
-                    else 1
-                )
+                sys.exit(0 if NightShiftScheduler.enable(args.window) else 1)
             if args.night_command == _ARG_DISABLE:
                 sys.exit(0 if NightShiftScheduler.disable() else 1)
             if args.night_command == _ARG_STATUS:

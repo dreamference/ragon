@@ -14,7 +14,7 @@ use crate::appserver::{ChildTransport, Client};
 use crate::env::run_env;
 use crate::limits::Limits;
 use crate::limits::scope_unit;
-use crate::run::{Host, RunInput, SystemHost, ragon_program, run};
+use crate::run::{Host, RunInput, SystemHost, ragon_program, run_attempts};
 
 /// Parsed arguments of `run-one`.
 #[derive(Debug, PartialEq, Eq)]
@@ -159,7 +159,7 @@ pub fn main_with(args: &[String]) -> i32 {
     let vllm_host = std::env::var("DREAMFERENCE_VLLM_HOST").ok();
     let linux = cfg!(target_os = "linux");
     let unit = scope_unit(&input.run_id);
-    let record = run(&input, &host, |cwd, airgapped| {
+    let record = run_attempts(&input, &host, |cwd, airgapped| {
         let env = run_env(&parsed.codex_home, &automation_id, vllm_host.as_deref(), airgapped);
         // On Linux the memory and time limits are not optional: without a scope no run starts.
         if linux && !scope_works() {
