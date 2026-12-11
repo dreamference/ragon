@@ -14,8 +14,10 @@ only on the node. The server binds loopback only and sends nothing out.
 import json
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BufferedIOBase
 from typing import Any, Final
 
+from dreamference.chat.sidecar_http_server import SidecarHTTPServer
 from dreamference.chat.siglip_backend import SiglipBackend
 from dreamference.chat.siglip_embedder_error import EmbedderError
 from dreamference.chat.siglip_onnx_backend import CPU_PROVIDER, OnnxSiglipBackend
@@ -86,10 +88,22 @@ def embeddings_response(backend: SiglipBackend, payload: object) -> dict[str, An
 
 def content_length(headers: Message) -> int:
     """Returns the declared body length, -1 when the header is not a number."""
+    if (
+        headers.get("Transfer-Encoding") is not None
+        or len(headers.get_all("Content-Length", [])) != 1
+    ):
+        return -1
     try:
         return int(headers.get("Content-Length", "0"))
     except ValueError:
         return -1
+
+
+def _read_payload(stream: BufferedIOBase, length: int) -> object:
+    raw = stream.read(length)
+    if len(raw) != length:
+        raise EmbedderError("incomplete body")
+    return json.loads(raw)
 
 
 def make_handler(backend: SiglipBackend) -> type[BaseHTTPRequestHandler]:
@@ -133,9 +147,9 @@ def make_handler(backend: SiglipBackend) -> type[BaseHTTPRequestHandler]:
                 self._send(413 if length > MAX_BODY_BYTES else 400, {"error": "bad body size"})
                 return
             try:
-                payload = json.loads(self.rfile.read(length))
+                payload = _read_payload(self.rfile, length)
                 self._send(200, embeddings_response(backend, payload))
-            except (EmbedderError, json.JSONDecodeError) as error:
+            except (EmbedderError, ValueError, RecursionError) as error:
                 self._send(400, {"error": str(error)})
             except Exception:  # noqa: BLE001 - a model failure must not kill the daemon
                 self._send(500, {"error": "embedding failed"})
@@ -161,4 +175,4 @@ def serve(
     """
     if host not in ("127.0.0.1", "::1", "localhost"):
         raise EmbedderError("the embedder listens on loopback only")
-    return ThreadingHTTPServer((host, port), make_handler(backend))
+    return SidecarHTTPServer((host, port), make_handler(backend))
