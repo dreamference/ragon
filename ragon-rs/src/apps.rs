@@ -418,7 +418,7 @@ mod desk_send_settings_tests {
             .count()
     }
 
-    #[tokio::test]
+    #[test]
     async fn desk_send_requires_parsed_attended_client_settings() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
