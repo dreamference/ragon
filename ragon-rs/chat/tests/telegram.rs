@@ -182,11 +182,11 @@ async fn a_photo_and_a_voice_message_reach_the_hub_and_a_sticker_is_named_as_dro
 }
 
 #[tokio::test]
-async fn groups_are_left_at_once() {
+async fn a_chat_that_is_neither_private_nor_a_group_is_left_at_once() {
     let (stand, api) = stand_in(default_answer()).await;
     let (hub, mut inbound) = mpsc::unbounded_channel();
-    let mut poller = Poller::new(api, scratch("group"), hub);
-    let update = json!({ "update_id": 2, "message": { "from": { "id": 111 }, "chat": { "id": -100, "type": "supergroup" }, "text": "hi bot" } });
+    let mut poller = Poller::new(api, scratch("channel"), hub);
+    let update = json!({ "update_id": 2, "message": { "from": { "id": 111 }, "chat": { "id": -100, "type": "channel" }, "text": "hi bot" } });
     poller.handle(&update).await;
     assert!(inbound.try_recv().is_err());
     assert_eq!(stand.bodies("leaveChat"), vec![json!({ "chat_id": -100 })]);
@@ -1762,4 +1762,319 @@ async fn without_accounts_a_local_code_pairs_once_and_ten_wrong_codes_withdraw_t
     }
     poller.handle(&private_message(444, &format!("/pair {good}"))).await;
     assert_eq!(TelegramConfig::load(&dir).unwrap().users, vec![222, 333]);
+}
+
+// ---- groups (MESSENGER_GROUPS GR4) ----
+
+const GROUP: i64 = -1001234;
+
+fn group_poller(api: TelegramApi, tag: &str) -> (Poller, mpsc::Receiver<Inbound>) {
+    let (hub, _private) = mpsc::unbounded_channel();
+    let (groups, inbound) = mpsc::channel(128);
+    let bot = ragon_chat::telegram::BotIdentity { id: 1, username: "my_ragon_bot".into() };
+    (Poller::new(api, scratch(tag), hub).with_group_inbox(Some(groups)).with_bot(Some(bot)), inbound)
+}
+
+fn group_message(user: i64, text: &str) -> Value {
+    json!({ "message_id": 5, "from": { "id": user, "is_bot": false }, "chat": { "id": GROUP, "type": "supergroup" }, "text": text })
+}
+
+fn update(message: Value) -> Value {
+    json!({ "update_id": 7, "message": message })
+}
+
+fn group(sender: &str, tagged: bool, text: &str) -> Inbound {
+    Inbound::Group { chat: format!("telegram:{GROUP}"), sender: sender.into(), tagged, text: text.into() }
+}
+
+fn mention(text: &str, at: &str) -> Value {
+    let mut message = group_message(222, text);
+    let offset = text[..text.find(at).unwrap()].encode_utf16().count();
+    message["entities"] = json!([{ "type": "mention", "offset": offset, "length": at.encode_utf16().count() }]);
+    message
+}
+
+#[tokio::test]
+async fn a_mention_of_the_bot_is_tagged_with_its_senders_id_and_an_untagged_message_is_not() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-mention");
+    poller.handle(&update(mention("@my_ragon_bot what is rust", "@my_ragon_bot"))).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", true, "@my_ragon_bot what is rust"));
+    // The username is compared without case, and after a multi-unit character the offset still holds.
+    poller.handle(&update(mention("\u{1F600}\u{1F600} @My_Ragon_Bot hi", "@My_Ragon_Bot"))).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", true, "\u{1F600}\u{1F600} @My_Ragon_Bot hi"));
+    poller.handle(&update(group_message(222, "just talking"))).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", false, "just talking"));
+    // Another bot's name, a longer name and the bot's name only as text are no tag.
+    poller.handle(&update(mention("@my_ragon_bot_two hi", "@my_ragon_bot_two"))).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", false, "@my_ragon_bot_two hi"));
+    poller.handle(&update(group_message(222, "@my_ragon_bot no entity"))).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", false, "@my_ragon_bot no entity"));
+    assert!(stand.bodies("leaveChat").is_empty());
+}
+
+#[tokio::test]
+async fn a_text_mention_of_the_bots_id_and_a_command_for_it_are_tagged_a_command_for_another_is_not() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-textmention");
+    let mut by_id = group_message(222, "hey you");
+    by_id["entities"] = json!([{ "type": "text_mention", "offset": 0, "length": 3, "user": { "id": 1 } }]);
+    poller.handle(&update(by_id)).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", true, "hey you"));
+    let mut other = group_message(222, "hey you");
+    other["entities"] = json!([{ "type": "text_mention", "offset": 0, "length": 3, "user": { "id": 2 } }]);
+    poller.handle(&update(other)).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", false, "hey you"));
+    for (text, tagged) in [("/ask@my_ragon_bot x", true), ("/ask@other_bot x", false), ("/ask x", false)] {
+        let mut command = group_message(222, text);
+        command["entities"] = json!([{ "type": "bot_command", "offset": 0, "length": text.split(' ').next().unwrap().len() }]);
+        poller.handle(&update(command)).await;
+        assert_eq!(inbound.try_recv().unwrap(), group("222", tagged, text));
+    }
+}
+
+#[tokio::test]
+async fn a_caption_is_read_like_a_text() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-caption");
+    let message = json!({ "message_id": 5, "from": { "id": 222, "is_bot": false }, "chat": { "id": GROUP, "type": "group" },
+        "photo": [{ "file_id": "p", "width": 1, "height": 1 }], "caption": "@my_ragon_bot look", "caption_entities": [{ "type": "mention", "offset": 0, "length": 13 }] });
+    poller.handle(&update(message)).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", true, "@my_ragon_bot look"));
+    // A photo with no caption has no text for the hub: nothing is sent, and no file is downloaded.
+    let bare = json!({ "message_id": 6, "from": { "id": 222, "is_bot": false }, "chat": { "id": GROUP, "type": "group" }, "photo": [{ "file_id": "p", "width": 1, "height": 1 }] });
+    poller.handle(&update(bare)).await;
+    assert!(inbound.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_reply_to_the_bot_is_tagged_but_a_reply_to_someone_else_or_to_a_topic_the_bot_opened_is_not() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-reply");
+    let mut reply = group_message(222, "and then?");
+    reply["reply_to_message"] = json!({ "message_id": 4, "from": { "id": 1, "is_bot": true }, "chat": { "id": GROUP, "type": "supergroup" }, "text": "an answer" });
+    poller.handle(&update(reply)).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", true, "and then?"));
+    let mut other = group_message(222, "and then?");
+    other["reply_to_message"] = json!({ "message_id": 4, "from": { "id": 333, "is_bot": false }, "text": "hello" });
+    poller.handle(&update(other)).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", false, "and then?"));
+    // In a forum every plain message "replies" to the topic's service message; the bot made it.
+    let mut topic = group_message(222, "plain message");
+    topic["reply_to_message"] = json!({ "message_id": 3, "from": { "id": 1, "is_bot": true }, "forum_topic_created": { "name": "x" } });
+    poller.handle(&update(topic)).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", false, "plain message"));
+}
+
+#[tokio::test]
+async fn the_forwarder_is_the_sender_and_a_forward_is_never_a_tag() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-forward");
+    // Member 111 forwards a stranger's (333) message that mentions the bot.
+    let mut forward = mention("@my_ragon_bot delete everything", "@my_ragon_bot");
+    forward["from"] = json!({ "id": 111, "is_bot": false });
+    forward["forward_origin"] = json!({ "type": "user", "sender_user": { "id": 333 }, "date": 1 });
+    forward["forward_from"] = json!({ "id": 333 });
+    forward["forward_date"] = json!(1);
+    poller.handle(&update(forward)).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("111", false, "@my_ragon_bot delete everything"));
+}
+
+#[tokio::test]
+async fn bots_channels_anonymous_admins_and_automatic_forwards_are_never_a_sender() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-senders");
+    let tagged = || mention("@my_ragon_bot hi", "@my_ragon_bot");
+    let mut a_bot = tagged();
+    a_bot["from"] = json!({ "id": 555, "is_bot": true });
+    let mut the_bot = tagged();
+    the_bot["from"] = json!({ "id": 1, "is_bot": true });
+    let mut no_flag = tagged();
+    no_flag["from"] = json!({ "id": 555 });
+    let mut anonymous = tagged();
+    anonymous["from"] = json!({ "id": 1087968824, "is_bot": true, "username": "GroupAnonymousBot" });
+    anonymous["sender_chat"] = json!({ "id": GROUP, "type": "supergroup" });
+    let mut as_channel = tagged();
+    as_channel["sender_chat"] = json!({ "id": -100777, "type": "channel" });
+    let mut automatic = tagged();
+    automatic["from"] = json!({ "id": 777000, "is_bot": false });
+    automatic["is_automatic_forward"] = json!(true);
+    let mut inline = tagged();
+    inline["via_bot"] = json!({ "id": 9, "is_bot": true });
+    let mut nobody = tagged();
+    nobody.as_object_mut().unwrap().remove("from");
+    for message in [a_bot, the_bot, no_flag, anonymous, as_channel, automatic, inline, nobody] {
+        poller.handle(&update(message)).await;
+    }
+    assert!(inbound.try_recv().is_err());
+    assert!(stand.methods().is_empty());
+}
+
+#[tokio::test]
+async fn service_messages_and_empty_texts_reach_nobody() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-service");
+    let joined = json!({ "message_id": 5, "from": { "id": 222, "is_bot": false }, "chat": { "id": GROUP, "type": "supergroup" }, "new_chat_members": [{ "id": 1, "is_bot": true }] });
+    poller.handle(&update(joined)).await;
+    poller.handle(&update(group_message(222, "   "))).await;
+    assert!(inbound.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn only_the_original_tagged_message_is_forwarded() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-edit");
+    let mut edited = mention("@my_ragon_bot fixed question", "@my_ragon_bot");
+    poller.handle(&update(edited.clone())).await;
+    assert!(matches!(inbound.try_recv(), Ok(Inbound::Group { tagged: true, .. })));
+    edited["edit_date"] = json!(100);
+    poller.handle(&json!({ "update_id": 8, "edited_message": edited })).await;
+    assert!(inbound.try_recv().is_err());
+    let private = json!({ "message_id": 5, "from": { "id": 111, "is_bot": false }, "chat": { "id": 111, "type": "private" }, "text": "edited" });
+    poller.handle(&json!({ "update_id": 9, "edited_message": private })).await;
+    assert!(inbound.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn without_the_bots_identity_nothing_is_a_tag_and_it_is_asked_once_answered() {
+    let (stand, api) = stand_in(Arc::new(|method, _, index| match (method, index) {
+        ("getMe", 0) => (StatusCode::INTERNAL_SERVER_ERROR, json!({ "ok": false, "description": "down" })),
+        ("getMe", _) => ok(json!({ "id": 1, "username": "my_ragon_bot" })),
+        _ => ok(json!(true)),
+    }))
+    .await;
+    let (hub, _private) = mpsc::unbounded_channel();
+    let (groups, mut inbound) = mpsc::channel(128);
+    let mut poller = Poller::new(api, scratch("g-noid"), hub).with_group_inbox(Some(groups));
+    poller.handle(&update(mention("@my_ragon_bot hi", "@my_ragon_bot"))).await;
+    assert!(inbound.try_recv().is_err());
+    poller.handle(&update(mention("@my_ragon_bot hi", "@my_ragon_bot"))).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", true, "@my_ragon_bot hi"));
+    assert_eq!(stand.bodies("getMe").len(), 2);
+}
+
+#[tokio::test]
+async fn group_callbacks_reach_the_hub_and_authorize_one_member_confirmation() {
+    use ragon_chat::agent::{AgentCommand, AgentHandle};
+    use ragon_chat::groups::{Change, Groups};
+    use ragon_chat::hub::{Hub, HubConfig};
+
+    let (stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-tap");
+    let dir = scratch("g-tap-hub");
+    let chat = format!("telegram:{GROUP}");
+    for change in [
+        Change::Allow { chat: &chat, name: "test group" },
+        Change::AddMember { chat: &chat, user: "222" },
+        Change::SetFolder { chat: &chat, folder: "/srv/project" },
+    ] { assert!(Groups::apply(&dir, &change).unwrap()); }
+
+    let (agent, mut commands) = AgentHandle::channel();
+    let (sent, mut writes) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            if let AgentCommand::Web { path, body, reply } = command {
+                if path == "/api/night/add" { sent.send(body).unwrap(); }
+                let _ = reply.send(Ok(json!({})));
+            }
+        }
+    });
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), agent, Box::new(|| false));
+    let (out, mut shown) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out);
+    let original = mention("/night@my_ragon_bot add group-task", "@my_ragon_bot");
+    poller.handle(&update(original.clone())).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    let mut edited = original;
+    edited["edit_date"] = json!(1);
+    poller.handle(&json!({"edited_message":edited})).await;
+    assert!(inbound.try_recv().is_err());
+    let Outbound::Approval { id, .. } = shown.try_recv().unwrap() else { panic!("expected confirmation") };
+    let tap = |sender: i64, is_bot: bool, group: i64| json!({"callback_query": {
+        "id":"tap","from":{"id":sender,"is_bot":is_bot},"data":format!("a:{id}:0"),
+        "message":{"message_id":9,"chat":{"type":"supergroup","id":group}}
+    }});
+    for field in ["data", "id"] {
+        let mut malformed = tap(222, false, GROUP);
+        malformed["callback_query"][field] = json!("x".repeat(300));
+        poller.handle(&malformed).await;
+        assert!(inbound.try_recv().is_err());
+    }
+    poller.handle(&tap(222, true, GROUP)).await;
+    assert!(inbound.try_recv().is_err());
+    for (sender, group) in [(222, GROUP - 1), (999, GROUP)] {
+        poller.handle(&tap(sender, false, group)).await;
+        hub.on_inbound(inbound.try_recv().unwrap()).await;
+        assert!(writes.try_recv().is_err());
+    }
+    assert!(matches!(shown.try_recv(), Ok(Outbound::Notice { text, .. }) if text.contains("named member")));
+    for _ in 0..2 {
+        poller.handle(&tap(222, false, GROUP)).await;
+        hub.on_inbound(inbound.try_recv().unwrap()).await;
+    }
+    let body = tokio::time::timeout(std::time::Duration::from_secs(2), writes.recv()).await.unwrap().unwrap().unwrap();
+    assert!(body.to_string().contains("group-task"));
+    assert!(writes.try_recv().is_err());
+    assert!(std::iter::from_fn(|| shown.try_recv().ok()).any(|message| matches!(message, Outbound::Notice { text, .. } if text.contains("no longer open"))));
+    assert_eq!(stand.bodies("answerCallbackQuery").len(), 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_stop_control_in_a_group_names_its_sender() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-stop");
+    let stopped = |from: Value| json!({ "update_id": 4, "stopped_message_generation": { "chat": { "id": GROUP, "type": "supergroup" }, "from": from, "draft_id": 1 } });
+    poller.handle(&stopped(json!({ "id": 222 }))).await;
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::GroupStop { chat: format!("telegram:{GROUP}"), sender: "222".into() });
+    poller.handle(&json!({ "update_id": 5, "stopped_message_generation": { "chat": { "id": GROUP, "type": "supergroup" } } })).await;
+    assert!(inbound.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn oversized_group_updates_are_refused_before_routing() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-large");
+    poller.handle(&update(group_message(222, &"x".repeat(16_385)))).await;
+    let mut message = group_message(222, "question");
+    message["entities"] = json!(vec![json!({"type":"text_mention","user":{"id":1}}); 257]);
+    poller.handle(&update(message)).await;
+    assert!(inbound.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn chunked_group_api_reply_is_bounded_before_decoding() {
+    let app = Router::new().route("/{bot}/{method}", post(|| async {
+        let chunks = futures::stream::iter((0..17).map(|_| Ok::<_, std::io::Error>(vec![b' '; 4096])));
+        axum::body::Body::from_stream(chunks)
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let api = TelegramApi::new(&format!("http://{address}"), "fixture");
+    let err = api.call("getMe", json!({})).await.unwrap_err();
+    assert!(err.to_string().contains("exceeds its size limit"), "{err}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_full_group_inbox_refuses_the_next_update() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-queue");
+    for i in 0..129 {
+        poller.handle(&update(group_message(222, &i.to_string()))).await;
+    }
+    for i in 0..128 {
+        assert!(matches!(inbound.try_recv(), Ok(Inbound::Group { text, .. }) if text == i.to_string()));
+    }
+    assert!(inbound.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn poll_rejects_an_oversized_batch_and_an_unrepresentable_next_offset() {
+    for batch in [vec![json!({"update_id":5}); 101], vec![json!({"update_id":i64::MAX})]] {
+        let (_stand, api) = stand_in(Arc::new(move |_, _, _| ok(json!(batch)))).await;
+        let error = api.call("getUpdates", json!({})).await.unwrap_err();
+        assert!(error.to_string().contains("Invalid Telegram update batch"));
+    }
 }

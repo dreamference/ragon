@@ -689,6 +689,7 @@ enum Local {
 }
 
 pub struct Hub {
+    group_inbox: Option<mpsc::Receiver<Inbound>>,
     config: HubConfig,
     agent: AgentHandle,
     /// The link that `ragon web` holds to the answers-only profile (`policy.json` `answersOnly`):
@@ -813,6 +814,7 @@ impl Hub {
             adapters: HashMap::new(),
             turns: HashMap::new(),
             queued: HashMap::new(),
+            group_inbox: None,
             group_queue: HashMap::new(),
             limiter: crate::grouplog::Limiter::default(),
             clock: Box::new(crate::store::now_secs),
@@ -933,6 +935,13 @@ impl Hub {
         self.send(Outbound::Notice { chat: chat.to_string(), text: text.into() });
     }
 
+    /// Opens the bounded queue that carries Telegram group updates to the hub.
+    pub fn telegram_group_sender(&mut self) -> mpsc::Sender<Inbound> {
+        let (sender, receiver) = mpsc::channel(128);
+        self.group_inbox = Some(receiver);
+        sender
+    }
+
     /// Runs until both channels close.
     pub async fn run(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>) {
         let (_, bounded) = mpsc::channel(1);
@@ -941,6 +950,7 @@ impl Hub {
 
     /// Reads bounded adapter input directly, without copying it into the legacy queue.
     pub async fn run_with_input(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut bounded: mpsc::Receiver<Inbound>) {
+        let mut group_inbox = self.group_inbox.take();
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut reports = tokio::time::interval_at(tokio::time::Instant::now() + self.config.report_interval, self.config.report_interval);
@@ -956,6 +966,15 @@ impl Hub {
         let mut bounded_open = true;
         while legacy_open || bounded_open {
             tokio::select! {
+                group = async {
+                    match group_inbox.as_mut() {
+                        Some(receiver) => receiver.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => match group {
+                    Some(message) => self.on_inbound(message).await,
+                    None => group_inbox = None,
+                },
                 message = bounded.recv(), if bounded_open => match message {
                     Some(message) => self.on_inbound(message).await,
                     None => bounded_open = false,
