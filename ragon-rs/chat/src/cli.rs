@@ -761,16 +761,18 @@ async fn serve(environment: &Environment) -> i32 {
         },
     };
     let mut kakao = None;
-    if (hooks.is_some() || relay_config.is_some()) && let Some((adapter, out_tx, out_rx, rx)) = kakao_transport {
+    let way_in = kakao_way_in(hooks.is_some(), relay_config.is_some());
+    if let (Some(way_in), Some((adapter, out_tx, out_rx, rx))) = (way_in, kakao_transport) {
         tokio::spawn(adapter.run(out_rx));
         hub.add_adapter(crate::kakao::ADAPTER, out_tx);
         kakao = Some(rx);
         adapters += 1;
-        if let Some(relay) = relay_config {
-            eprintln!("ragon chat: KakaoTalk: answering through the shared relay (outbound tunnel)");
-            _relay_tunnel = Some(crate::relay_client::run_watched(Some(dir.clone()), relay, relay_handler, None));
-        } else {
-            eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+        match (way_in, relay_config) {
+            (KakaoWayIn::SharedRelay, Some(relay)) => {
+                eprintln!("ragon chat: KakaoTalk: answering through the shared relay (outbound tunnel)");
+                _relay_tunnel = Some(crate::relay_client::run_watched(Some(dir.clone()), relay, relay_handler, None));
+            }
+            _ => eprintln!("ragon chat: KakaoTalk: answering through the hooks listener"),
         }
     }
     if adapters == 0 {
@@ -1396,6 +1398,29 @@ pub fn kakao_setup_with(
     0
 }
 
+/// How Kakao requests reach a serving node.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum KakaoWayIn {
+    /// The node's own hooks listener, which is up.
+    HooksListener,
+    /// The shared relay's outbound tunnel (no listener, nothing open on this node).
+    SharedRelay,
+}
+
+/// The way in for the Kakao adapter, or none: the shared relay when its client is configured
+/// (it is loaded only when there is no hooks setup), else the hooks listener, and only if that one
+/// actually started. With neither, the adapter is not started: a request that cannot arrive must
+/// not look like a bridge that is on.
+pub(crate) fn kakao_way_in(hooks_listening: bool, relay_configured: bool) -> Option<KakaoWayIn> {
+    if relay_configured {
+        Some(KakaoWayIn::SharedRelay)
+    } else if hooks_listening {
+        Some(KakaoWayIn::HooksListener)
+    } else {
+        None
+    }
+}
+
 fn kakao_pair(dir: &Path, accounts: bool) -> i32 {
     if !accounts {
         if crate::kakao::KakaoConfig::load(dir).is_none() {
@@ -1687,6 +1712,19 @@ mod tests {
         // A consent of 0 is "not set up": no bridge, so no status of one that is on.
         crate::kakao::KakaoConfig { consented: 0, ..kakao }.save(&dir).unwrap();
         assert!(vendor_status_lines(&dir, Lang::En).join("\n").contains("KakaoTalk: off"));
+    }
+
+    #[test]
+    fn kakao_way_in_is_the_relay_when_configured_else_a_listener_that_is_up_else_none() {
+        // A hooks setup whose listener did not start, and no relay: no adapter, so nothing looks on.
+        assert_eq!(kakao_way_in(false, false), None);
+        // A relay-only node (no hooks listener at all) answers through the tunnel.
+        assert_eq!(kakao_way_in(false, true), Some(KakaoWayIn::SharedRelay));
+        // A node whose own listener is up answers through it.
+        assert_eq!(kakao_way_in(true, false), Some(KakaoWayIn::HooksListener));
+        // Both can not be set up together (the relay client is loaded only without a hooks setup);
+        // if they ever were, the tunnel is what was asked for and no second way in opens.
+        assert_eq!(kakao_way_in(true, true), Some(KakaoWayIn::SharedRelay));
     }
 
     #[test]
