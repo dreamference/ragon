@@ -23,6 +23,9 @@ def test_pages_are_in_nav_and_labelled_planned() -> None:
 def test_0910_pages_do_not_mention_the_sidecars() -> None:
     for page in ("windows", "mac"):
         text = (ROOT / "docs/nodes" / f"{page}.md").read_text(encoding="utf-8")
+        # The shipped Mac node service has its own LaunchDaemon in 0.9.10.
+        if page == "mac":
+            text = text.replace("the LaunchDaemon `ai.dreamference.ragon-node`", "the node service")
         assert "WSL2 distribution" not in text and "LaunchDaemon" not in text
 
 
