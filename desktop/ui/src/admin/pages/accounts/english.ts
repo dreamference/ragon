@@ -1,6 +1,10 @@
 // English source for the Accounts page (A32 + A53-Accounts); ready for the translation table.
 export const accountsText = {
   title: "Accounts",
+  feedback: "Feedback",
+  noFeedback: "No feedback received.",
+  newestFeedback: "Newest feedback",
+  olderFeedback: "Older feedback",
   loading: "Reading accounts from the primary node.",
   unreadable: "The primary accounts store is unavailable.",
   primaryNote: (primaryName: string) =>
