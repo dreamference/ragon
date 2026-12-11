@@ -153,7 +153,7 @@ impl<D: Distribution, M: HostMemory> DistributionSupervisor<D, M> {
     }
 
     /// The node stops: stop the distribution with it and do not restart it.
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) -> std::io::Result<()> {
         self.wanted = false;
         self.next_start = None;
         self.running_since = None;
@@ -161,10 +161,12 @@ impl<D: Distribution, M: HostMemory> DistributionSupervisor<D, M> {
             Ok(()) => {
                 self.state = DState::Stopped;
                 self.reason = None;
+                Ok(())
             }
             Err(e) => {
                 self.state = DState::Stopping;
                 self.reason = Some(format!("stop: {e}"));
+                Err(e)
             }
         }
     }
@@ -173,7 +175,9 @@ impl<D: Distribution, M: HostMemory> DistributionSupervisor<D, M> {
     pub fn tick(&mut self, now: Instant) -> Duration {
         let poll = Duration::from_secs(2);
         if !self.wanted {
-            if self.state == DState::Stopping { self.stop(); }
+            if self.state == DState::Stopping {
+                let _ = self.stop(); // The reason and pending stop survive a failed retry.
+            }
             return poll;
         }
         let running = match self.dist.running() {
@@ -348,7 +352,7 @@ mod tests {
         sup.tick(t0);
         assert_eq!(sup.state(), DState::Running);
         assert!(f.0.borrow().running);
-        sup.stop();
+        sup.stop().unwrap();
         assert!(!f.0.borrow().running);
         assert_eq!(sup.state(), DState::Stopped);
         sup.tick(t0 + Duration::from_secs(5));
@@ -360,7 +364,7 @@ mod tests {
         let (f, mut sup, t) = rig();
         sup.tick(t);
         f.0.borrow_mut().fail_stop = true;
-        sup.stop();
+        assert!(sup.stop().is_err());
         assert_ne!(sup.state(), DState::Stopped);
         assert!(sup.status_lines(t).contains("busy"));
         f.0.borrow_mut().fail_stop = false;
