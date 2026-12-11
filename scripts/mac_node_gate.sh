@@ -6,9 +6,11 @@
 # each client and handed in with --client-results; this script merges them into ONE report.
 #
 # Stages (spec §9): `--stage preview` is S3's staging, the default: the node ships as a 1.0
-# preview behind `--role node` with a stand-in engine once G1-G3, G9-G14 and G16-G18 pass; the
+# preview behind `--role node` with a stand-in engine once G1-G3, G9-G14, G16 and G18 pass; the
 # checks that need the Metal engine (G4-G8, G15, G19, G20) are skipped with a reason.
-# `--stage full` is the 1.0 cut: all twenty are required and a skip is a failure.
+# `--stage full` is the 1.0 cut: every check in scope is required and a skip is a failure.
+# Scope (SCOPE_CHECKS): the checks the release does not ship are recorded as `scope` with the
+# release that brings them, at either stage; never run, never a failure, always in the report.
 #
 # Evidence: checks whose procedure runs elsewhere or for hours (the engine's gate runs, the
 # soak, the SWE-bench night, a power cut) read `<evidence dir>/G<n>.env`, KEY=VALUE lines,
@@ -42,7 +44,16 @@ G20_MCNEMAR_ALPHA=0.05                # G20/M7 "no significant loss": the SWE-be
 # Limits the spec has not set yet. Empty: a real run fails the check until the spec sets them.
 G1_HEALTH_LIMIT_S=""                  # G1 "health ok within the limit"
 G7_TURN_LIMIT_S=""                    # G7 "within the limit set after M3"
-G16_RESTART_LIMIT_S=""                # G16 "restart within the limit"
+# G16 "restart within the limit": kill -9 of the engine to /v1/models answering again. Measured
+# 21-32 s start to healthy (4 starts, puffin-studio-1 M5 Max, 12-08, 5 s of it the engine's memory
+# wait); allowed: the engine's own memory-wait bound (120 s; about 60 s needed on an M2 Ultra),
+# launchd's 10 s restart throttle and the slowest measured start, rounded up. Spec §8.
+G16_RESTART_LIMIT_S=180
+
+# Not in this release's scope (owner ruling 12-11; specs/DREAMFERENCE_RELEASE_0.9.10.md, Known
+# limitations): recorded as `scope`, not run, not a failure. A release that ships one removes it here.
+SCOPE_RELEASE="0.9.10"
+SCOPE_CHECKS="G8 G17"
 
 ENGINE_CHECKS="G4 G5 G6 G7 G8 G15 G19 G20"
 CLIENT_CHECKS="G2 G3 G7 G9 G10 G11 G12 G13 G14"
@@ -179,6 +190,15 @@ limit_unset() {
   if [ "$dry_run" -eq 1 ] || [ -n "$2" ]; then return 1; fi
   record "$1" fail "limit not set in the spec; the check cannot pass until it is"
 }
+# scope_reason CHECK: what the release leaves out, why, and when it comes.
+scope_reason() {
+  case "$1" in
+    G8) printf 'not in %s scope: the Metal engine refuses image attachments (HTTP 400), so the row (images in, structured output, batches of two) is not gated; image input comes in 0.9.11' "$SCOPE_RELEASE" ;;
+    G17) printf 'not in %s scope: no macOS egress audit yet (ragon audit egress is the Windows one, strace is Linux), the installer skips it and says so; comes in 0.9.11' "$SCOPE_RELEASE" ;;
+    *) printf 'not in %s scope' "$SCOPE_RELEASE" ;;
+  esac
+}
+
 limit_note() { if [ -n "$1" ]; then printf 'limit %ss' "$1"; else printf 'limit not set in the spec'; fi; }
 
 # --- Node-side checks -------------------------------------------------------------------
@@ -402,6 +422,10 @@ elif [ "$dry_run" -eq 1 ]; then
 fi
 
 for check in $ALL_CHECKS; do
+  if in_list "$check" "$SCOPE_CHECKS"; then
+    record "$check" scope "$(scope_reason "$check")"
+    continue
+  fi
   if [ "$stage" = "preview" ] && in_list "$check" "$ENGINE_CHECKS"; then
     record "$check" skip "S3 preview staging (spec §9): needs the Metal engine; the 1.0 cut (--stage full) waits for it"
     continue
@@ -417,6 +441,7 @@ failed=0
   echo
   if [ "$dry_run" -eq 1 ]; then echo "**DRY RUN: nothing was changed; this is not a gate result.**"; echo; fi
   echo "- stage: $stage$( [ "$stage" = preview ] && echo ' (S3: stand-in engine; G4-G8, G15, G19, G20 wait for the Metal engine)')"
+  echo "- not in $SCOPE_RELEASE scope (recorded, not run, not a failure): $SCOPE_CHECKS"
   echo "- host: $os; engine: $engine_url; candidate: ${candidate:-not given}"
   echo "- evidence: ${evidence_dir:-none}; client results: ${client_results:-<twin run here, dry>}"
   echo
@@ -441,7 +466,7 @@ while IFS='	' read -r g status reason; do
   if [ "$stage" = "preview" ] && in_list "$g" "$ENGINE_CHECKS"; then required=0; fi
   if [ "$required" -eq 1 ]; then
     case "$status" in
-      pass) ;;
+      pass|scope) ;;
       dry) [ "$dry_run" -eq 1 ] || failed=1 ;;
       *) failed=1 ;;
     esac

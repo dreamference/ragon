@@ -45,8 +45,10 @@ THRESHOLDS = {
     "G20_MCNEMAR_ALPHA": "0.05",
     "G1_HEALTH_LIMIT_S": '""',
     "G7_TURN_LIMIT_S": '""',
-    "G16_RESTART_LIMIT_S": '""',
+    "G16_RESTART_LIMIT_S": "180",
 }
+# Not in 0.9.10's scope (owner ruling 12-11; release notes, Known limitations): recorded, never run.
+SCOPE_CHECKS = {"G8", "G17"}
 
 GOOD_G6 = (
     "candidate=abc123\ntop1_flips=60\nmax_flip_gap_nats=1.2\ntop5_agreement=1.0\n"
@@ -191,7 +193,9 @@ def test_preview_dry_run_skips_the_engine_checks_with_a_reason(
     assert code == 0, text
     assert list(rows) == ALL_CHECKS
     for check, (status, detail) in rows.items():
-        if check in ENGINE_CHECKS:
+        if check in SCOPE_CHECKS:
+            assert status == "scope", (check, detail)
+        elif check in ENGINE_CHECKS:
             assert status == "skip"
             assert "S3 preview staging" in detail
         else:
@@ -199,6 +203,42 @@ def test_preview_dry_run_skips_the_engine_checks_with_a_reason(
     assert "DRY RUN" in text
     assert "answers /v1/models" in rows["G1"][1]
     assert _ran(tmp_path) == "", "a dry run ran a command"
+
+
+def test_the_scope_is_g8_and_g17_and_names_the_release_that_brings_them() -> None:
+    """The scoped set is a visible constant; widening it is a loosening this test shows."""
+    text = GATE.read_text()
+    found = dict(re.findall(r"^([A-Z][A-Z0-9_]+)=(\S+)", text, re.MULTILINE))
+    assert found["SCOPE_RELEASE"] == '"0.9.10"'
+    assert re.search(r'^SCOPE_CHECKS="G8 G17"$', text, re.MULTILINE)
+
+
+@pytest.mark.parametrize("stage", ["preview", "full"])
+def test_scope_rows_are_recorded_with_their_reason_and_never_fail(
+    tmp_path: Path, stand_in: str, stage: str
+) -> None:
+    """G8 and G17 read 'not in 0.9.10 scope ... 0.9.11' at both stages; the egress audit is not planned."""
+    _, rows, text = _gate(tmp_path, "--dry-run", "--stage", stage, "--engine-url", stand_in)
+    for check in SCOPE_CHECKS:
+        status, detail = rows[check]
+        assert status == "scope", (check, detail)
+        assert detail.startswith("not in 0.9.10 scope"), detail
+        assert "0.9.11" in detail
+    assert "image attachments" in rows["G8"][1]
+    assert "egress audit" in rows["G17"][1]
+    assert "audit egress listed" not in text
+    assert "not in 0.9.10 scope (recorded, not run, not a failure): G8 G17" in text
+
+
+def test_a_real_run_never_runs_the_egress_audit_and_scope_does_not_fail_it(
+    tmp_path: Path,
+) -> None:
+    """A real run on a Mac records G17 as scope without calling `ragon audit egress`."""
+    env = _mac_stand_ins(tmp_path, "137438953472", "root")
+    _, rows, _ = _gate(tmp_path, "--stage", "full", env_extra=env)
+    assert rows["G17"][0] == "scope"
+    assert rows["G8"][0] == "scope"
+    assert "audit egress" not in _ran(tmp_path)
 
 
 def test_one_report_per_run(tmp_path: Path, stand_in: str) -> None:
