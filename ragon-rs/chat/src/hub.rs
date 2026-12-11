@@ -940,10 +940,9 @@ impl Hub {
     /// then ignored unstored; an untagged message is dropped; a tagged one becomes a turn in the
     /// group's one thread, with the role of its own sender read when the turn starts.
     async fn group_message(&mut self, chat: &str, sender: &str, tagged: bool, text: &str) {
-        let mut groups = Groups::load(&self.config.dir);
+        let groups = Groups::load(&self.config.dir);
         let Some(group) = groups.group(chat).cloned() else {
-            if groups.mark_told(chat) {
-                let _ = groups.save(&self.config.dir);
+            if Groups::tell_unknown(&self.config.dir, chat) {
                 self.notice(chat, crate::groups::UNKNOWN_GROUP);
             }
             return;
@@ -2328,6 +2327,33 @@ impl Hub {
             let role = self.group_role(&group, &sender);
             if role != Role::Member {
                 continue;
+            }
+            // The air gap and the thread's own level are read again now, not when the message
+            // waited: an off-node messenger starts nothing at `/airgapped on`, and nothing
+            // when the web server does not say (SIGNAL §11, fail closed).
+            if off_node(adapter_of(&group)) {
+                if (self.airgap)() {
+                    self.airgapped = true;
+                    self.notice(&group, airgap_pause(adapter_of(&group)));
+                    continue;
+                }
+                self.airgapped = false;
+                match self.thread_sealed(thread).await {
+                    Some(false) => {}
+                    Some(true) => {
+                        if let Some(entry) = self.threads.chats.get_mut(&group) {
+                            entry.current = None;
+                        }
+                        self.save_threads(Some(&group));
+                        let name = messenger_name(adapter_of(&group));
+                        self.notice(&group, format!("This thread is air-gapped (/airgapped on in Ragon), so it isn't used from {name}; a waiting message was not sent. The next one starts a new thread."));
+                        continue;
+                    }
+                    None => {
+                        self.notice(&group, "Ragon's web server did not say whether this thread is air-gapped, so a waiting message was not sent.");
+                        continue;
+                    }
+                }
             }
             self.start_group_turn(&group, thread, role, input).await;
             if self.turns.contains_key(thread) {
