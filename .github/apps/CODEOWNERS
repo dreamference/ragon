@@ -426,3 +426,4 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
+/tests/data/sidecar_conformance/check.wav       @dreamference/quality
