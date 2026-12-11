@@ -622,6 +622,38 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
     }
   });
 
+  it("refuses a symlinked, FIFO or directory device cookie and sends no request", async () => {
+    for (const kind of ["symlink", "fifo", "directory"] as const) {
+      const home = makeTempDir(`cookie-${kind}`);
+      const web = path.join(home, "web");
+      fs.mkdirSync(web);
+      const cookie = path.join(web, "device-cookie");
+      if (kind === "symlink") {
+        fs.writeFileSync(path.join(home, "elsewhere"), "paired-device");
+        fs.symlinkSync(path.join(home, "elsewhere"), cookie);
+      } else if (kind === "fifo") {
+        execFileSync("mkfifo", [cookie]);
+      } else {
+        fs.mkdirSync(cookie);
+      }
+      let requests = 0;
+      const server = http.createServer((_req, res) => { requests += 1; res.end("{}"); });
+      await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+      try {
+        const addr = server.address() as { address: string; port: number };
+        const host = addr.address.includes(":") ? `[${addr.address}]` : addr.address;
+        const env = { RAGON_AUTOMATIONS_API_URL: `http://${host}:${addr.port}` };
+        // A FIFO with no writer would block a plain open: the call must fail, not hang.
+        await expect(handleAutomationsRequest({
+          codexHome: home, home, env, request: { method: "GET", path: "/api/automations" },
+        })).rejects.toThrow();
+        expect(requests).toBe(0);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }
+  });
+
   it("notifies on new findings while open and stays silent at /airgapped on (§4.7)", async () => {
     const root = makeTempDir("notify");
     const codexHome = path.join(root, ".ragon");
