@@ -31,5 +31,9 @@ windows-sys = { version = "0.52", features = [
     "Win32_UI_Shell",
 ] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+ragon-chat = { path = "../chat" }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
 [dev-dependencies]
 tempfile = { workspace = true }

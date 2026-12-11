@@ -5926,8 +5926,21 @@ mod tests {
         read_disp: &Arc<BrowserDispatcher<ConfigNavigationGate>>,
         act_disp: &Arc<ActDispatcher<crate::mutations::MutationGate>>,
         channel: &str,
-        mut next: impl FnMut(&[Value]) -> Option<(&'static str, &'static str, Value)>,
+        next: impl FnMut(&[Value]) -> Option<(&'static str, &'static str, Value)>,
         answer: impl Fn(&str) -> &'static str,
+    ) -> (Vec<Value>, Vec<String>) {
+        call_sequence_with_replies(read_disp, act_disp, channel, next, |request| {
+            let decision = answer(request["params"]["message"].as_str().unwrap());
+            json!({"action": "accept", "content": {"decision": decision}})
+        })
+    }
+
+    fn call_sequence_with_replies(
+        read_disp: &Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        act_disp: &Arc<ActDispatcher<crate::mutations::MutationGate>>,
+        channel: &str,
+        mut next: impl FnMut(&[Value]) -> Option<(&'static str, &'static str, Value)>,
+        mut reply: impl FnMut(&Value) -> Value,
     ) -> (Vec<Value>, Vec<String>) {
         let (mut client_write, server_read) = UnixStream::pair().unwrap();
         let (server_write, client_read) = UnixStream::pair().unwrap();
@@ -5981,7 +5994,7 @@ mod tests {
                 let msg: Value = serde_json::from_str(&line).unwrap();
                 if msg["method"] == "elicitation/create" {
                     let message = msg["params"]["message"].as_str().unwrap().to_owned();
-                    let decision = answer(&message);
+                    let result = reply(&msg);
                     prompts.push(message);
                     writeln!(
                         client_write,
@@ -5989,7 +6002,7 @@ mod tests {
                         json!({
                             "jsonrpc": "2.0",
                             "id": msg["id"],
-                            "result": {"action": "accept", "content": {"decision": decision}}
+                            "result": result
                         })
                     )
                     .unwrap();
@@ -6114,6 +6127,72 @@ mod tests {
         assert_eq!(prompts.len(), 1);
         assert!(calls(&recorded, "Input.dispatchMouseEvent").is_empty());
         assert!(calls(&recorded, "Fetch.continueRequest").is_empty());
+    }
+
+    #[test]
+    fn phone_refusal_stops_a_submit_before_mouse_input_or_request_delivery() {
+        use ragon_chat::agent::{AgentCommand, AgentHandle};
+        use ragon_chat::hub::{Hub, HubConfig, Inbound, Outbound};
+        use tokio::sync::mpsc;
+
+        let (rd, ad, state, recorded, dir, channel, _turn) = mutation_fixture();
+        post_note(&state);
+        let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (agent, mut commands) = AgentHandle::channel();
+        let (response_tx, mut responses) = mpsc::channel(1);
+        runtime.spawn(async move {
+            while let Some(command) = commands.recv().await {
+                match command {
+                    AgentCommand::Request { method, reply, .. } => {
+                        let value = match method.as_str() {
+                            "thread/start" => json!({"thread": {"id": "thr-act"}}),
+                            "turn/start" => json!({"turn": {"id": "turn-1"}}),
+                            "thread/name/set" => json!({}),
+                            other => panic!("unexpected agent request {other}"),
+                        };
+                        reply.send(Ok(value)).unwrap();
+                    }
+                    AgentCommand::Web { reply, .. } => reply.send(Ok(json!({}))).unwrap(),
+                    AgentCommand::Respond { id, result } => response_tx.send((id, result)).await.unwrap(),
+                    _ => panic!("unexpected agent command"),
+                }
+            }
+        });
+        let chat = "telegram:7";
+        let mut hub = Hub::new(HubConfig::new(dir.path().join("chat")), agent, Box::new(|| false));
+        let (phone, mut outbound) = mpsc::unbounded_channel();
+        hub.add_adapter("telegram", phone);
+        runtime.block_on(hub.on_inbound(Inbound::Text { chat: chat.into(), text: "Save the note".into() }));
+        let (results, prompts) = call_sequence_with_replies(
+            &rd, &ad, &channel,
+            |results| results.is_empty().then(|| ("turn-1", "browser_click", json!({"ref": save, "element": "Save"}))),
+            |request| runtime.block_on(async {
+                let mut params = request["params"].clone();
+                params["threadId"] = json!("thr-act");
+                params["serverName"] = json!("ragon_browser");
+                hub.on_event(json!({"id": request["id"], "method": "mcpServer/elicitation/request", "params": params})).await;
+                let (id, choice) = loop {
+                    match outbound.try_recv().expect("phone must receive the submit question") {
+                        Outbound::Draft { .. } => continue,
+                        Outbound::Approval { id, text, options, .. } => {
+                            assert!(text.contains("submit on") && text.contains("via browser_click"), "{text}");
+                            break (id, options.iter().position(|label| label == "Deny").unwrap());
+                        }
+                        other => panic!("unexpected phone message {other:?}"),
+                    }
+                };
+                hub.on_inbound(Inbound::Answer { chat: chat.into(), approval: id, choice }).await;
+                let (id, result) = tokio::time::timeout(Duration::from_secs(2), responses.recv()).await.unwrap().unwrap();
+                assert_eq!(id, request["id"]);
+                result
+            }),
+        );
+        assert_eq!(prompts.len(), 1);
+        assert!(calls(&recorded, "Input.dispatchMouseEvent").is_empty());
+        assert!(calls(&recorded, "Fetch.continueRequest").is_empty());
+        assert_eq!(results[0]["result"]["isError"], true);
+        assert_eq!(results[0]["result"]["content"][0]["text"], crate::elicit::NEEDS_APPROVAL_MESSAGE);
     }
 
     #[test]
