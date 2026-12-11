@@ -18,7 +18,7 @@ its column skipped. Use ``--aggregate`` to combine saved reports without executi
 The verdict is ``green`` only when ALL of T1 to T18 on ALL five platforms are present and pass (a
 subset, an ``--only`` run or an empty matrix is never green), ``incomplete`` when nothing failed or
 is missing but some cell is skipped or absent, and ``red`` otherwise. Machine-free by itself: the runner starts
-only the commands in ``MANIFEST`` (pytest and cargo against stand-ins on loopback), never a model
+only the commands in ``MANIFEST`` (pytest against stand-ins), never a model
 server, an account or the network; ``--dry-run`` starts nothing and reports what would run.
 
     remote_conformance.py [--here PLATFORM | --aggregate] [--only T1,T13] [--import FILE ...] [--out DIR] [--dry-run]
@@ -38,6 +38,8 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from sys import platform as _host_os
+from tempfile import TemporaryDirectory
 from typing import Final
 
 OK: Final[int] = 0
@@ -56,6 +58,8 @@ PLATFORMS: Final[tuple[str, ...]] = (
 )
 TESTS: Final[tuple[str, ...]] = tuple(f"T{n}" for n in range(1, 19))
 TAIL_LINES: Final[int] = 25
+IMPORT_BYTES: Final[int] = 4 * 1024 * 1024
+DIAGNOSTIC_CHARS: Final[int] = 4096
 DEFAULT_TIMEOUT_S: Final[int] = 1800
 PASS: Final[str] = "pass"
 FAIL: Final[str] = "fail"
@@ -183,11 +187,11 @@ class Run:
 
 def _platform_choices() -> tuple[str, ...]:
     """The columns compatible with this host. Windows GPU selection requires operator input."""
-    if sys.platform == DARWIN:
+    if _host_os == DARWIN:
         return ("macos",)
-    if sys.platform == WIN32:
+    if _host_os == WIN32:
         return ("windows-amd", "windows-rtx")
-    if sys.platform == LINUX:
+    if _host_os == LINUX:
         arch = _platform.machine().lower()
         if arch in ("amd64", "x86_64"):
             return ("linux-amd",)
@@ -289,7 +293,9 @@ def _import_cell(t: str, raw: object) -> Cell:
     seconds, tail = raw.get("seconds", 0.0), raw.get("tail", [])
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
         raise ValueError(f"{t}: an imported cell's seconds must be a number")
-    if not isinstance(tail, list) or not all(isinstance(x, str) for x in tail):
+    if not isinstance(tail, list) or len(tail) > TAIL_LINES:
+        raise ValueError(f"{t}: an imported tail must be a list of at most {TAIL_LINES} lines")
+    if not all(isinstance(x, str) for x in tail):
         raise ValueError(f"{t}: an imported cell's tail must be a list of strings")
     detail = raw.get("detail", "")
     if not isinstance(detail, str):
@@ -301,7 +307,10 @@ def _import_cell(t: str, raw: object) -> Cell:
     if not math.isfinite(value) or value < 0:
         raise ValueError(f"{t}: an imported cell's seconds must be a finite, non-negative number")
     for line in (detail, *tail):
-        line.encode("utf-8")  # Diagnostics must be writable in the UTF-8 report.
+        if len(line) > DIAGNOSTIC_CHARS or not line.isprintable():
+            raise ValueError(
+                f"{t}: diagnostics must be printable lines of at most {DIAGNOSTIC_CHARS} characters"
+            )
     return Cell(raw["status"], detail, value, list(tail))
 
 
@@ -314,8 +323,12 @@ def _unique_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def load_import(path: Path) -> tuple[str, dict[str, Cell]]:
     """One platform's own report: (platform, its cells). Refuses a report that is not single-platform."""
+    with path.open("rb") as stream:
+        payload = stream.read(IMPORT_BYTES + 1)
+    if len(payload) > IMPORT_BYTES:
+        raise ValueError("imported report exceeds the byte limit")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_members)
+        data = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_members)
     except RecursionError as exc:
         raise ValueError("imported report is nested too deeply") from exc
     if not isinstance(data, dict):
@@ -376,6 +389,10 @@ def to_json(matrix: dict[str, dict[str, Cell]], here: Sequence[str]) -> dict[str
     }
 
 
+# Diagnostics are plain text inside the status bullet, including pipes and inline markup.
+_MARKDOWN_ESCAPES: Final = str.maketrans({ch: "\\" + ch for ch in r"\|`*_[]<>&~!"})
+
+
 def to_markdown(matrix: dict[str, dict[str, Cell]], here: Sequence[str]) -> str:
     """The report as a table plus every cell that is not a pass."""
     lines = [
@@ -393,9 +410,21 @@ def to_markdown(matrix: dict[str, dict[str, Cell]], here: Sequence[str]) -> str:
     for t, row in matrix.items():
         for p, c in row.items():
             if c.status != PASS:
-                lines.append(f"- {t} on {p}: {c.status}: {c.detail}")
-                lines += [f"    {ln}" for ln in c.tail]
+                detail = c.detail.translate(_MARKDOWN_ESCAPES)
+                lines.append(f"- {t} on {p}: {c.status}: {detail}")
+                if c.tail:
+                    # A code block nested under the bullet renders each diagnostic literally.
+                    lines += ["", *(f"      {ln}" for ln in c.tail), ""]
     return "\n".join(lines) + "\n"
+
+
+def _write_report(path: Path, text: str) -> None:
+    """Replace one report through an exclusive sibling file, including an existing final symlink."""
+    with TemporaryDirectory(dir=path.parent) as stage:
+        temp = Path(stage, path.name)
+        with temp.open("x", encoding="utf-8") as stream:
+            stream.write(text)
+        temp.replace(path)
 
 
 def _scrub(text: str, root: Path) -> str:
@@ -449,9 +478,9 @@ def main(argv: Sequence[str] | None = None, execute: Executor = run_command) -> 
     md = _scrub(to_markdown(matrix, here), ROOT)
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
-        (args.out / "conformance.md").write_text(md, encoding="utf-8")
+        _write_report(args.out / "conformance.md", md)
         blob = _scrub(json.dumps(to_json(matrix, here), indent=2, sort_keys=True), ROOT)
-        (args.out / "conformance.json").write_text(blob + "\n", encoding="utf-8")
+        _write_report(args.out / "conformance.json", blob + "\n")
     print(md)  # noqa: T201
     return OK if verdict(matrix) == GREEN else OPEN
 
