@@ -28,11 +28,13 @@ use crate::store::DiscordConfig;
 use crate::store::DiscordState;
 use crate::store::MatrixConfig;
 use crate::store::TelegramConfig;
+use crate::store::WechatConfig;
+use crate::wechat_ilink;
 use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao relay on | kakao relay off | kakao relay status | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao relay on | kakao relay off | kakao relay status | wechat setup | wechat users | wechat remove <id> | wechat off | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -214,6 +216,8 @@ fn has_extra_words(args: &[String]) -> bool {
         (Some("telegram" | "discord"), Some("remove")) => 3,
         (Some("kakao"), Some("relay")) => 3,
         (Some("kakao"), Some("setup")) => 2,
+        (Some("wechat"), Some("setup" | "users" | "off")) => 2,
+        (Some("wechat"), Some("remove")) => 3,
         _ => return false,
     };
     args.len() > takes
@@ -226,7 +230,7 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     }
     matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
-        (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
+        (Some("start" | "serve"), None) | (Some("telegram" | "discord" | "wechat"), Some("setup"))
     ) || matches!(args, [a, b, c] if a == "kakao" && b == "relay" && c == "on")
         || matches!(args, [a, b] if a == "kakao" && b == "setup")
 }
@@ -297,6 +301,22 @@ pub async fn run_cli_with_browse(
                 }
             },
             Some("off") => telegram_off(&dir),
+            _ => {
+                eprintln!("{USAGE}");
+                2
+            }
+        },
+        Some("wechat") => match args.get(1).map(String::as_str) {
+            Some("setup") => wechat_setup(&dir, &environment.user_config()).await,
+            Some("users") => wechat_users(&dir, environment.accounts_mode()),
+            Some("remove") => match args.get(2) {
+                Some(which) => wechat_remove(&dir, which, environment.accounts_mode()),
+                None => {
+                    eprintln!("{USAGE}");
+                    2
+                }
+            },
+            Some("off") => wechat_off(&dir),
             _ => {
                 eprintln!("{USAGE}");
                 2
@@ -395,8 +415,9 @@ async fn serve(environment: &Environment) -> i32 {
     let matrix_config = MatrixConfig::load(&dir);
     let discord_config = DiscordConfig::load(&dir);
     let kakao_config = crate::kakao::KakaoConfig::load(&dir);
-    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && kakao_config.is_none() {
-        eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, or `ragon-admin matrix start`.");
+    let wechat_config = WechatConfig::load(&dir);
+    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && kakao_config.is_none() && wechat_config.is_none() {
+        eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, `ragon chat wechat setup`, `ragon chat kakao setup`, or `ragon-admin matrix start`.");
         return 1;
     }
     if let Some(line) = crate::bindings::settle_pairings(&dir, environment.accounts) {
@@ -506,6 +527,14 @@ async fn serve(environment: &Environment) -> i32 {
             }
         }
     }
+    if let Some(config) = wechat_config {
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+        let bot = wechat_ilink::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts, chat_language(&text));
+        hub.add_adapter("wechat", out_tx);
+        adapters += 1;
+        eprintln!("ragon chat: WeChat: answering as bot {bot}");
+    }
     if adapters == 0 {
         return 1;
     }
@@ -548,11 +577,16 @@ pub fn mode_line(gate: Option<bool>, accounts: bool) -> String {
     format!("ragon chat: {how}{why}")
 }
 
+/// Whether any messenger is set up in the chat folder (`start` refuses without one).
+fn a_messenger_is_set_up(dir: &Path) -> bool {
+    TelegramConfig::load(dir).is_some() || MatrixConfig::load(dir).is_some() || DiscordConfig::load(dir).is_some() || WechatConfig::load(dir).is_some()
+}
+
 fn start(environment: &Environment) -> i32 {
     let dir = environment.dir();
-    if TelegramConfig::load(&dir).is_none() && MatrixConfig::load(&dir).is_none() && DiscordConfig::load(&dir).is_none() {
+    if !a_messenger_is_set_up(&dir) {
         eprintln!(
-            "No messenger is set up yet: run `ragon-admin matrix start` (private), `ragon chat telegram setup` (less private) or `ragon chat discord setup` (least private) first."
+            "No messenger is set up yet: run `ragon-admin matrix start` (private), `ragon chat telegram setup` (less private), `ragon chat discord setup` (least private) or `ragon chat wechat setup` (Tencent reads it) first."
         );
         return 1;
     }
@@ -601,6 +635,182 @@ fn status(dir: &Path) -> i32 {
         ),
         None => println!("Discord: off"),
     }
+    match WechatConfig::load(dir) {
+        Some(config) => {
+            println!("WeChat: on (Tencent reads the messages), {} paired user(s)", config.users.len());
+            if let Some(line) = wechat_ilink::health_line(dir, wechat_ilink::Lang::En) {
+                println!("WeChat: {line}");
+            }
+        }
+        None => println!("WeChat: off (`ragon chat wechat setup`)"),
+    }
+    0
+}
+
+/// `[chat] language = "en" | "ko" | "zh"`: the language of the fixed lines, over the message's own.
+pub fn chat_language(text: &str) -> Option<wechat_ilink::Lang> {
+    match chat_text(text, "language")?.to_ascii_lowercase().as_str() {
+        "en" => Some(wechat_ilink::Lang::En),
+        "ko" => Some(wechat_ilink::Lang::Ko),
+        "zh" | "zh-cn" => Some(wechat_ilink::Lang::Zh),
+        _ => None,
+    }
+}
+
+/// The terminal, for `wechat setup`.
+struct TerminalIo<W> {
+    out: W,
+    qr: Option<tempfile::NamedTempFile>,
+}
+
+impl<W: std::io::Write> TerminalIo<W> {
+    fn new(out: W) -> Self { Self { out, qr: None } }
+
+    fn write_qr(&mut self, content: &str) -> std::io::Result<()> {
+        self.qr = None;
+        let matrix = qrcodegen::QrCode::encode_text(content, qrcodegen::QrCodeEcc::Medium)
+            .map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        const SCALE: i32 = 4;
+        const BORDER: i32 = 4;
+        let side = (matrix.size() + 2 * BORDER) * SCALE;
+        let mut pixels = Vec::with_capacity((side * side) as usize);
+        for y in 0..side {
+            for x in 0..side {
+                pixels.push(if matrix.get_module(x / SCALE - BORDER, y / SCALE - BORDER) { 0 } else { 255 });
+            }
+        }
+        let mut file = tempfile::Builder::new().prefix("wechat-qr-").suffix(".png").tempfile()?;
+        let mut encoder = png::Encoder::new(file.as_file_mut(), side as u32, side as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&pixels)?;
+        writer.finish()?;
+        writeln!(self.out, "QR PNG: {}", file.path().display())?;
+        self.qr = Some(file);
+        Ok(())
+    }
+}
+
+impl<W: std::io::Write> wechat_ilink::SetupIo for TerminalIo<W> {
+    fn say(&mut self, text: &str) {
+        println!("{text}");
+    }
+    fn ask(&mut self, prompt: &str, secret: bool) -> Option<String> {
+        read_line(prompt, secret)
+    }
+    fn show_qr(&mut self, content: &str) {
+        if let Err(err) = self.write_qr(content) {
+            eprintln!("Could not create the QR PNG: {err}");
+        }
+        match ragon_web_server::qr::terminal(content) {
+            Some(code) => { let _ = writeln!(self.out, "{code}"); }
+            None => { let _ = writeln!(self.out, "(The code is too long to draw here.)"); }
+        }
+        let _ = writeln!(self.out, "If it does not scan, open this address on the phone: {content}");
+    }
+}
+
+async fn wechat_setup(dir: &Path, user_config: &Path) -> i32 {
+    if !stdin_is_terminal() {
+        eprintln!("`ragon chat wechat setup` asks for your consent at a terminal; run it in one.");
+        return 1;
+    }
+    let text = std::fs::read_to_string(user_config).unwrap_or_default();
+    let lang = chat_language(&text).unwrap_or(wechat_ilink::Lang::En);
+    match wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo::new(std::io::stdout())).await {
+        wechat_ilink::SetupResult::Bound(_) => {
+            println!("WeChat is on, and this account is paired. Next: `ragon chat start`, then write to the bot in WeChat.");
+            println!("{}", crate::lines::render(&crate::lines::Line::MediaScope, lang));
+            0
+        }
+        wechat_ilink::SetupResult::NoConsent => 1,
+        wechat_ilink::SetupResult::Failed(why) => {
+            eprintln!("{why}");
+            1
+        }
+    }
+}
+
+fn wechat_users(dir: &Path, accounts: bool) -> i32 {
+    let Some(config) = WechatConfig::load(dir) else {
+        println!("WeChat is off.");
+        return 0;
+    };
+    let users = if accounts {
+        match crate::bindings::Bindings::checked(dir) {
+            Ok(bindings) => bindings.identities("wechat"),
+            Err(err) => { eprintln!("Cannot read WeChat pairings: {err}"); return 1; }
+        }
+    } else { config.users };
+    for user in &users { println!("{user}"); }
+    if users.is_empty() { println!("No paired WeChat users."); }
+    0
+}
+
+fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
+    let _lock = match store::messenger_lock(dir) {
+        Ok(lock) => lock, Err(err) => { eprintln!("Cannot lock WeChat settings: {err}"); return 1; }
+    };
+    let Some(mut config) = WechatConfig::load_unchecked(dir) else {
+        eprintln!("WeChat is off.");
+        return 1;
+    };
+    if accounts {
+        let bindings = match crate::bindings::Bindings::checked(dir) {
+            Ok(bindings) => bindings,
+            Err(err) => { eprintln!("Cannot read WeChat pairings: {err}"); return 1; }
+        };
+        if bindings.get("wechat", which).is_none() {
+            eprintln!("{which} is not paired.");
+            return 1;
+        }
+        if let Err(err) = crate::bindings::Bindings::revoke(dir, "wechat", Some(which)) {
+            eprintln!("Cannot remove WeChat pairing: {err}");
+            return 1;
+        }
+    }
+    let before = config.users.len();
+    config.users.retain(|user| user != which);
+    if !accounts && config.users.len() == before {
+        eprintln!("{which} is not paired.");
+        return 1;
+    }
+    match config.save(dir) {
+        Ok(()) => {
+            println!("{which} can no longer use the bot.");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn wechat_off(dir: &Path) -> i32 {
+    let _lock = match store::messenger_lock(dir) {
+        Ok(lock) => lock, Err(err) if err.kind() == std::io::ErrorKind::NotFound => return 0,
+        Err(err) => { eprintln!("Cannot lock WeChat settings: {err}"); return 1; }
+    };
+    let mut failed = false;
+    for path in [WechatConfig::path(dir), store::WechatState::path(dir)] {
+        if let Err(err) = std::fs::remove_file(path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("Could not remove WeChat settings: {err}");
+                failed = true;
+            }
+        }
+    }
+    if let Err(err) = crate::bindings::Bindings::revoke(dir, "wechat", None) {
+        eprintln!("Could not revoke WeChat bindings: {err}");
+        failed = true;
+    }
+    if failed { return 1; }
+    println!(
+        "WeChat is off: the bot token and the pairings are deleted. Remove the ClawBot in WeChat too (Me → Settings → Plugins → ClawBot): unbinding there is Tencent's.\n\
+         A running bridge stops reading WeChat at once; restart it (`ragon chat start`) to drop the adapter entirely."
+    );
     0
 }
 
@@ -975,6 +1185,64 @@ mod tests {
     }
 
     #[test]
+    fn wechat_setup_prints_a_private_png_of_the_displayed_code() {
+        let content = "test-qr-content";
+        let mut io = TerminalIo::new(Vec::new());
+        wechat_ilink::SetupIo::show_qr(&mut io, content);
+        let printed = String::from_utf8(io.out.clone()).unwrap();
+        assert!(printed.contains(&ragon_web_server::qr::terminal(content).unwrap()));
+        assert!(printed.contains(content));
+        let path = Path::new(printed.lines().find_map(|line| line.strip_prefix("QR PNG: ")).unwrap());
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(path).unwrap()) & 0o777, 0o600);
+        let mut png = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap())).read_info().unwrap();
+        let mut pixels = vec![0; png.output_buffer_size().unwrap()];
+        let frame = png.next_frame(&mut pixels).unwrap();
+        let qr = qrcodegen::QrCode::encode_text(content, qrcodegen::QrCodeEcc::Medium).unwrap();
+        assert_eq!(frame.width, (qr.size() as u32 + 8) * 4);
+        assert_eq!(frame.height, frame.width);
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                assert_eq!(pixels[(y * frame.width + x) as usize] == 0, qr.get_module((x / 4) as i32 - 4, (y / 4) as i32 - 4));
+            }
+        }
+        drop(io);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn wechat_commands_are_bridge_commands_only_for_setup_and_never_with_extra_words() {
+        let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert!(is_bridge_command(&words("wechat setup")));
+        assert!(!is_bridge_command(&words("wechat setup now")));
+        assert!(!is_bridge_command(&words("wechat off")));
+        assert!(!is_bridge_command(&words("wechat users")));
+        assert!(has_extra_words(&words("wechat off --yes")));
+        assert!(!has_extra_words(&words("wechat remove abc")));
+        assert!(has_extra_words(&words("wechat remove abc def")));
+    }
+
+    #[test]
+    fn a_node_with_only_wechat_set_up_can_start_the_bridge() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wechat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!a_messenger_is_set_up(&dir));
+        WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec![] }.save(&dir).unwrap();
+        assert!(a_messenger_is_set_up(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_language_setting_names_one_of_the_three_languages() {
+        assert_eq!(chat_language("[chat]\nlanguage = \"ko\"\n"), Some(wechat_ilink::Lang::Ko));
+        assert_eq!(chat_language("[chat]\nlanguage = zh\n"), Some(wechat_ilink::Lang::Zh));
+        assert_eq!(chat_language("[chat]\nlanguage = \"EN\"\n"), Some(wechat_ilink::Lang::En));
+        assert_eq!(chat_language("[chat]\nlanguage = \"fr\"\n"), None);
+        assert_eq!(chat_language("language = \"ko\"\n"), None, "only the [chat] table counts");
+    }
+
+    #[test]
     fn chat_settings_come_from_the_chat_table_only() {
         let text = "approval_timeout_s = 5\n[chat]\napproval_timeout_s = 120 # two minutes\n[other]\nmax_threads_listed = 3\n";
         assert_eq!(chat_setting(text, "approval_timeout_s"), Some(120));
@@ -1102,6 +1370,7 @@ mod tests {
             (&["serve"], "ragon chat serve"),
             (&["telegram", "setup"], "ragon chat telegram setup"),
             (&["discord", "setup"], "ragon chat discord setup"),
+            (&["wechat", "setup"], "ragon chat wechat setup"),
         ] {
             let args = words(cmd);
             assert_eq!(

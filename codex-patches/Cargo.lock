@@ -10244,9 +10244,13 @@ dependencies = [
 name = "ragon-chat"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "axum",
  "futures",
  "libc",
+ "md-5 0.10.6",
+ "png",
+ "qrcodegen",
  "ragon-airgapped",
  "ragon-node-locator",
  "ragon-web-server",

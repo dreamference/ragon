@@ -877,6 +877,7 @@ pub fn https_only_line(primary: &str, gate: &str) -> String {
 /// What `ragon pair <kind>` says against a node without accounts: the 0.9.7 way to pair.
 pub fn no_accounts_pair_line(kind: &str) -> String {
     match kind {
+        "wechat" => "This node has no accounts. Run `ragon chat wechat setup` on the machine running the bridge.".to_string(),
         "matrix" => "This node has no accounts, so Matrix needs no pairing: the accounts `ragon-admin matrix add-user` makes can talk to the bot.".to_string(),
         _ => format!("This node has no accounts, so {kind} pairs as before: run `ragon chat {kind} pair` on the machine the bridge runs on and send the bot the /pair line it prints."),
     }

@@ -27,6 +27,8 @@ pub mod render;
 pub mod repo_notice;
 pub mod store;
 pub mod telegram;
+pub mod wechat_ilink;
+pub mod wechat_media;
 
 pub use cli::Environment;
 pub use cli::check_primary_role;
