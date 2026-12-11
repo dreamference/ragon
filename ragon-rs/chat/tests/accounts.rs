@@ -331,3 +331,36 @@ async fn a_repairing_between_the_tool_question_and_the_yes_writes_nothing_on_eit
         assert!(new.responses.lock().unwrap().is_empty(), "the replacement link never answers the old call");
     }
 }
+
+/// Account-mode tool events must have a transport source even when their thread and turn match.
+#[tokio::test]
+async fn only_the_attributed_call_reaches_the_owner_confirmation() {
+    let base = ok_script();
+    let script: Reply = Arc::new(move |method| match method {
+        "configRequirements/read" => Ok(json!({ "requirements": null })),
+        _ => base(method),
+    });
+    let mut rig = rig("tool-source", Some("account-one"), &[("telegram:7", "account-one", "initial-key", "telegram:7")], script, |_| {});
+    rig.inbound.send(text("telegram:7", "schedule a check")).unwrap();
+    let limit = Duration::from_secs(3);
+    tokio::time::timeout(limit, async {
+        while let Some(out) = rig.telegram.recv().await {
+            if matches!(out, Outbound::Draft { .. }) { return; }
+        }
+        panic!("adapter closed before turn start");
+    }).await.unwrap();
+    let call = |id, automation| json!({ "id": id, "method": "item/tool/call", "params": {
+        "threadId": "th1", "turnId": "tu1", "tool": "automation_update", "arguments": { "mode": "delete", "id": automation }
+    } });
+    rig.events.send(call(51, "unattributed").into()).unwrap();
+    let link = rig.link("initial-key").unwrap();
+    link.emit.as_ref().unwrap()(call(52, "attributed-call"));
+    let question = tokio::time::timeout(limit, async {
+        while let Some(out) = rig.telegram.recv().await {
+            if let Outbound::Approval { text, .. } = out { return text; }
+        }
+        panic!("adapter closed before confirmation");
+    }).await.unwrap();
+    assert!(question.contains("attributed-call"), "{question}");
+    assert!(!link.requests.lock().unwrap().iter().any(|request| request == "web_request"));
+}
