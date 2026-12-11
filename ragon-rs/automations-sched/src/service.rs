@@ -8,6 +8,8 @@
 
 /// launchd label of the scheduler unit (§4.2).
 pub const LAUNCHD_LABEL: &str = "ai.dreamference.ragon-automations";
+/// File name of the Linux client's systemd user unit (§4.2).
+pub const SYSTEMD_UNIT_NAME: &str = "ragon-automations.service";
 /// Name of the Task Scheduler task of a Windows client (§4.2).
 pub const WINDOWS_TASK_NAME: &str = "Ragon automations";
 /// Name of the Windows service that hosts the loop when no `RagonNode` service does.
@@ -233,4 +235,46 @@ pub fn windows_service_commands(spec: &ServiceSpec) -> Result<Vec<Vec<String>>, 
         list(&["failure", name, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/30000"]),
         list(&["failureflag", name, "1"]),
     ])
+}
+
+/// One `ExecStart=` word: `%` and `$` doubled so systemd does not expand them, and double-quoted
+/// when it holds whitespace, a quote or a backslash. A control character cannot be quoted safely
+/// and is refused, so a path can never add a line to the unit.
+fn systemd_word(text: &str) -> Result<String, String> {
+    systemd_quoted(text, true)
+}
+
+/// One `Environment=` assignment word: `%` is doubled (specifiers expand there) but `$` is left
+/// alone, since a dollar in an `Environment=` value is literal, not a variable reference.
+fn systemd_env_word(text: &str) -> Result<String, String> {
+    systemd_quoted(text, false)
+}
+
+fn systemd_quoted(text: &str, exec_line: bool) -> Result<String, String> {
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return Err("a systemd unit cannot hold an empty or control-character value".to_string());
+    }
+    let text = text.replace('%', "%%");
+    let text = if exec_line { text.replace('$', "$$") } else { text };
+    if text.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\') {
+        Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
+    } else {
+        Ok(text)
+    }
+}
+
+/// The Linux client's `ragon-automations.service` systemd user unit: the loop alone, for a machine
+/// with no `ragon web` (§4.2). `Restart=on-failure`, so a crash restarts it and `systemctl stop`
+/// does not; started at the user's login, or at boot where lingering is on.
+pub fn systemd_user_unit(spec: &ServiceSpec) -> Result<String, String> {
+    let mut exec = vec![systemd_word(&spec.program)?];
+    for arg in &spec.args {
+        exec.push(systemd_word(arg)?);
+    }
+    let codex_home = systemd_env_word(&format!("CODEX_HOME={}", spec.codex_home))?;
+    let home = systemd_env_word(&format!("HOME={}", spec.home))?;
+    Ok(format!(
+        "[Unit]\nDescription=Ragon automations scheduler\nAfter=network.target\n\n[Service]\nType=simple\nExecStart={}\nEnvironment={codex_home}\nEnvironment={home}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
+        exec.join(" ")
+    ))
 }

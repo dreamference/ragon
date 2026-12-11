@@ -92,9 +92,43 @@ pub fn lock_held(path: &Path) -> Option<bool> {
     }))
 }
 
-#[cfg(not(target_os = "linux"))]
+/// macOS has no `/proc/locks`: `lsof -t -- <file>` lists the processes that hold the file open
+/// (the keeper of a `lockf` or `flock` keeps it open for as long as the lock lives), and opening
+/// nothing, it never takes the lock. A missing file or a missing `lsof` is "cannot tell".
+#[cfg(target_os = "macos")]
+pub fn lock_held(path: &Path) -> Option<bool> {
+    std::fs::metadata(path).ok()?;
+    let listed = Command::new("lsof").args(["-t", "--"]).arg(path).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    lsof_lock_state(listed.status.code(), &String::from_utf8_lossy(&listed.stdout))
+}
+
+/// Windows has no lock probe that does not take the lock (a share-mode open would, for an
+/// instant, refuse a real holder): the lock is never read there, and the machine's own holds are a
+/// machine row.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn lock_held(_path: &Path) -> Option<bool> {
     None
+}
+
+/// What `lsof -t -- <file>` says: a process id on stdout is a holder, exit 1 with nothing is "no
+/// process has it open"; any other exit (lsof missing, refused) cannot tell.
+pub fn lsof_lock_state(exit_code: Option<i32>, stdout: &str) -> Option<bool> {
+    let holders = stdout.lines().any(|line| !line.trim().is_empty() && line.trim().bytes().all(|b| b.is_ascii_digit()));
+    match exit_code {
+        Some(0) if holders => Some(true),
+        Some(1) if stdout.trim().is_empty() => Some(false),
+        _ => None,
+    }
+}
+
+/// The GPU lock files of a machine: `~/.ragon-gpu.lock`, and on a Mac also the older
+/// `~/ragon-gpu.lock` that the Mac boxes' bench scripts take with `lockf` (`mac-hold`).
+pub fn gpu_lock_files(home: &Path, mac: bool) -> Vec<PathBuf> {
+    let mut files = vec![home.join(".ragon-gpu.lock")];
+    if mac {
+        files.push(home.join("ragon-gpu.lock"));
+    }
+    files
 }
 
 /// Why a benchmark or GPU window holds this machine, or `None` (§4.5): the Night Shift runner lock
@@ -107,7 +141,7 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
             return Some(holder.trim().to_string());
         }
     }
-    if lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
+    if gpu_lock_files(home, cfg!(target_os = "macos")).iter().any(|file| lock_held(file) == Some(true)) {
         return Some("the GPU lock is held".to_string());
     }
     let mut cmd = Command::new("systemctl");
@@ -126,6 +160,19 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
 /// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
 /// answers 401 to a caller without its token and is up).
 pub fn model_answers(host: &str, port: u16) -> bool {
+    let Some(url) = model_url(host, port, "/health") else {
+        return false;
+    };
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .and_then(|client| client.get(url).send())
+        .is_ok_and(|response| response.status().as_u16() < 500)
+}
+
+fn model_url(host: &str, port: u16, path: &str) -> Option<reqwest::Url> {
     let base = if host.contains("://") {
         host.to_string()
     } else if host.parse::<Ipv6Addr>().is_ok() {
@@ -135,20 +182,67 @@ pub fn model_answers(host: &str, port: u16) -> bool {
     } else {
         format!("http://{host}")
     };
-    let Ok(mut url) = reqwest::Url::parse(&base) else {
-        return false;
-    };
-    url.set_path("/health");
+    let mut url = reqwest::Url::parse(&base).ok()?;
+    url.set_path(path);
     url.set_query(None);
     url.set_fragment(None);
+    Some(url)
+}
 
-    reqwest::blocking::Client::builder()
+/// The most sessions the engine may serve at once (AU-3): the `ragon:sessions` gauge of its
+/// `/metrics`, the slots it was started with. Whole numbers from 1 to 64 only; anything else (no
+/// gauge, a fraction, zero, a figure above the fleet's own ceiling) is "unknown", so the scheduler
+/// keeps its fixed cap instead of trusting a number it cannot account for.
+pub fn parse_session_total(metrics: &str) -> Option<usize> {
+    metrics.lines().find_map(|line| {
+        let (name, value) = line.trim().split_once(char::is_whitespace)?;
+        if name != "ragon:sessions" {
+            return None;
+        }
+        let total: f64 = value.trim().parse().ok()?;
+        (total.fract() == 0.0 && (1.0..=64.0).contains(&total)).then_some(total as usize)
+    })
+}
+
+/// Reads [`parse_session_total`] from the engine at `host`:`port`. `None` when it does not answer.
+pub fn engine_session_total(host: &str, port: u16) -> Option<usize> {
+    let url = model_url(host, port, "/metrics")?;
+    let response = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()
         .and_then(|client| client.get(url).send())
-        .is_ok_and(|response| response.status().as_u16() < 500)
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    parse_session_total(&read_bounded(response, MAX_METRICS_BYTES)?)
+}
+
+/// The most of a `/metrics` body that is read (the gauge sits in the first lines); a larger body is
+/// "unknown", never buffered whole on a machine that shares its RAM with the model.
+pub const MAX_METRICS_BYTES: usize = 256 * 1024;
+
+/// Reads at most `limit` bytes of `body` as UTF-8 text, chunked or not (the limit counts the decoded
+/// bytes the reader yields). `None` when the body is longer than `limit`, not text, or unreadable.
+pub fn read_bounded(body: impl std::io::Read, limit: usize) -> Option<String> {
+    let mut bytes = Vec::new();
+    body.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > limit {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The session pool the scheduler caps its runs by: the operator's own whole positive number
+/// (`operator`, the text of `RAGON_AUTOMATIONS_SESSION_POOL`) wins, else the engine's `engine_total`
+/// when known and positive. Pure: nothing here reads or writes the process environment.
+pub fn resolve_session_pool(operator: Option<&str>, engine_total: Option<usize>) -> Option<usize> {
+    operator
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|pool| *pool > 0)
+        .or(engine_total.filter(|total| *total > 0))
 }
 
 struct Child_ {
@@ -171,6 +265,8 @@ pub struct HostMachine {
     /// Optional explicit path to `ragon` (Night Shift template queue writer).
     ragon_bin: Option<PathBuf>,
     codex_home: PathBuf,
+    /// The engine's session slots, handed in as data (never through the process environment).
+    engine_sessions: Option<usize>,
     children: Vec<Child_>,
 }
 
@@ -188,8 +284,25 @@ impl HostMachine {
             night_admin: None,
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
+            engine_sessions: None,
             children: Vec::new(),
         }
+    }
+
+    /// Gives the machine the engine's session slots; the operator's variable still wins.
+    pub fn with_engine_sessions(mut self, total: Option<usize>) -> Self {
+        self.engine_sessions = total;
+        self
+    }
+
+    /// The session pool the run cap is taken from: see [`resolve_session_pool`].
+    pub fn session_pool(&self) -> Option<usize> {
+        self.session_pool_with(std::env::var("RAGON_AUTOMATIONS_SESSION_POOL").ok().as_deref())
+    }
+
+    /// [`Self::session_pool`] with the operator's text passed in (tests need no environment).
+    pub fn session_pool_with(&self, operator: Option<&str>) -> Option<usize> {
+        resolve_session_pool(operator, self.engine_sessions)
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
