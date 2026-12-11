@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import time
 import tomllib
 from collections.abc import Iterator
@@ -56,6 +57,7 @@ RRULE_KV_SEP: Final[str] = "="
 MAX_FIXED_MONTHDAY: Final[int] = 28
 MAX_TEMPLATE_NAME_CHARS: Final[int] = 60
 MAX_AUTOMATION_ID_CHARS: Final[int] = 128
+MAX_AUTOMATION_BYTES: Final[int] = 1024 * 1024
 MS_PER_SECOND: Final[int] = 1000
 
 RUN_STATE_STARTING: Final[str] = "starting"
@@ -162,8 +164,13 @@ class NightShiftAutomations:
         sidecars_root = codex_home / "ragon-automations"
         sidecars_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         lock_path = sidecars_root / ".lock"
-        fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o600)
+        flags = (
+            os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = os.open(lock_path, flags, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("the Night Shift lock must be a regular file")
             FileLock.lock(handle)
             try:
                 yield
@@ -175,7 +182,7 @@ class NightShiftAutomations:
         """Writes `payload` to a sibling temp file with `fsync` and atomically renames over `path`."""
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(payload)
@@ -295,15 +302,15 @@ class NightShiftAutomations:
         if not toml_path.is_file():
             return None
         try:
-            file_doc = tomllib.loads(toml_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            file_doc = tomllib.loads(cls._read_window_file(toml_path) or "")
+        except (OSError, ValueError):
             return None
         sc_path = codex_home / "ragon-automations" / automation_id / "ragon.toml"
         if not sc_path.is_file():
             return file_doc, {}
         try:
-            sc_doc = tomllib.loads(sc_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            sc_doc = tomllib.loads(cls._read_window_file(sc_path) or "")
+        except (OSError, ValueError):
             return None
         return file_doc, sc_doc
 
@@ -341,35 +348,44 @@ class NightShiftAutomations:
         expected_status = STATUS_ACTIVE if active else STATUS_PAUSED
         return cls.window_from_automation(codex_home) == (expected_status, normalized)
 
+    @staticmethod
+    def _read_window_file(path: Path) -> str | None:
+        """Reads a bounded regular definition through its open descriptor."""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(path, flags)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("the Night Shift definition must be a regular file")
+            data = handle.read(MAX_AUTOMATION_BYTES + 1)
+        if len(data) > MAX_AUTOMATION_BYTES:
+            raise ValueError("the Night Shift definition is too large")
+        return data.decode("utf-8")
+
     @classmethod
     def _load_existing_sidecar(cls, sc_path: Path) -> dict[str, Any]:
-        if not sc_path.is_file():
-            return {}
-        try:
-            return tomllib.loads(sc_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
-            return {}
+        raw = cls._read_window_file(sc_path)
+        return tomllib.loads(raw) if raw is not None else {}
 
     @classmethod
     def _render_window_file(cls, toml_path: Path, status: str, rrule: str, stamp: int) -> str:
         created_at = stamp
-        if toml_path.is_file():
-            try:
-                raw = toml_path.read_text(encoding="utf-8")
-                parsed = tomllib.loads(raw)
-                created_at = int(parsed.get("created_at", stamp))
-                patched = cls._patch_scalar_lines(
-                    raw,
-                    {
-                        "status": cls._toml_str(status),
-                        "rrule": cls._toml_str(rrule),
-                        "updated_at": str(stamp),
-                    },
-                )
-                if patched is not None:
-                    return patched
-            except (OSError, ValueError, tomllib.TOMLDecodeError):
-                pass
+        raw = cls._read_window_file(toml_path)
+        if raw is not None:
+            parsed = tomllib.loads(raw)
+            created_at = int(parsed.get("created_at", stamp))
+            patched = cls._patch_scalar_lines(
+                raw,
+                {
+                    "status": cls._toml_str(status),
+                    "rrule": cls._toml_str(rrule),
+                    "updated_at": str(stamp),
+                },
+            )
+            if patched is not None:
+                return patched
         return cls.render_automation_toml(
             {
                 "version": 1,
@@ -513,7 +529,7 @@ class NightShiftAutomations:
         if not timer_path.is_file():
             return None
         try:
-            lines = timer_path.read_text(encoding="utf-8").splitlines()
+            lines = (cls._read_window_file(timer_path) or "").splitlines()
         except OSError:
             return None
         for line in lines:
@@ -535,7 +551,7 @@ class NightShiftAutomations:
         marker = cls._read_timer_marker(
             Path("~/.config/systemd/user/ragon-night.timer").expanduser()
         )
-        return marker or NightShiftSettings().window
+        return marker or NightShiftSettings().automation_window
 
     @classmethod
     def first_night_date(cls, now: datetime, start_hour: int, start_minute: int) -> date:

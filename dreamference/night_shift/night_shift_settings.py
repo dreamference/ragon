@@ -16,6 +16,7 @@ from dreamference.night_shift.refine_prompt import VERSIONS as REFINE_VERSIONS
 from dreamference.night_shift.strategy_hints import StrategyHints
 
 DEFAULT_WINDOW: Final[str] = "01:00-07:00"
+AUTOMATION_WINDOW: Final[str] = "20:00-08:00"
 DEFAULT_MAX_PARALLEL: Final[int] = 3
 DEFAULT_TASK_TIMEOUT: Final[str] = "90m"
 DEFAULT_TEST_TIMEOUT: Final[str] = "20m"
@@ -52,6 +53,7 @@ class NightShiftSettings:
         if table is None:
             table = self.read_table()
         self.window: str = str(table.get("window", DEFAULT_WINDOW))
+        self.automation_window = str(table.get("window", AUTOMATION_WINDOW))
         self.max_parallel: int = max(1, int(table.get("max_parallel", DEFAULT_MAX_PARALLEL)))
         self.task_timeout_s: int = self.parse_duration(
             table.get("task_timeout", DEFAULT_TASK_TIMEOUT)
