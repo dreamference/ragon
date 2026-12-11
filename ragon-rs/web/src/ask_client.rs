@@ -102,11 +102,20 @@ pub async fn sign_in(state: &Path, port: u16) -> Result<String, String> {
 
 /// Signs in with a one-time login code, optionally marking the session as a phone bridge (`bridge=1`).
 pub async fn sign_in_with(state: &Path, port: u16, bridge: bool) -> Result<String, String> {
+    sign_in_profile(state, port, if bridge { "&bridge=1" } else { "" }).await
+}
+
+/// Signs in as a messenger group's answers-only link (`profile=answers`): the websocket, held to
+/// the policy's `answersOnly` profile, and no other route.
+pub async fn sign_in_answers(state: &Path, port: u16) -> Result<String, String> {
+    sign_in_profile(state, port, "&profile=answers").await
+}
+
+async fn sign_in_profile(state: &Path, port: u16, suffix: &str) -> Result<String, String> {
     let code = crate::auth::issue_login_code(state).map_err(|err| format!("could not write a sign-in code: {err}"))?;
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
-    let suffix = if bridge { "&bridge=1" } else { "" };
     let request = format!("GET /login?code={code}{suffix} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).await.map_err(|err| err.to_string())?;
     let mut response = String::new();
