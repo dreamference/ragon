@@ -203,6 +203,7 @@
 /dreamference/chat/desktop_protocol_types.py    @dreamference/desktop
 /dreamference/chat/desktop_runner.py            @dreamference/desktop
 /ragon-rs/src/app.rs                             @dreamference/desktop
+/ragon-rs/src/ide_install.rs                     @dreamference/desktop
 
 # Code Index
 /ragon-code-rs/                                  @dreamference/code-index
@@ -362,6 +363,7 @@
 /.github/workflows/launcher-macos.yml           @dreamference/release @dreamference/quality
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
+/.github/workflows/ide-extension.yml            @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
 /tests/test_egress_audit_auth.py                @dreamference/quality
 /dreamference/audit/auth_trace.py              @dreamference/security

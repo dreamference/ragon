@@ -85,6 +85,7 @@ serde_json = { workspace = true }
 # Claude Code's agent files: their YAML frontmatter (src/compat_agents.rs).
 serde_yaml = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
 toml = { workspace = true }
 toml_edit = { workspace = true }
@@ -158,7 +159,6 @@ codex-agent-roles = { workspace = true }
 codex-protocol = { workspace = true }
 codex-sandboxing = { workspace = true }
 tar = { workspace = true }
-tempfile = { workspace = true }
 # tests/overlay_session.rs: a fake node, a squatter and a relay on loopback, under test CAs.
 rcgen = { workspace = true }
 rustls = { workspace = true }

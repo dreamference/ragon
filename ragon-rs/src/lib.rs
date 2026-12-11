@@ -70,6 +70,7 @@ pub mod exec_tool;
 pub mod guard;
 pub mod help;
 pub mod home;
+pub mod ide_install;
 pub mod images;
 pub mod ledger;
 pub mod log_vectors;
@@ -158,13 +159,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
+    "ide",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "ide",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -621,6 +623,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             let _ = update::reconcile_missing_automations_cli().await;
         }
         std::process::exit(automations::run_cli(cli_args));
+    }
+    // `ide install` puts the editor extension into the VS Code family editors here (ide_install.rs;
+    // specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11).
+    if let Some(index) = subcommand
+        && user_args[index] == "ide"
+    {
+        std::process::exit(ide_install::run_cli(&user_args[index + 1..]).await);
     }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
@@ -2103,6 +2112,13 @@ mod tests {
         assert!(LAUNCHER_SUBCOMMANDS.contains(&"automations"));
         assert_eq!(first(&["-c", "x=1", "automations", "list"]), Some(2));
         assert!(!model_needed(&["automations", "list"]));
+    }
+
+    #[test]
+    fn ide_is_a_launcher_command_without_a_model() {
+        assert!(LAUNCHER_SUBCOMMANDS.contains(&"ide"));
+        assert_eq!(first(&["-c", "x=1", "ide", "install"]), Some(2));
+        assert!(!model_needed(&["ide", "install"]));
     }
 
     #[test]

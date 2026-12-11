@@ -307,7 +307,7 @@ pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
 const GITHUB_API: &str = "https://api.github.com/";
 
 /// Whether a request to `url` may carry the token.
-fn sends_token(url: &str) -> bool {
+pub(crate) fn sends_token(url: &str) -> bool {
     url.starts_with(GITHUB_API)
 }
 
@@ -315,7 +315,7 @@ fn sends_token(url: &str) -> bool {
 /// logged-in `gh` is asked for only when `RAGON_RELEASE_REPO` names another repository (a
 /// private fork). The public repository needs none, and a `gh` login usually carries far more
 /// access than reading a release.
-fn github_token(repo: &str) -> Option<String> {
+pub(crate) fn github_token(repo: &str) -> Option<String> {
     for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Ok(token) = std::env::var(name)
             && !token.trim().is_empty()
