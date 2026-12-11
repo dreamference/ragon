@@ -188,6 +188,8 @@ class Cursor:
     def query(method: str, params: dict[str, Any]) -> str:
         """Bind a continuation to its method, filters and order, allowing a different page size."""
         filters = {k: v for k, v in params.items() if k not in ("limit", "cursor")}
+        if method != "thread/loaded/list":
+            filters["sortDirection"] = Order.direction(method, params)
         body = json.dumps([method, filters], separators=(",", ":"), sort_keys=True).encode()
         return hashlib.sha256(body).hexdigest()
 
@@ -228,7 +230,7 @@ class Cursor:
         ):
             return None
         boundary = body.get("b")
-        if boundary is not None and not Order.boundary_ok(boundary):
+        if boundary is not None and not Order.boundary_ok(boundary, inclusive=True):
             return None
         return body["n"], boundary, body["w"]
 
@@ -301,6 +303,11 @@ class Order:
         """True for a list in the nodes' own section order, which has no value to merge by."""
         return method == "thread/list" and params.get("sortKey") == "section_position"
 
+    @classmethod
+    def direction(cls, method: str, params: dict[str, Any]) -> str:
+        """Codex defaults section positions to ascending and timestamps to descending."""
+        return params.get("sortDirection") or ("asc" if cls.ranked(method, params) else "desc")
+
     @staticmethod
     def place_ok(ranked: bool, value: Any, width: int) -> bool:  # noqa: ANN401
         """A ranked position keeps the cursor, rows consumed on that page and total rows consumed."""
@@ -311,7 +318,7 @@ class Order:
         return (
             isinstance(value, list)
             and len(value) == 3
-            and (value[0] is None or isinstance(value[0], str))
+            and (value[0] is DONE or value[0] is None or isinstance(value[0], str))
             and all(type(n) is int for n in value[1:])
             and 0 <= value[1] < width
             and value[1] <= value[2]
@@ -322,6 +329,7 @@ class Order:
         fetched: dict[str, dict[str, Any]],
         ranked_state: dict[str, Any] | None,
         position: Callable[[Any], tuple[float, str]],
+        reverse_nodes: bool = False,
     ) -> list[tuple[tuple[float, str], str, Any]]:
         """Every fetched item with its place, in merge order.
 
@@ -349,7 +357,8 @@ class Order:
                 through = last if through is None else min(through, last)
         if through is not None:
             rows = [row for row in rows if row[0] <= through]
-        return sorted(rows, key=lambda row: (row[0], row[1]))
+        rows.sort(key=lambda row: row[1], reverse=reverse_nodes)
+        return sorted(rows, key=lambda row: row[0])
 
     @staticmethod
     def following(
@@ -368,7 +377,7 @@ class Order:
                     (page["next"] if page["next"] is not None else DONE) if whole else page["used"]
                 )
             elif whole and page["next"] is None:
-                result[name] = DONE
+                result[name] = [DONE, 0, state[name][2] + count]
             else:
                 rank = state[name][2]
                 cursor = page["next"] if whole else page["used"]
@@ -377,7 +386,7 @@ class Order:
         return result
 
     @classmethod
-    def boundary_ok(cls, boundary: Any) -> bool:  # noqa: ANN401
+    def boundary_ok(cls, boundary: Any, *, inclusive: bool = False) -> bool:  # noqa: ANN401
         """True for a boundary of the form [sort value, [ids taken at that value]]."""
         if not (isinstance(boundary, list) and len(boundary) == 2):
             return False
@@ -386,7 +395,8 @@ class Order:
             isinstance(stamp, (int, float))
             and not isinstance(stamp, bool)
             and isinstance(ids, list)
-            and 0 < len(ids) <= MAX_TIED
+            and (inclusive or bool(ids))
+            and len(ids) <= MAX_TIED
             and all(isinstance(name, str) for name in ids)
         )
 
@@ -403,7 +413,7 @@ class Order:
             return True
         stamp, taken = boundary
         if method == "thread/loaded/list":
-            return position[1] > taken[-1]
+            return bool(taken) and position[1] > taken[-1]
         if position[0] != stamp:
             return position[0] > stamp
         return position[1] not in taken
@@ -468,6 +478,11 @@ class Order:
         else:
             valid = all(cls.thread_of(method, item) is not None for item in data)
         following = result.get("nextCursor")
+        backwards = result.get("backwardsCursor")
+        if backwards is not None and (
+            not isinstance(backwards, str) or len(backwards) > MAX_CURSOR
+        ):
+            raise ValueError("invalid upstream reverse cursor")
         if not valid or not (following is None or isinstance(following, str)):
             return None
         if following is not None and (len(following) > MAX_CURSOR or following in visited):
@@ -954,12 +969,14 @@ class Router:
 
     def may_notify(self, held: Upstream, method: str, params: Any) -> bool:  # noqa: ANN401
         """True when this node may speak of the thread (or of nothing): its holder, or the home node."""
+        if method == "thread/started":
+            nested = params.get("thread") if isinstance(params, dict) else None
+            thread = nested.get("id") if isinstance(nested, dict) else None
+            return isinstance(thread, str) and bool(thread) and self.learn(held.node_id, thread)
         thread = thread_id_of(params)
         home = held.node_id == self.settings.home
         if thread is None:
             return home
-        if method == "thread/started":
-            return self.learn(held.node_id, thread)
         return self.threads.get(thread, self.settings.home if home else None) == held.node_id
 
     async def node_resolved(self, held: Upstream, params: Any) -> None:  # noqa: ANN401
@@ -1020,7 +1037,7 @@ class Router:
             state = {name: decoded[0].get(name, DONE) for name in sorted(self.settings.nodes)}
             _, boundary, width = decoded
         position = Order.sorter(method, params)
-        live = [name for name, value in state.items() if value is not DONE]
+        live = [name for name, value in state.items() if not self.finished(value)]
         starts = {
             name: (
                 (state[name][0], width, None, state[name][1])
@@ -1038,8 +1055,13 @@ class Router:
             if page is not None and "items" in page
         }
         if not fetched:
-            return self.no_page(live, pages)
-        merged = Order.rows(fetched, state if ranked else None, position)
+            return self.no_page(live, pages, method)
+        merged = Order.rows(
+            fetched,
+            state if ranked else None,
+            position,
+            ranked and Order.direction(method, params) == "desc",
+        )
         taken: dict[str, int] = {}
         out: list[Any] = []
         seen: set[str] = set()
@@ -1055,9 +1077,83 @@ class Router:
                     last = Order.mark(method, last, pos)
             taken[name] = taken.get(name, 0) + 1
         following = Order.following(state, fetched, taken, ranked)
-        more = any(value is not DONE for value in following.values())
+        more = any(not self.finished(value) for value in following.values())
         cursor = self.cursor.encode(query, following, last, width) if more else None
-        return {"result": self.page_result(method, out, cursor)}
+        result = self.page_result(method, out, cursor)
+        if out and method != "thread/loaded/list":
+            result["backwardsCursor"] = await self.reverse_cursor(
+                method, params, state, fetched, merged[0]
+            )
+        return {"result": result}
+
+    @staticmethod
+    def finished(state: Any) -> bool:  # noqa: ANN401
+        """Ranked streams retain their length at EOF so a reverse page can interleave them."""
+        return state is DONE or (isinstance(state, list) and state[0] is DONE)
+
+    async def reverse_cursor(
+        self,
+        method: str,
+        params: dict[str, Any],
+        state: dict[str, Any],
+        fetched: dict[str, dict[str, Any]],
+        first: tuple[tuple[float, str], str, Any],
+    ) -> str | None:
+        """Combine opaque peer anchors for the first returned row under the opposite direction."""
+        opposite = "asc" if Order.direction(method, params) == "desc" else "desc"
+        reverse = {**params, "sortDirection": opposite}
+        ranked = Order.ranked(method, params)
+        positions: dict[str, Any] = {}
+        for name, old in state.items():
+            page = fetched.get(name)
+            anchor = page.get("anchor") if page else None
+            if anchor is None:
+                # The reverse traversal starts at the other end of an exhausted stream.
+                positions[name] = (
+                    [None, 0, MAX_THREADS - old[2] + 1]
+                    if ranked and isinstance(old, list)
+                    else None
+                )
+                continue
+            before, index, identity, back = anchor
+            if index:
+                back = await self.item_anchor(name, method, params, before, index, identity)
+            if back is None:
+                # A peer without a reversible position cannot attest to a merged position.
+                return None
+            if ranked:
+                exclude = int(name != first[1])
+                positions[name] = [back, exclude, MAX_THREADS - old[2] + exclude]
+            else:
+                positions[name] = back
+        boundary = None if ranked else [-first[0][0], []]
+        return self.cursor.encode(self.cursor.query(method, reverse), positions, boundary, MAX_PAGE)
+
+    async def item_anchor(
+        self,
+        name: str,
+        method: str,
+        params: dict[str, Any],
+        before: str | None,
+        index: int,
+        identity: str,
+    ) -> str | None:
+        """Ask the peer for the opaque reverse cursor of an interior row; verify its identity."""
+        held = await self.upstream(name)
+        sent = {key: value for key, value in params.items() if key != "cursor"}
+        if before is not None:
+            sent["cursor"] = before
+        prefix = await self.ask(held, method, {**sent, "limit": index})
+        doc = (prefix or {}).get("result")
+        page = Order.page_of(method, doc, index, {before})
+        if page is None or len(page[0]) != index or page[1] is None:
+            return None
+        answer = await self.ask(held, method, {**sent, "limit": 1, "cursor": page[1]})
+        doc = (answer or {}).get("result")
+        row = Order.page_of(method, doc, 1, {page[1]})
+        if row is None or not row[0] or Order.identity(method, row[0][0]) != identity:
+            return None
+        return doc.get("backwardsCursor") if isinstance(doc, dict) else None
 
     def cursor_fits(
         self, decoded: tuple[dict[str, Any], list[Any] | None, int], ranked: bool
@@ -1078,10 +1174,12 @@ class Router:
             result["backwardsCursor"] = None
         return result
 
-    def no_page(self, live: list[str], pages: list[dict[str, Any] | None]) -> dict[str, Any]:
+    def no_page(
+        self, live: list[str], pages: list[dict[str, Any] | None], method: str
+    ) -> dict[str, Any]:
         """The answer when no node gave a page: the home node's error, else any, else -32603."""
         if not live:
-            return {"result": {"data": [], "nextCursor": None, "backwardsCursor": None}}
+            return {"result": self.page_result(method, [], None)}
         errors = {
             name: page["error"]
             for name, page in zip(live, pages, strict=True)
@@ -1106,6 +1204,7 @@ class Router:
             return None
         visited: set[str | None] = set()
         selected: list[Any] = []
+        anchor = None
         used = cursor
         ranked = Order.ranked(method, params)
         for _ in range(MAX_HOPS):
@@ -1124,16 +1223,37 @@ class Router:
                 return None
             items, following = page
             kept = [item for item in items if self.admit(node_id, method, item, boundary, position)]
-            selected.extend(kept[skip:])
+            visible = kept[skip:]
+            if visible and not selected:
+                index = next(i for i, item in enumerate(items) if item is visible[0])
+                anchor = (
+                    cursor,
+                    index,
+                    Order.identity(method, visible[0]),
+                    answer["result"].get("backwardsCursor"),
+                )
+            selected.extend(visible)
             if following is None or (selected and (ranked or len(selected) >= limit)):
-                return {"items": selected, "used": used, "next": following, "skip": skip}
+                return {
+                    "items": selected,
+                    "used": used,
+                    "next": following,
+                    "skip": skip,
+                    "anchor": anchor,
+                }
             cursor = following
             if not selected:
                 used = cursor
                 skip -= len(kept)
         # Re-reading a partial sorted page needs its first cursor. Empty scans can advance
         # immediately, including when a ranked replay still owes a skip.
-        return {"items": selected, "used": used, "next": cursor, "remaining": skip}
+        return {
+            "items": selected,
+            "used": used,
+            "next": cursor,
+            "remaining": skip,
+            "anchor": anchor,
+        }
 
     def admit(
         self,
