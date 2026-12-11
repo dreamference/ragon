@@ -790,11 +790,85 @@ pub fn resolve_guarded_read(
 
 /// Reads a tier's file: `None` when it does not exist, its text, or why it could not be read.
 pub fn read_file(path: &Path) -> Option<FileRead> {
-    match std::fs::read_to_string(path) {
+    file_tier(std::fs::read_to_string(path))
+}
+
+fn file_tier(result: std::io::Result<String>) -> Option<FileRead> {
+    match result {
         Ok(text) => Some(Ok(text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => Some(Err(err.to_string())),
     }
+}
+
+/// Maximum bytes read from any one automation configuration tier.
+#[cfg(feature = "automation-reader")]
+pub const AUTOMATION_CONFIG_LIMIT: usize = 256 * 1024;
+
+#[cfg(feature = "automation-reader")]
+fn read_automation_file(path: &Path) -> Option<FileRead> {
+    use std::io::{Error, Read};
+    let read = || {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+            options.security_qos_flags(0); // SECURITY_ANONYMOUS
+        }
+        let file = options.open(path)?;
+        let metadata = file.metadata()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(Error::other("automation configuration is a reparse point"));
+            }
+        }
+        if !metadata.is_file() {
+            return Err(Error::other(
+                "automation configuration is not a regular file",
+            ));
+        }
+        let mut text = String::new();
+        file.take(AUTOMATION_CONFIG_LIMIT as u64 + 1)
+            .read_to_string(&mut text)?;
+        if text.len() > AUTOMATION_CONFIG_LIMIT {
+            return Err(Error::other(
+                "automation configuration exceeds the size limit",
+            ));
+        }
+        Ok(text)
+    };
+    file_tier(read())
+}
+
+/// A scheduled run has no interactive session tier. An invalid environment value and an
+/// unreadable configuration at the selected tier both resolve to On before the runner starts.
+#[cfg(feature = "automation-reader")]
+pub fn resolve_automation_in(cwd: &Path) -> Resolved {
+    match std::env::var(ENV_VAR) {
+        Err(std::env::VarError::NotPresent) => {}
+        Ok(value) if value.len() <= 256 => {
+            if !value.trim().is_empty() {
+                return resolve_read(None, Some(&value), &[]);
+            }
+        }
+        _ => {
+            return Resolved {
+                level: Level::On,
+                source: Source::Environment,
+                invalid: vec!["invalid automation air-gap environment value".into()],
+            };
+        }
+    }
+    resolve_in_with(&[], None, cwd, read_automation_file)
 }
 
 /// Resolves the level for the first of `ids` that has a session file, reading every tier and the
@@ -814,13 +888,22 @@ pub fn resolve_with(ids: &[&str], environment: Option<String>) -> Resolved {
 /// repository's configuration file is `cwd`'s. The app's policy layer judges a thread this way,
 /// from the folder the thread works in, as the sandbox helper judges its commands.
 pub fn resolve_in(ids: &[&str], environment: Option<String>, cwd: &Path) -> Resolved {
+    resolve_in_with(ids, environment, cwd, read_file)
+}
+
+fn resolve_in_with(
+    ids: &[&str],
+    environment: Option<String>,
+    cwd: &Path,
+    read: fn(&Path) -> Option<FileRead>,
+) -> Resolved {
     let session = ids
         .iter()
         .filter_map(|id| session_file(id))
-        .find_map(|path| read_file(&path));
+        .find_map(|path| read(&path));
     let configs: Vec<(PathBuf, FileRead)> = config_files(cwd)
         .into_iter()
-        .filter_map(|path| read_file(&path).map(|text| (path, text)))
+        .filter_map(|path| read(&path).map(|text| (path, text)))
         .collect();
     let exposed = seal_dir().is_none() && level_files_exposed();
     resolve_guarded_read(
