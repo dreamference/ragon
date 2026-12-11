@@ -21,7 +21,7 @@ using Microsoft.Win32;
 
 public static class Sc1Host
 {
-    public const string Base = @"C:\ProgramData\RagonSc1";
+    public static readonly string Base = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RagonSc1");
 
     public static int Main(string[] args)
     {
@@ -109,11 +109,9 @@ public class Runner
             {
                 payload = new Process();
                 payload.StartInfo = psi;
-                payload.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) Log("out", e.Data); };
-                payload.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) Log("err", e.Data); };
                 payload.Start();
-                payload.BeginOutputReadLine();
-                payload.BeginErrorReadLine();
+                Drain(payload.StandardOutput, "out");
+                Drain(payload.StandardError, "err");
                 Log("host", "payload pid " + payload.Id);
             }
             catch (Exception ex)
@@ -173,15 +171,43 @@ public class Runner
             ProcessStartInfo psi = new ProcessStartInfo(file, args);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
-            psi.RedirectStandardOutput = true;
-            psi.RedirectStandardError = true;
             psi.EnvironmentVariables["WSL_UTF8"] = "1";
-            Process p = Process.Start(psi);
-            string o = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-            p.WaitForExit(ms);
-            Log("host", file + " " + args + " -> " + (p.HasExited ? p.ExitCode.ToString() : "timeout") + " " + o.Replace("\0", "").Trim());
+            using (Process p = Process.Start(psi))
+            {
+                if (!p.WaitForExit(ms)) { p.Kill(); throw new System.TimeoutException(); }
+                Log("host", file + " exit " + p.ExitCode);
+            }
         }
         catch (Exception ex) { Log("host", file + " failed: " + ex.Message); }
+    }
+
+    private const int LogLimit = 1024 * 1024;
+    private bool logFull;
+
+    private void Drain(StreamReader reader, string stream)
+    {
+        Thread thread = new Thread(delegate() {
+            char[] buffer = new char[1024];
+            StringBuilder line = new StringBuilder();
+            try
+            {
+                int n;
+                while ((n = reader.Read(buffer, 0, buffer.Length)) != 0)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (buffer[i] == '\n') { Log(stream, line.ToString().TrimEnd('\r')); line.Clear(); }
+                        else if (line.Length < 4096) { line.Append(buffer[i]); }
+                        else { Log("host", "evidence limit exceeded"); return; }
+                    }
+                }
+                if (line.Length != 0) Log(stream, line.ToString());
+            }
+            catch (IOException) { Log("host", "evidence limit exceeded"); }
+            finally { reader.Dispose(); }
+        });
+        thread.IsBackground = true;
+        thread.Start();
     }
 
     private void Log(string stream, string text)
@@ -190,8 +216,16 @@ public class Runner
         {
             try
             {
-                File.AppendAllText(Path.Combine(dir, "payload.log"),
-                    Sc1Host.Now() + " [" + stream + "] " + text.Replace("\0", "") + "\r\n", Encoding.UTF8);
+                if (logFull) return;
+                string path = Path.Combine(dir, "payload.log");
+                string record = Sc1Host.Now() + " [" + stream + "] " + text.Replace("\0", "") + "\r\n";
+                long size = new FileInfo(path).Length;
+                if (size + Encoding.UTF8.GetByteCount(record) + 128 > LogLimit || (stream == "host" && text == "evidence limit exceeded"))
+                {
+                    record = Sc1Host.Now() + " [host] evidence limit exceeded\r\n";
+                    logFull = true;
+                }
+                if (size < LogLimit) File.AppendAllText(path, record, Encoding.UTF8);
             }
             catch (IOException) { }
         }
@@ -249,7 +283,9 @@ public static class Lsa
 
     public static int Change(bool add, string account, string right)
     {
-        SecurityIdentifier sid = (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier));
+        SecurityIdentifier sid = account.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase)
+            ? new SecurityIdentifier(account)
+            : (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier));
         byte[] bytes = new byte[sid.BinaryLength];
         sid.GetBinaryForm(bytes, 0);
         LSA_OBJECT_ATTRIBUTES attrs = new LSA_OBJECT_ATTRIBUTES();

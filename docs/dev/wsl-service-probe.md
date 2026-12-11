@@ -59,6 +59,7 @@ The variants:
 | `svc-virtual` | Windows service | `NT SERVICE\RagonSc1-svc-virtual`, a virtual account like the node's `NT SERVICE\ragon-node` |
 | `svc-user` | Windows service | local non-admin user `RagonSc1Svc` (SeServiceLogonRight) |
 | `task-user` | scheduled task, at startup, logon type Password | local non-admin user `RagonSc1Task` (SeBatchLogonRight) |
+| `task-svc` | scheduled task, at startup, logon type Password | `RagonSc1Svc`, the same account as `svc-user` |
 | `task-s4u` | scheduled task, at startup, logon type S4U | `RagonSc1Task` |
 | `task-virtual` | scheduled task, at startup, logon type ServiceAccount | the virtual account above |
 
@@ -97,20 +98,20 @@ which has nothing to do with the probe.
 ## The owner's run (from 2026-12-17)
 
 The scripts are on branch `rows/w2-sc1-wsl2-probe` (PR #341) until it lands. Run on the Windows box in an elevated PowerShell over ssh, from a folder holding
-`sc1-probe.ps1`, `sc1-host.cs` and `sc1-owner.ps1`. Every stage can be previewed with
-`-DryRun`. Evidence goes to `C:\ProgramData\RagonSc1-evidence`. The run takes three restarts (two for the probe, one to free the probe profiles), four with `-DisableWsl`.
+all four `sc1-*.ps1` scripts and `sc1-host.cs` from `scratch/sc1/`. Every stage can be previewed with
+`-DryRun`. Use the 64-bit shell on an isolated probe box. The rehearsal ledger under ProgramData belongs to the older harness and is never imported. Evidence goes to `%ProgramFiles%\RagonSc1-evidence`. The run takes three restarts (two for the probe, one to free the probe profiles), four with `-DisableWsl`.
 
 | Stage | Command | Then |
 | --- | --- | --- |
 | 1 | `.\sc1-owner.ps1 -Stage 1`: snapshot, enable the two features | `Restart-Computer -Force` |
-| 2 | `.\sc1-owner.ps1 -Stage 2`: remove leftover probe profiles, install or update WSL, set up the five variants with `-Payload wsl`, start them, wait 4 minutes, check | end the ssh session, wait 5 minutes |
-| 3 | `.\sc1-owner.ps1 -Stage 3`: check after sign-out, `wsl --shutdown` and restart (`cycle`), check again, arm `svc-virtual`, `svc-user` and `task-user` for boot | restart with nobody signed in, wait 10 minutes, ssh in |
+| 2 | `.\sc1-owner.ps1 -Stage 2`: remove leftover probe profiles, install or update WSL, set up the variants with `-Payload wsl`, start them, wait 4 minutes, check | end the ssh session, wait 5 minutes |
+| 3 | `.\sc1-owner.ps1 -Stage 3`: check after sign-out, `wsl --shutdown` and restart (`cycle`), check again, arm the service and startup-task variants for boot | restart with nobody signed in, wait 10 minutes, ssh in |
 | 4 | `.\sc1-owner.ps1 -Stage 4`: wait until 5 minutes of uptime, record who is signed in, the boot evidence, a summary, cleanup | `Restart-Computer -Force`, which frees the profiles the boot variants held |
 | 5 | `.\sc1-owner.ps1 -Stage 5`: remove leftover probe profiles, snapshot diff against stage 1. Add `-DisableWsl` if the box should not keep WSL. | copy the evidence back and scrub it; after `-DisableWsl`, `Restart-Computer -Force` |
 
 How the harness keeps to what it made, and what it records:
 
-- **Ownership.** `setup` writes a ledger (`C:\ProgramData\RagonSc1-ledger.txt`, outside the
+- **Ownership.** `setup` writes a ledger (`%ProgramFiles%\RagonSc1-ledger.txt`, outside the
   base folder) with every user (and its SID), service, task, distribution and folder it created.
   It refuses to start when a user, service, task, distribution or the base folder of the same
   name exists and the ledger does not list it, and it never resets an unlisted account's
@@ -126,11 +127,10 @@ How the harness keeps to what it made, and what it records:
   variants `task-s4u` and `task-virtual` may be refused by Windows; that is recorded as an
   `OUTCOME <variant> refused ...` line (and `start-skipped`), not hidden. Every other
   `failed`, `refused` or `start-skipped` outcome stops the phase at its end.
-- **Boot evidence is fresh evidence.** `afterboot` prints one `VERDICT <variant> PASS|FAIL` line
+- **Boot evidence is fresh evidence.** `afterboot` prints one `VERDICT <variant> PASS|FAIL|UNKNOWN` line
   per variant. PASS needs an identity file (user and session) and a heartbeat written after this
   boot, a heartbeat at most 60 s old, and at least two `distro-alive` lines stamped after the
-  boot with a rising distro uptime. The boot set is `svc-virtual`, `svc-user`, `task-user` and
-  `task-virtual`, the startup-task fallback under the service's own virtual account.
+  boot with a rising distro uptime. The host must start within five minutes of a boot after arming. A PASS also requires continuous Security log coverage from boot to launch, successful logon auditing and a matching current WSL2 registration under the recorded SID. An unreadable, interrupted, or oversized history yields UNKNOWN. The boot set includes both services and their same-account startup tasks. `task-user` is a separate diagnostic.
 
 How to read the result (from `4-summary.txt` and `4-afterboot.txt`; a variant counts only with
 `VERDICT ... PASS`):
@@ -139,7 +139,8 @@ How to read the result (from `4-summary.txt` and `4-afterboot.txt`; a variant co
 | --- | --- |
 | `svc-virtual` has `VERDICT ... PASS` | **Yes.** The node's own virtual-account service can hold the distribution, provided it imports the distribution and keeps it alive itself. |
 | `svc-virtual` has no PASS, `svc-user` has | Yes, but only under a local user service account; SC4 needs that account. |
-| Only `task-user` (or `task-virtual`) has PASS | No for the service; the **fallback** (a startup task, Password logon) works. |
+| A service fails and its matching `task-svc` or `task-virtual` passes | The same-account startup-task fallback works for that service identity. |
+| Audit or registration evidence is unknown | W4 remains open. Repeat with complete evidence. |
 | None of them | **BLOCKED**, with the variants' `payload.log` as evidence. |
 
 ## Later rows

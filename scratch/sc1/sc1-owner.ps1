@@ -26,11 +26,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Probe = Join-Path $PSScriptRoot "sc1-probe.ps1"
-$Ev = "C:\ProgramData\RagonSc1-evidence"
+. (Join-Path $PSScriptRoot 'sc1-guards.ps1')
+$Ev = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'RagonSc1-evidence'
 # The three boot variants plus the startup-task fallback under the same service identity
 # (the virtual account); that one is recorded as refused where Windows will not register it.
-$Boot = "svc-virtual,svc-user,task-user,task-virtual"
-$Stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
+$Boot = "svc-virtual,svc-user,task-user,task-svc,task-virtual"
+$Stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ") + "-" + [Guid]::NewGuid().ToString("N")
 $Out = if ($DryRun) { Join-Path $Ev "dryrun-$Stamp" } else { $Ev }
 New-Item -ItemType Directory -Force $Out | Out-Null
 
@@ -38,19 +39,20 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 function Evidence-File([string]$Name) {
     $F = Join-Path $Out "$Name.txt"
     if (-not $DryRun -and (Test-Path $F)) { Move-Item $F (Join-Path $Out "$Name.$Stamp.prev.txt") }
+    # Reserve the output in the administrator-controlled evidence directory.
+    [IO.File]::Open($F, 'CreateNew', 'Write', 'None').Dispose()
     $F
 }
 
 function Run([string]$Name, [string[]]$Arguments) {
     $File = Evidence-File $Name
     $A = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Probe) + $Arguments
-    if ($DryRun -and $Arguments[1] -notin @("snapshot", "check", "afterboot")) { $A += "-DryRun" }
+    if ($DryRun) { $A += "-DryRun" }
     Write-Output "== $Name : sc1-probe.ps1 $($Arguments -join ' ')"
-    $Prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    & powershell.exe @A 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $File | Select-Object -Last 12
-    $Code = $LASTEXITCODE
-    $ErrorActionPreference = $Prev
-    if ($Code -ne 0) { throw "step $Name failed (exit $Code, see $File): stopping, the later steps depend on it" }
+    $Result = Invoke-BoundedNative 'powershell.exe' $A
+    [IO.File]::WriteAllLines($File, [string[]]$Result.Lines)
+    $Result.Lines | Select-Object -Last 12
+    if ($Result.Code -ne 0) { throw "step $Name failed (exit $($Result.Code), see $File): stopping, the later steps depend on it" }
 }
 
 function Wait-Seconds([int]$S, [string]$Why) {
@@ -59,13 +61,12 @@ function Wait-Seconds([int]$S, [string]$Why) {
 }
 
 function Signed-In {
-    $Prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    $Q = (& query.exe user 2>&1 | ForEach-Object { "$_" }) -join " / "
-    $ErrorActionPreference = $Prev
-    $Q
+    (Invoke-BoundedNative 'query.exe' @('user') 16384).Lines -join ' / '
+
 }
 
-switch ($Stage) {
+$Lock = [IO.FileStream]::new((Join-Path $Ev 'stage.lock'), 'OpenOrCreate', 'ReadWrite', 'None', 1, 'DeleteOnClose')
+try { switch ($Stage) {
     1 {
         Run "1-snapshot-before" @("-Phase", "snapshot")
         Run "1-enable" @("-Phase", "enable")
@@ -97,8 +98,11 @@ switch ($Stage) {
         Run "4-afterboot" @("-Phase", "afterboot", "-Payload", "wsl", "-Variants", $Boot)
         # The probe's own VERDICT lines count only evidence written after this boot.
         $File = Join-Path $Out "4-afterboot.txt"
-        $Summary = @(Get-Content $File | Where-Object { $_ -match "VERDICT " })
+        $Summary = @(Read-Lines $File | Where-Object { $_ -match '^\S+ VERDICT [a-z-]+ (PASS|FAIL|UNKNOWN) ' })
         if ($Summary.Count -ne ($Boot -split ",").Count) { throw "4-afterboot.txt has $($Summary.Count) VERDICT lines, expected $(($Boot -split ',').Count): stopping before cleanup" }
+        foreach ($V in ($Boot -split ',')) {
+            if (@($Summary -match "^\S+ VERDICT $V ").Count -ne 1) { throw "missing or duplicate verdict for $V" }
+        }
         $Summary | Tee-Object -FilePath (Evidence-File "4-summary")
         Run "4-cleanup" @("-Phase", "cleanup", "-Payload", "wsl")
         Write-Output "NEXT: Restart-Computer -Force (frees the profiles the boot variants held); then run stage 5"
@@ -108,8 +112,8 @@ switch ($Stage) {
         Run "5-snapshot-after" @("-Phase", "snapshot")
         $BeforeFile = Join-Path $Ev "1-snapshot-before.txt"
         if (Test-Path $BeforeFile) {
-            $Before = Get-Content $BeforeFile | Where-Object { $_ -notmatch "^feature " }
-            $After = Get-Content (Join-Path $Out "5-snapshot-after.txt") | Where-Object { $_ -notmatch "^feature " }
+            $Before = Read-Lines $BeforeFile | Where-Object { $_ -notmatch "^feature " }
+            $After = Read-Lines (Join-Path $Out "5-snapshot-after.txt") | Where-Object { $_ -notmatch "^feature " }
             Compare-Object $Before $After | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" } |
                 Tee-Object -FilePath (Evidence-File "5-diff")
         } else { Write-Output "no $BeforeFile (stage 1 not run on this box): no diff" }
@@ -119,4 +123,4 @@ switch ($Stage) {
         }
         Write-Output "NEXT: scp $Ev back, scrub it, fill in the readout table of docs/dev/wsl-service-probe.md"
     }
-}
+} } finally { $Lock.Dispose() }
