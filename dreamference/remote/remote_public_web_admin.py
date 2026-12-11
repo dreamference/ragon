@@ -647,7 +647,9 @@ class PublicWebAdmin:
         try:
             import tomllib
 
-            data = tomllib.loads(self.settings.path.read_text(encoding="utf-8"))
+            from dreamference.remote.remote_public_web_settings import MAX_BYTES, read_plain_file
+
+            data = tomllib.loads(read_plain_file(self.settings.path, MAX_BYTES).decode("utf-8"))
         except (OSError, ValueError):
             return None
         name = data.get("name")

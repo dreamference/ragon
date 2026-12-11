@@ -16,6 +16,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+from dreamference.remote.remote_public_web_settings import read_plain_file
+
 RISK_PARAGRAPH: Final[str] = (
     "With password-only sign-in and nothing refused from the internet, anyone who learns or guesses "
     "one admin's password from anywhere on the internet gets the admin pages and Full Access on the "
@@ -88,11 +90,9 @@ class PublicWebFirstNotice:
     def accepted(self) -> bool:
         """True when the node holds an acceptance of this notice's paragraph."""
         try:
-            meta = self.path.lstat()
-            if not self.path.is_file() or self.path.is_symlink() or meta.st_size > MAX_BYTES:
-                return False
-            return self.path.read_text(encoding="utf-8").strip() == ACCEPTED_PREFIX + self.digest()
-        except OSError:
+            raw = read_plain_file(self.path, MAX_BYTES)
+            return raw.decode("utf-8").strip() == ACCEPTED_PREFIX + self.digest()
+        except (OSError, ValueError):
             return False
 
     def confirm(self, name: str, *, staging: bool) -> bool:

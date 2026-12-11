@@ -35,6 +35,8 @@ from dreamference.remote.remote_public_route import (
 from dreamference.remote.remote_settings import BOX_TUNNEL_USER
 from dreamference.remote.remote_tunnel import RemoteTunnel
 
+MAX_PLIST_BYTES: Final[int] = 1 << 20
+
 MACOS: Final[str] = "darwin"
 CLOSE_TUNNEL: Final[str] = "close-tunnel"
 LABEL: Final[str] = "ai.dreamference.ragon-remote-tunnel"
@@ -378,7 +380,16 @@ class RemoteLaunchd:
             path = cls.plist_path(label)
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise LaunchdError("the agent's plist path is not a plain file")
-            data = path.read_bytes() if path.is_file() else None
+            from dreamference.remote.remote_public_web_settings import read_plain_file
+
+            try:
+                data = read_plain_file(path, MAX_PLIST_BYTES)
+            except FileNotFoundError:
+                data = None
+            except (OSError, ValueError) as error:
+                raise LaunchdError(
+                    f"the agent's plist cannot be read as a plain file ({error})"
+                ) from error
             loaded = cls._is_loaded(label)
             if loaded and data is None:
                 raise LaunchdError(f"the loaded job {label} has no plist to restore")

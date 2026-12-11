@@ -28,6 +28,38 @@ FILE_MODE: Final[int] = 0o600
 MAX_BYTES: Final[int] = 4096
 
 
+def read_plain_file(path: Path, limit: int) -> bytes:
+    """The bytes of a small plain file, read through one no-follow open and bounded.
+
+    A link (also one swapped in after an earlier check), a non-regular file, a file over `limit` and
+    a read that runs past it are all refused, so nothing outside input is read unbounded.
+
+    Raises:
+        FileNotFoundError: There is no such file.
+        PublicRouteError: The file is a link, not a plain file, or over `limit`.
+        OSError: The open or the read failed.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise
+    except OSError as error:
+        raise PublicRouteError(f"{path}: cannot be opened as a plain file ({error})") from error
+    try:
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
+            raise PublicRouteError(f"{path}: not a plain file of at most {limit} bytes")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise PublicRouteError(f"{path}: exceeds its limit")
+    return raw
+
+
 def replace_public_web_file(path: Path, text: str) -> None:
     """Publishes complete UTF-8 text as an owner-only file in an existing user directory."""
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".web-public-")
@@ -121,12 +153,8 @@ class PublicWebSettings:
         Raises:
             PublicRouteError: The file is there but is not usable.
         """
-        if self.path.is_symlink():
-            raise PublicRouteError("settings file is a link")
         try:
-            raw = self.path.read_bytes()[: MAX_BYTES + 1]
-            if len(raw) > MAX_BYTES:
-                raise PublicRouteError("settings file exceeds its limit")
+            raw = read_plain_file(self.path, MAX_BYTES)
             return tomllib.loads(raw.decode("utf-8")).get("enabled") is True
         except FileNotFoundError:
             return False
@@ -199,7 +227,7 @@ class PublicWebSettings:
     def _raw_name(self) -> tuple[str, bool] | None:
         """`(name, staging)` as recorded, with no regard to the restart permission; None when unusable."""
         try:
-            data = tomllib.loads(self.path.read_text(encoding="utf-8"))
+            data = tomllib.loads(read_plain_file(self.path, MAX_BYTES).decode("utf-8"))
         except (OSError, ValueError) as error:
             raise PublicRouteError(f"{self.path}: cannot be read ({error})") from error
         name, staging = data.get("name"), data.get("staging", False)
