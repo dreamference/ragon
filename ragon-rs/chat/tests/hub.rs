@@ -1554,7 +1554,7 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
                     let answer = if path == "/api/automations/reports?after=0" {
                         json!({
                             "reports": [{ "run_id": "run-old", "stamp_ms": 1_000, "text": "**Old**\nOld\nragon://automations/run-old" }],
-                            "latest": 1_000
+                            "latest": 900, "bootstrap_latest": 1_000
                         })
                     } else if path == "/api/automations/reports?after=1000" {
                         json!({

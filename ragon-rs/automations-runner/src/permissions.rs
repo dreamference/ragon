@@ -46,7 +46,6 @@ impl Requirements {
         let in_app_local_automation = ["in_app_local_automation", "inAppLocalAutomation"]
             .iter()
             .filter_map(|key| features.and_then(|f| f.get(*key)))
-            .filter(|value| !value.is_null())
             .map(|value| value.as_bool().unwrap_or(false))
             .fold(None, |acc: Option<bool>, on| Some(acc.unwrap_or(true) && on));
         Requirements {

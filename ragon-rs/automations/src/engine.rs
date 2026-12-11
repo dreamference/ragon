@@ -1932,43 +1932,17 @@ pub(crate) fn store_new(codex_home: PathBuf) -> AutomationStore {
     AutomationStore { codex_home }
 }
 
-struct FileLock {
-    #[cfg(unix)]
-    file: fs::File,
+// The descriptor owns the lock until the last handle closes, on both Unix and Windows.
+pub(crate) struct FileLock {
+    _file: fs::File,
 }
 
 impl AutomationStore {
-    fn acquire_lock(&self) -> Result<FileLock> {
+    pub(crate) fn acquire_lock(&self) -> Result<FileLock> {
         create_private_dir_all(self.codex_home())?;
         let file = crate::result_store::lock_file(self)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: file is an open descriptor owned by `file` for the duration of `flock`.
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-            if rc != 0 {
-                return Err(AutomationError::Io(
-                    std::io::Error::last_os_error().to_string(),
-                ));
-            }
-            Ok(FileLock { file })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = file;
-            Ok(FileLock {})
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: `self.file` remains open until after `drop` returns.
-        unsafe {
-            let _ = libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-        }
+        file.lock()?;
+        Ok(FileLock { _file: file })
     }
 }
 

@@ -170,12 +170,16 @@ fn r2_malformed_approval_restriction_fails_closed() {
 /// R3: a malformed feature switch must not read as "automations on".
 #[test]
 fn r3_malformed_feature_requirement_fails_closed() {
-    for bad in [json!("false"), json!(0), json!({"enabled": false}), json!(null)] {
-        let req = Requirements::from_response(&json!({"requirements": {"featureRequirements": {"in_app_local_automation": bad.clone()}}}));
-        assert!(req.automations_disabled() || bad.is_null(), "in_app_local_automation = {bad} read as 'not disabled'");
+    for key in ["in_app_local_automation", "inAppLocalAutomation"] {
+        for bad in [json!("false"), json!(0), json!({"enabled": false}), json!(null)] {
+            let req = Requirements::from_response(&json!({"requirements": {"featureRequirements": {key: bad}}}));
+            assert!(req.automations_disabled(), "{key} = {bad}");
+        }
     }
-    let camel = Requirements::from_response(&json!({"requirements": {"featureRequirements": {"inAppLocalAutomation": false}}}));
-    assert!(camel.automations_disabled(), "the camelCase spelling of the switch is ignored");
+    let mixed = Requirements::from_response(&json!({"requirements": {"featureRequirements": {
+        "inAppLocalAutomation": true, "in_app_local_automation": null
+    }}}));
+    assert!(mixed.automations_disabled());
 }
 
 

@@ -10,4 +10,5 @@ mod engine;
 
 pub use definition::*;
 
+mod report_index;
 mod result_store;

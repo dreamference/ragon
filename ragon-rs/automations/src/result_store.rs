@@ -10,10 +10,9 @@ use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 
 use crate::{
     AutomationError, AutomationFile, AutomationStore, Result, RunRecord, RunState, Sidecar,
-    validate_automation_id,
 };
 
-const RECORD_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const RECORD_BYTES: usize = 8 * 1024 * 1024;
 const CONFIG_BYTES: usize = 512 * 1024;
 const SCAN_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const SCAN_ENTRIES: usize = 16_384;
@@ -30,7 +29,7 @@ fn private_dir(parent: &Dir, name: &str) -> io::Result<Dir> {
     parent.open_dir_nofollow(name)
 }
 
-fn private_file() -> OpenOptions {
+pub(crate) fn private_file() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
@@ -91,9 +90,18 @@ pub(crate) fn write_run(store: &AutomationStore, record: &RunRecord) -> Result<(
     drop(buffer);
     let written = written.and_then(|()| file.sync_all());
     drop(file);
-    if let Err(e) = written.and_then(|()| runs.rename(&temp, &runs, name)) {
+    let publish = || -> Result<()> {
+        written?;
+        if runs.symlink_metadata(&name).is_ok_and(|m| !m.is_file()) {
+            return Err(io::Error::other("invalid run file").into());
+        }
+        crate::report_index::reserve(&root, record)?;
+        runs.rename(&temp, &runs, name)?;
+        Ok(())
+    };
+    if let Err(e) = publish() {
         let _ = runs.remove_file(temp);
-        return Err(e.into());
+        return Err(e);
     }
     Ok(())
 }
@@ -108,11 +116,13 @@ pub(crate) fn read_run(store: &AutomationStore, id: &str, run_id: &str) -> io::R
 }
 
 pub struct ReportInputs {
-    pub runs: Vec<RunRecord>,
+    pub runs: Vec<(i64, RunRecord)>,
+    pub continuation: Option<i64>,
+    pub head: i64,
     pub automations: BTreeMap<String, (AutomationFile, Sidecar)>,
 }
 
-fn read_regular(directory: &Dir, name: &Path, limit: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn read_regular(directory: &Dir, name: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
@@ -186,91 +196,77 @@ impl Scan {
 impl AutomationStore {
     /// Reads the report history and its notification settings. A failed scan yields no batch.
     pub fn report_inputs(&self, after: i64, machine: &str) -> Result<ReportInputs> {
+        let _lock = self.acquire_lock()?;
+        let home = Dir::open_ambient_dir(self.codex_home(), cap_std::ambient_authority())?;
+        let root = home.open_dir_nofollow("ragon-automations")?;
+        let (positions, head) = crate::report_index::page(&root, after)?;
         let mut result = ReportInputs {
             runs: Vec::new(),
             automations: BTreeMap::new(),
-        };
-        let home = match Dir::open_ambient_dir(self.codex_home(), cap_std::ambient_authority()) {
-            Ok(home) => home,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
-            Err(e) => return Err(e.into()),
-        };
-        let root = match home.open_dir_nofollow("ragon-automations") {
-            Ok(root) => root,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
-            Err(e) => return Err(e.into()),
+            continuation: None,
+            head,
         };
         let mut scan = Scan {
             bytes: SCAN_BYTES,
-            entries: SCAN_ENTRIES,
+            entries: crate::report_index::PAGE,
         };
-        for entry in root.entries()? {
+        let mut previous = after;
+        for pos in positions {
+            // Reserve room for one maximum-size record and its two policy files.
+            // Exhausting an aggregate budget ends a verified page, before the next record.
+            if scan.entries == 0 || scan.bytes < RECORD_BYTES + 2 * CONFIG_BYTES {
+                result.continuation = Some(previous);
+                break;
+            }
             scan.count_entry()?;
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let Ok(id) = entry.file_name().into_string() else {
-                continue;
-            };
-            if validate_automation_id(&id).is_err() {
-                continue;
-            }
-            let dir = root.open_dir_nofollow(&id)?;
-            let runs = match dir.open_dir_nofollow("runs") {
-                Ok(runs) => runs,
+            previous = pos.cursor;
+            let source = root
+                .open_dir_nofollow(&pos.automation)
+                .and_then(|dir| Ok((dir.open_dir_nofollow("runs")?, dir)))
+                .and_then(|(runs, dir)| {
+                    Ok((
+                        scan.read(&runs, Path::new(&format!("{}.json", pos.run)), RECORD_BYTES)?,
+                        dir,
+                    ))
+                });
+            let (bytes, dir) = match source {
+                Ok(source) => source,
+                // A pruned, deleted or never-published run is absent.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.into()),
             };
-            let mut policy_checked = false;
-            for entry in runs.entries()? {
-                scan.count_entry()?;
-                let entry = entry?;
-                let name = entry.file_name();
-                let path = Path::new(&name);
-                if path.extension().and_then(|e| e.to_str()) != Some("json")
-                    || !entry.file_type()?.is_file()
-                {
-                    continue;
-                }
-                let bytes = scan.read(&runs, path, RECORD_BYTES)?;
-                let record: RunRecord = serde_json::from_slice(&bytes)
-                    .map_err(|e| AutomationError::Json(e.to_string()))?;
-                let stamp = record
-                    .ended_at_ms
-                    .or(record.started_at_ms)
-                    .unwrap_or(record.scheduled_at_ms);
-                if stamp <= after
-                    || record.automation_id == "night-shift"
-                    || record.night_task_id.is_some()
-                    || record
-                        .machine
-                        .as_deref()
-                        .is_some_and(|owner| owner != machine)
-                    || !matches!(
-                        record.state,
-                        RunState::Done
-                            | RunState::Failed
-                            | RunState::TimedOut
-                            | RunState::NeedsApproval
-                            | RunState::Skipped
-                    )
-                    || !crate::engine::run_record_matches(
-                        &record,
-                        &id,
-                        path.file_stem().and_then(|s| s.to_str()).unwrap_or(""),
-                    )
-                {
-                    continue;
-                }
-                if record.report_eligible && !policy_checked {
-                    if let Some(policy) = scan.policy(&home, &dir, &id)? {
-                        result.automations.insert(id.clone(), policy);
-                    }
-                    policy_checked = true;
-                }
-                result.runs.push(record);
+            let record: RunRecord =
+                serde_json::from_slice(&bytes).map_err(|e| AutomationError::Json(e.to_string()))?;
+            if !crate::engine::run_record_matches(&record, &pos.automation, &pos.run) {
+                return Err(AutomationError::Validation(
+                    "report run identity mismatch".into(),
+                ));
             }
+            if crate::report_index::stamp(&record) != pos.stamp
+                || record.automation_id == "night-shift"
+                || record.night_task_id.is_some()
+                || record
+                    .machine
+                    .as_deref()
+                    .is_some_and(|owner| owner != machine)
+                || !matches!(
+                    record.state,
+                    RunState::Done
+                        | RunState::Failed
+                        | RunState::TimedOut
+                        | RunState::NeedsApproval
+                        | RunState::Skipped
+                )
+            {
+                continue;
+            }
+            if record.report_eligible
+                && !result.automations.contains_key(&pos.automation)
+                && let Some(policy) = scan.policy(&home, &dir, &pos.automation)?
+            {
+                result.automations.insert(pos.automation, policy);
+            }
+            result.runs.push((pos.cursor, record));
         }
         Ok(result)
     }
