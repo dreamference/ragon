@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod key_actions;
 pub mod keys;
 mod lock;
+pub mod message_log;
 pub mod placement;
 pub mod runtime;
 mod seams;
@@ -669,6 +670,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             };
             run(&server, &caller, &headers, &bytes).await
         }
+        (&Method::GET, "messageLog") => message_log_page(&server, &head.uri).await,
         (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
         (&Method::GET, "job") => jobs::one(&server, &caller, &head.uri).await,
         (&Method::POST, "jobs" | "job") => {
@@ -747,6 +749,42 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             }
         }
         _ => not_found(),
+    }
+}
+
+/// `GET messageLog?after=<offset>&limit=<n>` (KW-6): one page of the 30-day message log. Only an
+/// admin reaches it (`admit` ran); a malformed query is a 400 and a log that cannot be read is a 500
+/// with no detail, never a partial answer.
+async fn message_log_page(server: &Arc<Server>, uri: &axum::http::Uri) -> Response {
+    if !server.admin.parts().fleet.serves_primary() { return not_found(); }
+    if uri.query().is_some_and(|query| query.len() > 128) {
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    }
+    let query = match Query::<Vec<(String, String)>>::try_from_uri(uri) {
+        Ok(Query(pairs)) if pairs.len() <= 2 => pairs,
+        _ => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+    };
+    let mut values = std::collections::HashMap::new();
+    for (key, value) in query {
+        if !matches!(key.as_str(), "after" | "limit") || values.insert(key, value).is_some() {
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    }
+    let after = match values.get("after").map(|value| value.parse::<u64>()) {
+        None => 0,
+        Some(Ok(value)) if value <= (1 << 53) - 1 => value,
+        _ => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+    };
+    let limit = match values.get("limit").map(|value| value.parse::<usize>()) {
+        None => message_log::DEFAULT_PAGE,
+        Some(Ok(value)) if (1..=message_log::MAX_PAGE).contains(&value) => value,
+        _ => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+    };
+    let dir = server.config.codex_home.join("chat");
+    let now = server.admin.clock.now();
+    match tokio::task::spawn_blocking(move || message_log::page(&dir, now, after, limit)).await {
+        Ok(Ok(page)) => answer(StatusCode::OK, page),
+        _ => failure(StatusCode::INTERNAL_SERVER_ERROR, text::BAD_REQUEST, json!({})),
     }
 }
 
@@ -1657,6 +1695,12 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     };
     if action == "diag.bundle" && inputs.get("node").and_then(Value::as_str) != Some(node.as_str()) {
         return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "wrong node", json!({ "refused": "wrong_node" }));
+    }
+    if action.starts_with("chat.group.") {
+        let home_owner = caller.owner || server.served_account().as_deref() == Some(&caller.user_id);
+        if !home_owner || authoritative_primary(parts.fleet.as_ref()).as_deref() != Some(&node) {
+            return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "group policy belongs to the primary owner", json!({}));
+        }
     }
     let needs_step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
     // An admin API key has no password to type again: it never runs what needs one, nor what grants access.

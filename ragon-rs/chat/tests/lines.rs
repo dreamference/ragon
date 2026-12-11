@@ -6,6 +6,7 @@ use ragon_chat::lines::{Lang, Line, detect, pick, render};
 fn all(code: &str) -> Vec<Line<'_>> {
     vec![
         Line::ConsentKakao,
+        Line::ConsentKakaoShared,
         Line::ConsentWeChat,
         Line::ConsentWeCom,
         Line::Working,
@@ -17,7 +18,24 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::Airgapped,
         Line::VersionRefused,
         Line::Failed,
+        Line::StillWorking,
+        Line::WorkingTapAnswer,
+        Line::More,
+        Line::Paired,
+        Line::WrongCode,
+        Line::LabelMore,
+        Line::LabelAnswer,
+        Line::LabelApprove,
+        Line::LabelDecline,
         Line::TextOnly,
+        Line::GroupsUnsupported,
+        Line::VendorReadsKakao,
+        Line::VendorReadsWeChat,
+        Line::TooBig,
+        Line::CantTake,
+        Line::NotReceived,
+        Line::NotSent,
+        Line::MediaScope,
         Line::PickNumber { request: "Pick", code },
         Line::GroupUnknown,
         Line::NotNamed,
@@ -75,4 +93,28 @@ fn the_wechat_consent_names_the_clawbot_plugin() {
 #[test]
 fn the_working_line_is_the_spec_text() {
     assert_eq!(render(&Line::Working, Lang::En), "working…");
+}
+
+#[test]
+fn private_relay_consent_identifies_only_the_vendor_as_a_reader() {
+    for (lang, expected) in [
+        (Lang::En, "KakaoTalk reads every message you and Ragon exchange. Your own relay box forwards encrypted traffic. TLS ends on your node. Type yes to continue."),
+        (Lang::Ko, "카카오톡은 Ragon과 주고받는 모든 메시지를 읽을 수 있습니다. 개인 중계 서버는 암호화된 트래픽만 전달하며 TLS 연결은 노드에서 종료됩니다. 계속하려면 yes를 입력하세요."),
+        (Lang::Zh, "KakaoTalk 可以读取您与 Ragon 往来的所有消息。您自己的中继仅转发加密流量，TLS 连接在您的节点上终止。要继续，请输入 yes。"),
+    ] {
+        assert_eq!(render(&Line::ConsentKakao, lang), expected);
+    }
+}
+
+#[test]
+fn shared_relay_consent_discloses_plaintext_retention_and_the_private_alternative() {
+    let disclosure = "The shared relay run by the Ragon project reads your KakaoTalk messages and the answers while it passes them on. It stores none of them. Use your own relay box to keep them from it.";
+    for (lang, reader, retention, private) in [
+        (Lang::En, disclosure, "stores none", "your own relay box"),
+        (Lang::Ko, "내용을 읽습니다", "저장하지 않습니다", "개인 중계 서버"),
+        (Lang::Zh, "读取您的 KakaoTalk 消息和答复", "不存储", "使用自己的中继"),
+    ] {
+        let shared = render(&Line::ConsentKakaoShared, lang);
+        assert!(shared.contains(reader) && shared.contains(retention) && shared.contains(private) && shared.contains("yes"));
+    }
 }

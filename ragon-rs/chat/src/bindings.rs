@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 3] = ["telegram", "discord", "matrix"];
+pub const KINDS: [&str; 6] = ["telegram", "discord", "matrix", "wechat", "wecom", "kakao"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
@@ -39,10 +39,19 @@ pub struct Binding {
 }
 
 /// The bindings of one bridge, as `bindings.json` holds them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Bindings {
     map: BTreeMap<String, Binding>,
+    original: Option<BTreeMap<String, Binding>>,
 }
+
+impl PartialEq for Bindings {
+    fn eq(&self, other: &Self) -> bool { self.map == other.map }
+}
+impl Eq for Bindings {}
+
+const MAX_BINDINGS: usize = 1024 * 1024;
+const MAX_REDEEM_REPLY: usize = 64 * 1024;
 
 fn identity_key(kind: &str, identity: &str) -> String {
     format!("{kind}:{identity}")
@@ -69,17 +78,68 @@ pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 impl Bindings {
     /// Reads `bindings.json`; empty when there is none.
     pub fn load(dir: &Path) -> Bindings {
-        let value: Value = std::fs::read_to_string(path(dir)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
-        let mut map = BTreeMap::new();
-        if let Some(items) = value.get("bindings").and_then(Value::as_object) {
-            for (id, item) in items {
-                let field = |name: &str| item.get(name).and_then(Value::as_str).map(str::to_string);
-                if let (Some(username), Some(key)) = (field("username"), field("key")) {
-                    map.insert(id.clone(), Binding { username, key, chat: field("chat").unwrap_or_default() });
-                }
+        Self::read(dir, crate::kakao::KakaoConfig::path(dir).exists()).unwrap_or_else(|_| Bindings {
+            map: BTreeMap::new(), original: Some(BTreeMap::new()),
+        })
+    }
+
+    pub(crate) fn try_load(dir: &Path) -> std::io::Result<Bindings> {
+        Self::read(dir, true)
+    }
+
+    fn read(dir: &Path, kakao: bool) -> std::io::Result<Bindings> {
+        let file = path(dir);
+        let source = if kakao {
+            crate::hooks::read_regular(&file, MAX_BINDINGS, false)
+        } else {
+            std::fs::read(file)
+        };
+        let bytes = match source {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Bindings { map: BTreeMap::new(), original: Some(BTreeMap::new()) });
             }
+            Err(err) => return Err(err),
+        };
+        let value: Value = serde_json::from_slice(&bytes)?;
+        let invalid = || std::io::Error::other("invalid bindings file");
+        let items = value.get("bindings").and_then(Value::as_object).ok_or_else(invalid)?;
+        let mut map = BTreeMap::new();
+        for (id, item) in items {
+            let field = |name| item.get(name).and_then(Value::as_str).map(str::to_string);
+            let (Some(username), Some(key)) = (field("username"), field("key")) else {
+                if kakao { return Err(invalid()); }
+                continue;
+            };
+            map.insert(id.clone(), Binding {
+                username, key,
+                chat: field("chat").unwrap_or_default(),
+            });
         }
-        Bindings { map }
+        Ok(Bindings { original: Some(map.clone()), map })
+    }
+
+    /// Remove only matching bindings. Missing storage is already revoked. A malformed
+    /// or unreadable store must not be overwritten or reported as a successful removal.
+    pub(crate) fn revoke(dir: &Path, kind: &str, identity: Option<&str>) -> std::io::Result<()> {
+        let path = path(dir);
+        let mut value = match crate::store::read_settings(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        };
+        let items = value.get_mut("bindings").and_then(Value::as_object_mut).ok_or(std::io::ErrorKind::InvalidData)?;
+        let before = items.len();
+        let prefix = format!("{kind}:");
+        items.retain(|key, _| !key.strip_prefix(&prefix).is_some_and(|id| identity.is_none_or(|who| id == who)));
+        if items.len() != before {
+            crate::store::save_settings(&path, &value)?;
+        }
+        Ok(())
+    }
+
+    /// The bindings, or an error when the store is unreadable, not a regular file, or malformed.
+    pub(crate) fn checked(dir: &Path) -> std::io::Result<Bindings> {
+        Self::read(dir, true)
     }
 
     /// Saves the bindings, mode 0600.
@@ -87,12 +147,30 @@ impl Bindings {
     /// # Errors
     /// The file cannot be written.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let items: serde_json::Map<String, Value> = self
-            .map
-            .iter()
-            .map(|(id, b)| (id.clone(), json!({ "username": b.username, "key": b.key, "chat": b.chat })))
-            .collect();
-        write_private(&path(dir), &serde_json::to_string_pretty(&json!({ "bindings": items }))?)
+        self.save_checked(dir, crate::kakao::KakaoConfig::path(dir).exists())
+    }
+
+    pub(crate) fn save_checked(&self, dir: &Path, kakao: bool) -> std::io::Result<()> {
+        let _guard = crate::kakao::file_lock(dir, "bindings.lock")?;
+        // A different adapter may have updated the shared file since this caller loaded it.
+        // Apply only this caller's edits, so a stale writer cannot resurrect a removed key.
+        let mut map = Self::read(dir, kakao)?.map;
+        if let Some(original) = &self.original {
+            map.retain(|id, _| !original.contains_key(id) || self.map.contains_key(id));
+            for (id, binding) in &self.map {
+                if original.get(id) != Some(binding) {
+                    map.insert(id.clone(), binding.clone());
+                }
+            }
+        } else {
+            map.clone_from(&self.map);
+        }
+        let items: serde_json::Map<String, Value> = map.iter().map(|(id, b)| (
+            id.clone(), json!({ "username": b.username, "key": b.key, "chat": b.chat })
+        )).collect();
+        let data = serde_json::to_vec_pretty(&json!({ "bindings": items }))?;
+        if kakao && data.len() > MAX_BINDINGS { return Err(std::io::Error::other("bindings file too large")); }
+        crate::kakao::write_private(&path(dir), &data)
     }
 
     /// Binds (or moves) an identity: one identity maps to exactly one user.
@@ -127,6 +205,14 @@ impl Bindings {
         self.map.keys().filter_map(|k| k.strip_prefix(&prefix).map(str::to_string)).collect()
     }
 
+    /// Removes every identity of one kind.
+    pub fn remove_kind(&mut self, kind: &str) -> usize {
+        let prefix = format!("{kind}:");
+        let before = self.map.len();
+        self.map.retain(|id, _| !id.starts_with(&prefix));
+        before - self.map.len()
+    }
+
     /// How many identities are bound.
     pub fn len(&self) -> usize {
         self.map.len()
@@ -136,6 +222,16 @@ impl Bindings {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
+}
+
+/// Drops every binding of one chat kind from `bindings.json` (an adapter turned off or moved to
+/// another bot). A binding's key is held only here, so dropping it cuts that chat off at once.
+pub fn drop_kind(dir: &Path, kind: &str) -> std::io::Result<()> {
+    let mut bindings = Bindings::try_load(dir)?;
+    if bindings.remove_kind(kind) > 0 {
+        bindings.save_checked(dir, true)?;
+    }
+    Ok(())
 }
 
 /// The upgrade to 0.9.9: every pairing of the earlier releases is dropped, once (§14.1). The paired
@@ -335,8 +431,40 @@ impl Primary {
         Some(Primary { gate, node, service_key: service_key(home).unwrap_or_default(), ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok() })
     }
 
-    fn client(&self) -> Result<reqwest::Client, Refused> {
+    /// The Kakao request path bounds every input before constructing a primary client.
+    fn for_kakao(dir: &Path, home: &Path) -> Option<Primary> {
+        let config: Value = serde_json::from_slice(&crate::hooks::read_file(&dir.join("primary.json"), MAX_REDEEM_REPLY, false)?).ok()?;
+        let key = std::env::var("RAGON_API_KEY").ok().or_else(|| {
+            let bytes = crate::hooks::read_file(&home.join(".config/dreamference/service-key"), 4096, false)?;
+            String::from_utf8(bytes).ok()
+        })?;
+        let ca_pem = match crate::hooks::read_regular(&dir.join("primary-ca.pem"), 256 * 1024, false) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        let key = key.trim();
+        if key.is_empty() || key.len() > 4096 { return None; }
+        Some(Primary {
+            gate: config.get("gate")?.as_str()?.trim_end_matches('/').into(),
+            node: config.get("node").and_then(Value::as_str).unwrap_or("this node").into(),
+            service_key: key.into(),
+            ca_pem,
+        })
+    }
+
+    fn client(&self) -> Result<reqwest::Client, Refused> { self.client_for(false) }
+
+    fn client_for(&self, kakao: bool) -> Result<reqwest::Client, Refused> {
         let mut builder = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10));
+        if kakao {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+            if let Some(pem) = &self.ca_pem {
+                let certificate = reqwest::Certificate::from_pem(pem).map_err(|_| Refused::Unreachable)?;
+                builder = builder.add_root_certificate(certificate);
+            }
+            return builder.build().map_err(|_| Refused::Unreachable);
+        }
         if let Some(pem) = &self.ca_pem
             && let Ok(cert) = reqwest::Certificate::from_pem(pem)
         {
@@ -355,8 +483,8 @@ impl Primary {
             return Err(Refused::Unreachable);
         }
         let body = json!({ "code": code, "chat_kind": kind, "chat_identity": identity });
-        let response = self
-            .client()?
+        let mut response = self
+            .client_for(kind == crate::kakao::ADAPTER)?
             .post(format!("{}/ragon/v1/bindings/redeem", self.gate))
             .bearer_auth(&self.service_key)
             .json(&body)
@@ -364,11 +492,24 @@ impl Primary {
             .await
             .map_err(|_| Refused::Unreachable)?;
         let status = response.status();
-        let value: Value = response.json().await.unwrap_or(Value::Null);
+        // Bounded for every messenger whose reply is not trusted to be small, chunked bodies included.
+        let value: Value = if matches!(kind, "wechat" | "wecom") || kind == crate::kakao::ADAPTER {
+            if response.content_length().is_some_and(|len| len > MAX_REDEEM_REPLY as u64) {
+                return Err(Refused::Unreachable);
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| Refused::Unreachable)? {
+                if chunk.len() > MAX_REDEEM_REPLY - bytes.len() { return Err(Refused::Unreachable); }
+                bytes.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        } else {
+            response.json().await.unwrap_or(Value::Null)
+        };
         if status.is_success() {
             let field = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
             return match (field("username"), field("key")) {
-                (Some(username), Some(key)) => Ok(Redeemed { username, key }),
+                (Some(username), Some(key)) if kind != crate::kakao::ADAPTER || (!username.trim().is_empty() && !key.trim().is_empty()) => Ok(Redeemed { username, key }),
                 _ => Err(Refused::Unreachable),
             };
         }
@@ -432,11 +573,76 @@ impl Primary {
 /// # Errors
 /// [`Refused`], or `Unreachable` when the binding could not be saved.
 pub async fn pair(dir: &Path, home: &Path, kind: &str, code: &str, identity: &str, chat: &str) -> Result<(Redeemed, String), Refused> {
+    if kind == crate::kakao::ADAPTER {
+        let setup = crate::kakao::KakaoConfig::load(dir).ok_or(Refused::Unreachable)?;
+        return pair_kakao(dir, home, code, identity, &setup).await;
+    }
+    // WeChat and WeCom: the setup this pairing started under is snapshotted before the (slow) redeem
+    // and compared again under `messenger_lock` before the write, so an opt-out, a removal or an edit
+    // that happened meanwhile wins: nothing is written for a setup that is gone or changed.
+    let snapshot = match kind {
+        "wechat" => Some(Snapshot::Wechat(crate::store::WechatConfig::load_unchecked(dir).ok_or(Refused::Invalid)?)),
+        "wecom" => Some(Snapshot::Wecom(crate::store::WecomConfig::load(dir).ok_or(Refused::Invalid)?)),
+        _ => None,
+    };
     let primary = Primary::load(dir, home).ok_or(Refused::Unreachable)?;
     let redeemed = primary.redeem(code, kind, identity).await?;
-    let mut bindings = Bindings::load(dir);
+    let _lock = match snapshot {
+        Some(expected) => {
+            let lock = crate::store::messenger_lock(dir).map_err(|_| Refused::Unreachable)?;
+            if !expected.is_current(dir) {
+                return Err(Refused::Invalid);
+            }
+            Some(lock)
+        }
+        None => None,
+    };
+    persist(dir, &primary, kind, identity, chat, redeemed)
+}
+
+/// The setup a pairing began under.
+enum Snapshot {
+    Wechat(crate::store::WechatConfig),
+    Wecom(crate::store::WecomConfig),
+}
+
+impl Snapshot {
+    fn is_current(&self, dir: &Path) -> bool {
+        match self {
+            Snapshot::Wechat(expected) => crate::store::WechatConfig::load_unchecked(dir).as_ref() == Some(expected),
+            Snapshot::Wecom(expected) => crate::store::WecomConfig::load(dir).as_ref() == Some(expected),
+        }
+    }
+}
+
+pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, setup: &crate::kakao::KakaoConfig) -> Result<(Redeemed, String), Refused> {
+    let current_setup = || {
+        let current = crate::kakao::KakaoConfig::load(dir).ok_or(Refused::Unreachable)?;
+        if current.bot_id == setup.bot_id && current.setup_id == setup.setup_id && current.consented == setup.consented
+            && current.pairing_revision == setup.pairing_revision { Ok(()) } else { Err(Refused::Unreachable) }
+    };
+    current_setup()?;
+    let primary = Primary::for_kakao(dir, home).ok_or(Refused::Unreachable)?;
+    let redeemed = primary.redeem(code, crate::kakao::ADAPTER, user).await?;
+    let _guard = crate::kakao::setup_lock(dir).map_err(|_| Refused::Unreachable)?;
+    current_setup()?;
+    persist(dir, &primary, crate::kakao::ADAPTER, user, &crate::kakao::chat_key(user), redeemed)
+}
+
+fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str, redeemed: Redeemed) -> Result<(Redeemed, String), Refused> {
+    let mut bindings = if matches!(kind, "wechat" | "wecom") {
+        Bindings::checked(dir).map_err(|_| Refused::Unreachable)?
+    } else if kind == crate::kakao::ADAPTER {
+        Bindings::try_load(dir).map_err(|_| Refused::Unreachable)?
+    } else {
+        Bindings::load(dir)
+    };
     bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
-    bindings.save(dir).map_err(|_| Refused::Unreachable)?;
+    if matches!(kind, "wechat" | "wecom") {
+        bindings.save_checked(dir, true)
+    } else {
+        bindings.save(dir)
+    }.map_err(|_| Refused::Unreachable)?;
     let line = whoami(&redeemed.username, &primary.node);
     Ok((redeemed, line))
 }

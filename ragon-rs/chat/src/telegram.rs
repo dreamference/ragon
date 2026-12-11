@@ -171,8 +171,28 @@ impl TelegramApi {
         let failed = |err: reqwest::Error| ApiError { description: err.without_url().to_string(), retry_after: None, missing_method: false };
         let response = self.http.post(format!("{}/{method}", self.base)).json(params).timeout(timeout).send().await.map_err(failed)?;
         let status = response.status();
-        let body: Value = response.json().await.map_err(failed)?;
+        let limit = match method {
+            "getUpdates" => Some(16 * 1024 * 1024),
+            "getMe" | "answerCallbackQuery" => Some(64 * 1024),
+            _ => None,
+        };
+        let body: Value = if let Some(limit) = limit {
+            let oversized = || ApiError { description: "Telegram response exceeds its size limit".to_owned(), retry_after: None, missing_method: false };
+            if response.content_length().is_some_and(|len| len > limit as u64) { return Err(oversized()); }
+            let mut response = response;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(failed)? {
+                if chunk.len() > limit - bytes.len() { return Err(oversized()); }
+                bytes.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice(&bytes).map_err(|_| ApiError { description: "Invalid Telegram response".to_owned(), retry_after: None, missing_method: false })?
+        } else { response.json().await.map_err(failed)? };
         if body.get("ok") == Some(&Value::Bool(true)) {
+            if method == "getUpdates" && !body["result"].as_array().is_some_and(|updates| {
+                updates.len() <= 100 && updates.iter().all(|u| u["update_id"].as_i64().is_some_and(|id| (0..i64::MAX).contains(&id)))
+            }) {
+                return Err(ApiError { description: "Invalid Telegram update batch".to_owned(), retry_after: None, missing_method: false });
+            }
             return Ok(body.get("result").cloned().unwrap_or(Value::Null));
         }
         Err(ApiError {
@@ -364,7 +384,9 @@ pub fn group_inbound(message: &Value, bot: &BotIdentity) -> Option<Inbound> {
     if message.get("sender_chat").is_some_and(|v| !v.is_null()) || message.get("is_automatic_forward").and_then(Value::as_bool) == Some(true) || message.get("via_bot").is_some() {
         return None;
     }
-    let text = message.get("text").or_else(|| message.get("caption")).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let raw = message.get("text").or_else(|| message.get("caption")).and_then(Value::as_str)?;
+    if raw.len() > 16_384 || ["entities", "caption_entities"].iter().any(|key| message[*key].as_array().is_some_and(|entities| entities.len() > 256)) { return None; }
+    let text = raw.trim().to_owned();
     if text.is_empty() {
         return None;
     }
@@ -373,9 +395,6 @@ pub fn group_inbound(message: &Value, bot: &BotIdentity) -> Option<Inbound> {
     Some(Inbound::Group { chat: chat_key(chat_id), sender: user.to_string(), tagged, text })
 }
 
-/// The line a tap on an approval button in a group gets from someone who may not answer it
-/// (MESSENGER_GROUPS GR-7).
-pub const APPROVAL_NOT_YOURS: &str = "Only the owner or a named member of this group may answer this approval.";
 
 /// The commands Telegram offers on `/`; `/app` only when a Mini App address is set.
 pub fn commands(mini_app: bool) -> Value {
@@ -422,6 +441,7 @@ pub fn app_reply(chat_id: i64, mini_app_url: Option<&str>) -> Value {
 
 /// Reads updates and hands paired users' messages to the hub.
 pub struct Poller {
+    group_inbox: Option<mpsc::Sender<Inbound>>,
     pub api: TelegramApi,
     pub dir: PathBuf,
     pub hub: mpsc::UnboundedSender<Inbound>,
@@ -445,7 +465,7 @@ pub const NEW_TOPIC_NAME: &str = "New thread";
 
 impl Poller {
     pub fn new(api: TelegramApi, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>) -> Poller {
-        Poller { api, dir, hub, topics: false, mini_app_url: None, wrong_codes: 0, accounts: true, unpaired_replied: HashMap::new(), bot: None }
+        Poller { group_inbox: None, api, dir, hub, topics: false, mini_app_url: None, wrong_codes: 0, accounts: true, unpaired_replied: HashMap::new(), bot: None }
     }
 
     /// Sets the bot's identity (default: unknown until `getMe` answers).
@@ -457,6 +477,15 @@ impl Poller {
 
     /// A group's message or its edit, for the hub (GR-3). Fails closed: with no bot identity
     /// nothing is read as a tag, and nothing is sent.
+    pub fn with_group_inbox(mut self, sender: Option<mpsc::Sender<Inbound>>) -> Self {
+        self.group_inbox = sender;
+        self
+    }
+
+    fn send_group(&self, message: Inbound) {
+        if let Some(inbox) = &self.group_inbox { let _ = inbox.try_send(message); }
+    }
+
     async fn group_update(&mut self, message: &Value) {
         if self.bot.is_none() {
             self.bot = self.api.call("getMe", json!({})).await.ok().and_then(|me| {
@@ -465,7 +494,7 @@ impl Poller {
         }
         let Some(bot) = self.bot.clone() else { return };
         if let Some(inbound) = group_inbound(message, &bot) {
-            let _ = self.hub.send(inbound);
+            self.send_group(inbound);
         }
     }
 
@@ -540,11 +569,11 @@ impl Poller {
             match self.api.call("getUpdates", params).await {
                 Ok(updates) => {
                     backoff = Duration::from_secs(1);
-                    for update in updates.as_array().cloned().unwrap_or_default() {
+                    for update in updates.as_array().into_iter().flatten() {
                         if let Some(id) = update.get("update_id").and_then(Value::as_i64) {
                             offset = offset.max(id + 1);
                         }
-                        self.handle(&update).await;
+                        self.handle(update).await;
                     }
                 }
                 Err(err) => {
@@ -559,13 +588,8 @@ impl Poller {
     /// One update.
     pub async fn handle(&mut self, update: &Value) {
         let paired = paired_users(&self.dir, self.accounts);
-        // An edit is read as a new message in a group (it re-emits); in a private chat it is not read.
-        if let Some(edited) = update.get("edited_message") {
-            if is_group_type(edited.pointer("/chat/type").and_then(Value::as_str)) {
-                self.group_update(edited).await;
-            }
-            return;
-        }
+        // A message edit updates an existing post and cannot start another task.
+        if update.get("edited_message").is_some() { return; }
         if let Some(message) = update.get("message") {
             let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else { return };
             if is_group_type(message.pointer("/chat/type").and_then(Value::as_str)) {
@@ -645,12 +669,13 @@ impl Poller {
             let _ = self.hub.send(Inbound::Media { chat: key, text, attachments, dropped });
         } else if let Some(query) = update.get("callback_query") {
             let Some(user) = query.pointer("/from/id").and_then(Value::as_i64) else { return };
-            // A tap in a group is not handed to the hub: `Inbound::Answer` carries no sender, so
-            // the hub could not check the sender's role (GR-7). The tapper is told who may approve.
             if is_group_type(query.pointer("/message/chat/type").and_then(Value::as_str)) {
-                if let Some(id) = query.get("id").and_then(Value::as_str) {
-                    let _ = self.api.call("answerCallbackQuery", json!({ "callback_query_id": id, "text": APPROVAL_NOT_YOURS, "show_alert": true })).await;
-                }
+                if user <= 0 || query.pointer("/from/is_bot").and_then(Value::as_bool) != Some(false) { return; }
+                let Some(chat) = query.pointer("/message/chat/id").and_then(Value::as_i64).filter(|id| *id < 0) else { return };
+                let Some(id) = query["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 256) else { return };
+                let Some((approval, choice)) = query["data"].as_str().filter(|s| s.len() <= 64).and_then(approval_callback) else { return };
+                self.send_group(Inbound::GroupAnswer { chat: chat_key(chat), sender: user.to_string(), approval, choice });
+                let _ = self.api.call("answerCallbackQuery", json!({ "callback_query_id": id })).await;
                 return;
             }
             if let Some(id) = query.get("id").and_then(Value::as_str) {
@@ -675,7 +700,7 @@ impl Poller {
             if is_group_type(stopped.pointer("/chat/type").and_then(Value::as_str)) {
                 // The hub checks the sender's role; an update that names no human sender stops nothing.
                 if let Some(sender) = stopped.pointer("/from/id").and_then(Value::as_i64).filter(|id| *id > 0) {
-                    let _ = self.hub.send(Inbound::GroupStop { chat: chat_key(chat_id), sender: sender.to_string() });
+                    self.send_group(Inbound::GroupStop { chat: chat_key(chat_id), sender: sender.to_string() });
                 }
                 return;
             }
@@ -1077,6 +1102,7 @@ impl Renderer {
                     let _ = self.api.call("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": line }), topic)).await;
                 }
             }
+            Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { name, .. } => {
                 if let Some(topic) = topic {
                     let name: String = name.chars().take(128).collect();
@@ -1123,7 +1149,7 @@ pub async fn start(
     let bot = me.as_ref().ok().and_then(|me| {
         Some(BotIdentity { id: me.get("id").and_then(Value::as_i64)?, username: me.get("username").and_then(Value::as_str)?.to_string() })
     });
-    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_bot(bot);
+    let mut poller = Poller::new(api, dir, hub).with_group_inbox(options.group_inbox).with_accounts(options.accounts).with_bot(bot);
     poller.topics = use_topics;
     poller.mini_app_url = options.mini_app_url.clone();
     tokio::spawn(poller.run());
@@ -1134,6 +1160,8 @@ pub async fn start(
 /// `telegram_mini_app_url`).
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// Bounded ingress for group events.
+    pub group_inbox: Option<mpsc::Sender<Inbound>>,
     /// Topics as threads, when the bot has them (default on).
     pub topics: bool,
     /// Rich messages (default off until Telegram's Phase 0 check on the owner's clients).
@@ -1146,7 +1174,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { topics: true, rich: false, mini_app_url: None, accounts: true }
+        Options { group_inbox: None, topics: true, rich: false, mini_app_url: None, accounts: true }
     }
 }
 

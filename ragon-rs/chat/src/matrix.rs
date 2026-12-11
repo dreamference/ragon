@@ -162,9 +162,17 @@ impl MatrixApi {
                 request = request.json(body);
             }
             let failed = |err: reqwest::Error| MatrixError { errcode: "M_UNREACHABLE".to_string(), error: err.without_url().to_string() };
-            let response = request.send().await.map_err(failed)?;
+            let mut response = request.send().await.map_err(failed)?;
             let status = response.status();
-            let value: Value = response.json().await.unwrap_or(Value::Null);
+            const MAX_JSON: usize = 8 * 1024 * 1024;
+            let oversized = || MatrixError { errcode: "M_TOO_LARGE".into(), error: "homeserver response too large".into() };
+            if response.content_length().is_some_and(|n| n > MAX_JSON as u64) { return Err(oversized()); }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(failed)? {
+                if chunk.len() > MAX_JSON - bytes.len() { return Err(oversized()); }
+                bytes.extend_from_slice(&chunk);
+            }
+            let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             if status.is_success() {
                 return Ok(value);
             }
@@ -455,11 +463,22 @@ impl Syncer {
                 self.refuse_encrypted(room).await;
                 continue;
             }
-            // A room with more than two members is a group (MESSENGER_GROUPS GR-3, GR-4). Its size is
-            // the sync's summary, else the homeserver's member list; when neither can be read the
-            // room is skipped, never taken for a one-to-one chat.
-            let Some(size) = self.room_size(room, data).await else { continue };
-            if size > 2 {
+            let mut state = MatrixState::load(&self.dir);
+            let peer = state.rooms.iter().find_map(|(user, direct)| (direct == room).then_some(user.clone()));
+            let allowed_group = crate::groups::Groups::load(&self.dir).is_allowed(&chat_key(room));
+            let third_member = events.iter().any(|e| {
+                e["type"] == "m.room.member" && e["state_key"].as_str().is_none_or(|id| id != config.user_id && Some(id) != peer.as_deref())
+            });
+            let size = if allowed_group { None } else { self.room_size(room, data).await };
+            // A final summary describes the end of the batch. A third member could
+            // have left after an earlier message; retire the direct-room proof.
+            let crowded = allowed_group || third_member || size.is_some_and(|n| n > 2);
+            if crowded && let Some(user) = &peer {
+                state.rooms.remove(user);
+                if state.save(&self.dir).is_err() { continue; }
+            }
+            if !allowed_group && size.is_none() { continue; }
+            if crowded || peer.is_none() {
                 if !first {
                     self.group_events(config, room, data).await;
                 }
@@ -471,7 +490,7 @@ impl Syncer {
             let Some(timeline) = data.pointer("/timeline/events").and_then(Value::as_array) else { continue };
             for event in timeline {
                 let sender = event.get("sender").and_then(Value::as_str).unwrap_or_default();
-                if sender == config.user_id || !config.allowed.iter().any(|user| user == sender) {
+                if Some(sender) != peer.as_deref() || sender == config.user_id || !config.allowed.iter().any(|user| user == sender) {
                     continue;
                 }
                 // Without accounts the `allowed` list alone admits a sender, as in 0.9.7.
@@ -559,6 +578,8 @@ impl Syncer {
                 .is_some_and(|events| events.iter().any(|e| e.get("type").and_then(Value::as_str) == Some("m.room.member")))
         });
         let mut sizes = self.sizes.lock().await;
+        // Cache only a bounded set of room IDs. An unknown count never authorizes a DM.
+        if room.len() > 255 || (!sizes.contains_key(room) && sizes.len() >= 1024) { return None; }
         if let Some(count) = summary {
             sizes.insert(room.to_string(), count);
             return Some(count);
@@ -691,6 +712,7 @@ impl Renderer {
                 let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": outcome })).await;
             }
             // Matrix rooms here are not split into threads (MOONSHOT §6): nothing to rename.
+            Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { .. } | Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => {}
             Outbound::File { name, bytes, .. } => {
                 let size = bytes.len();

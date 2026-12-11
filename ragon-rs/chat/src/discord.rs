@@ -190,6 +190,15 @@ impl DiscordApi {
         Ok(bytes)
     }
 
+    /// Guild registration and acknowledgements have no response payload to consume.
+    async fn guild_request(&self, method: Method, path: &str, body: Value) -> bool {
+        self.http.request(method, format!("{}{path}", self.root))
+            .header("Authorization", format!("Bot {}", self.token))
+            .timeout(Duration::from_secs(10))
+            .json(&body)
+            .send().await.is_ok_and(|response| response.status().is_success())
+    }
+
     /// Answers an interaction (within Discord's 3 seconds).
     async fn answer(&self, id: &str, token: &str, body: Value) -> Result<Value, ApiError> {
         self.request(Method::POST, &format!("/interactions/{id}/{token}/callback"), Some(body)).await
@@ -222,6 +231,10 @@ pub fn check_application(app: &Value) -> Result<Vec<String>, String> {
 /// The slash commands, each for the bot's DM alone (`contexts: [BOT_DM]`); `/app` only when a
 /// front is set.
 pub fn commands(front: bool) -> Value {
+    Value::Array(command_list(front))
+}
+
+fn command_list(front: bool) -> Vec<Value> {
     let command = |name: &str, description: &str, option: Option<(&str, &str, u64, bool)>| {
         let mut command = json!({ "name": name, "description": description, "type": 1, "integration_types": [0, 1], "contexts": [BOT_DM] });
         if let Some((option, description, kind, required)) = option {
@@ -245,7 +258,37 @@ pub fn commands(front: bool) -> Value {
     if front {
         list.push(command("app", "Open Ragon in the browser", None));
     }
+    list
+}
+
+// Guild commands are registered at the guild endpoint, where Discord supplies the
+// guild context. Pairing and the other DM commands stay at the global endpoint.
+fn guild_commands() -> Value {
+    let mut list = command_list(false);
+    list.retain(|cmd| matches!(cmd["name"].as_str(), Some("stop" | "night" | "auto")));
+    for cmd in list.iter_mut().filter_map(Value::as_object_mut) {
+        cmd.remove("integration_types");
+        cmd.remove("contexts");
+    }
     Value::Array(list)
+}
+
+fn guild_command(data: &Value) -> Option<String> {
+    let name = data["name"].as_str()?;
+    let options = data["options"].as_array();
+    match name {
+        "stop" if options.is_none_or(Vec::is_empty) => Some("/stop".into()),
+        "night" | "auto" => {
+            let [option] = options?.as_slice() else { return None };
+            let value = option["value"].as_str()?.trim();
+            let prefix = if name == "night" { "/night add " } else { "/auto " };
+            if value.is_empty() || value.len() > GROUP_TEXT_LIMIT - prefix.len() {
+                return None;
+            }
+            Some(format!("{prefix}{value}"))
+        }
+        _ => None,
+    }
 }
 
 /// The link that installs the bot to the owner's own account (user install, no server; D3).
@@ -517,6 +560,11 @@ struct PendingAnswer {
 
 type Pending = Arc<Mutex<HashMap<String, PendingAnswer>>>;
 
+struct GuildCommands {
+    channels: Vec<String>,
+    registered: Option<bool>,
+}
+
 /// The events the Gateway passes on: DMs, interactions and server joins.
 pub struct Events {
     api: DiscordApi,
@@ -537,6 +585,9 @@ pub struct Events {
     /// The bot's own user id when guild channels are on (MESSENGER_GROUPS GR5): the id a tag
     /// names. `None`: servers are left and every server message is ignored, as in 0.9.10.
     groups_as: Option<String>,
+    // Discord limits guilds to 500 channels. Keep a bounded snapshot so changes to
+    // the local allow list also update registrations while the gateway stays open.
+    guilds: HashMap<String, GuildCommands>,
 }
 
 /// The release gate's E11 (scripts/auth_e2e.sh): a test bot plays the phone. Discord lets no bot DM
@@ -554,7 +605,7 @@ pub struct TestPeer {
 
 impl Events {
     pub fn new(api: DiscordApi, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, front_url: Option<String>) -> Events {
-        Events { api, dir, hub, pending: Pending::default(), front_url, home_server: None, wrong_codes: 0, strangers: HashMap::new(), accounts: true, test_peer: None, groups_as: None }
+        Events { api, dir, hub, pending: Pending::default(), front_url, home_server: None, wrong_codes: 0, strangers: HashMap::new(), accounts: true, test_peer: None, groups_as: None, guilds: HashMap::new() }
     }
 
     /// Sets whether the node has accounts (default: yes).
@@ -605,8 +656,35 @@ impl Events {
     }
 
     pub async fn run(mut self, mut events: mpsc::UnboundedReceiver<(String, Value)>) {
-        while let Some((name, data)) = events.recv().await {
-            self.handle(&name, &data).await;
+        let mut refresh = tokio::time::interval(Duration::from_secs(60));
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                item = events.recv() => match item {
+                    Some((name, data)) => self.handle(&name, &data).await,
+                    None => break,
+                },
+                _ = refresh.tick(), if self.groups_as.is_some() => {
+                    let groups = crate::groups::Groups::load(&self.dir);
+                    for guild in self.guilds.keys().cloned().collect::<Vec<_>>() {
+                        self.register_guild(&guild, &groups).await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn register_guild(&mut self, guild: &str, groups: &crate::groups::Groups) {
+        let Some(app) = &self.groups_as else { return };
+        let Some(state) = self.guilds.get_mut(guild) else { return };
+        let enabled = state.channels.iter().any(|id| groups.is_allowed(&chat_key(id)));
+        if state.registered == Some(enabled) {
+            return;
+        }
+        let body = if enabled { guild_commands() } else { json!([]) };
+        let path = format!("/applications/{app}/guilds/{guild}/commands");
+        if self.api.guild_request(Method::PUT, &path, body).await {
+            state.registered = Some(enabled);
         }
     }
 
@@ -617,6 +695,29 @@ impl Events {
             // An edit is never a new message (GR5): a stranger could edit a tag into a message after the
             // owner saw it, or an old one into a tag. A delete changes nothing the bridge holds.
             "MESSAGE_UPDATE" | "MESSAGE_DELETE" => {}
+            "GUILD_CREATE" if self.groups_as.is_some() => {
+                let Some(guild) = data["id"].as_str().filter(|id| is_snowflake(id)) else { return };
+                let Some(channels) = data["channels"].as_array() else { return };
+                if !self.guilds.contains_key(guild) && self.guilds.len() >= 256 { return; }
+                let ids = if channels.len() <= 500 {
+                    channels.iter().filter_map(|ch| ch["id"].as_str().filter(|id| is_snowflake(id)).map(str::to_owned)).collect()
+                } else { Vec::new() };
+                self.guilds.insert(guild.to_owned(), GuildCommands { channels: ids, registered: None });
+                self.register_guild(guild, &crate::groups::Groups::load(&self.dir)).await;
+            }
+            "GUILD_DELETE" => {
+                if let Some(id) = data["id"].as_str() { self.guilds.remove(id); }
+            }
+            "CHANNEL_CREATE" | "CHANNEL_DELETE" if self.groups_as.is_some() => {
+                let (Some(guild), Some(id)) = (data["guild_id"].as_str(), data["id"].as_str().filter(|id| is_snowflake(id))) else { return };
+                if let Some(state) = self.guilds.get_mut(guild) {
+                    state.channels.retain(|ch| ch != id);
+                    if name == "CHANNEL_CREATE" && state.channels.len() < 500 {
+                        state.channels.push(id.to_owned());
+                    }
+                    self.register_guild(guild, &crate::groups::Groups::load(&self.dir)).await;
+                }
+            }
             "GUILD_CREATE" => {
                 // DM-only: every server the bot is added to is left at once (§1), but the owner's own.
                 if let Some(id) = data.get("id").and_then(Value::as_str).filter(|id| is_snowflake(id))
@@ -789,16 +890,35 @@ impl Events {
         let _ = self.hub.send(Inbound::Group { chat: chat_key(channel), sender: user.to_string(), tagged: true, text });
     }
 
-    /// A press of the status message's Stop button in a server channel: the hub lets only the
-    /// owner and named members stop a group's turn (`Inbound::GroupStop`). Acknowledged without
-    /// changing the message, so a stranger's press leaves the button as it was.
-    async fn on_group_stop(&self, id: &str, token: &str, data: &Value) {
-        let user = data.pointer("/member/user/id").and_then(Value::as_str).filter(|user| is_snowflake(user));
-        let channel = data.get("channel_id").and_then(Value::as_str).or_else(|| data.pointer("/channel/id").and_then(Value::as_str)).filter(|channel| is_snowflake(channel));
-        let pressed = data.pointer("/data/custom_id").and_then(Value::as_str) == Some(STOP_ID);
-        let _ = self.api.answer(id, token, json!({ "type": 6 })).await;
-        if let (Some(user), Some(channel), true) = (user, channel, pressed) {
-            let _ = self.hub.send(Inbound::GroupStop { chat: chat_key(channel), sender: user.to_string() });
+    async fn on_guild_interaction(&self, id: &str, token: &str, data: &Value) {
+        let Some(sender) = data.pointer("/member/user/id").and_then(Value::as_str).filter(|s| is_snowflake(s)) else { return };
+        let Some(channel) = data["channel_id"].as_str().filter(|s| is_snowflake(s)) else { return };
+        let Some(guild) = data["guild_id"].as_str().and_then(|id| self.guilds.get(id)) else { return };
+        if !guild.channels.iter().any(|id| id == channel) {
+            return;
+        }
+        let chat = chat_key(channel);
+        if !crate::groups::Groups::load(&self.dir).is_allowed(&chat) { return; }
+        let sender = sender.to_owned();
+        let inbound = match data["type"].as_u64() {
+            Some(2) => {
+                let Some(text) = guild_command(&data["data"]) else { return };
+                Inbound::Group { chat, sender, tagged: true, text }
+            }
+            Some(3) => {
+                let Some(button) = data.pointer("/data/custom_id").and_then(Value::as_str).filter(|s| s.len() <= 100) else { return };
+                if button == STOP_ID {
+                    Inbound::GroupStop { chat, sender }
+                } else if let Some((approval, choice)) = approval_callback(button) {
+                    Inbound::GroupAnswer { chat, sender, approval, choice }
+                } else { return; }
+            }
+            _ => return,
+        };
+        let ack = if data["type"] == 2 { json!({"type":4,"data":{"content":"Received.","flags":EPHEMERAL}}) } else { json!({"type":6}) };
+        let callback = format!("/interactions/{id}/{token}/callback");
+        if self.api.guild_request(Method::POST, &callback, ack).await {
+            let _ = self.hub.send(inbound);
         }
     }
 
@@ -823,17 +943,10 @@ impl Events {
         let token = data.get("token").and_then(Value::as_str).filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')));
         let (Some(id), Some(token)) = (data.get("id").and_then(Value::as_str).filter(|id| is_snowflake(id)), token) else { return };
         let ephemeral = |text: &str| json!({ "type": 4, "data": { "content": escape(text), "flags": EPHEMERAL, "allowed_mentions": { "parse": [] } } });
-        // A button in a server channel goes to the hub whoever pressed it (GR-7). It is acknowledged
-        // without changing the message (type 6): one person's press must not disable the buttons
-        // for the others.
-        if let Some(press) = group_press(data) {
-            let _ = self.api.answer(id, token, json!({ "type": 6 })).await;
-            let _ = self.hub.send(press);
-            return;
-        }
-        // A server channel: only the Stop button, and only with guild channels on.
-        if self.groups_as.is_some() && data.get("guild_id").is_some_and(|guild| !guild.is_null()) && data.get("type").and_then(Value::as_u64) == Some(3) {
-            self.on_group_stop(id, token, data).await;
+        if self.groups_as.is_some() && data["guild_id"].as_str().is_some_and(is_snowflake) {
+            if data["context"].as_u64() == Some(0) && token.len() <= 512 {
+                self.on_guild_interaction(id, token, data).await;
+            }
             return;
         }
         // Only the bot's own DM: no server, no other person's DM.
@@ -1167,6 +1280,7 @@ impl Renderer {
                     let _ = self.api.send(&channel, message(&escape(&format!("Discord refused the file {name} ({err})")))).await;
                 }
             }
+            Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { .. } => {}
             Outbound::TurnEnded { .. } => self.end_turn(&chat, &channel).await,
         }
