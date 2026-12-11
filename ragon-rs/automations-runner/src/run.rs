@@ -40,11 +40,14 @@ pub trait Host {
     fn now_ms(&self) -> i64;
 }
 
-/// The real machine: `ragon airgapped --json`, and the system clock.
+/// The real machine: the air-gap reader, and the system clock.
 pub struct SystemHost;
 
-/// How long `ragon airgapped --json` may take before the level counts as `on`.
-pub const AIRGAPPED_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Whether a resolved level means no network for the run: `on`, or anything the reader had to
+/// pass over (an unreadable or invalid tier counts as `on`, AU-6 fails closed).
+pub fn level_counts_as_on(resolved: &ragon_airgapped::Resolved) -> bool {
+    resolved.level != ragon_airgapped::Level::Off || !resolved.invalid.is_empty()
+}
 
 /// The `ragon` to run: `RAGON_BIN`, the running executable when it is `ragon` (or `ragon` beside
 /// `ragon-automation-run-one`), the installed link, then the name (a timer's PATH usually lacks
@@ -87,15 +90,9 @@ pub fn ragon_program_with(
 
 impl Host for SystemHost {
     fn airgapped_on(&self, cwd: &Path) -> bool {
-        let mut cmd = std::process::Command::new(ragon_program());
-        cmd.args(["airgapped", "--json", "--cwd"]).arg(cwd);
-        match ragon_safegit::run(cmd, AIRGAPPED_PROBE_TIMEOUT) {
-            Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout)
-                .ok()
-                .and_then(|v| v.get("level").and_then(Value::as_str).map(|l| l != "off"))
-                .unwrap_or(true),
-            _ => true,
-        }
+        // The one reader (`ragon-airgapped`), asked in process, for the folder the run works in.
+        let resolved = ragon_airgapped::resolve_automation_in(cwd);
+        level_counts_as_on(&resolved)
     }
 
     fn now_ms(&self) -> i64 {

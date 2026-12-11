@@ -13,6 +13,12 @@ publish = false
 name = "ragon_airgapped"
 path = "src/lib.rs"
 
+[features]
+automation-reader = ["dep:libc"]
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
 # The conformance cases (cases.json) are JSON; only the tests read them.
 [dev-dependencies]
 serde_json = "1"
