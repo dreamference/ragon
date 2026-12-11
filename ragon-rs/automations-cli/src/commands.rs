@@ -42,6 +42,7 @@ pub fn dispatch(raw_args: &[String], env: &Environment) -> Output {
         Command::Rm { id, json } => cmd_rm(env, &store, &id, json),
         Command::Import { from, json } => cmd_import(env, &store, from.as_deref(), json),
         Command::Doctor { json } => run_doctor(env, &store, json),
+        Command::Enable { dry_run } => crate::enable::run(env, dry_run),
         Command::Serve => cmd_serve(env),
         Command::RunOne { args } => cmd_run_one(env, &args),
     }

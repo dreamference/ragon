@@ -535,7 +535,10 @@ fn a_symlinked_worktree_is_refused() {
     let (rig, work, repo, wt) = managed_rig("run-2");
     let real = work.path().join("real");
     git_cmd(&repo, &["worktree", "add", "-q", real.to_str().unwrap(), "-b", "automation/fix-answer/run-2", "HEAD"]);
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&real, &wt).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&real, &wt).unwrap();
     let mut rec = finished("run-2", "fix-answer", NOW, true);
     rec.worktree = Some(wt.to_string_lossy().into_owned());
     rec.branch = Some("automation/fix-answer/run-2".into());

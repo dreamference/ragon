@@ -17,7 +17,7 @@ fn a_held_lock_is_seen_without_taking_it() {
     assert_eq!(host::lock_held(&path), Some(false));
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn only_one_scheduler_holds_a_store() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -363,4 +363,40 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
     let settled_win = store.load_run("night-shift", "run-win-1").unwrap();
     assert_eq!(settled_win.state, RunState::Done);
     assert!(settled_win.archived);
+}
+
+#[test]
+fn the_lsof_answer_of_a_mac_is_read_without_taking_the_lock() {
+    // A process id on stdout is a holder; exit 1 and nothing is "nobody has it open"; anything else cannot tell.
+    assert_eq!(host::lsof_lock_state(Some(0), "4242\n"), Some(true));
+    assert_eq!(host::lsof_lock_state(Some(0), "4242\n77\n"), Some(true));
+    assert_eq!(host::lsof_lock_state(Some(1), ""), Some(false));
+    assert_eq!(host::lsof_lock_state(Some(1), "\n"), Some(false));
+    assert_eq!(host::lsof_lock_state(Some(0), ""), None);
+    assert_eq!(host::lsof_lock_state(Some(0), "lsof: WARNING: can't stat() fuse\n"), None);
+    assert_eq!(host::lsof_lock_state(Some(2), "4242\n"), None);
+    assert_eq!(host::lsof_lock_state(Some(127), ""), None);
+    assert_eq!(host::lsof_lock_state(None, "4242\n"), None);
+}
+
+#[test]
+fn a_mac_also_watches_the_older_lock_file_its_bench_scripts_take() {
+    let home = std::path::Path::new("/home/u");
+    assert_eq!(host::gpu_lock_files(home, false), vec![home.join(".ragon-gpu.lock")]);
+    assert_eq!(host::gpu_lock_files(home, true), vec![home.join(".ragon-gpu.lock"), home.join("ragon-gpu.lock")]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn probing_a_free_lock_leaves_it_free_for_a_real_holder() {
+    use std::os::unix::io::AsRawFd;
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join(".ragon-gpu.lock");
+    std::fs::File::create(&path).unwrap();
+    for _ in 0..50 {
+        assert_eq!(host::lock_held(&path), Some(false));
+        let holder = std::fs::File::open(&path).unwrap();
+        // SAFETY: flock on a descriptor this test owns.
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0, "a probe must never make a real `flock -n` fail");
+    }
 }
