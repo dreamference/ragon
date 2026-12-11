@@ -1097,7 +1097,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
 #[tokio::test]
 async fn the_desktop_report_view_follows_the_caller_not_the_query() {
     let scratch = scratch("desktop-view");
-    let acct_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let acct_listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let acct_addr = acct_listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
         loop {
@@ -1106,8 +1106,8 @@ async fn the_desktop_report_view_follows_the_caller_not_the_query() {
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).await.unwrap_or(0);
                 let text = String::from_utf8_lossy(&buf[..n]);
-                let (status, body) = if text.contains("Authorization: Bearer sk-ragon-bk1") {
-                    (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
+                let (status, body) = if text.lines().any(|line| line.split_once(':').is_some_and(|(key, value)| key.eq_ignore_ascii_case("authorization") && value.trim() == "Bearer sk-ragon-bk1")) {
+                    (200, json!({ "username": "account-7", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
                 } else {
                     (401, json!({ "error": "invalid_token" }))
                 };
@@ -1127,7 +1127,7 @@ async fn the_desktop_report_view_follows_the_caller_not_the_query() {
     let mut cfg = Config::for_test(&dir, codex.clone(), 3100);
     cfg.accounts_addr = acct_addr;
     let server = Server::new(cfg).unwrap();
-    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"ann"}"#).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"account-7"}"#).unwrap();
     let api = Arc::new(Api::open(&codex, "node-a", Arc::default(), Arc::new(|| {}), Arc::new(|| false)));
     assert!(install_automations(&server, &home, api));
     let (_, ctl_tok) = auth::add_device(&server.config.state_dir, "ctl").unwrap();
