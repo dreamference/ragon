@@ -278,6 +278,13 @@ class Controller:
         headers = {"authorization": f"Bearer {bearer}", **(extra or {})}
         return cls(*await open_ws(port, "/", headers, ctx))
 
+    def resume_headers(self):
+        for line in self.head.split(b"\r\n"):
+            name, _, value = line.partition(b":")
+            if name.lower() == b"x-ragon-resume":
+                return {"x-ragon-resume": value.strip().decode("ascii")}
+        return {}
+
     async def send(self, document):
         self.writer.write(frame(TEXT, json.dumps(document).encode(), masked=True))
         await self.writer.drain()
@@ -881,7 +888,7 @@ def test_a_controller_that_drops_and_returns_keeps_its_session(tmp_path):
             await asyncio.sleep(0.05)
             await host.say(first_key, {"method": "turn/completed", "params": {"n": 1}})
             await host.say(first_key, {"method": "item/done", "params": {"n": 2}})
-            again = await Controller.attach(port)
+            again = await Controller.attach(port, extra=controller.resume_headers())
             queued = [await again.recv(), await again.recv()]
             await again.send({"id": 11, "method": "initialize", "params": {}})
             replay = await again.recv()
@@ -975,10 +982,12 @@ def test_the_host_going_down_closes_controllers_and_a_return_is_refused_not_serv
             await controller.initialize()
             await host.drop()
             code = await controller.closed_with()
-            down = await Controller.attach(port)  # while the host is down
+            down = await Controller.attach(
+                port, extra=controller.resume_headers()
+            )  # while the host is down
             refused = down.head + await asyncio.wait_for(down.reader.read(), 5)
             await host.link()  # the host comes back with the same token
-            again = await Controller.attach(port)
+            again = await Controller.attach(port, extra=controller.resume_headers())
             await again.send(INIT)
             replay = await again.recv()
             return code, refused, replay
@@ -1060,7 +1069,7 @@ def test_a_silent_host_link_and_an_expired_token_both_end(tmp_path):
             host = Host(port, installation="inst-2")
             await host.enroll()
             await host.link()
-            gate.relay.clock = lambda: time.time() + mgr.TOKEN_TTL_S + mgr.TOKEN_GRACE_S + 1
+            gate.relay.clock = lambda: time.time() + mgr.TOKEN_TTL_S + 1
             await host.raw(
                 {
                     "type": "pong",
@@ -1122,7 +1131,7 @@ def test_t15_two_hosts_two_routes_and_a_controller_reconnect(tmp_path, monkeypat
                 replies = [await via_codex.initialize(), await via_ragon.initialize()]
                 via_codex.drop()
                 await asyncio.sleep(0.05)
-                back = await Controller.attach(port, ALICE, context)
+                back = await Controller.attach(port, ALICE, context, via_codex.resume_headers())
                 await back.send({"id": 21, "method": "initialize", "params": {}})
                 resumed = await back.recv()
                 await back.send({"id": 22, "method": "thread/list"})
@@ -1200,3 +1209,163 @@ def test_the_module_is_staged_beside_the_gates_service():
     assert (
         model_gate.RELAY_SOURCE.name == "model_gate_relay.py" and model_gate.RELAY_SOURCE.exists()
     )
+
+
+def test_detached_controllers_resume_only_their_own_stream_in_reverse_order(tmp_path):
+    async def go():
+        async with gate_at(tmp_path) as (gate, port, _state, _ctx):
+            host = await paired_host(port)
+            first = await Controller.attach(port)
+            await first.initialize()
+            second = await Controller.attach(port)
+            await second.initialize()
+            events = [
+                e
+                for e in host.of_type("client_message")
+                if e["message"].get("method") == "initialize"
+            ]
+            assert len(events) == 2
+            first.drop()
+            second.drop()
+            link = gate.relay.links[host.server_id]
+            await until(lambda: all(s.detached for s in link.streams.values()))
+            for i, event in enumerate(events):
+                await host.say(
+                    (event["client_id"], event["stream_id"]),
+                    {"method": "test/notice", "params": {"controller": i}},
+                )
+            for owner, controller in ((1, second), (0, first)):
+                back = await Controller.attach(port, extra=controller.resume_headers())
+                assert (await back.recv())["params"] == {"controller": owner}
+
+    run(go())
+
+
+def test_no_resume_header_starts_a_new_stream_without_old_queued_frames(tmp_path):
+    async def go():
+        async with gate_at(tmp_path) as (gate, port, _state, _ctx):
+            host = await paired_host(port)
+            old = await Controller.attach(port)
+            await old.initialize()
+            old.drop()
+            stream = next(iter(gate.relay.links[host.server_id].streams.values()))
+            await until(lambda: stream.detached)
+            await host.say((stream.client_id, stream.stream_id), {"id": 123, "result": "old"})
+            fresh = await Controller.attach(port)
+            await fresh.send(INIT)
+            assert (await fresh.recv())["id"] == INIT["id"]
+            assert stream.detached
+
+    run(go())
+
+
+def test_token_rotation_closes_socket_authenticated_under_old_generation(tmp_path):
+    async def go():
+        async with gate_at(tmp_path) as (gate, port, _state, _ctx):
+            host = await paired_host(port)
+            before = len(host.received)
+            code, doc = await host.call(
+                "/refresh",
+                ALICE,
+                {
+                    "server_id": host.server_id,
+                    "installation_id": host.installation,
+                },
+                {"x-codex-installation-id": host.installation},
+            )
+            assert code == 200 and doc["remote_control_token"] != host.token
+            await asyncio.wait_for(asyncio.shield(host.task), 1)
+            assert host.closes == [mgr.CLOSE_POLICY]
+            assert len(host.received) == before
+            assert not gate.relay.links[host.server_id].live()
+
+    run(go())
+
+
+def test_unknown_or_used_resume_handle_releases_no_messages(tmp_path):
+    async def go():
+        async with gate_at(tmp_path) as (gate, port, _state, _ctx):
+            host = await paired_host(port)
+            controller = await Controller.attach(port)
+            await controller.initialize()
+            previous = controller.resume_headers()
+            controller.drop()
+            stream = next(iter(gate.relay.links[host.server_id].streams.values()))
+            await until(lambda: stream.detached)
+            for bearer, headers in (
+                (BOB, previous),
+                (ALICE, {"x-ragon-resume": "z" * 64}),
+                (ALICE, {"x-ragon-resume": "z" * 65}),
+            ):
+                bad = await Controller.attach(port, bearer, extra=headers)
+                assert bad.head.startswith(b"HTTP/1.1 403 ")
+                assert stream.detached
+            back = await Controller.attach(port, extra=previous)
+            assert back.resume_headers() and back.resume_headers() != previous
+            again = await Controller.attach(port, extra=previous)
+            assert again.head.startswith(b"HTTP/1.1 403 ")
+
+    run(go())
+
+
+@pytest.mark.parametrize("kind", ["oversize", "link", "empty", "host-count"])
+def test_unusable_host_file_preserved_before_enrolment(tmp_path, kind):
+    async def go():
+        async with gate_at(tmp_path) as (_gate, port, state, _ctx):
+            path = state / mgr.HOSTS_FILE
+            if kind == "link":
+                other = state / "other"
+                other.write_text('{"hosts":[]}')
+                path.symlink_to(other)
+            elif kind == "oversize":
+                path.write_bytes(b'{"hosts":[]}'.ljust(mgr.STATE_LIMIT + 1))
+            elif kind == "host-count":
+                path.write_text(json.dumps({"hosts": [{}] * (mgr.HOSTS_MAX + 1)}))
+            else:
+                path.write_bytes(b"")
+            raw = path.read_bytes()
+            status, _ = await http(
+                port,
+                "POST",
+                mgr.ENROLL_PATH,
+                ALICE,
+                {"installation_id": "inst", "name": "dev"},
+                {"x-codex-installation-id": "inst"},
+            )
+            assert status == 503 and path.read_bytes() == raw
+
+    run(go())
+
+
+def test_late_old_handshake_cannot_replace_current_host_socket(tmp_path):
+    async def go():
+        async with gate_at(tmp_path) as (gate, port, _state, _ctx):
+            peer = await paired_host(port)
+            link = gate.relay.links[peer.server_id]
+            current = link.ws
+
+            class Late:
+                code = None
+
+                async def close(self, code, _reason):
+                    self.code = code
+
+            stale = Late()
+            await gate.relay.serve_host(link.host, stale, None, ("old", link.deadline))
+            assert stale.code == mgr.CLOSE_POLICY
+            assert link.ws is current and link.live()
+
+    run(go())
+
+
+def test_enrollment_cannot_follow_previous_staging_name(tmp_path):
+    async def go():
+        async with gate_at(tmp_path) as (_gate, port, state, _ctx):
+            unrelated = tmp_path / "unrelated"
+            unrelated.write_text("unchanged")
+            (state / (mgr.HOSTS_FILE + ".tmp")).symlink_to(unrelated)
+            await Host(port).enroll()
+            assert unrelated.read_text() == "unchanged"
+            assert not (state / mgr.HOSTS_FILE).is_symlink()
+
+    run(go())
