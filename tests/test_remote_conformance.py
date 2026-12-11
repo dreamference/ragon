@@ -6,6 +6,8 @@ Stand-in executors only: nothing here starts the commands of the manifest, a nod
 import json
 import re
 import sys
+from contextlib import nullcontext
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,11 +24,21 @@ def host(monkeypatch):
     """Simulate the hardware and OS locally, including on a different physical test host."""
 
     def select(os_name, arch="x86_64"):
-        monkeypatch.setattr(rc.sys, "platform", os_name)
+        monkeypatch.setattr(rc, "_host_os", os_name)
         monkeypatch.setattr(rc, "_platform", SimpleNamespace(machine=lambda: arch))
 
     select("linux")
     return select
+
+
+def test_host_fixture_keeps_the_process_platform(host):
+    actual = sys.platform
+    host("win32" if actual == "linux" else "linux")
+    assert sys.platform == actual
+
+
+def _unexpected_run(*args):
+    pytest.fail("invalid inputs must be rejected before running any checks")
 
 
 def _ok(argv, cwd, timeout):
@@ -293,12 +305,14 @@ def test_a_malformed_imported_cell_is_a_bad_import_exit_never_a_traceback(tmp_pa
     assert rc.main(["--here", "linux-amd", "--import", str(f)], execute=_ok) == rc.ERROR
 
 
-def test_a_non_object_tests_or_body_is_refused_at_the_import_exit(tmp_path):
+def test_a_non_object_tests_or_body_is_refused_at_the_import_exit(tmp_path, capsys):
     f = tmp_path / "t.json"
     f.write_text(json.dumps({"here": ["dgx-spark"], "tests": []}), encoding="utf-8")
     assert rc.main(["--here", "linux-amd", "--import", str(f)], execute=_ok) == rc.ERROR
+    assert "tests must be an object" in capsys.readouterr().err
     f.write_text(json.dumps({"here": ["dgx-spark"], "tests": {"T13": 3}}), encoding="utf-8")
     assert rc.main(["--here", "linux-amd", "--import", str(f)], execute=_ok) == rc.ERROR
+    assert "cells must be an object" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("literal", ["Infinity", "-Infinity", "NaN"])
@@ -331,12 +345,13 @@ def test_a_null_platform_cell_is_refused_but_an_absent_key_is_not(tmp_path):
     assert rc.load_import(f) == ("dgx-spark", {})
 
 
-def test_non_object_cells_are_refused_at_the_import_exit(tmp_path):
+def test_non_object_cells_are_refused_at_the_import_exit(tmp_path, capsys):
     f = tmp_path / "c.json"
     f.write_text(
         json.dumps({"here": ["dgx-spark"], "tests": {"T13": {"cells": [1]}}}), encoding="utf-8"
     )
     assert rc.main(["--here", "linux-amd", "--import", str(f)], execute=_ok) == rc.ERROR
+    assert "cells must be an object" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -378,12 +393,14 @@ def test_imported_diagnostics_must_be_writable_as_utf8(tmp_path, bad_text):
 
 
 @pytest.mark.parametrize(
-    "os_name,arch", [("freebsd", "x86_64"), ("win32", "AMD64"), ("linux", "riscv64")]
+    "os_name,arch",
+    [("freebsd", "x86_64"), ("win32", "AMD64"), ("linux", "riscv64"), ("linux", "aarch64")],
 )
-def test_unknown_or_ambiguous_host_needs_an_explicit_platform(monkeypatch, os_name, arch):
-    monkeypatch.setattr(rc.sys, "platform", os_name)
-    monkeypatch.setattr(rc._platform, "machine", lambda: arch)
-    assert rc.main(["--only", "T13"], execute=_ok) == rc.ERROR
+def test_unknown_or_ambiguous_host_needs_an_explicit_platform(host, tmp_path, os_name, arch):
+    host(os_name, arch)
+    out = tmp_path / "out"
+    assert rc.main(["--only", "T13", "--out", str(out)], execute=_unexpected_run) == rc.ERROR
+    assert not out.exists()
 
 
 def test_t10_runs_the_front_door_suite():
@@ -453,3 +470,127 @@ def test_saved_platform_evidence_can_be_combined_without_a_local_run(tmp_path):
     assert data["verdict"] == rc.GREEN and data["here"] == []
     with pytest.raises(ValueError):
         rc.load_import(tmp_path / "out/conformance.json")
+
+
+def _refused_before_run(args, tmp_path, capsys):
+    out = tmp_path / "out"
+    assert rc.main([*args, "--out", str(out)], execute=_unexpected_run) == rc.ERROR
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert not out.exists()
+    return result.err
+
+
+def test_import_byte_limit_before_decode(tmp_path, capsys):
+    report = _report(tmp_path, "dgx-spark")
+    report.write_bytes(report.read_bytes().ljust(rc.IMPORT_BYTES, b" "))
+    assert rc.load_import(report)[0] == "dgx-spark"
+    with report.open("ab") as stream:
+        stream.write(b" ")
+    assert "byte limit" in _refused_before_run(["--import", str(report)], tmp_path, capsys)
+
+
+def test_import_requests_only_bounded_bytes(monkeypatch, tmp_path):
+    # A size check after an unbounded read would still exhaust memory on a stream.
+    class BoundedStream(BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= rc.IMPORT_BYTES + 1
+            return super().read(size)
+
+    path = _report(tmp_path, "dgx-spark")
+    stream = BoundedStream(path.read_bytes())
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: stream)
+    assert rc.load_import(path)[0] == "dgx-spark"
+
+
+@pytest.mark.parametrize(
+    "diagnostics",
+    [
+        {"tail": [""] * (rc.TAIL_LINES + 1)},
+        {"tail": ["a" * (rc.DIAGNOSTIC_CHARS + 1)]},
+        {"detail": "a" * (rc.DIAGNOSTIC_CHARS + 1)},
+    ],
+    ids=["tail-count", "tail-width", "detail-width"],
+)
+def test_refuse_oversized_diagnostics(tmp_path, capsys, diagnostics):
+    report = _cell_report(tmp_path, {"status": "missing", **diagnostics})
+    assert "at most" in _refused_before_run(["--import", str(report)], tmp_path, capsys)
+
+
+@pytest.mark.parametrize("field", ["detail", "tail"])
+@pytest.mark.parametrize("separator", ["\r", "\n", "\t", "\x00", "\u2028"])
+def test_diagnostics_must_be_single_printable_lines(tmp_path, capsys, field, separator):
+    line = "first" + separator + "second"
+    report = _cell_report(tmp_path, {"status": "fail", field: [line] if field == "tail" else line})
+    assert "printable" in _refused_before_run(["--import", str(report)], tmp_path, capsys)
+
+
+def test_diagnostic_limits_include_the_boundary_and_render_as_text(tmp_path, capsys):
+    detail = "é|<br>".ljust(rc.DIAGNOSTIC_CHARS, "x")
+    tail = ["# diagnostic"] + ["y" * rc.DIAGNOSTIC_CHARS] * (rc.TAIL_LINES - 1)
+    report = _cell_report(tmp_path, {"status": "fail", "detail": detail, "tail": tail})
+    out = tmp_path / "out"
+    assert rc.main(["--aggregate", "--import", str(report), "--out", str(out)]) == rc.OPEN
+    md = (out / "conformance.md").read_text(encoding="utf-8")
+    assert md in capsys.readouterr().out
+    assert r"é\|\<br\>" in md
+    assert "\n\n      # diagnostic\n" in md
+    cell = json.loads((out / "conformance.json").read_text(encoding="utf-8"))["tests"]["T13"][
+        "cells"
+    ]
+    assert cell["dgx-spark"]["detail"] == detail and cell["dgx-spark"]["tail"] == tail
+
+
+def test_duplicate_import_cannot_replace_failed_evidence(tmp_path, capsys):
+    first = _report(tmp_path, "dgx-spark", "fail").rename(tmp_path / "first.json")
+    second = _report(tmp_path, "dgx-spark", "pass")
+    error = _refused_before_run(["--import", str(first), "--import", str(second)], tmp_path, capsys)
+    assert "two reports for dgx-spark" in error
+
+
+def test_import_cannot_replace_local_evidence(tmp_path, capsys):
+    report = _report(tmp_path, "linux-amd")
+    error = _refused_before_run(["--here", "linux-amd", "--import", str(report)], tmp_path, capsys)
+    assert "two reports for linux-amd" in error
+
+
+def test_report_replaces_existing_symlinks_without_writing_the_targets(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    target = tmp_path / "existing"
+    target.write_bytes(b"keep")
+    for name in ("conformance.md", "conformance.json"):
+        (out / name).symlink_to(target)
+    assert rc.main(["--aggregate", "--only", "T13", "--out", str(out)]) == rc.OPEN
+    assert target.read_bytes() == b"keep"
+    assert sorted(p.name for p in out.iterdir()) == ["conformance.json", "conformance.md"]
+    assert all(p.is_file() and not p.is_symlink() for p in out.iterdir())
+
+
+def test_failed_report_replace_preserves_previous_file_and_cleans_stage(tmp_path, monkeypatch):
+    dest = tmp_path / "conformance.md"
+    dest.write_text("previous", encoding="utf-8")
+
+    def refuse_replace(source, target):
+        assert target == dest and source.read_text(encoding="utf-8") == "replacement"
+        raise PermissionError("cannot replace")
+
+    monkeypatch.setattr(Path, "replace", refuse_replace)
+    with pytest.raises(PermissionError, match="cannot replace"):
+        rc._write_report(dest, "replacement")
+    assert list(tmp_path.iterdir()) == [dest]
+    assert dest.read_text(encoding="utf-8") == "previous"
+
+
+def test_staged_file_must_be_created_exclusively(tmp_path, monkeypatch):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    dest = tmp_path / "conformance.md"
+    dest.write_bytes(b"previous")
+    staged = stage / dest.name
+    staged.write_bytes(b"occupied")
+    monkeypatch.setattr(rc, "TemporaryDirectory", lambda **kwargs: nullcontext(stage))
+    with pytest.raises(FileExistsError):
+        rc._write_report(dest, "replacement")
+    assert dest.read_bytes() == b"previous"
+    assert staged.read_bytes() == b"occupied"
