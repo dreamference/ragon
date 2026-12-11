@@ -100,6 +100,7 @@ struct Rig {
     events: mpsc::UnboundedSender<LinkEvent>,
     matrix: mpsc::UnboundedReceiver<Outbound>,
     telegram: mpsc::UnboundedReceiver<Outbound>,
+    discord: mpsc::UnboundedReceiver<Outbound>,
 }
 
 impl Rig {
@@ -145,9 +146,11 @@ fn rig(tag: &str, owner: Option<&str>, bound: &[(&str, &str, &str, &str)], repli
     let (tg_tx, telegram) = mpsc::unbounded_channel();
     hub.add_adapter("matrix", mx_tx);
     hub.add_adapter("telegram", tg_tx);
+    let (dc_tx, discord) = mpsc::unbounded_channel();
+    hub.add_adapter("discord", dc_tx);
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run_events(inbound_rx, events_rx));
-    Rig { dir, owner_link, links, inbound, events, matrix, telegram }
+    Rig { dir, owner_link, links, inbound, events, matrix, telegram, discord }
 }
 
 fn text(chat: &str, text: &str) -> Inbound {
@@ -329,5 +332,29 @@ async fn a_repairing_between_the_tool_question_and_the_yes_writes_nothing_on_eit
     assert_eq!((answers[0].0.clone(), answers[0].1["success"].clone()), (json!(41), json!(false)));
     if let Some(new) = rig.link("replacement-key") {
         assert!(new.responses.lock().unwrap().is_empty(), "the replacement link never answers the old call");
+    }
+}
+
+/// A typed "yes" must not answer an automation write question on a Discord chat (its card
+/// may have been withheld); the telegram chat still can (control, same call).
+#[tokio::test]
+async fn a_typed_yes_never_answers_an_automation_write_on_discord() {
+    for (chat, discord) in [("telegram:7", false), ("discord:7", true)] {
+        let base = ok_script();
+        let script: Reply = Arc::new(move |method| if method == "configRequirements/read" { Ok(json!({ "requirements": null })) } else { base(method) });
+        let identity = chat.to_string();
+        let mut rig = rig(if discord { "typed-yes-dc" } else { "typed-yes-tg" }, Some("account-one"), &[(identity.as_str(), "account-one", "initial-key", chat)], script, |_| {});
+        rig.inbound.send(text(chat, "make me a check")).unwrap();
+        pause(300).await;
+        let call = json!({ "threadId": "th1", "turnId": "tu1", "tool": "automation_update", "arguments": { "mode": "delete", "id": "daily" } });
+        let asked = rig.link("initial-key").expect("the asking link");
+        asked.emit.as_ref().unwrap()(json!({ "id": 41, "method": "item/tool/call", "params": call }));
+        pause(300).await;
+        let outs = if discord { all(&mut rig.discord) } else { all(&mut rig.telegram) };
+        assert!(outs.iter().any(|o| matches!(o, Outbound::Approval { .. })), "asked on {chat}");
+        rig.inbound.send(text(chat, "yes")).unwrap();
+        pause(400).await;
+        let wrote = rig.links.lock().unwrap().iter().any(|(_, link)| link.requests.lock().unwrap().iter().any(|r| r == "web_request"));
+        assert_eq!(wrote, !discord, "typed yes on {chat}: wrote={wrote}");
     }
 }

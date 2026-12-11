@@ -874,6 +874,13 @@ fn duration(ms: u64) -> String {
     }
 }
 
+/// A typed "yes" never answers an automation write question on a Discord chat: its
+/// card may have been withheld after a refused part, so only the button nonce of a
+/// card that was shown whole answers it (fail closed).
+fn typed_answer_refused(chat: &str, pending: &Pending) -> bool {
+    chat.starts_with("discord:") && matches!(pending.local, Some(Local::AutoWrite { .. }))
+}
+
 /// An automation write the model's `automation_update` call is waiting on.
 fn is_tool_question(pending: &Pending) -> bool {
     matches!(pending.local, Some(Local::AutoWrite { .. })) && !pending.request.is_null()
@@ -2799,7 +2806,7 @@ impl Hub {
         let Some((approval, pending)) = self
             .approvals
             .iter()
-            .filter(|(_, p)| p.chat == chat && !matches!(p.local, Some(Local::LaunchPair { .. })))
+            .filter(|(_, p)| p.chat == chat && !matches!(p.local, Some(Local::LaunchPair { .. })) && !typed_answer_refused(chat, p))
             .max_by_key(|(_, p)| p.seq)
         else {
             return false;
