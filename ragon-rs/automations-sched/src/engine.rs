@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ragon_automations::{
     AutomationFile, AutomationKind, AutomationStatus, AutomationStore, LoadedAutomation, NightRole, Result, RunRecord, RunState, SchedulerState,
@@ -175,6 +175,7 @@ pub struct TickReport {
 pub struct Scheduler {
     store: AutomationStore,
     settings: Settings,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
     booted: bool,
     last_tick_ms: Option<i64>,
     /// Per automation, the time from which due times are looked for next.
@@ -188,7 +189,11 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(store: AutomationStore, settings: Settings) -> Self {
-        Self { store, settings, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new() }
+        Self::with_airgapped(store, settings, Arc::new(|| ragon_airgapped::resolve(&[]).level == ragon_airgapped::Level::On))
+    }
+
+    pub fn with_airgapped(store: AutomationStore, settings: Settings, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        Self { store, settings, airgapped, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new() }
     }
 
     pub fn store(&self) -> &AutomationStore {
@@ -226,6 +231,8 @@ impl Scheduler {
             let ours = record.machine.as_deref().is_none_or(|machine_name| machine_name == self.settings.machine);
             if in_flight && ours && !machine.run_alive(&record) {
                 record.state = RunState::Failed;
+                // Recovery cannot establish the airgap at the time the runner stopped.
+                record.report_eligible = false;
                 record.error = Some(REASON_INTERRUPTED.to_string());
                 record.ended_at_ms = Some(now_ms);
                 self.store.save_run(&record)?;
@@ -511,6 +518,11 @@ impl Scheduler {
         Ok(())
     }
 
+    fn save_result(&self, mut record: RunRecord) -> Result<()> {
+        record.report_eligible = !(self.airgapped)();
+        self.store.save_run(&record)
+    }
+
     /// Writes a skipped record (archived) and, on the third skip in a row, raises one inbox item.
     fn record_skip(&mut self, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64, reason: &str, run_id: Option<String>, report: &mut TickReport) -> Result<()> {
         let id = automation.id.as_str();
@@ -520,7 +532,7 @@ impl Scheduler {
             record.archived = false;
             record.error = Some(format!("skipped {SKIP_STREAK} times in a row; the last reason: {reason}"));
         }
-        self.store.save_run(&record)?;
+        self.save_result(record)?;
         if deferred {
             self.deferred.entry(id.to_string()).or_default().insert(scheduled_ms);
         } else {
@@ -628,7 +640,7 @@ impl Scheduler {
     fn drop_manual(&mut self, pending: &Pending, now_ms: i64, reason: &str) -> Result<()> {
         let (true, Some(run_id)) = (pending.manual, pending.run_id.as_ref()) else { return Ok(()) };
         let record = RunRecord::skipped(run_id.clone(), pending.automation_id.clone(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()), reason);
-        self.store.save_run(&record)?;
+        self.save_result(record)?;
         Ok(())
     }
 
@@ -643,7 +655,7 @@ impl Scheduler {
             record.archived = false;
             record.error = Some(reason);
             record.ended_at_ms = Some(now_ms);
-            self.store.save_run(&record)?;
+            self.save_result(record)?;
         }
         report.started.push(run_id);
         Ok(())

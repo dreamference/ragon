@@ -85,17 +85,30 @@ pub fn ragon_program_with(
     PathBuf::from(ragon_name)
 }
 
+fn probe_airgapped(cmd: std::process::Command) -> bool {
+    match ragon_safegit::run_bounded(cmd, AIRGAPPED_PROBE_TIMEOUT, 64 * 1024) {
+        Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout)
+            .ok()
+            .and_then(|v| v.get("level").and_then(Value::as_str).map(|l| l != "off"))
+            .unwrap_or(true),
+        _ => true,
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn oversized_airgap_probe_cannot_authorize_delivery() {
+    // Whitespace is valid JSON padding. The ordinary parser would accept this report.
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", r#"printf '%70000s' ' '; printf '{"level":"off"}'"#]);
+    assert!(probe_airgapped(cmd));
+}
+
 impl Host for SystemHost {
     fn airgapped_on(&self, cwd: &Path) -> bool {
         let mut cmd = std::process::Command::new(ragon_program());
         cmd.args(["airgapped", "--json", "--cwd"]).arg(cwd);
-        match ragon_safegit::run(cmd, AIRGAPPED_PROBE_TIMEOUT) {
-            Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout)
-                .ok()
-                .and_then(|v| v.get("level").and_then(Value::as_str).map(|l| l != "off"))
-                .unwrap_or(true),
-            _ => true,
-        }
+        probe_airgapped(cmd)
     }
 
     fn now_ms(&self) -> i64 {
@@ -154,6 +167,7 @@ struct Ctx<'a> {
     input: &'a RunInput<'a>,
     host: &'a dyn Host,
     rec: RunRecord,
+    local_only: bool,
 }
 
 impl Ctx<'_> {
@@ -161,11 +175,25 @@ impl Ctx<'_> {
         let _ = self.input.store.save_run(&self.rec);
     }
 
+    fn save_result(&mut self) {
+        self.local_only |= self.host.airgapped_on(&self.input.project);
+        self.rec.report_eligible = !self.local_only;
+        if let Err(error) = self.input.store.save_run(&self.rec) {
+            self.local_only = true;
+            self.rec.report_eligible = false;
+            // Deletion during startup already has a skipped outcome and removes the store.
+            if self.rec.state != RunState::Skipped || !matches!(error, ragon_automations::AutomationError::NotFound(_)) {
+                self.rec.state = RunState::Failed;
+                self.rec.error = Some(format!("cannot save the run result: {error}"));
+            }
+        }
+    }
+
     fn end(mut self, state: RunState, error: Option<String>) -> RunRecord {
         self.rec.state = state;
         self.rec.error = error;
         self.rec.ended_at_ms = Some(self.host.now_ms());
-        self.save();
+        self.save_result();
         self.rec
     }
 
@@ -203,7 +231,7 @@ where
         now,
         input.machine.clone(),
     );
-    let mut ctx = Ctx { input, host, rec };
+    let mut ctx = Ctx { input, host, rec, local_only: false };
     // The id names a file and a folder: nothing runs under one the store would refuse, and
     // nothing runs that cannot leave a record.
     if let Err(e) = validate_automation_id(&input.run_id) {
@@ -251,6 +279,7 @@ where
     }
 
     let airgapped = ctx.host.airgapped_on(project);
+    ctx.local_only = airgapped;
     let mut client = match connect(project, airgapped) {
         Ok(c) => c,
         Err(e) => return ctx.fail(format!("could not start the app-server: {e}")),
@@ -510,7 +539,7 @@ fn wait_for_turn<T: Transport>(
                         // Q10: the run waits, as an interactive thread in that mode would.
                         waiting_for_approval = true;
                         ctx.rec.state = RunState::NeedsApproval;
-                        ctx.save();
+                        ctx.save_result();
                     }
                 } else {
                     let _ = client.respond_error(&id, -32601, "method not supported by the runner");

@@ -439,6 +439,7 @@ mod hardening {
     }
 
     /// D2: `systemctl --user` fails (no user bus): the benchmark gate must not answer "no benchmark".
+    #[cfg(target_os = "linux")]
     #[test]
     fn h5_benchmark_gate_with_a_broken_systemctl_is_not_silently_open() {
         let dir = TempDir::new().unwrap();
@@ -449,10 +450,38 @@ mod hardening {
         std::fs::create_dir_all(&night).unwrap();
         let reason = host::benchmark_reason_with(&night, dir.path(), &fake);
         assert_eq!(reason.as_deref(), Some(host::REASON_CANNOT_TELL));
+        std::fs::write(&fake, "#!/bin/sh\nprintf '%70000s' ' '\n").unwrap();
+        assert_eq!(host::benchmark_reason_with(&night, dir.path(), &fake).as_deref(), Some(host::REASON_CANNOT_TELL));
         // A systemctl that answers with no unit is no benchmark; one that lists a unit is.
         std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
         assert_eq!(host::benchmark_reason_with(&night, dir.path(), &fake), None);
         std::fs::write(&fake, "#!/bin/sh\necho 'ragon-swe-night.service loaded active running x'\n").unwrap();
         assert!(host::benchmark_reason_with(&night, dir.path(), &fake).is_some());
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn benchmark_without_locks_does_not_require_systemctl() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(host::benchmark_reason_with(dir.path(), dir.path(), &dir.path().join("missing")), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unreadable_or_oversized_lock_evidence_holds_dispatch() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("runner.lock");
+    let file = std::fs::File::create(&lock).unwrap();
+    file.set_len(4097).unwrap();
+    // SAFETY: this test owns the descriptor and keeps it open through the probe.
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let probe = || host::benchmark_reason_with(dir.path(), dir.path(), std::path::Path::new("true"));
+    assert_eq!(probe().as_deref(), Some(host::REASON_CANNOT_TELL));
+    drop(file);
+    std::fs::remove_file(&lock).unwrap();
+    symlink("missing", &lock).unwrap();
+    assert_eq!(probe().as_deref(), Some(host::REASON_CANNOT_TELL));
 }

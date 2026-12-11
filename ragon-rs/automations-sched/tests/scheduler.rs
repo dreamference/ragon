@@ -733,3 +733,22 @@ fn a_long_off_period_is_summarised_in_one_record() {
     assert!(records.len() <= ragon_automations_sched::engine::MAX_MISSED_RECORDS + 2, "{} records", records.len());
     assert!(records.iter().any(|record| record.error.as_deref().is_some_and(|text| text.contains("earlier times missed"))));
 }
+
+#[test]
+fn skipped_results_keep_the_completion_policy_after_restart() {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    let mut rig = rig(HOURLY);
+    let on = Arc::new(AtomicBool::new(true));
+    let probe = on.clone();
+    rig.scheduler = Scheduler::with_airgapped(rig.store.clone(), Settings::new("box-a", "UTC"),
+        Arc::new(move || probe.load(Ordering::SeqCst)));
+    rig.machine.benchmark = Some("busy".to_string());
+    rig.control.request_run("watch", "private-skip");
+    rig.tick(T0);
+    on.store(false, Ordering::SeqCst);
+    rig.control.request_run("watch", "public-skip");
+    rig.tick(T0 + MIN);
+    let reopened = AutomationStore::new(rig.store.codex_home());
+    assert!(!reopened.load_run("watch", "private-skip").unwrap().report_eligible);
+    assert!(reopened.load_run("watch", "public-skip").unwrap().report_eligible);
+}

@@ -211,6 +211,10 @@ fn automation(fx: &Fixture, kind: AutomationKind, prompt: &str, mode: RunMode) -
 }
 
 fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
+    go_with_host(fx, auto, stub, &FakeHost { airgapped }, wait)
+}
+
+fn go_with_host(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, host: &dyn Host, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
     let (transport, log) = spawn_stub(stub);
     let connected = Arc::new(Mutex::new(false));
     let flag = connected.clone();
@@ -224,7 +228,7 @@ fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: 
         limits: Limits::new(None, None),
         deadline_override: wait,
     };
-    let rec = run(&input, &FakeHost { airgapped }, |_cwd, air| {
+    let rec = run(&input, host, |_cwd, air| {
         *flag.lock().unwrap() = true;
         LAST_AIRGAPPED.with(|a| a.set(Some(air)));
         Ok(Client::new(transport))
@@ -764,4 +768,54 @@ fn resolve_run_keeps_scheduler_machine_and_refuses_corrupt_or_mismatched_records
         task_memory: None,
     };
     assert!(resolve_run(&fx.store, &corrupt_args, 1_800_000_000_000).is_err());
+}
+
+#[test]
+fn bridge_eligibility_is_saved_when_the_run_finishes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Switch {
+        on: AtomicBool,
+        at_completion: bool,
+    }
+    impl Host for Switch {
+        fn airgapped_on(&self, _: &Path) -> bool {
+            self.on.swap(self.at_completion, Ordering::SeqCst)
+        }
+        fn now_ms(&self) -> i64 { 1_800_000_000_000 }
+    }
+    for (at_start, at_completion, eligible) in [(false, true, false), (true, false, false), (false, false, true)] {
+        let fx = fixture();
+        let auto = automation(&fx, AutomationKind::Cron, "Check.", RunMode::Local);
+        let host = Switch { on: AtomicBool::new(at_start), at_completion };
+        let stub = Stub::new(Turn::Complete { text: "result", touch: false });
+        let (record, _, _) = go_with_host(&fx, &auto, stub, &host, None);
+        assert_eq!(record.state, RunState::Done);
+        let reopened = AutomationStore::new(&fx.codex_home);
+        assert_eq!(reopened.load_run(&auto.id, &record.run_id).unwrap().report_eligible, eligible);
+    }
+}
+
+#[test]
+fn failed_terminal_write_is_local_and_surfaces_the_failure() {
+    struct BlockReplacement(PathBuf);
+    impl Host for BlockReplacement {
+        fn airgapped_on(&self, _: &Path) -> bool {
+            if self.0.is_file() {
+                std::fs::remove_file(&self.0).unwrap();
+                std::fs::create_dir(&self.0).unwrap();
+            }
+            false
+        }
+        fn now_ms(&self) -> i64 { 1_800_000_000_000 }
+    }
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "Check.", RunMode::Local);
+    let host = BlockReplacement(fx.store.run_record_path(&auto.id, "run-1"));
+    let stub = Stub::new(Turn::Complete { text: "result", touch: false });
+    let (record, _, _) = go_with_host(&fx, &auto, stub, &host, None);
+    assert_eq!(record.state, RunState::Failed);
+    assert!(record.error.as_deref().unwrap().contains("cannot save the run result"));
+    assert!(!record.report_eligible);
+    let restarted = AutomationStore::new(&fx.codex_home);
+    assert!(restarted.list_runs(Some(&auto.id), None).unwrap().is_empty());
 }

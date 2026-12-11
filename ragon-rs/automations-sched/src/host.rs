@@ -66,26 +66,60 @@ pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
 
-/// Whether another process holds a lock on `path`, read from `/proc/locks` so that probing never
-/// takes the lock (a probe that did would make a real holder's `flock -n` fail for that instant).
-/// `None` when it cannot be told (not Linux, no such file).
+#[cfg(target_os = "linux")]
+fn bounded_lock_text(file: std::fs::File, limit: u64) -> std::io::Result<String> {
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(std::io::Error::other("lock information exceeds the size limit"));
+    }
+    Ok(text)
+}
+
+#[cfg(target_os = "linux")]
+fn lock_table() -> std::io::Result<String> {
+    bounded_lock_text(std::fs::File::open("/proc/locks")?, 4 * 1024 * 1024)
+}
+
+#[cfg(target_os = "linux")]
+fn locked_file(path: &Path, locks: &str) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("lock is not a regular file"));
+    }
+    let dev = meta.dev();
+    let key = format!("{:02x}:{:02x}:{}", libc::major(dev), libc::minor(dev), meta.ino());
+    Ok(locks.split_whitespace().any(|field| field.eq_ignore_ascii_case(&key)).then_some(file))
+}
+
+/// Whether another process holds the lock. The probe never takes it.
 #[cfg(target_os = "linux")]
 pub fn lock_held(path: &Path) -> Option<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).ok()?;
-    let (dev, inode) = (meta.dev(), meta.ino());
-    let key = format!("{:02x}:{:02x}:{inode}", libc::major(dev), libc::minor(dev));
-    let locks = std::fs::read_to_string("/proc/locks").ok()?;
-    Some(locks.lines().any(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        // `1: FLOCK  ADVISORY  WRITE 1234 00:2a:5678 0 EOF`; any lock on the file counts
-        fields.iter().any(|field| field.eq_ignore_ascii_case(&key))
-    }))
+    Some(locked_file(path, &lock_table().ok()?).ok()?.is_some())
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn lock_held(_path: &Path) -> Option<bool> {
     None
+}
+
+#[cfg(target_os = "linux")]
+fn local_benchmark_lock(night_dir: &Path, home: &Path) -> std::io::Result<Option<String>> {
+    let locks = lock_table()?;
+    let held = |path: &Path| match locked_file(path, &locks) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        result => result,
+    };
+    if let Some(file) = held(&night_dir.join("runner.lock"))? {
+        let holder = bounded_lock_text(file, 4096)?;
+        if holder.to_lowercase().contains(BENCHMARK_HOLDER) {
+            return Ok(Some(holder.trim().to_owned()));
+        }
+    }
+    Ok(held(&home.join(".ragon-gpu.lock"))?.map(|_| "the GPU lock is held".to_owned()))
 }
 
 /// Why a benchmark or GPU window holds this machine, or `None` (§4.5): the Night Shift runner lock
@@ -96,21 +130,19 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
 
 /// [`benchmark_reason`] with the `systemctl` program named (tests stand in for it).
 pub fn benchmark_reason_with(night_dir: &Path, home: &Path, systemctl: &Path) -> Option<String> {
-    let runner = night_dir.join("runner.lock");
     #[cfg(target_os = "linux")]
-    if std::fs::read_to_string("/proc/locks").is_err() {
-        return Some(REASON_CANNOT_TELL.to_string());
+    match local_benchmark_lock(night_dir, home) {
+        Ok(Some(reason)) => return Some(reason),
+        Err(_) => return Some(REASON_CANNOT_TELL.to_owned()),
+        Ok(None) => {}
     }
-    if lock_held(&runner) == Some(true) {
-        let holder = std::fs::read_to_string(&runner).unwrap_or_default();
-        if holder.to_lowercase().contains(BENCHMARK_HOLDER) {
-            return Some(holder.trim().to_string());
-        }
-    }
-    if lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
-        return Some("the GPU lock is held".to_string());
-    }
-    if !cfg!(target_os = "linux") {
+    #[cfg(not(target_os = "linux"))]
+    let _ = night_dir;
+    systemd_benchmark_reason(home, systemctl, cfg!(target_os = "linux"))
+}
+
+fn systemd_benchmark_reason(home: &Path, systemctl: &Path, linux: bool) -> Option<String> {
+    if !linux {
         return None;
     }
     let mut cmd = Command::new(systemctl);
@@ -124,7 +156,7 @@ pub fn benchmark_reason_with(night_dir: &Path, home: &Path, systemctl: &Path) ->
     }
     // Fail closed: when systemctl cannot answer (no user bus, not installed) the gate cannot tell
     // whether a `ragon-swe-*` unit runs, so it reports a hold and the run is retried at the next tick.
-    let listed = match cmd.output() {
+    let listed = match ragon_safegit::run_bounded(cmd, Duration::from_secs(5), 64 * 1024) {
         Ok(listed) => listed,
         // No systemctl on a machine that does not run systemd: no `ragon-swe-*` unit can exist. On one that
         // does (a thin PATH) the unit list is unknown, so that case holds.
@@ -574,4 +606,20 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
 #[cfg(not(unix))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
+}
+
+#[cfg(all(test, unix))]
+mod tests_systemd {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn non_linux_policy_does_not_invoke_systemctl() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("systemctl");
+        std::fs::write(&probe, "#!/bin/sh\ntouch \"$HOME/called\"\nexit 1\n").unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(systemd_benchmark_reason(dir.path(), &probe, false), None);
+        assert!(!dir.path().join("called").exists());
+    }
 }

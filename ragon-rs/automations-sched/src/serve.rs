@@ -39,17 +39,13 @@ impl Handle {
 /// Starts the loop on the current tokio runtime.
 pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> Handle {
     let handle = Handle::default();
-    spawn_with_handle(codex_home, settings, machine, handle.clone(), None);
+    spawn_with_handle(Scheduler::new(AutomationStore::new(codex_home), settings), machine, handle.clone());
     handle
 }
 
-/// Runs at the start of every tick (the API's hold on the results of an airgapped period).
-type TickHook = Arc<dyn Fn() + Send + Sync>;
-
-fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle, hook: Option<TickHook>) {
-    let store = AutomationStore::new(codex_home);
-    let lock_path = store.sidecars_root().join(".scheduler.lock");
-    let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
+fn spawn_with_handle(scheduler: Scheduler, machine: HostMachine, handle: Handle) {
+    let lock_path = scheduler.store().sidecars_root().join(".scheduler.lock");
+    let inner = Arc::new(Mutex::new((scheduler, machine)));
     let task = handle;
     tokio::spawn(async move {
         // Held for the life of the loop; a second loop on the same store waits for it.
@@ -66,14 +62,11 @@ fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachi
                 }
             }
             let now = now_ms();
-            let (state, control, hook) = (inner.clone(), task.control.clone(), hook.clone());
+            let (state, control) = (inner.clone(), task.control.clone());
             let wake_at = tokio::task::spawn_blocking(move || {
                 // A panic in an earlier tick poisons the lock; the loop goes on with what it holds.
                 let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let (scheduler, machine) = &mut *guard;
-                if let Some(hook) = hook.as_ref() {
-                    hook();
-                }
                 match scheduler.tick(machine, &control, now) {
                     Ok(report) => report.next_wake_ms,
                     Err(err) => {
@@ -118,7 +111,7 @@ pub fn start_with_runner(
 pub struct PreparedScheduler {
     codex_home: PathBuf,
     home: PathBuf,
-    settings: Settings,
+    scheduler: Scheduler,
     handle: Handle,
     api: Arc<crate::api::Api>,
 }
@@ -133,11 +126,7 @@ impl PreparedScheduler {
     }
 
     fn start(self, machine: HostMachine) -> Handle {
-        let api = self.api.clone();
-        let hook: TickHook = Arc::new(move || {
-            api.hold_airgapped_results();
-        });
-        spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone(), Some(hook));
+        spawn_with_handle(self.scheduler, machine, self.handle.clone());
         self.api.set_dispatch_available(true);
         self.handle
     }
@@ -153,15 +142,17 @@ pub fn prepare(
     let waker = handle.clone();
     let machine = crate::host::machine_name(&home);
     let settings = Settings::new(machine.clone(), crate::host::local_timezone());
+    let store = AutomationStore::new(codex_home.clone());
+    let scheduler = Scheduler::with_airgapped(store.clone(), settings, airgapped.clone());
     let api = Arc::new(crate::api::Api::new(
-        AutomationStore::new(codex_home.clone()),
+        store,
         machine,
         handle.control.clone(),
         Arc::new(move || waker.wake()),
         airgapped,
     ));
     api.set_dispatch_available(false);
-    (PreparedScheduler { codex_home, home, settings, handle, api: api.clone() }, api)
+    (PreparedScheduler { codex_home, home, scheduler, handle, api: api.clone() }, api)
 }
 
 /// Runs the client scheduler until the service manager stops the process or the user presses Ctrl-C.

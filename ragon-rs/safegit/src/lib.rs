@@ -234,15 +234,32 @@ pub fn command(dir: &Path, args: &[&str]) -> Command {
 
 /// Runs `cmd` to completion, killing it when `timeout` passes. stdin is closed unless the caller
 /// piped it (then the caller should use `spawn`); stdout and stderr are collected.
-pub fn run(mut cmd: Command, timeout: Duration) -> std::io::Result<Output> {
+pub fn run(cmd: Command, timeout: Duration) -> std::io::Result<Output> {
+    collect_output(cmd, timeout, None)
+}
+
+/// Runs a local policy probe. A read error or excess output on either pipe invalidates its answer.
+pub fn run_bounded(cmd: Command, timeout: Duration, limit: usize) -> std::io::Result<Output> {
+    collect_output(cmd, timeout, Some(limit))
+}
+
+fn collect_output(mut cmd: Command, timeout: Duration, limit: Option<usize>) -> std::io::Result<Output> {
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut buf);
+                match limit {
+                    Some(max) => {
+                        pipe.take((max as u64).saturating_add(1)).read_to_end(&mut buf)?;
+                        if buf.len() > max {
+                            return Err(std::io::Error::other("policy probe output exceeds limit"));
+                        }
+                    }
+                    None => { let _ = pipe.read_to_end(&mut buf); }
+                }
             }
-            buf
+            Ok(buf)
         })
     };
     let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
@@ -260,7 +277,12 @@ pub fn run(mut cmd: Command, timeout: Duration) -> std::io::Result<Output> {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    Ok(Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+    let collect = |thread: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| match thread.join() {
+        Ok(result) => result,
+        Err(_) if limit.is_none() => Ok(Vec::new()),
+        Err(_) => Err(std::io::Error::other("policy probe output reader failed")),
+    };
+    Ok(Output { status, stdout: collect(out)?, stderr: collect(err)? })
 }
 
 /// `git -C dir args…`, hardened, with the default timeout.

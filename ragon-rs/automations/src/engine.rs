@@ -1939,18 +1939,8 @@ struct FileLock {
 
 impl AutomationStore {
     fn acquire_lock(&self) -> Result<FileLock> {
-        let lock_path = self.lock_path();
-        if let Some(parent) = lock_path.parent() {
-            create_private_dir_all(parent)?;
-        }
-        let mut open = OpenOptions::new();
-        open.create(true).read(true).write(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            open.mode(0o600);
-        }
-        let file = open.open(&lock_path)?;
+        create_private_dir_all(self.codex_home())?;
+        let file = crate::result_store::lock_file(self)?;
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
@@ -2384,12 +2374,7 @@ pub(crate) fn store_save_run(store: &AutomationStore, record: &RunRecord) -> Res
             record.automation_id
         )));
     }
-    let bytes =
-        serde_json::to_vec_pretty(record).map_err(|e| AutomationError::Json(e.to_string()))?;
-    atomic_write(
-        &store.run_record_path(&record.automation_id, &record.run_id),
-        &bytes,
-    )
+    crate::result_store::write_run(store, record)
 }
 
 /// True when a stored run record names the folder and file it was found in,
@@ -2408,13 +2393,13 @@ pub(crate) fn store_load_run(
 ) -> Result<RunRecord> {
     validate_automation_id(automation_id)?;
     validate_automation_id(run_id)?;
-    let path = store.run_record_path(automation_id, run_id);
-    if !path.is_file() {
-        return Err(AutomationError::NotFound(format!(
+    let bytes = match crate::result_store::read_run(store, automation_id, run_id) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AutomationError::NotFound(format!(
             "run '{run_id}' for automation '{automation_id}'"
-        )));
-    }
-    let bytes = fs::read(&path)?;
+        ))),
+        Err(e) => return Err(e.into()),
+    };
     let rec: RunRecord =
         serde_json::from_slice(&bytes).map_err(|e| AutomationError::Json(e.to_string()))?;
     if !run_record_matches(&rec, automation_id, run_id) {
@@ -2430,24 +2415,24 @@ pub(crate) fn store_find_run(store: &AutomationStore, run_id: &str) -> Result<Ru
     let root = store.sidecars_root();
     if root.is_dir() {
         let mut ids = Vec::new();
-        for entry in fs::read_dir(&root)? {
+        for (index, entry) in fs::read_dir(root)?.enumerate() {
+            if index == crate::result_store::SCAN_ENTRIES {
+                return Err(AutomationError::Io("run lookup entry limit".into()));
+            }
             let entry = entry?;
-            if entry.path().is_dir()
-                && let Some(name) = entry.file_name().to_str()
+            if entry.file_type()?.is_dir()
+                && let Ok(id) = entry.file_name().into_string()
+                && validate_automation_id(&id).is_ok()
             {
-                ids.push(name.to_owned());
+                ids.push(id);
             }
         }
         ids.sort();
         for id in ids {
-            let candidate = store.run_record_path(&id, run_id);
-            if candidate.is_file() {
-                let bytes = fs::read(&candidate)?;
-                let rec: RunRecord = serde_json::from_slice(&bytes)
-                    .map_err(|e| AutomationError::Json(e.to_string()))?;
-                if run_record_matches(&rec, &id, run_id) {
-                    return Ok(rec);
-                }
+            match store_load_run(store, &id, run_id) {
+                Ok(record) => return Ok(record),
+                Err(AutomationError::NotFound(_)) => continue,
+                Err(err) => return Err(err),
             }
         }
     }
