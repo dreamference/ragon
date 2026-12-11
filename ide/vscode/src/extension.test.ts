@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { RpcClient } from "../../../desktop/ui/src/rpc";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FakeWebview, FakeWebviewView, env, messages, answerWith, registered, reset, Uri } from "../test/mocks/vscode";
 import { activate, deactivate, OPEN_TAB_COMMAND, TAB_VIEW_TYPE, VIEW_ID } from "./extension";
@@ -79,7 +81,7 @@ test("the manifest's titles are the strings module's", () => {
 });
 
 function isolated() {
-  return { env: { PATH: "", HOME: "" }, executableSetting: () => undefined,
+  return { platform: "linux" as const, findRagon: vi.fn(() => null), env: { PATH: "", HOME: "" }, executableSetting: () => undefined,
     dirExists: () => false, spawnServer: vi.fn(() => { throw new Error("unexpected child"); }) };
 }
 
@@ -121,6 +123,8 @@ test.each([false, true])("container request and applied diff cross the session t
   const patch = "@@ -1 +1 @@\n-before\n+after\n";
   try {
     fs.writeFileSync(file, "before\n", { flag: "wx" });
+    const decoy = join(dir, "decoy");
+    fs.mkdirSync(join(decoy, "ragon"), { recursive: true });
     const binary = join(dir, "ragon");
     fs.writeFileSync(binary, [
       `#!${process.execPath}`,
@@ -131,7 +135,9 @@ test.each([false, true])("container request and applied diff cross the session t
       '  const f = JSON.parse(line);',
       '  if (f.method === "initialize") { send({id:f.id,result:{userAgent:"fixture"}}); return; }',
       '  if (f.method === "initialized") { ready = true; return; }',
-      '  if (!ready || f.method !== "turn/start") return;',
+      '  if (!ready) return;',
+      '  if (f.method === "thread/start") { send({id:f.id,result:{thread:{id:"fixture-thread"}}}); return; }',
+      '  if (f.method !== "turn/start" || f.params.threadId !== "fixture-thread" || f.params.input[0].text !== "update note") return;',
       '  if (fs.readFileSync("note.txt","utf8") !== "before\\n") process.exit(1);',
       '  fs.writeFileSync("note.txt", "after\\n");',
       '  send({id:f.id,result:{turn:{id:"t"}}});',
@@ -141,26 +147,38 @@ test.each([false, true])("container request and applied diff cross the session t
     env.remoteName = "dev-container";
     const { appServer, findRagon } = await import("./node");
     const spawnServer = vi.fn(appServer);
-    activate(context, { env: { PATH: dir, HOME: dir }, platform: "linux", findRagon, spawnServer, restart: null,
+    activate(context, { env: { PATH: [decoy, dir].join(":"), HOME: dir }, platform: "linux", findRagon, spawnServer, restart: null,
       executableSetting: () => undefined, workspaceFolder: () => dir, airgappedOn: async () => false });
     const surface = openSurface(tab);
     const webview = surface.webview;
-    const host = async (id: number, message: unknown) => {
-      webview.receive({ ragonRequest: id, message });
-      await vi.waitFor(() => expect(webview.posted).toContainEqual(expect.objectContaining({ ragonReply: id, result: expect.anything() })), { timeout: 3000 });
+    const listeners: Array<(event: { data: unknown }) => void> = [];
+    const window = {
+      addEventListener(_type: string, handler: typeof listeners[number]) { listeners.push(handler); },
+      electronBridge: undefined as unknown as { sendMessageFromView(message: unknown): Promise<void> },
     };
-    const send = async (id: number, message: unknown) => {
-      webview.receive({ ragonRequest: id, message: { type: "work/send", message } });
-      await vi.waitFor(() => expect(webview.posted).toContainEqual({ ragonReply: id, result: null }));
+    runInNewContext(readFileSync(new URL("../media/preload.js", import.meta.url), "utf8"), {
+      window, acquireVsCodeApi: () => ({ postMessage: (frame: unknown) => webview.receive(frame) }),
+    });
+    const bridge = window.electronBridge;
+    const rpc = new RpcClient({ send: message => bridge.sendMessageFromView({ type: "work/send", message }) });
+    const completed = vi.fn();
+    rpc.onNotification = completed;
+    const post = webview.postMessage.bind(webview);
+    webview.postMessage = async (frame: unknown) => {
+      for (const listener of listeners) listener({ data: frame });
+      const event = frame as { channel?: string; payload?: unknown };
+      if (event.channel === "work://message") rpc.receive(event.payload);
+      return post(frame);
     };
-    await host(1, { type: "work/start" });
+    await bridge.sendMessageFromView({ type: "work/start" });
     expect(spawnServer.mock.calls[0][0].path).toBe(binary);
-    await send(2, { id: 11, method: "initialize", params: { clientInfo: { name: "ragon_vscode", version: "1" } } });
-    await vi.waitFor(() => expect(webview.posted).toContainEqual({channel:"work://message",payload:{id:11,result:{userAgent:"fixture"}}}));
-    await send(3, { method: "initialized" });
-    await send(4, { id: 12, method: "turn/start", params: { threadId: "thread", input: [{type:"text",text:"update note"}] } });
-    await vi.waitFor(() => expect(webview.posted).toContainEqual({channel:"work://message",payload:{method:"item/completed",
-      params:{item:{type:"fileChange",changes:[{path:"note.txt",kind:{type:"update"},diff:patch}]}}}}));
+    await rpc.request("initialize", { clientInfo: { name: "ragon_vscode", version: "1", title: null }, capabilities: null });
+    await rpc.initialized();
+    const { thread } = await rpc.request("thread/start", {});
+    await rpc.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: "update note", text_elements: [] }] });
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledWith({ method: "item/completed", params: {
+      item: { type: "fileChange", changes: [{ path: "note.txt", kind: { type: "update" }, diff: patch }] },
+    } }));
     expect(fs.readFileSync(file, "utf8")).toBe("after\n");
     surface.dispose();
   } finally {
