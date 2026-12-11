@@ -14,6 +14,19 @@ class ContextChipTest {
         assertEquals("a.kt · selection of 3 lines · 2 tabs", ContextChip.describe(ctx))
     }
 
+    @Test fun labelDisplaysTheFilenameLiterally() {
+        val label = ContextChip.newLabel()
+        val filename = "<html><b>context</b>"
+        label.text = filename
+        assertEquals(filename, label.text)
+        assertNull(label.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey))
+    }
+
+    @Test fun exclusiveEndAtStartOfNextLineCountsOneLine() {
+        val active = ActiveFile(file("a.kt"), Range(pos(2, 0), pos(3, 0)), "x\n")
+        assertEquals("a.kt · selection of 1 line", ContextChip.describe(IdeContext(active)))
+    }
+
     @Test fun anEmptySelectionAndOneTabReadSingular() {
         val active = ActiveFile(file("a.kt"), Range(pos(1, 1), pos(1, 1)), "")
         assertEquals("a.kt · 1 tab", ContextChip.describe(IdeContext(active, listOf(file("a.kt")))))

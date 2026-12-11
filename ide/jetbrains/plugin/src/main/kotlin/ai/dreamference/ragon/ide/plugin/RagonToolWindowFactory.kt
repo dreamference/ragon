@@ -1,5 +1,6 @@
 package ai.dreamference.ragon.ide.plugin
 
+import ai.dreamference.ragon.ide.ContextChip
 import ai.dreamference.ragon.ide.FoundVia
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
@@ -42,7 +43,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private var link: String? = null
     // The context chip: what the next message will carry, with its toggle (spec §4.1). The composer itself comes with IX4c.
     private val chip = JCheckBox("Editor context", service.contextEnabled)
-    private val chipText = JBLabel()
+    private val chipText = ContextChip.newLabel()
     private val refresh = javax.swing.Timer(2000) { refreshChip() }
 
     init {

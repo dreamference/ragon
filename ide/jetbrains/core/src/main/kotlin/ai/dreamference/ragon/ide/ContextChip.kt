@@ -1,5 +1,7 @@
 package ai.dreamference.ragon.ide
 
+import javax.swing.JLabel
+
 /**
  * The composer's context chip (spec §4.1): one line naming the active file, the selection and the
  * tab count, with a toggle; off sends plain text. Pure, so the wording is tested without an IDE.
@@ -7,6 +9,8 @@ package ai.dreamference.ragon.ide
 data class ContextChip(val enabled: Boolean, val text: String) {
     companion object {
         const val EMPTY = "No editor context"
+
+        fun newLabel() = JLabel().apply { putClientProperty("html.disable", true) }
 
         fun of(context: IdeContext?, enabled: Boolean): ContextChip = ContextChip(enabled, describe(context))
 
@@ -17,8 +21,13 @@ data class ContextChip(val enabled: Boolean, val text: String) {
                 parts.add(active.descriptor.label)
                 val ranges = (if (active.selections.isEmpty()) listOf(active.selection) else active.selections).filter { !it.isEmpty }
                 if (ranges.isNotEmpty()) {
-                    val lines = ranges.sumOf { it.end.line - it.start.line + 1 }
-                    parts.add(if (ranges.size == 1) "selection of $lines ${plural(lines, "line")}" else "${ranges.size} selections")
+                    val selection = ranges.singleOrNull()
+                    if (selection == null) {
+                        parts.add("${ranges.size} selections")
+                    } else {
+                        val lines = selection.end.line - selection.start.line + if (selection.end.character == 0) 0 else 1
+                        parts.add("selection of $lines ${plural(lines, "line")}")
+                    }
                 }
             }
             val tabs = context.openTabs.size
