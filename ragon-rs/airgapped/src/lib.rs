@@ -741,6 +741,11 @@ fn bridge_dir() -> Option<PathBuf> {
     runtime_dir().or_else(codex_home)
 }
 
+/// The folder [`bridge_thread`] reads its marks from, for a reader that is given the folder.
+pub fn bridge_marks_dir() -> Option<PathBuf> {
+    bridge_dir()
+}
+
 /// Whether `id` may name a bridge mark: a thread id, letters, digits, `-` and `_`.
 fn bridge_name(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
