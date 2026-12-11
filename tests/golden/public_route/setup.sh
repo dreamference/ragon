@@ -60,7 +60,7 @@ if ! id -u "$user" >/dev/null 2>&1; then
     useradd --system --create-home --home-dir /var/lib/ragon-tunnel --shell /usr/sbin/nologin "$user"
 fi
 before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
-publish "$stage"/haproxy.cfg "$cfg" 0644
+publish "$stage"/haproxy.cfg "$cfg" 0600
 systemctl enable haproxy
 if ! systemctl restart haproxy; then
     restore cfg "$cfg"
