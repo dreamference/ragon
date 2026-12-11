@@ -220,6 +220,7 @@
 
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
+/ragon-rs/chat/tests/group_suite/mod.rs           @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers
 /ragon-rs/src/chat.rs                            @dreamference/messengers
 /ragon-rs/src/signal.rs                          @dreamference/messengers
