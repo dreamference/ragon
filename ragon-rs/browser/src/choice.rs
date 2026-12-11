@@ -35,6 +35,12 @@ pub struct Situation {
 }
 
 impl Situation {
+    /// Whether the chooser could hand this session the user's own browser at all: a person is
+    /// there, there is a screen for the consent dialog, the session is not air-gapped and the
+    /// setting is not `clean`. Anything else is left to `choose_runtime`'s own fallbacks.
+    pub const fn may_use_users_browser(&self) -> bool {
+        self.attended && self.screen && !self.airgapped && !matches!(self.setting, BrowserSetting::Clean)
+    }
     /// Reads the live session: the turn channel, the screen and the setting in `policy.toml`.
     pub fn from_env(
         var: impl Fn(&str) -> Option<OsString>,
