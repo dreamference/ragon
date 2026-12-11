@@ -244,8 +244,10 @@ try {
     $Run = $Worker.BeginInvoke()
     try {
         if (-not $Ready.Wait(10000)) { throw "fixture failed to acquire mutex" }
-        $Hooks.DistroPresent = { throw "registration inspected while another installer owns the mutex" }
+        $script:RegistrationReads = 0
+        $Hooks.DistroPresent = { $script:RegistrationReads++; throw "unexpected registration read" }
         Throws "second installer stops before dispatch" { Invoke-WslImport $Tar $Dir $FreshCfg 8 $Tools $Hooks $TarSha } "another .*install"
+        Check "contended install never reads registration" $script:RegistrationReads 0
         Check "contended install writes nothing" (Test-Path -LiteralPath $FreshCfg) $false
     } finally {
         $Release.Set(); $Worker.EndInvoke($Run); $Worker.Dispose(); $Release.Dispose(); $Ready.Dispose()
