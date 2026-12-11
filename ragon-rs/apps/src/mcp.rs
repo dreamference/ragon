@@ -1314,22 +1314,49 @@ mod tests {
         assert!(!attributes_are_link(0));
     }
 
+    /// A link target the attacker made look like the file the name showed: same length, same mtime.
+    fn lookalike_target(folder: &Path, name: &str, tag: &str) -> PathBuf {
+        let outside = work_folder(tag);
+        let target = outside.join("secret.txt");
+        let original = folder.join(name);
+        let length = std::fs::metadata(&original).expect("meta").len() as usize;
+        std::fs::write(&target, vec![b's'; length]).expect("secret");
+        let modified = std::fs::metadata(&original).and_then(|m| m.modified()).expect("mtime");
+        std::fs::File::options().write(true).open(&target).expect("open").set_modified(modified).expect("set mtime");
+        target
+    }
+
+    #[test]
+    fn the_link_target_in_the_swap_tests_matches_the_name_in_length_and_mtime() {
+        let (_, folder) = sender("lookalike");
+        let target = lookalike_target(&folder, "letter.pdf", "lookalike-outside");
+        let (a, b) = (std::fs::metadata(folder.join("letter.pdf")).unwrap(), std::fs::metadata(&target).unwrap());
+        assert_eq!(a.len(), b.len());
+        assert_eq!(a.modified().unwrap(), b.modified().unwrap());
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_open_refuses_a_link_swapped_in_after_the_check() {
         use std::os::windows::fs::symlink_file;
-        let (_, folder) = sender("winswap");
-        let outside = work_folder("winswap-outside");
-        std::fs::write(outside.join("secret.txt"), b"secret").expect("secret");
-        let swap = |target: &Path| {
-            std::fs::remove_file(target).expect("remove");
-            if symlink_file(outside.join("secret.txt"), target).is_err() {
-                eprintln!("skipped: no symlink privilege");
-                std::fs::write(target, b"x").expect("plain");
+        let (stub, folder) = sender("winswap");
+        // The folder is canonical, as production passes it: the pre-swap checks must succeed.
+        let folder = folder.canonicalize().expect("canonical folder");
+        let target = lookalike_target(&folder, "letter.pdf", "winswap-outside");
+        let linked = std::cell::Cell::new(false);
+        let swap = |name: &Path| {
+            std::fs::remove_file(name).expect("remove");
+            if symlink_file(&target, name).is_ok() {
+                linked.set(true);
             }
         };
         let refused = sendable_file_between(&folder, "letter.pdf", 1 << 20, &swap);
-        assert!(refused.is_err() || refused.as_ref().is_ok_and(|(_, b)| b != b"secret"), "{refused:?}");
+        if !linked.get() {
+            eprintln!("skipped: no symlink privilege");
+            return;
+        }
+        assert!(refused.is_err(), "a swapped-in link was read: {refused:?}");
+        assert!(stub.posted.borrow().is_empty());
     }
 
     #[cfg(unix)]
@@ -1345,9 +1372,10 @@ mod tests {
         symlink(outside.join("secret.txt"), folder.join("l.txt")).expect("link");
         assert!(options.open(folder.join("l.txt")).is_err());
         // The name is swapped for a link after the checks: nothing of the target is returned.
+        let lookalike = lookalike_target(&folder, "letter.pdf", "swap-lookalike");
         let swap = |target: &Path| {
             std::fs::remove_file(target).expect("remove");
-            symlink(outside.join("secret.txt"), target).expect("swap");
+            symlink(&lookalike, target).expect("swap");
         };
         let refused = sendable_file_between(&folder, "letter.pdf", 1 << 20, &swap);
         assert!(refused.is_err(), "{refused:?}");
