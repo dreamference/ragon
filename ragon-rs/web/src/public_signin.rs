@@ -291,7 +291,7 @@ impl Drop for Batch<'_> {
     fn drop(&mut self) {
         let back: Vec<Tokens> = self.held.drain(..).filter(|(_, done)| !done).map(|(t, _)| t).collect();
         if !back.is_empty() {
-            lock(self.store).requeue(back);
+            lock(self.store).retry_revocations(back);
         }
     }
 }
@@ -354,11 +354,12 @@ impl Service {
         if now < *lock(&self.revoke_not_before) {
             return;
         }
-        let mut batch = Batch { store: &self.store, held: lock(&self.store).take_revocations().into_iter().map(|t| (t, false)).collect() };
+        let mut batch = Batch { store: &self.store, held: lock(&self.store).begin_revocations().into_iter().map(|t| (t, false)).collect() };
         for i in 0..batch.held.len() {
             let tokens = batch.held[i].0.clone();
             if self.accounts.revoke(tokens).await {
                 batch.held[i].1 = true;
+                lock(&self.store).confirm_revocation();
             } else {
                 *lock(&self.revoke_not_before) = self.now().saturating_add(REVOKE_RETRY_SECS);
                 break;
