@@ -580,7 +580,8 @@ def test_the_primary_down_with_nothing_cached_is_401_authentication_server_unrea
 def test_a_primary_that_answers_a_refusal_is_not_a_primary_that_is_down(tmp_path):
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
-            c.nodes["P"]["gate"].placement.reports["S"] = (time.time() + 1e6, None)  # S looks down
+            peer = c.nodes["P"]["gate"].placement.config().peers["S"]
+            peer.status = (time.time() + 1e6, None)  # S looks down
             c.nodes["P"]["gate"].placement.sessions = 5  # and the primary is full
             answer = await refused_at(c.nodes["S"], ALICE)
             return answer, c.frames("S")

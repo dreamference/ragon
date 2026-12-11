@@ -32,6 +32,7 @@ from dreamference.node.node_placement import NodePlacement
 from dreamference.node.node_placement_error import PlacementRefusedError
 from dreamference.node.node_placement_plan import Provision
 from dreamference.node.node_placement_record import NodeRecord
+from dreamference.vllm_server import model_gate_io
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_auth import MODELS_FILE, ModelGateAuth
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
@@ -458,7 +459,7 @@ def test_an_interrupted_switch_leaves_old_routing_with_old_trust_for_a_reader(
     NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
     old = ca_pem(tmp_path)
     reader = mgp.GatePlacement(str(gate))
-    real = ModelGateTls.write_private
+    real = model_gate_io.write_private
 
     def interrupted(path, data):
         if path.name == mgp.PLACEMENT_FILE:
@@ -468,7 +469,7 @@ def test_an_interrupted_switch_leaves_old_routing_with_old_trust_for_a_reader(
             raise KeyboardInterrupt
         real(path, data)
 
-    monkeypatch.setattr(ModelGateTls, "write_private", staticmethod(interrupted))
+    monkeypatch.setattr(model_gate_io, "write_private", interrupted)
     with pytest.raises(KeyboardInterrupt):
         NodePlacement.provision(
             Provision("a", "primary", others=[bad(tmp_path, ca_pem=ca_pem(tmp_path, "new"))]), gate
@@ -576,7 +577,8 @@ def test_every_validated_address_is_kept_in_order_without_repeats(monkeypatch):
     got = dial("spark", [(LINK, 2), PRIVATE, PRIVATE], monkeypatch)
     assert got == [f"{LINK}%2", PRIVATE]
     many = [".".join(["10", "0", "1", str(i)]) for i in range(40)]
-    assert len(dial("spark", many, monkeypatch)) == mgp.MAX_DIAL_ADDRESSES
+    with pytest.raises(OSError):
+        dial("spark", many, monkeypatch)
 
 
 def test_the_connection_falls_back_to_the_next_validated_address(monkeypatch):
@@ -725,3 +727,266 @@ def test_pruning_never_follows_a_symlink(tmp_path):
     age_link = mgp_grace() + 10
     NodePlacement.prune(root, set(), now=time.time() + age_link)
     assert not link.exists() and (outside / "keep.txt").read_text() == "x"
+
+
+@pytest.mark.parametrize("role", [mgp.PRIMARY, mgp.SECONDARY])
+@pytest.mark.parametrize("retirement", ["age", "count"])
+def test_snapshot_keeps_only_its_original_trust_after_pruning(tmp_path, role, retirement):
+    gate = tmp_path / "gate"
+    original = bad(tmp_path)
+    path = NodePlacement.provision(Provision("a", role, others=[original]), gate)
+    doc = json.loads(path.read_bytes())
+    entry = doc["peers"][0] if role == mgp.PRIMARY else doc["primary"]
+    # Model the gate's bind mount with a real, reachable path for both implementations.
+    ca = gate / entry["ca_file"].removeprefix("/ragon-gate/")
+    entry["ca_file"] = str(ca)
+    path.write_text(json.dumps(doc))
+    reader = mgp.GatePlacement(str(gate))
+    snapshot = reader.config()
+    target = snapshot.peers["b"].target if role == mgp.PRIMARY else snapshot.primary
+    old_root = ssl.PEM_cert_to_DER_cert(original.ca_pem.decode())
+    assert target.context().get_ca_certs(binary_form=True) == [old_root]
+    replacements = 12 if retirement == "count" else 2
+    if retirement == "age":
+        age(ca.parent, mgp_grace() + 60)
+    rotated = ca_pem(tmp_path, "rotated")
+    for _ in range(replacements):
+        NodePlacement.provision(Provision("a", role, others=[bad(tmp_path, ca_pem=rotated)]), gate)
+    assert not ca.exists()
+    assert target.context().get_ca_certs(binary_form=True) == [old_root]
+    current = reader.config()
+    fresh = current.peers["b"].target if role == mgp.PRIMARY else current.primary
+    assert fresh.context().get_ca_certs(binary_form=True) == [
+        ssl.PEM_cert_to_DER_cert(rotated.decode())
+    ]
+
+
+def test_gate_refuses_a_snapshot_with_missing_trust(tmp_path):
+    gate = tmp_path / "gate"
+    path = NodePlacement.provision(Provision("a", mgp.PRIMARY, others=[bad(tmp_path)]), gate)
+    ca = json.loads(path.read_bytes())["peers"][0]["ca_file"]
+    (gate / ca.removeprefix("/ragon-gate/")).unlink()
+    placement = mgp.GatePlacement(str(gate))
+    assert placement.config() is None and placement.unusable
+
+
+def test_oversized_placement_is_unusable_for_gate_and_audit(tmp_path):
+    path = NodePlacement.provision(Provision("a", mgp.PRIMARY, others=[bad(tmp_path)]), tmp_path)
+    assert NodePlacement.destinations(tmp_path)
+    with path.open("ab") as output:
+        output.write(b" " * (1 << 20))
+    assert NodePlacement.destinations(tmp_path) == []
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.config() is None and placement.unusable
+
+
+def test_oversized_model_table_gives_no_hint(tmp_path):
+    (tmp_path / MODELS_FILE).write_text('{"u":"m"}' + " " * (1 << 20))
+    assert auth(tmp_path).account_model({"name": "u"}) is None
+
+
+def test_node_response_over_limit_is_refused_even_when_split_into_pieces():
+    async def read():
+        source = asyncio.StreamReader()
+        source.feed_data(b" " * mgp.ANSWER_LIMIT)
+        source.feed_data(b"x")
+        source.feed_eof()
+        await mgp.GatePlacement.read_all(source)
+
+    with pytest.raises(OSError):
+        asyncio.run(read())
+
+
+def test_provision_refuses_a_link_in_place_of_the_generation_root(tmp_path):
+    gate = tmp_path / "gate"
+    gate.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (gate / "placement").symlink_to(outside, target_is_directory=True)
+    with pytest.raises((PlacementRefusedError, OSError)):
+        NodePlacement.provision(Provision("a", mgp.PRIMARY, others=[bad(tmp_path)]), gate)
+    assert list(outside.iterdir()) == []
+    assert not (gate / mgp.PLACEMENT_FILE).exists()
+
+
+def test_a_policy_or_protocol_refusal_never_enables_primary_down_fallback(tmp_path, monkeypatch):
+    placement = mgp.GatePlacement(str(tmp_path))
+    config = mgp.Config("b", mgp.SECONDARY, primary=mgp.Target("a", "primary.local", 1, "ca", "a"))
+
+    async def refused(*args):
+        raise OSError("unusable answer")
+
+    monkeypatch.setattr(placement, "call", refused)
+    assert asyncio.run(placement.ask_primary(config, "bearer", {})).kind == mgp.REFUSE
+
+
+def test_a_tls_refusal_is_final_even_with_other_validated_addresses(monkeypatch):
+    calls = []
+
+    async def addresses(*args):
+        return [PRIVATE, OVERLAY]
+
+    async def refuse(address, port, **kwargs):
+        calls.append(address)
+        raise ssl.SSLCertVerificationError("untrusted")
+
+    monkeypatch.setattr(mgp.GatePlacement, "dial_addresses", addresses)
+    monkeypatch.setattr(asyncio, "open_connection", refuse)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        asyncio.run(mgp.GatePlacement.open_connection("node.local", 1))
+    assert calls == [PRIVATE]
+
+
+@pytest.mark.parametrize("models", [False, {}, [7]])
+def test_a_malformed_model_restriction_cannot_select_a_node(models):
+    report = mgp.GatePlacement.read_report({"sessions": 0, "capacity": 1, "models": models})
+    node = mgp.View("b", False, True, True, 0, report["models"])
+    assert mgp.Rule.choose(None, [node], "m") is None
+
+
+@pytest.mark.parametrize("field", ["sessions", "capacity"])
+def test_a_status_count_outside_the_supported_range_is_unknown(field):
+    assert mgp.GatePlacement.read_report({"sessions": 1, "capacity": 1, field: 1 << 1000}) is None
+
+
+def test_status_is_sampled_again_when_a_snapshot_replaces_a_peer(tmp_path, monkeypatch):
+    placement = mgp.GatePlacement(str(tmp_path))
+    plan = Provision("a", mgp.PRIMARY, others=[bad(tmp_path)])
+    NodePlacement.provision(plan, tmp_path)
+    answers = iter([1, 0])
+
+    async def report(*args):
+        return mgp.HTTP_OK, {"sessions": next(answers), "capacity": 4}
+
+    monkeypatch.setattr(placement, "call", report)
+    old = placement.config()
+    assert asyncio.run(placement.report(old, old.peers["b"]))["sessions"] == 1
+    NodePlacement.provision(plan, tmp_path)
+    fresh = placement.config()
+    assert asyncio.run(placement.report(fresh, fresh.peers["b"]))["sessions"] == 0
+
+
+@pytest.mark.parametrize("duplicate", ["key", "node_id"])
+def test_hand_written_placement_refuses_ambiguous_pairs(tmp_path, duplicate):
+    gate = tmp_path / "gate"
+    plan = Provision(
+        "a", mgp.PRIMARY, others=[bad(tmp_path), bad(tmp_path, node_id="c", key=OTHER_HEX)]
+    )
+    path = NodePlacement.provision(plan, gate)
+    doc = json.loads(path.read_bytes())
+    value = doc["peers"][0][duplicate]
+    doc["peers"][1][duplicate] = value.upper() if duplicate == "key" else value
+    path.write_text(json.dumps(doc))
+    reader = mgp.GatePlacement(str(gate))
+    assert reader.config() is None and reader.unusable
+    assert NodePlacement.destinations(gate) == []
+
+
+@pytest.mark.parametrize("component", ["generation", "leaf", "document"])
+def test_gate_refuses_links_in_managed_snapshot(tmp_path, component):
+    gate = tmp_path / "gate"
+    doc = NodePlacement.provision(Provision("a", mgp.PRIMARY, others=[bad(tmp_path)]), gate)
+    ca = gate / json.loads(doc.read_bytes())["peers"][0]["ca_file"].removeprefix("/ragon-gate/")
+    path = {"generation": ca.parent, "leaf": ca, "document": doc}[component]
+    held = path.rename(tmp_path / "held")
+    path.symlink_to(held, target_is_directory=held.is_dir())
+    reader = mgp.GatePlacement(str(gate))
+    assert reader.config() is None and reader.unusable
+
+
+def test_a_refused_publication_removes_its_private_staging_file(tmp_path, monkeypatch):
+    path = tmp_path / "state"
+    path.write_bytes(b"old")
+
+    def refused(*args):
+        raise OSError("publication refused")
+
+    from pathlib import Path
+
+    monkeypatch.setattr(Path, "replace", refused)
+    with pytest.raises(OSError):
+        model_gate_io.write_private(path, b"new")
+    assert path.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_an_oversized_ca_leaves_the_previous_snapshot_in_place(tmp_path):
+    gate = tmp_path / "gate"
+    plan = Provision("a", mgp.PRIMARY, others=[bad(tmp_path)])
+    path = NodePlacement.provision(plan, gate)
+    before = path.read_bytes()
+    padded = ca_pem(tmp_path) + b"\n" * (1 << 16)
+    with pytest.raises(PlacementRefusedError):
+        NodePlacement.provision(
+            Provision("a", mgp.PRIMARY, others=[bad(tmp_path, ca_pem=padded)]), gate
+        )
+    assert path.read_bytes() == before
+
+
+def test_excess_peers_cannot_publish_or_trigger_fanout(tmp_path):
+    path = NodePlacement.provision(Provision("a", mgp.PRIMARY, others=[bad(tmp_path)]), tmp_path)
+    document = json.loads(path.read_bytes())
+    entry = document["peers"][0]
+    document["peers"] = [
+        dict(entry, node_id=f"b{i}", key=i.to_bytes(32, "big").hex()) for i in range(65)
+    ]
+    path.write_text(json.dumps(document))
+    gate = mgp.GatePlacement(str(tmp_path))
+    assert gate.config() is None and gate.unusable
+
+
+def test_a_linked_model_table_cannot_supply_a_placement_hint(tmp_path):
+    outside = tmp_path / "other"
+    outside.write_text('{"u":"m"}')
+    (tmp_path / MODELS_FILE).symlink_to(outside)
+    assert auth(tmp_path).account_model({"name": "u"}) is None
+
+
+def test_a_same_size_replacement_with_the_same_mtime_invalidates_the_snapshot(tmp_path):
+    path = tmp_path / mgp.PLACEMENT_FILE
+    path.write_text('{"role":"primary","node_id":"a"}')
+    gate = mgp.GatePlacement(str(tmp_path))
+    assert gate.config().node_id == "a"
+    stamp = path.stat().st_mtime_ns
+    replacement = tmp_path / "next"
+    replacement.write_text('{"role":"primary","node_id":"b"}')
+    os.utime(replacement, ns=(stamp, stamp))
+    replacement.replace(path)
+    assert gate.config().node_id == "b"
+
+
+def test_an_existing_generation_is_never_reused_or_removed(tmp_path, monkeypatch):
+    from dreamference.node import node_placement
+
+    monkeypatch.setattr(node_placement.secrets, "token_hex", lambda size: "1" * 32)
+    plan = Provision("a", mgp.PRIMARY, others=[bad(tmp_path)])
+    path = NodePlacement.provision(plan, tmp_path)
+    original = path.read_bytes()
+    ca = json.loads(original)["peers"][0]["ca_file"]
+    with pytest.raises(FileExistsError):
+        NodePlacement.provision(plan, tmp_path)
+    assert path.read_bytes() == original
+    assert ca_on_disk(tmp_path, ca) == plan.others[0].ca_pem
+
+
+def test_a_changed_generation_root_aborts_publication(tmp_path, monkeypatch):
+    gate = tmp_path / "gate"
+    plan = Provision("a", mgp.PRIMARY, others=[bad(tmp_path)])
+    path = NodePlacement.provision(plan, gate)
+    original = path.read_bytes()
+    stage = NodePlacement.stage_cas
+    root = gate / "placement"
+
+    def rotate(*args):
+        root.rename(tmp_path / "old")
+        root.mkdir()
+        stage(*args)
+
+    monkeypatch.setattr(NodePlacement, "stage_cas", staticmethod(rotate))
+    with pytest.raises((PlacementRefusedError, PermissionError)):
+        NodePlacement.provision(plan, gate)
+    assert path.read_bytes() == original
+    if (tmp_path / "old").exists():
+        assert list(root.iterdir()) == []
+    else:  # Windows held the original directory against the rename.
+        assert len(list(root.iterdir())) == 1
