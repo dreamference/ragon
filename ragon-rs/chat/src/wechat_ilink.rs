@@ -33,6 +33,10 @@ use tokio::sync::mpsc;
 use crate::hub::Inbound;
 use crate::hub::Outbound;
 pub use crate::lines::Lang;
+use crate::wechat_media;
+use crate::attachments::Media;
+use crate::wechat_media::Item;
+use crate::wechat_media::MediaRef;
 use crate::lines::Line;
 use crate::lines::pick;
 use crate::lines::render;
@@ -41,6 +45,9 @@ use crate::store::WechatConfig;
 use crate::store::WechatState;
 
 /// iLink's default API root; the QR-code flow always starts here.
+/// Where the media CDN is (KW-1, KW-2). Fixed here: a download or upload address is built from it
+/// and the server's query parameter, never taken from the server, and no bearer token goes to it.
+pub const CDN_ROOT: &str = "https://novac2c.cdn.weixin.qq.com/c2c";
 pub const API_ROOT: &str = "https://ilinkai.weixin.qq.com";
 
 /// What `base_info.channel_version` carries (owner decision Q2, spec §6.4): the version string of
@@ -57,6 +64,7 @@ pub const PAUSE_SECS: u64 = 3600;
 /// The client's patience for one long poll; the server holds it about 35 s.
 const POLL_TIMEOUT: Duration = Duration::from_secs(45);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const MEDIA_TIMEOUT: Duration = Duration::from_secs(120);
 const TYPING_EVERY: Duration = Duration::from_secs(5);
 /// Wrong pairing codes tolerated (accounts mode) before the adapter stops trying any.
 const PAIRING_ATTEMPTS: u32 = 10;
@@ -89,7 +97,13 @@ pub(crate) fn random_u64() -> u64 {
     hasher.finish()
 }
 
-fn base64(bytes: &[u8]) -> String {
+/// `N` bytes from `ragon web`'s CSPRNG (`auth::random_hex`), for the file key and the file key's
+/// name. Never the hasher above: that is for ids.
+fn random_bytes<const N: usize>() -> Result<[u8; N], ApiError> {
+    wechat_media::unhex(&ragon_web_server::auth::random_hex(N)).and_then(|v| v.try_into().ok()).ok_or_else(|| ApiError::plain("no random bytes for the file key"))
+}
+
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
@@ -154,6 +168,21 @@ pub struct IlinkApi {
     root: String,
     token: String,
     consent: Option<u64>,
+    cdn: String,
+}
+
+/// Why a media transfer failed.
+#[derive(Debug)]
+pub enum MediaError {
+    /// Over the 20 MB limit, by the declared size or by the bytes themselves.
+    TooBig,
+    Api(ApiError),
+}
+
+impl From<ApiError> for MediaError {
+    fn from(err: ApiError) -> MediaError {
+        MediaError::Api(err)
+    }
 }
 
 impl IlinkApi {
@@ -161,7 +190,7 @@ impl IlinkApi {
     /// address); an empty `token` makes an unauthenticated client (the QR binding).
     pub fn new(root: &str, token: &str) -> IlinkApi {
         let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("the HTTP client builds (rustls)");
-        IlinkApi { http, root: root.trim_end_matches('/').to_string(), token: token.to_string(), consent: None }
+        IlinkApi { http, root: root.trim_end_matches('/').to_string(), token: token.to_string(), consent: None, cdn: CDN_ROOT.to_string() }
     }
 
     fn active(&self, dir: &Path) -> Option<WechatConfig> {
@@ -240,6 +269,10 @@ impl IlinkApi {
 
     /// One text message to `to`, in the conversation of `context_token`.
     pub async fn send_text(&self, to: &str, text: &str, context_token: &str) -> Result<(), ApiError> {
+        self.send_item(to, json!({ "type": 1, "text_item": { "text": text } }), context_token).await
+    }
+
+    async fn send_item(&self, to: &str, item: Value, context_token: &str) -> Result<(), ApiError> {
         let message = json!({
             "from_user_id": "",
             "to_user_id": to,
@@ -247,9 +280,102 @@ impl IlinkApi {
             "message_type": 2,
             "message_state": 2,
             "context_token": context_token,
-            "item_list": [{ "type": 1, "text_item": { "text": text } }],
+            "item_list": [item],
         });
         self.bot("/ilink/bot/sendmessage", json!({ "msg": message }), CALL_TIMEOUT).await.map(|_| ())
+    }
+
+    /// Tests point the media CDN at their stand-in.
+    #[must_use]
+    pub fn with_cdn(mut self, cdn: &str) -> IlinkApi {
+        self.cdn = cdn.trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Fetches and opens one inbound item. The declared size is checked first, then the bytes as
+    /// they arrive (at most the limit plus one block of padding), then the padding.
+    pub async fn download_media(&self, item: &MediaRef) -> Result<Vec<u8>, MediaError> {
+        // An image's `mid_size` is the sealed (padded) length, a file's `len` the plaintext length.
+        let declared_cap = match item.kind {
+            wechat_media::Kind::Image => wechat_media::padded_len(wechat_media::LIMIT),
+            _ => wechat_media::LIMIT,
+        };
+        if item.declared.is_some_and(|n| n > declared_cap as u64) {
+            return Err(MediaError::TooBig);
+        }
+        let cap = wechat_media::padded_len(wechat_media::LIMIT);
+        let url = format!("{}/download?encrypted_query_param={}", self.cdn, wechat_media::percent(&item.param));
+        let mut response = self.http.get(url).timeout(MEDIA_TIMEOUT).send().await.map_err(|err| ApiError::plain(without_url(&err)))?;
+        if !response.status().is_success() {
+            return Err(ApiError::plain(format!("CDN HTTP {}", response.status().as_u16())).into());
+        }
+        if response.content_length().is_some_and(|n| n > cap as u64) {
+            return Err(MediaError::TooBig);
+        }
+        let mut sealed = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|err| ApiError::plain(without_url(&err)))? {
+            if sealed.len() + chunk.len() > cap {
+                return Err(MediaError::TooBig);
+            }
+            sealed.extend_from_slice(&chunk);
+        }
+        let plain = wechat_media::decrypt(&item.key, &sealed).ok_or_else(|| ApiError::plain("the item did not decrypt"))?;
+        if plain.len() > wechat_media::LIMIT {
+            return Err(MediaError::TooBig);
+        }
+        Ok(plain)
+    }
+
+    /// Sends a file or an image: encrypts under a fresh key, asks for an upload slot, puts the
+    /// ciphertext on the CDN, then sends the message that points at it.
+    async fn send_media(&self, to: &str, name: &str, bytes: &[u8], context_token: &str, authorized: impl Fn() -> bool) -> Result<(), MediaError> {
+        use md5::Digest;
+        if bytes.len() > wechat_media::LIMIT {
+            return Err(MediaError::TooBig);
+        }
+        let (key, filekey) = (random_bytes::<16>()?, random_bytes::<16>()?);
+        let (key_hex, filekey) = (wechat_media::hex(&key), wechat_media::hex(&filekey));
+        let sealed = wechat_media::encrypt(&key, bytes);
+        let image = wechat_media::sniff_image(bytes).is_some();
+        let sealed_len = sealed.len();
+        if !authorized() { return Ok(()); }
+        let slot = self
+            .bot(
+                "/ilink/bot/getuploadurl",
+                json!({
+                    "filekey": filekey, "media_type": if image { 1 } else { 3 }, "to_user_id": to,
+                    "rawsize": bytes.len(), "rawfilemd5": wechat_media::hex(&md5::Md5::digest(bytes)),
+                    "filesize": sealed_len, "no_need_thumb": true, "aeskey": key_hex,
+                }),
+                CALL_TIMEOUT,
+            )
+            .await?;
+        let param = slot.get("upload_param").and_then(Value::as_str).filter(|p| !p.is_empty() && p.len() <= 4096).ok_or_else(|| ApiError::plain("iLink gave no upload slot"))?;
+        let url = format!("{}/upload?encrypted_query_param={}&filekey={filekey}", self.cdn, wechat_media::percent(param));
+        if !authorized() { return Ok(()); }
+        let response = self
+            .http
+            .post(url)
+            .header("Content-Type", "application/octet-stream")
+            .timeout(MEDIA_TIMEOUT)
+            .body(sealed)
+            .send()
+            .await
+            .map_err(|err| ApiError::plain(without_url(&err)))?;
+        if !response.status().is_success() {
+            return Err(ApiError::plain(format!("CDN HTTP {}", response.status().as_u16())).into());
+        }
+        let download = response.headers().get("x-encrypted-param").and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty() && p.len() <= 4096).ok_or_else(|| ApiError::plain("the CDN gave no download parameter"))?.to_string();
+        // The message names the key as base64 of its hex text (the plugin's form).
+        let media = json!({ "encrypt_query_param": download, "aes_key": base64(key_hex.as_bytes()), "encrypt_type": 1 });
+        let item = if image {
+            json!({ "type": 2, "image_item": { "media": media, "mid_size": sealed_len } })
+        } else {
+            json!({ "type": 4, "file_item": { "media": media, "file_name": wechat_media::clean_name(name, "file"), "len": bytes.len().to_string() } })
+        };
+        if !authorized() { return Ok(()); }
+        self.send_item(to, item, context_token).await?;
+        Ok(())
     }
 
     /// The typing ticket for a user.
@@ -304,7 +430,7 @@ fn without_url(err: &reqwest::Error) -> String {
 // Binding (`ragon chat wechat setup`)
 
 /// What setup says and asks, so a test can drive it.
-pub trait SetupIo {
+pub trait SetupIo: Send {
     fn say(&mut self, text: &str);
     /// A line of input after `prompt`; None at the end of input.
     fn ask(&mut self, prompt: &str, secret: bool) -> Option<String>;
@@ -436,15 +562,40 @@ pub struct Incoming {
     pub from: String,
     pub text: String,
     pub context: Option<String>,
-    /// A message with items the adapter does not take yet (images, voice, files, video).
-    pub unsupported: bool,
+    /// Images and files to fetch (KW-1).
+    pub media: Vec<MediaRef>,
+    /// A video or a voice message came with it: said once, not taken.
+    pub dropped: bool,
+    /// Image or file items that did not read, and items past the per-message cap.
+    pub lost: usize,
 }
 
-/// The user messages in a `getupdates` answer: `message_type` 1 only, never from the bot itself.
+/// Fields a message of a group chat would carry. iLink's documented bot is one to one only
+/// (MESSENGER_GROUPS GR8; KW0's live check is pending): a message that names a group is never
+/// taken for a one-to-one message of its sender, which would answer the group's chatter in a
+/// private chat and past the group rules. It is dropped here, unread.
+const GROUP_FIELDS: [&str; 6] = ["group_id", "chat_room_id", "chatroom_id", "room_id", "group_name", "chatroom"];
+
+/// Whether `message` names a group in any of `GROUP_FIELDS` (present and not null, empty, 0 or false).
+fn names_a_group(message: &Value) -> bool {
+    GROUP_FIELDS.iter().any(|field| match message.get(*field) {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Number(n)) => n.as_i64() != Some(0),
+        Some(_) => true,
+    })
+}
+
+/// The user messages in a `getupdates` answer: `message_type` 1 only, never from the bot itself,
+/// never one that names a group.
 pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
     let mut out = Vec::new();
     for message in response.get("msgs").and_then(Value::as_array).into_iter().flatten() {
-        if message.get("message_type").and_then(Value::as_i64) != Some(1) {
+        if message.get("message_type").and_then(Value::as_i64) != Some(1) || names_a_group(message) {
+            continue;
+        }
+        // KW-5: iLink delivers direct messages only; anything that names a group is dropped unread.
+        if crate::no_groups::is_group_shaped(message) {
             continue;
         }
         let from = message.get("from_user_id").and_then(Value::as_str).unwrap_or_default();
@@ -452,7 +603,7 @@ pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
             continue;
         }
         let mut texts = Vec::new();
-        let mut unsupported = false;
+        let (mut media, mut dropped, mut lost) = (Vec::new(), false, 0usize);
         for item in message.get("item_list").and_then(Value::as_array).into_iter().flatten() {
             match item.get("type").and_then(Value::as_i64) {
                 Some(1) => {
@@ -460,13 +611,18 @@ pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
                         texts.push(text.to_string());
                     }
                 }
-                Some(2..=5) => unsupported = true,
+                Some(2..=5) => match wechat_media::parse_item(item) {
+                    Some(Item::Media(found)) if media.len() < wechat_media::MAX_ITEMS => media.push(found),
+                    Some(Item::Media(_) | Item::Lost) => lost += 1,
+                    Some(Item::Dropped) => dropped = true,
+                    None => {}
+                },
                 _ => {}
             }
         }
         let id = ["message_id", "seq"].iter().find_map(|key| message.get(*key).and_then(Value::as_i64)).map(|n| n.to_string()).or_else(|| message.get("client_id").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
         let context = message.get("context_token").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string);
-        out.push(Incoming { id, from: from.to_string(), text: texts.join("\n"), context, unsupported });
+        out.push(Incoming { id, from: from.to_string(), text: texts.join("\n"), context, media, dropped, lost });
     }
     out
 }
@@ -503,6 +659,8 @@ impl Open {
 pub struct Shared {
     contexts: HashMap<String, String>,
     approvals: HashMap<String, Vec<Open>>,
+    /// The language of the user's last message, for the lines the renderer says on its own.
+    langs: HashMap<String, Lang>,
 }
 
 pub type SharedRef = Arc<StdMutex<Shared>>;
@@ -718,10 +876,21 @@ impl Poller {
             shared.contexts.insert(chat.clone(), context.clone());
         }
         let text = message.text.trim().to_string();
-        if text.is_empty() {
-            if message.unsupported {
-                self.reply(&message.from, &context, &render(&Line::TextOnly, self.lang("")), false).await;
+        if !text.is_empty() {
+            let lang = self.lang(&text);
+            lock(&self.shared).langs.insert(chat.clone(), lang);
+        }
+        if !message.media.is_empty() || message.dropped || message.lost > 0 {
+            let attachments = self.take_media(&message, &context, &chat, &text).await;
+            // A message that carried items never answers an approval, whether or not the items
+            // arrived: its caption goes to the hub as the question.
+            // (`Inbound::Media` with no attachments is a plain question: no approval reading, no command.)
+            if self.api.authorized(&self.dir, &message.from, self.accounts) && (!attachments.is_empty() || !text.is_empty()) {
+                let _ = self.hub.send(Inbound::Media { chat, text, attachments, dropped: Vec::new() });
             }
+            return;
+        }
+        if text.is_empty() {
             return;
         }
         match read_approval_reply(&self.shared, &chat, &text) {
@@ -733,6 +902,38 @@ impl Poller {
             }
             Reading::Refused => self.reply(&message.from, &context, &render(&Line::NothingPending, self.lang(&text)), false).await,
         }
+    }
+
+    /// Fetches the message's images and files (KW-1), one line each for what was not taken:
+    /// too big, a kind iLink's path does not deliver here, or a transfer that failed. The
+    /// bytes are decrypted and bounded before they leave this function.
+    async fn take_media(&mut self, message: &Incoming, context: &str, chat: &str, text: &str) -> Vec<Media> {
+        let lang = if text.is_empty() { self.language.or_else(|| lock(&self.shared).langs.get(chat).copied()).unwrap_or(Lang::En) } else { self.lang(text) };
+        let (mut got, mut too_big, mut lost) = (Vec::new(), false, message.lost);
+        for item in &message.media {
+            if !self.api.authorized(&self.dir, &message.from, self.accounts) { break; }
+            match self.api.download_media(item).await {
+                Ok(bytes) => {
+                    let (name, mime) = wechat_media::describe(item, &bytes);
+                    got.push(Media { name, mime, bytes });
+                }
+                Err(MediaError::TooBig) => too_big = true,
+                Err(MediaError::Api(err)) => {
+                    eprintln!("ragon chat: WeChat: could not fetch an attachment ({err})");
+                    lost += 1;
+                }
+            }
+        }
+        if too_big {
+            self.reply(&message.from, context, &render(&Line::TooBig, lang), false).await;
+        }
+        if message.dropped {
+            self.reply(&message.from, context, &render(&Line::CantTake, lang), false).await;
+        }
+        if lost > 0 {
+            self.reply(&message.from, context, &render(&Line::NotReceived, lang), false).await;
+        }
+        got
     }
 
     /// A sender with no binding on a node with accounts (the binder only gets here).
@@ -798,13 +999,14 @@ pub struct Renderer {
     language: Option<Lang>,
     typing: HashMap<String, tokio::task::JoinHandle<()>>,
     typing_every: Duration,
+    working: std::collections::HashSet<String>,
     accounts: bool,
 }
 
 impl Renderer {
     pub fn new(mut api: IlinkApi, dir: PathBuf, shared: SharedRef) -> Renderer {
         api.consent = WechatConfig::load_unchecked(&dir).map(|config| config.consented);
-        Renderer { api, dir, shared, language: None, typing: HashMap::new(), typing_every: TYPING_EVERY, accounts: false }
+        Renderer { api, dir, shared, language: None, typing: HashMap::new(), typing_every: TYPING_EVERY, working: Default::default(), accounts: false }
     }
 
     #[must_use]
@@ -863,6 +1065,28 @@ impl Renderer {
         pick(text, self.language)
     }
 
+    /// A file the agent made, through iLink's media upload (KW-2). Over the limit or failed: one
+    /// line says so; with no conversation token or while paused nothing is sent at all.
+    async fn send_file(&self, chat: &str, name: &str, bytes: &[u8]) {
+        let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return };
+        if paused(&self.dir) {
+            return;
+        }
+        let lang = self.language.or_else(|| lock(&self.shared).langs.get(chat).copied()).unwrap_or(Lang::En);
+        match self.api.send_media(user, name, bytes, &context, || self.api.authorized(&self.dir, user, self.accounts)).await {
+            Ok(()) => {}
+            Err(MediaError::TooBig) => self.send(chat, &render(&Line::TooBig, lang)).await,
+            Err(MediaError::Api(err)) => {
+                if err.is_pause() {
+                    let _ = self.api.record_pause(&self.dir, Err::<(), _>(err));
+                    return;
+                }
+                eprintln!("ragon chat: WeChat: could not send a file ({err})");
+                self.send(chat, &render(&Line::NotSent, lang)).await;
+            }
+        }
+    }
+
     fn start_typing(&mut self, chat: &str) {
         if self.typing.get(chat).is_some_and(|task| !task.is_finished()) {
             return;
@@ -902,12 +1126,27 @@ impl Renderer {
             return;
         }
         match out {
-            Outbound::Draft { .. } => self.start_typing(&chat),
+            Outbound::Draft { .. } => {
+                self.start_typing(&chat);
+                // iLink has no edit call (**[?]**, KW0): progress is this one line, then the answer.
+                if self.working.insert(chat.clone()) {
+                    let lang = self.language.or_else(|| lock(&self.shared).langs.get(&chat).copied()).unwrap_or(Lang::En);
+                    self.send(&chat, &render(&Line::Working, lang)).await;
+                }
+            }
             Outbound::Message { markdown, .. } => {
                 self.stop_typing(&chat);
                 self.send(&chat, &markdown).await;
             }
-            Outbound::Notice { text, .. } => self.send(&chat, &text).await,
+            Outbound::Notice { text, .. } => {
+                // `/help` is the hub's list; here it also says what this messenger takes (KW-1).
+                let help = text.starts_with(crate::hub::HELP);
+                self.send(&chat, &text).await;
+                if help {
+                    let lang = self.language.or_else(|| lock(&self.shared).langs.get(&chat).copied()).unwrap_or(Lang::En);
+                    self.send(&chat, &render(&Line::MediaScope, lang)).await;
+                }
+            }
             // Repository work happens in the app; nothing about a repository goes to Tencent.
             Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.").await,
             Outbound::Approval { id, text, options, .. } => {
@@ -933,8 +1172,11 @@ impl Renderer {
             }
             Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { .. } => {}
-            Outbound::File { .. } => self.send(&chat, &render(&Line::TextOnly, self.lang(""))).await,
-            Outbound::TurnEnded { .. } => self.stop_typing(&chat),
+            Outbound::File { name, bytes, .. } => self.send_file(&chat, &name, &bytes).await,
+            Outbound::TurnEnded { .. } => {
+                self.working.remove(&chat);
+                self.stop_typing(&chat);
+            }
         }
     }
 
@@ -970,6 +1212,13 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn revoked_media_does_not_request_an_upload_slot() {
+        // Any attempted slot request would fail URL parsing.
+        let api = IlinkApi::new("", "unused");
+        assert!(api.send_media("recipient", "file", b"bytes", "context", || false).await.is_ok());
+    }
 
     #[test]
     fn only_tencents_names_get_the_token() {
@@ -1073,7 +1322,27 @@ mod tests {
         ] });
         let messages = parse_updates(&response, "bot");
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0], Incoming { id: "7".into(), from: "u1".into(), text: "hello".into(), context: Some("c1".into()), unsupported: false });
-        assert!(messages[1].unsupported && messages[1].text.is_empty());
+        assert_eq!(messages[0], Incoming { id: "7".into(), from: "u1".into(), text: "hello".into(), context: Some("c1".into()), media: Vec::new(), dropped: false, lost: 0 });
+        assert!(messages[1].media.is_empty() && messages[1].lost == 1 && messages[1].text.is_empty(), "an image with no media fields is lost, not guessed");
+    }
+
+    #[test]
+    fn a_message_that_names_a_group_is_never_taken_for_a_private_one() {
+        let item = json!([{ "type": 1, "text_item": { "text": "hello" } }]);
+        let mut msgs = vec![json!({ "message_id": 1, "message_type": 1, "from_user_id": "u1", "item_list": item })];
+        for (n, (field, value)) in [("group_id", json!("g1")), ("chat_room_id", json!("r1")), ("chatroom_id", json!(5)), ("room_id", json!("r")), ("group_name", json!("Team")), ("chatroom", json!({ "id": 1 })), ("group_id", json!(true))].into_iter().enumerate() {
+            let mut message = json!({ "message_id": 10 + n, "message_type": 1, "from_user_id": "u1", "item_list": item });
+            message[field] = value;
+            msgs.push(message);
+        }
+        // Empty, null and false mean "no group": those stay one-to-one messages. A numeric room id,
+        // zero included, is refused (KW-5 reads any number as a group: fail closed).
+        for (n, (field, value)) in [("group_id", json!("")), ("group_id", json!(null)), ("room_id", json!(0)), ("chatroom_id", json!(false))].into_iter().enumerate() {
+            let mut message = json!({ "message_id": 100 + n, "message_type": 1, "from_user_id": "u1", "item_list": item });
+            message[field] = value;
+            msgs.push(message);
+        }
+        let ids: Vec<String> = parse_updates(&json!({ "ret": 0, "msgs": msgs }), "bot").into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["1", "100", "101", "103"]);
     }
 }

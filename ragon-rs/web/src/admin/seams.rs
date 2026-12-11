@@ -108,6 +108,9 @@ pub struct NodeInfo {
 pub trait Fleet: Send + Sync {
     fn nodes(&self) -> Vec<NodeInfo>;
 
+    /// Whether this serving node has the primary role. A fleet list alone cannot establish that.
+    fn serves_primary(&self) -> bool { false }
+
     fn primary(&self) -> Option<String> {
         None
     }

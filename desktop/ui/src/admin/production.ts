@@ -28,6 +28,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
+import { MESSAGE_LOG_REPLY_BYTES, messageLogRequest } from "./pages/messageLog/messageLog";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
@@ -43,14 +44,47 @@ function object(value: unknown): ObjectValue {
   return value as ObjectValue;
 }
 
+async function messageLogBody(reply: Response): Promise<unknown> {
+  const reader = reply.body?.getReader();
+  if (!reader) throw new Error(en.failed);
+  const bytes = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let text = "";
+  try {
+    if (Number(reply.headers.get("content-length")) > MESSAGE_LOG_REPLY_BYTES) throw new Error(en.failed);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(text + bytes.decode());
+      size += value.byteLength;
+      if (size > MESSAGE_LOG_REPLY_BYTES) throw new Error(en.failed);
+      text += bytes.decode(value, { stream: true });
+    }
+  } catch (error) {
+    await reader.cancel();
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 // A same-origin POST carries the browser's own Origin. The Electron main process uses GET
 // for the equivalent read messages and keeps the primary's TLS pin and token outside the page.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
-  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
+  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs|messageLog)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const token = localStorage.getItem("ragon.account.token");
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (match[1] === "messageLog") {
+    // A read: the primary answers GET (its page is the same for the web and the desktop host).
+    const query = new URLSearchParams({ after: String(fields.after), limit: String(fields.limit) });
+    const read = await fetch(`/api/admin/messageLog?${query}`, {
+      method: "GET", headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      credentials: "same-origin", cache: "no-store", redirect: "error",
+    });
+    const readBody: unknown = read.headers.get("content-type")?.includes("application/json") ? await messageLogBody(read) : null;
+    return { status: read.status, body: readBody };
+  }
   const reply = await fetch(`/api/admin/${match[1]}`, {
     method: "POST", headers, body: JSON.stringify(fields), credentials: "same-origin", cache: "no-store", redirect: "error",
   });
@@ -150,6 +184,23 @@ const summary: Action = {
   id: "dashboard.summary", area: "dashboard", label: en.summary, risk: "read", inputs: {},
   effect: node => en.page(en.summary, node), command: () => "ragon-admin status",
 };
+
+const groupActions: Action[] = [
+  ["allow", "Allow a group"], ["disallow", "Disallow a group"], ["list", "List allowed groups"],
+  ["member-add", "Add a named member"], ["member-remove", "Remove a named member"],
+  ["member-list", "List named members"],
+].map(([verb, label]) => {
+  const inputs: Action["inputs"] = {
+    messenger: { label: "Messenger", kind: ["telegram", "discord", "matrix", "signal"] },
+  };
+  if (verb !== "list") inputs.group = { label: "Group ID (include the messenger prefix)", kind: "text:160" };
+  if (verb === "member-add" || verb === "member-remove") inputs.user = { label: "Stable member ID", kind: "text:160" };
+  return {
+    id: `chat.group.${verb}`, area: "messengers", label, inputs,
+    risk: verb.endsWith("list") ? "read" : "risky",
+    effect: node => en.page(label, node), command: () => "",
+  };
+});
 
 const backupActions: Action[] = [
   { id: "backup.status", area: "backups", label: en.backupStatus, risk: "read", inputs: {},
@@ -277,7 +328,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   if (nodes.length === 0) throw new Error(en.failed);
   const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
   const actions = object(catalogue.actions);
-  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions].filter(action =>
+  const available = [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions].filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
@@ -306,6 +357,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   };
   const submit = async ({ action, node, inputs }: Request, stepUp?: string) => {
     known(node);
+    if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
     return send({ type: "admin/run", action, node, inputs: await encodeInputs(inputs), nonce: nonce(), ...(stepUp && { stepUp }) });
   };
@@ -346,7 +398,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
+    catalogue: node => available.filter(action => (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     picks: (node, list) => picks.get(JSON.stringify([node, list])) ?? [],
     async fetchPicks(node, list) {
       known(node);
@@ -422,6 +474,9 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       };
     },
     read,
+    async messageLog(after: number, limit: number) {
+      return successful(await send(messageLogRequest(after, limit)));
+    },
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     cancel(id) {
       const job = jobs.get(id);

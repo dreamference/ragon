@@ -26,11 +26,14 @@ import time
 from pathlib import Path
 from typing import Any
 
+from dreamference.remote.hooks_certificate import JOURNAL as HOOKS_JOURNAL
 from dreamference.remote.remote_box import VERIFIED, RemoteBox
 from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import RemoteEnrolment
+from dreamference.remote.remote_hooks import RECORD_KEY as HOOKS_RECORD_KEY
+from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
@@ -210,7 +213,13 @@ class RemoteAccess:
             return 1
         if box_only:
             return cls._setup_box_only(run)
-        stages = (cls._stage_control_plane, cls._stage_box, cls._stage_tunnel, cls._stage_node_peer)
+        stages = (
+            cls._stage_control_plane,
+            cls._stage_box,
+            cls._stage_tunnel,
+            cls._stage_node_peer,
+            cls._stage_hooks,
+        )
         return 0 if all(stage(run) for stage in stages) else 1
 
     @classmethod
@@ -400,6 +409,44 @@ class RemoteAccess:
         return True
 
     @classmethod
+    def _carried(cls, existing: dict[str, Any] | None, dns_name: str) -> dict[str, Any]:
+        """What a setup rerun keeps of the old `remote.json`.
+
+        What `remote certificate` recorded survives (spec §15). A hooks name belongs to the box it
+        was opened on: a rerun on the same box keeps it (with its cleanup journal, which any rerun keeps) (`_stage_hooks` then gives the redeployed box
+        and tunnel the rule again); another box starts without one.
+
+        Args:
+            existing: The old record, or None.
+            dns_name: The box this run sets up.
+
+        Returns:
+            dict[str, Any]: The keys to copy into the new record.
+        """
+        old = existing or {}
+        # The cleanup journal of the hooks name's DNS and CAA edits always survives: without it
+        # `hooks off` cannot restore the records and `hooks on` refuses ("no cleanup record").
+        keys = ["public_certificate", HOOKS_JOURNAL, *RECORD_KEYS]
+        if old.get("dns_name") == dns_name:
+            keys.append(HOOKS_RECORD_KEY)
+        return {key: old[key] for key in keys if old.get(key)}
+
+    @classmethod
+    def _stage_hooks(cls, run: dict[str, Any]) -> bool:
+        """Puts the hooks rule back on the box and the tunnel when the rerun kept a hooks name.
+
+        Args:
+            run: The run's facts.
+
+        Returns:
+            bool: Whether no name is on, or the box and the tunnel took it again.
+        """
+        record = RemoteSettings.read()
+        if not record or not record.get(HOOKS_RECORD_KEY):
+            return True
+        return RemoteHooks.reopen(record)
+
+    @classmethod
     def _stage_tunnel(cls, run: dict[str, Any]) -> bool:
         """Starts the tunnel's user unit.
 
@@ -456,10 +503,7 @@ class RemoteAccess:
         }  # fmt: skip
         if run["ssh_to"]:
             record["ssh"] = run["ssh_to"]
-        # What `remote certificate` recorded survives a setup rerun (spec §15).
-        for kept in ("public_certificate", *RECORD_KEYS):
-            if (run["existing"] or {}).get(kept):
-                record[kept] = run["existing"][kept]
+        record.update(cls._carried(run["existing"], dns_name))
         enrolled = RemoteSettings.enrolled_overlay_name(run["node_id"], run["existing"])
         if (
             not enrolled
@@ -650,6 +694,8 @@ class RemoteAccess:
         if ssh_to:
             record["ssh"] = ssh_to
         RemoteSettings.write(record)
+        if not RemoteHooks.reopen(record, tunnel=False):
+            return 1
         again = f"ragon-admin remote setup {dns_name}" + (f" --ssh {ssh_to}" if ssh_to else "")
         print(
             f"✅ The box is deployed: haproxy on {BOX_PUBLIC_PORT} passes {dns_name} to the tunnel's listener, "
@@ -909,7 +955,9 @@ class RemoteAccess:
             int: The exit status.
         """
         record = RemoteSettings.read()
-        if record is None or not (record.get("public_certificate") or record.get("relay_name")):
+        if record is None or not (
+            record.get("public_certificate") or record.get("relay_name") or record.get("hooks_name")
+        ):
             print(
                 "The control plane has no public certificate (ragon-admin remote certificate issue)."
             )
@@ -920,6 +968,11 @@ class RemoteAccess:
         if record.get("relay_name"):
             if RemoteRelayCertificate.renew(record):
                 print("✅ The relay's certificate is current on the box.")
+            else:
+                failed = True
+        if record.get("hooks_name"):
+            if RemoteHooks.renew(record):
+                print("✅ The hooks certificate is current on the node.")
             else:
                 failed = True
         return 1 if failed else 0
@@ -1049,8 +1102,8 @@ class RemoteAccess:
                 "❌ The node CA's control-plane certificate is missing (ragon-admin remote setup)."
             )
             return 1
-        if not record.get("relay_name"):
-            # The relay's own certificate (spec §15.5) is still renewed by the same timer.
+        if not (record.get("relay_name") or record.get("hooks_name")):
+            # The relay's own certificate (spec §15.5) and the hooks name's are renewed by the same timer.
             RemotePublicCertificate.remove_timer()
         record["public_certificate"] = False
         RemoteSettings.write(record)
@@ -1454,7 +1507,8 @@ class RemoteAccess:
         if not yes and not cls._confirm(f"Remove {what}?"):
             print("Nothing changed.")
             return 1
-        status = 0
+        # The hooks name first: its exposure closes before the box's units go.
+        status = RemoteHooks.off_if_on(record)
         if dns_name and not RemoteBox.remove(dns_name, ssh_to=(record or {}).get("ssh")):
             status = 1
         RemoteTunnel.remove()

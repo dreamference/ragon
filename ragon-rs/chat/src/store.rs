@@ -252,13 +252,21 @@ impl WechatState {
 pub struct WecomConfig {
     pub bot_id: String,
     pub secret: String,
+    /// The bot's name as members @-mention it in a group (empty: not set, and then no group message
+    /// counts as a tag, fail closed). Bounded and printable, see `valid_bot_name`.
+    pub bot_name: String,
     /// When the user typed `yes` to the consent (seconds since the epoch).
     pub consented: u64,
-    /// Members paired for direct chat. Group authority is granted separately.
+    /// Paired WeCom `userid`s: they may talk to the bot one to one. Groups and their named
+    /// members are the hub's group model (`groups.json`, MESSENGER_GROUPS), not this file's.
     pub users: Vec<String>,
-    /// Allowed group chat ids (`chatid`); in any other group the bot says one line, then nothing.
-    pub groups: Vec<String>,
-    pub members: BTreeMap<String, Vec<String>>,
+}
+
+/// Whether `name` can be the bot's @-name: 1 to 64 characters, no control characters, no leading or
+/// trailing space, and no `@`. Spaces inside are allowed (WeCom names have them).
+pub fn valid_bot_name(name: &str) -> bool {
+    let n = name.chars().count();
+    (1..=64).contains(&n) && name.trim() == name && !name.contains('@') && !name.chars().any(char::is_control)
 }
 
 impl WecomConfig {
@@ -275,10 +283,9 @@ impl WecomConfig {
         let config = WecomConfig {
             bot_id: text("bot_id")?,
             secret: text("secret")?,
+            bot_name: text("bot_name").filter(|name| valid_bot_name(name)).unwrap_or_default(),
             consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
             users: list("users"),
-            groups: list("groups"),
-            members: value.get("members").map(|v| serde_json::from_value(v.clone())).transpose().ok()?.unwrap_or_default(),
         };
         (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
     }
@@ -288,10 +295,9 @@ impl WecomConfig {
             "enabled": true,
             "bot_id": self.bot_id,
             "secret": self.secret,
+            "bot_name": self.bot_name,
             "consented": self.consented,
             "users": self.users,
-            "groups": self.groups,
-            "members": self.members,
         });
         save_settings(&Self::path(dir), &text)
     }
