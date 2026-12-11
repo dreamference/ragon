@@ -13,6 +13,7 @@ import os
 import socket
 import ssl
 import stat
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -285,6 +286,44 @@ def test_disable_ends_the_page_the_route_and_every_session(setup: Setup) -> None
     assert setup.rig.store.serving(NAME, staging=True) is not None, "the certificate is kept"
 
 
+def test_disable_replaces_a_linked_end_request(setup: Setup, tmp_path: Path) -> None:
+    request = setup.admin.end_request
+    request.parent.mkdir()
+    target = tmp_path / "previous-request"
+    target.write_bytes(b"previous")
+    request.symlink_to(target)
+
+    assert setup.admin.disable() == 0
+    assert target.read_bytes() == b"previous"
+    assert stat.S_ISREG(request.lstat().st_mode)
+    assert stat.S_IMODE(request.stat().st_mode) == 0o600
+    assert request.read_bytes() == b"end-all\n"
+
+
+def test_disable_reports_a_failed_end_request_replacement(
+    setup: Setup, monkeypatch, capsys
+) -> None:
+    request = setup.admin.end_request
+    request.parent.mkdir()
+    request.write_bytes(b"previous")
+    replace = os.replace
+
+    def refuse_request(source, destination):
+        if destination == request:
+            assert Path(source).read_bytes() == b"end-all\n"
+            assert request.read_bytes() == b"previous"
+            raise OSError("replacement failed")
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", refuse_request)
+    assert setup.admin.disable() == 1
+    assert request.read_bytes() == b"previous"
+    assert list(request.parent.iterdir()) == [request]
+    message = capsys.readouterr().out
+    assert "could not be asked to end" in message
+    assert "every session ends" not in message
+
+
 def test_disable_forget_deletes_the_certificate_and_key(setup: Setup) -> None:
     assert setup.admin.enable(NAME, staging=True) == 0
     assert setup.admin.disable(forget=True) == 0
@@ -325,6 +364,20 @@ def test_airgapped_on_closes_the_page_and_off_does_not_reopen_it(setup: Setup, c
     assert "closed by /airgapped on" in capsys.readouterr().out
     assert setup.admin.enable(NAME, staging=True) == 0, "an admin runs enable"
     assert not setup.admin.closed_marker.exists()
+
+
+def test_airgapped_on_replaces_a_linked_closed_marker(setup: Setup, tmp_path: Path) -> None:
+    assert setup.admin.enable(NAME, staging=True) == 0
+    marker = setup.admin.closed_marker
+    target = tmp_path / "previous-marker"
+    target.write_bytes(b"previous")
+    marker.symlink_to(target)
+    setup.rig.airgap = "on"
+
+    assert setup.admin.close_if_airgapped()
+    assert target.read_bytes() == b"previous"
+    assert stat.S_ISREG(marker.lstat().st_mode)
+    assert marker.read_bytes() == b"closed by /airgapped on\n"
 
 
 def test_the_timer_and_status_close_the_page_at_airgapped_on(setup: Setup) -> None:
@@ -394,6 +447,22 @@ def test_the_tunnel_unit_forwards_only_the_public_ports(tmp_path: Path, monkeypa
         assert f"-R {forward}" in exec_line
     assert exec_line.count(" -R ") == 2
     assert "StrictHostKeyChecking=yes" in exec_line and "BatchMode=yes" in exec_line
+
+
+def test_install_replaces_a_linked_tunnel_unit(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / PUBLIC_TUNNEL_UNIT
+    target = tmp_path / "previous-unit"
+    target.write_bytes(b"previous")
+    path.symlink_to(target)
+    monkeypatch.setattr(PublicWebTunnel, "unit_path", staticmethod(lambda: path))
+    monkeypatch.setattr(
+        PublicWebTunnel, "_run", staticmethod(lambda argv: subprocess.CompletedProcess(argv, 0))
+    )
+
+    assert PublicWebTunnel.install("box.example.org")
+    assert target.read_bytes() == b"previous"
+    assert stat.S_ISREG(path.lstat().st_mode)
+    assert path.read_text() == PublicWebTunnel.render_unit("box.example.org")
 
 
 def test_the_tunnel_unit_calls_go_through_one_seam(tmp_path: Path, monkeypatch) -> None:
