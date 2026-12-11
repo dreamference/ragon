@@ -20,11 +20,17 @@ Every input is validated before it is placed in a file read by root: a bad name 
 `setup` and `remove`, which go through `RemoteBox._run`, the seam the tests replace.
 """
 
+import hmac
 import ipaddress
 import logging
+import os
 import re
+import secrets
 import shlex
 import struct
+import tempfile
+from contextlib import ExitStack
+from pathlib import Path
 from typing import Final
 
 from dreamference.remote.remote_box import (
@@ -40,6 +46,7 @@ from dreamference.remote.remote_settings import (
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
     BOX_TUNNEL_USER,
+    RemoteSettings,
 )
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -52,12 +59,20 @@ PUBLIC_HTTP_TUNNEL_PORT: Final[int] = 8480
 BOX_HTTP_PORT: Final[int] = 80
 NODE_PUBLIC_PORT: Final[int] = 3443
 NODE_HTTP_PORT: Final[int] = 3480
+# The route secret (PW-10): the PROXY v2 TLV type haproxy adds on the public route (the custom range
+# 0xE0 to 0xEF) and the node's listener checks (`ROUTE_TLV` in ragon-rs/web/src/public.rs), its
+# length in hex characters (32 random bytes) and the file on the node that holds it (the name
+# `SECRET_FILE` of the listener's loader).
+ROUTE_TLV_TYPE: Final[str] = "0xE0"
+_ROUTE_TLV_KIND: Final[int] = 0xE0
+ROUTE_SECRET_HEX: Final[int] = 64
+ROUTE_SECRET_FILE: Final[str] = "route-secret"
+ROUTE_SECRET_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 # What the box's scripts print last.
 PUBLIC_READY_MARK: Final[str] = "ragon-public-route-ready"
 PUBLIC_REMOVED_MARK: Final[str] = "ragon-public-route-removed"
 # Marks the generated configuration, so a rerun does not take it for the owner's backup.
 ROUTE_MARK: Final[str] = "ragon-public-route"
-PREVIOUS_SUFFIX: Final[str] = ".ragon-prev"
 MAX_PORT: Final[int] = 0xFFFF
 # What the setup notice says about the box's log (PW-48).
 LOG_DAYS: Final[int] = 7
@@ -128,24 +143,105 @@ class RemotePublicRoute:
 
     # -- haproxy ----------------------------------------------------------------------------------
 
+    @staticmethod
+    def new_route_secret() -> str:
+        """A fresh route secret: 32 random bytes as 64 lowercase hex characters.
+
+        Returns:
+            str: The secret. Only the node and the box's configuration (root only) hold it.
+        """
+        return secrets.token_hex(ROUTE_SECRET_HEX // 2)
+
+    @staticmethod
+    def route_secret_path() -> Path:
+        """Where the node keeps the route secret its listener requires.
+
+        Returns:
+            Path: `public/route-secret` under the remote-access folder.
+        """
+        return RemoteSettings.path("public", ROUTE_SECRET_FILE)
+
     @classmethod
-    def haproxy_config(cls, control_name: str, public_name: str, box_log: bool = True) -> str:
+    def write_route_secret(cls, secret: str) -> bool:
+        """Writes the secret to the node's file: owner-only (0600), replaced atomically.
+
+        Args:
+            secret: The secret (`new_route_secret` form).
+
+        Returns:
+            bool: True when written; False (nothing changed) for a malformed secret or a failed write.
+        """
+        if not isinstance(secret, str) or not ROUTE_SECRET_RE.fullmatch(secret):
+            return False
+        path = cls.route_secret_path()
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            cls._publish_secret(path, secret)
+        except OSError as error:
+            LOG.error(f"❌ Could not write the route secret: {error}")
+            return False
+        return True
+
+    @staticmethod
+    def _publish_secret(path: Path, secret: str) -> None:
+        """Publish a complete private credential in its directory."""
+        if os.open not in os.supports_dir_fd:
+            if path.parent.is_symlink() or path.parent.is_junction():
+                raise OSError("the route-secret directory is a link")
+            descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
+            try:
+                with os.fdopen(descriptor, "w") as handle:
+                    handle.write(secret + "\n")
+                Path(name).replace(path)
+            finally:
+                Path(name).unlink(missing_ok=True)
+            return
+        with ExitStack() as cleanup:
+            directory = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+            cleanup.callback(os.close, directory)
+            os.fchmod(directory, 0o700)
+            name = ".route-secret-" + secrets.token_hex(16)
+            descriptor = os.open(
+                name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory
+            )
+            try:
+                with os.fdopen(descriptor, "w") as handle:
+                    handle.write(secret + "\n")
+                os.replace(name, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+            except OSError:
+                os.unlink(name, dir_fd=directory)
+                raise
+
+    @classmethod
+    def haproxy_config(
+        cls,
+        control_name: str,
+        public_name: str,
+        box_log: bool = True,
+        route_secret: str | None = None,
+    ) -> str:
         """Haproxy's configuration with the second route.
 
         Args:
             control_name: The box's own name.
             public_name: The public page's name.
             box_log: False for `--no-box-log` (PW-48): no connection log on the box.
+            route_secret: The route secret (`new_route_secret`); with None a fresh one is made, which
+                only suits a caller that does not install the file (the installer passes its own).
 
         Returns:
             str: TCP only. 443: the box's name to the control tunnel port, the public name to the
             second port with `send-proxy-v2`, anything else (another name, no name, no TLS hello)
-            refused. 80: everything to the third port with `send-proxy-v2`.
+            refused. 80: everything to the third port with `send-proxy-v2`. Both public routes
+            add the credential with the server option `set-proxy-v2-tlv-fmt` (PW-10).
 
         Raises:
-            PublicRouteError: A name is invalid or the names are equal.
+            PublicRouteError: A name is invalid, the names are equal or the secret is malformed.
         """
         control, public = cls.names(control_name, public_name)
+        secret = route_secret if route_secret is not None else cls.new_route_secret()
+        if not isinstance(secret, str) or not ROUTE_SECRET_RE.fullmatch(secret):
+            raise PublicRouteError("the route secret must be 64 lowercase hex characters")
         # Port 80 carries the PROXY header too (PW-10: the node's listeners refuse a connection without
         # it). The node's own port-80 listener must therefore answer the HTTP challenge itself
         # (rows PW2, PW3); a bare ACME client's own port-80 server could not read the header.
@@ -180,10 +276,12 @@ class RemotePublicRoute:
                 "backend node",
                 f"    server tunnel 127.0.0.1:{BOX_TUNNEL_PORT}",
                 "backend public",
-                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} send-proxy-v2",
+                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} send-proxy-v2 "
+                f"set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
                 "backend public_http",
                 "    timeout server 30s",
-                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} send-proxy-v2",
+                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} send-proxy-v2 "
+                f"set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
                 "backend refuse",
                 "    tcp-request content reject",
                 "",
@@ -248,108 +346,160 @@ class RemotePublicRoute:
             refuses is never installed, one that haproxy cannot restart on is replaced by the
             previous file, and the tunnel account is widened only after haproxy runs.
         """
-        cfg = HAPROXY_CONFIG
-        user = BOX_TUNNEL_USER
-        sshd_state = "sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | sort"
-        return "\n".join(
-            [
-                "set -eu",
-                "stage=$(mktemp -d)",
-                f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
-                f"manifest={BOX_RELAY_DIR}/MANIFEST",
-                'if [ -f "$manifest" ]; then fresh=no; else',
-                f"  fresh=yes; install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
-                "if ! command -v haproxy >/dev/null; then",
-                "  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && "
-                "DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy; else dnf install -y -q haproxy; fi",
-                "  echo 'haproxy=installed' >> \"$manifest\"",
-                'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
-                'haproxy -c -q -f "$stage"/haproxy.cfg',
-                f"[ -f {cfg}.ragon-orig ] || cp {cfg} {cfg}.ragon-orig 2>/dev/null || true",
-                f"if ! grep -q '{ROUTE_MARK}' {cfg}; then cp -p {cfg} {cfg}{PREVIOUS_SUFFIX}; fi",
-                f"id -u {user} >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/{user} "
-                f"--shell /usr/sbin/nologin {user}",
-                f"install -d -m 0700 -o {user} /var/lib/{user}/.ssh",
-                # The drop-in's Match block must change nothing for anyone else (as `remote setup`).
-                f"before=$({sshd_state})",
-                f'install -m 0644 "$stage"/sshd-tunnel.conf {SSHD_DROP_IN}',
-                "sshd -t",
-                f"after=$({sshd_state})",
-                f'if [ "$before" != "$after" ]; then rm -f {SSHD_DROP_IN}; '
-                "echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi",
-                "systemctl reload ssh 2>/dev/null || systemctl reload sshd",
-                f'install -m 0644 "$stage"/haproxy.cfg {cfg}',
-                "systemctl enable haproxy",
-                "if ! systemctl restart haproxy; then",
-                f"  cp -p {cfg}{PREVIOUS_SUFFIX} {cfg}; systemctl restart haproxy || true",
-                "  echo 'haproxy did not start with the public route; the previous one is back' >&2; exit 1; fi",
-                f'install -m 0600 -o {user} "$stage"/authorized_keys /var/lib/{user}/.ssh/authorized_keys',
-                f'ports="{BOX_HTTP_PORT}/tcp"; [ "$fresh" = no ] || ports="{BOX_HTTP_PORT}/tcp {BOX_PUBLIC_PORT}/tcp"',
-                "if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then",
-                '  for rule in $ports; do ufw allow "$rule" >/dev/null; done',
-                "  echo 'public_firewall=ufw' >> \"$manifest\"",
-                "elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then",
-                '  for rule in $ports; do firewall-cmd --quiet --permanent --add-port="$rule"; done',
-                "  firewall-cmd --quiet --reload",
-                "  echo 'public_firewall=firewalld' >> \"$manifest\"",
-                "fi",
-                'rm -rf "$stage"',
-                f"echo {PUBLIC_READY_MARK}",
-                "",
-            ]
+        return (
+            cls._box_preamble()
+            + f"""
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage"
+rm -rf {shlex.quote(folder)}
+if [ ! -d "$state" ]; then mkdir -m 0700 "$state"; fi
+if ! command -v haproxy >/dev/null; then
+    touch "$state/package"
+    if command -v apt-get >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get update -q
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy
+    else
+        dnf install -y -q haproxy
+    fi
+fi
+haproxy -c -q -f "$stage"/haproxy.cfg
+if [ ! -d "$state/original" ]; then
+    if grep -Fq "{ROUTE_MARK}" "$cfg" 2>/dev/null; then exit 1; fi
+    saved=$(mktemp -d "$state/snapshot.XXXXXXXX")
+    for item in cfg drop keys; do
+        eval 'path=$'"$item"
+        if [ -L "$path" ]; then exit 1; fi
+        if [ -e "$path" ]; then
+            [ -f "$path" ]
+            cp -p "$path" "$saved/$item"
+        fi
+    done
+    if [ ! -f "$manifest" ]; then touch "$saved/fresh"; fi
+    if ! id -u "$user" >/dev/null 2>&1; then touch "$saved/new_user"; fi
+    if systemctl is-active --quiet haproxy; then touch "$saved/active"; fi
+    if systemctl is-enabled --quiet haproxy; then touch "$saved/enabled"; fi
+    mv -T "$saved" "$state/original"
+fi
+if ! id -u "$user" >/dev/null 2>&1; then
+    useradd --system --create-home --home-dir /var/lib/{BOX_TUNNEL_USER} --shell /usr/sbin/nologin "$user"
+fi
+before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
+publish "$stage"/haproxy.cfg "$cfg" 0600
+systemctl enable haproxy
+if ! systemctl restart haproxy; then
+    restore cfg "$cfg"
+    if [ -f "$state/original/active" ]; then systemctl restart haproxy; fi
+    exit 1
+fi
+publish "$stage"/authorized_keys "$keys" 0644
+echo "    AuthorizedKeysFile $keys" >> "$stage"/sshd-tunnel.conf
+publish "$stage"/sshd-tunnel.conf "$drop" 0644
+if ! sshd -t || ! after=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1) || [ "$after" != "$before" ]; then
+    restore drop "$drop"
+    exit 1
+fi
+systemctl reload ssh 2>/dev/null || systemctl reload sshd
+ports="{BOX_HTTP_PORT}/tcp"
+if [ -f "$state/original/fresh" ]; then ports="$ports {BOX_PUBLIC_PORT}/tcp"; fi
+if command -v ufw >/dev/null; then fw_status=$(LC_ALL=C ufw status); else fw_status=; fi
+if echo "$fw_status" | grep -qx 'Status: active'; then
+    for rule in $ports; do
+        rules=$(LC_ALL=C ufw show added)
+        if echo "$rules" | grep -Eq "^ufw allow $rule( comment |$)"; then continue; fi
+        touch "$state/ufw-${{rule%/tcp}}"
+        ufw allow "$rule"
+    done
+elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null; then
+    for rule in $ports; do
+        if firewall-cmd --quiet --permanent --query-port="$rule"; then continue; else [ "$?" = 1 ]; fi
+        touch "$state/firewalld-${{rule%/tcp}}"
+        firewall-cmd --quiet --permanent --add-port="$rule"
+    done
+    firewall-cmd --quiet --reload
+fi
+echo {PUBLIC_READY_MARK}
+"""
         )
+
+    @staticmethod
+    def _box_preamble() -> str:
+        """Serialize public-route changes and keep snapshots outside the tunnel account's home."""
+        return f"""set -eu
+umask 077
+state=/opt/ragon-public-route
+manifest={BOX_RELAY_DIR}/MANIFEST
+cfg={HAPROXY_CONFIG}
+drop={SSHD_DROP_IN}
+keys=/etc/ssh/ragon-public-authorized_keys
+user={BOX_TUNNEL_USER}
+exec 9</opt
+flock -x 9
+[ ! -L "$state" ]
+publish() {{
+    tmp=$(mktemp "$2.XXXXXXXX")
+    if install -m "$3" "$1" "$tmp" && mv -fT "$tmp" "$2"; then return 0; fi
+    rm -f "$tmp"
+    return 1
+}}
+restore() {{
+    if [ -f "$state/original/$1" ]; then
+        tmp=$(mktemp "$2.XXXXXXXX")
+        if ! cp -p "$state/original/$1" "$tmp" || ! mv -fT "$tmp" "$2"; then rm -f "$tmp"; return 1; fi
+    else
+        rm -f "$2"
+    fi
+}}
+"""
 
     @classmethod
     def remove_script(cls) -> str:
-        """The root script that takes the second route off again.
-
-        Returns:
-            str: The script: the previous haproxy configuration back, the tunnel account's line
-            narrowed to the control plane's port, port 80 closed where `setup_script` opened it.
-            A box that `setup_script` made without remote access (`public_only`) is cleaned
-            whole, as `remote remove` cleans one. It carries on past a missing piece.
-        """
-        cfg = HAPROXY_CONFIG
-        user = BOX_TUNNEL_USER
-        keys = f"/var/lib/{user}/.ssh/authorized_keys"
-        ports = f"{BOX_HTTP_PORT}/tcp"
-        return "\n".join(
-            [
-                "set -u",
-                f"manifest={BOX_RELAY_DIR}/MANIFEST",
-                'has() { grep -qx "$1" "$manifest" 2>/dev/null; }',
-                f"if [ -f {cfg}{PREVIOUS_SUFFIX} ]; then mv -f {cfg}{PREVIOUS_SUFFIX} {cfg}; fi",
-                f'if [ -f {keys} ]; then sed -i -E \'s/,permitlisten="127\\.0\\.0\\.1:{PUBLIC_TUNNEL_PORT}"|'
-                f',permitlisten="127\\.0\\.0\\.1:{PUBLIC_HTTP_TUNNEL_PORT}"//g\' {keys}; fi',
-                "if has public_firewall=ufw; then",
-                f"  ufw delete allow {ports} >/dev/null 2>&1",
-                "elif has public_firewall=firewalld; then",
-                f"  firewall-cmd --quiet --permanent --remove-port={ports}",
-                "  firewall-cmd --quiet --reload",
-                "fi",
-                "if has public_only=yes; then",
-                "  if has public_firewall=ufw; then ufw delete allow "
-                f"{BOX_PUBLIC_PORT}/tcp >/dev/null 2>&1; fi",
-                "  if has public_firewall=firewalld; then firewall-cmd --quiet --permanent --remove-port="
-                f"{BOX_PUBLIC_PORT}/tcp; firewall-cmd --quiet --reload; fi",
-                "  if has haproxy=installed; then",
-                "    systemctl disable --now haproxy 2>/dev/null",
-                "    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "
-                "haproxy >/dev/null; else dnf remove -y -q haproxy >/dev/null; fi",
-                "  fi",
-                f"  if [ -f {cfg}.ragon-orig ]; then mv -f {cfg}.ragon-orig {cfg}; fi",
-                f"  rm -f {SSHD_DROP_IN}",
-                "  sshd -t && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; }",
-                f"  pkill -u {user} 2>/dev/null; userdel -r {user} 2>/dev/null",
-                f"  rm -rf {BOX_RELAY_DIR}",
-                "  systemctl restart haproxy 2>/dev/null",
-                "else",
-                '  if [ -f "$manifest" ]; then sed -i \'/^public_firewall=/d\' "$manifest"; fi',
-                "  systemctl restart haproxy 2>/dev/null",
-                "fi",
-                f"echo {PUBLIC_REMOVED_MARK}",
-                "",
-            ]
+        """Restore saved resources and retire the journal only after all services recover."""
+        return (
+            cls._box_preamble()
+            + f"""
+if [ ! -d "$state/original" ] && grep -Fq "{ROUTE_MARK}" "$cfg" 2>/dev/null; then exit 1; fi
+if [ -d "$state/original" ]; then
+    restore cfg "$cfg"
+    if [ -f "$state/original/active" ]; then
+        haproxy -c -q -f "$cfg"
+        systemctl restart haproxy
+    else
+        systemctl stop haproxy
+    fi
+    if [ ! -f "$state/original/enabled" ]; then systemctl disable haproxy; fi
+    restore drop "$drop"
+    sshd -t
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd
+    restore keys "$keys"
+    for port in {BOX_HTTP_PORT} {BOX_PUBLIC_PORT}; do
+        if [ -f "$state/ufw-$port" ]; then
+            rules=$(LC_ALL=C ufw show added)
+            if echo "$rules" | grep -Eq "^ufw allow $port/tcp( comment |$)"; then ufw delete allow "$port/tcp"; fi
+            rm "$state/ufw-$port"
+        fi
+        if [ -f "$state/firewalld-$port" ]; then
+            if firewall-cmd --quiet --permanent --query-port="$port/tcp"; then
+                firewall-cmd --quiet --permanent --remove-port="$port/tcp"
+            else
+                [ "$?" = 1 ]
+            fi
+            firewall-cmd --quiet --reload
+            rm "$state/firewalld-$port"
+        fi
+    done
+    if [ -f "$state/original/new_user" ] && id -u "$user" >/dev/null 2>&1; then userdel -r "$user"; fi
+fi
+if [ -f "$state/package" ] && command -v haproxy >/dev/null; then
+    if command -v apt-get >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy
+    else
+        dnf remove -y -q haproxy
+    fi
+fi
+rm -rf "$state"
+echo {PUBLIC_REMOVED_MARK}
+"""
         )
 
     # -- the two operations -----------------------------------------------------------------------
@@ -377,10 +527,15 @@ class RemotePublicRoute:
             invalid.
         """
         try:
-            config = cls.haproxy_config(control_name, public_name, box_log)
+            secret = cls.new_route_secret()
+            config = cls.haproxy_config(control_name, public_name, box_log, secret)
             line = cls.authorized_line(tunnel_public_key)
         except PublicRouteError as error:
             LOG.error(f"❌ Not setting up the public route: {error}")
+            return False
+        from dreamference.remote.remote_access import RemoteAccess
+
+        if ssh_to is not None and RemoteAccess.ssh_destination_problem(ssh_to):
             return False
         destination = ssh_to or control_name
         archive = RemoteBox.stage(
@@ -405,7 +560,15 @@ class RemotePublicRoute:
         if done.returncode != 0 or PUBLIC_READY_MARK not in done.stdout:
             LOG.error(
                 f"❌ The public route on {control_name} failed:\n"
-                f"{(done.stderr or done.stdout).strip()[-800:]}"
+                f"{(done.stderr or done.stdout).replace(secret, '[redacted]').strip()[-800:]}"
+            )
+            return False
+        # The node learns the secret only after the box runs with it; if this write fails the box
+        # and the node disagree and the listener refuses every connection (fail closed).
+        if not cls.write_route_secret(secret):
+            LOG.error(
+                "❌ The box runs the public route, but the route secret could not be saved on this "
+                "node; the public page refuses every visitor until `web public setup` is run again."
             )
             return False
         return True
@@ -489,6 +652,10 @@ class RemotePublicRoute:
         except PublicRouteError as error:
             LOG.error(f"❌ Not removing the public route: {error}")
             return False
+        from dreamference.remote.remote_access import RemoteAccess
+
+        if ssh_to is not None and RemoteAccess.ssh_destination_problem(ssh_to):
+            return False
         done = RemoteBox._run(
             RemoteBox.ssh(ssh_to or name, AS_ROOT), input_bytes=cls.remove_script().encode()
         )
@@ -496,16 +663,19 @@ class RemotePublicRoute:
 
     # -- the PROXY protocol, version 2 -------------------------------------------------------------
 
-    @staticmethod
-    def proxy_v2(source: tuple[str, int], destination: tuple[str, int]) -> bytes:
+    @classmethod
+    def proxy_v2(
+        cls, source: tuple[str, int], destination: tuple[str, int], route_secret: str | None = None
+    ) -> bytes:
         """A PROXY v2 header for one TCP connection, as haproxy's `send-proxy-v2` writes it.
 
         Args:
             source: The client's address and port.
             destination: The address and port the client connected to.
+            route_secret: When given, added as the route TLV 0xE0 (what `set-proxy-v2-tlv-fmt` does).
 
         Returns:
-            bytes: The header, no extensions.
+            bytes: The header; no extension without `route_secret`.
 
         Raises:
             PublicRouteError: The addresses are not both IPv4 or both IPv6, or a port is out of range.
@@ -519,15 +689,29 @@ class RemotePublicRoute:
             )
         family = _PROXY_V2_TCP4 if src.version == 4 else _PROXY_V2_TCP6  # noqa: PLR2004
         body = src.packed + dst.packed + struct.pack("!HH", source[1], destination[1])
+        body += cls._route_tag(route_secret)
         return PROXY_V2_SIGNATURE + struct.pack("!BBH", _PROXY_V2_PROXY, family, len(body)) + body
 
+    @staticmethod
+    def _route_tag(secret: str | None) -> bytes:
+        """Serialize the optional private route TLV."""
+        if secret is None:
+            return b""
+        if not isinstance(secret, str) or not ROUTE_SECRET_RE.fullmatch(secret):
+            raise PublicRouteError("no usable route credential")
+        return struct.pack("!BH", _ROUTE_TLV_KIND, len(secret)) + secret.encode("ascii")
+
     @classmethod
-    def read_proxy_v2(cls, data: bytes, peer_host: str) -> tuple[ProxyHeader, bytes]:
+    def read_proxy_v2(
+        cls, data: bytes, peer_host: str, route_secret: str | None = None
+    ) -> tuple[ProxyHeader, bytes]:
         """Reads the PROXY v2 header at the start of a connection (PW-10), refusing all else.
 
         Args:
             data: The first bytes the listener received.
             peer_host: The address of the TCP peer that sent them (the tunnel's end).
+            route_secret: When given, the header must carry exactly one TLV, 0xE0, equal to it (the
+                node's listener); when None no extension is accepted.
 
         Returns:
             tuple[ProxyHeader, bytes]: The real client and the bytes after the header.
@@ -550,11 +734,16 @@ class RemotePublicRoute:
         command, family, length = struct.unpack("!BBH", data[12:16])
         if command != _PROXY_V2_PROXY:
             raise PublicRouteError("not a PROXY command of version 2")
-        if family not in _PROXY_V2_ADDRESS_LENGTH or length != _PROXY_V2_ADDRESS_LENGTH[family]:
+        if family not in _PROXY_V2_ADDRESS_LENGTH:
             raise PublicRouteError("not TCP over IPv4 or IPv6, or an unexpected length")
-        if len(data) < _PROXY_V2_FIXED + length:
-            raise PublicRouteError("the PROXY header is cut short")
-        body = data[_PROXY_V2_FIXED : _PROXY_V2_FIXED + length]
+        address_length = _PROXY_V2_ADDRESS_LENGTH[family]
+        tag = cls._route_tag(route_secret)
+        if length != address_length + len(tag) or len(data) < _PROXY_V2_FIXED + length:
+            raise PublicRouteError("the PROXY header has an unexpected length")
+        end = _PROXY_V2_FIXED + address_length
+        if not hmac.compare_digest(data[end : _PROXY_V2_FIXED + length], tag):
+            raise PublicRouteError("the route credential is missing or wrong")
+        body = data[_PROXY_V2_FIXED:end]
         size = 4 if family == _PROXY_V2_TCP4 else 16
         src = ipaddress.ip_address(body[:size])
         dst = ipaddress.ip_address(body[size : 2 * size])

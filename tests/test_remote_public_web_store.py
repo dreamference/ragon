@@ -1,5 +1,7 @@
 """The certificate folders refuse anything that could leak a key or redirect a write."""
 
+import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -124,3 +126,70 @@ def test_an_unreadable_state_is_unknown_not_an_error(store: PublicWebStore) -> N
     store.save_state(NAME, {}, staging=False)
     (store.folder(NAME, staging=False) / "state.json").write_text("{not json")
     assert store.state(NAME, staging=False) is None
+
+
+def test_a_writer_that_loses_the_exclusive_create_leaves_the_other_writers_file(
+    store: PublicWebStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.prepare(NAME, staging=False)
+    folder = store.folder(NAME, staging=False)
+    monkeypatch.setattr("secrets.token_hex", lambda _n: "fixed")
+    other = folder / f".serving.pem.{os.getpid()}.fixed.new"
+    other.write_bytes(b"the other writer's half-written key")
+    other.chmod(0o600)
+    with pytest.raises(FileExistsError):
+        store.install(NAME, b"K", b"C", staging=False)
+    assert other.read_bytes() == b"the other writer's half-written key"
+    assert store.serving(NAME, staging=False) is None
+
+
+def test_every_write_has_its_own_temporary_file(
+    store: PublicWebStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names: list[str] = []
+    real_open = os.open
+
+    def spy(path: object, *args: object, **kwargs: object) -> int:
+        names.append(str(path))
+        return real_open(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", spy)
+    store.install(NAME, b"K", b"C", staging=False)
+    store.install(NAME, b"K2", b"C2", staging=False)
+    temporaries = [n for n in names if n.endswith(".new")]
+    assert len(temporaries) == 2
+    assert len(set(temporaries)) == 2
+
+
+def test_concurrent_writers_all_succeed_and_leave_no_temporary_file(store: PublicWebStore) -> None:
+    store.prepare(NAME, staging=False)
+    errors: list[BaseException] = []
+
+    def write(number: int) -> None:
+        try:
+            store.install(NAME, b"K%d" % number, b"C", staging=False)
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    threads = [threading.Thread(target=write, args=(n,)) for n in range(16)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert not [p for p in store.root.rglob("*") if p.name.endswith(".new")]
+    served = store.serving(NAME, staging=False)
+    assert served is not None
+    assert served.startswith(b"K")
+
+
+def test_an_oversized_saved_account_is_refused_without_replacing_it(store):
+    from dreamference.remote.remote_public_web_store import MAX_FILE
+
+    store.save_account_key(b"original", staging=True)
+    with pytest.raises(PublicRouteError):
+        store.save_account_key(b"x" * (MAX_FILE + 1), staging=True)
+    assert store.account_key(staging=True) == b"original"
+    (store.root / "staging" / "account.key").write_bytes(b"x" * (MAX_FILE + 1))
+    with pytest.raises(PublicRouteError):
+        store.account_key(staging=True)

@@ -30,6 +30,7 @@ class Frontend:
 @dataclass
 class Backend:
     server: str = ""
+    route_secret: str | None = None
     proxy_v2: bool = False
     reject: bool = False
 
@@ -117,6 +118,9 @@ class StandInHaproxy:
         elif words[0] == "server":
             section.server = words[2]
             extra = words[3:]
+            if len(extra) == 3 and extra[:2] == ["send-proxy-v2", "set-proxy-v2-tlv-fmt(0xE0)"]:
+                section.route_secret = extra[2]
+                extra = extra[:1]
             if extra not in ([], ["send-proxy-v2"]):
                 raise ValueError(f"unknown server option: {line}")
             section.proxy_v2 = extra == ["send-proxy-v2"]
@@ -140,7 +144,7 @@ class StandInHaproxy:
         if backend.reject or not backend.server:
             return Decision("refuse")
         prefix = (
-            RemotePublicRoute.proxy_v2(client, (dest[0], dest[1] or port))
+            RemotePublicRoute.proxy_v2(client, (dest[0], dest[1] or port), backend.route_secret)
             if backend.proxy_v2
             else b""
         )

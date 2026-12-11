@@ -19,6 +19,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -41,6 +42,7 @@ MAX_NAME: Final[int] = 253
 MAX_LABEL: Final[int] = 63
 DIR_MODE: Final[int] = 0o700
 FILE_MODE: Final[int] = 0o600
+MAX_FILE: Final[int] = 256 * 1024
 GROUP_OTHER: Final[int] = 0o077
 LABEL: Final[re.Pattern[str]] = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
 TOKEN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -94,7 +96,7 @@ class PublicWebStore:
             folders.append(folders[-1] / part)
         for folder in folders:
             if not folder.is_symlink() and not folder.exists():
-                folder.mkdir(mode=DIR_MODE)
+                folder.mkdir(mode=DIR_MODE, exist_ok=True)
             self._check(folder, directory=True)
         return path
 
@@ -111,10 +113,18 @@ class PublicWebStore:
     @staticmethod
     def _check(path: Path, *, directory: bool) -> None:
         """Raises when `path` is a symlink, owned by someone else or open to group or others."""
-        info = path.lstat()
+        PublicWebStore._check_info(path, path.lstat(), directory=directory)
+
+    @staticmethod
+    def _check_info(path: Path, info: os.stat_result, *, directory: bool) -> None:
+        """Check the same inode used for reading or directory traversal."""
         kind_ok = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
         if not kind_ok:
             raise PublicRouteError(f"{path} is not a plain {'folder' if directory else 'file'}")
+        if not hasattr(os, "geteuid"):
+            if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise PublicRouteError(f"{path} is a reparse point")
+            return
         if info.st_uid != os.geteuid():
             raise PublicRouteError(f"{path} belongs to another user")
         if info.st_mode & GROUP_OTHER:
@@ -124,26 +134,38 @@ class PublicWebStore:
 
     def _write(self, path: Path, data: bytes, mode: int = FILE_MODE) -> None:
         """Writes `data` to a new file of the final mode beside `path`, then renames it over `path`."""
+        if len(data) > MAX_FILE:
+            raise PublicRouteError("certificate file exceeds its limit")
         self._private_dir(path.parent)
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.new")
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.new")
+        created = False
         try:
             descriptor = os.open(
-                temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode
+                temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode
             )
+            created = True
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
             temporary.replace(path)
         finally:
-            temporary.unlink(missing_ok=True)
+            if created:
+                temporary.unlink(missing_ok=True)
 
     def _read(self, path: Path) -> bytes | None:
         """The file's bytes, None when absent; raises on a wider mode, another owner or a symlink."""
-        if not path.is_symlink() and not path.exists():
+        try:
+            self._check(path, directory=False)
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with os.fdopen(os.open(path, flags), "rb") as stream:
+                self._check_info(path, os.fstat(stream.fileno()), directory=False)
+                data = stream.read(MAX_FILE + 1)
+        except FileNotFoundError:
             return None
-        self._check(path, directory=False)
-        return path.read_bytes()
+        if len(data) > MAX_FILE:
+            raise PublicRouteError("certificate file exceeds its limit")
+        return data
 
     def prepare(self, name: str, *, staging: bool) -> None:
         """Makes (or checks) every folder a certificate needs, before the authority is asked."""

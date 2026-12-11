@@ -113,14 +113,46 @@ pub fn proxy_client(family: u8, body: &[u8]) -> Result<SocketAddr, ProxyError> {
     Ok(addr)
 }
 
-/// Reads exactly one PROXY v2 header from `stream`, never a byte beyond it.
-pub async fn read_proxy_header<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Option<SocketAddr> {
+/// The private route TLV on both public backend connections.
+pub const ROUTE_TLV: u8 = 0xe0;
+
+/// Parse every TLV and accept exactly one route tag.
+pub fn proxy_route_tag(family: u8, body: &[u8]) -> Option<&[u8]> {
+    let address_len = match family { 0x11 => 12, 0x21 => 36, _ => return None };
+    let mut rest = body.get(address_len..)?;
+    let mut tag = None;
+    while !rest.is_empty() {
+        let (head, tail) = rest.split_at_checked(3)?;
+        let len = usize::from(u16::from_be_bytes([head[1], head[2]]));
+        let (value, tail) = tail.split_at_checked(len)?;
+        if head[0] == ROUTE_TLV && tag.replace(value).is_some() {
+            return None;
+        }
+        rest = tail;
+    }
+    tag
+}
+
+/// Equality of two byte strings without an early exit on the first difference.
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+pub(crate) fn valid_secret(secret: &[u8]) -> bool {
+    secret.len() == 64 && secret.iter().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+/// Read one bounded PROXY v2 header. Only an authenticated route may supply an address.
+pub async fn read_proxy_header<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, secret: &[u8]) -> Option<SocketAddr> {
     let work = async {
         let mut prefix = [0u8; 16];
         stream.read_exact(&mut prefix).await.ok()?;
         let len = proxy_prefix(&prefix).ok()?;
         let mut body = vec![0u8; len];
         stream.read_exact(&mut body).await.ok()?;
+        if !valid_secret(secret) || !same_secret(proxy_route_tag(prefix[13], &body)?, secret) {
+            return None;
+        }
         proxy_client(prefix[13], &body).ok()
     };
     tokio::time::timeout(PROXY_TIMEOUT, work).await.ok().flatten()
@@ -168,16 +200,21 @@ pub struct PublicListener {
 
 impl PublicListener {
     /// `listener` must be a loopback one (`bind_loopback`); refused otherwise.
-    pub fn new(listener: TcpListener, config: Arc<rustls::ServerConfig>) -> io::Result<Self> {
-        Self::with_sources(listener, config, Arc::new(is_route_source))
+    pub fn new(listener: TcpListener, config: Arc<rustls::ServerConfig>, secret: Vec<u8>) -> io::Result<Self> {
+        Self::with_sources(listener, config, secret, Arc::new(is_route_source))
     }
 
     /// As `new`, with the set of source addresses the route may connect from.
     pub fn with_sources(
         listener: TcpListener,
         config: Arc<rustls::ServerConfig>,
+        secret: Vec<u8>,
         source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>,
     ) -> io::Result<Self> {
+        if !valid_secret(&secret) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid tunnel credential"));
+        }
+        let secret: Arc<[u8]> = secret.into();
         let local = listener.local_addr()?;
         if !local.ip().is_loopback() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the public listener binds loopback only"));
@@ -203,16 +240,16 @@ impl PublicListener {
                 let Ok(permit) = setup.clone().try_acquire_owned() else {
                     continue;
                 };
-                let (sorted, acceptor) = (sorted.clone(), acceptor.clone());
+                let (sorted, acceptor, secret) = (sorted.clone(), acceptor.clone(), secret.clone());
                 tokio::spawn(async move {
-                    let Some(client) = read_proxy_header(&mut stream).await else {
+                    let Some(client) = read_proxy_header(&mut stream, &secret).await else {
                         return;
                     };
                     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
                         return;
                     };
+                    let _ = sorted.try_send((tls, client));
                     drop(permit);
-                    let _ = sorted.send((tls, client)).await;
                 });
             }
         });
@@ -340,6 +377,8 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if config.hsts {
         headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static(HSTS));
+    } else {
+        headers.remove(header::STRICT_TRANSPORT_SECURITY);
     }
     response
 }

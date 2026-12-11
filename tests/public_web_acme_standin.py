@@ -68,6 +68,7 @@ class StandInAuthority:
         self.authz: dict[str, dict[str, Any]] = {}
         self.log: list[tuple[str, str]] = []
         self.issued: list[x509.Certificate] = []
+        self.csrs: list[x509.CertificateSigningRequest] = []
         self.pems: dict[str, bytes] = {}
         self.bad_nonce_pending = False
 
@@ -241,6 +242,7 @@ class StandInAuthority:
         if self.authz[f"{BASE}/authz/{number}"]["status"] != "valid":
             return 403, {"type": "urn:ietf:params:acme:error:unauthorized"}, {}
         csr = x509.load_der_x509_csr(unb64(payload["csr"]))
+        self.csrs.append(csr)
         assert csr.is_signature_valid
         name = self.knobs.cert_name or order["name"]
         public = csr.public_key()
@@ -251,7 +253,11 @@ class StandInAuthority:
         )
         cert = (
             x509.CertificateBuilder()
-            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+            .subject_name(
+                x509.Name(
+                    [x509.NameAttribute(NameOID.COMMON_NAME, name)] if len(name) <= 64 else []
+                )
+            )
             .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Stand-in CA")]))
             .public_key(public)
             .serial_number(x509.random_serial_number())

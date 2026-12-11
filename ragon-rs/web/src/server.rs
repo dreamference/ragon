@@ -124,6 +124,7 @@ pub struct Server {
     pub forge: crate::forge::ForgeProxy,
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
+    pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(target_os = "linux")]
     monitor_notice_reads: Arc<tokio::sync::Semaphore>,
     /// The browser sign-in and the app-server's tokens (web_login.rs).
@@ -184,6 +185,7 @@ impl Server {
             live: Mutex::new(None),
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
+            public_certificate: Default::default(),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
@@ -1450,6 +1452,12 @@ async fn night_reports(State(server): State<Arc<Server>>, Query(query): Query<Ha
 /// the file `DREAMFERENCE_CONFIG_PATH` names and the user-level file.
 pub fn user_airgap_level() -> ragon_airgapped::Resolved {
     let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
+    let files = user_airgap_files();
+    let configs: Vec<(PathBuf, String)> = files.into_iter().filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text))).collect();
+    ragon_airgapped::resolve_from(None, environment.as_deref(), &configs)
+}
+
+fn user_airgap_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Some(path) = std::env::var_os("DREAMFERENCE_CONFIG_PATH").filter(|path| !path.is_empty()) {
         files.push(PathBuf::from(path));
@@ -1459,8 +1467,27 @@ pub fn user_airgap_level() -> ragon_airgapped::Resolved {
     {
         files.push(user);
     }
-    let configs: Vec<(PathBuf, String)> = files.into_iter().filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text))).collect();
-    ragon_airgapped::resolve_from(None, environment.as_deref(), &configs)
+    files
+}
+
+/// The gate of the public page (PW-55): whether `/airgapped` is on, where a configuration file that
+/// exists and cannot be read counts as `on` (AIRGAPPED §6.5), unlike `user_airgap_level`, which skips it.
+/// A missing file is not an error. Asked at start and again on every poll of a running listener.
+pub fn public_airgap_on() -> bool {
+    airgap_on_strict(std::env::var(ragon_airgapped::ENV_VAR).ok().as_deref(), &user_airgap_files())
+}
+
+/// `public_airgap_on` for a given environment value and file list.
+pub fn airgap_on_strict(environment: Option<&str>, files: &[PathBuf]) -> bool {
+    let configs: Vec<(PathBuf, ragon_airgapped::FileRead)> = files
+        .iter()
+        .filter_map(|path| match std::fs::read_to_string(path) {
+            Ok(text) => Some((path.clone(), Ok(text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => Some((path.clone(), Err(format!("{}: {error}", path.display())))),
+        })
+        .collect();
+    ragon_airgapped::resolve_read(None, environment, &configs).level == ragon_airgapped::Level::On
 }
 
 /// Whether `/airgapped` is `on` for a thread (the configured level for none), as the launcher

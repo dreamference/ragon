@@ -37,6 +37,7 @@ class Rig:
     def __init__(self, tmp_path: Path) -> None:
         self.now = time.time()
         self.store = PublicWebStore(tmp_path / "web-public")
+        self.name = NAME
         self.answers: list[tuple[str, str | None]] = []
         self.airgap = "off"
         self.authority = StandInAuthority(self.fetch, lambda: self.now)
@@ -52,7 +53,7 @@ class Rig:
 
     def fetch(self, name: str, token: str) -> str | None:
         """What the box's port 80 route returns for the challenge path: the node's challenge file."""
-        assert name == NAME
+        assert name == self.name
         if not TOKEN.fullmatch(token):
             return None
         path = self.store.challenge_folder() / token
@@ -101,6 +102,32 @@ def test_staging_certificate_is_issued_through_the_challenge_and_installed(rig: 
     assert mode(folder / "serving.pem") == 0o600
     assert mode(rig.store.root / "staging" / "account.key") == 0o600
     assert not [p for p in rig.store.root.rglob("*") if p.name.endswith(".new")]
+
+
+def test_a_long_valid_name_is_requested_by_san_only_and_issued(rig: Rig) -> None:
+    long_name = ".".join(["a" * 60] * 3) + ".example.org"
+    assert 64 < len(long_name) <= 253
+    rig.name = long_name
+    rig.certificate.obtain(long_name, staging=True)
+
+    (csr,) = rig.authority.csrs
+    assert list(csr.subject) == []  # a common name over 64 bytes is not allowed
+    names = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert names.get_values_for_type(x509.DNSName) == [long_name]
+    assert rig.store.serving(long_name, staging=True) is not None
+
+
+def test_the_common_name_is_kept_up_to_64_bytes_and_dropped_beyond(rig: Rig) -> None:
+    rig.certificate.obtain(NAME, staging=True)
+    (csr,) = rig.authority.csrs
+    assert [str(n.value) for n in csr.subject] == [NAME]
+    # Exactly 64 bytes still has a common name; 65 has none.
+    for size, expected in ((64, 1), (65, 0)):
+        name = ".".join(["b" * 60, "b" * (size - 61)])
+        assert len(name) == size
+        rig.name = name
+        rig.certificate.obtain(name, staging=True)
+        assert len(list(rig.authority.csrs[-1].subject)) == expected
 
 
 def test_the_state_record_has_the_golden_fields_and_no_secret(rig: Rig) -> None:
@@ -385,3 +412,56 @@ def test_a_store_that_refuses_is_a_failed_renewal_not_a_refusal(rig: Rig) -> Non
     rig.store.root.chmod(0o700)
     assert len(rig.authority.log) == calls
     assert rig.store.serving(NAME, staging=False) == kept
+
+
+def test_running_renewal_command_sends_daily_expiry_notices_and_stops_after_recovery(
+    rig, tmp_path, capsys, monkeypatch
+):
+    from dreamference.audit.egress_audit import EgressAudit
+    from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+    from dreamference.remote.remote_public_web_settings import PublicWebSettings
+
+    delivered = []
+
+    class Notice:
+        def send(self, message):
+            delivered.append(message)
+            return True
+
+    class Timer:
+        installs = 0
+
+        @classmethod
+        def install(cls):
+            cls.installs += 1
+            return True
+
+        @staticmethod
+        def state():
+            return "active"
+
+    settings = PublicWebSettings(tmp_path / "web-public.toml")
+    monkeypatch.setattr(
+        "dreamference.remote.remote_public_web_settings.PublicWebSettings", lambda: settings
+    )
+    admin = PublicWebAdmin(rig.certificate, settings, Notice(), Timer)
+    assert EgressAudit._public_web_exceptions() == []
+    assert admin.schedule() == 1 and Timer.installs == 0
+    assert admin.renew() == 0 and not rig.authority.log
+    rig.certificate.obtain(NAME, staging=True)
+    settings.write(NAME, staging=True)
+    assert "staging" in EgressAudit._public_web_exceptions()[0]
+    assert admin.schedule() == 0 and Timer.installs == 1
+    rig.now += 91 * DAY_S
+    rig.authority.knobs.fail_new_order = True
+    assert admin.renew() == 1
+    assert len(delivered) == 1
+    capsys.readouterr()
+    assert admin.status() == 0
+    assert capsys.readouterr().out.startswith("EXPIRED")
+    assert admin.renew() == 1 and len(delivered) == 1
+    rig.now += DAY_S
+    assert admin.renew() == 1 and len(delivered) == 2
+    rig.authority.knobs.fail_new_order = False
+    assert admin.renew() == 0 and len(delivered) == 2
+    assert admin.renew() == 0 and len(delivered) == 2
