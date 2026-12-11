@@ -389,3 +389,203 @@ fn a_copy_of_one_origin_is_not_overwritten_by_another_origin() {
     assert_eq!(post(&api, "/api/automations/placed", &placed_body("r2", "box-c", Some("node"))).0, 409);
     assert_eq!(store.load("placed-5-box-c-watch").unwrap().sidecar.placed_from.as_deref(), Some("box-a"));
 }
+
+// -- the production machine (fix of the review of #197) ---------------------------------------
+
+struct StandInPrimary {
+    answer: PlaceOutcome,
+    asked: Mutex<Vec<String>>,
+}
+
+impl ragon_automations_sched::host::Primary for StandInPrimary {
+    fn place(&self, _file: &AutomationFile, _sidecar: &Sidecar, run_id: &str) -> PlaceOutcome {
+        self.asked.lock().unwrap().push(run_id.to_string());
+        self.answer.clone()
+    }
+}
+
+fn host_site(primary: Option<Arc<StandInPrimary>>) -> (TempDir, Scheduler, Control, ragon_automations_sched::host::HostMachine, AutomationStore) {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let file = AutomationFile::new(definition("watch"), T0).unwrap();
+    store.create(&file, Some(&sidecar(Some(Placement::Node), "box-a"))).unwrap();
+    let scheduler = Scheduler::new(store.clone(), Settings::new("box-a", "UTC"));
+    let mut machine = ragon_automations_sched::host::HostMachine::new(dir.path(), dir.path())
+        .with_model_host(Some("disabled:".into())).with_runner(vec!["true".into()]);
+    if let Some(primary) = primary {
+        machine = machine.with_primary(primary);
+    }
+    (dir, scheduler, Control::default(), machine, store)
+}
+
+#[test]
+fn the_production_machine_without_a_primary_never_runs_a_node_placed_job_locally() {
+    let (_dir, mut scheduler, control, mut machine, store) = host_site(None);
+    scheduler.tick(&mut machine, &control, T0 + 10 * MIN).unwrap();
+    for at in [HOUR + 5 * MIN, HOUR + 20 * MIN, HOUR + 40 * MIN] {
+        let report = scheduler.tick(&mut machine, &control, T0 + at).unwrap();
+        assert!(report.started.is_empty(), "started without a primary decision");
+    }
+    let runs = store.list_runs(Some("watch"), None).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, RunState::Skipped);
+    assert_eq!(runs[0].skip_reason.as_deref(), Some(REASON_PRIMARY_DOWN));
+}
+
+#[test]
+fn the_production_machine_follows_the_primary_through_the_real_scheduler_tick() {
+    // Placed elsewhere: not started here.
+    let primary = Arc::new(StandInPrimary { answer: PlaceOutcome::Placed("box-b".into()), asked: Mutex::new(Vec::new()) });
+    let (_dir, mut scheduler, control, mut machine, _store) = host_site(Some(primary.clone()));
+    scheduler.tick(&mut machine, &control, T0 + 10 * MIN).unwrap();
+    let report = scheduler.tick(&mut machine, &control, T0 + HOUR + 5 * MIN).unwrap();
+    assert_eq!(report.placed.len(), 1);
+    assert!(report.started.is_empty());
+    assert_eq!(primary.asked.lock().unwrap().len(), 1);
+    // A local placement probes only this test's health listener.
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    let health = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = health.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = health.accept().unwrap();
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut line = String::new();
+        BufReader::new(&socket).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "GET /health HTTP/1.1");
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+    });
+    let primary = Arc::new(StandInPrimary { answer: PlaceOutcome::Local, asked: Mutex::new(Vec::new()) });
+    let (_dir, mut scheduler, control, machine, _store) = host_site(Some(primary.clone()));
+    let mut machine = machine.with_model_host(Some(format!("http://{addr}")));
+    scheduler.tick(&mut machine, &control, T0 + 10 * MIN).unwrap();
+    let report = scheduler.tick(&mut machine, &control, T0 + HOUR + 5 * MIN).unwrap();
+    drop(TcpStream::connect(addr));
+    server.join().unwrap();
+    assert_eq!(report.started.len(), 1);
+    assert_eq!(primary.asked.lock().unwrap().len(), 1);
+    // The primary cannot be reached: not started, not placed.
+    let primary = Arc::new(StandInPrimary { answer: PlaceOutcome::Unreachable, asked: Mutex::new(Vec::new()) });
+    let (_dir, mut scheduler, control, mut machine, _store) = host_site(Some(primary));
+    scheduler.tick(&mut machine, &control, T0 + 10 * MIN).unwrap();
+    let report = scheduler.tick(&mut machine, &control, T0 + HOUR + 5 * MIN).unwrap();
+    assert!(report.started.is_empty() && report.placed.is_empty());
+}
+
+#[test]
+fn a_node_that_does_not_override_place_fails_closed() {
+    struct Bare;
+    impl Machine for Bare {
+        fn running(&self, _night: bool) -> usize { 0 }
+        fn automation_running(&self, _id: &str) -> bool { false }
+        fn benchmark(&self) -> Option<String> { None }
+        fn model_up(&self) -> bool { true }
+        fn project_problem(&self, _file: &AutomationFile) -> Option<String> { None }
+        fn start(&mut self, _f: &AutomationFile, _s: &Sidecar, _r: &RunRecord) -> Result<(), String> { Ok(()) }
+    }
+    let file = AutomationFile::new(definition("watch"), T0).unwrap();
+    assert!(matches!(Bare.place(&file, &Sidecar::default(), "r1"), PlaceOutcome::Unreachable));
+}
+
+#[test]
+fn a_second_handoff_while_one_waits_changes_neither_the_definition_nor_the_run_list() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let control = Arc::new(Control::default());
+    let api = api_for(&store, "box-b", &control);
+    assert_eq!(post(&api, "/api/automations/placed", &placed_body("r1", "box-a", Some("node"))).0, 202);
+    let id = "placed-5-box-a-watch";
+    let before = store.load(id).unwrap();
+    let mut second: Value = serde_json::from_slice(&placed_body("r2", "box-a", Some("node"))).unwrap();
+    second["prompt"] = json!("Replace the pending prompt.");
+    let (status, body) = post(&api, "/api/automations/placed", second.to_string().as_bytes());
+    assert_eq!(status, 409, "{body}");
+    let after = store.load(id).unwrap();
+    assert_eq!(after.file.as_ref().unwrap().prompt, before.file.as_ref().unwrap().prompt);
+    let runs = store.list_runs(Some(id), None).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].run_id, "r1");
+    // The first run is still the one the loop takes up.
+    let taken = control.take_requested();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].run_id, "r1");
+}
+
+#[test]
+fn a_reserved_slot_is_invisible_to_the_loop_until_committed_and_can_be_released() {
+    let control = Control::default();
+    assert!(control.reserve_run("a", "r1"));
+    assert!(control.take_requested().is_empty());
+    assert!(!control.reserve_run("a", "r2"));
+    control.release_run("a", "r1");
+    assert!(control.request_run("a", "r3"));
+    assert_eq!(control.take_requested().len(), 1);
+}
+
+#[test]
+fn a_second_handoff_cannot_write_during_rollback_or_after_a_failed_restore() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let control = Arc::new(Control::default());
+    let api = api_for(&store, "box-b", &control);
+    let id = "placed-5-box-a-watch";
+    assert!(control.reserve_run(id, "r1"));
+    let second = || post(&api, "/api/automations/placed", &placed_body("r2", "box-a", Some("node"))).0;
+    for restore in [Err("storage unavailable"), Ok(())] {
+        let result = control.rollback_run(id, "r1", || {
+            assert_eq!(second(), 409);
+            assert!(!store.automation_dir(id).exists());
+            assert!(control.take_requested().is_empty());
+            restore
+        });
+        assert_eq!(result, restore);
+    }
+    assert_eq!(second(), 202);
+    assert_eq!(control.take_requested()[0].run_id, "r2");
+}
+
+#[test]
+fn oversized_placement_and_full_queue_refuse_without_writing() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let control = Arc::new(Control::default());
+    let api = api_for(&store, "box-b", &control);
+    let mut body = placed_body("r1", "box-a", Some("node"));
+    body.resize(32 * 1024 + 1, b' ');
+    assert_eq!(post(&api, "/api/automations/placed", &body).0, 413);
+    for n in 0..256 {
+        assert!(control.reserve_run(&format!("queued-{n}"), "r1"));
+    }
+    assert_eq!(post(&api, "/api/automations/placed", &placed_body("r1", "box-a", Some("node"))).0, 409);
+    assert!(control.take_requested().is_empty());
+    assert!(!store.automation_dir("placed-5-box-a-watch").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_run_record_write_restores_the_original_definition_before_retry() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let control = Arc::new(Control::default());
+    let api = api_for(&store, "box-b", &control);
+    let id = "placed-5-box-a-watch";
+    assert_eq!(post(&api, "/api/automations/placed", &placed_body("r1", "box-a", Some("node"))).0, 202);
+    control.take_requested();
+    let original = store.load(id).unwrap();
+    let mut next: Value = serde_json::from_slice(&placed_body("r2", "box-a", Some("node"))).unwrap();
+    next["prompt"] = json!("Second prompt");
+    let runs = store.runs_dir(id);
+    let saved = dir.path().join("saved-runs");
+    std::fs::rename(&runs, &saved).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("unavailable"), &runs).unwrap();
+    let status = post(&api, "/api/automations/placed", next.to_string().as_bytes()).0;
+    std::fs::remove_file(&runs).unwrap();
+    std::fs::rename(saved, &runs).unwrap();
+    assert_eq!(status, 500);
+    let restored = store.load(id).unwrap();
+    assert_eq!(restored.file.unwrap().prompt, original.file.unwrap().prompt);
+    assert_eq!(restored.sidecar, original.sidecar);
+    assert!(control.take_requested().is_empty());
+    assert_eq!(store.list_runs(Some(id), None).unwrap().len(), 1);
+    assert_eq!(post(&api, "/api/automations/placed", next.to_string().as_bytes()).0, 202);
+}

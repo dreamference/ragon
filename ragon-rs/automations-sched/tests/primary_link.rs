@@ -135,12 +135,10 @@ fn the_payload_is_what_the_receiving_nodes_placed_route_accepts() {
 }
 
 #[test]
-fn a_node_with_no_link_stays_standalone_and_a_node_with_a_dead_link_never_runs_unchecked() {
+fn a_node_without_a_primary_never_runs_unchecked() {
     let dir = TempDir::new().unwrap();
     let plain = HostMachine::new(dir.path(), dir.path());
-    assert_eq!(plain.place(&file(vec![]), &sidecar(), "run-1"), PlaceOutcome::Local);
-    let down = HostMachine::new(dir.path(), dir.path()).with_primary_link(link(&Gate::saying(None)));
-    assert_eq!(down.place(&file(vec![]), &sidecar(), "run-1"), PlaceOutcome::Unreachable);
+    assert_eq!(plain.place(&file(vec![]), &sidecar(), "run-1"), PlaceOutcome::Unreachable);
 }
 
 #[test]
@@ -150,5 +148,66 @@ fn the_inventory_goes_to_the_gate_and_only_an_ok_counts() {
     assert_eq!(gate.seen.lock().unwrap()[0], (INVENTORY_ROUTE.to_string(), json!({ "repos": ["repo-1"] })));
     for answer in [None, Some(json!({ "ok": false })), Some(json!({}))] {
         assert!(!link(&Gate::saying(answer)).report_inventory(&[]));
+    }
+}
+
+/// Exercise the service's real pinned TLS client against a disposable loopback gate.
+#[test]
+fn service_asks_the_pinned_gate_and_rejects_an_oversized_chunked_answer() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::time::Duration;
+    let dir = TempDir::new().unwrap();
+    let tls = dir.path().join(".local/share/dreamference/tls");
+    std::fs::create_dir_all(&tls).unwrap();
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    std::fs::write(tls.join("ca.pem"), cert.cert.pem()).unwrap();
+    std::fs::create_dir(dir.path().join("web")).unwrap();
+    std::fs::write(dir.path().join("web/served-account.json"), br#"{"user_id":"account-1"}"#).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into()).unwrap();
+    let config = Arc::new(config);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let machine = HostMachine::for_service(dir.path(), dir.path(), Some(format!("https://localhost:{}", addr.port())));
+    for oversized in [false, true] {
+        let config = config.clone();
+        let server = listener.try_clone().unwrap();
+        let request = std::thread::spawn(move || {
+            let (socket, _) = server.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let conn = rustls::ServerConnection::new(config).unwrap();
+            let mut socket = BufReader::new(rustls::StreamOwned::new(conn, socket));
+            let mut line = String::new();
+            if socket.read_line(&mut line).unwrap_or_default() == 0 { return None }
+            assert!(line.starts_with(&format!("POST {ASK_ROUTE} ")));
+            let mut size = 0;
+            loop {
+                line.clear();
+                assert!(socket.read_line(&mut line).unwrap() > 0);
+                if line.trim().is_empty() { break }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    size = n.trim().parse::<usize>().unwrap();
+                }
+            }
+            assert!(size <= 36 * 1024);
+            let mut body = vec![0; size];
+            socket.read_exact(&mut body).unwrap();
+            let mut answer = r#"{"outcome":"placed","node":"target"}"#.to_owned();
+            if oversized { answer.push_str(&" ".repeat(4096)); }
+            let stream = socket.get_mut();
+            write!(stream, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{answer}\r\n0\r\n\r\n", answer.len()).unwrap();
+            stream.flush().unwrap();
+            Some(serde_json::from_slice::<Value>(&body).unwrap())
+        });
+        let result = machine.place(&file(vec![]), &sidecar(), "run-1");
+        // Wake accept even if the client refused before connecting.
+        drop(TcpStream::connect(addr));
+        let body = request.join().unwrap().expect("the service contacted its gate");
+        assert_eq!(body["account"], "account-1");
+        assert_eq!(result, if oversized { PlaceOutcome::Unreachable } else { PlaceOutcome::Placed("target".into()) });
+        // Consume the wake connection after a successful exchange.
+        listener.accept().unwrap();
     }
 }

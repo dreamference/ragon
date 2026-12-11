@@ -583,6 +583,9 @@ impl Api {
         if !self.dispatch_available.load(Ordering::Relaxed) {
             return error(503, "automation dispatch is paused while the runner is unavailable");
         }
+        if body.len() > 32 * 1024 {
+            return error(413, "the placed run is too large");
+        }
         let parsed: PlacedBody = match serde_json::from_slice(body) {
             Ok(parsed) => parsed,
             Err(err) => return error(400, format!("send a placed run as JSON: {err}")),
@@ -614,14 +617,34 @@ impl Api {
         if let Err(err) = copy.validate() {
             return from_store(&err);
         }
-        if matches!(self.store.load_run(&id, &run_id), Ok(_)) {
-            return error(409, "that run was already handed to this node");
+        if !self.control.reserve_run(&id, &run_id) {
+            return error(409, "a run of this automation is already waiting to start");
         }
-        match self.store.load(&id) {
-            Ok(existing) if existing.sidecar.placed_from.as_deref() != Some(from.as_str()) => {
-                return error(409, "a different automation has that id here");
-            }
+        match std::fs::symlink_metadata(self.store.run_record_path(&id, &run_id)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Ok(_) => {
+                self.control.release_run(&id, &run_id);
+                return error(409, "that run was already handed to this node");
+            }
+            Err(err) => {
+                self.control.release_run(&id, &run_id);
+                return from_store(&err.into());
+            }
+        }
+        let existing = match self.store.load(&id) {
+            Ok(existing) if existing.is_valid() && existing.sidecar.placed_from.as_deref() == Some(&from) => Some(existing),
+            Ok(_) => {
+                self.control.release_run(&id, &run_id);
+                return error(409, "a different or invalid automation has that id here");
+            }
+            Err(AutomationError::NotFound(_)) => None,
+            Err(err) => {
+                self.control.release_run(&id, &run_id);
+                return from_store(&err);
+            }
+        };
+        let written = match &existing {
+            Some(_) => {
                 let patch = AutomationPatch {
                     name: Some(file.name.clone()),
                     prompt: Some(file.prompt.clone()),
@@ -631,22 +654,38 @@ impl Api {
                     reasoning_effort: Some(file.reasoning_effort.clone()),
                     ..AutomationPatch::default()
                 };
-                if let Err(err) = self.store.update(&id, &patch, Some(&copy), now_ms) {
-                    return from_store(&err);
-                }
+                self.store.update(&id, &patch, Some(&copy), now_ms).map(|_| ())
             }
-            Err(_) => {
-                if let Err(err) = self.store.create(&file, Some(&copy)) {
-                    return from_store(&err);
-                }
+            None => self.store.create(&file, Some(&copy)).map(|_| ()),
+        };
+        if existing.is_none() && let Err(err) = &written {
+            // A concurrent creator may own the entry. Never move its files to the trash.
+            if !self.store.automation_dir(&id).try_exists().unwrap_or(true)
+                && !self.store.sidecar_dir(&id).try_exists().unwrap_or(true)
+            {
+                self.control.release_run(&id, &run_id);
             }
+            return from_store(err);
         }
-        // Durable before the answer: a restart before the run starts leaves a visible failure, not a lost run.
         let record = RunRecord::starting(run_id.clone(), id.clone(), now_ms, now_ms, Some(self.machine.clone()));
-        if let Err(err) = self.store.save_run(&record) {
+        if let Err(err) = written.and_then(|()| self.store.save_run(&record)) {
+            let restored = self.control.rollback_run(&id, &run_id, || match &existing {
+                Some(previous) => {
+                    let old = previous.file.as_ref().ok_or_else(|| AutomationError::Io("missing previous definition".into()))?;
+                    self.store.save_file(old)?;
+                    self.store.save_sidecar(&id, &previous.sidecar)
+                }
+                None => match self.store.remove_to_trash(&id, now_ms) {
+                    Ok(_) | Err(AutomationError::NotFound(_)) => Ok(()),
+                    Err(err) => Err(err),
+                },
+            });
+            if let Err(rollback) = restored {
+                return error(500, format!("could not restore the failed handoff: {rollback}"));
+            }
             return from_store(&err);
         }
-        if !self.control.request_run(&id, &run_id) {
+        if !self.control.commit_run(&id, &run_id) {
             return error(409, "a run of this automation is already waiting to start");
         }
         (self.wake)();

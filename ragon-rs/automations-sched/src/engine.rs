@@ -78,11 +78,11 @@ pub trait Machine {
     fn run_alive(&self, _record: &RunRecord) -> bool {
         false
     }
-    /// Where a node-placed run goes. The default is a standalone node: the run stays here. A node
-    /// that has a primary overrides this and asks it; it must never answer `Local` when the
-    /// primary could not be asked.
+    /// Where a node-placed run goes. The default fails closed: a machine that has no way to ask the
+    /// primary answers `Unreachable`, never `Local`. A machine with a primary overrides this and
+    /// asks it; it must never answer `Local` unless the primary said so.
     fn place(&self, _file: &AutomationFile, _sidecar: &Sidecar, _run_id: &str) -> PlaceOutcome {
-        PlaceOutcome::Local
+        PlaceOutcome::Unreachable
     }
     /// Starts the run whose record is already written in state `starting`.
     ///
@@ -126,24 +126,61 @@ pub struct ManualRun {
 /// Requests from outside the loop (the API's `run`).
 #[derive(Default)]
 pub struct Control {
-    manual: Mutex<Vec<ManualRun>>,
+    /// A slot is reserved first and becomes visible to the loop only once it is committed.
+    manual: Mutex<Vec<(ManualRun, bool)>>,
 }
 
 impl Control {
     /// Asks for a run of the automation outside its schedule, under the run id the caller names.
     /// Returns `false` when a run of this automation is already waiting to be taken up.
     pub fn request_run(&self, automation_id: &str, run_id: &str) -> bool {
+        self.reserve_run(automation_id, run_id) && self.commit_run(automation_id, run_id)
+    }
+
+    /// Holds the one queue slot of the automation without letting the loop see it yet. `false`
+    /// when a run of this automation already holds or waits for the slot.
+    pub fn reserve_run(&self, automation_id: &str, run_id: &str) -> bool {
         let Ok(mut manual) = self.manual.lock() else { return false };
-        if manual.iter().any(|queued| queued.automation_id == automation_id) {
+        if manual.len() >= 256 || manual.iter().any(|(queued, _)| queued.automation_id == automation_id) {
             return false;
         }
-        manual.push(ManualRun { automation_id: automation_id.to_string(), run_id: run_id.to_string() });
+        manual.push((ManualRun { automation_id: automation_id.to_string(), run_id: run_id.to_string() }, false));
         true
     }
 
-    /// Takes the manual runs awaiting the scheduler's next tick.
+    /// Lets the loop take up a reserved run. `false` when this run holds no reservation.
+    pub fn commit_run(&self, automation_id: &str, run_id: &str) -> bool {
+        let Ok(mut manual) = self.manual.lock() else { return false };
+        match manual.iter_mut().find(|(queued, _)| queued.automation_id == automation_id && queued.run_id == run_id) {
+            Some(entry) => {
+                entry.1 = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Gives a reserved (or committed, not yet taken) slot back.
+    pub fn release_run(&self, automation_id: &str, run_id: &str) {
+        if let Ok(mut manual) = self.manual.lock() {
+            manual.retain(|(queued, _)| !(queued.automation_id == automation_id && queued.run_id == run_id));
+        }
+    }
+
+    /// Keep the slot invisible until the previous definition is restored. On a storage failure
+    /// retain it so a second handoff cannot use a partially restored definition.
+    pub fn rollback_run<E>(&self, id: &str, run: &str, restore: impl FnOnce() -> std::result::Result<(), E>) -> std::result::Result<(), E> {
+        restore()?;
+        self.release_run(id, run);
+        Ok(())
+    }
+
+    /// Takes the committed manual runs awaiting the scheduler's next tick.
     pub fn take_requested(&self) -> Vec<ManualRun> {
-        self.manual.lock().map(|mut manual| std::mem::take(&mut *manual)).unwrap_or_default()
+        let Ok(mut manual) = self.manual.lock() else { return Vec::new() };
+        let (ready, held): (Vec<_>, Vec<_>) = std::mem::take(&mut *manual).into_iter().partition(|(_, ready)| *ready);
+        *manual = held;
+        ready.into_iter().map(|(run, _)| run).collect()
     }
 }
 
