@@ -40,6 +40,20 @@ impl Role {
     }
 }
 
+/// Messengers whose bot has no group delivery as far as the vendor's documentation says (KW0's
+/// live findings are pending, MESSENGER_GROUPS GR8): WeChat's iLink bot is one to one and a
+/// KakaoTalk channel chatbot answers one-to-one chats only. A group of these is never allowed, and
+/// never answered, whatever `groups.json` says; the gap is the owner's to see (KAKAO_WECHAT KW-5).
+pub const NO_GROUP_DELIVERY: [&str; 2] = ["wechat", "kakao"];
+
+/// The line `ragon chat wechat group ...` and `ragon chat kakao group ...` give.
+pub const NO_GROUP_LINE: &str = "WeChat (iLink) and KakaoTalk channel chatbots talk one to one only: this bot cannot be added to a group there. WeCom, Telegram, Discord, Matrix and Signal have groups.";
+
+fn has_group_delivery(chat: &str) -> bool {
+    let adapter = chat.split(':').next().unwrap_or_default();
+    !NO_GROUP_DELIVERY.contains(&adapter)
+}
+
 /// One allowed group.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +62,12 @@ pub struct Group {
     pub name: String,
     /// The named members' stable user ids.
     pub members: BTreeSet<String>,
+    /// The one folder or repository the group's tasks run in (GR-6). None: answers only for
+    /// everyone, the owner included (question Q118).
+    pub folder: Option<String>,
+    /// Thread created while this folder binding was active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 /// The one line an unknown group gets, once (GR-1).
@@ -64,6 +84,12 @@ pub struct Groups {
 }
 
 const MAX_STORE_BYTES: usize = 1 << 20;
+
+/// How many unknown groups are remembered as told (red-team F4). The list lives in the owner's policy
+/// file, so a stranger who tags the bot in thousands of groups must not grow it or make the hub
+/// rewrite and sync the file for each one: past this many the bot stays silent in a new unknown group
+/// and writes nothing, and the owner's changes (`group allow`) still fit and still work.
+pub const TOLD_MAX: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -98,6 +124,7 @@ pub(crate) fn private_file(path: &Path, options: &mut OpenOptions) -> io::Result
 }
 
 fn valid_chat(chat: &str) -> bool {
+    if let Some(id) = crate::wecom::group_of(chat) { return crate::wecom::valid_id(id); }
     chat.split_once(':').is_some_and(|(messenger, id)| MESSENGERS.contains(&messenger) && valid_id(id))
 }
 
@@ -109,6 +136,8 @@ impl PendingAudit {
     fn valid(&self) -> bool {
         valid_chat(&self.chat) && match self.change.as_str() {
             "allow" | "disallow" => self.user.is_empty(),
+            "folder-set" => valid_folder(&self.user),
+            "folder-clear" => self.user.is_empty(),
             "member-add" | "member-remove" => valid_id(&self.user),
             _ => false,
         }
@@ -136,6 +165,17 @@ impl PendingAudit {
 
 fn path(dir: &Path) -> PathBuf {
     dir.join("groups.json")
+}
+
+/// A folder the owner binds a group to: an absolute path with no `..` step, no control character
+/// and no line break, so a name cannot be made to point outside what the owner typed.
+pub fn valid_folder(folder: &str) -> bool {
+    let path = Path::new(folder);
+    !folder.is_empty()
+        && folder.len() <= 1024
+        && path.is_absolute()
+        && !folder.chars().any(char::is_control)
+        && !path.components().any(|part| matches!(part, std::path::Component::ParentDir))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -173,9 +213,16 @@ impl Groups {
         if bytes.len() > MAX_STORE_BYTES {
             return Err(invalid_store());
         }
-        let groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        let mut groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        // Older files could list these messengers despite their one-to-one-only delivery.
+        groups.allowed.retain(|chat, _| has_group_delivery(chat));
+        groups.told.retain(|chat| has_group_delivery(chat));
+        // A file an older build let grow is cut back, so the owner's changes always fit.
+        if groups.told.len() > TOLD_MAX {
+            groups.told = groups.told.iter().take(TOLD_MAX).cloned().collect();
+        }
         if groups.allowed.iter().any(|(chat, group)| {
-            !valid_chat(chat) || !valid_name(&group.name) || group.members.iter().any(|id| !valid_id(id))
+            !valid_chat(chat) || !valid_name(&group.name) || group.folder.as_deref().is_some_and(|p| !valid_folder(p)) || group.thread.as_deref().is_some_and(|id| !valid_id(id) || group.folder.is_none()) || group.members.iter().any(|id| !valid_id(id))
         }) || groups.told.iter().any(|chat| !valid_chat(chat) || groups.allowed.contains_key(chat))
             || groups.pending.as_ref().is_some_and(|record| !record.valid())
         {
@@ -253,13 +300,52 @@ impl Groups {
         .unwrap_or(false)
     }
 
+    /// Every allowed group, by chat key.
+    pub fn allowed(&self) -> impl Iterator<Item = (&String, &Group)> {
+        self.allowed.iter()
+    }
+
     /// Whether the bot answers in `chat` (GR-1). Anything not listed is not allowed.
     pub fn is_allowed(&self, chat: &str) -> bool {
-        self.allowed.contains_key(chat)
+        has_group_delivery(chat) && self.allowed.contains_key(chat)
+    }
+
+    /// The keys of every allowed group.
+    pub fn chats(&self) -> impl Iterator<Item = &String> {
+        self.allowed.keys()
     }
 
     pub fn group(&self, chat: &str) -> Option<&Group> {
-        self.allowed.get(chat)
+        self.allowed.get(chat).filter(|_| has_group_delivery(chat))
+    }
+
+    /// The folder the group's tasks run in (GR-6); None means answers only for everyone.
+    pub fn folder(&self, chat: &str) -> Option<&str> {
+        self.allowed.get(chat).and_then(|group| group.folder.as_deref())
+    }
+
+    /// The role of `sender` for a task: a member's, and only in a group that has a folder (GR-6,
+    /// Q118). Anyone else, or a group with no folder, is answers only.
+    pub fn task_role(&self, chat: &str, sender: &str, owner: bool) -> Role {
+        match (self.role(chat, sender, owner), self.folder(chat)) {
+            (Role::Member, Some(_)) => Role::Member,
+            _ => Role::AnswersOnly,
+        }
+    }
+
+    fn set_folder(&mut self, chat: &str, folder: Option<&str>) -> bool {
+        let folder = folder.map(str::trim);
+        if folder.is_some_and(|folder| !valid_folder(folder)) {
+            return false;
+        }
+        match self.allowed.get_mut(chat) {
+            Some(group) if group.folder.as_deref() != folder => {
+                group.folder = folder.map(str::to_string);
+                group.thread = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Allows a group (its name is for the thread list); false when it already was.
@@ -268,7 +354,7 @@ impl Groups {
             return false;
         }
         self.told.remove(chat);
-        self.allowed.insert(chat.to_string(), Group { name: name.trim().to_string(), members: BTreeSet::new() });
+        self.allowed.insert(chat.to_string(), Group { name: name.trim().to_string(), members: BTreeSet::new(), folder: None, thread: None });
         true
     }
 
@@ -291,16 +377,35 @@ impl Groups {
     /// The role of `sender` in `chat` for one turn (GR-2, GR-10): `owner` is the adapter's own
     /// answer for the paired owner. Not allowed, or not named: answers only.
     pub fn role(&self, chat: &str, sender: &str, owner: bool) -> Role {
-        match self.allowed.get(chat) {
+        match self.allowed.get(chat).filter(|_| has_group_delivery(chat)) {
             Some(group) if owner || group.members.contains(sender) => Role::Member,
             _ => Role::AnswersOnly,
         }
     }
 
-    /// Notes that an unknown group was told the owner's step; true the first time only (GR-1).
+    /// Notes that an unknown group was told the owner's step; true the first time only (GR-1), and
+    /// never once `TOLD_MAX` groups are remembered: a flood of groups costs one line each up to that
+    /// number and nothing after it (F4).
     pub fn mark_told(&mut self, chat: &str) -> bool {
-        valid_chat(chat) && !self.is_allowed(chat) && self.told.insert(chat.to_string())
+        valid_chat(chat) && !self.is_allowed(chat) && self.told.len() < TOLD_MAX && self.told.insert(chat.to_string())
     }
+}
+
+/// The folder a group's thread was started in, kept beside the groups (`group-threads.json`): a
+/// thread runs where it began, so a group whose folder changed starts a new thread instead of
+/// carrying the old folder's tools into the new binding (GR-6).
+pub fn bound_thread(dir: &Path, chat: &str, folder: &str, thread: &str) -> bool {
+    Groups::load(dir).allowed.get(chat).is_some_and(|g| g.folder.as_deref() == Some(folder) && g.thread.as_deref() == Some(thread))
+}
+
+/// Records the new thread only while the requested folder is still bound.
+pub fn bind_thread(dir: &Path, chat: &str, folder: &str, thread: &str) -> io::Result<()> {
+    Groups::locked(dir, |groups| {
+        let group = groups.allowed.get_mut(chat).ok_or_else(invalid_store)?;
+        if group.folder.as_deref() != Some(folder) || !valid_id(thread) { return Err(invalid_store()); }
+        group.thread = Some(thread.to_owned());
+        groups.save(dir)
+    })
 }
 
 /// A change the owner makes to the groups (`group allow`, `group members add`, the Admin UI).
@@ -310,6 +415,10 @@ pub enum Change<'a> {
     Disallow { chat: &'a str },
     AddMember { chat: &'a str, user: &'a str },
     RemoveMember { chat: &'a str, user: &'a str },
+    /// Binds the group to one folder or repository on the nodes (GR-6).
+    SetFolder { chat: &'a str, folder: &'a str },
+    /// Takes the folder away: answers only for everyone again.
+    ClearFolder { chat: &'a str },
 }
 
 impl Groups {
@@ -326,6 +435,8 @@ impl Groups {
                 Change::Disallow { chat } => (groups.disallow(chat), "disallow", chat, ""),
                 Change::AddMember { chat, user } => (groups.add_member(chat, user), "member-add", chat, user.trim()),
                 Change::RemoveMember { chat, user } => (groups.remove_member(chat, user), "member-remove", chat, user.trim()),
+                Change::SetFolder { chat, folder } => (groups.set_folder(chat, Some(folder)), "folder-set", chat, folder.trim()),
+                Change::ClearFolder { chat } => (groups.set_folder(chat, None), "folder-clear", chat, ""),
             };
             if done {
                 let log = PendingAudit::log(dir)?;
@@ -406,6 +517,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wechat_and_kakao_groups_are_never_allowed_even_from_a_hand_edited_file() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-nogroup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for chat in ["wechat:~g1", "wechat:g1", "kakao:g1", "kakao:~g1"] {
+            assert!(!Groups::apply(&dir, &Change::Allow { chat, name: "x" }).unwrap(), "{chat}");
+            assert!(!Groups::default().clone().mark_told(chat), "no line is said in {chat}");
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("groups.json"), r#"{"told":[],"allowed":{"wechat:~g1":{"name":"x","members":["u"]},"kakao:g2":{"name":"y","members":[]},"wecom:~g3":{"name":"z","members":[]}}}"#).unwrap();
+        let groups = Groups::load(&dir);
+        assert!(!groups.is_allowed("wechat:~g1") && !groups.is_allowed("kakao:g2"), "a hand-edited entry is not an allowance");
+        assert!(groups.group("wechat:~g1").is_none());
+        assert_eq!(groups.role("wechat:~g1", "u", true), Role::AnswersOnly);
+        assert!(groups.is_allowed("wecom:~g3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn roles_follow_ids_and_unknown_groups_get_nothing() {
         let mut groups = Groups::default();
         assert_eq!(groups.role("telegram:-1", "7", false), Role::AnswersOnly);
@@ -423,6 +552,24 @@ mod tests {
     }
 
     #[test]
+    fn a_task_needs_a_member_and_a_folder() {
+        let mut groups = Groups::default();
+        assert!(groups.allow("telegram:-1", "Team"));
+        assert!(groups.add_member("telegram:-1", "7"));
+        assert_eq!(groups.task_role("telegram:-1", "7", true), Role::AnswersOnly, "no folder: answers only, the owner too");
+        for bad in ["", "relative/dir", "/srv/../etc", "/srv/a\nb", "/srv/a\u{7}"] {
+            assert!(!groups.set_folder("telegram:-1", Some(bad)), "{bad:?}");
+        }
+        assert!(groups.set_folder("telegram:-1", Some("/srv/project")));
+        assert!(!groups.set_folder("telegram:-1", Some("/srv/project")));
+        assert_eq!(groups.task_role("telegram:-1", "7", false), Role::Member);
+        assert_eq!(groups.task_role("telegram:-1", "8", false), Role::AnswersOnly);
+        assert_eq!(groups.task_role("telegram:-2", "7", true), Role::AnswersOnly);
+        assert!(groups.set_folder("telegram:-1", None));
+        assert_eq!(groups.task_role("telegram:-1", "7", true), Role::AnswersOnly);
+    }
+
+    #[test]
     fn every_change_is_one_log_line_with_ids_and_no_text() {
         let dir = std::env::temp_dir().join(format!("ragon-groups-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -430,10 +577,14 @@ mod tests {
         assert!(!Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).unwrap());
         assert!(Groups::apply(&dir, &Change::AddMember { chat: "matrix:!a", user: "@u:node" }).unwrap());
         assert!(Groups::apply(&dir, &Change::RemoveMember { chat: "matrix:!a", user: "@u:node" }).unwrap());
+        assert!(Groups::apply(&dir, &Change::SetFolder { chat: "matrix:!a", folder: "/srv/p" }).unwrap());
+        assert!(!Groups::apply(&dir, &Change::SetFolder { chat: "matrix:!a", folder: "/srv/../p" }).unwrap());
+        assert_eq!(Groups::load(&dir).folder("matrix:!a"), Some("/srv/p"));
+        assert!(Groups::apply(&dir, &Change::ClearFolder { chat: "matrix:!a" }).unwrap());
         assert!(Groups::apply(&dir, &Change::Disallow { chat: "matrix:!a" }).unwrap());
         let log = std::fs::read_to_string(dir.join("group-admin.log")).unwrap();
         let changes: Vec<String> = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["change"].as_str().unwrap().to_string()).collect();
-        assert_eq!(changes, ["allow", "member-add", "member-remove", "disallow"]);
+        assert_eq!(changes, ["allow", "member-add", "member-remove", "folder-set", "folder-clear", "disallow"]);
         assert!(log.contains("@u:node") && !log.contains("Room"));
         assert!(!Groups::load(&dir).is_allowed("matrix:!a"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -605,6 +756,53 @@ mod tests {
         assert!(groups.told.contains("matrix:!b"));
         let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_flood_of_unknown_groups_grows_the_store_to_a_bound_and_stops_rewriting_it() {
+        let dir = scratch("flood");
+        let told = (0..TOLD_MAX + 300).filter(|n| Groups::tell_unknown(&dir, &format!("matrix:!flood{n}"))).count();
+        assert_eq!(told, TOLD_MAX, "one line per unknown group up to the bound, then silence");
+        let before = (std::fs::read(path(&dir)).unwrap(), std::fs::metadata(path(&dir)).unwrap().modified().unwrap());
+        assert!(before.0.len() < 32 * 1024, "{} bytes", before.0.len());
+        for n in 0..50 {
+            assert!(!Groups::tell_unknown(&dir, &format!("matrix:!later{n}")));
+        }
+        let after = (std::fs::read(path(&dir)).unwrap(), std::fs::metadata(path(&dir)).unwrap().modified().unwrap());
+        assert!(before == after, "a full list is not rewritten per message");
+        assert_eq!(Groups::load(&dir).told.len(), TOLD_MAX);
+        // A group already told stays told, and a bounded list never un-tells it.
+        assert!(!Groups::tell_unknown(&dir, "matrix:!flood0"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_owner_can_still_allow_and_name_after_a_flood() {
+        let dir = scratch("allow-after-flood");
+        for n in 0..TOLD_MAX + 300 {
+            Groups::tell_unknown(&dir, &format!("matrix:!flood{n}"));
+        }
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!mine", name: "Mine" }).unwrap(), "allow works with a full list");
+        assert!(Groups::apply(&dir, &Change::AddMember { chat: "matrix:!mine", user: "7" }).unwrap());
+        // An allowed group that had been told leaves the list, so its slot is free again.
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!flood1", name: "Told" }).unwrap());
+        assert!(Groups::tell_unknown(&dir, "matrix:!after-allow"), "the slot of the allowed group is free");
+        let groups = Groups::load(&dir);
+        assert!(groups.is_allowed("matrix:!mine") && groups.is_allowed("matrix:!flood1"));
+        assert_eq!(groups.role("matrix:!mine", "7", false), Role::Member);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_store_an_older_build_let_fill_is_cut_back_and_the_owner_can_still_allow() {
+        let dir = scratch("legacy-flood");
+        std::fs::create_dir_all(&dir).unwrap();
+        let told: Vec<String> = (0..3000).map(|n| format!("matrix:!old{n}")).collect();
+        std::fs::write(path(&dir), serde_json::to_vec(&json!({ "allowed": {}, "told": told })).unwrap()).unwrap();
+        assert_eq!(Groups::load(&dir).told.len(), TOLD_MAX);
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!mine", name: "Mine" }).unwrap());
+        assert!(std::fs::read(path(&dir)).unwrap().len() < 32 * 1024, "the owner's write cut the list back");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

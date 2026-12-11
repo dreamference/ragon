@@ -29,7 +29,7 @@ pub const ACCOUNTS_ADDR: &str = "127.0.0.1:18100";
 pub const CLIENT_ID: &str = "ragon-web";
 
 /// How long a verified Bearer is trusted before the service is asked again.
-const VERIFIED_FOR: Duration = Duration::from_secs(30);
+pub(crate) const VERIFIED_FOR: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
@@ -134,6 +134,11 @@ pub fn form_encode(fields: &[(&str, &str)]) -> String {
 
 /// One HTTP request to the service at `addr`; the status and the JSON body (Null when empty).
 pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<(u16, Value), String> {
+    request(addr, method, path, headers, body, MAX_ANSWER_BYTES).await
+}
+
+/// A restricted grant requires a complete response. Its caller reads one extra byte to detect overflow.
+async fn request(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>, read_limit: u64) -> Result<(u16, Value), String> {
     let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
         Ok(Ok(stream)) => stream,
         _ => return Err("the accounts service is not reachable".to_string()),
@@ -154,13 +159,16 @@ pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)]
         stream.write_all(head.as_bytes()).await?;
         stream.write_all(payload.as_bytes()).await?;
         let mut raw = Vec::new();
-        (&mut stream).take(MAX_ANSWER_BYTES).read_to_end(&mut raw).await?;
+        (&mut stream).take(read_limit).read_to_end(&mut raw).await?;
         Ok::<_, std::io::Error>(raw)
     };
     let raw = match tokio::time::timeout(ANSWER_TIMEOUT, exchange).await {
         Ok(Ok(raw)) => raw,
         _ => return Err("the accounts service did not answer".to_string()),
     };
+    if raw.len() as u64 > MAX_ANSWER_BYTES {
+        return Err("the accounts response is too large".into());
+    }
     let (status, body) = crate::sidecars::parse_response(&raw)?;
     Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
 }
@@ -194,12 +202,16 @@ impl Login {
             }
         }
         let (status, profile) = self.as_user("GET", "/ragon/v1/users/me", token, None).await.ok()?;
-        if status != 200 {
-            return None;
-        }
-        let identity = Identity::from_profile(&profile)?;
+        let identity = (status == 200).then(|| Identity::from_profile(&profile)).flatten()?;
         self.verified.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, (Instant::now(), identity.clone()));
         Some(identity)
+    }
+
+    /// Check the current attestation of the credential that issued a restricted session.
+    pub(crate) async fn verify_fresh(&self, token: &str) -> Option<Identity> {
+        let bearer = format!("Bearer {token}");
+        let (status, profile) = request(&self.addr, "GET", "/ragon/v1/users/me", &[("Authorization", &bearer)], None, MAX_ANSWER_BYTES + 1).await.ok()?;
+        (status == 200).then(|| Identity::from_profile(&profile)).flatten()
     }
 
     /// Ask Accounts on every poll so an unbound or revoked credential cannot use cached identity.
@@ -303,6 +315,34 @@ impl Login {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn oversized_answers_attestations_are_refused_even_with_a_valid_profile_prefix() {
+        for chunked in [false, true] {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let login = Login::new(&listener.local_addr().unwrap().to_string());
+            let responder = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                assert!(stream.read(&mut request).await.unwrap() > 0);
+                let profile = r#"{"user_id":"7","username":"fixture","role":"user","key_name":"bridge-group","binding_verified":true}"#;
+                let mut body = profile.as_bytes().to_vec();
+                body.resize(MAX_ANSWER_BYTES as usize + 1, b' ');
+                let mut reply = if chunked {
+                    format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len())
+                } else {
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len())
+                }.into_bytes();
+                reply.extend(body);
+                if chunked {
+                    reply.extend_from_slice(b"\r\n0\r\n\r\n");
+                }
+                let _ = stream.write_all(&reply).await;
+            });
+            assert!(login.verify_fresh("fixture").await.is_none());
+            responder.await.unwrap();
+        }
+    }
 
     #[test]
     fn bearer_needs_the_scheme_and_a_value() {

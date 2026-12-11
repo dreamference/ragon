@@ -57,7 +57,7 @@ enum CallerKind {
     OwnerSession,
     ControlDevice { device_id: String },
     WatchDevice { device_id: String },
-    BridgeBinding { user_id: String },
+    BridgeBinding { user_id: String, confirmed: bool },
 }
 
 impl Caller {
@@ -85,7 +85,20 @@ impl Caller {
     pub fn bridge_binding(user_id: String) -> Self {
         Self {
             served_account: Some(user_id.clone()),
-            kind: CallerKind::BridgeBinding { user_id },
+            kind: CallerKind::BridgeBinding { user_id, confirmed: false },
+        }
+    }
+
+    /// A phone bridge's binding key on a call that carries the owner's YES (AUTOMATIONS §3.3, §5):
+    /// the only caller of a phone that may create, edit or delete. `served_account` is the account
+    /// this server serves; a binding of any other account never writes.
+    pub fn bridge_binding_confirmed(user_id: String, served_account: Option<String>, confirmed: bool) -> Self {
+        Self {
+            served_account: Some(user_id.clone()),
+            kind: CallerKind::BridgeBinding {
+                confirmed: confirmed && served_account.as_deref() == Some(user_id.as_str()),
+                user_id,
+            },
         }
     }
 
@@ -104,7 +117,9 @@ impl Caller {
                     Err(api_error(403, "watch devices cannot modify automations"))
                 }
             }
-            CallerKind::BridgeBinding { .. } => check_bridge_binding_operation(method, path, body),
+            CallerKind::BridgeBinding { confirmed, .. } => {
+                check_bridge_binding_operation(method, path, body, *confirmed)
+            }
         }
     }
 
@@ -119,7 +134,8 @@ impl Caller {
             CallerKind::WatchDevice { .. } => {
                 Err(api_error(403, "watch devices cannot modify automations"))
             }
-            CallerKind::BridgeBinding { .. } => check_bridge_binding_operation(method, path, body),
+            // Another machine's automations stay pause, resume and run from a phone.
+            CallerKind::BridgeBinding { .. } => check_bridge_binding_operation(method, path, body, false),
         }
     }
 
@@ -128,7 +144,7 @@ impl Caller {
             return true;
         };
         match &self.kind {
-            CallerKind::BridgeBinding { user_id } => {
+            CallerKind::BridgeBinding { user_id, .. } => {
                 user_id == expected && self.served_account.as_deref() == Some(expected)
             }
             _ => self.served_account.as_deref() == Some(expected),
@@ -1166,10 +1182,13 @@ fn check_bridge_binding_operation(
     method: &str,
     path: &str,
     body: &[u8],
+    confirmed: bool,
 ) -> Result<(), ApiResponse> {
     if path == "/api/automations" {
         return if method == "GET" {
             Ok(())
+        } else if method == "POST" && confirmed {
+            validate_bridge_create_body(body)
         } else {
             Err(api_error(403, "operation not permitted for phone bridge binding"))
         };
@@ -1189,34 +1208,59 @@ fn check_bridge_binding_operation(
         {
             Ok(())
         }
-        ("PATCH", [id]) if valid_automation_id(id) => validate_bridge_patch_body(body),
+        ("PATCH", [id]) if valid_automation_id(id) => validate_bridge_patch_body(body, confirmed),
+        ("DELETE", [id]) if confirmed && valid_automation_id(id) => Ok(()),
         ("PATCH", ["owners", seg, "entries", id])
             if valid_owner_segment(seg) && valid_automation_id(id) =>
         {
-            validate_bridge_patch_body(body)
+            validate_bridge_patch_body(body, false)
         }
         _ => Err(api_error(403, "operation not permitted for phone bridge binding")),
     }
 }
 
-fn validate_bridge_patch_body(body: &[u8]) -> Result<(), ApiResponse> {
+/// The keys a phone may send. Never the model, effort, destination, target thread, `extra` or a
+/// sidecar: a phone cannot change what an unattended run may reach (§5).
+const BRIDGE_CREATE_KEYS: &[&str] = &["id", "kind", "name", "prompt", "status", "rrule", "cwds"];
+const BRIDGE_PATCH_KEYS: &[&str] = &["name", "prompt", "status", "rrule", "cwds"];
+
+fn bridge_object(body: &[u8]) -> Result<serde_json::Map<String, Value>, ApiResponse> {
     let parsed: Value = serde_json::from_slice(body)
-        .map_err(|err| api_error(400, format!("send a patch as JSON: {err}")))?;
-    let Some(map) = parsed.as_object() else {
-        return Err(api_error(400, "patch must be a JSON object"));
-    };
-    if map.len() == 1
-        && matches!(
-            map.get("status").and_then(Value::as_str),
-            Some("PAUSED" | "ACTIVE")
-        )
-    {
-        Ok(())
-    } else {
-        Err(api_error(
+        .map_err(|err| api_error(400, format!("send the automation as JSON: {err}")))?;
+    match parsed {
+        Value::Object(map) => Ok(map),
+        _ => Err(api_error(400, "the body must be a JSON object")),
+    }
+}
+
+fn validate_bridge_create_body(body: &[u8]) -> Result<(), ApiResponse> {
+    let map = bridge_object(body)?;
+    if let Some(key) = map.keys().find(|k| !BRIDGE_CREATE_KEYS.contains(&k.as_str())) {
+        return Err(api_error(403, format!("a phone may not set {key}")));
+    }
+    if map.get("kind").is_some_and(|k| k.as_str() != Some("cron")) {
+        return Err(api_error(403, "a phone creates scheduled (cron) automations only"));
+    }
+    Ok(())
+}
+
+fn validate_bridge_patch_body(body: &[u8], confirmed: bool) -> Result<(), ApiResponse> {
+    let map = bridge_object(body)?;
+    let status_only = map.len() == 1
+        && matches!(map.get("status").and_then(Value::as_str), Some("PAUSED" | "ACTIVE"));
+    if status_only {
+        return Ok(());
+    }
+    if !confirmed {
+        return Err(api_error(
             403,
             "phone bridge bindings may only pause or resume automations",
-        ))
+        ));
+    }
+    match map.keys().find(|k| !BRIDGE_PATCH_KEYS.contains(&k.as_str())) {
+        Some(key) => Err(api_error(403, format!("a phone may not set {key}"))),
+        None if map.is_empty() => Err(api_error(400, "nothing to change")),
+        None => Ok(()),
     }
 }
 
@@ -1225,7 +1269,7 @@ pub(crate) fn valid_automation_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        && !matches!(id, "runs" | "reports")
+        && !matches!(id, "runs" | "reports" | "placed")
 }
 
 pub(crate) fn valid_owner_segment(segment: &str) -> bool {
@@ -1755,5 +1799,59 @@ fn api_error(status: u16, message: impl Into<String>) -> ApiResponse {
     ApiResponse {
         status,
         body: json!({ "error": message.into() }),
+    }
+}
+
+#[cfg(test)]
+mod phone_write_tests {
+    use super::*;
+
+    fn allowed(caller: &Caller, method: &str, path: &str, body: Value) -> Result<(), u16> {
+        caller.check_route_permission(method, path, body.to_string().as_bytes()).map_err(|r| r.status)
+    }
+
+    fn yes(user: &str, served: &str) -> Caller {
+        Caller::bridge_binding_confirmed(user.into(), Some(served.into()), true)
+    }
+
+    #[test]
+    fn a_phone_writes_only_with_the_owners_yes() {
+        let create = json!({ "kind": "cron", "name": "n", "prompt": "p", "status": "ACTIVE", "rrule": "FREQ=DAILY", "cwds": [] });
+        let no = Caller::bridge_binding("7".into());
+        assert_eq!(allowed(&no, "POST", "/api/automations", create.clone()), Err(403));
+        assert_eq!(allowed(&no, "DELETE", "/api/automations/a", json!({})), Err(403));
+        assert_eq!(allowed(&no, "PATCH", "/api/automations/a", json!({ "prompt": "x" })), Err(403));
+        assert_eq!(allowed(&no, "PATCH", "/api/automations/a", json!({ "status": "PAUSED" })), Ok(()));
+        let owner = yes("7", "7");
+        assert_eq!(allowed(&owner, "POST", "/api/automations", create), Ok(()));
+        assert_eq!(allowed(&owner, "DELETE", "/api/automations/a", json!({})), Ok(()));
+        assert_eq!(allowed(&owner, "PATCH", "/api/automations/a", json!({ "prompt": "x", "name": "y" })), Ok(()));
+    }
+
+    #[test]
+    fn another_account_never_writes_even_with_the_header() {
+        let other = yes("8", "7");
+        assert_eq!(allowed(&other, "DELETE", "/api/automations/a", json!({})), Err(403));
+        assert_eq!(allowed(&other, "PATCH", "/api/automations/a", json!({ "prompt": "x" })), Err(403));
+        let unserved = Caller::bridge_binding_confirmed("7".into(), None, true);
+        assert_eq!(allowed(&unserved, "DELETE", "/api/automations/a", json!({})), Err(403));
+    }
+
+    #[test]
+    fn a_phone_cannot_set_permissions_models_or_heartbeats_or_touch_other_machines() {
+        let owner = yes("7", "7");
+        for key in ["model", "reasoning_effort", "destination", "target_thread_id", "extra", "sidecar"] {
+            let mut body = json!({ "kind": "cron", "name": "n", "prompt": "p", "status": "ACTIVE", "rrule": "FREQ=DAILY", "cwds": [] });
+            body[key] = json!("x");
+            assert_eq!(allowed(&owner, "POST", "/api/automations", body), Err(403), "{key}");
+            assert_eq!(allowed(&owner, "PATCH", "/api/automations/a", json!({ key: "x" })), Err(403), "{key}");
+        }
+        let heartbeat = json!({ "kind": "heartbeat", "name": "n", "prompt": "p", "status": "ACTIVE", "rrule": "FREQ=DAILY", "cwds": [] });
+        assert_eq!(allowed(&owner, "POST", "/api/automations", heartbeat), Err(403));
+        // Another machine's entries and owner routes stay pause, resume and run.
+        assert_eq!(allowed(&owner, "DELETE", "/api/automations/owners/m/entries/a", json!({})), Err(403));
+        assert_eq!(allowed(&owner, "PATCH", "/api/automations/owners/m/entries/a", json!({ "prompt": "x" })), Err(403));
+        assert!(owner.check_dispatch_permission("PATCH", "/api/automations/a", br#"{"prompt":"x"}"#).is_err());
+        assert_eq!(allowed(&owner, "POST", "/api/automations/runs/r/apply", json!({})), Err(403));
     }
 }

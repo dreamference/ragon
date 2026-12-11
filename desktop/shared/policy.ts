@@ -43,6 +43,9 @@ export interface PromptSource {
   repoThreadFullAccess(threadId: string): boolean;
   /** Whether the caller is a paired phone bridge device or bridge session rather than the owner's browser session or desktop app. */
   isBridge(): boolean;
+  /** Whether the caller is a messenger group's answers-only link (`policy.json` `answersOnly`): held to that profile whatever it sends. Without it, or when it cannot tell, the answer is no. */
+  isAnswersOnly?(): boolean;
+  ownsAnswersThread?(threadId: string): boolean;
   /**
    * Whether `cwd` is a folder a Work thread may work in: an existing directory, named by an absolute
    * path, outside the Ask folders' root. A fork of an Ask thread may move there (a project's primary
@@ -122,6 +125,39 @@ export interface Policy {
   desktopAccount: ReadonlyMap<string, ReadonlyMap<string, AccountField>>;
   /** Admin mode's action catalogue (`adminActions`), checked as policy.rs and the runner check it. */
   adminActions: AdminCatalogue;
+  /** The profile of a messenger group's answers-only link (GR-9). */
+  answersOnly: AnswersOnly;
+}
+
+/** The answers-only profile (`answersOnly`): what a stranger's tag in a messenger group may start. */
+export interface AnswersOnly {
+  allowedRequests: ReadonlySet<string>;
+  /** The prompt its threads run. */
+  prompt: string;
+  /** The prefix of its threads' own Ask folders. */
+  folder: string;
+  inputTypes: ReadonlySet<string>;
+  threadParams: JsonObject;
+  threadConfig: JsonObject;
+  searchTool: JsonObject;
+}
+
+function answersOnlyProfile(value: unknown): AnswersOnly {
+  if (!isObject(value)) throw new Error("policy.json: `answersOnly` must be an object");
+  const object = (key: string): JsonObject => {
+    const item = value[key];
+    if (!isObject(item)) throw new Error(`policy.json: \`answersOnly.${key}\` must be an object`);
+    return item;
+  };
+  return {
+    allowedRequests: new Set(strings(value, "allowedRequests")),
+    prompt: string(value, "prompt"),
+    folder: string(value, "folder"),
+    inputTypes: new Set(strings(value, "inputTypes")),
+    threadParams: object("threadParams"),
+    threadConfig: object("threadConfig"),
+    searchTool: object("searchTool"),
+  };
 }
 
 /** What one field of an account message may hold: one of the listed values, short text, or a secret. */
@@ -206,9 +242,12 @@ export function parsePolicy(value: unknown): Policy {
     windowTools: new Map(Object.entries(isObject(value.windowTools) ? value.windowTools : (() => { throw new Error("policy.json: `windowTools` must be an object"); })()) as [string, unknown][]),
     desktopAccount: accountMessages(value.desktopAccount),
     adminActions: adminCatalogue(value.adminActions),
+    answersOnly: answersOnlyProfile(value.answersOnly),
   };
   for (const [name, spec] of policy.windowTools) {
-    if (!isObject(spec) || spec.name !== name) throw new Error(`policy.json: the window tool \`${name}\` must carry its own name`);
+    // A tool of a namespace (`automation_update` lives in `codex_app`) carries its own name inside.
+    const own = isObject(spec) && spec.type === "namespace" && Array.isArray(spec.tools) && isObject(spec.tools[0]) ? spec.tools[0].name : isObject(spec) ? spec.name : undefined;
+    if (own !== name) throw new Error(`policy.json: the window tool \`${name}\` must carry its own name`);
   }
   if (![...policy.scratchPrompts].every((name) => policy.namedPrompts.has(name))) {
     throw new Error("policy.json: every scratch prompt must also be a named prompt");
@@ -231,6 +270,13 @@ export function parsePolicy(value: unknown): Policy {
   if (![...policy.promptOpeners].every((method) => policy.threadOpeners.has(method))) {
     throw new Error("policy.json: every prompt opener must also be a thread opener");
   }
+  if (![...policy.answersOnly.allowedRequests].every((method) => policy.bridgeAllowedRequests.has(method))) {
+    throw new Error("policy.json: every request an answers-only link may send must be one a phone bridge may send");
+  }
+  if (!policy.namedPrompts.has(policy.answersOnly.prompt) || !policy.scratchPrompts.has(policy.answersOnly.prompt)) {
+    throw new Error("policy.json: the answers-only prompt must be a scratch prompt");
+  }
+  if (!/^[a-z]+$/.test(policy.answersOnly.folder)) throw new Error("policy.json: `answersOnly.folder` must be lowercase letters");
   return policy;
 }
 
@@ -808,6 +854,87 @@ function vetImportParams(policy: Policy, original: JsonObject, airgappedOn: bool
   return { ...original, migrationItems: kept };
 }
 
+/** Whether `threadId` is a thread of an answers-only folder (`<folder>-<hex>`). */
+function isAnswersThread(threadId: unknown, prompts: PromptSource, policy: Policy): threadId is string {
+  if (typeof threadId !== "string" || prompts.ownsAnswersThread?.(threadId) !== true) return false;
+  const folder = prompts.scratchFolderOf(threadId);
+  return folder !== null && (folder.split("/").pop() ?? "").startsWith(`${policy.answersOnly.folder}-`);
+}
+
+/**
+ * The answers-only profile (GR-9, GR-13), as policy.rs holds it. Nothing the caller wrote is
+ * forwarded as written: each allowed request is rebuilt from the few fields it may carry, and every
+ * answer to a request of the server is refused, so an answers-only link approves nothing.
+ */
+function vetAnswersOnly(object: JsonObject, prompts: PromptSource, policy: Policy): JsonObject {
+  const profile = policy.answersOnly;
+  if (object.params !== undefined && object.params !== null && !isObject(object.params)) {
+    throw new Error("a message's params must be a JSON object");
+  }
+  const params: JsonObject = isObject(object.params) ? object.params : {};
+  const method = typeof object.method === "string" ? object.method : undefined;
+  if (method !== undefined && "id" in object) {
+    if (!profile.allowedRequests.has(method) || !policy.allowedRequests.has(method)) throw new Error(`an answers-only turn does not send ${method}`);
+    const ownThread = (): string => {
+      if (!isAnswersThread(params.threadId, prompts, policy)) throw new Error(`${method} names no thread of an answers-only turn`);
+      return params.threadId as string;
+    };
+    let out: JsonObject = {};
+    switch (method) {
+      case "initialize": {
+        // Only who the client says it is: its `capabilities` are not its to set.
+        const info: JsonObject = {};
+        const given = isObject(params.clientInfo) ? params.clientInfo : {};
+        for (const field of ["name", "title", "version"]) {
+          if (typeof given[field] === "string" || given[field] === null) info[field] = given[field];
+        }
+        out = { clientInfo: info };
+        break;
+      }
+      case "thread/start": {
+        if (params[policy.promptField] !== profile.prompt) throw new Error(`an answers-only thread runs the ${profile.prompt} prompt`);
+        const config: JsonObject = { ...profile.threadConfig };
+        if (prompts.airgappedOn(null)) Object.assign(config, policy.airgappedThreadConfig);
+        const folder = prompts.newScratchFolder(profile.folder);
+        out = { config, baseInstructions: prompts.composed(profile.prompt), cwd: folder, ...profile.threadParams };
+        if (!prompts.airgappedOn(null)) out.dynamicTools = [profile.searchTool];
+        break;
+      }
+      case "thread/name/set":
+        if (typeof params.name !== "string") throw new Error("thread/name/set needs a name");
+        out = { threadId: ownThread(), name: params.name };
+        break;
+      case "turn/interrupt":
+        out = { threadId: ownThread() };
+        if (typeof params.turnId === "string") out.turnId = params.turnId;
+        break;
+      case "turn/start": {
+        const thread = ownThread();
+        if (!Array.isArray(params.input)) throw new Error("turn/start needs its input");
+        for (const item of params.input) {
+          const plain = isObject(item) && Object.keys(item).every((field) => field === "type" || field === "text" || field === "text_elements");
+          if (!plain || typeof item.type !== "string" || !profile.inputTypes.has(item.type)) {
+            throw new Error(`an answers-only turn takes ${[...profile.inputTypes].join(", ")} only, no file, image, skill or mention`);
+          }
+        }
+        out = { sandboxPolicy: { type: "readOnly", networkAccess: false } };
+        if ("approvalPolicy" in profile.threadParams) out.approvalPolicy = profile.threadParams.approvalPolicy;
+        out.threadId = thread;
+        out.input = params.input;
+        break;
+      }
+      default:
+        throw new Error(`an answers-only turn does not send ${method}`);
+    }
+    return { id: object.id, method, params: out };
+  }
+  if (method !== undefined) {
+    if (!policy.allowedNotifications.has(method)) throw new Error(`an answers-only turn does not send the notification ${method}`);
+    return { method };
+  }
+  throw new Error("an answers-only link answers no request of the server: it approves nothing");
+}
+
 /**
  * Checks a message the page wants to send, removes or sets what only the policy decides, and
  * returns the message to forward. `pending` holds the ids (as JSON) of server requests not yet
@@ -816,6 +943,8 @@ function vetImportParams(policy: Policy, original: JsonObject, airgappedOn: bool
  */
 export function vetOutgoing(message: unknown, pending: Set<string>, prompts: PromptSource, policy: Policy = POLICY): JsonObject {
   if (!isObject(message)) throw new Error("a message must be a JSON object");
+  // The answers-only link is held to its own profile before any other rule is read.
+  if (prompts.isAnswersOnly?.() === true) return vetAnswersOnly(message, prompts, policy);
   const object: JsonObject = { ...message };
   delete object.jsonrpc;
   // The app-server also reads a list of params, field by field in declaration order, so a list

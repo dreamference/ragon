@@ -45,7 +45,8 @@ fn standalone(id: &str) -> Value {
     json!({
         "id": id, "kind": "cron", "name": id, "prompt": "Check.", "status": "ACTIVE",
         "rrule": "RRULE:FREQ=HOURLY;INTERVAL=1", "cwds": [], "model": null,
-        "reasoning_effort": null, "target_thread_id": null, "destination": null
+        "reasoning_effort": null, "target_thread_id": null, "destination": null,
+        "sidecar": { "placement": "computer" }
     })
 }
 
@@ -116,7 +117,7 @@ fn the_active_limit_is_enforced_per_kind() {
 fn a_foreign_automation_is_shown_and_not_edited() {
     let rig = rig();
     let mut body = standalone("theirs");
-    body["sidecar"] = json!({"node": "box-b"});
+    body["sidecar"] = json!({"node": "box-b", "placement": "computer"});
     assert_eq!(call(&rig, "POST", "/api/automations", &[], body).status, 201);
     let listed = call(&rig, "GET", "/api/automations", &[], Value::Null);
     assert_eq!(listed.body["automations"][0]["foreign"], true);
@@ -169,7 +170,11 @@ fn runs_actions_and_reports() {
     assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/pin", &[], Value::Null).body["run"]["pinned"], true);
     assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/archive", &[], Value::Null).body["run"]["archived"], true);
     assert_eq!(call(&rig, "POST", "/api/automations/runs/run-9/read", &[], Value::Null).status, 404);
-    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/apply", &[], Value::Null).status, 501);
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/apply", &[], Value::Null).status, 409);
+
+    // The bridge switch is off by default: nothing is reported until it is set (AU-2).
+    assert!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().is_empty());
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true}}));
 
     // Default notify = findings: only run-1.
     let reports = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
@@ -178,12 +183,12 @@ fn runs_actions_and_reports() {
     let latest = reports.body["latest"].as_i64().unwrap();
     assert!(call(&rig, "GET", "/api/automations/reports", &[("after", &latest.to_string())], Value::Null).body["reports"].as_array().unwrap().is_empty());
 
-    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"notify": "always"}}));
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true, "notify": "always"}}));
     assert_eq!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().len(), 2);
-    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"notify": "never"}}));
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true, "notify": "never"}}));
     assert!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().is_empty());
 
-    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"notify": "always"}}));
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true, "notify": "always"}}));
     rig.airgapped.store(true, Ordering::SeqCst);
     let silent = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
     assert!(silent.body["reports"].as_array().unwrap().is_empty(), "no notifications at /airgapped on");
@@ -196,15 +201,16 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     let mut app_auto = standalone("audit-deps");
     app_auto["name"] = json!("Audit dependencies");
     app_auto["cwds"] = json!(["/work/app", "/work/lib"]);
+    app_auto["sidecar"] = json!({ "bridge": true, "placement": "computer" });
     assert_eq!(call(&rig, "POST", "/api/automations", &[], app_auto).status, 201);
 
     let mut night_auto = standalone("night-shift");
-    night_auto["sidecar"] = json!({ "kind": "night", "role": "window", "window_end": "07:00" });
+    night_auto["sidecar"] = json!({ "kind": "night", "role": "window", "window_end": "07:00", "placement": "computer" });
     assert_eq!(call(&rig, "POST", "/api/automations", &[], night_auto).status, 201);
     rig.store.save_run(&finished("run-night", "night-shift", NOW + 500, true)).unwrap();
 
     let mut foreign_auto = standalone("foreign-check");
-    foreign_auto["sidecar"] = json!({ "node": "box-b" });
+    foreign_auto["sidecar"] = json!({ "node": "box-b", "placement": "computer" });
     assert_eq!(call(&rig, "POST", "/api/automations", &[], foreign_auto).status, 201);
     let mut foreign_node_run = finished("run-foreign-node", "foreign-check", NOW + 600, true);
     foreign_node_run.ended_at_ms = Some(NOW + 15_000);
@@ -219,6 +225,7 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     let mut slow = finished("run-slow", "audit-deps", NOW, true);
     slow.ended_at_ms = Some(NOW + 9_000);
     slow.final_message = Some("\n  Two vulnerable crates found  \n\nDetails follow".to_string());
+    slow.diff_stat = Some(" src/a.rs | 2 +-\n 3 files changed, 10 insertions(+), 1 deletion(-)".to_string());
     rig.store.save_run(&slow).unwrap();
 
     let mut huge = finished("run-fast", "audit-deps", NOW + 2_000, true);
@@ -234,18 +241,17 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     assert_eq!(items[0]["run_id"], "run-fast");
     assert_eq!(items[1]["run_id"], "run-slow");
 
-    let capped = items[0]["text"].as_str().unwrap();
-    assert_eq!(capped.chars().count(), ragon_automations_sched::api::REPORT_CHARS);
-    assert!(capped.starts_with("**Audit dependencies** (app, lib)\n"));
-    assert!(capped.ends_with("\nragon://automations/run-fast"), "{capped}");
+    // A bridge gets counts and the title, never the run's message (AU-2).
+    assert_eq!(items[0]["text"], "**Audit dependencies** (app, lib)\nDone, findings\nragon://automations/run-fast");
+    assert!(items[0].get("final_message").is_none() && items[0].get("error").is_none());
 
     assert_eq!(items[1]["project"], "app, lib");
-    assert_eq!(items[1]["summary"], "Two vulnerable crates found");
+    assert_eq!(items[1]["summary"], "Done, 3 files changed, findings");
     assert_eq!(items[1]["link"], "ragon://automations/run-slow");
     assert_eq!(items[1]["stamp_ms"], NOW + 9_000);
     assert_eq!(
         items[1]["text"],
-        "**Audit dependencies** (app, lib)\nTwo vulnerable crates found\nragon://automations/run-slow"
+        "**Audit dependencies** (app, lib)\nDone, 3 files changed, findings\nragon://automations/run-slow"
     );
 }
 
@@ -384,4 +390,477 @@ fn primary_adapter_validates_local_mutations_patch_owner_and_owners_id() {
     assert_eq!(call_primary(&rig, &clean_peers, "POST", "/api/automations/owners/other", json!({})).status, 404);
     assert_eq!(call_primary(&rig, &clean_peers, "DELETE", "/api/automations/owners", Value::Null).status, 200);
     assert!(rig.store.load("owners").is_err());
+}
+
+fn git_cmd(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Ragon", "-c", "user.email=ragon@localhost", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn apply_diff_and_discard_with_snapshot() {
+    let rig = rig();
+    let work = TempDir::new().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_cmd(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("lib.rs"), "pub fn answer() -> i32 { 41 }\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "initial"]);
+
+    let mut auto = standalone("fix-answer");
+    auto["cwds"] = json!([repo.to_string_lossy()]);
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], auto).status, 201);
+
+    let wt = rig._dir.path().join("session-worktrees").join("run-42");
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    let branch = "automation/fix-answer/run-42";
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
+    // Uncommitted tracked edit + untracked file in the run's worktree (§4.4 step 7: nothing committed).
+    std::fs::write(wt.join("lib.rs"), "pub fn answer() -> i32 { 42 }\n").unwrap();
+    std::fs::write(wt.join("notes.txt"), "added note\n").unwrap();
+
+    let mut rec = finished("run-42", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some(branch.to_string());
+    rec.diff_stat = Some("1 file changed, 1 insertion(+), 1 deletion(-)\n1 untracked file(s)".to_string());
+    rig.store.save_run(&rec).unwrap();
+
+    // Diff route shows both tracked and untracked changes.
+    let diff_res = call(&rig, "GET", "/api/automations/runs/run-42/diff", &[], Value::Null);
+    assert_eq!(diff_res.status, 200);
+    let diff_str = diff_res.body["diff"].as_str().unwrap();
+    assert!(diff_str.contains("+pub fn answer() -> i32 { 42 }"), "{diff_str}");
+    assert!(diff_str.contains("+added note"), "{diff_str}");
+
+    // Refuses an unrelated directory on apply.
+    let other = work.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git_cmd(&other, &["init", "-q"]);
+    assert_eq!(
+        call(&rig, "POST", "/api/automations/runs/run-42/apply", &[], json!({ "cwd": other.to_string_lossy() })).status,
+        403
+    );
+
+    // Conflict in target checkout leaves files untouched.
+    std::fs::write(repo.join("lib.rs"), "pub fn answer() -> i32 { 99 }\n").unwrap();
+    let conflict = call(&rig, "POST", "/api/automations/runs/run-42/apply", &[], Value::Null);
+    assert_eq!(conflict.status, 409, "{:?}", conflict.body);
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "pub fn answer() -> i32 { 99 }\n");
+    assert!(!repo.join("notes.txt").exists());
+
+    // Clean checkout applies uncommitted changes cleanly without committing.
+    git_cmd(&repo, &["checkout", "--", "lib.rs"]);
+    let applied = call(&rig, "POST", "/api/automations/runs/run-42/apply", &[], Value::Null);
+    assert_eq!(applied.status, 200, "{:?}", applied.body);
+    assert_eq!(applied.body["applied"], true);
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "pub fn answer() -> i32 { 42 }\n");
+    assert_eq!(std::fs::read_to_string(repo.join("notes.txt")).unwrap(), "added note\n");
+    assert_eq!(git_cmd(&repo, &["rev-list", "--count", "HEAD"]), "1", "nothing committed by apply");
+
+    // Pinned run refuses discard; unpinning allows discard after snapshotting refs/ragon/snapshots/run-42.
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-42/pin", &[], Value::Null).status, 200);
+    let refused_pin = call(&rig, "POST", "/api/automations/runs/run-42/discard", &[], Value::Null);
+    assert_eq!(refused_pin.status, 409);
+    assert!(wt.exists());
+
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-42/pin", &[], json!({ "value": false })).status, 200);
+    let discarded = call(&rig, "POST", "/api/automations/runs/run-42/discard", &[], Value::Null);
+    assert_eq!(discarded.status, 200, "{:?}", discarded.body);
+    assert_eq!(discarded.body["discarded"], true);
+    assert_eq!(discarded.body["snapshot_ref"], "refs/ragon/snapshots/run-42");
+    assert!(discarded.body["run"]["worktree"].is_null());
+    assert!(discarded.body["run"]["branch"].is_null());
+    assert!(!wt.exists(), "worktree removed");
+    let branches = git_cmd(&repo, &["branch", "--list", branch]);
+    assert!(branches.is_empty(), "branch removed: {branches}");
+
+    // Snapshot ref preserved the uncommitted + untracked work, and diff still renders from snapshot!
+    let snap_show = git_cmd(&repo, &["show", "--stat", "refs/ragon/snapshots/run-42"]);
+    assert!(snap_show.contains("lib.rs") && snap_show.contains("notes.txt"), "{snap_show}");
+    let after_discard_diff = call(&rig, "GET", "/api/automations/runs/run-42/diff", &[], Value::Null);
+    assert_eq!(after_discard_diff.status, 200);
+    assert!(after_discard_diff.body["diff"].as_str().unwrap().contains("+added note"));
+}
+
+/// A repository with one commit, an automation over it, and a run record that the test edits.
+fn managed_rig(run: &str) -> (Rig, TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let rig = rig();
+    let work = TempDir::new().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_cmd(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("lib.rs"), "one\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "initial"]);
+    let mut auto = standalone("fix-answer");
+    auto["cwds"] = json!([repo.to_string_lossy()]);
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], auto).status, 201);
+    let wt = rig._dir.path().join("session-worktrees").join(run);
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    (rig, work, repo, wt)
+}
+
+fn run_calls(rig: &Rig, run: &str) -> [(String, u16); 3] {
+    let base = format!("/api/automations/runs/{run}");
+    [
+        ("diff".to_string(), call(rig, "GET", &format!("{base}/diff"), &[], Value::Null).status),
+        ("apply".to_string(), call(rig, "POST", &format!("{base}/apply"), &[], Value::Null).status),
+        ("discard".to_string(), call(rig, "POST", &format!("{base}/discard"), &[], Value::Null).status),
+    ]
+}
+
+#[test]
+fn a_worktree_outside_the_managed_folder_is_refused_by_apply_discard_and_diff() {
+    let (rig, work, repo, _) = managed_rig("run-1");
+    let wt = work.path().join("elsewhere");
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "automation/fix-answer/run-1", "HEAD"]);
+    std::fs::write(wt.join("lib.rs"), "two\n").unwrap();
+    let mut rec = finished("run-1", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some("automation/fix-answer/run-1".into());
+    rig.store.save_run(&rec).unwrap();
+    for (what, status) in run_calls(&rig, "run-1") {
+        assert_eq!(status, 409, "{what}");
+    }
+    assert!(wt.exists(), "nothing removed");
+    assert!(!git_cmd(&repo, &["branch", "--list", "automation/fix-answer/run-1"]).is_empty());
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "one\n");
+}
+
+#[test]
+fn a_symlinked_worktree_is_refused() {
+    let (rig, work, repo, wt) = managed_rig("run-2");
+    let real = work.path().join("real");
+    git_cmd(&repo, &["worktree", "add", "-q", real.to_str().unwrap(), "-b", "automation/fix-answer/run-2", "HEAD"]);
+    std::os::unix::fs::symlink(&real, &wt).unwrap();
+    let mut rec = finished("run-2", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some("automation/fix-answer/run-2".into());
+    rig.store.save_run(&rec).unwrap();
+    for (what, status) in run_calls(&rig, "run-2") {
+        assert_eq!(status, 409, "{what}");
+    }
+    assert!(real.exists());
+}
+
+#[test]
+fn a_foreign_branch_name_is_refused_and_survives() {
+    let (rig, _work, repo, _) = managed_rig("run-3");
+    git_cmd(&repo, &["branch", "precious"]);
+    let mut rec = finished("run-3", "fix-answer", NOW, true);
+    rec.branch = Some("precious".into());
+    rig.store.save_run(&rec).unwrap();
+    for (what, status) in run_calls(&rig, "run-3") {
+        assert_eq!(status, 409, "{what}");
+    }
+    assert!(!git_cmd(&repo, &["branch", "--list", "precious"]).is_empty());
+}
+
+#[test]
+fn discard_keeps_a_branch_tip_that_differs_from_the_worktree_head() {
+    let (rig, _work, repo, wt) = managed_rig("run-4");
+    let branch = "automation/fix-answer/run-4";
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
+    git_cmd(&wt, &["checkout", "-q", "--detach"]);
+    std::fs::write(wt.join("lib.rs"), "branch work\n").unwrap();
+    git_cmd(&wt, &["commit", "-q", "-am", "work"]);
+    let tip = git_cmd(&wt, &["rev-parse", "HEAD"]);
+    git_cmd(&repo, &["branch", "-f", branch, &tip]);
+    git_cmd(&wt, &["checkout", "-q", "--detach", "HEAD~1"]);
+    let mut rec = finished("run-4", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some(branch.into());
+    rig.store.save_run(&rec).unwrap();
+    let out = call(&rig, "POST", "/api/automations/runs/run-4/discard", &[], Value::Null);
+    assert_eq!(out.status, 200, "{:?}", out.body);
+    assert_eq!(git_cmd(&repo, &["rev-parse", "refs/ragon/snapshots/run-4-branch"]), tip);
+    assert!(git_cmd(&repo, &["branch", "--list", branch]).is_empty());
+}
+
+#[test]
+fn night_records_need_the_task_branch_and_a_hex_base() {
+    let (rig, _work, repo, _) = managed_rig("run-5");
+    git_cmd(&repo, &["branch", "night/t1"]);
+    git_cmd(&repo, &["branch", "other"]);
+    let tasks = rig._dir.path().join("night/tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    let out_file = repo.join("pwned");
+    std::fs::write(
+        tasks.join("t1.json"),
+        json!({ "repo": repo.to_string_lossy(), "base": format!("--output={}", out_file.display()), "result": { "branch": "night/t1" } }).to_string(),
+    )
+    .unwrap();
+    let mut bad = finished("run-5", "fix-answer", NOW, true);
+    bad.night_task_id = Some("t1".into());
+    bad.branch = Some("other".into());
+    rig.store.save_run(&bad).unwrap();
+    for (what, status) in run_calls(&rig, "run-5") {
+        assert_eq!(status, 409, "{what}");
+    }
+    assert!(!git_cmd(&repo, &["branch", "--list", "other"]).is_empty());
+
+    let mut good = bad.clone();
+    good.branch = Some("night/t1".into());
+    rig.store.save_run(&good).unwrap();
+    assert_eq!(call(&rig, "GET", "/api/automations/runs/run-5/diff", &[], Value::Null).status, 200);
+    let _ = call(&rig, "POST", "/api/automations/runs/run-5/apply", &[], Value::Null);
+    assert!(!out_file.exists(), "a non-hex base never reaches git");
+}
+
+#[test]
+fn edited_record_ids_are_refused_without_touching_worktrees_or_branches() {
+    let (rig, work, repo, _) = managed_rig("run-9");
+    let wt = work.path().join("my-feature-wt");
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "my-feature", "HEAD"]);
+    git_cmd(&repo, &["branch", "automation/fix-answer/run-9"]);
+    std::fs::write(wt.join("lib.rs"), "two\n").unwrap();
+
+    // run_id replaced by an absolute path inside runs/run-9.json.
+    let mut rec = finished("run-9", "fix-answer", NOW, true);
+    rec.run_id = wt.to_string_lossy().into_owned();
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    let runs = rig.store.runs_dir("fix-answer");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(runs.join("run-9.json"), serde_json::to_string(&rec).unwrap()).unwrap();
+    for (what, status) in run_calls(&rig, "run-9") {
+        assert!(status == 404 || status == 409, "{what}: {status}");
+    }
+    assert!(wt.exists(), "worktree kept");
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "one\n");
+
+    // A record in a foreign folder naming another automation, or a slash id.
+    std::fs::remove_file(runs.join("run-9.json")).unwrap();
+    let foreign = rig.store.runs_dir("foreign-b");
+    std::fs::create_dir_all(&foreign).unwrap();
+    for claimed in ["fix-answer", "nested/slash"] {
+        let mut rec = finished("run-9", "fix-answer", NOW, true);
+        rec.automation_id = claimed.into();
+        rec.branch = Some(format!("automation/{claimed}/run-9"));
+        std::fs::write(foreign.join("run-9.json"), serde_json::to_string(&rec).unwrap()).unwrap();
+        for (what, status) in run_calls(&rig, "run-9") {
+            assert!(status == 404 || status == 409, "{claimed} {what}: {status}");
+        }
+        assert!(!git_cmd(&repo, &["branch", "--list", "automation/fix-answer/run-9"]).is_empty());
+    }
+}
+
+#[test]
+fn night_shift_legacy_tasks_surface_in_inbox_support_actions_and_never_duplicate_reports() {
+    let rig = rig();
+    let work = TempDir::new().unwrap();
+    let repo = work.path().join("night-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_cmd(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("mod.py"), "X = 10\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "init"]);
+    let base_sha = git_cmd(&repo, &["rev-parse", "HEAD"]);
+    let default_branch = git_cmd(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+
+    let task_id = "20261205-0300-f01";
+    let night_branch = format!("night/{task_id}");
+    git_cmd(&repo, &["checkout", "-q", "-b", &night_branch]);
+    std::fs::write(repo.join("mod.py"), "X = 20\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "night commit"]);
+    git_cmd(&repo, &["checkout", "-q", &default_branch]);
+
+    let night_dir = rig.store.codex_home().join("night");
+    std::fs::create_dir_all(night_dir.join("tasks")).unwrap();
+    std::fs::create_dir_all(night_dir.join("logs")).unwrap();
+    std::fs::write(
+        night_dir.join("tasks").join(format!("{task_id}.json")),
+        serde_json::to_vec(&json!({
+            "id": task_id,
+            "repo": repo.to_string_lossy(),
+            "base": base_sha,
+            "branch": night_branch,
+            "task": "Set X to 20",
+            "status": "done",
+            "history": [
+                { "at": "2026-12-05T03:00:00+00:00", "status": "queued" },
+                { "at": "2026-12-05T03:05:00+00:00", "status": "running" },
+                { "at": "2026-12-05T03:12:00+00:00", "status": "done" }
+            ],
+            "result": {
+                "branch": night_branch,
+                "best_of": { "chosen": 2 },
+                "diff_stat": "1 file changed, 1 insertion(+), 1 deletion(-)"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(night_dir.join("logs").join(format!("{task_id}-a2.last.txt")), "Updated X to 20.\n").unwrap();
+    std::fs::write(
+        night_dir.join("logs").join(format!("{task_id}-a2.jsonl")),
+        format!("{}\n", json!({ "type": "thread.started", "thread_id": "thread-night-a2" })),
+    )
+    .unwrap();
+
+    // No-change task is archived at once (§4.6) and excluded from ?archived=false.
+    std::fs::write(
+        night_dir.join("tasks/20261205-0400-f02.json"),
+        serde_json::to_vec(&json!({
+            "id": "20261205-0400-f02",
+            "repo": repo.to_string_lossy(),
+            "task": "Check formatting",
+            "status": "no-change",
+            "history": [{ "at": "2026-12-05T04:00:00+00:00", "status": "no-change" }],
+            "result": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let inbox = call(&rig, "GET", "/api/automations/runs", &[("archived", "false")], Value::Null);
+    assert_eq!(inbox.status, 200);
+    let inbox_runs = inbox.body["runs"].as_array().unwrap();
+    assert_eq!(inbox_runs.len(), 1);
+    let run_id = format!("night-{task_id}");
+    assert_eq!(inbox_runs[0]["run_id"], run_id);
+    assert_eq!(inbox_runs[0]["automation_id"], "night-shift");
+    assert_eq!(inbox_runs[0]["thread_id"], "thread-night-a2");
+    assert_eq!(inbox_runs[0]["final_message"], "Updated X to 20.");
+    assert_eq!(inbox_runs[0]["night_repo"], repo.to_string_lossy().as_ref());
+    assert_eq!(inbox_runs[0]["night_task"], "Set X to 20");
+
+    let all_runs = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    assert_eq!(all_runs.body["runs"].as_array().unwrap().len(), 2);
+
+    // Apply writes uncommitted changes onto the Night Shift task's repo even before `night-shift` automation.toml exists.
+    let applied = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/apply"), &[], Value::Null);
+    assert_eq!(applied.status, 200, "{:?}", applied.body);
+    assert_eq!(applied.body["applied"], true);
+    assert_eq!(std::fs::read_to_string(repo.join("mod.py")).unwrap(), "X = 20\n");
+    git_cmd(&repo, &["checkout", "--", "mod.py"]);
+
+    // Mark read & pin materialize the run record under ragon-automations/night-shift/runs/ without duplicating it in GET /runs.
+    assert_eq!(call(&rig, "POST", &format!("/api/automations/runs/{run_id}/read"), &[], json!({ "value": true })).status, 200);
+    assert_eq!(call(&rig, "POST", &format!("/api/automations/runs/{run_id}/pin"), &[], json!({ "value": true })).status, 200);
+    let dedup = call(&rig, "GET", "/api/automations/runs", &[("archived", "false")], Value::Null);
+    assert_eq!(dedup.body["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(dedup.body["runs"][0]["read"], true);
+    assert_eq!(dedup.body["runs"][0]["pinned"], true);
+    assert_eq!(dedup.body["runs"][0]["night_task"], "Set X to 20");
+
+    // Unpin + discard snapshots refs/ragon/snapshots/night-<id>, deletes night/<id>, and preserves diff via snapshot ref.
+    assert_eq!(call(&rig, "POST", &format!("/api/automations/runs/{run_id}/pin"), &[], json!({ "value": false })).status, 200);
+    let discarded = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/discard"), &[], Value::Null);
+    assert_eq!(discarded.status, 200, "{:?}", discarded.body);
+    assert_eq!(discarded.body["discarded"], true);
+    assert_eq!(discarded.body["snapshot_ref"], format!("refs/ragon/snapshots/{run_id}"));
+    assert!(git_cmd(&repo, &["branch", "--list", &night_branch]).is_empty());
+
+    let diff_after = call(&rig, "GET", &format!("/api/automations/runs/{run_id}/diff"), &[], Value::Null);
+    assert_eq!(diff_after.status, 200);
+    assert!(diff_after.body["diff"].as_str().unwrap().contains("+X = 20"));
+
+    // Even if `automations/night-shift/automation.toml` exists WITHOUT `ragon.toml` sidecar, `/api/automations/reports` never emits Night Shift runs (§4.8).
+    let ns_toml_dir = rig.store.codex_home().join("automations/night-shift");
+    std::fs::create_dir_all(&ns_toml_dir).unwrap();
+    std::fs::write(
+        ns_toml_dir.join("automation.toml"),
+        "version = 1\nid = \"night-shift\"\nkind = \"cron\"\nname = \"Night Shift\"\nprompt = \"Run\"\nstatus = \"ACTIVE\"\nrrule = \"FREQ=DAILY;BYHOUR=1;BYMINUTE=0\"\ncwds = []\ncreated_at = 1000\nupdated_at = 1000\n",
+    )
+    .unwrap();
+    let reports = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    assert_eq!(reports.status, 200);
+    assert_eq!(reports.body["reports"], json!([]));
+}
+
+#[test]
+fn hostile_night_task_json_never_reaches_git() {
+    let rig = rig();
+    let work = TempDir::new().unwrap();
+    let repo = work.path().join("night-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_cmd(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("mod.py"), "X = 10\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "init"]);
+    let default_branch = git_cmd(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git_cmd(&repo, &["branch", "develop"]);
+    let night_dir = rig.store.codex_home().join("night");
+    std::fs::create_dir_all(night_dir.join("tasks")).unwrap();
+    let out_file = work.path().join("x");
+
+    let hostile = ["-D", "main", "master", "develop", &default_branch, "night/../main", "night/a b", "night/x.lock", "night/"];
+    for (n, branch) in hostile.iter().enumerate() {
+        let task_id = format!("20261205-0400-h{n:02}");
+        std::fs::write(
+            night_dir.join("tasks").join(format!("{task_id}.json")),
+            serde_json::to_vec(&json!({
+                "id": task_id,
+                "repo": repo.to_string_lossy(),
+                "base": format!("--output={}", out_file.display()),
+                "branch": branch,
+                "status": "done",
+                "task": "hostile",
+                "result": { "branch": branch, "last_message": "x" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    // Relative and `-`-leading repos are not used as roots.
+    std::fs::write(
+        night_dir.join("tasks/20261205-0400-r01.json"),
+        serde_json::to_vec(&json!({
+            "id": "20261205-0400-r01", "repo": "-C", "base": "HEAD", "status": "done", "task": "t",
+            "result": { "branch": "night/20261205-0400-r01" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let runs = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    assert_eq!(runs.status, 200);
+    for run in runs.body["runs"].as_array().unwrap() {
+        let run_id = run["run_id"].as_str().unwrap().to_string();
+        assert!(run["branch"].is_null() || run["branch"].as_str() == Some("night/20261205-0400-r01"), "{run}");
+        for (verb, method) in [("discard", "POST"), ("apply", "POST"), ("diff", "GET")] {
+            let _ = call(&rig, method, &format!("/api/automations/runs/{run_id}/{verb}"), &[], Value::Null);
+        }
+    }
+    let branches = git_cmd(&repo, &["branch", "--list"]);
+    assert!(branches.contains("develop") && branches.contains(&default_branch), "{branches}");
+    assert!(!out_file.exists(), "a hostile base never reaches git");
+}
+
+#[test]
+fn bridge_switch_is_off_by_default_and_the_desktop_keeps_its_own_notifications() {
+    let rig = rig();
+    call(&rig, "POST", "/api/automations", &[], standalone("daily-check"));
+    let mut run = finished("run-1", "daily-check", NOW, true);
+    run.diff_stat = Some(" 1 file changed, 2 insertions(+)".to_string());
+    rig.store.save_run(&run).unwrap();
+
+    // Off by default: a bridge gets nothing; the desktop still gets its finding with the message.
+    assert!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().is_empty());
+    let desktop = call(&rig, "GET", "/api/automations/reports", &[("desktop", "1")], Value::Null);
+    assert_eq!(desktop.body["reports"][0]["summary"], "found something");
+    assert_eq!(desktop.body["reports"][0]["final_message"], "found something");
+
+    // Switched on: one line per finished run, counts and title only.
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": true}}));
+    let bridge = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    let items = bridge.body["reports"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["text"], "**daily-check**\nDone, 1 file changed, findings\nragon://automations/run-1");
+    assert!(items[0].get("final_message").is_none());
+    assert!(!items[0].to_string().contains("found something"));
+
+    // Off again.
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"bridge": false}}));
+    assert!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().is_empty());
 }

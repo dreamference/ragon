@@ -84,5 +84,27 @@ ragon signal remove --name work           # removes that bridge only; the others
 Each bridge has its own system account and keys, so one cannot read another's. A node runs at most
 four, and setup needs 2 GB of memory to spare. A Signal account can have only one bridge. In 0.9.9.2, each Signal bridge binds to a local Ragon account (`ragon signal migrate` moves an older bridge onto your account without re-linking), and on a shared node `ragon-admin node user home <name> --port <n>` plus `ragon-admin node user move-threads` give a second person their own Linux user, folder and web page ([Accounts](../../nodes/accounts.md)). <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming on 20 December 2026): a Signal bridge paired to an `admin` account also receives node and fleet health notices from [Node monitoring](../../nodes/monitoring.md).
 
+## Groups, through your own account
+
+New in 0.9.11 (not in 0.9.10).
+
+Signal groups work through the same linked account, and the risk is yours to accept before the
+first group is allowed. `ragon signal group allow GROUP-ID` prints the three points below and asks
+you to type `yes`:
+
+- The bridge sees every message of every Signal group you are in, not only the allowed ones and not only the tagged ones. Signal gives a linked device the whole account; there is no per-group or mention-only filter on the account's side. The bridge drops a message of a group that is not allowed, or that does not tag you, without storing or forwarding it, but it has read it.
+- The bot speaks as you. Its answers appear in the group under your own name and number, marked only by the "Ragon:" prefix; other members cannot tell a reply you typed from one the model wrote except by that prefix.
+- A mention of you is the tag. Members who mention you for a human reason also reach the bot in an allowed group; the answers-only profile still applies to everyone but you and the members you named.
+
+Everything is closed until you open it. A group is read only when you have allowed it, and only
+a message that tags you (a mention of your account, or a quote of an answer the bridge sent) is
+answered; the answer goes into the group, every part of it starting with "Ragon:". A tag from anyone but you
+and the members you named (`ragon signal group member add GROUP-ID USER-ID`) is ignored: it
+starts no turn and gets no answer. Group turns are
+plain Ask turns; every approval in a group is declined. `ragon signal group disallow GROUP-ID`
+stops the bridge answering in a group from its next message, and `ragon signal group list` shows
+what is allowed. Groups need the linked mode; a bridge with a number of its own is in none of your
+groups.
+
 The bridge runs only on a Linux node. See `specs/DREAMFERENCE_RAGON_SIGNAL.md` in the repository
 for the design and what has been verified.

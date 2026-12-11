@@ -154,24 +154,51 @@ pub fn prepare(
     (PreparedScheduler { codex_home, home, settings, handle, api: api.clone() }, api)
 }
 
-/// Runs the client scheduler until the service manager stops the process or the user presses Ctrl-C.
-pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Option<String>) -> std::io::Result<()> {
-    #[cfg(unix)]
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+/// Runs the client scheduler until `stop` resolves. A service host that is not a signal (the
+/// Windows service control manager's stop request) passes its own future.
+pub async fn run_until_stopped<F>(codex_home: PathBuf, home: &Path, model_host: Option<String>, stop: F) -> std::io::Result<()>
+where
+    F: std::future::Future<Output = std::io::Result<()>>,
+{
     let settings = Settings::new(crate::host::machine_name(home), crate::host::local_timezone());
     let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
     #[cfg(target_os = "linux")]
     machine.require_executable_runner()?;
     let handle = spawn(codex_home, settings, machine);
-    #[cfg(unix)]
-    let result = tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = terminate.recv() => Ok(()),
-    };
-    #[cfg(not(unix))]
-    let result = tokio::signal::ctrl_c().await;
+    let result = stop.await;
     handle.stop();
     result
+}
+
+/// Runs the client scheduler until the service manager stops the process or the user presses Ctrl-C.
+/// SIGTERM on Unix; on Windows also the console close and system shutdown events.
+pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Option<String>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    #[cfg(windows)]
+    let (mut close, mut shutdown) = (tokio::signal::windows::ctrl_close()?, tokio::signal::windows::ctrl_shutdown()?);
+    let stop = async {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                _ = terminate.recv() => Ok(()),
+            }
+        }
+        #[cfg(windows)]
+        {
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                _ = close.recv() => Ok(()),
+                _ = shutdown.recv() => Ok(()),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            tokio::signal::ctrl_c().await
+        }
+    };
+    run_until_stopped(codex_home, home, model_host, stop).await
 }
 
 /// The handler `ragon web` installs for its automations routes.

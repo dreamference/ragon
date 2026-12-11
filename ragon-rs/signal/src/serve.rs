@@ -31,6 +31,9 @@ use crate::format::Styled;
 use crate::gate::Gate;
 use crate::gate::Mode;
 use crate::gate::Verdict;
+use crate::group_turns::Do;
+use crate::group_turns::GroupTurns;
+use crate::groups;
 use crate::rpc;
 use crate::rpc::Launch;
 use crate::rpc::SignalCli;
@@ -55,6 +58,38 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+const HELD_MESSAGES: usize = 64;
+const HELD_ENVELOPE_BYTES: usize = 64 * 1024;
+
+#[derive(Debug)]
+enum Held {
+    Other(Value),
+    Tagged { group: String, sender: String, text: String, timestamp: u64 },
+}
+
+// Keep only the authorized question while waiting for the air-gap level.
+// Malformed group envelopes must not fall through to the raw one-to-one queue.
+fn hold_message(params: Value, count: usize, config: &Config, dir: &Path, memory: &mut groups::Memory, now: u64) -> Option<Held> {
+    if count >= HELD_MESSAGES { return None; }
+    let own = envelope::OwnAccount { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
+    let linked_group = matches!(config.mode, Mode::Linked { .. }) &&
+        ["/envelope/dataMessage", "/envelope/syncMessage/sentMessage"].iter().any(|path| params.pointer(path).is_some_and(envelope::is_group));
+    if linked_group {
+        let envelope = envelope::parse(&params, own)?;
+        let envelope::Body::Group(message) = envelope.body else { return None };
+        let own = groups::Own { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
+        let decision = groups::decide(&groups::Groups::load(dir), memory, true, own, envelope.source_uuid.as_deref(), envelope.timestamp, now, &message);
+        return match decision {
+            groups::Decision::Turn { group, sender, text, .. } => Some(Held::Tagged { group, sender, text, timestamp: envelope.timestamp }),
+            _ => None,
+        };
+    }
+    // A fixed writer stops traversing oversized envelopes at the queue's byte limit.
+    let mut budget = vec![0u8; HELD_ENVELOPE_BYTES];
+    serde_json::to_writer(&mut budget[..], &params).ok()?;
+    Some(Held::Other(params))
+}
+
 struct Agent {
     connection: Connection,
     incoming: UnboundedReceiver<Incoming>,
@@ -70,6 +105,42 @@ struct OpenStatus {
     closing: bool,
     /// An edit failed: no more are tried, and the answer comes whole, as a message of its own.
     broken: bool,
+}
+
+/// The ids of the owner's attachments waiting for their upload (§19.1). Shared with the reader's
+/// discard, so a dropped notification that names a held file never deletes it.
+#[derive(Clone, Default)]
+struct HeldSet(std::sync::Arc<std::sync::Mutex<HashSet<String>>>);
+
+impl HeldSet {
+    fn set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn hold(&self, ids: impl IntoIterator<Item = String>) {
+        self.set().extend(ids);
+    }
+    fn release(&self, id: &str) {
+        self.set().remove(id);
+    }
+    fn holds(&self, id: &str) -> bool {
+        self.set().contains(id)
+    }
+}
+
+/// The reader's discard: deletes the attachments of a notification it drops, except the held ones.
+fn discarder(dir: PathBuf, held: HeldSet) -> crate::rpc::Discard {
+    std::sync::Arc::new(move |ids: &[String]| {
+        let unheld: Vec<String> = ids.iter().filter(|id| !held.holds(id)).cloned().collect();
+        crate::rpc::remove_attachments(&dir, &unheld);
+    })
+}
+
+/// The held set and the reader's discard, built together from the state directory, so the set the
+/// daemon holds attachments in is by construction the one the reader's discard checks.
+fn reader_discard(state_dir: &Path) -> (HeldSet, crate::rpc::Discard) {
+    let held = HeldSet::default();
+    let discard = discarder(state_dir.join("signal-cli").join("attachments"), held.clone());
+    (held, discard)
 }
 
 struct Daemon {
@@ -96,14 +167,16 @@ struct Daemon {
     next_attempt_ms: u64,
     last_owner_message_ms: Option<u64>,
     last_error: Option<String>,
+    /// The owner was told once that notifications were dropped.
+    drops_told: bool,
     /// Whether `ragon web` has told the bridge the air-gap level yet. Until it has, messages are
     /// held, not acted on: at a user-level `on` the bridge must send nothing, not even a receipt,
     /// and it cannot know the level any other way (§11).
     airgap_known: bool,
-    held: Vec<Value>,
+    held: Vec<Held>,
     /// The owner's attachments waiting for their turn's upload; every other downloaded one is
     /// deleted on arrival (§19.1).
-    held_attachments: HashSet<String>,
+    held_attachments: HeldSet,
     /// The last Night Shift report sent (§19.7), and whether reports come here at all.
     night_seen: Option<String>,
     night_reports: bool,
@@ -115,6 +188,10 @@ struct Daemon {
     sync_seen: Option<u64>,
     sync_notices: bool,
     status: Option<OpenStatus>,
+    /// The allowed Signal groups' threads and turns (GR7); never the owner's conversation.
+    group_turns: GroupTurns,
+    /// What the bridge sent into groups, and the group messages already handled.
+    group_memory: groups::Memory,
     /// The question in hand's timing, for the journal (§19.8).
     timing: Option<Timing>,
 }
@@ -203,6 +280,73 @@ fn conversation_writer(port: u16, credential: &str) -> tokio::sync::watch::Sende
     out
 }
 
+/// What [`start_daemon`] builds the daemon and its reader from.
+struct DaemonStart<'a> {
+    state_dir: &'a Path,
+    runtime_dir: Option<&'a Path>,
+    config: Config,
+    cookie: String,
+    fallback_cookie: Option<String>,
+    conversation_out: tokio::sync::watch::Sender<Option<Value>>,
+    launch: &'a Launch,
+    group_filter: Option<crate::rpc::GroupFilter>,
+    conversation: &'a Conversation,
+}
+
+/// The reader spawn and the daemon's held attachments, built in one place: serve() cannot give the
+/// reader's discard one held set and the daemon another, so a file the owner is waiting to upload is
+/// never deleted by a dropped notification (§19.1). The test runs this very function.
+fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notifications), Stop> {
+    // Whatever the reader drops leaves no file behind: the bridge acts on none of it (§19.1).
+    // The owner's held Note to Self files are not the reader's to delete: they stay until uploaded.
+    let (held_attachments, discard) = reader_discard(start.state_dir);
+    let (signal, messages) = SignalCli::spawn_filtered(start.launch, start.group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES, Some(discard)).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", start.config.signal_cli.display())))?;
+    let mut gate = Gate::new(start.config.owner.clone());
+    gate.binding = start.config.binding.clone();
+    gate.restore_seen(&start.conversation.seen);
+    gate.ignored = start.conversation.ignored;
+    gate.identity_refusals = start.conversation.identity_refusals;
+    let info = Info { node: start.config.node.clone(), bridge_version: env!("CARGO_PKG_VERSION").to_string(), signal_cli_version: start.config.signal_cli_version.clone() };
+    let mut bridge = Bridge::new(start.conversation.current.clone(), start.conversation.recent.clone(), info);
+    bridge.last_activity_ms = start.conversation.last_activity_ms;
+    // Note to Self shows no typing: a status line shows the work instead (§19.8).
+    bridge.status_line = matches!(start.config.mode, Mode::Linked { .. });
+    bridge.delivery = start.config.delivery;
+    let daemon = Daemon {
+        state_dir: start.state_dir.to_path_buf(),
+        runtime_dir: start.runtime_dir.map(Path::to_path_buf),
+        config: start.config,
+        cookie: start.cookie,
+        fallback_cookie: start.fallback_cookie,
+        conversation_out: start.conversation_out,
+        binding_answered_ms: None,
+        signal,
+        gate,
+        bridge,
+        translator: Translator::default(),
+        agent: None,
+        attempts: 0,
+        next_attempt_ms: 0,
+        last_owner_message_ms: None,
+        last_error: None,
+        drops_told: false,
+        airgap_known: false,
+        group_turns: GroupTurns::default(),
+        group_memory: groups::Memory::default(),
+        held: Vec::new(),
+        held_attachments,
+        night_seen: start.conversation.night_seen.clone(),
+        night_reports: true,
+        automation_seen: start.conversation.automation_seen,
+        automation_reports: true,
+        sync_seen: None,
+        sync_notices: true,
+        status: None,
+        timing: None,
+    };
+    Ok((daemon, messages))
+}
+
 /// Runs until signal-cli exits or the process is stopped. An error makes systemd restart it,
 /// except [`Stop::Unlinked`].
 pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), Stop> {
@@ -221,47 +365,14 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         &config.account,
         config.signal_cli_env.clone(),
     );
-    let (signal, mut messages) = SignalCli::spawn(&launch).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
-    let mut gate = Gate::new(config.owner.clone());
-    gate.binding = config.binding.clone();
-    gate.restore_seen(&conversation.seen);
-    gate.ignored = conversation.ignored;
-    gate.identity_refusals = conversation.identity_refusals;
-    let info = Info { node: config.node.clone(), bridge_version: env!("CARGO_PKG_VERSION").to_string(), signal_cli_version: config.signal_cli_version.clone() };
-    let mut bridge = Bridge::new(conversation.current.clone(), conversation.recent.clone(), info);
-    bridge.last_activity_ms = conversation.last_activity_ms;
-    // Note to Self shows no typing: a status line shows the work instead (§19.8).
-    bridge.status_line = matches!(config.mode, Mode::Linked { .. });
-    bridge.delivery = config.delivery;
-    let mut daemon = Daemon {
-        state_dir: state_dir.to_path_buf(),
-        runtime_dir: runtime_dir.map(Path::to_path_buf),
-        config,
-        cookie,
-        fallback_cookie,
-        conversation_out,
-        binding_answered_ms: None,
-        signal,
-        gate,
-        bridge,
-        translator: Translator::default(),
-        agent: None,
-        attempts: 0,
-        next_attempt_ms: 0,
-        last_owner_message_ms: None,
-        last_error: None,
-        airgap_known: false,
-        held: Vec::new(),
-        held_attachments: HashSet::new(),
-        night_seen: conversation.night_seen.clone(),
-        night_reports: true,
-        automation_seen: conversation.automation_seen,
-        automation_reports: true,
-        sync_seen: None,
-        sync_notices: true,
-        status: None,
-        timing: None,
-    };
+    // Linked: a message of a group the owner has not allowed is discarded in the reader, so a busy
+    // account's chatter cannot fill the queue ahead of the owner's own messages. A dedicated
+    // bridge keeps counting group messages as ignored (the 0.9.10 path), so it filters none.
+    let group_filter: Option<crate::rpc::GroupFilter> = matches!(config.mode, Mode::Linked { .. }).then(|| {
+        let dir = state_dir.to_path_buf();
+        std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
+    });
+    let (mut daemon, mut messages) = start_daemon(DaemonStart { state_dir, runtime_dir, config, cookie, fallback_cookie, conversation_out, launch: &launch, group_filter, conversation: &conversation })?;
     daemon.sweep_attachments(SystemTime::now());
     daemon.poll_airgap().await;
     daemon.poll_settings().await;
@@ -282,7 +393,10 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 if daemon.airgap_known {
                     daemon.on_signal(params).await;
                 } else {
-                    daemon.held.push(params);
+                    let downloaded = envelope::attachment_ids(&params);
+                    let pending = hold_message(params, daemon.held.len(), &daemon.config, &daemon.state_dir, &mut daemon.group_memory, now_ms());
+                    if !matches!(pending, Some(Held::Other(_))) { daemon.forget(&downloaded); }
+                    if let Some(message) = pending { daemon.held.push(message); }
                 }
             }
             incoming = async {
@@ -304,6 +418,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 }
                 let actions = daemon.bridge.on_tick(now);
                 daemon.carry_out(actions).await;
+                daemon.tell_drops().await;
                 if now / 1000 % 5 == 0 {
                     daemon.write_status(true);
                 }
@@ -358,6 +473,19 @@ impl Daemon {
             self.automation_reports = settings.automation_reports;
             self.sync_notices = settings.sync_notices;
         }
+    }
+
+    /// Tell the owner, once, that signal-cli's queue overflowed and notifications were lost (never
+    /// at `/airgapped on`, where the bridge sends nothing; status.json carries the count always).
+    async fn tell_drops(&mut self) {
+        let dropped = self.signal.dropped.load(std::sync::atomic::Ordering::Relaxed);
+        if dropped == 0 || self.drops_told || self.bridge.airgapped() || self.config.owner.is_none() {
+            return;
+        }
+        self.drops_told = true;
+        self.note_error(format!("{dropped} incoming notification(s) were dropped: the queue was full"));
+        let reply = crate::format::reply("Some incoming messages were dropped because too many arrived at once. If one of yours got no answer, send it again.");
+        self.carry_out(vec![Action::Reply(reply)]).await;
     }
 
     /// Night Shift's morning reports since the last one sent, into the conversation (§19.7); the
@@ -454,8 +582,16 @@ impl Daemon {
         }
         if !self.airgap_known {
             self.airgap_known = true;
-            for params in std::mem::take(&mut self.held) {
-                self.on_signal(params).await;
+            for held in std::mem::take(&mut self.held) {
+                match held {
+                    Held::Other(params) => self.on_signal(params).await,
+                    Held::Tagged { group, sender, text, timestamp } => {
+                        if now_ms().saturating_sub(timestamp) <= crate::gate::STALE_MS && self.group_authorized(&group, &sender) {
+                            let todo = self.group_turns.message(&group, &sender, &text);
+                            self.carry_out_groups(todo).await;
+                        }
+                    }
+                }
             }
         }
     }
@@ -495,6 +631,7 @@ impl Daemon {
     }
 
     async fn disconnect(&mut self) {
+        self.group_turns.reset();
         if self.agent.take().is_some() {
             self.next_attempt_ms = now_ms() + 1000;
             let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
@@ -533,6 +670,15 @@ impl Daemon {
             Incoming::Message(message) => {
                 for translated in self.translator.read(&message) {
                     match translated {
+                        Translated::GroupThread { group, result } => {
+                            let todo = self.group_turns.opened(&group, result);
+                            self.carry_out_groups(todo).await;
+                        }
+                        // A group thread's event is the group's, never the owner conversation's.
+                        Translated::Event(event) if self.group_turns.owns_event(&event) => {
+                            let todo = self.group_turns.event(&event);
+                            self.carry_out_groups(todo).await;
+                        }
                         Translated::Event(event) => {
                             self.time_event(&event);
                             let actions = self.bridge.on_agent(event, now_ms());
@@ -549,6 +695,99 @@ impl Daemon {
         }
     }
 
+    fn group_authorized(&self, group: &str, sender: &str) -> bool {
+        self.linked() && !self.bridge.airgapped()
+            && self.config.own_uuid.as_deref().is_some_and(|own| {
+                groups::Groups::load(&self.state_dir).group(group).is_some_and(|g| sender == own || g.members.contains(sender))
+            })
+    }
+
+    /// Carries out what the group turns decided.
+    async fn carry_out_groups(&mut self, todo: Vec<Do>) {
+        let mut todo = std::collections::VecDeque::from(todo);
+        while let Some(item) = todo.pop_front() {
+            match item {
+                Do::OpenThread { group, sender } => {
+                    if self.group_authorized(&group, &sender) {
+                        self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenGroupThread { group }).await;
+                    } else {
+                        self.group_turns.give_up(&group);
+                    }
+                }
+                Do::StartTurn { group, sender, thread, text } => {
+                    // A thread at `/airgapped on`, or whose level cannot be read, gets nothing.
+                    if self.bridge.airgapped() || agent::thread_airgap(self.config.port, &self.cookie, &thread).await != Ok(false) {
+                        self.group_turns.give_up(&group);
+                        continue;
+                    }
+                    if !self.group_authorized(&group, &sender) {
+                        todo.extend(self.group_turns.next(&group));
+                        continue;
+                    }
+                    let input = agent::turn_input(&text, &[]);
+                    self.request("turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
+                }
+                Do::Send { group, sender, parts } => {
+                    for part in parts {
+                        if let Some(thread) = self.group_turns.thread(&group)
+                            && agent::thread_airgap(self.config.port, &self.cookie, thread).await != Ok(false) {
+                            break;
+                        }
+                        if !self.group_authorized(&group, &sender) { break; }
+                        match self.signal.call("send", rpc::group_send_params(&group, &part)).await {
+                            Ok(result) => self.group_memory.note_sent(&group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms)),
+                            Err(err) => {
+                                self.note_error(format!("could not send to a Signal group: {err}"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                Do::RefuseTool { id } => {
+                    let result = crate::bridge::tool_result(false, "That tool is not available in a group.");
+                    if let Some(agent) = self.agent.as_mut()
+                        && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
+                    {
+                        self.disconnect().await;
+                    }
+                }
+                Do::Decline { id } => {
+                    if let Some(agent) = self.agent.as_mut()
+                        && agent.connection.send(json!({ "id": id, "result": { "decision": "decline" } })).await.is_err()
+                    {
+                        self.disconnect().await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// One message of a group (GR7, §6.1). The bridge has read it; `groups::decide` says whether it
+    /// is a tag of an allowed group by someone who may ask. Everything else leaves no trace.
+    async fn on_group(&mut self, envelope: &envelope::Envelope, message: &envelope::GroupMessage) {
+        // A bridge with a number of its own is in none of the owner's groups: the message is only
+        // counted, as the gate always did (`strangersIgnored`), and nothing else is done with it.
+        if !self.linked() {
+            self.gate.ignored = self.gate.ignored.saturating_add(1);
+            self.save_conversation();
+            return;
+        }
+        // At `/airgapped on` the bridge sends nothing at all (§11), and a group is no exception.
+        if self.bridge.airgapped() {
+            return;
+        }
+        let own = groups::Own { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
+        let allowed = groups::Groups::load(&self.state_dir);
+        let linked = self.linked();
+        let decision = groups::decide(&allowed, &mut self.group_memory, linked, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
+        if let groups::Decision::Turn { group, sender, text, .. } = decision {
+            let todo = self.group_turns.message(&group, &sender, &text);
+            self.carry_out_groups(todo).await;
+        }
+    }
+
+
+
     /// The owner's current identity fingerprint, if signal-cli trusts it.
     async fn fingerprint(&self, aci: &str) -> Option<String> {
         let identities = self.signal.call("listIdentities", json!({})).await.ok()?;
@@ -563,6 +802,13 @@ impl Daemon {
             self.forget(&downloaded);
             return;
         };
+        // A group message never reaches the owner's gate or conversation. Its attachments are
+        // never kept: group files are not read.
+        if let envelope::Body::Group(message) = &envelope.body {
+            self.on_group(&envelope, message).await;
+            self.forget(&downloaded);
+            return;
+        }
         let sender = envelope.source_uuid.clone().unwrap_or_default();
         // Linked mode needs no identity key (gate.rs, `check_linked`), and asking for one for every
         // message of every conversation on the owner's account would be work done on their mail.
@@ -574,7 +820,7 @@ impl Daemon {
                 let (server_received, server_delivered) = envelope::server_times(&params);
                 eprintln!("{}", timing::received_line(message.timestamp, server_received, server_delivered, now));
                 let was_busy = self.bridge.is_busy();
-                self.held_attachments.extend(message.attachments.iter().map(|a| a.id.clone()));
+                self.held_attachments.hold(message.attachments.iter().map(|a| a.id.clone()));
                 let id = message.timestamp;
                 let actions = self.bridge.on_message(message, now);
                 // Timed from here when it starts work now; one that joins or waits is timed with
@@ -789,8 +1035,8 @@ impl Daemon {
                     let _ = self.signal.call("sendReceipt", rpc::receipt_params(&owner, timestamp)).await;
                 }
             }
-            Action::StartThread => self.request("thread/start", json!({ "prompt": "chat" }), Pending::OpenThread).await,
-            Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenThread).await,
+            Action::StartThread => self.request("thread/start", json!({ "prompt": "chat", "windowTools": [crate::bridge::AUTOMATION_TOOL] }), Pending::OpenThread).await,
+            Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask", "windowTools": [crate::bridge::AUTOMATION_TOOL] }), Pending::OpenThread).await,
             Action::NightRepos { task } => {
                 let repos = match agent::web_json(self.config.port, &self.cookie, "/api/night/repos", None).await {
                     Ok(value) => value
@@ -823,9 +1069,34 @@ impl Daemon {
                 };
                 self.send_text(&Styled::plain(&text)).await;
             }
+            Action::AutoWrite { method, path, body, done, call } => {
+                let (ok, text) = match agent::web_request_confirmed(self.config.port, &self.cookie, method, &path, body.as_ref(), true).await {
+                    Ok(_) => (true, done),
+                    Err(err) => (false, format!("Not changed: {err}")),
+                };
+                if !call.is_null() {
+                    self.answer_tool(call, ok, &text).await;
+                }
+                self.send_text(&Styled::plain(&text)).await;
+            }
+            Action::ToolView { call, which } => {
+                let (ok, text) = match agent::web_json(self.config.port, &self.cookie, "/api/automations", None).await {
+                    Ok(value) => {
+                        let text = match &which {
+                            Some(which) => crate::bridge::auto_show_text(&value, which),
+                            None => crate::bridge::auto_list_text(&value),
+                        };
+                        (true, text.chars().take(crate::bridge::AUTO_REPORT_CHARS).collect::<String>())
+                    }
+                    Err(err) => (false, format!("Scheduled automations could not be read: {err}")),
+                };
+                self.answer_tool(call, ok, &text).await;
+            }
             Action::Auto(op) => {
                 use crate::bridge::AutoOp;
                 let text = match op {
+                    // Writes are asked first and arrive as `Action::AutoWrite`.
+                    AutoOp::Add { .. } | AutoOp::Edit { .. } | AutoOp::Delete(_) => return,
                     AutoOp::List => match agent::web_json(self.config.port, &self.cookie, "/api/automations", None).await {
                         Ok(value) => crate::bridge::auto_list_text(&value),
                         Err(err) => format!("Scheduled automations could not be read: {err}"),
@@ -915,6 +1186,15 @@ impl Daemon {
         }
     }
 
+    /// Answers the model's `automation_update` call.
+    async fn answer_tool(&mut self, call: Value, success: bool, text: &str) {
+        if let Some(agent) = self.agent.as_mut()
+            && agent.connection.send(json!({ "id": call, "result": crate::bridge::tool_result(success, text) })).await.is_err()
+        {
+            self.disconnect().await;
+        }
+    }
+
     async fn request(&mut self, method: &str, params: Value, pending: Pending) {
         let Some(agent) = self.agent.as_mut() else {
             // Lost between the decision and now: the conversation hears it as a disconnection.
@@ -928,6 +1208,7 @@ impl Daemon {
     }
 
     async fn disconnect_now(&mut self) {
+        self.group_turns.reset();
         let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
         Box::pin(self.carry_out(actions)).await;
     }
@@ -950,7 +1231,7 @@ impl Daemon {
                     Err(err) => Err(err),
                 },
             };
-            self.held_attachments.remove(&attachment.id);
+            self.held_attachments.release(&attachment.id);
             let _ = std::fs::remove_file(&local);
             let bytes = match fetched {
                 Ok(bytes) => bytes,
@@ -993,17 +1274,17 @@ impl Daemon {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let age = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
-            let held = self.held_attachments.contains(&name);
+            let held = self.held_attachments.holds(&name);
             if swept(age, held) {
                 let _ = std::fs::remove_file(entry.path());
-                self.held_attachments.remove(&name);
+                self.held_attachments.release(&name);
             }
         }
     }
 
     /// Deletes the downloaded attachments of a message the bridge does not act on.
     fn forget(&self, ids: &[String]) {
-        for id in ids.iter().filter(|id| !self.held_attachments.contains(*id)) {
+        for id in ids.iter().filter(|id| !self.held_attachments.holds(id)) {
             if !id.contains('/') && !id.starts_with('.') {
                 let _ = std::fs::remove_file(self.attachments_dir().join(id));
             }
@@ -1064,6 +1345,7 @@ impl Daemon {
             "strangersIgnored": if self.linked() { Value::Null } else { json!(self.gate.ignored) },
             "identityRefusals": self.gate.identity_refusals,
             "lastError": self.last_error,
+            "notificationsDropped": self.signal.dropped.load(std::sync::atomic::Ordering::Relaxed),
             // How the bridge reaches `ragon web`: `binding` (the account's key) or `device` (the
             // 0.9.8 device cookie), and when it last answered the owner over the binding.
             "credential": if self.cookie.starts_with(agent::BEARER) { "binding" } else { "device" },
@@ -1087,6 +1369,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pending_airgap_holds_only_a_verified_group_question_and_its_sender() {
+        let config = Config::from_json(&json!({"account":"bridge","ownUuid":"own","signalCli":"stand-in","mode":{"kind":"linked","ownDevice":2}})).unwrap();
+        let dir = std::env::temp_dir().join(format!("signal-hold-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        groups::Groups::apply(&dir, &groups::Change::Allow { group:"room",name:"Group" }).unwrap();
+        let mut memory = groups::Memory::default();
+        let mut msg = json!({"envelope":{"timestamp":10,"sourceUuid":"own","dataMessage":{"groupInfo":{"groupId":"room"},
+            "message":"chatter","attachments":[{"id":"private-file","contentType":"image/png"}]}}});
+        assert!(hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11).is_none());
+        msg["envelope"]["dataMessage"]["mentions"] = json!([{"uuid":"own"}]);
+        msg["envelope"]["dataMessage"]["message"] = json!("question");
+        assert!(hold_message(msg.clone(), HELD_MESSAGES, &config, &dir, &mut memory, 11).is_none());
+        let Some(Held::Tagged { group, sender, text, timestamp }) = hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11) else { panic!("no tagged question") };
+        assert_eq!((group.as_str(), sender.as_str(), text.as_str(), timestamp), ("room","own","question",10));
+        msg["envelope"].as_object_mut().unwrap().remove("timestamp");
+        assert!(hold_message(msg, 0, &config, &dir, &mut memory, 11).is_none());
+        assert!(hold_message(json!({"text":"x".repeat(HELD_ENVELOPE_BYTES)}), 0, &config, &dir, &mut memory, 11).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_attachment_goes_after_two_minutes_or_an_hour_if_held() {
         assert!(!swept(Duration::from_secs(119), false));
         assert!(swept(Duration::from_secs(120), false));
@@ -1102,13 +1405,19 @@ mod tests {
         assert_eq!(STATUS_EDITS, 8, "§19.8: at most 8 edits");
     }
 
-    #[tokio::test]
-    async fn automation_reports_push_once_and_respect_airgap_and_setting() {
-        use std::os::unix::fs::PermissionsExt;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    /// A daemon over a stand-in signal-cli that logs every request it gets (`sent.log` in `dir`), talking to a web stand-in on `port`.
+    /// A fresh, private (0700) directory made exclusively under a random name: the stand-in signal-cli
+    /// script written into it is run, so it is never a name another user could have made first.
+    fn exclusive_dir() -> PathBuf {
+        use rand::Rng;
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    }
 
-        let dir = std::env::temp_dir().join(format!("ragon-signal-autorep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn fake_daemon(dir: &std::path::Path, port: u16) -> Daemon {
+        use std::os::unix::fs::PermissionsExt;
         let state = dir.join("state");
         std::fs::create_dir_all(state.join("signal-cli")).unwrap();
         let log = dir.join("sent.log");
@@ -1120,6 +1429,76 @@ mod tests {
         std::fs::write(&cli, script).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+        let config = Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port,
+            node: "test-node".to_string(),
+            signal_cli: cli.clone(),
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+        let launch = Launch::json_rpc(cli, &state.join("signal-cli"), &config.account, vec![]);
+        // A parallel test's fork can hold the script open for writing for a moment ("Text file busy"): retry.
+        let (signal, _rx) = (0..40)
+            .find_map(|_| SignalCli::spawn(&launch).map_err(|_| std::thread::sleep(Duration::from_millis(50))).ok())
+            .expect("the stand-in signal-cli starts");
+        let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
+        let mut bridge = Bridge::new(None, vec![], info);
+        bridge.on_airgap(false, 0);
+        let (conversation_out, _conversation_rx) = tokio::sync::watch::channel(None);
+        let mut daemon = Daemon {
+            state_dir: state.clone(),
+            runtime_dir: None,
+            config: config.clone(),
+            cookie: "ragon_device=test".to_string(),
+            fallback_cookie: None,
+            conversation_out,
+            binding_answered_ms: None,
+            signal,
+            gate: Gate::new(config.owner),
+            bridge,
+            translator: Translator::default(),
+            agent: None,
+            attempts: 0,
+            next_attempt_ms: 0,
+            last_owner_message_ms: None,
+            last_error: None,
+            drops_told: false,
+            airgap_known: true,
+            group_turns: GroupTurns::default(),
+            group_memory: groups::Memory::default(),
+            held: Vec::new(),
+            held_attachments: HeldSet::default(),
+            night_seen: None,
+            night_reports: true,
+            automation_seen: None,
+            automation_reports: true,
+            sync_seen: None,
+            sync_notices: true,
+            status: None,
+            timing: None,
+        };
+        daemon
+    }
+
+    #[cfg(unix)]
+    fn test_daemon(port: u16) -> (Daemon, PathBuf) {
+        let dir = exclusive_dir();
+        (fake_daemon(&dir, port), dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn automation_reports_push_once_and_respect_airgap_and_setting() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -1146,57 +1525,9 @@ mod tests {
             }
         });
 
-        let config = Config {
-            mode: Mode::Dedicated,
-            account: "+15550000".to_string(),
-            own_uuid: Some("bridge".to_string()),
-            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
-            binding: None,
-            port,
-            node: "test-node".to_string(),
-            signal_cli: cli.clone(),
-            signal_cli_env: vec![],
-            signal_cli_version: "0.14.9".to_string(),
-            vision: false,
-            instance: None,
-            user: None,
-            delivery: crate::bridge::Delivery::Messages,
-        };
-        let launch = Launch::json_rpc(cli, &state.join("signal-cli"), &config.account, vec![]);
-        let (signal, _rx) = SignalCli::spawn(&launch).unwrap();
-        let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
-        let mut bridge = Bridge::new(None, vec![], info);
-        bridge.on_airgap(false, 0);
-        let (conversation_out, _conversation_rx) = tokio::sync::watch::channel(None);
-        let mut daemon = Daemon {
-            state_dir: state.clone(),
-            runtime_dir: None,
-            config: config.clone(),
-            cookie: "ragon_device=test".to_string(),
-            fallback_cookie: None,
-            conversation_out,
-            binding_answered_ms: None,
-            signal,
-            gate: Gate::new(config.owner),
-            bridge,
-            translator: Translator::default(),
-            agent: None,
-            attempts: 0,
-            next_attempt_ms: 0,
-            last_owner_message_ms: None,
-            last_error: None,
-            airgap_known: true,
-            held: Vec::new(),
-            held_attachments: HashSet::new(),
-            night_seen: None,
-            night_reports: true,
-            automation_seen: None,
-            automation_reports: true,
-            sync_seen: None,
-            sync_notices: true,
-            status: None,
-            timing: None,
-        };
+        let (mut daemon, dir) = test_daemon(port);
+        let state = daemon.state_dir.clone();
+        let log = dir.join("sent.log");
 
         // First look notes `latest` (500) without sending old reports.
         daemon.push_automation_reports().await;
@@ -1221,6 +1552,226 @@ mod tests {
         assert_eq!(Conversation::load(&state).automation_seen, Some(900));
         let sent = std::fs::read_to_string(&log).unwrap_or_default();
         assert_eq!(sent.matches("ragon://automations/run-2").count(), 1, "{sent}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
+        let dir = exclusive_dir();
+        let log = dir.join("sent.log");
+        let sent = || std::fs::read_to_string(&log).unwrap_or_default().matches("Some incoming messages were dropped").count();
+        let mut daemon = fake_daemon(&dir, 1);
+        daemon.runtime_dir = Some(dir.join("run"));
+        let status = || -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join("run/status.json")).unwrap()).unwrap() };
+
+        // Nothing dropped: no notice, and the status says 0.
+        daemon.tell_drops().await;
+        daemon.write_status(true);
+        assert_eq!((sent(), status()["notificationsDropped"].clone()), (0, json!(0)));
+
+        // Drops: told once however often the tick runs, and the count is in the status.
+        daemon.signal.dropped.store(5, std::sync::atomic::Ordering::Relaxed);
+        daemon.tell_drops().await;
+        daemon.tell_drops().await;
+        daemon.write_status(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(sent(), 1, "told exactly once");
+        assert_eq!(status()["notificationsDropped"], json!(5));
+        assert!(daemon.last_error.as_deref().is_some_and(|e| e.contains("5 incoming")));
+
+        // At /airgapped on the bridge sends nothing (the status still carries the count).
+        let mut sealed = fake_daemon(&dir.join("sealed"), 1);
+        sealed.bridge.on_airgap(true, 1);
+        sealed.signal.dropped.store(3, std::sync::atomic::Ordering::Relaxed);
+        sealed.tell_drops().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!sealed.drops_told, "not marked as told");
+        assert_eq!(std::fs::read_to_string(dir.join("sealed/sent.log")).unwrap_or_default().matches("Some incoming messages were dropped").count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first air-gap answer releases the held group tags, and each is checked again then
+    /// (GR7): a sender who is no longer named, a group no longer allowed and a tag older than a day
+    /// start nothing; a named sender's fresh tag asks `ragon web` for the group's thread.
+    #[tokio::test]
+    async fn a_held_group_tag_is_replayed_only_for_a_sender_still_authorized_and_fresh() {
+        use futures::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let dir = exclusive_dir();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorded = asked.clone();
+        // `ragon web` stand-in: the air-gap level over HTTP, and the bridge's socket, whose requests it records.
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut peek = [0u8; 24];
+                let read = stream.peek(&mut peek).await.unwrap_or(0);
+                if peek[..read].starts_with(b"GET /api/airgapped") {
+                    let mut buf = [0u8; 2048];
+                    let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                    let body = json!({ "level": "off" }).to_string();
+                    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    continue;
+                }
+                let recorded = recorded.clone();
+                tokio::spawn(async move {
+                    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else { return };
+                    while let Some(Ok(frame)) = socket.next().await {
+                        if let Ok(text) = frame.to_text()
+                            && let Ok(value) = serde_json::from_str::<Value>(text)
+                            && let Some(method) = value.pointer("/message/message/method").and_then(Value::as_str)
+                        {
+                            recorded.lock().unwrap().push(method.to_string());
+                        }
+                    }
+                });
+            }
+        });
+        let mut daemon = fake_daemon(&dir, port);
+        daemon.config.mode = Mode::Linked { own_device: 2 };
+        daemon.config.own_uuid = Some("own".to_string());
+        let state = daemon.state_dir.clone();
+        for room in ["named", "removed", "stale"] {
+            groups::Groups::apply(&state, &groups::Change::Allow { group: room, name: "Group" }).unwrap();
+        }
+        groups::Groups::apply(&state, &groups::Change::AddMember { group: "named", user: "friend" }).unwrap();
+        groups::Groups::apply(&state, &groups::Change::AddMember { group: "stale", user: "friend" }).unwrap();
+        let (now, held) = (now_ms(), |group: &str, sender: &str, timestamp: u64| Held::Tagged { group: group.into(), sender: sender.into(), text: "question".into(), timestamp });
+        // One tag per round, so each effect shows alone. "removed": the sender was named when the tag
+        // was held and is not now; "gone": the group is no longer allowed.
+        let cases = [
+            ("removed", "ex-member", now, 0),
+            ("stale", "friend", now - crate::gate::STALE_MS - 1, 0),
+            ("gone", "own", now, 0),
+            ("named", "friend", now, 1),
+        ];
+        for (room, sender, timestamp, requests) in cases {
+            let (connection, incoming) = Connection::open(port, "ragon_device=test").await.unwrap();
+            daemon.agent = Some(Agent { connection, incoming, starting: None });
+            daemon.airgap_known = false;
+            daemon.held = vec![held(room, sender, timestamp)];
+            asked.lock().unwrap().clear();
+            daemon.poll_airgap().await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(daemon.airgap_known && daemon.held.is_empty(), "{room}: the held message was released once");
+            let methods = asked.lock().unwrap().clone();
+            assert_eq!(methods.iter().filter(|m| *m == "thread/start").count(), requests, "{room}: {methods:?}");
+            assert!(methods.iter().all(|m| m == "thread/start"), "{room}: nothing else went to the app-server: {methods:?}");
+            daemon.group_turns.reset();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reader_discard_keeps_the_owners_held_attachments_and_deletes_the_rest() {
+        let dir = exclusive_dir();
+        let held = HeldSet::default();
+        held.hold(["held.png".to_string()]);
+        for name in ["held.png", "other.png"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        // serve()'s own discard, driven by the reader on a stand-in signal-cli: an edit of a Note to Self
+        // photo's caption is noise and names the held file and a file nobody holds.
+        let line = r#"{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":5,"editMessage":{"dataMessage":{"message":"e"},"attachments":[{"id":"held.png","contentType":"image/png"},{"id":"other.png","contentType":"image/png"}]}}}}"#;
+        let launch = Launch { program: "sh".into(), args: vec!["-c".to_string(), format!("echo '{line}'\nsleep 5")], env: vec![] };
+        let (cli, _rx) = SignalCli::spawn_filtered(&launch, None, 8, crate::rpc::QUEUE_BYTES, Some(discarder(dir.clone(), held.clone()))).unwrap();
+        for _ in 0..60 {
+            if !dir.join("other.png").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!dir.join("other.png").exists(), "the reader dropped the notification and its file went");
+        assert!(dir.join("held.png").exists(), "the owner's held file survives a reader discard");
+        // Once uploaded it is no longer held, and the same discard takes it.
+        held.release("held.png");
+        discarder(dir.clone(), held)(&["held.png".to_string()]);
+        assert!(!dir.join("held.png").exists());
+        cli.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_id_survives_the_discard_reader_discard_builds() {
+        let dir = exclusive_dir();
+        let att = dir.join("signal-cli").join("attachments");
+        std::fs::create_dir_all(&att).unwrap();
+        for name in ["held.png", "other.png"] {
+            std::fs::write(att.join(name), b"x").unwrap();
+        }
+        let (held, discard) = reader_discard(&dir);
+        held.hold(["held.png".to_string()]);
+        discard(&["held.png".to_string(), "other.png".to_string()]);
+        assert!(att.join("held.png").exists(), "the held id survives the helper's own discard");
+        assert!(!att.join("other.png").exists(), "an unheld id is deleted by it");
+        held.release("held.png");
+        discard(&["held.png".to_string()]);
+        assert!(!att.join("held.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_daemons_held_set_is_the_one_the_readers_discard_checks() {
+        // serve() builds the discard from the same set the daemon holds attachments in.
+        let dir = exclusive_dir();
+        let daemon = fake_daemon(&dir, 1);
+        std::fs::create_dir_all(daemon.attachments_dir()).unwrap();
+        std::fs::write(daemon.attachments_dir().join("held.png"), b"x").unwrap();
+        daemon.held_attachments.hold(["held.png".to_string()]);
+        discarder(daemon.attachments_dir(), daemon.held_attachments.clone())(&["held.png".to_string()]);
+        assert!(daemon.attachments_dir().join("held.png").exists());
+        daemon.forget(&["held.png".to_string()]);
+        assert!(daemon.attachments_dir().join("held.png").exists(), "forget() skips a held file too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_daemon_gives_the_daemon_the_set_the_readers_discard_checks() {
+        // The function serve() calls: its reader drops an edit's notification naming a file the
+        // daemon holds and one nobody holds; only the unheld file goes.
+        let dir = exclusive_dir();
+        let att = dir.join("signal-cli").join("attachments");
+        std::fs::create_dir_all(&att).unwrap();
+        for name in ["held.png", "other.png"] {
+            std::fs::write(att.join(name), b"x").unwrap();
+        }
+        let line = r#"{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":5,"editMessage":{"dataMessage":{"message":"e"},"attachments":[{"id":"held.png","contentType":"image/png"},{"id":"other.png","contentType":"image/png"}]}}}}"#;
+        let launch = Launch { program: "sh".into(), args: vec!["-c".to_string(), format!("sleep 1; echo '{line}'\nsleep 5")], env: vec![] };
+        let config = Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port: 1,
+            node: "test-node".to_string(),
+            signal_cli: "sh".into(),
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+        let (conversation_out, _rx) = tokio::sync::watch::channel(None);
+        let conversation = Conversation::load(&dir);
+        let (daemon, _messages) = start_daemon(DaemonStart { state_dir: &dir, runtime_dir: None, config, cookie: "ragon_device=test".to_string(), fallback_cookie: None, conversation_out, launch: &launch, group_filter: None, conversation: &conversation }).unwrap_or_else(|_| panic!("start_daemon"));
+        // Held before the reader's line arrives (the stand-in waits a second first).
+        daemon.held_attachments.hold(["held.png".to_string()]);
+        for _ in 0..100 {
+            if !att.join("other.png").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!att.join("other.png").exists(), "the reader discarded the unheld file (a reader with no discard fails here)");
+        assert!(att.join("held.png").exists(), "the daemon's held file survives the reader's discard");
+        daemon.signal.kill().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

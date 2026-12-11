@@ -54,6 +54,7 @@ struct Rig {
     telegram: mpsc::UnboundedReceiver<Outbound>,
     matrix: mpsc::UnboundedReceiver<Outbound>,
     discord: mpsc::UnboundedReceiver<Outbound>,
+    kakao: mpsc::UnboundedReceiver<Outbound>,
     dir: std::path::PathBuf,
 }
 
@@ -152,9 +153,16 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
                     };
                     let _ = reply.send(Ok(answer));
                 }
-                AgentCommand::WebRequest { method, path, body, reply } => {
-                    agent_log.requests.lock().unwrap().push(("web_request".to_string(), json!({ "method": method, "path": path, "body": body })));
-                    let answer = if method == "PATCH" && path == "/api/automations/daily" {
+                AgentCommand::WebRequest { method, path, body, reply, confirmed } => {
+                    let mut logged = json!({ "method": method, "path": path, "body": body });
+                    if confirmed {
+                        logged["confirmed"] = json!(true);
+                    }
+                    agent_log.requests.lock().unwrap().push(("web_request".to_string(), logged));
+                    let answer = if (method == "PATCH" && path == "/api/automations/daily")
+                        || (method == "POST" && path == "/api/automations")
+                        || (method == "DELETE" && path == "/api/automations/daily")
+                    {
                         Ok(json!({ "automation": { "id": "daily" } }))
                     } else {
                         Err("not found".to_string())
@@ -211,10 +219,13 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     hub.add_adapter("matrix", mx_tx);
     let (dc_tx, discord) = mpsc::unbounded_channel();
     hub.add_adapter("discord", dc_tx);
+    let (kk_tx, kakao) = mpsc::unbounded_channel();
+    hub.add_adapter("kakao", kk_tx);
+    hub.enable_message_log();
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    Rig { log, inbound, events, telegram, matrix, discord, dir }
+    Rig { log, inbound, events, telegram, matrix, discord, kakao, dir }
 }
 
 const CHAT: &str = "telegram:7";
@@ -286,7 +297,7 @@ async fn a_first_message_starts_an_ask_thread_and_streams_the_answer() {
     assert_eq!(next(&mut rig.telegram).await, Outbound::Draft { chat: CHAT.into(), text: String::new() });
     settle().await;
     assert_eq!(rig.log.methods(), vec!["thread/start", "thread/name/set", "turn/start"]);
-    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat" }));
+    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat", "windowTools": ["automation_update"] }));
     assert_eq!(rig.log.params("thread/name/set")[0]["name"], "What is the weather in Paris today?");
     assert_eq!(rig.log.params("turn/start")[0]["input"][0]["text"], "What is the weather in Paris today?");
 
@@ -688,6 +699,35 @@ async fn an_answer_past_its_time_is_steered_then_interrupted_then_given_a_final_
     assert!(!outs.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == "Stopped.")));
 }
 
+/// KakaoTalk's answer bound is its own and tighter (spec §5.4: the answer, the grace and the final
+/// turn must end inside the five-minute callback): a Kakao chat is steered at 200 ms while the
+/// shared bound is a minute, and a Telegram chat on the same hub is not.
+#[tokio::test]
+async fn an_adapters_own_answer_bound_steers_its_chats_only() {
+    let mut rig = rig("kakao-bound", default_script(), false, |config| {
+        config.settings.answer_budget = Some(Duration::from_secs(60));
+        config.adapter_answer.insert("kakao".to_string(), Duration::from_millis(200));
+        config.grace = Duration::from_millis(5_000);
+    });
+    rig.inbound.send(text("kakao:alice", "compare these two purifiers")).unwrap();
+    rig.inbound.send(text(CHAT, "and these two kettles")).unwrap();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let steer = rig.log.params("turn/steer");
+    assert_eq!(steer.len(), 1, "{:?}", rig.log.methods());
+    assert!(steer[0]["input"][0]["text"].as_str().unwrap().contains("Stop now: run no more tools"));
+}
+
+/// KakaoTalk carries the conversation off the machine: `/airgapped on` pauses it by name.
+#[tokio::test]
+async fn kakao_is_paused_at_the_air_gap_by_name() {
+    let mut rig = rig("kakao-airgap", default_script(), true, |_| {});
+    rig.inbound.send(text("kakao:alice", "hello")).unwrap();
+    let Outbound::Notice { text: line, .. } = next_settled(&mut rig.kakao).await else { panic!() };
+    assert!(line.contains("so KakaoTalk is paused"), "{line}");
+    assert!(rig.log.params("turn/start").is_empty());
+}
+
 /// A `ragon web` from before the phone prompt refuses `chat`: the thread is an Ask thread anyway.
 #[tokio::test]
 async fn an_older_ragon_web_without_the_chat_prompt_gets_ask() {
@@ -705,7 +745,7 @@ async fn an_older_ragon_web_without_the_chat_prompt_gets_ask() {
     rig.inbound.send(text(CHAT, "hello")).unwrap();
     settle().await;
     let starts = rig.log.params("thread/start");
-    assert_eq!(starts, vec![json!({ "prompt": "chat" }), json!({ "prompt": "ask" })]);
+    assert_eq!(starts, vec![json!({ "prompt": "chat", "windowTools": ["automation_update"] }), json!({ "prompt": "ask", "windowTools": ["automation_update"] })]);
     assert_eq!(rig.log.params("turn/start").len(), 1);
 }
 
@@ -1540,6 +1580,173 @@ async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
 }
 
 #[tokio::test]
+async fn a_phone_create_or_delete_is_asked_first_and_sent_with_the_yes_only_after_it() {
+    let mut rig = rig("auto-writes", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app")).unwrap();
+    let (id, options, question) = loop {
+        if let Outbound::Approval { id, options, text, .. } = next(&mut rig.telegram).await {
+            break (id, options, text);
+        }
+    };
+    assert_eq!(options, vec!["Yes", "No"]);
+    assert!(question.contains("Morning") && question.contains("FREQ=DAILY;BYHOUR=9") && question.contains("check the build") && question.contains("/w/app"), "{question}");
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty(), "nothing is sent before the answer");
+    // Another chat cannot answer it.
+    rig.inbound.send(Inbound::Answer { chat: "telegram:8".into(), approval: id.clone(), choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Created Morning.").await, "Created Morning.");
+    let sent = rig.log.params("web_request");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["method"], "POST");
+    assert_eq!(sent[0]["path"], "/api/automations");
+    assert_eq!(sent[0]["confirmed"], true);
+    assert_eq!(sent[0]["body"], json!({ "kind": "cron", "name": "Morning", "prompt": "check the build", "status": "ACTIVE", "rrule": "FREQ=DAILY;BYHOUR=9", "cwds": ["/w/app"] }));
+
+    rig.inbound.send(text(CHAT, "/auto delete daily")).unwrap();
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    rig.inbound.send(text(CHAT, "no")).unwrap();
+    assert_eq!(next_settled(&mut rig.telegram).await, Outbound::ApprovalClosed { chat: CHAT.into(), id, outcome: "Not changed.".into() });
+    assert_eq!(rig.log.params("web_request").len(), 1, "a NO sends nothing");
+}
+
+async fn tool_call(rig: &mut Rig, id: i64, arguments: Value) {
+    rig.events.send(json!({ "id": id, "method": "item/tool/call", "params": { "threadId": "th1", "tool": "automation_update", "arguments": arguments } })).unwrap();
+}
+
+#[tokio::test]
+async fn a_phone_thread_is_offered_the_automation_tool_and_its_writes_wait_for_the_owners_yes() {
+    let mut rig = rig("auto-tool", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "make me a morning check")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat", "windowTools": ["automation_update"] }));
+
+    // A create is asked first, in full; nothing is sent and the model is not answered yet.
+    tool_call(&mut rig, 71, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "cwds": ["/w/app"] })).await;
+    let (id, question) = loop {
+        if let Outbound::Approval { id, text, .. } = next(&mut rig.telegram).await {
+            break (id, text);
+        }
+    };
+    assert!(question.contains("Morning") && question.contains("FREQ=DAILY;BYHOUR=9") && question.contains("check the build") && question.contains("/w/app"), "{question}");
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    assert!(rig.log.responses.lock().unwrap().is_empty());
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Created Morning.").await, "Created Morning.");
+    let sent = rig.log.params("web_request");
+    assert_eq!((sent[0]["method"].clone(), sent[0]["confirmed"].clone()), (json!("POST"), json!(true)));
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(71), ragon_chat::hub::tool_result(true, "Created Morning."))]);
+
+    // A NO answers the model with a refusal and sends nothing.
+    tool_call(&mut rig, 72, json!({ "mode": "delete", "id": "daily" })).await;
+    loop {
+        if let Outbound::Approval { .. } = next(&mut rig.telegram).await {
+            break;
+        }
+    }
+    rig.inbound.send(text(CHAT, "no")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("web_request").len(), 1);
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!(responses[1].0, json!(72));
+    assert_eq!(responses[1].1["success"], false);
+
+    // A view needs no question; a refused argument is answered at once with the reason and asks nothing.
+    tool_call(&mut rig, 73, json!({ "mode": "view" })).await;
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!(responses[2].0, json!(73));
+    assert_eq!(responses[2].1["success"], true);
+    assert!(responses[2].1["contentItems"][0]["text"].as_str().unwrap().contains("daily"), "{responses:?}");
+    tool_call(&mut rig, 74, json!({ "mode": "create", "name": "x", "rrule": "FREQ=DAILY", "prompt": "p", "model": "other" })).await;
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses[3].0.clone(), responses[3].1["success"].clone()), (json!(74), json!(false)));
+    assert!(responses[3].1["contentItems"][0]["text"].as_str().unwrap().contains("model"));
+    assert!(rig.telegram.try_recv().map_or(true, |o| !matches!(o, Outbound::Approval { .. })));
+}
+
+#[tokio::test]
+async fn a_stop_or_the_end_of_the_turn_refuses_a_waiting_automation_question() {
+    let mut rig = rig("auto-tool-stop", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "make me a check")).unwrap();
+    settle().await;
+    tool_call(&mut rig, 81, json!({ "mode": "delete", "id": "daily" })).await;
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    rig.inbound.send(text(CHAT, "/stop")).unwrap();
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses[0].0.clone(), responses[0].1["success"].clone()), (json!(81), json!(false)), "{responses:?}");
+    // A late YES finds nothing open and writes nothing.
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    assert_eq!(rig.log.responses.lock().unwrap().len(), 1);
+
+    // The turn ending does the same.
+    tool_call(&mut rig, 82, json!({ "mode": "delete", "id": "daily" })).await;
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses[1].0.clone(), responses[1].1["success"].clone()), (json!(82), json!(false)), "{responses:?}");
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+}
+
+#[test]
+fn the_tool_arguments_are_read_strictly() {
+    use ragon_chat::hub::{AutoOp, ToolCall, parse_tool_call};
+    let ok = |v: Value| parse_tool_call(&v);
+    assert_eq!(ok(json!({ "mode": "view" })), Ok(ToolCall::View(None)));
+    assert_eq!(ok(json!({ "mode": "view", "id": "daily" })), Ok(ToolCall::View(Some("daily".into()))));
+    assert_eq!(ok(json!({ "mode": "delete", "id": "daily" })), Ok(ToolCall::Write(AutoOp::Delete("daily".into()))));
+    assert_eq!(
+        ok(json!({ "mode": "update", "id": "daily", "status": "paused" })),
+        Ok(ToolCall::Write(AutoOp::Edit { id: "daily".into(), field: "status".into(), value: "PAUSED".into() }))
+    );
+    for bad in [
+        json!("text"),
+        json!({}),
+        json!({ "mode": "run", "id": "daily" }),
+        json!({ "mode": "delete", "id": "../x" }),
+        json!({ "mode": "delete", "id": "runs" }),
+        json!({ "mode": "delete" }),
+        json!({ "mode": "delete", "id": "daily", "extra": 1 }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "kind": "heartbeat" }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "destination": "thread" }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "reasoningEffort": "high" }),
+        json!({ "mode": "create", "name": "n\nPrompt: fake", "rrule": "FREQ=DAILY", "prompt": "p" }),
+        json!({ "mode": "create", "name": "n", "rrule": "daily", "prompt": "p" }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "" }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p".repeat(1501) }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "cwds": ["/a", "/b"] }),
+        json!({ "mode": "update", "id": "daily" }),
+        json!({ "mode": "update", "id": "daily", "name": "a", "prompt": "b" }),
+        json!({ "mode": "update", "id": "daily", "status": "DELETED" }),
+        json!({ "mode": "update", "id": "daily", "model": "x" }),
+    ] {
+        assert!(parse_tool_call(&bad).is_err(), "{bad}");
+    }
+}
+
+#[tokio::test]
 async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_when_airgapped() {
     let dir = scratch("auto-reports");
     let (agent, mut commands) = AgentHandle::channel();
@@ -1608,4 +1815,63 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
         assert!(!matches!(&out, Outbound::Message { markdown, .. } if markdown.contains("ragon://automations/")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
+}
+
+#[tokio::test]
+async fn kw6_the_logged_bridges_leave_a_record_of_each_message_in_and_out_and_telegram_does_not() {
+    use ragon_chat::msglog::{Log, Reader};
+    let mut rig = rig("kw6", default_script(), false, |_| {});
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.kakao).await, Outbound::Notice { .. }));
+    rig.inbound.send(text(CHAT, "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.telegram).await, Outbound::Notice { .. }));
+    settle().await;
+    let records = Log::open(&rig.dir).read(&Reader::admin(Some("admin")).unwrap(), ragon_chat::store::now_secs());
+    let shape: Vec<(&str, &str, &str)> = records.iter().map(|r| (r.direction.as_str(), r.chat.as_str(), r.sender.as_str())).collect();
+    assert_eq!(shape, vec![("in", "kakao:alice", "alice"), ("out", "kakao:alice", "ragon")], "{records:?}");
+    assert_eq!(records[0].text, "/help");
+    assert!(records.iter().all(|r| r.time > 0));
+    assert!(!records.iter().any(|r| r.chat.starts_with("telegram")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(Log::path(&rig.dir)).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[tokio::test]
+async fn kw5_help_on_kakao_and_wechat_says_there_are_no_groups_in_the_users_language() {
+    let mut rig = rig("kw5help", default_script(), false, |_| {});
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    match next_settled(&mut rig.kakao).await {
+        Outbound::Notice { text, .. } => assert!(text.contains("Group chats do not work with this messenger"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+    rig.inbound.send(text(CHAT, "/help")).unwrap();
+    match next_settled(&mut rig.telegram).await {
+        Outbound::Notice { text, .. } => assert!(!text.contains("Group chats do not work"), "Telegram has groups"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn kw8_a_groups_words_never_reach_the_message_log_on_a_logged_bridge() {
+    use ragon_chat::msglog::{Log, Reader};
+    let mut rig = rig("kw8grouplog", default_script(), false, |_| {});
+    // A logged direct message first: it creates the log directory (0700), as a running hub's would.
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.kakao).await, Outbound::Notice { .. }));
+    // A WeCom group's message, its stop word and an approval tap, all on a logged bridge, with the log on.
+    rig.inbound.send(Inbound::Group { chat: "wecom:~team".into(), sender: "u1".into(), tagged: true, text: "a sentence only the group may hold".into() }).unwrap();
+    rig.inbound.send(Inbound::GroupStop { chat: "wecom:~team".into(), sender: "u1".into() }).unwrap();
+    rig.inbound.send(Inbound::GroupAnswer { chat: "wecom:~team".into(), sender: "u1".into(), approval: "ap1".into(), choice: 0 }).unwrap();
+    // A second logged message behind them proves the group input was handled and the log is still on.
+    rig.inbound.send(text("kakao:alice", "/help again")).unwrap();
+    assert!(matches!(next_settled(&mut rig.kakao).await, Outbound::Notice { .. }));
+    settle().await;
+    let records = Log::open(&rig.dir).read(&Reader::admin(Some("admin")).unwrap(), ragon_chat::store::now_secs());
+    assert!(records.iter().any(|r| r.chat == "kakao:alice" && r.text == "/help again"), "the log is on: {records:?}");
+    let shape: Vec<(String, String, String)> = records.iter().map(|r| (r.direction.clone(), r.chat.clone(), r.text.chars().take(50).collect())).collect();
+    // Only what members said is held back; the hub's own one-line reply to the group is an outbound record.
+    assert!(!records.iter().filter(|r| r.direction == "in").any(|r| r.chat.contains('~') || r.text.contains("only the group may hold") || r.text.contains("[stop]") || r.text.contains("[approval answer")), "{shape:?}");
 }

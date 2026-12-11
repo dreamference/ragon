@@ -14,11 +14,16 @@ anywhere. When one is on, `ragon-admin audit egress` lists it in every report as
 | **Matrix** | Your own homeserver on the node, reached over your tailnet. | `ragon-admin matrix start`, then `ragon chat start` | `ragon chat stop`, `ragon-admin matrix stop` |
 | **Telegram** | Less private: messages pass through Telegram's servers unencrypted. | `ragon chat telegram setup`, then `ragon chat start` | `ragon chat telegram off` |
 | **Discord** | The least private: Discord keeps every message, unencrypted, with your account. | `ragon chat discord setup`, then `ragon chat start` | `ragon chat discord off` |
+| **KakaoTalk** | Less private: Kakao reads the messages. With the shared relay, the relay reads them too, in transit ([the page says exactly how](kakaotalk.md)). | [KakaoTalk page](kakaotalk.md) | `ragon chat kakao relay off` |
+| **[WeChat](wechat.md)** | Less private: Tencent reads the messages. | `ragon chat wechat setup`, then `ragon chat start` | `ragon chat wechat off` |
+| **[WeCom](wecom.md)** | Less private: Tencent reads the messages. For a team. | `ragon chat wecom setup`, then `ragon chat start` | `ragon chat wecom off` |
 
-All of them need `ragon web` running on the node (`ragon web start`). The air gap applies to the
-three that leave the machine. At `/airgapped on`, Signal sends nothing, not even a read receipt, and
-Telegram and Discord pause. When the air gap is off again, Signal tells you what you missed. Matrix keeps
+All of them need `ragon web` running on the node (`ragon web start`). The air gap applies to every
+one that leaves the machine. At `/airgapped on`, Signal sends nothing, not even a read receipt, and
+Telegram, Discord, KakaoTalk, WeChat and WeCom pause. When the air gap is off again, Signal tells you what you missed. Matrix keeps
 working, because its homeserver is on the node and has no route out.
+
+KakaoTalk, WeChat and WeCom are not in a release yet; their pages say what each needs. Looking for WeChat with a third-party client instead? That is not part of Ragon and is against WeChat's terms; see the [add-on page](../../messengers-wechat-addon.md), after reading the warning at its top.
 
 **Matrix, Telegram and Discord are previews.** They are tested against stand-ins of a homeserver,
 of Telegram's Bot API and of Discord's API and Gateway, not yet against the real services. Signal has been used with a real account and

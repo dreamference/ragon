@@ -113,27 +113,27 @@ fn help_and_unknown_arguments_are_strictly_checked() {
     assert_eq!(h.run(&["edit", "my-id", "--json"]).exit_code, 2);
 
     // `add` conflicting / missing flags
-    assert_eq!(h.run(&["add", "--rrule", "FREQ=DAILY", "--cwd", ".", "--prompt", "hi"]).exit_code, 2);
-    assert_eq!(h.run(&["add", "--name", "n", "--cwd", ".", "--prompt", "hi"]).exit_code, 2);
-    assert_eq!(h.run(&["add", "--name", "n", "--rrule", "FREQ=DAILY", "--prompt", "hi"]).exit_code, 2);
-    assert_eq!(h.run(&["add", "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", "."]).exit_code, 2);
+    assert_eq!(h.run(&["add", "--on", "node", "--rrule", "FREQ=DAILY", "--cwd", ".", "--prompt", "hi"]).exit_code, 2);
+    assert_eq!(h.run(&["add", "--on", "node", "--name", "n", "--cwd", ".", "--prompt", "hi"]).exit_code, 2);
+    assert_eq!(h.run(&["add", "--on", "node", "--name", "n", "--rrule", "FREQ=DAILY", "--prompt", "hi"]).exit_code, 2);
+    assert_eq!(h.run(&["add", "--on", "node", "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", "."]).exit_code, 2);
     assert_eq!(
         h.run(&[
-            "add", "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", ".", "--worktree", "--local", "--prompt", "hi"
+            "add", "--on", "node", "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", ".", "--worktree", "--local", "--prompt", "hi"
         ])
         .exit_code,
         2
     );
     assert_eq!(
         h.run(&[
-            "add", "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", ".", "--prompt", "a", "--prompt-file", "b"
+            "add", "--on", "node", "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", ".", "--prompt", "a", "--prompt-file", "b"
         ])
         .exit_code,
         2
     );
     assert_eq!(
         h.run(&[
-            "add", "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", ".", "--prompt", "a", "--unknown-flag"
+            "add", "--on", "node", "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", ".", "--prompt", "a", "--unknown-flag"
         ])
         .exit_code,
         2
@@ -151,7 +151,7 @@ fn add_list_show_pause_resume_rm_lifecycle() {
     assert_eq!(empty_list.stdout, "No automations.\n");
 
     let add_out = h.run(&[
-        "add",
+        "add", "--on", "node",
         "--name",
         "Daily CI triage",
         "--rrule",
@@ -244,7 +244,7 @@ fn invalid_rrule_weekday_mon_is_refused_and_on_disk_invalid_never_crashes() {
 
     // Row 45 (#36225): BYDAY=MON is refused with a message naming the rule and writes nothing.
     let bad = h.run(&[
-        "add",
+        "add", "--on", "node",
         "--name",
         "Bad weekday",
         "--rrule",
@@ -265,7 +265,7 @@ fn invalid_rrule_weekday_mon_is_refused_and_on_disk_invalid_never_crashes() {
     // Reserved route ids are refused.
     for reserved in ["runs", "reports"] {
         let out = h.run(&[
-            "add",
+            "add", "--on", "node",
             "--id",
             reserved,
             "--name",
@@ -366,7 +366,7 @@ fn reported_upstream_bugs_stay_fixed_and_failed_edits_leave_disk_untouched() {
 
     // #36256: creating as PAUSED saves PAUSED, never ACTIVE.
     let add_out = h.run(&[
-        "add",
+        "add", "--on", "node",
         "--id",
         "probe-bugs",
         "--name",
@@ -709,7 +709,7 @@ fn manual_run_requires_a_single_scheduler_admission() {
 
     assert_eq!(
         h.run(&[
-            "add",
+            "add", "--on", "node",
             "--id",
             "local-job",
             "--name",
@@ -875,7 +875,7 @@ fn legacy_primary_never_receives_an_unscoped_foreign_create() {
     client.env.primary_api_url = Some(format!("http://{}:{port}", std::net::Ipv4Addr::LOCALHOST));
     client.env.api_cookie = Some("ragon_device=client-fixture".into());
     let refused = client.run(&[
-        "add", "--id", "foreign", "--name", "Foreign", "--rrule", "FREQ=DAILY",
+        "add", "--on", "node", "--id", "foreign", "--name", "Foreign", "--rrule", "FREQ=DAILY",
         "--cwd", ".", "--node", "other", "--prompt", "inspect",
     ]);
     assert_eq!(refused.exit_code, 1, "{}", refused.stdout);
@@ -954,7 +954,7 @@ fn exercise_foreign_owner(third_machine: bool) {
 
     client.env.primary_api_url = Some("http://93.184.216.34:3100".to_string());
     let public_refused = client.run(&[
-        "add",
+        "add", "--on", "node",
         "--name",
         "Remote task",
         "--rrule",
@@ -995,7 +995,7 @@ fn exercise_foreign_owner(third_machine: bool) {
     }
     assert!(calls.lock().unwrap().is_empty());
     let add_remote = client.run(&[
-        "add",
+        "add", "--on", "node",
         "--id",
         "srv-task",
         "--name",
@@ -1058,7 +1058,7 @@ fn exercise_foreign_owner(third_machine: bool) {
         // alongside `/api/automations/owners/<encoded-owner>/...`, and unscoped PATCH rejects
         // foreign sidecar node claims before mutating state.
         let add_owners = client.run(&[
-            "add",
+            "add", "--on", "node",
             "--id",
             "owners",
             "--name",
@@ -1164,7 +1164,7 @@ fn doctor_reports_tick_age_stale_never_invalid_requirements_and_memory() {
     // 2. Active local automation with no scheduler tick -> exit 1 naming unstarted scheduler (§4.2).
     assert_eq!(
         h.run(&[
-            "add",
+            "add", "--on", "node",
             "--id",
             "active-one",
             "--name",
@@ -1249,4 +1249,32 @@ fn doctor_reports_tick_age_stale_never_invalid_requirements_and_memory() {
     assert!(full_txt.stdout.contains("disabled by requirements.toml"));
     assert!(full_txt.stdout.contains("forbids approval_policy = \"never\""));
     assert!(full_txt.stdout.contains("memory.md is"));
+}
+
+#[test]
+fn add_asks_where_it_runs_and_stores_the_answer() {
+    let h = Harness::new();
+    let base = ["add", "--name", "Ask", "--rrule", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "--cwd", ".", "--prompt", "hi", "--json"];
+    // No answer: refused as a usage error, nothing stored.
+    let missing = h.run(&base);
+    assert_eq!(missing.exit_code, 2, "{}", missing.stdout);
+    assert!(missing.stderr.contains("--on"), "{}", missing.stderr);
+    assert!(h.store().list().unwrap().is_empty());
+    // An answer that is neither word is refused too.
+    let bad: Vec<&str> = base.iter().copied().chain(["--on", "cloud"]).collect();
+    assert_eq!(h.run(&bad).exit_code, 2);
+    // One of each is stored with the automation.
+    for (choice, name) in [("node", "ask-node"), ("computer", "ask-computer")] {
+        let args: Vec<&str> = base.iter().copied().chain(["--on", choice, "--id", name]).collect();
+        let made = h.run(&args);
+        assert_eq!(made.exit_code, 0, "{}", made.stderr);
+        let stored = h.store().load(name).unwrap();
+        assert_eq!(stored.sidecar.placement.map(|p| p.as_str()), Some(choice));
+        assert_eq!(stored.sidecar.node.as_deref(), Some("node-alpha"));
+    }
+    // A computer run belongs to this computer: another owner is refused.
+    let other: Vec<&str> = base.iter().copied().chain(["--on", "computer", "--node", "node-beta", "--id", "x"]).collect();
+    let refused = h.run(&other);
+    assert_eq!(refused.exit_code, 1);
+    assert!(refused.stderr.contains("computer"), "{}", refused.stderr);
 }

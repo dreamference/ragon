@@ -1120,3 +1120,91 @@ def test_night_runner_writes_per_task_run_records_linked_to_task_ids(
         )["status"]
         == "ACTIVE"
     )
+
+
+def test_record_worked_tasks_extracts_best_of_session_and_syncs_archive_and_drop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dreamference.night_shift import NightShiftAdmin, NightShiftArchive, NightShiftAutofill
+    from dreamference.night_shift.autofill_candidate import AutofillCandidate
+
+    codex_home = tmp_path / "ragon-home"
+    night_dir = codex_home / "night"
+    (night_dir / "tasks").mkdir(parents=True)
+    (night_dir / "logs").mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    task_id = "20261001-0200-b02"
+    old_stamp = "2026-10-01T02:30:00+00:00"
+    task_payload = {
+        "id": task_id,
+        "repo": str(tmp_path / "repo"),
+        "base": "abc1234",
+        "branch": f"night/{task_id}",
+        "task": "[autofill:ci-test:tests/test_x.py::test_y]\nFix flaky test",
+        "status": "done",
+        "history": [
+            {"at": "2026-10-01T02:00:00+00:00", "status": "queued"},
+            {"at": old_stamp, "status": "done"},
+        ],
+        "result": {
+            "branch": f"night/{task_id}",
+            "best_of": {"n": 3, "ran": 3, "chosen": 2},
+            "diff_stat": " 1 file changed, 2 insertions(+)",
+        },
+    }
+    (night_dir / "tasks" / f"{task_id}.json").write_text(json.dumps(task_payload), encoding="utf-8")
+    (night_dir / "logs" / f"{task_id}-a2.last.txt").write_text(
+        "Stabilized flaky test.\n", encoding="utf-8"
+    )
+    (night_dir / "logs" / f"{task_id}-a2.jsonl").write_text(
+        json.dumps({"type": "thread.started", "thread_id": "thread-best-2"}) + "\n",
+        encoding="utf-8",
+    )
+
+    # Manual `night run` without `automations/night-shift` still writes run records with best-of session & message.
+    written = NightShiftAutomations.record_worked_tasks(codex_home, night_dir, [task_payload])
+    assert written == [f"night-{task_id}"]
+    run_path = codex_home / "ragon-automations" / "night-shift" / "runs" / f"night-{task_id}.json"
+    saved = json.loads(run_path.read_text(encoding="utf-8"))
+    assert saved["thread_id"] == "thread-best-2"
+    assert saved["final_message"] == "Stabilized flaky test."
+    assert saved["archived"] is False
+
+    # Autofill reader ignores completed tasks and works cleanly alongside `ragon-automations/night-shift/runs/`.
+    NightShiftAutomations.write_window(codex_home, WINDOW_CUSTOM, active=True)
+    assert NightShiftAutofill.queued_keys(night_dir) == set()
+    chosen, skipped = NightShiftAutofill.pick(
+        night_dir,
+        [AutofillCandidate("ci-test:tests/test_x.py::test_y", "ci", "t", "d", "pytest", "ok")],
+        1,
+        date(2026, 12, 6),
+    )
+    assert len(chosen) == 1 and skipped == []
+
+    # `ragon-admin night archive` marks the matching `night-shift` run record archived too.
+    outcome = NightShiftArchive.archive(night_dir, weeks=4, now=datetime(2026, 12, 6, tzinfo=UTC))
+    assert outcome is not None and outcome.tasks == [task_id]
+    assert json.loads(run_path.read_text(encoding="utf-8"))["archived"] is True
+
+    # Dropping a finished task's branch via `NightShiftAdmin.decide` clears `branch` and archives its run record.
+    drop_id = "20261205-0300-d01"
+    drop_payload = {
+        "id": drop_id,
+        "repo": str(tmp_path / "repo"),
+        "task": "Drop candidate",
+        "status": "done",
+        "history": [{"at": "2026-12-05T03:10:00+00:00", "status": "done"}],
+        "result": {},
+    }
+    (night_dir / "tasks" / f"{drop_id}.json").write_text(json.dumps(drop_payload), encoding="utf-8")
+    NightShiftAutomations.record_worked_tasks(codex_home, night_dir, [drop_payload])
+    drop_run = codex_home / "ragon-automations" / "night-shift" / "runs" / f"night-{drop_id}.json"
+    raw_drop = json.loads(drop_run.read_text(encoding="utf-8"))
+    raw_drop["branch"] = f"night/{drop_id}"
+    drop_run.write_text(json.dumps(raw_drop), encoding="utf-8")
+    assert NightShiftAdmin.decide(night_dir, drop_id, "dropped")["decision"] == "dropped"
+    settled_drop = json.loads(drop_run.read_text(encoding="utf-8"))
+    assert "branch" not in settled_drop
+    assert settled_drop["archived"] is True

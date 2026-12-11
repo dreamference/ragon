@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use ragon_automations::{AutomationFile, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso};
 
-use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX};
+use crate::engine::{Machine, PlaceOutcome, REASON_ALREADY_QUEUED_PREFIX};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
@@ -48,6 +48,17 @@ pub fn runner_is_executable(path: &Path) -> bool {
     true
 }
 
+/// The account's home directory: `HOME`, else `USERPROFILE` (Windows has no `HOME`). Empty values
+/// count as unset.
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+/// [`home_dir`] over given values, so it is testable without touching the environment.
+pub fn home_dir_from(home: Option<OsString>, userprofile: Option<OsString>) -> Option<PathBuf> {
+    [home, userprofile].into_iter().flatten().find(|value| !value.is_empty()).map(PathBuf::from)
+}
+
 /// This machine's name for the sidecar's `node` (§4.3): `RAGON_AUTOMATIONS_NODE`, else the node id
 /// file `~/.config/dreamference/node-id`, else `local`.
 pub fn machine_name(home: &Path) -> String {
@@ -81,9 +92,43 @@ pub fn lock_held(path: &Path) -> Option<bool> {
     }))
 }
 
-#[cfg(not(target_os = "linux"))]
+/// macOS has no `/proc/locks`: `lsof -t -- <file>` lists the processes that hold the file open
+/// (the keeper of a `lockf` or `flock` keeps it open for as long as the lock lives), and opening
+/// nothing, it never takes the lock. A missing file or a missing `lsof` is "cannot tell".
+#[cfg(target_os = "macos")]
+pub fn lock_held(path: &Path) -> Option<bool> {
+    std::fs::metadata(path).ok()?;
+    let listed = Command::new("lsof").args(["-t", "--"]).arg(path).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    lsof_lock_state(listed.status.code(), &String::from_utf8_lossy(&listed.stdout))
+}
+
+/// Windows has no lock probe that does not take the lock (a share-mode open would, for an
+/// instant, refuse a real holder): the lock is never read there, and the machine's own holds are a
+/// machine row.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn lock_held(_path: &Path) -> Option<bool> {
     None
+}
+
+/// What `lsof -t -- <file>` says: a process id on stdout is a holder, exit 1 with nothing is "no
+/// process has it open"; any other exit (lsof missing, refused) cannot tell.
+pub fn lsof_lock_state(exit_code: Option<i32>, stdout: &str) -> Option<bool> {
+    let holders = stdout.lines().any(|line| !line.trim().is_empty() && line.trim().bytes().all(|b| b.is_ascii_digit()));
+    match exit_code {
+        Some(0) if holders => Some(true),
+        Some(1) if stdout.trim().is_empty() => Some(false),
+        _ => None,
+    }
+}
+
+/// The GPU lock files of a machine: `~/.ragon-gpu.lock`, and on a Mac also the older
+/// `~/ragon-gpu.lock` that the Mac boxes' bench scripts take with `lockf` (`mac-hold`).
+pub fn gpu_lock_files(home: &Path, mac: bool) -> Vec<PathBuf> {
+    let mut files = vec![home.join(".ragon-gpu.lock")];
+    if mac {
+        files.push(home.join("ragon-gpu.lock"));
+    }
+    files
 }
 
 /// Why a benchmark or GPU window holds this machine, or `None` (§4.5): the Night Shift runner lock
@@ -96,7 +141,7 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
             return Some(holder.trim().to_string());
         }
     }
-    if lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
+    if gpu_lock_files(home, cfg!(target_os = "macos")).iter().any(|file| lock_held(file) == Some(true)) {
         return Some("the GPU lock is held".to_string());
     }
     let mut cmd = Command::new("systemctl");
@@ -115,6 +160,19 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
 /// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
 /// answers 401 to a caller without its token and is up).
 pub fn model_answers(host: &str, port: u16) -> bool {
+    let Some(url) = model_url(host, port, "/health") else {
+        return false;
+    };
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .and_then(|client| client.get(url).send())
+        .is_ok_and(|response| response.status().as_u16() < 500)
+}
+
+fn model_url(host: &str, port: u16, path: &str) -> Option<reqwest::Url> {
     let base = if host.contains("://") {
         host.to_string()
     } else if host.parse::<Ipv6Addr>().is_ok() {
@@ -124,20 +182,42 @@ pub fn model_answers(host: &str, port: u16) -> bool {
     } else {
         format!("http://{host}")
     };
-    let Ok(mut url) = reqwest::Url::parse(&base) else {
-        return false;
-    };
-    url.set_path("/health");
+    let mut url = reqwest::Url::parse(&base).ok()?;
+    url.set_path(path);
     url.set_query(None);
     url.set_fragment(None);
+    Some(url)
+}
 
-    reqwest::blocking::Client::builder()
+/// The most sessions the engine may serve at once (AU-3): the `ragon:sessions` gauge of its
+/// `/metrics`, the slots it was started with. Whole numbers from 1 to 64 only; anything else (no
+/// gauge, a fraction, zero, a figure above the fleet's own ceiling) is "unknown", so the scheduler
+/// keeps its fixed cap instead of trusting a number it cannot account for.
+pub fn parse_session_total(metrics: &str) -> Option<usize> {
+    metrics.lines().find_map(|line| {
+        let (name, value) = line.trim().split_once(char::is_whitespace)?;
+        if name != "ragon:sessions" {
+            return None;
+        }
+        let total: f64 = value.trim().parse().ok()?;
+        (total.fract() == 0.0 && (1.0..=64.0).contains(&total)).then_some(total as usize)
+    })
+}
+
+/// Reads [`parse_session_total`] from the engine at `host`:`port`. `None` when it does not answer.
+pub fn engine_session_total(host: &str, port: u16) -> Option<usize> {
+    let url = model_url(host, port, "/metrics")?;
+    let response = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()
         .and_then(|client| client.get(url).send())
-        .is_ok_and(|response| response.status().as_u16() < 500)
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    parse_session_total(&response.text().ok()?)
 }
 
 struct Child_ {
@@ -161,6 +241,8 @@ pub struct HostMachine {
     ragon_bin: Option<PathBuf>,
     codex_home: PathBuf,
     children: Vec<Child_>,
+    /// The link to the primary through this node's gate; none = a standalone node (placed runs off).
+    link: Option<crate::placing::PrimaryLink>,
 }
 
 impl HostMachine {
@@ -178,6 +260,7 @@ impl HostMachine {
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
+            link: None,
         }
     }
 
@@ -186,6 +269,13 @@ impl HostMachine {
         if let Some(host) = host {
             self.model_host = host;
         }
+        self
+    }
+
+    /// Turns placed runs on: node-placed runs are asked of the primary through this link. Without
+    /// it (the default) a node-placed run stays on this machine, as on a standalone node.
+    pub fn with_primary_link(mut self, link: crate::placing::PrimaryLink) -> Self {
+        self.link = Some(link);
         self
     }
 
@@ -463,6 +553,10 @@ impl HostMachine {
 }
 
 impl Machine for HostMachine {
+    fn place(&self, file: &AutomationFile, sidecar: &Sidecar, run_id: &str) -> PlaceOutcome {
+        self.link.as_ref().map_or(PlaceOutcome::Local, |link| link.place(file, sidecar, run_id))
+    }
+
     fn refresh(&mut self) {
         self.reap();
     }

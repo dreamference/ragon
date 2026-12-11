@@ -767,6 +767,41 @@ async fn wait_for_stop(stop_rx: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
+/// The environment variable the scheduler reads its session pool from (AU-3, AX3-1).
+#[cfg(target_os = "linux")]
+pub const SESSION_POOL_ENV: &str = "RAGON_AUTOMATIONS_SESSION_POOL";
+
+/// What to publish: the operator's own whole positive number wins and is left alone; otherwise the
+/// engine's total when it is known. `None` leaves the variable as it is, so the scheduler keeps its
+/// fixed cap when the pool cannot be learned.
+#[cfg(target_os = "linux")]
+pub fn session_pool_to_publish(existing: Option<&str>, engine_total: Option<usize>) -> Option<usize> {
+    if existing.is_some_and(|value| value.trim().parse::<usize>().is_ok_and(|pool| pool > 0)) {
+        return None;
+    }
+    engine_total.filter(|total| *total > 0)
+}
+
+/// Sets [`SESSION_POOL_ENV`] from `total` (the engine's session slots) unless the operator set it.
+/// Called once, on the task that starts the scheduler, before the scheduler's first tick reads it.
+#[cfg(target_os = "linux")]
+fn set_session_pool(total: Option<usize>) {
+    let existing = std::env::var(SESSION_POOL_ENV).ok();
+    if let Some(pool) = session_pool_to_publish(existing.as_deref(), total) {
+        // SAFETY: runs once at start-up before the scheduler thread exists; the variable is read
+        // only by that scheduler, and no other code in this process writes the environment.
+        unsafe { std::env::set_var(SESSION_POOL_ENV, pool.to_string()) };
+    }
+}
+
+/// Learns the engine's session slots from its `/metrics` and publishes them.
+#[cfg(target_os = "linux")]
+fn publish_session_pool(model_host: Option<&str>) {
+    let port = std::env::var("DREAMFERENCE_VLLM_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(8000);
+    let host = model_host.map(str::to_string).unwrap_or_else(|| "127.0.0.1".to_string());
+    set_session_pool(ragon_automations_sched::host::engine_session_total(&host, port));
+}
+
 #[cfg(target_os = "linux")]
 fn spawn_gated_scheduler(
     prepared: ragon_automations_sched::serve::PreparedScheduler,
@@ -784,6 +819,10 @@ fn spawn_gated_scheduler(
                 ready = (gate.check)() => ready,
             };
             if ready && let Some(runner) = executable_runner_beside(&ragon) {
+                // AX3-1: the scheduler caps runs at the node's session pool minus two; the pool is
+                // read from the engine before the loop starts.
+                let host = model_host.clone();
+                let _ = tokio::task::spawn_blocking(move || publish_session_pool(host.as_deref())).await;
                 return Some(prepared.start_with_runner_path(runner, model_host));
             }
             tokio::select! {
@@ -1028,6 +1067,33 @@ fn ago(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_engines_session_total_is_published_for_the_scheduler_unless_the_operator_set_one() {
+        assert_eq!(session_pool_to_publish(None, Some(12)), Some(12));
+        assert_eq!(session_pool_to_publish(Some("8"), Some(12)), None);
+        assert_eq!(session_pool_to_publish(Some(" 8 "), Some(12)), None);
+        assert_eq!(session_pool_to_publish(Some("junk"), Some(12)), Some(12));
+        assert_eq!(session_pool_to_publish(Some("0"), Some(12)), Some(12));
+        assert_eq!(session_pool_to_publish(None, None), None);
+        assert_eq!(session_pool_to_publish(None, Some(0)), None);
+    }
+
+    /// One test owns the variable: the environment is shared by the whole test process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_web_server_sets_the_session_pool_variable_the_scheduler_reads() {
+        // SAFETY: this is the only test that touches the variable.
+        unsafe { std::env::remove_var(SESSION_POOL_ENV) };
+        set_session_pool(None);
+        assert!(std::env::var(SESSION_POOL_ENV).is_err(), "an unknown pool sets nothing");
+        set_session_pool(Some(12));
+        assert_eq!(std::env::var(SESSION_POOL_ENV).as_deref(), Ok("12"));
+        set_session_pool(Some(5));
+        assert_eq!(std::env::var(SESSION_POOL_ENV).as_deref(), Ok("12"), "a value already there is kept");
+        unsafe { std::env::remove_var(SESSION_POOL_ENV) };
+    }
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
