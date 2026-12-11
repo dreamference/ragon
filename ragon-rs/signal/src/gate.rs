@@ -117,7 +117,7 @@ impl Gate {
             // is counted or looked at: only Note to Self is the bridge's business.
             (_, Mode::Linked { .. }) => return Verdict::Ignored,
             _ => {
-                if matches!(envelope.body, Body::Direct { .. } | Body::Group) {
+                if matches!(envelope.body, Body::Direct { .. } | Body::Group(_)) {
                     self.ignored += 1;
                 }
                 return Verdict::Ignored;
@@ -320,7 +320,7 @@ mod tests {
     fn groups_and_the_wrong_mode_are_dropped() {
         let mut gate = owned();
         let mut group = direct("owner", "hi", NOW);
-        group.body = Body::Group;
+        group.body = Body::Group(Default::default());
         assert_eq!(gate.check(&group, &Mode::Dedicated, Some("fp1"), NOW), Verdict::Ignored);
         // A direct message to a linked bridge is someone writing to the owner: never acted on.
         assert_eq!(gate.check(&direct("owner", "hi", NOW + 1), &Mode::Linked { own_device: 3 }, Some("fp1"), NOW), Verdict::Ignored);
@@ -330,7 +330,7 @@ mod tests {
     fn a_dedicated_bridge_counts_a_group_message_and_not_a_receipt() {
         let mut gate = owned();
         let mut group = direct("stranger", "hi all", NOW);
-        group.body = Body::Group;
+        group.body = Body::Group(Default::default());
         assert_eq!(gate.check(&group, &Mode::Dedicated, Some("fpX"), NOW), Verdict::Ignored);
         assert_eq!(gate.ignored, 1);
         let mut receipt = direct("stranger", "", NOW + 1);
@@ -369,7 +369,7 @@ mod tests {
         // A friend writing to the owner, a group, the owner writing to a friend: all ignored.
         assert_eq!(gate.check(&direct("friend", "hi", NOW), &mode, Some("fp"), NOW), Verdict::Ignored);
         let mut group = direct("friend", "hi all", NOW + 1);
-        group.body = Body::Group;
+        group.body = Body::Group(Default::default());
         assert_eq!(gate.check(&group, &mode, Some("fp"), NOW), Verdict::Ignored);
         let mut to_friend = note("private", NOW + 2, 1);
         to_friend.body = Body::Other;
