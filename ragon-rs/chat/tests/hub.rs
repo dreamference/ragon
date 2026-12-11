@@ -1667,6 +1667,71 @@ async fn a_browser_approval_answered_on_the_phone_is_one_of_the_offered_choices(
 }
 
 #[tokio::test]
+async fn phone_handoff_offers_only_the_current_step_and_cancel() {
+    for (wire, label) in [("go", "Go"), ("done", "Done")] {
+        for (choice, result) in [
+            (0, json!({"action": "accept", "content": {"decision": wire}})),
+            (1, json!({"action": "decline"})),
+        ] {
+            let mut rig = rig(&format!("handoff-{wire}-{choice}"), default_script(), false, |_| {});
+            let mut params = browser_ask("ragon_browser");
+            params["requestedSchema"]["properties"]["decision"] = json!({
+                "type": "string", "enum": ["cancel", wire], "default": "cancel",
+                "enumNames": ["Cancel", label],
+            });
+            let (id, options, _) = open_approval(&mut rig, BROWSER_ASK, params).await;
+            assert_eq!(options, [label, "Cancel"]);
+            rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice }).unwrap();
+            next_settled(&mut rig.telegram).await;
+            assert_eq!(*rig.log.responses.lock().unwrap(), [(json!(55), result)]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn mixed_or_oversized_browser_forms_decline_without_opening_a_phone_approval() {
+    let mut rig = rig("invalid-forms", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "start")).unwrap();
+    settle().await;
+    for (i, (default, values, message)) in [
+        ("cancel", json!(["cancel", "go", "done"]), "sign in".into()),
+        ("cancel", json!(["deny", "go"]), "sign in".into()),
+        ("cancel", json!(["cancel", "once"]), "sign in".into()),
+        ("deny", json!(["deny", "go"]), "sign in".into()),
+        ("deny", json!(["deny", "once", "once"]), "submit".into()),
+        ("deny", json!(["deny", "once", "turn", "thread", "always", "always"]), "submit".into()),
+        ("deny", json!(["deny", "once"]), "x".repeat(8193)),
+    ].into_iter().enumerate() {
+        let mut params = browser_ask("ragon_browser");
+        params["requestedSchema"]["properties"]["decision"] = json!({"enum": values, "default": default});
+        params["threadId"] = json!("th1");
+        params["message"] = json!(message);
+        rig.events.send(json!({"id": i, "method": BROWSER_ASK, "params": params})).unwrap();
+        assert!(matches!(next_settled(&mut rig.telegram).await, Outbound::Notice { .. }));
+        assert_eq!(rig.log.responses.lock().unwrap()[i], (json!(i), json!({"action": "decline"})));
+    }
+}
+
+#[tokio::test]
+async fn overflow_declines_the_extra_browser_question_without_showing_another_card() {
+    let mut rig = rig("browser-question-limit", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "start")).unwrap();
+    settle().await;
+    let mut params = browser_ask("ragon_browser");
+    params["threadId"] = json!("th1");
+    for id in 0..33 {
+        rig.events.send(json!({"id": id, "method": BROWSER_ASK, "params": params})).unwrap();
+    }
+    settle().await;
+    let mut shown = 0;
+    while let Ok(event) = rig.telegram.try_recv() {
+        if matches!(event, Outbound::Approval { .. }) { shown += 1; }
+    }
+    assert_eq!(shown, 32);
+    assert_eq!(*rig.log.responses.lock().unwrap(), [(json!(32), json!({"action": "decline"}))]);
+}
+
+#[tokio::test]
 async fn silence_declines_a_browser_approval_and_the_bridge_never_approves_by_itself() {
     let mut rig = rig("bx8-silence", default_script(), false, |config| config.approval_timeout = Duration::from_millis(300));
     let (id, _, _) = open_approval(&mut rig, BROWSER_ASK, browser_ask("ragon_browser")).await;

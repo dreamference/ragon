@@ -554,30 +554,55 @@ enum Reply {
 
 /// The MCP server name of the managed browser: the only server whose approvals the bridge asks.
 const BROWSER_SERVER: &str = "ragon_browser";
+const MAX_PENDING_BROWSER_QUESTIONS: usize = 32;
 
-/// The browser's own approval request as a phone question: its message, and the choices it
-/// offered that a phone may give (once, this turn, this thread), then Deny. "Always" is left to a
-/// computer, and a choice the browser did not offer is never made up. None: the request is not
-/// well-formed, and the caller declines it.
+/// Map the browser's wire choices to trusted phone labels. Persistent grants stay on the computer.
 fn browser_question(params: &Value) -> Option<(String, Vec<String>, Vec<Reply>)> {
-    let message = params.get("message").and_then(Value::as_str).filter(|m| !m.trim().is_empty())?;
+    let message = params.get("message")?.as_str()?;
+    if message.chars().take(1501).count() > 1500 || message.trim().is_empty() {
+        return None;
+    }
     let decision = params.pointer("/requestedSchema/properties/decision")?;
-    let values = decision.get("enum").and_then(Value::as_array)?;
-    let names = decision.get("enumNames").and_then(Value::as_array);
+    let values = decision.get("enum")?.as_array()?;
+    if values.len() > 5 {
+        return None;
+    }
     let mut options = Vec::new();
     let mut replies = Vec::new();
-    for (index, value) in values.iter().enumerate() {
-        let Some(value) = value.as_str() else { return None };
-        if !matches!(value, "once" | "turn" | "thread") {
-            continue;
+    let refusal = match decision.get("default")?.as_str()? {
+        "cancel" => {
+            let [cancel, proceed] = values.as_slice() else { return None };
+            if cancel != "cancel" { return None; }
+            let (wire, label) = match proceed.as_str()? {
+                "go" => ("go", "Go"),
+                "done" => ("done", "Done"),
+                _ => return None,
+            };
+            options.push(label.to_owned());
+            replies.push(Reply::Choice(wire.to_owned()));
+            "Cancel"
         }
-        let label = names.and_then(|names| names.get(index)).and_then(Value::as_str).filter(|n| !n.is_empty() && n.len() <= 40).unwrap_or(value);
-        options.push(label.to_string());
-        replies.push(Reply::Choice(value.to_string()));
-    }
-    options.push("Deny".to_string());
+        "deny" if values.first()?.as_str()? == "deny" => {
+            for value in &values[1..] {
+                let wire = value.as_str()?;
+                let label = match wire {
+                    "once" => "Allow once",
+                    "turn" => "This turn",
+                    "thread" => "This thread",
+                    "always" => continue,
+                    _ => return None,
+                };
+                if options.iter().any(|option| option == label) { return None; }
+                options.push(label.to_owned());
+                replies.push(Reply::Choice(wire.to_owned()));
+            }
+            "Deny"
+        }
+        _ => return None,
+    };
+    options.push(refusal.to_owned());
     replies.push(Reply::Decline);
-    Some((format!("Ragon's browser asks:\n{}", cut(message, 1500)), options, replies))
+    Some((format!("Ragon's browser asks:\n{message}"), options, replies))
 }
 
 
@@ -2284,6 +2309,10 @@ impl Hub {
             "mcpServer/elicitation/request" if params.get("serverName").and_then(Value::as_str) == Some(BROWSER_SERVER) => {
                 // The question goes to the phone and only the phone answers it (BR-8): a request
                 // that cannot be shown there is declined, never approved.
+                if self.approvals.len() >= MAX_PENDING_BROWSER_QUESTIONS {
+                    self.agent_for(&chat).respond(id, json!({ "action": "decline" }));
+                    return;
+                }
                 match browser_question(&params) {
                     Some((text, options, replies)) => (text, options, replies, false),
                     None => {
@@ -2306,7 +2335,7 @@ impl Hub {
                 thread,
                 request: id,
                 method: method.to_string(),
-                params,
+                params: if method == "mcpServer/elicitation/request" { Value::Null } else { params },
                 replies,
                 free_text,
                 deadline: Instant::now() + self.config.approval_timeout,
