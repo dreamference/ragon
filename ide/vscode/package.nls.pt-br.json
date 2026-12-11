@@ -1,0 +1,11 @@
+{
+  "ragon.viewContainerTitle": "Ragon",
+  "ragon.panelTitle": "Ragon",
+  "ragon.openInTab": "Ragon: abrir em uma aba do editor",
+  "ragon.acceptDiff": "Ragon: Aceitar alterações",
+  "ragon.acceptDiffShort": "Aceitar",
+  "ragon.declineDiff": "Ragon: Recusar alterações",
+  "ragon.declineDiffShort": "Recusar",
+  "ragon.reviewChanges": "Ragon: Revisar alterações",
+  "ragon.undoTurnChanges": "Ragon: Desfazer alterações da rodada"
+}

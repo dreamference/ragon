@@ -1,0 +1,11 @@
+{
+  "ragon.viewContainerTitle": "Ragon",
+  "ragon.panelTitle": "Ragon",
+  "ragon.openInTab": "Ragon：在编辑器标签页中打开",
+  "ragon.acceptDiff": "Ragon：接受更改",
+  "ragon.acceptDiffShort": "接受",
+  "ragon.declineDiff": "Ragon：拒绝更改",
+  "ragon.declineDiffShort": "拒绝",
+  "ragon.reviewChanges": "Ragon：审阅更改",
+  "ragon.undoTurnChanges": "Ragon：撤销本轮更改"
+}

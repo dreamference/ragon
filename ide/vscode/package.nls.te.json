@@ -1,0 +1,11 @@
+{
+  "ragon.viewContainerTitle": "Ragon",
+  "ragon.panelTitle": "Ragon",
+  "ragon.openInTab": "Ragon: ఎడిటర్ ట్యాబ్‌లో తెరవండి",
+  "ragon.acceptDiff": "Ragon: మార్పులను అంగీకరించండి",
+  "ragon.acceptDiffShort": "అంగీకరించు",
+  "ragon.declineDiff": "Ragon: మార్పులను తిరస్కరించండి",
+  "ragon.declineDiffShort": "తిరస్కరించు",
+  "ragon.reviewChanges": "Ragon: మార్పులను సమీక్షించండి",
+  "ragon.undoTurnChanges": "Ragon: ఈ టర్న్ మార్పులను రద్దు చేయండి"
+}

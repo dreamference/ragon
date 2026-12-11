@@ -1,0 +1,11 @@
+{
+  "ragon.viewContainerTitle": "Ragon",
+  "ragon.panelTitle": "Ragon",
+  "ragon.openInTab": "Ragon: এডিটর ট্যাবে খুলুন",
+  "ragon.acceptDiff": "Ragon: পরিবর্তন গ্রহণ করুন",
+  "ragon.acceptDiffShort": "গ্রহণ করুন",
+  "ragon.declineDiff": "Ragon: পরিবর্তন প্রত্যাখ্যান করুন",
+  "ragon.declineDiffShort": "প্রত্যাখ্যান",
+  "ragon.reviewChanges": "Ragon: পরিবর্তনগুলো পর্যালোচনা করুন",
+  "ragon.undoTurnChanges": "Ragon: এই পর্বের পরিবর্তন ফিরিয়ে নিন"
+}

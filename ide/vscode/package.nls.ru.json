@@ -1,0 +1,11 @@
+{
+  "ragon.viewContainerTitle": "Ragon",
+  "ragon.panelTitle": "Ragon",
+  "ragon.openInTab": "Ragon: открыть во вкладке редактора",
+  "ragon.acceptDiff": "Ragon: принять изменения",
+  "ragon.acceptDiffShort": "Принять",
+  "ragon.declineDiff": "Ragon: отклонить изменения",
+  "ragon.declineDiffShort": "Отклонить",
+  "ragon.reviewChanges": "Ragon: просмотр изменений",
+  "ragon.undoTurnChanges": "Ragon: отменить изменения хода"
+}
