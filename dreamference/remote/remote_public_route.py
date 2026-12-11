@@ -57,7 +57,6 @@ PUBLIC_READY_MARK: Final[str] = "ragon-public-route-ready"
 PUBLIC_REMOVED_MARK: Final[str] = "ragon-public-route-removed"
 # Marks the generated configuration, so a rerun does not take it for the owner's backup.
 ROUTE_MARK: Final[str] = "ragon-public-route"
-PREVIOUS_SUFFIX: Final[str] = ".ragon-prev"
 MAX_PORT: Final[int] = 0xFFFF
 # What the setup notice says about the box's log (PW-48).
 LOG_DAYS: Final[int] = 7
@@ -248,108 +247,160 @@ class RemotePublicRoute:
             refuses is never installed, one that haproxy cannot restart on is replaced by the
             previous file, and the tunnel account is widened only after haproxy runs.
         """
-        cfg = HAPROXY_CONFIG
-        user = BOX_TUNNEL_USER
-        sshd_state = "sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | sort"
-        return "\n".join(
-            [
-                "set -eu",
-                "stage=$(mktemp -d)",
-                f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
-                f"manifest={BOX_RELAY_DIR}/MANIFEST",
-                'if [ -f "$manifest" ]; then fresh=no; else',
-                f"  fresh=yes; install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
-                "if ! command -v haproxy >/dev/null; then",
-                "  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && "
-                "DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy; else dnf install -y -q haproxy; fi",
-                "  echo 'haproxy=installed' >> \"$manifest\"",
-                'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
-                'haproxy -c -q -f "$stage"/haproxy.cfg',
-                f"[ -f {cfg}.ragon-orig ] || cp {cfg} {cfg}.ragon-orig 2>/dev/null || true",
-                f"if ! grep -q '{ROUTE_MARK}' {cfg}; then cp -p {cfg} {cfg}{PREVIOUS_SUFFIX}; fi",
-                f"id -u {user} >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/{user} "
-                f"--shell /usr/sbin/nologin {user}",
-                f"install -d -m 0700 -o {user} /var/lib/{user}/.ssh",
-                # The drop-in's Match block must change nothing for anyone else (as `remote setup`).
-                f"before=$({sshd_state})",
-                f'install -m 0644 "$stage"/sshd-tunnel.conf {SSHD_DROP_IN}',
-                "sshd -t",
-                f"after=$({sshd_state})",
-                f'if [ "$before" != "$after" ]; then rm -f {SSHD_DROP_IN}; '
-                "echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi",
-                "systemctl reload ssh 2>/dev/null || systemctl reload sshd",
-                f'install -m 0644 "$stage"/haproxy.cfg {cfg}',
-                "systemctl enable haproxy",
-                "if ! systemctl restart haproxy; then",
-                f"  cp -p {cfg}{PREVIOUS_SUFFIX} {cfg}; systemctl restart haproxy || true",
-                "  echo 'haproxy did not start with the public route; the previous one is back' >&2; exit 1; fi",
-                f'install -m 0600 -o {user} "$stage"/authorized_keys /var/lib/{user}/.ssh/authorized_keys',
-                f'ports="{BOX_HTTP_PORT}/tcp"; [ "$fresh" = no ] || ports="{BOX_HTTP_PORT}/tcp {BOX_PUBLIC_PORT}/tcp"',
-                "if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then",
-                '  for rule in $ports; do ufw allow "$rule" >/dev/null; done',
-                "  echo 'public_firewall=ufw' >> \"$manifest\"",
-                "elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then",
-                '  for rule in $ports; do firewall-cmd --quiet --permanent --add-port="$rule"; done',
-                "  firewall-cmd --quiet --reload",
-                "  echo 'public_firewall=firewalld' >> \"$manifest\"",
-                "fi",
-                'rm -rf "$stage"',
-                f"echo {PUBLIC_READY_MARK}",
-                "",
-            ]
+        return (
+            cls._box_preamble()
+            + f"""
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage"
+rm -rf {shlex.quote(folder)}
+if [ ! -d "$state" ]; then mkdir -m 0700 "$state"; fi
+if ! command -v haproxy >/dev/null; then
+    touch "$state/package"
+    if command -v apt-get >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get update -q
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy
+    else
+        dnf install -y -q haproxy
+    fi
+fi
+haproxy -c -q -f "$stage"/haproxy.cfg
+if [ ! -d "$state/original" ]; then
+    if grep -Fq "{ROUTE_MARK}" "$cfg" 2>/dev/null; then exit 1; fi
+    saved=$(mktemp -d "$state/snapshot.XXXXXXXX")
+    for item in cfg drop keys; do
+        eval 'path=$'"$item"
+        if [ -L "$path" ]; then exit 1; fi
+        if [ -e "$path" ]; then
+            [ -f "$path" ]
+            cp -p "$path" "$saved/$item"
+        fi
+    done
+    if [ ! -f "$manifest" ]; then touch "$saved/fresh"; fi
+    if ! id -u "$user" >/dev/null 2>&1; then touch "$saved/new_user"; fi
+    if systemctl is-active --quiet haproxy; then touch "$saved/active"; fi
+    if systemctl is-enabled --quiet haproxy; then touch "$saved/enabled"; fi
+    mv -T "$saved" "$state/original"
+fi
+if ! id -u "$user" >/dev/null 2>&1; then
+    useradd --system --create-home --home-dir /var/lib/{BOX_TUNNEL_USER} --shell /usr/sbin/nologin "$user"
+fi
+before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
+publish "$stage"/haproxy.cfg "$cfg" 0644
+systemctl enable haproxy
+if ! systemctl restart haproxy; then
+    restore cfg "$cfg"
+    if [ -f "$state/original/active" ]; then systemctl restart haproxy; fi
+    exit 1
+fi
+publish "$stage"/authorized_keys "$keys" 0644
+echo "    AuthorizedKeysFile $keys" >> "$stage"/sshd-tunnel.conf
+publish "$stage"/sshd-tunnel.conf "$drop" 0644
+if ! sshd -t || ! after=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1) || [ "$after" != "$before" ]; then
+    restore drop "$drop"
+    exit 1
+fi
+systemctl reload ssh 2>/dev/null || systemctl reload sshd
+ports="{BOX_HTTP_PORT}/tcp"
+if [ -f "$state/original/fresh" ]; then ports="$ports {BOX_PUBLIC_PORT}/tcp"; fi
+if command -v ufw >/dev/null; then fw_status=$(LC_ALL=C ufw status); else fw_status=; fi
+if echo "$fw_status" | grep -qx 'Status: active'; then
+    for rule in $ports; do
+        rules=$(LC_ALL=C ufw show added)
+        if echo "$rules" | grep -Eq "^ufw allow $rule( comment |$)"; then continue; fi
+        touch "$state/ufw-${{rule%/tcp}}"
+        ufw allow "$rule"
+    done
+elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null; then
+    for rule in $ports; do
+        if firewall-cmd --quiet --permanent --query-port="$rule"; then continue; else [ "$?" = 1 ]; fi
+        touch "$state/firewalld-${{rule%/tcp}}"
+        firewall-cmd --quiet --permanent --add-port="$rule"
+    done
+    firewall-cmd --quiet --reload
+fi
+echo {PUBLIC_READY_MARK}
+"""
         )
+
+    @staticmethod
+    def _box_preamble() -> str:
+        """Serialize public-route changes and keep snapshots outside the tunnel account's home."""
+        return f"""set -eu
+umask 077
+state=/opt/ragon-public-route
+manifest={BOX_RELAY_DIR}/MANIFEST
+cfg={HAPROXY_CONFIG}
+drop={SSHD_DROP_IN}
+keys=/etc/ssh/ragon-public-authorized_keys
+user={BOX_TUNNEL_USER}
+exec 9</opt
+flock -x 9
+[ ! -L "$state" ]
+publish() {{
+    tmp=$(mktemp "$2.XXXXXXXX")
+    if install -m "$3" "$1" "$tmp" && mv -fT "$tmp" "$2"; then return 0; fi
+    rm -f "$tmp"
+    return 1
+}}
+restore() {{
+    if [ -f "$state/original/$1" ]; then
+        tmp=$(mktemp "$2.XXXXXXXX")
+        if ! cp -p "$state/original/$1" "$tmp" || ! mv -fT "$tmp" "$2"; then rm -f "$tmp"; return 1; fi
+    else
+        rm -f "$2"
+    fi
+}}
+"""
 
     @classmethod
     def remove_script(cls) -> str:
-        """The root script that takes the second route off again.
-
-        Returns:
-            str: The script: the previous haproxy configuration back, the tunnel account's line
-            narrowed to the control plane's port, port 80 closed where `setup_script` opened it.
-            A box that `setup_script` made without remote access (`public_only`) is cleaned
-            whole, as `remote remove` cleans one. It carries on past a missing piece.
-        """
-        cfg = HAPROXY_CONFIG
-        user = BOX_TUNNEL_USER
-        keys = f"/var/lib/{user}/.ssh/authorized_keys"
-        ports = f"{BOX_HTTP_PORT}/tcp"
-        return "\n".join(
-            [
-                "set -u",
-                f"manifest={BOX_RELAY_DIR}/MANIFEST",
-                'has() { grep -qx "$1" "$manifest" 2>/dev/null; }',
-                f"if [ -f {cfg}{PREVIOUS_SUFFIX} ]; then mv -f {cfg}{PREVIOUS_SUFFIX} {cfg}; fi",
-                f'if [ -f {keys} ]; then sed -i -E \'s/,permitlisten="127\\.0\\.0\\.1:{PUBLIC_TUNNEL_PORT}"|'
-                f',permitlisten="127\\.0\\.0\\.1:{PUBLIC_HTTP_TUNNEL_PORT}"//g\' {keys}; fi',
-                "if has public_firewall=ufw; then",
-                f"  ufw delete allow {ports} >/dev/null 2>&1",
-                "elif has public_firewall=firewalld; then",
-                f"  firewall-cmd --quiet --permanent --remove-port={ports}",
-                "  firewall-cmd --quiet --reload",
-                "fi",
-                "if has public_only=yes; then",
-                "  if has public_firewall=ufw; then ufw delete allow "
-                f"{BOX_PUBLIC_PORT}/tcp >/dev/null 2>&1; fi",
-                "  if has public_firewall=firewalld; then firewall-cmd --quiet --permanent --remove-port="
-                f"{BOX_PUBLIC_PORT}/tcp; firewall-cmd --quiet --reload; fi",
-                "  if has haproxy=installed; then",
-                "    systemctl disable --now haproxy 2>/dev/null",
-                "    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "
-                "haproxy >/dev/null; else dnf remove -y -q haproxy >/dev/null; fi",
-                "  fi",
-                f"  if [ -f {cfg}.ragon-orig ]; then mv -f {cfg}.ragon-orig {cfg}; fi",
-                f"  rm -f {SSHD_DROP_IN}",
-                "  sshd -t && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; }",
-                f"  pkill -u {user} 2>/dev/null; userdel -r {user} 2>/dev/null",
-                f"  rm -rf {BOX_RELAY_DIR}",
-                "  systemctl restart haproxy 2>/dev/null",
-                "else",
-                '  if [ -f "$manifest" ]; then sed -i \'/^public_firewall=/d\' "$manifest"; fi',
-                "  systemctl restart haproxy 2>/dev/null",
-                "fi",
-                f"echo {PUBLIC_REMOVED_MARK}",
-                "",
-            ]
+        """Restore saved resources and retire the journal only after all services recover."""
+        return (
+            cls._box_preamble()
+            + f"""
+if [ ! -d "$state/original" ] && grep -Fq "{ROUTE_MARK}" "$cfg" 2>/dev/null; then exit 1; fi
+if [ -d "$state/original" ]; then
+    restore cfg "$cfg"
+    if [ -f "$state/original/active" ]; then
+        haproxy -c -q -f "$cfg"
+        systemctl restart haproxy
+    else
+        systemctl stop haproxy
+    fi
+    if [ ! -f "$state/original/enabled" ]; then systemctl disable haproxy; fi
+    restore drop "$drop"
+    sshd -t
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd
+    restore keys "$keys"
+    for port in {BOX_HTTP_PORT} {BOX_PUBLIC_PORT}; do
+        if [ -f "$state/ufw-$port" ]; then
+            rules=$(LC_ALL=C ufw show added)
+            if echo "$rules" | grep -Eq "^ufw allow $port/tcp( comment |$)"; then ufw delete allow "$port/tcp"; fi
+            rm "$state/ufw-$port"
+        fi
+        if [ -f "$state/firewalld-$port" ]; then
+            if firewall-cmd --quiet --permanent --query-port="$port/tcp"; then
+                firewall-cmd --quiet --permanent --remove-port="$port/tcp"
+            else
+                [ "$?" = 1 ]
+            fi
+            firewall-cmd --quiet --reload
+            rm "$state/firewalld-$port"
+        fi
+    done
+    if [ -f "$state/original/new_user" ] && id -u "$user" >/dev/null 2>&1; then userdel -r "$user"; fi
+fi
+if [ -f "$state/package" ] && command -v haproxy >/dev/null; then
+    if command -v apt-get >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy
+    else
+        dnf remove -y -q haproxy
+    fi
+fi
+rm -rf "$state"
+echo {PUBLIC_REMOVED_MARK}
+"""
         )
 
     # -- the two operations -----------------------------------------------------------------------
@@ -381,6 +432,10 @@ class RemotePublicRoute:
             line = cls.authorized_line(tunnel_public_key)
         except PublicRouteError as error:
             LOG.error(f"❌ Not setting up the public route: {error}")
+            return False
+        from dreamference.remote.remote_access import RemoteAccess
+
+        if ssh_to is not None and RemoteAccess.ssh_destination_problem(ssh_to):
             return False
         destination = ssh_to or control_name
         archive = RemoteBox.stage(
@@ -488,6 +543,10 @@ class RemotePublicRoute:
             name = cls.server_name(control_name)
         except PublicRouteError as error:
             LOG.error(f"❌ Not removing the public route: {error}")
+            return False
+        from dreamference.remote.remote_access import RemoteAccess
+
+        if ssh_to is not None and RemoteAccess.ssh_destination_problem(ssh_to):
             return False
         done = RemoteBox._run(
             RemoteBox.ssh(ssh_to or name, AS_ROOT), input_bytes=cls.remove_script().encode()

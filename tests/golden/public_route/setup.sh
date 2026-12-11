@@ -1,38 +1,96 @@
 set -eu
-stage=$(mktemp -d)
-tar -xzf /tmp/ragon-remote-stage-x/stage.tgz -C "$stage" && rm -rf /tmp/ragon-remote-stage-x
+umask 077
+state=/opt/ragon-public-route
 manifest=/opt/ragon-relay/MANIFEST
-if [ -f "$manifest" ]; then fresh=no; else
-  fresh=yes; install -d -m 0755 /opt/ragon-relay; echo 'public_only=yes' > "$manifest"; fi
+cfg=/etc/haproxy/haproxy.cfg
+drop=/etc/ssh/sshd_config.d/ragon-tunnel.conf
+keys=/etc/ssh/ragon-public-authorized_keys
+user=ragon-tunnel
+exec 9</opt
+flock -x 9
+[ ! -L "$state" ]
+publish() {
+    tmp=$(mktemp "$2.XXXXXXXX")
+    if install -m "$3" "$1" "$tmp" && mv -fT "$tmp" "$2"; then return 0; fi
+    rm -f "$tmp"
+    return 1
+}
+restore() {
+    if [ -f "$state/original/$1" ]; then
+        tmp=$(mktemp "$2.XXXXXXXX")
+        if ! cp -p "$state/original/$1" "$tmp" || ! mv -fT "$tmp" "$2"; then rm -f "$tmp"; return 1; fi
+    else
+        rm -f "$2"
+    fi
+}
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+tar -xzf /tmp/ragon-remote-stage-x/stage.tgz -C "$stage"
+rm -rf /tmp/ragon-remote-stage-x
+if [ ! -d "$state" ]; then mkdir -m 0700 "$state"; fi
 if ! command -v haproxy >/dev/null; then
-  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy; else dnf install -y -q haproxy; fi
-  echo 'haproxy=installed' >> "$manifest"
-elif [ "$fresh" = yes ]; then echo 'haproxy=present' >> "$manifest"; fi
+    touch "$state/package"
+    if command -v apt-get >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get update -q
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy
+    else
+        dnf install -y -q haproxy
+    fi
+fi
 haproxy -c -q -f "$stage"/haproxy.cfg
-[ -f /etc/haproxy/haproxy.cfg.ragon-orig ] || cp /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-orig 2>/dev/null || true
-if ! grep -q 'ragon-public-route' /etc/haproxy/haproxy.cfg; then cp -p /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-prev; fi
-id -u ragon-tunnel >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/ragon-tunnel --shell /usr/sbin/nologin ragon-tunnel
-install -d -m 0700 -o ragon-tunnel /var/lib/ragon-tunnel/.ssh
-before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | sort)
-install -m 0644 "$stage"/sshd-tunnel.conf /etc/ssh/sshd_config.d/ragon-tunnel.conf
-sshd -t
-after=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | sort)
-if [ "$before" != "$after" ]; then rm -f /etc/ssh/sshd_config.d/ragon-tunnel.conf; echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi
-systemctl reload ssh 2>/dev/null || systemctl reload sshd
-install -m 0644 "$stage"/haproxy.cfg /etc/haproxy/haproxy.cfg
+if [ ! -d "$state/original" ]; then
+    if grep -Fq "ragon-public-route" "$cfg" 2>/dev/null; then exit 1; fi
+    saved=$(mktemp -d "$state/snapshot.XXXXXXXX")
+    for item in cfg drop keys; do
+        eval 'path=$'"$item"
+        if [ -L "$path" ]; then exit 1; fi
+        if [ -e "$path" ]; then
+            [ -f "$path" ]
+            cp -p "$path" "$saved/$item"
+        fi
+    done
+    if [ ! -f "$manifest" ]; then touch "$saved/fresh"; fi
+    if ! id -u "$user" >/dev/null 2>&1; then touch "$saved/new_user"; fi
+    if systemctl is-active --quiet haproxy; then touch "$saved/active"; fi
+    if systemctl is-enabled --quiet haproxy; then touch "$saved/enabled"; fi
+    mv -T "$saved" "$state/original"
+fi
+if ! id -u "$user" >/dev/null 2>&1; then
+    useradd --system --create-home --home-dir /var/lib/ragon-tunnel --shell /usr/sbin/nologin "$user"
+fi
+before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
+publish "$stage"/haproxy.cfg "$cfg" 0644
 systemctl enable haproxy
 if ! systemctl restart haproxy; then
-  cp -p /etc/haproxy/haproxy.cfg.ragon-prev /etc/haproxy/haproxy.cfg; systemctl restart haproxy || true
-  echo 'haproxy did not start with the public route; the previous one is back' >&2; exit 1; fi
-install -m 0600 -o ragon-tunnel "$stage"/authorized_keys /var/lib/ragon-tunnel/.ssh/authorized_keys
-ports="80/tcp"; [ "$fresh" = no ] || ports="80/tcp 443/tcp"
-if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
-  for rule in $ports; do ufw allow "$rule" >/dev/null; done
-  echo 'public_firewall=ufw' >> "$manifest"
-elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
-  for rule in $ports; do firewall-cmd --quiet --permanent --add-port="$rule"; done
-  firewall-cmd --quiet --reload
-  echo 'public_firewall=firewalld' >> "$manifest"
+    restore cfg "$cfg"
+    if [ -f "$state/original/active" ]; then systemctl restart haproxy; fi
+    exit 1
 fi
-rm -rf "$stage"
+publish "$stage"/authorized_keys "$keys" 0644
+echo "    AuthorizedKeysFile $keys" >> "$stage"/sshd-tunnel.conf
+publish "$stage"/sshd-tunnel.conf "$drop" 0644
+if ! sshd -t || ! after=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1) || [ "$after" != "$before" ]; then
+    restore drop "$drop"
+    exit 1
+fi
+systemctl reload ssh 2>/dev/null || systemctl reload sshd
+ports="80/tcp"
+if [ -f "$state/original/fresh" ]; then ports="$ports 443/tcp"; fi
+if command -v ufw >/dev/null; then fw_status=$(LC_ALL=C ufw status); else fw_status=; fi
+if echo "$fw_status" | grep -qx 'Status: active'; then
+    for rule in $ports; do
+        rules=$(LC_ALL=C ufw show added)
+        if echo "$rules" | grep -Eq "^ufw allow $rule( comment |$)"; then continue; fi
+        touch "$state/ufw-${rule%/tcp}"
+        ufw allow "$rule"
+    done
+elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null; then
+    for rule in $ports; do
+        if firewall-cmd --quiet --permanent --query-port="$rule"; then continue; else [ "$?" = 1 ]; fi
+        touch "$state/firewalld-${rule%/tcp}"
+        firewall-cmd --quiet --permanent --add-port="$rule"
+    done
+    firewall-cmd --quiet --reload
+fi
 echo ragon-public-route-ready

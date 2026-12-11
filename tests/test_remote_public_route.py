@@ -210,38 +210,6 @@ def test_the_box_scripts_are_valid_bash(script, tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_the_setup_script_checks_the_new_configuration_before_it_replaces_the_old_one():
-    text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
-    lines = text.splitlines()
-    check = next(i for i, line in enumerate(lines) if line.startswith('haproxy -c -q -f "$stage"'))
-    backup = next(i for i, line in enumerate(lines) if ".ragon-prev" in line and "cp -p" in line)
-    replace = next(
-        i
-        for i, line in enumerate(lines)
-        if line.startswith("install -m 0644") and "haproxy.cfg" in line
-    )
-    assert check < backup < replace, "validate, back up, then replace"
-    assert lines[0] == "set -eu"
-    assert "grep -q 'ragon-public-route'" in text, "a rerun keeps the first backup"
-    assert "the previous one is back" in text, "a failed restart puts the old file back"
-    assert text.rstrip().endswith(f"echo {PUBLIC_READY_MARK}")
-
-
-def test_the_setup_script_opens_port_80_and_only_on_a_fresh_box_443_never_the_tunnel_ports():
-    text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
-    assert 'ports="80/tcp"; [ "$fresh" = no ] || ports="80/tcp 443/tcp"' in text
-    assert 'ufw allow "$rule"' in text and '--add-port="$rule"' in text
-    for port in ("8443", "8444", "8480", "3443", "3480"):
-        assert f"{port}/tcp" not in text, "the tunnel ports are loopback only; no rule opens them"
-
-
-def test_the_remove_script_restores_the_previous_configuration_and_closes_port_80():
-    text = RemotePublicRoute.remove_script()
-    assert "mv -f /etc/haproxy/haproxy.cfg.ragon-prev /etc/haproxy/haproxy.cfg" in text
-    assert "ufw delete allow 80/tcp" in text and "--remove-port=80/tcp" in text
-    assert text.rstrip().endswith(f"echo {PUBLIC_REMOVED_MARK}")
-
-
 # -- setup and remove over the SSH seam -------------------------------------------------------------------------
 
 
@@ -399,66 +367,112 @@ def test_the_stand_in_finds_the_name_in_a_real_hello():
 # -- a box with no remote access (PW-11), the order of the box's steps, the narrowing sed ------------------------------
 
 
-def _lines(text):
-    return text.splitlines()
+@pytest.mark.parametrize("firewall", ["ufw", "firewalld"])
+def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp_path, firewall):
+    """Run the generated box scripts against private files and service stand-ins."""
+    root = tmp_path / "box"
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    resources = {
+        "/opt": root / "opt",
+        "/etc": root / "etc",
+        "/var/lib": root / "var/lib",
+    }
+    for path in resources.values():
+        path.mkdir(parents=True)
+    config = root / "etc/haproxy/haproxy.cfg"
+    drop = root / "etc/ssh/sshd_config.d/ragon-tunnel.conf"
+    keys = root / "var/lib/ragon-tunnel/.ssh/authorized_keys"
+    for path in (config, drop, keys):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("original")
+    rules = root / "rules"
+    rules.write_text("80/tcp\n")
+    scripts = {
+        "sshd": "exit 0",
+        "id": "exit 0",
+        "userdel": 'touch "$BOX/deleted"',
+        "haproxy": 'test ! -f "$BOX/invalid"',
+        "systemctl": 'test "$1:$2" != restart:haproxy || test ! -f "$BOX/restart-fails"',
+        "ufw": r"""
+case "$1" in
+status) echo "Status: $UFW_STATUS";;
+show) sed 's/^/ufw allow /' "$BOX/rules";;
+allow) echo "$2" >> "$BOX/rules";;
+delete) sed -i "\|^$3$|d" "$BOX/rules";;
+*) exit 2;;
+esac""",
+        "firewall-cmd": r"""
+for flag do
+    case "$flag" in
+    --query-port=*) grep -Fxq "${flag#*=}" "$BOX/rules"; exit $?;;
+    --add-port=*) echo "${flag#*=}" >> "$BOX/rules";;
+    --remove-port=*) sed -i "\|^${flag#*=}$|d" "$BOX/rules";;
+    esac
+done""",
+    }
+    for name, script in scripts.items():
+        binary = commands / name
+        binary.write_text("#!/bin/sh\n" + script + "\n")
+        binary.chmod(0o700)
+    env = {
+        **os.environ,
+        "BOX": str(root),
+        "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
+        "UFW_STATUS": "active" if firewall == "ufw" else "inactive",
+    }
+
+    def run(script):
+        for old, new in resources.items():
+            script = script.replace(old + "/", str(new) + "/").replace(
+                "9<" + old + "\n", f"9<{new}\n"
+            )
+        return subprocess.run(
+            ["bash", "-eu"], input=script, env=env, text=True, capture_output=True, check=False
+        )
+
+    def setup():
+        stage = tmp_path / "upload"
+        stage.mkdir()
+        (stage / "stage.tgz").write_bytes(
+            RemoteBox.stage(
+                {
+                    "haproxy.cfg": b"public",
+                    "sshd-tunnel.conf": b"Match User ragon-tunnel\n",
+                    "authorized_keys": b"key",
+                }
+            )
+        )
+        return run(RemotePublicRoute.setup_script(str(stage)))
+
+    (root / "invalid").touch()
+    assert setup().returncode != 0
+    assert config.read_text() == "original"
+    (root / "invalid").unlink()
+    result = setup()
+    assert result.returncode == 0, result.stderr
+    assert PUBLIC_READY_MARK in result.stdout
+    assert sorted(rules.read_text().splitlines()) == ["443/tcp", "80/tcp"]
+    assert setup().returncode == 0
+    (root / "restart-fails").touch()
+    failed = run(RemotePublicRoute.remove_script())
+    assert failed.returncode != 0 and PUBLIC_REMOVED_MARK not in failed.stdout
+    (root / "restart-fails").unlink()
+    result = run(RemotePublicRoute.remove_script())
+    assert result.returncode == 0, result.stderr
+    assert PUBLIC_REMOVED_MARK in result.stdout
+    assert rules.read_text().splitlines() == ["80/tcp"]
+    assert not (root / "deleted").exists()
+    assert all(path.read_text() == "original" for path in (config, drop, keys))
 
 
-def _at(lines, needle):
-    return next(i for i, line in enumerate(lines) if needle in line)
-
-
-def test_a_box_without_remote_access_gets_haproxy_the_tunnel_account_and_the_drop_in():
-    text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
-    assert "fresh=yes" in text and "public_only=yes" in text
-    assert "apt-get install -y -q haproxy" in text and "dnf install -y -q haproxy" in text
-    assert "useradd --system --create-home --home-dir /var/lib/ragon-tunnel" in text
-    assert "/etc/ssh/sshd_config.d/ragon-tunnel.conf" in text and "sshd -t" in text
-    assert 'if [ "$before" != "$after" ]' in text, "the drop-in must change nothing for other users"
-    assert 'ports="80/tcp 443/tcp"' in text, "a fresh box also opens 443"
-    assert (
-        "netbird" not in text
-        and "relay" not in text.replace("ragon-relay", "")
-        and "useradd --system --no-create-home" not in text
-    )
-    assert "dreamference" not in text
-
-
-def test_the_box_is_changed_in_a_safe_order():
-    lines = _lines(RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x"))
-    check = _at(lines, 'haproxy -c -q -f "$stage"')
-    backup = _at(lines, "cp -p /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-prev")
-    replace = _at(lines, '"$stage"/haproxy.cfg /etc/haproxy/haproxy.cfg')
-    restart = _at(lines, "if ! systemctl restart haproxy")
-    keys = _at(lines, "authorized_keys /var/lib/ragon-tunnel/.ssh/authorized_keys")
-    firewall = _at(lines, "ufw status")
-    assert check < backup < replace < restart < keys < firewall, (
-        "the tunnel account is widened only after haproxy runs with the route"
-    )
-
-
-def _narrowed(tmp_path):
-    keys = tmp_path / "authorized_keys"
-    keys.write_text(RemotePublicRoute.authorized_line(KEY) + "\n")
-    script = RemotePublicRoute.remove_script()
-    sed = next(line for line in _lines(script) if "sed -i -E" in line)
-    command = sed.replace("/var/lib/ragon-tunnel/.ssh/authorized_keys", str(keys))
-    subprocess.run(["bash", "-c", command], check=True)
-    return keys.read_text()
-
-
-def test_the_removal_narrows_the_tunnel_line_to_the_control_plane_port_exactly(tmp_path):
-    assert _narrowed(tmp_path) == RemoteTunnel.authorized_line(KEY) + "\n"
-
-
-def test_the_removal_of_a_public_only_box_cleans_it_whole_but_never_touches_a_full_one():
-    lines = _lines(RemotePublicRoute.remove_script())
-    start = _at(lines, "if has public_only=yes")
-    end = lines.index("else")
-    block = lines[start:end]
-    assert any("userdel" in line for line in block) and any("purge" in line for line in block)
-    assert any("remove-port=443/tcp" in line for line in block)
-    outside = lines[:start] + lines[end:]
-    assert not any("userdel" in line or "443/tcp" in line or "purge" in line for line in outside)
+@pytest.mark.parametrize("destination", ["-invalid", "", "two words"])
+def test_direct_operations_reject_an_invalid_destination_before_staging(monkeypatch, destination):
+    monkeypatch.setattr(RemoteBox, "stage", lambda *_: pytest.fail("staged invalid request"))
+    calls = _seam(monkeypatch)
+    assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY, ssh_to=destination)
+    assert not RemotePublicRoute.remove(BOX, ssh_to=destination)
+    assert not calls
 
 
 def test_setup_command_asks_prints_the_box_log_sentence_and_sends_nothing_when_declined(
