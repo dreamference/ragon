@@ -9,7 +9,9 @@ runner, so the tests use fake bundle folders and a fake `launchctl`.
 
 import os
 import plistlib
+import stat
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -17,13 +19,14 @@ from typing import Final
 from dreamference.chat.searxng_macos_layout import Layout
 from dreamference.chat.searxng_macos_layout_error import LayoutError
 from dreamference.chat.searxng_macos_state import DaemonState
-from dreamference.chat.searxng_settings import SearxngSettings
+from dreamference.chat.searxng_settings import CURRENT, OWN, UNWRITTEN, WRITTEN, SearxngSettings
 
 LABEL: Final[str] = "ai.dreamference.ragon-searxng"
 ROLE_ACCOUNT: Final[str] = "_ragon"
 PLIST_PATH: Final[Path] = Path("/Library/LaunchDaemons") / f"{LABEL}.plist"
 DATA_DIR: Final[Path] = Path("/Library/Application Support/Ragon/searxng")
 LOG_DIR: Final[Path] = Path("/Library/Logs/Ragon")
+MAX_SETTINGS_BYTES: Final[int] = 1024 * 1024
 PORT: Final[int] = 8888
 # SearXNG answers the same JSON on the same loopback port as the container does (C1).
 LOOPBACK: Final[str] = "127.0.0.1"
@@ -38,6 +41,38 @@ Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
 def _run(argv: list[str]) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+
+def _copy_existing_settings(path: Path, staged: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError("settings must be a regular file")
+        content = stream.read(MAX_SETTINGS_BYTES + 1)
+    if len(content) > MAX_SETTINGS_BYTES:
+        raise OSError("settings exceed the size limit")
+    staged.write_bytes(content)
+
+
+def _bootstrap(staged: Path, previous: Path, plist_path: Path, loaded: bool, run: Runner) -> bool:
+    bootstrap = ["launchctl", "bootstrap", "system", str(plist_path)]
+    try:
+        staged.replace(plist_path)
+        if run(bootstrap).returncode == 0:
+            return True
+    except OSError:
+        pass
+    if previous.exists():
+        if not staged.exists():
+            previous.replace(plist_path)
+        if loaded:
+            run(bootstrap).check_returncode()
+    elif not staged.exists():
+        plist_path.unlink()
+    return False
 
 
 class SearxngMacDaemon:
@@ -92,12 +127,34 @@ class SearxngMacDaemon:
     @classmethod
     def uses_packed_runtime(cls, plist_bytes: bytes, layout: Layout) -> bool:
         """Tells whether the plist's interpreter is the bundle's own packed Python."""
-        return Path(cls.interpreter_of(plist_bytes)) == layout.python and layout.python.exists()
+        try:
+            return Path(cls.interpreter_of(plist_bytes)) == layout.check()
+        except (
+            LayoutError,
+            OSError,
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+            plistlib.InvalidFileException,
+        ):
+            return False
 
     @classmethod
     def write_settings(cls, data_dir: Path) -> str:
         """Writes SearXNG's `settings.yml` into `data_dir` (same file the container uses)."""
-        return SearxngSettings.ensure(str(data_dir))
+        path = data_dir / "settings.yml"
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=data_dir) as directory:
+                staged = Path(directory) / path.name
+                _copy_existing_settings(path, staged)
+                result = SearxngSettings.ensure(directory)
+                if result == WRITTEN:
+                    staged.replace(path)
+                return result
+        except (OSError, UnicodeError):
+            return UNWRITTEN
 
     @classmethod
     def install(
@@ -115,15 +172,27 @@ class SearxngMacDaemon:
             out first, so a second install replaces it instead of failing.
         """
         content = cls.plist(layout, bind=bind, data_dir=data_dir)
-        cls.write_settings(data_dir)
+        if cls.write_settings(data_dir) not in {WRITTEN, CURRENT, OWN}:
+            return False
         plist_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = plist_path.with_name(plist_path.name + ".new")
-        temporary.write_bytes(content)
-        os.chmod(temporary, 0o644)  # noqa: PTH101 - launchd refuses a group-writable plist
-        temporary.replace(plist_path)
-        if cls.state(run).loaded:
-            run(["launchctl", "bootout", f"system/{LABEL}"])
-        return run(["launchctl", "bootstrap", "system", str(plist_path)]).returncode == 0
+        with tempfile.TemporaryDirectory(dir=plist_path.parent) as directory:
+            staged = Path(directory) / "replacement"
+            previous = Path(directory) / "previous"
+            staged.write_bytes(content)
+            staged.chmod(0o644)
+            try:
+                os.link(plist_path, previous, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                if not stat.S_ISREG(previous.lstat().st_mode):
+                    return False
+            loaded = cls.state(run).loaded
+            if loaded and (
+                not previous.exists() or run(["launchctl", "bootout", f"system/{LABEL}"]).returncode
+            ):
+                return False
+            return _bootstrap(staged, previous, plist_path, loaded, run)
 
     @classmethod
     def uninstall(cls, plist_path: Path = PLIST_PATH, run: Runner = _run) -> None:
