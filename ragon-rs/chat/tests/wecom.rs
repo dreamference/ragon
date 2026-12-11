@@ -141,15 +141,12 @@ async fn serve(stand: &Stand) -> String {
     url
 }
 
-fn scratch(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-wecom-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(tag).tempdir().unwrap()
 }
 
 fn config() -> WecomConfig {
-    WecomConfig { bot_id: BOT.into(), secret: SECRET.into(), consented: 1_700_000_000, users: vec![OWNER.into(), NAMED.into()], groups: vec![GROUP.into()] }
+    WecomConfig { bot_id: BOT.into(), secret: SECRET.into(), consented: 1_700_000_000, users: vec![OWNER.into(), NAMED.into()], groups: vec![GROUP.into()], members: [(GROUP.into(), vec![NAMED.into()])].into() }
 }
 
 fn stand_secret(stand: &Stand) {
@@ -193,6 +190,7 @@ fn event(method: &str, params: Value) -> Value {
 type Script2 = Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync>;
 
 struct Rig {
+    _root: tempfile::TempDir,
     stand: Stand,
     dir: std::path::PathBuf,
     events: mpsc::UnboundedSender<Value>,
@@ -214,7 +212,8 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
-    let dir = scratch(tag);
+    let root = scratch(tag);
+    let dir = root.path().to_path_buf();
     cfg.save(&dir).unwrap();
     let (agent, mut commands) = AgentHandle::channel();
     let agent_log = Arc::new(Mutex::new(Vec::new()));
@@ -253,7 +252,7 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
     wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, timing);
-    let rig = Rig { stand, dir, events, out: out_tx, agent_log, responses };
+    let rig = Rig { _root: root, stand, dir, events, out: out_tx, agent_log, responses };
     until("the subscription", || rig.stand.subscriptions() == 1).await;
     rig
 }
@@ -290,7 +289,8 @@ async fn the_first_connection_says_it_was_taken_over_in_its_status_and_does_not_
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
-    let dir = scratch("kicked-status");
+    let root = scratch("kicked-status");
+    let dir = root.path().to_path_buf();
     let cfg = config();
     cfg.save(&dir).unwrap();
     let (hub_in, _inbound_rx) = mpsc::unbounded_channel();
@@ -316,7 +316,8 @@ async fn a_refused_secret_stops_the_link_and_says_so_without_the_secret() {
     let stand = Stand::default();
     *stand.secret.lock().unwrap() = "another-secret".to_string();
     let url = serve(&stand).await;
-    let dir = scratch("refused");
+    let root = scratch("refused");
+    let dir = root.path().to_path_buf();
     let cfg = config();
     cfg.save(&dir).unwrap();
     let (hub_in, _inbound_rx) = mpsc::unbounded_channel();
@@ -340,7 +341,8 @@ async fn turning_wecom_off_closes_the_connection() {
 
 #[tokio::test]
 async fn an_address_outside_wecoms_name_gets_no_connection_and_no_secret() {
-    let dir = scratch("evil-url");
+    let root = scratch("evil-url");
+    let dir = root.path().to_path_buf();
     let cfg = config();
     cfg.save(&dir).unwrap();
     // A listener that records any connection attempt.
@@ -540,6 +542,47 @@ async fn a_question_with_options_is_answered_by_its_number_and_a_yes_cannot_pick
 // ---------------------------------------------------------------------------------- groups
 
 #[tokio::test]
+async fn oversized_callback_is_dropped_before_any_turn_or_reply() {
+    let rig = default_rig("oversized-callback").await;
+    rig.deliver(callback("large", "m1", OWNER, None, &"x".repeat(65_536)));
+    until("the link recovered after the oversized frame", || rig.stand.subscriptions() >= 2).await;
+    assert!(rig.turn_starts().is_empty());
+    assert!(rig.stand.responses().is_empty());
+}
+
+#[tokio::test]
+async fn direct_pairing_does_not_grant_authority_in_a_group() {
+    let rig = default_rig("group-authority").await;
+    rig.deliver(callback("direct-only", "m1", OWNER, Some(GROUP), "@Ragon start a task"));
+    until("the direct-only member was refused", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "direct-only")).await;
+    assert!(rig.turn_starts().is_empty());
+}
+
+#[tokio::test]
+async fn named_members_must_mention_this_bot_before_dispatch() {
+    let rig = default_rig("mention").await;
+    rig.deliver(callback("unmentioned", "m1", NAMED, Some(GROUP), "start a task"));
+    rig.deliver(callback("wrong-target", "m2", NAMED, Some(GROUP), "@Elsewhere start a task"));
+    rig.deliver(callback("marker", "m3", NAMED, Some(GROUP), "@Ragon /help"));
+    until("the tagged command was handled", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "marker")).await;
+    assert!(rig.turn_starts().is_empty());
+    assert!(rig.stand.responses().iter().all(|f| f["headers"]["req_id"] == "marker"));
+}
+
+#[tokio::test]
+async fn a_second_callback_cannot_finish_the_first_callbacks_stream() {
+    let rig = default_rig("concurrent-callbacks").await;
+    rig.deliver(callback("first", "m1", OWNER, None, "start a task"));
+    until("the task started", || !rig.turn_starts().is_empty()).await;
+    rig.deliver(callback("second", "m2", OWNER, None, "/help"));
+    until("the second callback was answered", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "second")).await;
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "end", "text": "finished", "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    until("the final answer", || rig.stand.texts().contains(&"finished".into())).await;
+    assert!(rig.stand.responses().iter().filter(|f| f["body"]["stream"]["content"] == "finished").all(|f| f["headers"]["req_id"] == "first"));
+}
+
+#[tokio::test]
 async fn a_group_message_that_tags_the_bot_is_answered_in_the_group() {
     let rig = default_rig("group").await;
     rig.deliver(callback("req-g", "mg", NAMED, Some(GROUP), "@Ragon what is 2+2?"));
@@ -683,7 +726,8 @@ async fn setup_needs_the_typed_yes_and_connects_to_nothing_without_it() {
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
-    let dir = scratch("setup-no");
+    let root = scratch("setup-no");
+    let dir = root.path().to_path_buf();
     let mut io = Script::new(&["no", BOT, SECRET, OWNER]);
     assert_eq!(wecom::setup(&dir, &url, Lang::En, &mut io).await, SetupResult::NoConsent);
     assert!(io.said[0].contains("Tencent reads every message"));
@@ -699,7 +743,8 @@ async fn setup_checks_the_credentials_saves_them_privately_and_never_prints_the_
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
-    let dir = scratch("setup-ok");
+    let root = scratch("setup-ok");
+    let dir = root.path().to_path_buf();
     let mut io = Script::new(&["yes", BOT, SECRET, OWNER]);
     assert_eq!(wecom::setup(&dir, &url, Lang::En, &mut io).await, SetupResult::Bound(OWNER.into()));
     assert_eq!(io.secret_prompts, [true], "the secret is asked with echo off");
@@ -730,7 +775,8 @@ async fn setup_saves_nothing_when_wecom_refuses_the_credentials_or_an_id_is_odd(
     let stand = Stand::default();
     *stand.secret.lock().unwrap() = "another-secret".to_string();
     let url = serve(&stand).await;
-    let dir = scratch("setup-refused");
+    let root = scratch("setup-refused");
+    let dir = root.path().to_path_buf();
     let mut io = Script::new(&["yes", BOT, SECRET, OWNER]);
     match wecom::setup(&dir, &url, Lang::En, &mut io).await {
         SetupResult::Failed(why) => assert!(why.contains("refused") && !why.contains(SECRET) && !why.contains(&url), "{why}"),
@@ -751,7 +797,8 @@ async fn setup_saves_nothing_when_wecom_refuses_the_credentials_or_an_id_is_odd(
 
 #[tokio::test]
 async fn the_config_fails_closed_without_consent_secret_or_the_enabled_flag() {
-    let dir = scratch("config");
+    let root = scratch("config");
+    let dir = root.path().to_path_buf();
     let full = config();
     full.save(&dir).unwrap();
     assert!(WecomConfig::load(&dir).is_some());
@@ -766,4 +813,31 @@ async fn the_config_fails_closed_without_consent_secret_or_the_enabled_flag() {
     value["consented"] = json!(0);
     std::fs::write(WecomConfig::path(&dir), value.to_string()).unwrap();
     assert!(WecomConfig::load(&dir).is_none());
+}
+
+
+#[test]
+fn public_pair_command_accepts_wecom() {
+    assert!(ragon_chat::bindings::KINDS.contains(&"wecom"));
+}
+
+#[tokio::test]
+async fn oversized_chunked_pairing_reply_cannot_write_a_binding() {
+    use axum::{Router, body::{Body, Bytes}, routing::post};
+    use ragon_chat::bindings::{pair, write_primary};
+    let app = Router::new().route("/ragon/v1/bindings/redeem", post(|| async {
+        let chunks = vec![Bytes::from_static(br#"{"username":"member","key":"key"}"#), Bytes::from(vec![b' '; 65536])];
+        Body::from_stream(futures::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>)))
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("service-key"), "test-key").unwrap();
+    let dir = home.path().join(".ragon/chat");
+    write_primary(&dir, &endpoint, "node", None).unwrap();
+    assert!(pair(&dir, home.path(), "wecom", "ABC234", "member", "wecom:member").await.is_err());
+    assert!(!dir.join("bindings.json").exists());
 }

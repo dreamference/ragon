@@ -887,6 +887,7 @@ impl Renderer {
                 }
                 self.send(&chat, &outcome).await;
             }
+            Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { .. } => {}
             Outbound::File { .. } => self.send(&chat, &render(&Line::TextOnly, self.lang(""))).await,
             Outbound::TurnEnded { .. } => self.stop_typing(&chat),

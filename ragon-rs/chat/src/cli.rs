@@ -36,7 +36,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> | wecom group remove <chatid> | wecom group list | wecom off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> | wecom group remove <chatid> | wecom group name <chatid> <userid> | wecom group unname <chatid> <userid> | wecom group list | wecom off | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -221,7 +221,7 @@ async fn wecom_setup(dir: &Path, user_config: &Path) -> i32 {
     let lang = chat_language(&text).unwrap_or(wecom::Lang::En);
     match wecom::setup(dir, wecom::WS_URL, lang, &mut WecomTerminal).await {
         wecom::SetupResult::Bound(_) => {
-            println!("WeCom is on, and your account is paired. Next: `ragon chat start`, then write to the bot in WeCom. To use it in a group: `ragon chat wecom group allow <chatid>`, and `ragon chat wecom add <userid>` for each member who may start tasks there.");
+            println!("WeCom is on, and your account is paired. Next: `ragon chat start`, then write to the bot in WeCom. To use it in a group: `ragon chat wecom group allow <chatid>`, and `ragon chat wecom group name <chatid> <userid>` for each paired member who may start tasks there.");
             0
         }
         wecom::SetupResult::NoConsent => 1,
@@ -286,6 +286,11 @@ fn wecom_edit(dir: &Path, id: &str, add: bool, group: bool) -> i32 {
         list.push(id.to_string());
     } else {
         list.retain(|item| item != id);
+        if group {
+            config.members.remove(id);
+        } else {
+            for members in config.members.values_mut() { members.retain(|who| who != id); }
+        }
     }
     match config.save(dir) {
         Ok(()) => {
@@ -299,18 +304,38 @@ fn wecom_edit(dir: &Path, id: &str, add: bool, group: bool) -> i32 {
     }
 }
 
-fn wecom_off(dir: &Path) -> i32 {
-    // Bindings of a node with accounts go too, so a later setup starts from nothing.
-    let mut bindings = crate::bindings::Bindings::load(dir);
-    let bound = bindings.identities("wecom");
-    if !bound.is_empty() {
-        for identity in bound {
-            bindings.remove("wecom", &identity);
-        }
-        let _ = bindings.save(dir);
+fn wecom_member(dir: &Path, group: &str, member: &str, add: bool) -> i32 {
+    let Some(mut config) = WecomConfig::load(dir) else { return 1 };
+    if !wecom::valid_id(member) || !config.groups.iter().any(|g| g == group) {
+        eprintln!("Choose an allowed group and a valid member ID.");
+        return 1;
     }
-    let _ = std::fs::remove_file(WecomConfig::path(dir));
-    let _ = std::fs::remove_file(store::WecomState::path(dir));
+    let members = config.members.entry(group.to_string()).or_default();
+    members.retain(|who| who != member);
+    if add {
+        members.push(member.to_string());
+    }
+    match config.save(dir) {
+        Ok(()) => 0,
+        Err(err) => { eprintln!("{err}"); 1 }
+    }
+}
+
+fn wecom_off(dir: &Path) -> i32 {
+    let mut failed = false;
+    for path in [WecomConfig::path(dir), store::WecomState::path(dir)] {
+        if let Err(err) = std::fs::remove_file(path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("Could not remove WeCom settings: {err}");
+                failed = true;
+            }
+        }
+    }
+    if let Err(err) = crate::bindings::Bindings::revoke(dir, "wecom", None) {
+        eprintln!("Could not revoke WeCom bindings: {err}");
+        failed = true;
+    }
+    if failed { return 1; }
     println!(
         "WeCom is off: the BotID, the Secret, the pairings and the allowed groups are deleted. Delete or disable the bot in WeCom's admin console too: that is Tencent's.\n\
          A running bridge stops reading WeCom at once; restart it (`ragon chat start`) to drop the adapter entirely."
@@ -340,6 +365,7 @@ fn has_extra_words(args: &[String]) -> bool {
         (Some("wecom"), Some("add" | "remove")) => 3,
         (Some("wecom"), Some("group")) => match args.get(2).map(String::as_str) {
             Some("allow" | "remove") => 4,
+            Some("name" | "unname") => 5,
             _ => 3,
         },
         _ => return false,
@@ -450,6 +476,8 @@ pub async fn run_cli_with_browse(
             (Some("users"), _, _) => wecom_users(&dir),
             (Some("add"), Some(who), _) => wecom_edit(&dir, who, true, false),
             (Some("remove"), Some(who), _) => wecom_edit(&dir, who, false, false),
+            (Some("group"), Some(action @ ("name" | "unname")), Some(group)) if args.len() == 5 =>
+                wecom_member(&dir, group, &args[4], action == "name"),
             (Some("group"), Some("list"), _) => wecom_groups(&dir),
             (Some("group"), Some("allow"), Some(group)) => wecom_edit(&dir, group, true, true),
             (Some("group"), Some("remove"), Some(group)) => wecom_edit(&dir, group, false, true),
@@ -1184,14 +1212,50 @@ mod tests {
     }
 
     #[test]
+    fn wecom_off_reports_incomplete_revocation() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::create_dir(WecomConfig::path(dir)).unwrap();
+        assert_ne!(wecom_off(dir), 0);
+        std::fs::remove_dir(WecomConfig::path(dir)).unwrap();
+        std::fs::write(dir.join("bindings.json"), b"broken").unwrap();
+        assert_ne!(wecom_off(dir), 0);
+        assert_eq!(std::fs::read(dir.join("bindings.json")).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn wecom_settings_refuse_oversized_input() {
+        let root = tempfile::tempdir().unwrap();
+        let path = WecomConfig::path(root.path());
+        let mut bytes = br#"{"enabled":true,"consented":1,"bot_id":"b","secret":"s"}"#.to_vec();
+        bytes.resize(1024 * 1024 + 1, b' ');
+        std::fs::write(path, bytes).unwrap();
+        assert!(WecomConfig::load(root.path()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wecom_revoke_leaves_a_linked_bindings_file_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = root.path().join("elsewhere");
+        let text = br#"{"bindings":{"wecom:member":{}}}"#;
+        std::fs::write(&outside, text).unwrap();
+        std::os::unix::fs::symlink(&outside, root.path().join("bindings.json")).unwrap();
+        assert_ne!(wecom_off(root.path()), 0);
+        assert_eq!(std::fs::read(outside).unwrap(), text);
+    }
+
+    #[test]
     fn wecom_edits_change_only_the_named_list_and_refuse_odd_ids() {
-        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wecom-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        WecomConfig { bot_id: "b".into(), secret: "s".into(), consented: 1, users: vec!["owner".into()], groups: vec![] }.save(&dir).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        WecomConfig { bot_id: "b".into(), secret: "s".into(), consented: 1, users: vec!["owner".into()], groups: vec![], ..Default::default() }.save(&dir).unwrap();
         assert_eq!(wecom_edit(&dir, "lisi", true, false), 0);
         assert_eq!(wecom_edit(&dir, "lisi", true, false), 1, "twice is refused");
         assert_eq!(wecom_edit(&dir, "g1", true, true), 0);
+        assert_ne!(wecom_member(&dir, "absent", "member", true), 0);
+        assert_eq!(wecom_member(&dir, "g1", "lisi", true), 0);
+        assert_eq!(WecomConfig::load(&dir).unwrap().members["g1"], ["lisi"]);
         assert_eq!(wecom_edit(&dir, "bad id", true, false), 1);
         assert_eq!(wecom_edit(&dir, "~x", true, true), 1);
         let config = WecomConfig::load(&dir).unwrap();
@@ -1200,7 +1264,7 @@ mod tests {
         assert_eq!(wecom_edit(&dir, "nobody", false, false), 1);
         assert_eq!(wecom_off(&dir), 0);
         assert!(WecomConfig::load(&dir).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]

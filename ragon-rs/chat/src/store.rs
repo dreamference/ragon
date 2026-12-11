@@ -35,6 +35,42 @@ fn read_json(path: &Path) -> Value {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
 }
 
+/// Open one regular settings file without following its final symlink. Limit the
+/// read itself so a growing file cannot outrun a prior metadata check.
+pub(crate) fn read_settings(path: &Path) -> std::io::Result<Value> {
+    use std::io::{Error, ErrorKind, Read};
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidData, "expected a regular settings file"));
+    }
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Error::new(ErrorKind::InvalidData, "settings file exceeds its limit"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Publish the completed private file in the same directory.
+pub(crate) fn save_settings(path: &Path, value: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    private_dir(dir)?;
+    let bytes = serde_json::to_vec_pretty(value)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file exceeds its limit"));
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    staged.write_all(&bytes)?;
+    staged.persist(path)?;
+    Ok(())
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -201,11 +237,11 @@ pub struct WecomConfig {
     pub secret: String,
     /// When the user typed `yes` to the consent (seconds since the epoch).
     pub consented: u64,
-    /// Paired WeCom `userid`s: they may talk to the bot one to one, and, in an allowed group, start
-    /// tasks and answer approvals (the members the owner has named).
+    /// Members paired for direct chat. Group authority is granted separately.
     pub users: Vec<String>,
     /// Allowed group chat ids (`chatid`); in any other group the bot says one line, then nothing.
     pub groups: Vec<String>,
+    pub members: BTreeMap<String, Vec<String>>,
 }
 
 impl WecomConfig {
@@ -216,7 +252,7 @@ impl WecomConfig {
     /// The configuration, when WeCom is set up. Fails closed: no consent time, no BotID or no secret
     /// is "not set up".
     pub fn load(dir: &Path) -> Option<WecomConfig> {
-        let value = read_json(&Self::path(dir));
+        let value = read_settings(&Self::path(dir)).ok()?;
         let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
         let list = |key: &str| value.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
         let config = WecomConfig {
@@ -225,6 +261,7 @@ impl WecomConfig {
             consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
             users: list("users"),
             groups: list("groups"),
+            members: value.get("members").map(|v| serde_json::from_value(v.clone())).transpose().ok()?.unwrap_or_default(),
         };
         (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
     }
@@ -237,8 +274,9 @@ impl WecomConfig {
             "consented": self.consented,
             "users": self.users,
             "groups": self.groups,
+            "members": self.members,
         });
-        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+        save_settings(&Self::path(dir), &text)
     }
 }
 
@@ -257,13 +295,13 @@ impl WecomState {
     }
 
     pub fn load(dir: &Path) -> WecomState {
-        let value = read_json(&Self::path(dir));
+        let value = read_settings(&Self::path(dir)).unwrap_or_default();
         WecomState { kicked: value.get("kicked") == Some(&Value::Bool(true)), refused: value.get("refused") == Some(&Value::Bool(true)) }
     }
 
     pub fn save(&self, dir: &Path) {
         let text = json!({ "kicked": self.kicked, "refused": self.refused });
-        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
+        let _ = save_settings(&Self::path(dir), &text);
     }
 }
 

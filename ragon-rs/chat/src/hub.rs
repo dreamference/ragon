@@ -38,6 +38,8 @@ use crate::store::Threads;
 /// What an adapter hands the hub, from a paired user only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
+    WecomText { chat: String, req_id: String, text: String },
+    WecomAnswer { chat: String, req_id: String, approval: String, choice: usize },
     /// A message, or a command (`/new`, …).
     Text { chat: String, text: String },
     /// A message with attachments (its caption as `text`), and what the adapter could not take,
@@ -53,6 +55,8 @@ pub enum Inbound {
 /// What the hub asks an adapter to show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outbound {
+    /// Orders the callback ID with the output produced while processing it.
+    WecomCallback { chat: String, req_id: String },
     /// A turn is running; the answer so far (empty before the first word).
     Draft { chat: String, text: String },
     /// The final answer, in Markdown.
@@ -87,6 +91,7 @@ impl Outbound {
             | Outbound::RepoTypedRefusal { chat, .. }
             | Outbound::Approval { chat, .. }
             | Outbound::ApprovalClosed { chat, .. }
+            | Outbound::WecomCallback { chat, .. }
             | Outbound::ThreadNamed { chat, .. }
             | Outbound::File { chat, .. }
             | Outbound::TurnEnded { chat } => chat,
@@ -837,32 +842,42 @@ impl Hub {
         let _ = self.threads.save_keeping_topics(&self.config.dir, touched_chat);
     }
 
+    async fn on_text(&mut self, chat: String, text: String) {
+        if off_node(adapter_of(&chat)) && self.airgapped {
+            self.notice(&chat, &airgap_pause(adapter_of(&chat)));
+            return;
+        }
+        let trimmed = text.trim();
+        if off_node(adapter_of(&chat))
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('/')
+            && let Some(repo) = self.active_repo_for_chat(&chat).await
+        {
+            self.send(Outbound::RepoTypedRefusal { chat, repo });
+            return;
+        }
+        if self.answer_by_text(&chat, &text) {
+            return;
+        }
+        if trimmed.starts_with('/') {
+            self.command(&chat, trimmed).await;
+        } else if !trimmed.is_empty() {
+            self.message(&chat, trimmed).await;
+        }
+    }
+
     pub async fn on_inbound(&mut self, message: Inbound) {
         // CHAT §3: read every minute and at every message. `airgap_read` stays the tick's clock.
         self.airgapped = (self.airgap)();
         match message {
-            Inbound::Text { chat, text } => {
-                if off_node(adapter_of(&chat)) && self.airgapped {
-                    self.notice(&chat, &airgap_pause(adapter_of(&chat)));
-                    return;
-                }
-                let trimmed = text.trim();
-                if off_node(adapter_of(&chat))
-                    && !trimmed.is_empty()
-                    && !trimmed.starts_with('/')
-                    && let Some(repo) = self.active_repo_for_chat(&chat).await
-                {
-                    self.send(Outbound::RepoTypedRefusal { chat, repo });
-                    return;
-                }
-                if self.answer_by_text(&chat, &text) {
-                    return;
-                }
-                if trimmed.starts_with('/') {
-                    self.command(&chat, trimmed).await;
-                } else if !trimmed.is_empty() {
-                    self.message(&chat, trimmed).await;
-                }
+            Inbound::Text { chat, text } => self.on_text(chat, text).await,
+            Inbound::WecomText { chat, req_id, text } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), req_id });
+                self.on_text(chat, text).await;
+            }
+            Inbound::WecomAnswer { chat, req_id, approval, choice } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), req_id });
+                self.answer(&chat, &approval, choice);
             }
             Inbound::Media { chat, text, attachments, dropped } => {
                 if off_node(adapter_of(&chat)) && self.airgapped {

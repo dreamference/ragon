@@ -62,6 +62,8 @@ pub const WS_URL: &str = "wss://openws.work.weixin.qq.com";
 pub const MESSAGE_LIMIT: usize = 4000;
 /// WeCom's limit of frames a minute to one chat.
 pub const RATE_LIMIT: usize = 30;
+const MAX_CHATS: usize = 4096;
+const QUEUE_LIMIT: usize = 64;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 const HEARTBEAT: Duration = Duration::from_secs(30);
 const DRAFT_EVERY: Duration = Duration::from_secs(2);
@@ -160,7 +162,7 @@ pub fn parse_callback(frame: &Value, bot_id: &str) -> Option<Incoming> {
     let req_id = frame.pointer("/headers/req_id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 256 && id.chars().all(|c| c.is_ascii_graphic()))?;
     let body = frame.get("body")?;
     let from = body.pointer("/from/userid").and_then(Value::as_str).filter(|id| valid_id(id))?;
-    if from == bot_id {
+    if from == bot_id || body.get("aibotid").and_then(Value::as_str) != Some(bot_id) {
         return None;
     }
     let group = match body.get("chattype").and_then(Value::as_str)? {
@@ -207,19 +209,23 @@ impl Throttle {
         Throttle { limit: limit.max(1), window, sent: HashMap::new() }
     }
 
-    fn prune(&mut self, chat: &str, now: Instant) -> &mut VecDeque<Instant> {
+    fn prune(&mut self, chat: &str, now: Instant) -> Option<&mut VecDeque<Instant>> {
         let window = self.window;
+        if self.sent.len() >= MAX_CHATS && !self.sent.contains_key(chat) {
+            self.sent.retain(|_, entries| entries.back().is_some_and(|at| *at + window > now));
+            if self.sent.len() >= MAX_CHATS { return None; }
+        }
         let list = self.sent.entry(chat.to_string()).or_default();
         while list.front().is_some_and(|at| *at + window <= now) {
             list.pop_front();
         }
-        list
+        Some(list)
     }
 
     /// Takes a slot now, or says no (a draft that has no slot is dropped, the next one carries more).
     pub fn try_take(&mut self, chat: &str, now: Instant) -> bool {
         let limit = self.limit;
-        let list = self.prune(chat, now);
+        let Some(list) = self.prune(chat, now) else { return false };
         if list.len() < limit {
             list.push_back(now);
             true
@@ -229,16 +235,17 @@ impl Throttle {
     }
 
     /// Takes the next slot and says how long to wait for it (a final answer is delayed, never lost).
-    pub fn reserve(&mut self, chat: &str, now: Instant) -> Duration {
+    pub fn reserve(&mut self, chat: &str, now: Instant) -> Option<Duration> {
         let (limit, window) = (self.limit, self.window);
-        let list = self.prune(chat, now);
+        let list = self.prune(chat, now)?;
         if list.len() < limit {
             list.push_back(now);
-            return Duration::ZERO;
+            return Some(Duration::ZERO);
         }
         let free_at = list[list.len() - limit] + window;
+        list.pop_front();
         list.push_back(free_at);
-        free_at.saturating_duration_since(now)
+        Some(free_at.saturating_duration_since(now))
     }
 }
 
@@ -263,12 +270,12 @@ impl Default for Timing {
 /// What the handler and the renderer answer through: the link's frame queue, behind the throttle.
 #[derive(Clone)]
 pub struct Replier {
-    frames: mpsc::UnboundedSender<Value>,
+    frames: mpsc::Sender<Value>,
     throttle: Arc<StdMutex<Throttle>>,
 }
 
 impl Replier {
-    pub fn new(frames: mpsc::UnboundedSender<Value>, timing: &Timing) -> Replier {
+    pub fn new(frames: mpsc::Sender<Value>, timing: &Timing) -> Replier {
         Replier { frames, throttle: Arc::new(StdMutex::new(Throttle::new(timing.rate_limit, timing.rate_window))) }
     }
 
@@ -278,11 +285,11 @@ impl Replier {
 
     /// A frame that must get through: waits for its slot.
     async fn send(&self, chat: &str, frame: Value) {
-        let wait = self.throttle().reserve(chat, Instant::now());
+        let Some(wait) = self.throttle().reserve(chat, Instant::now()) else { return };
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
         }
-        let _ = self.frames.send(frame);
+        let _ = self.frames.send(frame).await;
     }
 
     /// A frame that is only worth sending now (a draft): dropped when the chat has no slot.
@@ -290,8 +297,7 @@ impl Replier {
         if !self.throttle().try_take(chat, Instant::now()) {
             return false;
         }
-        let _ = self.frames.send(frame);
-        true
+        self.frames.try_send(frame).is_ok()
     }
 
     /// A finished one-frame answer.
@@ -329,7 +335,9 @@ async fn open(url: &str, bot_id: &str, secret: &str) -> Result<(WsStream, Subscr
     if !url_allowed(url) {
         return Err(());
     }
-    let (mut socket, _) = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url)).await {
+    let limits = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_frame_size(Some(64 * 1024)).max_message_size(Some(64 * 1024));
+    let (mut socket, _) = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(url, Some(limits), false)).await {
         Ok(Ok(pair)) => pair,
         _ => return Err(()),
     };
@@ -368,21 +376,25 @@ pub struct Link {
     pub url: String,
     pub dir: PathBuf,
     config: WecomConfig,
-    events: mpsc::UnboundedSender<Event>,
-    frames: mpsc::UnboundedReceiver<Value>,
+    events: mpsc::Sender<Event>,
+    frames: mpsc::Receiver<Value>,
     timing: Timing,
 }
 
 impl Link {
-    pub fn new(url: &str, config: &WecomConfig, dir: PathBuf, events: mpsc::UnboundedSender<Event>, frames: mpsc::UnboundedReceiver<Value>, timing: Timing) -> Link {
+    pub fn new(url: &str, config: &WecomConfig, dir: PathBuf, events: mpsc::Sender<Event>, frames: mpsc::Receiver<Value>, timing: Timing) -> Link {
         Link { url: url.to_string(), dir, config: config.clone(), events, frames, timing }
+    }
+
+    fn enabled(&self) -> bool {
+        WecomConfig::load(&self.dir).is_some_and(|cfg| cfg.bot_id == self.config.bot_id && cfg.secret == self.config.secret && cfg.consented == self.config.consented)
     }
 
     pub async fn run(mut self) {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut backoff = self.timing.backoff_start;
         loop {
-            if WecomConfig::load(&self.dir).is_none() {
+            if !self.enabled() {
                 return;
             }
             match self.once().await {
@@ -427,7 +439,7 @@ impl Link {
         let ended = loop {
             tokio::select! {
                 _ = beat.tick() => {
-                    if WecomConfig::load(&self.dir).is_none() {
+                    if !self.enabled() {
                         break Ended::Stop;
                     }
                     if !heard {
@@ -440,6 +452,7 @@ impl Link {
                 }
                 out = self.frames.recv() => match out {
                     Some(frame) => {
+                        if !self.enabled() { break Ended::Stop; }
                         if socket.send(Message::text(frame.to_string())).await.is_err() {
                             break Ended::Again { subscribed: true };
                         }
@@ -463,7 +476,7 @@ impl Link {
                         break Ended::Stop;
                     }
                     if let Some(message) = parse_callback(&frame, &self.config.bot_id) {
-                        if self.events.send(Event::Message(message)).is_err() {
+                        if self.events.send(Event::Message(message)).await.is_err() {
                             break Ended::Stop;
                         }
                     }
@@ -552,11 +565,11 @@ pub fn health_line(dir: &Path) -> Option<String> {
 // ---------------------------------------------------------------------------------------------
 // Inbound policy
 
-/// What the handler and the renderer share: the latest `req_id` of each chat and its open approvals.
+/// Open approvals, and the number of callbacks awaiting processing by the hub.
 #[derive(Default)]
 pub struct Shared {
-    reqs: HashMap<String, String>,
     approvals: HashMap<String, Vec<Open>>,
+    in_flight: usize,
 }
 
 pub type SharedRef = Arc<StdMutex<Shared>>;
@@ -585,11 +598,12 @@ pub struct Handler {
     wrong_total: u32,
     refusal_every: Duration,
     refused: HashMap<String, Instant>,
+    admitted: HashSet<String>,
 }
 
 impl Handler {
     pub fn new(dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, shared: SharedRef, replier: Replier, accounts: bool) -> Handler {
-        Handler { dir, hub, shared, language: None, replier, accounts, seen: VecDeque::new(), told: HashSet::new(), wrong_codes: HashMap::new(), wrong_total: 0, refusal_every: REFUSAL_EVERY, refused: HashMap::new() }
+        Handler { dir, hub, shared, language: None, replier, accounts, seen: VecDeque::new(), told: HashSet::new(), wrong_codes: HashMap::new(), wrong_total: 0, refusal_every: REFUSAL_EVERY, refused: HashMap::new(), admitted: HashSet::new() }
     }
 
     #[must_use]
@@ -620,14 +634,21 @@ impl Handler {
     /// The members who may talk: the bound identities on a node with accounts, `wecom.json`'s
     /// `users` otherwise. Read at every message, so a removal takes effect at once.
     fn paired(&self, config: &WecomConfig) -> Vec<String> {
-        if self.accounts { crate::bindings::Bindings::load(&self.dir).identities("wecom") } else { config.users.clone() }
+        if self.accounts { crate::bindings::Bindings::checked(&self.dir).unwrap_or_default().identities("wecom") } else { config.users.clone() }
+    }
+
+    fn admit_callback(&self) -> bool {
+        let mut shared = lock(&self.shared);
+        if shared.in_flight >= QUEUE_LIMIT { return false; }
+        shared.in_flight += 1;
+        true
     }
 
     fn lang(&self, text: &str) -> Lang {
         pick(text, self.language)
     }
 
-    pub async fn run(mut self, mut events: mpsc::UnboundedReceiver<Event>) {
+    pub async fn run(mut self, mut events: mpsc::Receiver<Event>) {
         while let Some(Event::Message(message)) = events.recv().await {
             self.handle(message).await;
         }
@@ -647,6 +668,10 @@ impl Handler {
         let paired = self.paired(&config);
         let (chat, text) = match &message.group {
             Some(group) => {
+                let mention = message.text.split_whitespace().next().unwrap_or("");
+                if mention != "@Ragon" && mention.strip_prefix('@') != Some(config.bot_id.as_str()) {
+                    return;
+                }
                 if !config.groups.contains(group) {
                     if self.told.len() < TOLD_GROUPS && self.told.insert(group.clone()) {
                         self.replier.say_if_free(&group_key(group), &message.req_id, &render(&Line::GroupUnknown, self.lang(&message.text)));
@@ -654,7 +679,7 @@ impl Handler {
                     return;
                 }
                 let chat = group_key(group);
-                if !paired.contains(&message.from) {
+                if !paired.contains(&message.from) || !config.members.get(group).is_some_and(|members| members.contains(&message.from)) {
                     if self.refusal_due(&format!("{group}/{}", message.from)) {
                         self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotNamed, self.lang(&message.text)));
                     }
@@ -670,19 +695,22 @@ impl Handler {
                 (chat_key(&message.from), message.text.trim().to_string())
             }
         };
-        lock(&self.shared).reqs.insert(chat.clone(), message.req_id.clone());
         if text.is_empty() {
             if message.unsupported && self.refusal_due(&format!("{chat}/{}", message.from)) {
                 self.replier.say_if_free(&chat, &message.req_id, &render(&Line::TextOnly, self.lang("")));
             }
             return;
         }
+        if !self.admitted.contains(&chat) && self.admitted.len() >= MAX_CHATS { return; }
+        self.admitted.insert(chat.clone());
         match read_approval_reply(&self.shared, &chat, &text) {
             Reading::Forward(text) => {
-                let _ = self.hub.send(Inbound::Text { chat, text });
+                if !self.admit_callback() { return; }
+                let _ = self.hub.send(Inbound::WecomText { chat, req_id: message.req_id, text });
             }
             Reading::Answer { approval, choice } => {
-                let _ = self.hub.send(Inbound::Answer { chat, approval, choice });
+                if !self.admit_callback() { return; }
+                let _ = self.hub.send(Inbound::WecomAnswer { chat, req_id: message.req_id, approval, choice });
             }
             Reading::Refused => {
                 if self.refusal_due(&format!("{chat}/{}", message.from)) {
@@ -697,6 +725,7 @@ impl Handler {
     async fn unpaired(&mut self, message: &Incoming) {
         let chat = chat_key(&message.from);
         let text = message.text.trim();
+        let text = text.strip_prefix("/pair ").map(str::trim).unwrap_or(text);
         let tried = self.wrong_codes.get(&message.from).copied().unwrap_or(0);
         if self.accounts && crate::bindings::looks_like_code(text) && tried < PAIRING_ATTEMPTS && self.wrong_total < PAIRING_ATTEMPTS_ALL {
             let home = crate::bindings::home_of(&self.dir);
@@ -722,6 +751,7 @@ impl Handler {
 
 /// The turn's open stream in a chat.
 struct Turn {
+    req_id: String,
     stream_id: String,
     last_draft: Instant,
     last_text: String,
@@ -738,11 +768,12 @@ pub struct Renderer {
     draft_every: Duration,
     end_grace: Duration,
     turns: HashMap<String, Turn>,
+    requests: HashMap<String, String>,
 }
 
 impl Renderer {
     pub fn new(dir: PathBuf, shared: SharedRef, replier: Replier, timing: &Timing) -> Renderer {
-        Renderer { dir, shared, replier, language: None, draft_every: timing.draft_every, end_grace: timing.end_grace, turns: HashMap::new() }
+        Renderer { dir, shared, replier, language: None, draft_every: timing.draft_every, end_grace: timing.end_grace, turns: HashMap::new(), requests: HashMap::new() }
     }
 
     #[must_use]
@@ -782,7 +813,7 @@ impl Renderer {
     }
 
     fn req_id(&self, chat: &str) -> Option<String> {
-        lock(&self.shared).reqs.get(chat).cloned()
+        self.requests.get(chat).cloned()
     }
 
     fn lang(&self, text: &str) -> Lang {
@@ -791,8 +822,9 @@ impl Renderer {
 
     /// Sends `text` to the chat, split under the limit. With no `req_id` (the chat has not written
     /// since this bridge started) nothing is sent: WeCom's replies answer a message, they do not push.
-    async fn send(&mut self, chat: &str, text: &str) {
-        let Some(req_id) = self.req_id(chat) else { return };
+    async fn send(&mut self, chat: &str, text: &str, finish_turn: bool) {
+        let turn = if finish_turn { self.turns.remove(chat) } else { None };
+        let Some(req_id) = turn.as_ref().map(|t| t.req_id.clone()).or_else(|| self.req_id(chat)) else { return };
         if WecomConfig::load(&self.dir).is_none() {
             return;
         }
@@ -800,7 +832,7 @@ impl Renderer {
         let mut parts = parts.into_iter();
         // The turn's open stream, if any, ends with the first part.
         if let Some(first) = parts.next() {
-            let stream_id = self.turns.remove(chat).map_or_else(|| request_id("s"), |turn| turn.stream_id);
+            let stream_id = turn.map_or_else(|| request_id("s"), |turn| turn.stream_id);
             self.replier.send(chat, respond_frame(&req_id, &stream_id, &first, true)).await;
         }
         for part in parts {
@@ -811,13 +843,20 @@ impl Renderer {
     pub async fn render(&mut self, out: Outbound) {
         let chat = out.chat().to_string();
         match out {
+            Outbound::WecomCallback { req_id, .. } => {
+                let mut shared = lock(&self.shared);
+                shared.in_flight = shared.in_flight.saturating_sub(1);
+                if self.requests.len() < MAX_CHATS || self.requests.contains_key(&chat) {
+                    self.requests.insert(chat, req_id);
+                }
+            }
             Outbound::Draft { text, .. } => self.draft(&chat, &text).await,
-            Outbound::Message { markdown, .. } => self.send(&chat, &markdown).await,
-            Outbound::Notice { text, .. } => self.send(&chat, &text).await,
+            Outbound::Message { markdown, .. } => self.send(&chat, &markdown, true).await,
+            Outbound::Notice { text, .. } => self.send(&chat, &text, false).await,
             // Repository work happens in the app; nothing about a repository goes to Tencent.
-            Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.").await,
+            Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.", false).await,
             Outbound::Approval { id, text, options, .. } => {
-                let code = self.new_code(&chat);
+                let Some(code) = self.new_code(&chat) else { return };
                 lock(&self.shared).approvals.entry(chat.clone()).or_default().push(Open { nonce: id, code: code.clone(), options: options.len() });
                 let lang = self.lang(&text);
                 let body = if options.len() == 2 {
@@ -826,16 +865,16 @@ impl Renderer {
                     let listing: Vec<String> = options.iter().enumerate().map(|(i, option)| format!("{}. {option}", i + 1)).collect();
                     render(&Line::PickNumber { request: &format!("{text}\n{}", listing.join("\n")), code: &code }, lang)
                 };
-                self.send(&chat, &body).await;
+                self.send(&chat, &body, false).await;
             }
             Outbound::ApprovalClosed { id, outcome, .. } => {
                 if let Some(list) = lock(&self.shared).approvals.get_mut(&chat) {
                     list.retain(|open| open.nonce != id);
                 }
-                self.send(&chat, &outcome).await;
+                self.send(&chat, &outcome, false).await;
             }
             Outbound::ThreadNamed { .. } => {}
-            Outbound::File { .. } => self.send(&chat, &render(&Line::TextOnly, self.lang(""))).await,
+            Outbound::File { .. } => self.send(&chat, &render(&Line::TextOnly, self.lang("")), false).await,
             Outbound::TurnEnded { .. } => {
                 if let Some(turn) = self.turns.get_mut(&chat) {
                     turn.ended = Some(Instant::now());
@@ -858,11 +897,11 @@ impl Renderer {
         }
         let now = Instant::now();
         let every = self.draft_every;
-        let turn = self.turns.entry(chat.to_string()).or_insert_with(|| Turn { stream_id: request_id("s"), last_draft: now.checked_sub(every).unwrap_or(now), last_text: String::new(), ended: None });
+        let turn = self.turns.entry(chat.to_string()).or_insert_with(|| Turn { req_id, stream_id: request_id("s"), last_draft: now.checked_sub(every).unwrap_or(now), last_text: String::new(), ended: None });
         if now.duration_since(turn.last_draft) < every || content == turn.last_text {
             return;
         }
-        if self.replier.send_if_free(chat, respond_frame(&req_id, &turn.stream_id, &content, false)) {
+        if self.replier.send_if_free(chat, respond_frame(&turn.req_id, &turn.stream_id, &content, false)) {
             turn.last_draft = now;
             turn.last_text = content;
         }
@@ -870,21 +909,22 @@ impl Renderer {
 
     /// A turn that ended without a final message (stopped): its stream is finished where it stands.
     async fn end_turn(&mut self, chat: &str) {
-        let (Some(turn), Some(req_id)) = (self.turns.remove(chat), self.req_id(chat)) else { return };
+        let Some(turn) = self.turns.remove(chat) else { return };
+        if WecomConfig::load(&self.dir).is_none() { return; }
+        let req_id = turn.req_id;
         let text = if turn.last_text.is_empty() { "…" } else { turn.last_text.as_str() };
         self.replier.send(chat, respond_frame(&req_id, &turn.stream_id, text, true)).await;
     }
 
     /// A four-digit code no open approval of the chat has.
-    fn new_code(&self, chat: &str) -> String {
+    fn new_code(&self, chat: &str) -> Option<String> {
+        self.req_id(chat)?;
         let shared = lock(&self.shared);
         let taken: Vec<&str> = shared.approvals.get(chat).map(|list| list.iter().map(|open| open.code.as_str()).collect()).unwrap_or_default();
-        loop {
-            let code = format!("{:04}", random_u64() % 10_000);
-            if !taken.contains(&code.as_str()) {
-                return code;
-            }
-        }
+        if taken.len() >= QUEUE_LIMIT { return None; }
+        let start = random_u64() % 10_000;
+        (0..=taken.len() as u64).map(|offset| format!("{:04}", (start + offset) % 10_000))
+            .find(|code| !taken.contains(&code.as_str()))
     }
 }
 
@@ -913,8 +953,8 @@ pub fn start_with(
     language: Option<Lang>,
     timing: Timing,
 ) -> String {
-    let (frames_tx, frames_rx) = mpsc::unbounded_channel();
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let (frames_tx, frames_rx) = mpsc::channel(QUEUE_LIMIT);
+    let (events_tx, events_rx) = mpsc::channel(QUEUE_LIMIT);
     let replier = Replier::new(frames_tx, &timing);
     let shared: SharedRef = Arc::default();
     tokio::spawn(Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language).run(outbound));
@@ -966,7 +1006,7 @@ mod tests {
     }
 
     fn callback(chattype: &str, chat: Option<&str>, from: &str, msgtype: &str) -> Value {
-        let mut body = json!({ "msgid": "m1", "chattype": chattype, "from": { "userid": from }, "msgtype": msgtype, "text": { "content": "hi" } });
+        let mut body = json!({ "aibotid": "bot", "msgid": "m1", "chattype": chattype, "from": { "userid": from }, "msgtype": msgtype, "text": { "content": "hi" } });
         if let Some(chat) = chat {
             body["chatid"] = json!(chat);
         }
@@ -1004,14 +1044,14 @@ mod tests {
         }
         assert!(!throttle.try_take("a", t0), "the 31st draft is dropped");
         assert!(throttle.try_take("b", t0), "another chat has its own budget");
-        assert_eq!(throttle.reserve("a", t0), Duration::from_secs(60));
+        assert_eq!(throttle.reserve("a", t0), Some(Duration::from_secs(60)));
         // The reserved slot counts: the next one waits for the second-oldest, not the same slot.
-        assert_eq!(throttle.reserve("a", t0), Duration::from_secs(60));
+        assert_eq!(throttle.reserve("a", t0), Some(Duration::from_secs(60)));
         assert!(throttle.try_take("a", t0 + Duration::from_secs(121)), "a minute later the budget is back");
         let mut fresh = Throttle::new(2, Duration::from_secs(10));
-        assert_eq!(fresh.reserve("a", t0), Duration::ZERO);
-        assert_eq!(fresh.reserve("a", t0 + Duration::from_secs(1)), Duration::ZERO);
-        assert_eq!(fresh.reserve("a", t0 + Duration::from_secs(2)), Duration::from_secs(8));
-        assert_eq!(fresh.reserve("a", t0 + Duration::from_secs(3)), Duration::from_secs(8));
+        assert_eq!(fresh.reserve("a", t0), Some(Duration::ZERO));
+        assert_eq!(fresh.reserve("a", t0 + Duration::from_secs(1)), Some(Duration::ZERO));
+        assert_eq!(fresh.reserve("a", t0 + Duration::from_secs(2)), Some(Duration::from_secs(8)));
+        assert_eq!(fresh.reserve("a", t0 + Duration::from_secs(3)), Some(Duration::from_secs(8)));
     }
 }
