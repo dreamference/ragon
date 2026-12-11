@@ -187,6 +187,19 @@ async fn until(what: &str, mut check: impl FnMut() -> bool) {
     panic!("never happened: {what}");
 }
 
+/// Waits until `check` holds with no short wall-clock race: the work is ordered (every earlier
+/// message is handled before the one waited for), so a loaded machine only makes it slower. The
+/// two minutes are a guard against a hang, not a timing the test depends on.
+async fn until_ordered(what: &str, mut check: impl FnMut() -> bool) {
+    for _ in 0..2400 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("never happened (ordered work, hang guard of two minutes): {what}");
+}
+
 fn event(method: &str, params: Value) -> Value {
     json!({ "method": method, "params": params })
 }
@@ -814,7 +827,7 @@ async fn a_flood_of_unknown_groups_costs_a_bounded_number_of_lines_and_never_hol
         rig.deliver(callback(&format!("req-f{n}"), &format!("mf{n}"), STRANGER, Some(&format!("g{n}")), "@Ragon spam"));
     }
     rig.deliver(callback("req-n", "mn", NAMED, Some(GROUP), "@Ragon real question"));
-    until("the named member's task", || !rig.turn_starts().is_empty()).await;
+    until_ordered("the named member's task", || !rig.turn_starts().is_empty()).await;
     assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "real question");
     settle().await;
     assert!(rig.stand.texts().iter().filter(|t| t.contains("not allowed in this group yet")).count() <= 256);

@@ -997,11 +997,6 @@ impl Hub {
         self.run_with_inputs(inbound, events, bounded, None).await;
     }
 
-    pub(crate) async fn run_with_kakao(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>, kakao: Option<mpsc::Receiver<Inbound>>) {
-        let (_, bounded) = mpsc::channel(1);
-        self.run_with_inputs(inbound, events, bounded, kakao).await;
-    }
-
     /// The legacy queue, the bounded adapter queue (WeCom) and KakaoTalk's bounded queue; ends when
     /// all three are closed or the event stream ends.
     pub(crate) async fn run_with_inputs(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut bounded: mpsc::Receiver<Inbound>, mut kakao: Option<mpsc::Receiver<Inbound>>) {

@@ -1335,13 +1335,14 @@ mod tests {
             message[field] = value;
             msgs.push(message);
         }
-        // Empty, null, zero and false mean "no group": those stay one-to-one messages.
+        // Empty, null and false mean "no group": those stay one-to-one messages. A numeric room id,
+        // zero included, is refused (KW-5 reads any number as a group: fail closed).
         for (n, (field, value)) in [("group_id", json!("")), ("group_id", json!(null)), ("room_id", json!(0)), ("chatroom_id", json!(false))].into_iter().enumerate() {
             let mut message = json!({ "message_id": 100 + n, "message_type": 1, "from_user_id": "u1", "item_list": item });
             message[field] = value;
             msgs.push(message);
         }
         let ids: Vec<String> = parse_updates(&json!({ "ret": 0, "msgs": msgs }), "bot").into_iter().map(|m| m.id).collect();
-        assert_eq!(ids, ["1", "100", "101", "102", "103"]);
+        assert_eq!(ids, ["1", "100", "101", "103"]);
     }
 }

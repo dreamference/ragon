@@ -516,6 +516,9 @@ impl Link {
         // What was queued while the connection was down answers requests that WeCom has closed.
         while self.frames.try_recv().is_ok() {}
         let mut beat = tokio::time::interval(self.timing.heartbeat);
+        // A stall of our own (the handler is behind a burst) must not queue up beats that then fire
+        // back to back and read as a silent peer.
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         beat.tick().await;
         let mut heard = true;
         let ended = loop {
@@ -562,6 +565,9 @@ impl Link {
                         if self.events.send(Event::Message(message)).await.is_err() {
                             break Ended::Stop;
                         }
+                        // The wait above was ours (a full queue), not the peer's silence: dropping the
+                        // connection for it would lose every frame still queued behind this one.
+                        heard = true;
                     }
                 }
             }
@@ -1383,5 +1389,76 @@ mod tests {
         assert_eq!(fresh.reserve("a", t0 + Duration::from_secs(1)), Some(Duration::ZERO));
         assert_eq!(fresh.reserve("a", t0 + Duration::from_secs(2)), Some(Duration::from_secs(8)));
         assert_eq!(fresh.reserve("a", t0 + Duration::from_secs(3)), Some(Duration::from_secs(8)));
+    }
+
+    fn paired_handler(hub: mpsc::Sender<Inbound>) -> (tempfile::TempDir, Handler, SharedRef, Replier, Timing) {
+        let dir = tempfile::tempdir().unwrap();
+        WecomConfig { bot_id: "bot".into(), secret: "secret".into(), bot_name: String::new(), consented: 1, users: vec!["member".into()] }.save(dir.path()).unwrap();
+        let (frames, _kept) = mpsc::channel(8);
+        std::mem::forget(_kept);
+        let timing = Timing::default();
+        let shared = SharedRef::default();
+        let replier = Replier::new(frames, &timing);
+        let handler = Handler::new(dir.path().into(), hub, shared.clone(), replier.clone(), false);
+        (dir, handler, shared, replier, timing)
+    }
+
+    fn typed(n: usize) -> Incoming {
+        Incoming { req_id: format!("r{n}"), msgid: format!("m{n}"), group: None, from: "member".into(), text: format!("hello {n}"), unsupported: false }
+    }
+
+    /// The callback bound: `admit_callback` refuses at QUEUE_LIMIT, and nothing past it reaches the hub.
+    #[tokio::test]
+    async fn a_callback_past_the_queue_limit_is_not_admitted() {
+        let (hub, mut seen) = mpsc::channel(QUEUE_LIMIT * 2);
+        let (_dir, mut handler, shared, _replier, _timing) = paired_handler(hub);
+        for n in 0..QUEUE_LIMIT {
+            handler.handle(typed(n)).await;
+        }
+        assert_eq!(lock(&shared).in_flight, QUEUE_LIMIT);
+        handler.handle(typed(QUEUE_LIMIT)).await;
+        assert_eq!(lock(&shared).in_flight, QUEUE_LIMIT, "the counter never passes the bound");
+        let mut delivered = 0;
+        while seen.try_recv().is_ok() {
+            delivered += 1;
+        }
+        assert_eq!(delivered, QUEUE_LIMIT, "callback 65 was refused and reached no one");
+        assert!(!handler.admit_callback());
+    }
+
+    /// A slot comes back when the renderer meets the hub's `WecomCallback`, so callback 65 after 64
+    /// answered ones is admitted.
+    #[tokio::test]
+    async fn a_slot_is_released_when_a_callback_is_rendered() {
+        let (hub, mut seen) = mpsc::channel(QUEUE_LIMIT * 2);
+        let (dir, mut handler, shared, replier, timing) = paired_handler(hub);
+        let mut renderer = Renderer::new(dir.path().into(), shared.clone(), replier, &timing);
+        let chat = chat_key("member");
+        for n in 0..QUEUE_LIMIT {
+            handler.handle(typed(n)).await;
+        }
+        for n in 0..QUEUE_LIMIT {
+            renderer.render(Outbound::WecomCallback { chat: chat.clone(), request: WecomRequest { id: format!("r{n}"), member: "member".into() } }).await;
+        }
+        assert_eq!(lock(&shared).in_flight, 0, "every answered callback gave its slot back");
+        while seen.try_recv().is_ok() {}
+        handler.handle(typed(QUEUE_LIMIT)).await;
+        assert!(matches!(seen.try_recv(), Ok(Inbound::WecomText { .. })), "callback 65 after 64 answered ones is admitted");
+        // A render with nothing in flight never underflows the counter.
+        renderer.render(Outbound::WecomCallback { chat: chat.clone(), request: WecomRequest { id: "x".into(), member: "member".into() } }).await;
+        renderer.render(Outbound::WecomCallback { chat, request: WecomRequest { id: "y".into(), member: "member".into() } }).await;
+        assert_eq!(lock(&shared).in_flight, 0);
+    }
+
+    /// A hub that is gone costs no slot: a failed send gives it back at once.
+    #[tokio::test]
+    async fn a_failed_hub_send_gives_its_slot_back() {
+        let (hub, seen) = mpsc::channel(4);
+        drop(seen);
+        let (_dir, mut handler, shared, _replier, _timing) = paired_handler(hub);
+        for n in 0..QUEUE_LIMIT + 8 {
+            handler.handle(typed(n)).await;
+            assert_eq!(lock(&shared).in_flight, 0, "send {n} failed and kept its slot");
+        }
     }
 }
