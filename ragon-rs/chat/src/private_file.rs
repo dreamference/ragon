@@ -14,9 +14,29 @@ pub(crate) struct Directory {
     path: PathBuf,
 }
 
+/// Resolve the existing config prefix once. First setup can have missing parents, so
+/// leave them and the final chat directory for the private, no-follow walk below.
+fn chat_path(path: &Path) -> io::Result<PathBuf> {
+    if path.components().any(|c| c == Component::ParentDir) {
+        return Err(io::Error::other("invalid chat directory"));
+    }
+    let path = std::path::absolute(path)?;
+    for ancestor in path.ancestors().skip(1) {
+        match ancestor.canonicalize() {
+            Ok(resolved) => {
+                let suffix = path.strip_prefix(ancestor).expect("ancestor of chat path");
+                return Ok(resolved.join(suffix));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(path)
+}
+
 impl Directory {
     pub(crate) fn open(path: &Path, create: bool) -> io::Result<Self> {
-        let path = std::path::absolute(path)?;
+        let path = chat_path(path)?;
         #[cfg(unix)]
         {
             use rustix::fs::{Mode, OFlags, mkdirat, open, openat};

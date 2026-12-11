@@ -582,6 +582,71 @@ mod tests {
         }
     }
 
+    // A junction is a directory reparse point that needs no special Windows privilege.
+    fn linked_directory() -> PathBuf {
+        let root = dir();
+        std::fs::create_dir(root.join("real")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("real", root.join("linked")).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .current_dir(&root)
+            .args(["/d", "/c", "mklink", "/J", "linked", "real"])
+            .status().unwrap().success());
+        root
+    }
+
+    #[test]
+    fn bindings_load_and_save_through_a_linked_ancestor() {
+        let root = linked_directory();
+        let chat = root.join("real/config/chat");
+        let alias = root.join("linked/config/chat");
+        let mut original = Bindings::default();
+        original.bind("matrix", "m", Binding { username: "acct".into(), key: "key".into(), chat: "matrix:r".into() });
+        original.save(&chat).unwrap();
+
+        let mut loaded = Bindings::load_strict(&alias).unwrap();
+        assert_eq!(loaded, original);
+        loaded.remove_kind("matrix");
+        loaded.save(&alias).unwrap();
+        assert!(Bindings::load_strict(&chat).unwrap().is_empty());
+
+        // First setup also creates missing private directories beneath an existing alias.
+        let mut fresh = Bindings::default();
+        fresh.bind("wechat", "w", Binding { username: "acct".into(), key: "key".into(), chat: "wechat:w".into() });
+        fresh.save(&root.join("linked/new/chat")).unwrap();
+        assert_eq!(Bindings::load_strict(&root.join("real/new/chat")).unwrap(), fresh);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bindings_refuse_a_linked_final_directory_without_changing_the_target() {
+        let root = linked_directory();
+        let real = root.join("real");
+        let linked = root.join("linked");
+        let mut current = Bindings::default();
+        current.bind("wechat", "w", Binding { username: "acct".into(), key: "key".into(), chat: "wechat:w".into() });
+        current.save(&real).unwrap();
+        let before = std::fs::read(path(&real)).unwrap();
+
+        assert!(Bindings::load_strict(&linked).is_err());
+        current.remove_kind("wechat");
+        assert!(current.save(&linked).is_err());
+        assert_eq!(std::fs::read(path(&real)).unwrap(), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bindings_refuse_parent_traversal_before_resolving_the_config_prefix() {
+        let root = dir();
+        std::fs::create_dir(root.join("config")).unwrap();
+        let chat = root.join("config/../chat");
+        assert!(Bindings::load_strict(&chat).is_err());
+        assert!(Bindings::default().save(&chat).is_err());
+        assert!(!root.join("chat").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn stale_writers_cannot_restore_revoked_pairings_or_discard_other_messengers() {
         let dir = dir();
