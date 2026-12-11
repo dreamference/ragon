@@ -1191,6 +1191,27 @@ mod tests {
     }
 
     #[test]
+    fn oversized_protocol_input_stops_before_dispatch() {
+        let (stub, _) = sender("oversized-input");
+        let input = vec![b' '; (1024 * 1024) + 1];
+        let error = run(App::Gmail, &stub, input.as_slice(), Vec::new()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn cancelling_a_send_invalidates_its_approval() {
+        let (stub, _) = sender("cancel-send");
+        let mut session = SendConsent { forms: true, ..Default::default() };
+        let request = json!({"id":8,"method":"tools/call","params":{"name":"gmail_send_file","arguments":mail("letter.pdf")}});
+        let prompt = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        session.dispatch(App::Gmail, &stub, &json!({"method":"notifications/cancelled","params":{"requestId":8}}));
+        let reply = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}});
+        assert!(session.dispatch(App::Gmail, &stub, &reply).is_none());
+        assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[test]
     fn lost_acknowledgement_after_a_post_has_unknown_delivery() {
         let (mut stub, _) = sender("lost-ack");
         stub.answer = Err("lost acknowledgement".into());
