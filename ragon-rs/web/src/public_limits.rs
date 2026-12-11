@@ -23,7 +23,7 @@
 //! counters, or the account store must reject any name for which [`name_is_canonical`] is false;
 //! a name that the store matches under a different rule would count under another key and slip the
 //! per-account counter. Counters are in memory: a restart clears lockouts (the wiring row says so).
-//! Strikes and the owner's notice are forgotten after twice the longest lockout with no activity.
+//! Confirmed accounts keep strikes and the unread notice until success or explicit unlock.
 //!
 //! Contract for the sign-in handler: call [`Limiter::check_signin`] first; on a refusal still do
 //! the password check against a dummy record and discard it, answer with [`Refused::public_status`]
@@ -36,6 +36,7 @@ use std::net::IpAddr;
 
 /// Hard ceilings a configuration may not exceed.
 pub const MAX_COUNT: u32 = 100_000;
+const MAX_PAIR_FAILURES: u32 = 64;
 /// Ceiling of the per-minute request rates (each key keeps up to that many timestamps).
 pub const MAX_RATE: u32 = 10_000;
 pub const MAX_SECS: u64 = 7 * 86_400;
@@ -159,6 +160,9 @@ impl Config {
         }
         if self.lockout_start_secs > self.lockout_max_secs {
             return Err("lockout_start_secs exceeds lockout_max_secs".into());
+        }
+        if self.pair_failures > MAX_PAIR_FAILURES {
+            return Err(format!("pair_failures exceeds {MAX_PAIR_FAILURES}"));
         }
         if self.pair_failures > self.account_failures {
             return Err("pair_failures exceeds account_failures".into());
@@ -325,10 +329,17 @@ struct PairState {
 
 #[derive(Default)]
 struct AcctState {
+    known: bool,
     fails: Vec<u64>,
     locked_until: u64,
     strikes: u32,
     notice: Option<Notice>,
+}
+
+impl AcctState {
+    fn holds_history(&self) -> bool {
+        self.known && self.strikes != 0
+    }
 }
 
 #[derive(Default)]
@@ -401,7 +412,7 @@ impl Limiter {
         self.high
     }
 
-    /// How long strikes and the notice outlive a lockout with no success: twice the longest lockout.
+    /// Retention for names whose existence the directory has never confirmed.
     fn strike_memory(&self) -> u64 {
         self.cfg.lockout_max_secs.saturating_mul(2)
     }
@@ -425,9 +436,12 @@ impl Limiter {
             evict_min(&mut self.pairs, |v| (false, v.fails.last().copied().unwrap_or(0)));
         }
         if !self.accts.contains_key(n) && self.accts.len() >= cap {
-            evict_min(&mut self.accts, |v| {
-                (v.locked_until > now, v.fails.last().copied().unwrap_or(v.locked_until))
-            });
+            let victim = self.accts.iter().filter(|(_, v)| !v.holds_history())
+                .min_by_key(|(_, v)| (v.locked_until > now, v.fails.last().copied().unwrap_or(v.locked_until)))
+                .map(|(key, _)| key.clone());
+            if let Some(key) = victim {
+                self.accts.remove(&key);
+            }
         }
     }
 
@@ -439,12 +453,10 @@ impl Limiter {
         retain_pruned(&mut self.pairs, |p| {
             p.fails.iter().any(|t| now.saturating_sub(*t) < w)
         });
-        // Strikes and the notice are held until a success or an unlock (§8), and are forgotten
-        // after `strike_memory` of quiet since the lockout ended, so invented names cannot pin
-        // the table until a restart.
+        // Only confirmed accounts can retain history beyond the bounded unknown-name window.
         let mem = self.strike_memory();
         retain_pruned(&mut self.accts, |a| {
-            a.locked_until > now
+            a.holds_history() || a.locked_until > now
                 || (a.locked_until > 0 && now < a.locked_until.saturating_add(mem))
                 || a.fails.iter().any(|t| now.saturating_sub(*t) < w)
         });
@@ -510,6 +522,11 @@ impl Limiter {
                 });
             }
         }
+        if !self.accts.contains_key(&n) && self.accts.len() >= self.cap
+            && self.accts.values().all(AcctState::holds_history)
+        {
+            return busy();
+        }
         let pk = (a, n);
         if let Some(p) = self.pairs.get(&pk) {
             let until = self.pair_wait_until(&p.fails, now);
@@ -537,6 +554,15 @@ impl Limiter {
     /// Record a failed sign-in that `check_signin` allowed. Counts the address first (PW-43): a
     /// failure that makes the address refused is not counted against the account.
     pub fn record_failure(&mut self, addr: IpAddr, name: &str, now: u64) -> FailureOutcome {
+        self.failure(addr, name, now, false)
+    }
+
+    /// The account directory confirmed this name. Keep its lockout history until success or unlock.
+    pub fn record_known_failure(&mut self, addr: IpAddr, name: &str, now: u64) -> FailureOutcome {
+        self.failure(addr, name, now, true)
+    }
+
+    fn failure(&mut self, addr: IpAddr, name: &str, now: u64, known: bool) -> FailureOutcome {
         let now = self.tick(now);
         let a = addr_key(addr);
         let n = name_key(name);
@@ -564,15 +590,21 @@ impl Limiter {
         let p = self.pairs.entry((a, n.clone())).or_default();
         p.fails.retain(|t| now.saturating_sub(*t) < w);
         p.fails.push(now);
-        if p.fails.len() > 64 {
+        // The delay exponent saturates after 32 additional failures.
+        if p.fails.len() > self.cfg.pair_failures as usize + 32 {
             p.fails.remove(0);
         }
 
         let limit = self.cfg.account_failures;
         let (start, max) = (self.cfg.lockout_start_secs, self.cfg.lockout_max_secs);
         let mem = self.strike_memory();
+        if !self.accts.contains_key(&n) && self.accts.len() >= self.cap {
+            out.ignored = true;
+            return out;
+        }
         let s = self.accts.entry(n).or_default();
-        if s.locked_until > 0 && now >= s.locked_until.saturating_add(mem) {
+        s.known |= known;
+        if !s.known && s.locked_until > 0 && now >= s.locked_until.saturating_add(mem) {
             s.strikes = 0;
             s.notice = None;
         }
@@ -853,6 +885,42 @@ mod tests {
             f(&mut c);
             assert!(c.clone().validated().is_err(), "{c:?}");
             assert!(Limiter::new(c).is_err());
+        }
+    }
+
+    #[test]
+    fn pair_threshold_at_the_history_boundary_delays_and_doubles() {
+        let config = Config { pair_failures: 64, account_failures: 100, addr_failures: 101, ..Config::default() };
+        assert!(Limiter::new(Config { pair_failures: 65, ..config.clone() }).is_err());
+        let mut limiter = Limiter::new(config).unwrap();
+        let addr = IpAddr::from([192, 0, 2, 1]);
+        for _ in 0..64 {
+            limiter.record_failure(addr, "member", 1);
+        }
+        assert!(matches!(limiter.check_signin(addr, "member", 30), Decision::Refuse(r) if r.reason == Reason::Waiting));
+        limiter.record_failure(addr, "member", 31);
+        assert!(matches!(limiter.check_signin(addr, "member", 90), Decision::Refuse(r) if r.reason == Reason::Waiting));
+    }
+
+    #[test]
+    fn a_confirmed_account_keeps_its_notice_and_strikes_across_idle_time_and_pressure() {
+        let config = Config { pair_failures: 1, account_failures: 1, ..Config::default() };
+        let addr = IpAddr::from([192, 0, 2, 1]);
+        let late = 500_000;
+        for read_notice in [true, false] {
+            let mut limiter = Limiter::new(config.clone()).unwrap();
+            limiter.cap = 1;
+            assert_eq!(limiter.record_known_failure(addr, "member", 0).account_locked_secs, Some(900));
+            limiter.prune(late);
+            assert!(matches!(limiter.check_signin(addr, "unlisted", late), Decision::Refuse(r) if r.reason == Reason::Busy));
+            assert!(limiter.record_failure(addr, "unlisted", late).ignored);
+            assert_eq!(limiter.accts.len(), 1);
+            if read_notice {
+                assert_eq!(limiter.record_success(addr, "member", late).unwrap().locked_secs, 900);
+                assert!(limiter.record_success(addr, "member", late).is_none());
+            } else {
+                assert_eq!(limiter.record_known_failure(addr, "member", late).account_locked_secs, Some(1800));
+            }
         }
     }
 
