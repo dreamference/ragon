@@ -35,8 +35,11 @@ const val RELEASE_PAGE = "https://github.com/dreamference/ragon/releases"
 /** What the panel shows when nothing is found. */
 data class NotInstalled(val message: String, val command: String, val link: String)
 
-/** The arguments of the child, the same as the desktop app's and the VS Code extension's (§3.1). */
-val APP_SERVER_ARGS = listOf("-c", "features.code_mode_host=true", "app-server")
+/**
+ * The arguments of the child: `ragon ide-bridge --stdio`, which starts the app-server itself and vets every
+ * message with the shared policy (§7). The plug-in never starts `app-server` directly.
+ */
+val IDE_BRIDGE_ARGS = listOf("ide-bridge", "--stdio")
 
 /**
  * Finding `ragon` (spec §3.2): the setting, `ragon` on the `PATH`, then the installer's places.

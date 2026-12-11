@@ -1,5 +1,6 @@
 package ai.dreamference.ragon.ide.plugin
 
+import ai.dreamference.ragon.ide.RagonState
 import ai.dreamference.ragon.ide.FoundVia
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
