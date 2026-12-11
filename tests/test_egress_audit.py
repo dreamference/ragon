@@ -880,6 +880,30 @@ def test_the_chat_bridge_is_named_with_discord_set_up(monkeypatch, tmp_path):
     assert names == ["Telegram", "Discord"]
 
 
+def test_kakao_wechat_wecom_are_declared_only_when_on(monkeypatch, tmp_path):
+    _fake_units(monkeypatch, {"ragon-chat.service"})
+    _chat_files(
+        monkeypatch, tmp_path / "off", {"telegram.json": {}, "wechat.json": {"enabled": False}}
+    )
+    assert EgressAudit.declared_exceptions() == [], "none by default"
+    _chat_files(
+        monkeypatch, tmp_path / "wechat", {"wechat.json": {"enabled": True, "token": "s3cret"}}
+    )
+    lines = EgressAudit.declared_exceptions()
+    assert len(lines) == 1 and lines[0].startswith("WeChat (Tencent iLink reads the messages)")
+    assert "s3cret" not in lines[0]
+    every = {n: {"enabled": True} for n in ("kakao.json", "wechat.json", "wecom.json")}
+    _chat_files(monkeypatch, tmp_path / "all", every)
+    got = [line.split(" enabled (")[0] for line in EgressAudit.declared_exceptions()]
+    assert got == [
+        "KakaoTalk (Kakao reads the messages; inbound via hooks.<domain>)",
+        "WeChat (Tencent iLink reads the messages)",
+        "WeCom (Tencent reads the messages)",
+    ]
+    _fake_units(monkeypatch, set())
+    assert EgressAudit.declared_exceptions() == [], "set up but the chat unit is off"
+
+
 def _dns_trace(*names):
     trace = EgressTrace()
     trace.dns_servers = {"10.0.0.1:53": 1}

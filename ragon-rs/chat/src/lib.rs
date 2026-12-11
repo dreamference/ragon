@@ -1,6 +1,6 @@
 //! `ragon chat`: Ragon from a phone messenger (specs/DREAMFERENCE_RAGON_CHAT.md).
 //!
-//! One bridge, three adapters. The Matrix adapter talks to the user's own homeserver on this machine
+//! One bridge, four adapters (the KakaoTalk adapter, `kakao`, answers the hooks listener's requests). The Matrix adapter talks to the user's own homeserver on this machine
 //! (private: reached from the phone over Tailscale); the Telegram adapter long-polls Telegram's Bot
 //! API (less private: the user typed `yes` to that); the Discord adapter holds one outbound Gateway
 //! connection (least private, specs/DREAMFERENCE_RAGON_DISCORD.md). All hand messages to the hub, which owns the
@@ -17,8 +17,12 @@ pub mod discord;
 pub mod discord_gateway;
 pub mod hooks;
 pub mod hub;
+pub mod kakao;
 pub mod limits;
+pub mod lines;
 pub mod matrix;
+pub mod relay;
+pub mod relay_client;
 pub mod render;
 pub mod repo_notice;
 pub mod store;

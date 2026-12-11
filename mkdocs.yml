@@ -124,6 +124,7 @@ nav:
           - Matrix: apps/messengers/matrix.md
           - Telegram: apps/messengers/telegram.md
           - Discord: apps/messengers/discord.md
+          - WeChat add-on (unofficial): messengers-wechat-addon.md
   - Nodes:
       - Overview: nodes/overview.md
       - Connect from another computer: nodes/connect.md
