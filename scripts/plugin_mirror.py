@@ -35,6 +35,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -224,8 +225,7 @@ def collect(
             log(f"dropped {name}: {error}")
             continue
         if sha256(body) != want:
-            log(f"dropped {name}: source does not match the catalogue's checksum")
-            continue
+            raise MirrorError(f"{name}: source does not match the pinned checksum")
         seen.add(name)
         total += len(body)
         path = f"plugins/{name}/source.tar.gz"
@@ -293,9 +293,11 @@ def read_archive(archive: Path, limits: Limits = Limits()) -> dict[str, bytes]:
     found: dict[str, bytes] = {}
     total = 0
     with tarfile.open(fileobj=io.BytesIO(data), mode="r") as tar:
-        for member in tar:
-            if len(found) >= limits.members:
+        for count, member in enumerate(tar, start=1):
+            if count > limits.members:
                 raise MirrorError("the archive has too many members")
+            if member.name in found:
+                raise MirrorError(f"duplicate archive member {member.name!r}")
             if not member.isfile() or member.name.startswith("/") or ".." in member.name.split("/"):
                 raise ValueError(f"unsafe member {member.name!r}")
             limit = (
@@ -357,7 +359,7 @@ def build(
         raise MirrorError("the catalogue pin must be a SHA-256 hex digest")
     if not allowed_hosts or not all(_HOST.fullmatch(h) for h in allowed_hosts):
         raise MirrorError("at least one approved host is needed, as a plain host name")
-    if out_dir.resolve() == notes_out.resolve().parent:
+    if notes_out.parent.resolve().is_relative_to(out_dir.resolve()):
         raise MirrorError("the egress notes must not be written into the uploaded directory")
     log_lines: list[str] = []
 
@@ -371,10 +373,6 @@ def build(
     manifest, files = collect(catalogue_url, catalogue_sha256, pinned_date, fetch, log, limits)
     out_dir.mkdir(parents=True, exist_ok=True)
     archive = out_dir / ARCHIVE_NAME
-    write_archive(manifest, files, archive)
-    problems = verify(archive, limits)
-    if problems:
-        raise RuntimeError("; ".join(problems))
     notes = [
         "Plugin mirror, build machine only (never contacted from a user's node).",
         f"destination: {catalogue_url}",
@@ -385,7 +383,19 @@ def build(
         *log_lines,
     ]
     notes_out.parent.mkdir(parents=True, exist_ok=True)
-    notes_out.write_text("\n".join(notes) + "\n")
+    with (
+        tempfile.TemporaryDirectory(dir=out_dir) as work,
+        tempfile.TemporaryDirectory(dir=notes_out.parent) as log_work,
+    ):
+        staged = Path(work) / ARCHIVE_NAME
+        write_archive(manifest, files, staged)
+        problems = verify(staged, limits)
+        if problems:
+            raise MirrorError("; ".join(problems))
+        staged_notes = Path(log_work) / EGRESS_NOTES_NAME
+        staged_notes.write_text("\n".join(notes) + "\n")
+        staged_notes.replace(notes_out)
+        staged.replace(archive)
     return archive
 
 
