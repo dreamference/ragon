@@ -3,7 +3,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { FrameDecoder, encodeFrame, startContextSocket } from "./ipc";
+import { FrameDecoder, WINDOWS_PIPE_PATH, defaultSocketPath, encodeFrame, isPipePath, startContextSocket } from "./ipc";
 
 /**
  * IE-8: the terminal's `/ide` link. The client side below sends the exact frame the TUI sends
@@ -20,7 +20,7 @@ function editor() {
   return {
     window: {
       activeTextEditor: {
-        document: { uri: doc, getText: () => "selected text" },
+        document: { uri: doc, offsetAt: (p: { line: number; character: number }) => p.line * 20 + p.character, getText: () => "selected text" },
         selection: range,
         selections: [range],
       },
@@ -35,7 +35,8 @@ function editor() {
     languages: { getDiagnostics: () => [] },
     workspace: {
       asRelativePath: (u: { fsPath: string }) => u.fsPath.replace(/^\/w\//, ""),
-      workspaceFolders: [{ uri: { fsPath: "/w" } }],
+      workspaceFolders: [{ uri: uri("/w") }],
+      getWorkspaceFolder: () => ({ uri: uri("/w") }),
     },
   };
 }
@@ -57,17 +58,41 @@ function tuiAsk(file: string, workspaceRoot: string) {
   });
 }
 
+/** Connection-ready signal: resolves once the endpoint accepts a connection, whatever its kind (unix socket or pipe). */
+async function waitReady(endpoint: string): Promise<void> {
+  for (let i = 0; i < 150; i++) {
+    const ok = await new Promise<boolean>((resolve) => {
+      const probe = net.createConnection(endpoint);
+      probe.once("connect", () => { probe.destroy(); resolve(true); });
+      probe.once("error", () => resolve(false));
+    });
+    if (ok) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`${endpoint} never accepted a connection`);
+}
+
 describe("the TUI's /ide link against a running extension (IE-8)", () => {
   const dirs: string[] = [];
-  afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+  const subscriptions: { dispose(): unknown }[] = [];
+  // Guaranteed teardown: the listener goes first, then the directory, even when an assertion failed.
+  afterEach(() => {
+    for (const s of subscriptions.splice(0)) s.dispose();
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
 
-  it("delivers the open file, the selection and the open tabs", async () => {
+  /** Unix socket under a private temp directory on Linux and macOS; the specified named pipe on Windows. */
+  function endpoint(): string {
+    if (process.platform === "win32") return `\\\\.\\pipe\\ragon-ide-link-${process.pid}-${Date.now()}`;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-link-"));
     dirs.push(dir);
-    const file = path.join(dir, "ipc", "ipc.sock");
-    const subscriptions: { dispose(): unknown }[] = [];
+    return path.join(dir, "ipc", "ipc.sock");
+  }
+
+  it("delivers the open file, the selection and the open tabs", async () => {
+    const file = endpoint();
     startContextSocket({ subscriptions }, editor(), { socketPath: file });
-    for (let i = 0; i < 100 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 20));
+    await waitReady(file);
 
     const reply = await tuiAsk(file, "/w");
     expect(reply).toMatchObject({ type: "response", requestId: "tui-1", resultType: "success" });
@@ -85,6 +110,31 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
 
     // The window does not answer for a folder it has not open.
     expect((await tuiAsk(file, "/other")).error).toBe("no-handler-for-request");
+  });
+
+  it("stops answering once the extension context disposes the listener", async () => {
+    const file = endpoint();
+    startContextSocket({ subscriptions }, editor(), { socketPath: file });
+    await waitReady(file);
     subscriptions[0].dispose();
+    await expect(tuiAsk(file, "/w")).rejects.toBeDefined();
+  });
+});
+
+describe("the Windows endpoint of the link (IE-8)", () => {
+  it("is the terminal's named pipe on win32 and the codex-home socket elsewhere", () => {
+    expect(WINDOWS_PIPE_PATH).toBe("\\\\.\\pipe\\codex-ipc");
+    expect(defaultSocketPath("/h", "win32")).toBe(WINDOWS_PIPE_PATH);
+    expect(isPipePath(defaultSocketPath("/h", "win32"))).toBe(true);
+    expect(isPipePath(defaultSocketPath("/h", "linux"))).toBe(false);
+    expect(defaultSocketPath("/h", "darwin")).toBe(path.join("/h", "ipc", "ipc.sock"));
+  });
+
+  it("treats only a pipe-namespace path as a pipe", () => {
+    expect(isPipePath("\\\\.\\pipe\\x")).toBe(true);
+    expect(isPipePath("\\\\?\\pipe\\x")).toBe(true);
+    expect(isPipePath("\\\\host\\share\\pipe\\x")).toBe(false);
+    expect(isPipePath("/tmp/pipe/x")).toBe(false);
+    expect(isPipePath("pipe\\x")).toBe(false);
   });
 });

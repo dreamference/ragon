@@ -408,3 +408,4 @@
 /desktop/ui/src/admin/pages/sidecars/             @dreamference/desktop
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
+/ide/vscode/test/ide-link/                        @dreamference/desktop

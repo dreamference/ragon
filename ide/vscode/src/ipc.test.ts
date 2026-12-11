@@ -10,6 +10,7 @@ import {
   FrameDecoder,
   MAX_CONNECTIONS,
   MAX_FRAME_BYTES,
+  MAX_OUTBOUND_BYTES,
   encodeFrame,
   handleMessage,
   startContextSocket,
@@ -208,6 +209,7 @@ describe("workspace root check (I6-f3)", () => {
   });
   it("refuses a parent or sibling of a root and a non-string root", () => {
     expect(workspaceRootAllowed("/w/..", ["/w"])).toBe(false);
+    expect(workspaceRootAllowed("/w", ["/w", "/w"])).toBe(false);
     expect(workspaceRootAllowed("/w2", ["/w"])).toBe(false);
     expect(workspaceRootAllowed(42, ["/w"])).toBe(false);
     expect(workspaceRootAllowed("", [""])).toBe(false);
@@ -252,6 +254,20 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
       c.once("connect", () => resolve(c));
       c.once("error", reject);
     });
+
+  it("writes no bytes for a reply larger than the outbound budget", async () => {
+    const file = tmpSock();
+    const s = new ContextSocket(file, () => context, { idleTimeoutMs: 200 });
+    sockets.push(s);
+    await s.start();
+    const peer = await connected(file);
+    let bytes = 0;
+    peer.on("data", data => { bytes += data.length; });
+    const done = closed(peer);
+    peer.write(encodeFrame(request("ide-context", "x".repeat(MAX_OUTBOUND_BYTES))));
+    await done;
+    expect(bytes).toBe(0);
+  });
 
   it("drops a peer that stays idle", async () => {
     const file = tmpSock();
@@ -339,7 +355,7 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     const subscriptions: { dispose(): unknown }[] = [];
     const api = { window: { tabGroups: { all: [] } }, languages: { getDiagnostics: () => [] } };
     expect(startContextSocket({ subscriptions }, api)).toBeNull();
-    expect(startContextSocket({ subscriptions }, { ...api, workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, workspaceFolders: [] } })).toBeNull();
+    expect(startContextSocket({ subscriptions }, { ...api, workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, getWorkspaceFolder: () => undefined, workspaceFolders: [] } })).toBeNull();
     expect(subscriptions).toHaveLength(0);
   });
 
@@ -349,7 +365,7 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     const api = {
       window: { tabGroups: { all: [] } },
       languages: { getDiagnostics: () => [] },
-      workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, workspaceFolders: [{ uri: { fsPath: "/w" } }] },
+      workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, getWorkspaceFolder: () => undefined, workspaceFolders: [{ uri: { fsPath: "/w", toString: () => "file:///w" } }] },
     };
     const s = startContextSocket({ subscriptions }, api, { socketPath: file })!;
     expect(subscriptions).toHaveLength(1);
@@ -499,7 +515,7 @@ describe("red-team pass 2 fixes (D6, D7, D8)", () => {
         tabGroups: { all: [{ tabs: [{ label: "secret.ts", input: { uri: uri("/w/b/secret.ts") } }, { label: "a.ts", input: { uri: uri("/w/a/a.ts") } }] }] },
       },
       languages: { getDiagnostics: () => [] },
-      workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, workspaceFolders: [{ uri: { fsPath: "/w/a" } }, { uri: { fsPath: "/w/b" } }] },
+      workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, getWorkspaceFolder: (u: { fsPath: string }) => ({ uri: uri(u.fsPath.startsWith("/w/a/") ? "/w/a" : "/w/b") }), workspaceFolders: [{ uri: uri("/w/a") }, { uri: uri("/w/b") }] },
     };
     const subscriptions: { dispose(): unknown }[] = [];
     startContextSocket({ subscriptions }, api, { socketPath: sp });

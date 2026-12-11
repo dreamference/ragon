@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { applyContext, collectContext, pathInside, renderContext, type EditorApi, type IdeContext } from "./context";
+import { MAX_OPEN_TABS, MAX_OPEN_TABS_BYTES, MAX_SELECTION_CHARS, MAX_SELECTION_RANGES, applyContext, collectContext, pathInside, renderContext, type EditorApi, type IdeContext } from "./context";
 
 type Json = unknown;
 
@@ -50,7 +50,11 @@ function fakeApi(overrides: Partial<EditorApi["window"]> = {}, diagnostics: Reco
   return {
     window: { tabGroups: { all: [] }, ...overrides },
     languages: { getDiagnostics: (u) => (diagnostics[u.fsPath] ?? []) as never },
-    workspace: { asRelativePath: (u) => u.fsPath.replace("/w/", "") },
+    workspace: {
+      asRelativePath: (u) => u.fsPath.replace("/w/", ""),
+      workspaceFolders: [{ uri: uri("") }],
+      getWorkspaceFolder: (u) => u.toString().startsWith("file:///w/") ? { uri: uri("") } : undefined,
+    },
   };
 }
 
@@ -114,6 +118,57 @@ describe("the collector with a requested root (red-team D8)", () => {
     expect(forW.diagnostics).toEqual([]);
     expect(collectContext(api(inside), "/w").activeFile?.descriptor.path).toBe("a.ts");
     expect(collectContext(api(outside)).activeFile).not.toBeNull(); // no root named: unchanged
+  });
+
+  test.each([
+    ["nested", "/w/nested", "file:///w/nested"],
+    ["another scheme", "/w", "fixture:///w"],
+    ["another authority", "/w", "file://elsewhere/w"],
+    ["unowned", "/w", undefined],
+  ])("never reads an editor owned by %s", (_label, fsPath, folderId) => {
+    const selection = { start: at(0, 0), end: at(0, 1) };
+    const resource = { fsPath: fsPath + "/x", toString: () => (folderId ?? "untitled:") + "/x" };
+    const unexpected = () => { throw new Error("read outside the requested folder"); };
+    const editor = { document: { uri: resource, getText: unexpected }, selection, selections: [selection] };
+    const api = fakeApi({
+      activeTextEditor: editor, visibleTextEditors: [editor],
+      tabGroups: { all: [{ tabs: [{ label: "x", input: { uri: resource } }] }] },
+    });
+    api.workspace.getWorkspaceFolder = () => folderId ? { uri: { fsPath: fsPath!, toString: () => folderId } } : undefined;
+    api.workspace.asRelativePath = unexpected;
+    api.languages.getDiagnostics = unexpected;
+    expect(collectContext(api, "/w")).toEqual({ activeFile: null, openTabs: [], diagnostics: [] });
+  });
+
+  test("an ambiguous or stale requested path refuses context before collecting", () => {
+    const api = fakeApi();
+    api.workspace.workspaceFolders = [
+      { uri: uri("") }, { uri: { fsPath: "/w", toString: () => "fixture:///w" } },
+    ];
+    expect(collectContext(api, "/w")).toBeNull();
+    expect(collectContext(api, "/gone")).toBeNull();
+  });
+
+  test("oversized selection text, ranges and paths are refused before reading text", () => {
+    const editor = fakeEditor("a", "", { start: at(0, 0), end: at(0, MAX_SELECTION_CHARS * 2 + 1) });
+    editor.document.getText = () => { throw new Error("unexpected document read"); };
+    const api = fakeApi({ activeTextEditor: editor });
+    expect(collectContext(api, "/w")).toBeNull();
+    editor.selection.end = at(0, 1);
+    editor.selections = Array(MAX_SELECTION_RANGES + 1).fill(editor.selection);
+    expect(collectContext(api, "/w")).toBeNull();
+    editor.selections = [editor.selection];
+    api.workspace.asRelativePath = () => "a".repeat(MAX_OPEN_TABS_BYTES + 1);
+    expect(collectContext(api, "/w")).toBeNull();
+  });
+
+  test.each([
+    Array.from({ length: MAX_OPEN_TABS + 1 }, (_, i) => String(i)),
+    ["x".repeat(MAX_OPEN_TABS_BYTES + 1)],
+    ["a".repeat(MAX_OPEN_TABS_BYTES / 2), "b".repeat(MAX_OPEN_TABS_BYTES / 2)],
+  ].map(labels => ({ labels })))("refuses a tab list outside its count or byte budget", ({ labels }) => {
+    const tabs = labels.map((label, i) => ({ label, input: { uri: uri(String(i)) } }));
+    expect(collectContext(fakeApi({ tabGroups: { all: [{ tabs }] } }), "/w")).toBeNull();
   });
 
   test("pathInside compares resolved paths and refuses prefixes and junk", () => {

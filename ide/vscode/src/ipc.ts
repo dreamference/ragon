@@ -130,7 +130,7 @@ export type ContextProvider = (workspaceRoot: string | undefined) => IdeContext 
 export function workspaceRootAllowed(requested: unknown, roots: readonly string[]): boolean {
   if (typeof requested !== "string" || requested === "") return false;
   const wanted = path.resolve(requested);
-  return roots.some((root) => path.resolve(root) === wanted);
+  return roots.filter((root) => path.resolve(root) === wanted).length === 1;
 }
 
 /**
@@ -171,7 +171,16 @@ export function unsafeDirectoryReason(stat: DirStat, uid: number): string | null
   return null;
 }
 
-export function defaultSocketPath(codexHome?: string): string {
+/** The terminal's Windows endpoint (codex-rs tui ide_context/ipc.rs `default_ipc_socket_path`). */
+export const WINDOWS_PIPE_PATH = "\\\\.\\pipe\\codex-ipc";
+
+/** True for a Windows named-pipe path: no directory, lockfile, mode bits or inode apply to it. */
+export function isPipePath(p: string): boolean {
+  return /^\\\\[.?]\\pipe\\/i.test(p);
+}
+
+export function defaultSocketPath(codexHome?: string, platform: string = process.platform): string {
+  if (platform === "win32") return WINDOWS_PIPE_PATH;
   const home = codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".ragon");
   return path.join(home, "ipc", "ipc.sock");
 }
@@ -199,6 +208,12 @@ export class ContextSocket {
   ) {}
 
   async start(): Promise<void> {
+    if (isPipePath(this.socketPath)) {
+      // A pipe name is owned by whoever created it first: a taken name makes listen fail (EADDRINUSE), which refuses.
+      await this.listen();
+      if (this.disposed) this.dispose();
+      return;
+    }
     const dir = path.dirname(this.socketPath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stat = fs.statSync(dir);
@@ -266,7 +281,8 @@ export class ContextSocket {
 
   /** Probes the path, removes a dead socket file, listens and fixes the mode. Runs under the lock. */
   private async listen(): Promise<void> {
-    await this.clearStaleSocket();
+    const pipe = isPipePath(this.socketPath);
+    if (!pipe) await this.clearStaleSocket();
     if (this.disposed) return;
     const server = net.createServer((socket) => {
       const decoder = new FrameDecoder();
@@ -287,13 +303,14 @@ export class ContextSocket {
             deadline = setTimeout(() => socket.destroy(), this.options.frameDeadlineMs ?? FRAME_DEADLINE_MS);
           }
           for (const message of messages) {
-            // A peer that does not read its answers is cut off before its backlog grows past the cap.
-            if (socket.writableLength > MAX_OUTBOUND_BYTES) {
+            const response = handleMessage(message, this.provider, this.options.roots?.());
+            if (!response) continue;
+            const frame = encodeFrame(response);
+            if (socket.writableLength + frame.length > MAX_OUTBOUND_BYTES) {
               socket.destroy();
               return;
             }
-            const response = handleMessage(message, this.provider, this.options.roots?.());
-            if (response && !socket.write(encodeFrame(response))) {
+            if (!socket.write(frame)) {
               // Stop reading until the peer has taken what is queued; no data arrives, so the idle timer runs.
               if (!socket.isPaused()) {
                 socket.pause();
@@ -311,8 +328,10 @@ export class ContextSocket {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(this.socketPath, () => {
-        fs.chmodSync(this.socketPath, 0o600);
-        this.ino = fs.statSync(this.socketPath).ino;
+        if (!pipe) {
+          fs.chmodSync(this.socketPath, 0o600);
+          this.ino = fs.statSync(this.socketPath).ino;
+        }
         resolve();
       });
     });
@@ -361,7 +380,7 @@ export class ContextSocket {
 
 /** What the context socket needs from the editor: the collector's slice plus the open folders. */
 export type IpcEditorApi = Pick<EditorApi, "window" | "languages"> & {
-  workspace?: EditorApi["workspace"] & { workspaceFolders?: readonly { uri: { fsPath: string } }[] };
+  workspace?: EditorApi["workspace"];
 };
 
 /**
@@ -378,7 +397,7 @@ export function startContextSocket(
   const full = { ...api, workspace } as EditorApi;
   const socket = new ContextSocket(
     options.socketPath ?? defaultSocketPath(),
-    (root) => collectContext(full, root),
+    (root) => root === undefined ? null : collectContext(full, root, false),
     { ...options, roots: () => (workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath) },
   );
   context.subscriptions.push({ dispose: () => socket.dispose() });

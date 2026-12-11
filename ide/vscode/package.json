@@ -12,13 +12,15 @@
   "main": "./dist/extension.js",
   "activationEvents": [],
   "scripts": {
-    "build": "tsc -p .",
+    "build": "tsc -p . && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --external:./ipc --outfile=dist/extension.js && esbuild src/ipc.ts src/context.ts --platform=node --format=cjs --target=node20 --outdir=dist",
     "typecheck": "tsc --noEmit -p .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:ide-link": "node test/ide-link/run.cjs"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
     "@types/vscode": "1.96.0",
+    "esbuild": "0.28.2",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
   },
