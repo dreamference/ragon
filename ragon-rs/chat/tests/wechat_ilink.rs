@@ -577,8 +577,10 @@ async fn on_a_node_with_accounts_only_a_bound_identity_talks() {
 }
 
 async fn open_approval(rig: &mut Rig, task_id: u64, request_id: u64) -> String {
+    // Wait for a NEW turn: an earlier turn of the same test already satisfies "any turn started".
+    let before = rig.turn_starts().len();
     rig.poll(batch(&format!("t{task_id}"), vec![msg(task_id, USER, "do something", &format!("ctx-{task_id}"))])).await;
-    until("the thread", || !rig.turn_starts().is_empty()).await;
+    until("the thread", || rig.turn_starts().len() > before).await;
     rig.events.send(json!({ "id": request_id, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm -rf build", "reason": "clean", "cwd": "/w" } })).unwrap();
     until("the approval text", || rig.stand.sent_texts().iter().any(|t| t.contains("Reply YES or NO (code "))).await;
     let text = rig.stand.sent_texts().into_iter().find(|t| t.contains("Reply YES or NO (code ")).unwrap();
