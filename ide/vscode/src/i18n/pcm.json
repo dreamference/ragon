@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "context hunk no clear",
   "skipReasonModified": "dem don change am since dis turn",
   "skipReasonRefused": "dem refuse di path",
+  "skipGitInternals": "di path point to files wey .git dey use inside",
   "skipOutsideWorkspace": "e dey outside di workspace"
 }

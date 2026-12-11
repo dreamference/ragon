@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "khối ngữ cảnh (hunk) không rõ ràng",
   "skipReasonModified": "đã sửa đổi kể từ lượt này",
   "skipReasonRefused": "đường dẫn bị từ chối",
+  "skipGitInternals": "đường dẫn trỏ đến các tệp nội bộ của .git",
   "skipOutsideWorkspace": "nằm ngoài không gian làm việc"
 }

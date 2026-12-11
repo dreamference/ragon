@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "неоднозначный контекстный блок изменений",
   "skipReasonModified": "изменён после этого хода",
   "skipReasonRefused": "отклонённый путь",
+  "skipGitInternals": "путь указывает на внутренние файлы .git",
   "skipOutsideWorkspace": "вне рабочей области"
 }

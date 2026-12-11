@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "guntun mahallin (hunk) mai rikitarwa",
   "skipReasonModified": "an canza tun wannan juyi",
   "skipReasonRefused": "hanyar da aka ƙi",
+  "skipGitInternals": "hanyar tana nuni zuwa fayilolin cikin .git",
   "skipOutsideWorkspace": "a wajen wurin aiki"
 }

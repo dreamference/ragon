@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "अस्पष्ट संदर्भ डिफ ब्लॉक",
   "skipReasonModified": "या फेरीनंतर बदलले",
   "skipReasonRefused": "नाकारलेला मार्ग",
+  "skipGitInternals": "हा मार्ग .git च्या अंतर्गत फायलींकडे निर्देश करतो",
   "skipOutsideWorkspace": "वर्कस्पेसच्या बाहेर"
 }

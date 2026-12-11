@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "blok konteks ambigu",
   "skipReasonModified": "diubah sejak giliran ini",
   "skipReasonRefused": "path ditolak",
+  "skipGitInternals": "jalur mengarah ke berkas internal .git",
   "skipOutsideWorkspace": "di luar ruang kerja"
 }

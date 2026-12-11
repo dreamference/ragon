@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "مبہم سیاق و سباق والا ٹکڑا",
   "skipReasonModified": "اس باری کے بعد تبدیل کیا گیا",
   "skipReasonRefused": "مسترد شدہ پاتھ",
+  "skipGitInternals": "یہ راستہ .git کی اندرونی فائلوں کی طرف جاتا ہے",
   "skipOutsideWorkspace": "پروجیکٹ کے دائرے سے باہر"
 }

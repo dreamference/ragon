@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "kipande cha muktadha (hunk) kisichoeleweka",
   "skipReasonModified": "kimebadilishwa tangu zamu hii",
   "skipReasonRefused": "njia iliyokataliwa",
+  "skipGitInternals": "njia inaelekeza kwenye faili za ndani za .git",
   "skipOutsideWorkspace": "nje ya eneo la kazi"
 }

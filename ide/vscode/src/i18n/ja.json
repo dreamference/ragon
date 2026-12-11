@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "差分ブロックの一致が曖昧です",
   "skipReasonModified": "このやり取り以降に変更されました",
   "skipReasonRefused": "拒否されたパス",
+  "skipGitInternals": "パスが .git の内部ファイルを指しています",
   "skipOutsideWorkspace": "ワークスペースの外"
 }

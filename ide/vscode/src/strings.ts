@@ -65,6 +65,7 @@ export const STRINGS = {
   skipReasonAmbiguous: "ambiguous context hunk",
   skipReasonModified: "modified since this turn",
   skipReasonRefused: "refused path",
+  skipGitInternals: "path targets .git internals",
   skipOutsideWorkspace: "outside workspace",
 } as const;
 
@@ -94,7 +95,7 @@ function classifyUndoSkip(reason: string | undefined): UndoSkipCategory {
 /** The operational messages of one language, with their placeholders filled: the same calls the English-only block had. */
 export function messagesOf(text: Strings) {
   const refusal = (reason: string | undefined): string =>
-    reason === undefined || reason === "path is outside the workspace" ? text.skipOutsideWorkspace : reason;
+    reason === "path targets .git internals" ? text.skipGitInternals : text.skipOutsideWorkspace;
   const reasonText = (reason: string | undefined): string => {
     switch (classifyUndoSkip(reason)) {
       case "dirty": return text.skipReasonDirty;

@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "mehrdeutiger Kontext-Diff-Block",
   "skipReasonModified": "seit diesem Durchgang geändert",
   "skipReasonRefused": "abgelehnter Pfad",
+  "skipGitInternals": "der Pfad verweist auf interne Dateien von .git",
   "skipOutsideWorkspace": "außerhalb des Arbeitsbereichs"
 }

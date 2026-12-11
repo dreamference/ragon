@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "bloco de contexto reverso ambíguo",
   "skipReasonModified": "modificado desde esta rodada",
   "skipReasonRefused": "caminho recusado",
+  "skipGitInternals": "o caminho aponta para arquivos internos de .git",
   "skipOutsideWorkspace": "fora do espaço de trabalho"
 }

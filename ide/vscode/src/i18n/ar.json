@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "كتلة سياق ملتبسة",
   "skipReasonModified": "عُدّل منذ هذا الدور",
   "skipReasonRefused": "مسار مرفوض",
+  "skipGitInternals": "يشير المسار إلى ملفات .git الداخلية",
   "skipOutsideWorkspace": "خارج مساحة العمل"
 }

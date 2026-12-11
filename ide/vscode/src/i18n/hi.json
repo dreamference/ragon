@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "अस्पष्ट डिफ़ खंड",
   "skipReasonModified": "इस बारी के बाद संशोधित",
   "skipReasonRefused": "अस्वीकृत पथ",
+  "skipGitInternals": "पथ .git की आंतरिक फ़ाइलों की ओर जाता है",
   "skipOutsideWorkspace": "वर्कस्पेस के बाहर"
 }

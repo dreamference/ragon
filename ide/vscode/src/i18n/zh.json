@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "上下文差异块不明确",
   "skipReasonModified": "本轮之后已修改",
   "skipReasonRefused": "路径被拒绝",
+  "skipGitInternals": "路径指向 .git 的内部文件",
   "skipOutsideWorkspace": "工作区之外"
 }

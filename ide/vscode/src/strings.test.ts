@@ -130,6 +130,20 @@ test("english messages read as the English-only block did", () => {
   );
 });
 
+test("Portuguese localizes a .git refusal on its own, among refusals, and among mixed skips", () => {
+  const { undoSkippedNote } = messagesFor("pt-br");
+  const git = { path: "a.ts", reason: "path targets .git internals" };
+  expect(undoSkippedNote([git])).toBe(
+    "a.ts foi ignorado porque seu caminho foi recusado (o caminho aponta para arquivos internos de .git).",
+  );
+  expect(undoSkippedNote([git, { path: "b.ts", reason: "path is outside the workspace" }])).toBe(
+    "a.ts (o caminho aponta para arquivos internos de .git), b.ts (fora do espaço de trabalho) foram ignorados porque seus caminhos foram recusados.",
+  );
+  expect(undoSkippedNote([git, { path: "b.ts", reason: "file has unsaved editor edits" }])).toBe(
+    "a.ts (o caminho aponta para arquivos internos de .git), b.ts (tem edições não salvas no editor) foram ignorados.",
+  );
+});
+
 test("every language fills every placeholder of every message and keeps the setting name", () => {
   for (const code of LANGUAGES) {
     const m = messagesFor(code);

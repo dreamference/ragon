@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "belirsiz bağlam bloğu (hunk)",
   "skipReasonModified": "bu turdan sonra değiştirildi",
   "skipReasonRefused": "reddedilen yol",
+  "skipGitInternals": "yol .git dizininin iç dosyalarını gösteriyor",
   "skipOutsideWorkspace": "çalışma alanının dışında"
 }

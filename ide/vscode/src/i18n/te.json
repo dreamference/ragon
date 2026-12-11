@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "అస్పష్టమైన కాంటెక్స్ట్ హంక్ (hunk)",
   "skipReasonModified": "ఈ టర్న్ నుండి మార్పు చేయబడింది",
   "skipReasonRefused": "తిరస్కరించబడిన మార్గం",
+  "skipGitInternals": "ఈ మార్గం .git అంతర్గత ఫైళ్లను సూచిస్తుంది",
   "skipOutsideWorkspace": "వర్క్‌స్పేస్ వెలుపల"
 }

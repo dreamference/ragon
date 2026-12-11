@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "অস্পষ্ট প্রেক্ষাপট ব্লক",
   "skipReasonModified": "এই পর্বের পর পরিবর্তিত হয়েছে",
   "skipReasonRefused": "প্রত্যাখ্যাত পাথ",
+  "skipGitInternals": "পথটি .git-এর অভ্যন্তরীণ ফাইল নির্দেশ করে",
   "skipOutsideWorkspace": "ওয়ার্কস্পেসের বাইরে"
 }

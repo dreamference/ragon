@@ -42,5 +42,6 @@
   "skipReasonAmbiguous": "ambiguous context hunk",
   "skipReasonModified": "modified since this turn",
   "skipReasonRefused": "refused path",
+  "skipGitInternals": "path targets .git internals",
   "skipOutsideWorkspace": "outside workspace"
 }
