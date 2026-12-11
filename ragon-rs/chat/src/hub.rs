@@ -102,15 +102,25 @@ pub fn adapter_of(chat: &str) -> &str {
     chat.split(':').next().unwrap_or_default()
 }
 
-/// Whether `adapter`'s messenger carries the conversation off this machine (Telegram, Discord): it
+/// Whether `adapter`'s messenger carries the conversation off this machine (Telegram, Discord, WeChat): it
 /// is paused at `/airgapped on`, and typed text there is refused while a repository is current.
 pub fn off_node(adapter: &str) -> bool {
-    matches!(adapter, "telegram" | "discord")
+    matches!(adapter, "telegram" | "discord" | "wechat")
+}
+
+/// Whether the bridge's own pushes (Night Shift's morning report, automation reports, sync notices)
+/// may go to this messenger. WeChat's iLink only replies to a message (spec §6.2): no push.
+pub fn pushable(adapter: &str) -> bool {
+    adapter != "wechat"
 }
 
 /// An off-node messenger's name, as its user knows it.
 fn messenger_name(adapter: &str) -> &'static str {
-    if adapter == "discord" { "Discord" } else { "Telegram" }
+    match adapter {
+        "discord" => "Discord",
+        "wechat" => "WeChat",
+        _ => "Telegram",
+    }
 }
 
 /// The one line an off-node messenger gets at `/airgapped on` instead of an answer.
@@ -1430,7 +1440,8 @@ impl Hub {
     /// when the user says so (MOONSHOT §3.7). Never at `/airgapped on`; never the user's own
     /// uploads; one too large for the messenger is named and kept.
     async fn offer_files(&mut self, chat: &str, thread: &str, since_ms: u64, answer: &str) {
-        if self.airgapped {
+        // Files out of WeChat are KW5: none is offered until then.
+        if self.airgapped || adapter_of(chat) == "wechat" {
             return;
         }
         let Ok(files) = self.agent_for(chat).made_files(thread, since_ms.saturating_sub(1_000)).await else { return };
@@ -1645,6 +1656,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.night_report_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| pushable(adapter_of(key)))
                 .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
@@ -1691,6 +1703,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.automation_report_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| pushable(adapter_of(key)))
                 .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
@@ -1736,6 +1749,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.sync_notices_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| pushable(adapter_of(key)))
                 .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
@@ -2465,7 +2479,8 @@ mod tests {
         assert_eq!(adapter_of("telegram:5/7"), "telegram");
         assert_eq!(adapter_of("matrix:!room:server"), "matrix");
         assert_eq!(adapter_of("bare"), "bare");
-        assert!(off_node("telegram") && off_node("discord"));
+        assert!(off_node("telegram") && off_node("discord") && off_node("wechat"));
+        assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat"));
         assert!(!off_node("matrix") && !off_node("signal") && !off_node(""));
         assert!(airgap_pause("discord").contains("so Discord is paused"));
         assert!(airgap_pause("telegram").contains("so Telegram is paused"));

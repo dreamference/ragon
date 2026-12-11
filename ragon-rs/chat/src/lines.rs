@@ -43,6 +43,10 @@ pub enum Line<'a> {
     VersionRefused,
     /// Anything else that went wrong.
     Failed,
+    /// The adapter takes text only (files and images are KW5).
+    TextOnly,
+    /// An approval with more than two options: pick one by number.
+    PickNumber { request: &'a str, code: &'a str },
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -109,5 +113,11 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::Failed, En) => "Something went wrong; please try again.".into(),
         (Line::Failed, Ko) => "문제가 발생했습니다. 다시 시도해 주세요.".into(),
         (Line::Failed, Zh) => "出错了,请重试。".into(),
+        (Line::TextOnly, En) => "Only text messages work in this chat for now.".into(),
+        (Line::TextOnly, Ko) => "지금은 이 대화에서 텍스트 메시지만 사용할 수 있습니다.".into(),
+        (Line::TextOnly, Zh) => "目前此对话只支持文字消息。".into(),
+        (Line::PickNumber { request, code }, En) => format!("{request}\nReply with the number of your choice (code {code})"),
+        (Line::PickNumber { request, code }, Ko) => format!("{request}\n선택한 번호로 답하세요 (코드 {code})"),
+        (Line::PickNumber { request, code }, Zh) => format!("{request}\n请回复所选项的编号 (代码 {code})"),
     }
 }

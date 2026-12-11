@@ -8,6 +8,7 @@
 //!   paired Discord user ids with their DM channels (specs/DREAMFERENCE_RAGON_DISCORD.md §5);
 //! - `discord-state.json`: the Gateway session to resume, and the identifies of the last day;
 //! - `discord/pairing/`: pending Discord pairing codes, apart from Telegram's;
+//! - `wechat.json`, `wechat-state.json`: WeChat's iLink binding with the consent, and its poll state;
 //! - `threads.json`: which thread each chat is on, and its recent threads;
 //! - `pairing/`: pending Telegram pairing codes, under their SHA-256 (the web crate's functions).
 //!
@@ -31,6 +32,55 @@ pub fn chat_dir(codex_home: &Path) -> PathBuf {
 
 fn read_json(path: &Path) -> Value {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
+}
+
+/// Open one regular settings file without following its final symlink. Limit the
+/// read itself so a growing file cannot outrun a prior metadata check.
+pub(crate) fn read_settings(path: &Path) -> std::io::Result<Value> {
+    use std::io::{Error, ErrorKind, Read};
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidData, "expected a regular settings file"));
+    }
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Error::new(ErrorKind::InvalidData, "settings file exceeds its limit"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Serialize opt-out, recipient removal and completion of an in-flight pairing.
+pub(crate) fn messenger_lock(dir: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir)?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join("wechat.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Publish the completed private file in the same directory.
+pub(crate) fn save_settings(path: &Path, value: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    private_dir(dir)?;
+    let bytes = serde_json::to_vec_pretty(value)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file exceeds its limit"));
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    staged.write_all(&bytes)?;
+    staged.persist(path)?;
+    Ok(())
 }
 
 pub fn now_secs() -> u64 {
@@ -82,6 +132,114 @@ impl TelegramConfig {
 
     pub fn new(token: String) -> TelegramConfig {
         TelegramConfig { token, consented: now_secs(), users: Vec::new() }
+    }
+}
+
+/// One lock for `wechat-state.json` in this process (see `WechatState::update`).
+static WECHAT_STATE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `wechat.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §6.1), 0600: what iLink's
+/// binding returned, and the consent. `"enabled": true` is what the egress audit's declared
+/// exception keys on; `ragon chat wechat off` deletes the file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WechatConfig {
+    pub bot_token: String,
+    pub ilink_bot_id: String,
+    /// The API root iLink returned; always an `https://` Tencent name (`wechat_ilink::api_root`).
+    pub baseurl: String,
+    /// The `ilink_user_id` of the person who scanned the code.
+    pub binder: String,
+    /// When the user typed `yes` to the consent (seconds since the epoch).
+    pub consented: u64,
+    /// Paired `ilink_user_id`s (the binder, at setup).
+    pub users: Vec<String>,
+}
+
+impl WechatConfig {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wechat.json")
+    }
+
+    /// The configuration, when WeChat is set up. Fails closed: no consent time, no token, no
+    /// binder, or a base URL outside Tencent's names is "not set up".
+    pub fn load(dir: &Path) -> Option<WechatConfig> {
+        Self::load_unchecked(dir).filter(|config| crate::wechat_ilink::api_root(&config.baseurl).as_deref() == Some(config.baseurl.as_str()))
+    }
+
+    /// The same without the base URL check: for a running poller, whose client was built from a
+    /// checked `load` and which only asks whether WeChat is still on and who is paired (tests build
+    /// it against a loopback stand-in).
+    pub fn load_unchecked(dir: &Path) -> Option<WechatConfig> {
+        let value = read_settings(&Self::path(dir)).ok()?;
+        let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let config = WechatConfig {
+            bot_token: text("bot_token")?,
+            ilink_bot_id: text("ilink_bot_id")?,
+            baseurl: text("baseurl")?,
+            binder: text("ilink_user_id")?,
+            consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
+            users: value.get("users").and_then(Value::as_array).map(|users| users.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+        };
+        (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let text = json!({
+            "enabled": true,
+            "bot_token": self.bot_token,
+            "ilink_bot_id": self.ilink_bot_id,
+            "baseurl": self.baseurl,
+            "ilink_user_id": self.binder,
+            "consented": self.consented,
+            "users": self.users,
+        });
+        save_settings(&Self::path(dir), &text)
+    }
+}
+
+/// `wechat-state.json`: the long poll's cursor, when the one-hour pause (`errcode -14`) ends, and
+/// whether the server refused this client version, for `ragon chat status`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WechatState {
+    pub cursor: String,
+    pub paused_until: u64,
+    pub version_refused: bool,
+}
+
+impl WechatState {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wechat-state.json")
+    }
+
+    pub fn load(dir: &Path) -> WechatState {
+        let value = match read_settings(&Self::path(dir)) {
+            Ok(value) if value.is_object() => value,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            _ => return Self { paused_until: u64::MAX, ..Default::default() },
+        };
+        WechatState {
+            cursor: value.get("cursor").and_then(Value::as_str).unwrap_or_default().to_string(),
+            paused_until: value.get("paused_until").and_then(Value::as_u64).unwrap_or(0),
+            version_refused: value.get("version_refused") == Some(&Value::Bool(true)),
+        }
+    }
+
+    /// Changes the state under this process's lock, on what the file holds now: the poller, the
+    /// renderer and `ragon chat status` all touch it, and a snapshot taken before a 35-second
+    /// poll must not undo what another writer saved meanwhile.
+    pub fn update(dir: &Path, change: impl FnOnce(&mut WechatState)) {
+        let _guard = WECHAT_STATE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = Self::load(dir);
+        let before = state.clone();
+        change(&mut state);
+        if state != before {
+            state.save(dir);
+        }
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let text = json!({ "cursor": self.cursor, "paused_until": self.paused_until, "version_refused": self.version_refused });
+        let _ = save_settings(&Self::path(dir), &text);
     }
 }
 
