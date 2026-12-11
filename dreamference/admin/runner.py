@@ -336,6 +336,7 @@ _SIDECAR_SECRET_PREFIXES: Final[tuple[str, ...]] = (
 )
 NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     {
+        *GROUP_COMMANDS,
         "host.root-helper.install",
         "host.root-helper.remove",
         "admin.key.list",
