@@ -1033,3 +1033,22 @@ async fn a_tool_call_on_a_groups_thread_is_never_asked_of_the_group_and_no_group
     settle().await;
     assert!(web_writes(&rig).is_empty(), "a group answer produced a write: {:?}", web_writes(&rig));
 }
+
+#[tokio::test]
+async fn a_flood_of_unknown_groups_does_not_grow_the_groups_file_without_bound() {
+    // Red-team F4: every unknown group the bot is added to used to be remembered forever and the
+    // whole file rewritten for each one; and a full file refused the owner's own `group allow`.
+    let mut rig = rig("unknown-flood", false);
+    for i in 0..3000 {
+        rig.hub.on_inbound(Inbound::Group { chat: format!("telegram:-9{i:06}"), sender: "5".into(), tagged: true, text: "hi".into() }).await;
+    }
+    let size = std::fs::metadata(rig.dir.join("groups.json")).unwrap().len();
+    assert!(size < 16 * 1024, "groups.json grew to {size} bytes from 3000 unknown groups");
+    let lines = rig.shown().into_iter().filter(|o| matches!(o, Outbound::Notice { .. })).count();
+    assert_eq!(lines, ragon_chat::groups::TOLD_MAX, "only the first TOLD_MAX unknown groups are told");
+    assert!(rig.requests.lock().unwrap().is_empty(), "nothing reaches the agent");
+    // The owner can still allow a group, and its tag is answered afterwards.
+    assert!(Groups::apply(&rig.dir, &ragon_chat::groups::Change::Allow { chat: "telegram:-100", name: "Mine" }).unwrap());
+    assert!(Groups::load(&rig.dir).is_allowed("telegram:-100"));
+}
+

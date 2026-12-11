@@ -85,6 +85,12 @@ pub struct Groups {
 
 const MAX_STORE_BYTES: usize = 1 << 20;
 
+/// How many unknown groups are remembered as told (red-team F4). The list lives in the owner's policy
+/// file, so a stranger who tags the bot in thousands of groups must not grow it or make the hub
+/// rewrite and sync the file for each one: past this many the bot stays silent in a new unknown group
+/// and writes nothing, and the owner's changes (`group allow`) still fit and still work.
+pub const TOLD_MAX: usize = 256;
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PendingAudit {
@@ -211,6 +217,10 @@ impl Groups {
         // Older files could list these messengers despite their one-to-one-only delivery.
         groups.allowed.retain(|chat, _| has_group_delivery(chat));
         groups.told.retain(|chat| has_group_delivery(chat));
+        // A file an older build let grow is cut back, so the owner's changes always fit.
+        if groups.told.len() > TOLD_MAX {
+            groups.told = groups.told.iter().take(TOLD_MAX).cloned().collect();
+        }
         if groups.allowed.iter().any(|(chat, group)| {
             !valid_chat(chat) || !valid_name(&group.name) || group.folder.as_deref().is_some_and(|p| !valid_folder(p)) || group.thread.as_deref().is_some_and(|id| !valid_id(id) || group.folder.is_none()) || group.members.iter().any(|id| !valid_id(id))
         }) || groups.told.iter().any(|chat| !valid_chat(chat) || groups.allowed.contains_key(chat))
@@ -373,9 +383,11 @@ impl Groups {
         }
     }
 
-    /// Notes that an unknown group was told the owner's step; true the first time only (GR-1).
+    /// Notes that an unknown group was told the owner's step; true the first time only (GR-1), and
+    /// never once `TOLD_MAX` groups are remembered: a flood of groups costs one line each up to that
+    /// number and nothing after it (F4).
     pub fn mark_told(&mut self, chat: &str) -> bool {
-        valid_chat(chat) && !self.is_allowed(chat) && self.told.insert(chat.to_string())
+        valid_chat(chat) && !self.is_allowed(chat) && self.told.len() < TOLD_MAX && self.told.insert(chat.to_string())
     }
 }
 
@@ -744,6 +756,53 @@ mod tests {
         assert!(groups.told.contains("matrix:!b"));
         let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_flood_of_unknown_groups_grows_the_store_to_a_bound_and_stops_rewriting_it() {
+        let dir = scratch("flood");
+        let told = (0..TOLD_MAX + 300).filter(|n| Groups::tell_unknown(&dir, &format!("matrix:!flood{n}"))).count();
+        assert_eq!(told, TOLD_MAX, "one line per unknown group up to the bound, then silence");
+        let before = (std::fs::read(path(&dir)).unwrap(), std::fs::metadata(path(&dir)).unwrap().modified().unwrap());
+        assert!(before.0.len() < 32 * 1024, "{} bytes", before.0.len());
+        for n in 0..50 {
+            assert!(!Groups::tell_unknown(&dir, &format!("matrix:!later{n}")));
+        }
+        let after = (std::fs::read(path(&dir)).unwrap(), std::fs::metadata(path(&dir)).unwrap().modified().unwrap());
+        assert!(before == after, "a full list is not rewritten per message");
+        assert_eq!(Groups::load(&dir).told.len(), TOLD_MAX);
+        // A group already told stays told, and a bounded list never un-tells it.
+        assert!(!Groups::tell_unknown(&dir, "matrix:!flood0"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_owner_can_still_allow_and_name_after_a_flood() {
+        let dir = scratch("allow-after-flood");
+        for n in 0..TOLD_MAX + 300 {
+            Groups::tell_unknown(&dir, &format!("matrix:!flood{n}"));
+        }
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!mine", name: "Mine" }).unwrap(), "allow works with a full list");
+        assert!(Groups::apply(&dir, &Change::AddMember { chat: "matrix:!mine", user: "7" }).unwrap());
+        // An allowed group that had been told leaves the list, so its slot is free again.
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!flood1", name: "Told" }).unwrap());
+        assert!(Groups::tell_unknown(&dir, "matrix:!after-allow"), "the slot of the allowed group is free");
+        let groups = Groups::load(&dir);
+        assert!(groups.is_allowed("matrix:!mine") && groups.is_allowed("matrix:!flood1"));
+        assert_eq!(groups.role("matrix:!mine", "7", false), Role::Member);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_store_an_older_build_let_fill_is_cut_back_and_the_owner_can_still_allow() {
+        let dir = scratch("legacy-flood");
+        std::fs::create_dir_all(&dir).unwrap();
+        let told: Vec<String> = (0..3000).map(|n| format!("matrix:!old{n}")).collect();
+        std::fs::write(path(&dir), serde_json::to_vec(&json!({ "allowed": {}, "told": told })).unwrap()).unwrap();
+        assert_eq!(Groups::load(&dir).told.len(), TOLD_MAX);
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!mine", name: "Mine" }).unwrap());
+        assert!(std::fs::read(path(&dir)).unwrap().len() < 32 * 1024, "the owner's write cut the list back");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
