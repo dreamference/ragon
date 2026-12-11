@@ -85,7 +85,7 @@ fn invalid_store() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid group store or audit record")
 }
 
-fn private_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+pub(crate) fn private_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
