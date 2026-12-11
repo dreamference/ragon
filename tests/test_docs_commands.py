@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.vllm_server.model_gate_compat import SANITIZED_PATHS
 
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 COMMAND: Final[re.Pattern[str]] = re.compile(
@@ -71,3 +72,16 @@ def test_the_wechat_addon_page_opens_with_the_warning_and_is_linked_after_the_of
     overview = (ROOT / "docs" / "apps" / "messengers" / "overview.md").read_text()
     assert overview.index("| **Discord** |") < overview.index("messengers-wechat-addon.md")
     assert "messengers-wechat-addon.md" in (ROOT / "mkdocs.yml").read_text()
+
+
+def test_wechat_addon_posts_to_the_authenticated_model_gate() -> None:
+    """The documented URL must use the account API base and a model-gate route."""
+    page = (ROOT / "docs" / "messengers-wechat-addon.md").read_text()
+    accounts = (ROOT / "docs" / "nodes" / "accounts.md").read_text()
+    base = re.search(r"^export OPENAI_BASE_URL=(.+)$", accounts, re.MULTILINE)
+    assert base
+    url = re.search(r"`POST (https://[^`]+)`", page)
+    assert url and url[1] == base[1] + "/chat/completions"
+    assert "/" + url[1].split("/", 3)[-1] in SANITIZED_PATHS
+    assert "model gate" in page and "Authorization: Bearer" in page
+    assert "ragon web" not in page

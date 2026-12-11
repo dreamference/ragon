@@ -882,9 +882,13 @@ def test_the_chat_bridge_is_named_with_discord_set_up(monkeypatch, tmp_path):
 
 def test_kakao_wechat_wecom_are_declared_only_when_on(monkeypatch, tmp_path):
     _fake_units(monkeypatch, {"ragon-chat.service"})
-    _chat_files(monkeypatch, tmp_path / "off", {"telegram.json": {}, "wechat.json": {"enabled": False}})
+    _chat_files(
+        monkeypatch, tmp_path / "off", {"telegram.json": {}, "wechat.json": {"enabled": False}}
+    )
     assert EgressAudit.declared_exceptions() == [], "none by default"
-    _chat_files(monkeypatch, tmp_path / "wechat", {"wechat.json": {"enabled": True, "token": "s3cret"}})
+    _chat_files(
+        monkeypatch, tmp_path / "wechat", {"wechat.json": {"enabled": True, "token": "s3cret"}}
+    )
     lines = EgressAudit.declared_exceptions()
     assert len(lines) == 1 and lines[0].startswith("WeChat (Tencent iLink reads the messages)")
     assert "s3cret" not in lines[0]
