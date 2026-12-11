@@ -999,7 +999,10 @@ class EgressAudit:
                 "`ragon chat discord off` or `ragon chat stop` turns it off."
             )
         for config_file, line in KAKAO_WECHAT_EXCEPTIONS:
-            if cls._unit_enabled(CHAT_UNIT, user=True) and cls._chat_file(config_file).get("enabled") is True:
+            if (
+                cls._unit_enabled(CHAT_UNIT, user=True)
+                and cls._chat_file(config_file).get("enabled") is True
+            ):
                 lines.append(line)
         if cls._unit_enabled(MATRIX_PROXY_UNIT, user=True):
             push = bool(cls._chat_file("matrix-admin.json").get("push"))
