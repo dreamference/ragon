@@ -212,6 +212,14 @@ def test_the_last_matching_code_owners_line_wins(path: str, teams: set[str]):
     assert as_team.TeamRegistry().owning_teams(path) == teams
 
 
+@pytest.mark.parametrize(
+    "name", ["MessageLogPage.tsx", "messageLog.ts", "messageLog.test.ts", "messageLogText.ts"]
+)
+def test_message_log_page_files_have_explicit_desktop_ownership(name: str):
+    rules = dict(as_team.TeamRegistry().code_owners.rules)
+    assert rules.get(f"/desktop/ui/src/admin/pages/messageLog/{name}") == ("@dreamference/desktop",)
+
+
 def test_every_tracked_path_has_an_owner_of_its_own_or_from_its_folder():
     """R20: a new file inherits its folder's owner; only a folder with no owner fails."""
     owners = as_team.TeamRegistry().code_owners

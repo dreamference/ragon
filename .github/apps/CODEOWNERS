@@ -176,6 +176,8 @@
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
+/ragon-rs/web/src/message_log_files.rs            @dreamference/web
+/ragon-rs/web/src/admin/message_log.rs            @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
@@ -407,6 +409,10 @@
 /tests/test_admin_backups.py                      @dreamference/security @dreamference/web
 /dreamference/admin/accounts.py                   @dreamference/nodes @dreamference/security @dreamference/web
 /tests/test_admin_accounts.py                     @dreamference/nodes @dreamference/security @dreamference/web
+/desktop/ui/src/admin/pages/messageLog/MessageLogPage.tsx     @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/messageLog.ts          @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/messageLog.test.ts     @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/messageLogText.ts      @dreamference/desktop
 /desktop/ui/src/admin/pages/accounts/             @dreamference/desktop
 /desktop/ui/src/admin/pages/developer/            @dreamference/desktop
 /desktop/ui/src/admin/pages/forge/                @dreamference/desktop

@@ -14,6 +14,7 @@
 //! user's own HTTPS front, never through Telegram (telegram_app.rs).
 
 pub mod admin;
+pub mod message_log_files;
 pub mod anonymity;
 pub mod app_server;
 pub mod ask;

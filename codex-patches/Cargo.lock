@@ -10481,6 +10481,7 @@ dependencies = [
  "rand 0.9.3",
  "rcgen",
  "regex",
+ "rustix 1.1.4",
  "rustls",
  "serde",
  "serde_json",
@@ -10490,6 +10491,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml 0.9.11+spec-1.1.0",
  "tower",
+ "winapi-util",
 ]
 
 [[package]]
