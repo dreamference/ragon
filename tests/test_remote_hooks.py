@@ -628,3 +628,46 @@ def test_overflowing_dns_response_fails_before_changes(monkeypatch):
     stream = Stream(b" " * (limit + 1) + b'{"result":[{"id":"zone"}]}')
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: stream)
     assert HooksCertificate._cloudflare("GET", "/zones?name=example.test")[0] == 0
+
+
+# -- KW6-R5: a setup rerun keeps an on hooks name -----------------------------------------------------
+
+
+def test_a_setup_rerun_on_the_same_box_carries_the_hooks_name_and_another_box_does_not():
+    old = {"dns_name": BOX, "hooks_name": HOOKS, "public_certificate": True, "relay_name": RELAY}
+    assert RemoteAccess._carried(old, BOX)["hooks_name"] == HOOKS
+    assert RemoteAccess._carried(old, BOX)["relay_name"] == RELAY
+    assert "hooks_name" not in RemoteAccess._carried(old, "other.example.org")
+    assert RemoteAccess._carried(None, BOX) == {}
+    assert RemoteAccess._carried({"dns_name": BOX}, BOX) == {}
+
+
+def test_reopen_gives_the_redeployed_box_and_tunnel_the_hooks_rule_again(world):
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    world.uploads.clear()
+    assert RemoteHooks.reopen(_record()) is True
+    assert world.events == ["box:upload", "box:script", "tunnel:hooks"]
+    assert HOOKS in world.uploads[-1]["haproxy.cfg"].decode()
+    # --box-only starts nothing on the node: the box only.
+    world.events.clear()
+    assert RemoteHooks.reopen(_record(), tunnel=False) is True
+    assert world.events == ["box:upload", "box:script"]
+
+
+def test_reopen_with_no_name_on_changes_nothing_and_a_refusing_box_leaves_it_closed(world, capsys):
+    assert RemoteHooks.reopen(_record()) is True and world.events == []
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    world.fail.add("box")
+    assert RemoteHooks.reopen(_record()) is False
+    assert "tunnel:hooks" not in world.events, "the tunnel's second port is not opened without the box's rule"
+    assert "stays closed" in capsys.readouterr().out
+
+
+def test_the_setup_stage_reopens_only_for_a_recorded_name(world):
+    assert RemoteAccess._stage_hooks({}) is True and world.events == []
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    assert RemoteAccess._stage_hooks({}) is True
+    assert world.events == ["box:upload", "box:script", "tunnel:hooks"]
