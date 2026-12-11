@@ -1,3 +1,6 @@
+import org.jetbrains.intellij.platform.gradle.tasks.SignPluginTask
+import org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginSignatureTask
+
 plugins {
     kotlin("jvm")
     id("org.jetbrains.intellij.platform")
@@ -52,7 +55,15 @@ intellijPlatform {
 
 // The marketplace upload is `scripts/jetbrains_package.py publish` (a dry run unless --upload), not the Gradle
 // `publishPlugin` task: one script is what the unit tests, the workflow and an owner's laptop all run.
-tasks.matching { it.name == "signPlugin" }.configureEach {
-    onlyIf { providers.environmentVariable("JETBRAINS_PRIVATE_KEY").isPresent }
+val signArchive = tasks.named<SignPluginTask>("signPlugin") {
+    onlyIf {
+        listOf(certificateChain, privateKey, password).all { !it.orNull.isNullOrBlank() }
+    }
+    if (providers.gradleProperty("releaseSigning").isPresent) {
+        archiveFile.set(rootProject.layout.projectDirectory.file("../../release-input/plugin.zip"))
+    }
 }
 
+tasks.named<VerifyPluginSignatureTask>("verifyPluginSignature") {
+    inputArchiveFile.set(signArchive.flatMap { it.signedArchiveFile })
+}
