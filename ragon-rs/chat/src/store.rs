@@ -8,6 +8,8 @@
 //!   paired Discord user ids with their DM channels (specs/DREAMFERENCE_RAGON_DISCORD.md §5);
 //! - `discord-state.json`: the Gateway session to resume, and the identifies of the last day;
 //! - `discord/pairing/`: pending Discord pairing codes, apart from Telegram's;
+//! - `wechat.json`, `wechat-state.json`: WeChat's iLink binding with the consent, and its poll state;
+//! - `wecom.json`, `wecom-state.json`: WeCom's bot id and secret with the consent, the paired members and the allowed groups, and the connection's status;
 //! - `threads.json`: which thread each chat is on, and its recent threads;
 //! - `pairing/`: pending Telegram pairing codes, under their SHA-256 (the web crate's functions).
 //!
@@ -82,6 +84,194 @@ impl TelegramConfig {
 
     pub fn new(token: String) -> TelegramConfig {
         TelegramConfig { token, consented: now_secs(), users: Vec::new() }
+    }
+}
+
+/// One lock for `wechat-state.json` in this process (see `WechatState::update`).
+static WECHAT_STATE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `wechat.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §6.1), 0600: what iLink's
+/// binding returned, and the consent. `"enabled": true` is what the egress audit's declared
+/// exception keys on; `ragon chat wechat off` deletes the file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WechatConfig {
+    pub bot_token: String,
+    pub ilink_bot_id: String,
+    /// The API root iLink returned; always an `https://` Tencent name (`wechat_ilink::api_root`).
+    pub baseurl: String,
+    /// The `ilink_user_id` of the person who scanned the code.
+    pub binder: String,
+    /// When the user typed `yes` to the consent (seconds since the epoch).
+    pub consented: u64,
+    /// Paired `ilink_user_id`s (the binder, at setup).
+    pub users: Vec<String>,
+}
+
+impl WechatConfig {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wechat.json")
+    }
+
+    /// The configuration, when WeChat is set up. Fails closed: no consent time, no token, no
+    /// binder, or a base URL outside Tencent's names is "not set up".
+    pub fn load(dir: &Path) -> Option<WechatConfig> {
+        Self::load_unchecked(dir).filter(|config| crate::wechat_ilink::api_root(&config.baseurl).as_deref() == Some(config.baseurl.as_str()))
+    }
+
+    /// The same without the base URL check: for a running poller, whose client was built from a
+    /// checked `load` and which only asks whether WeChat is still on and who is paired (tests build
+    /// it against a loopback stand-in).
+    pub fn load_unchecked(dir: &Path) -> Option<WechatConfig> {
+        let value = read_json(&Self::path(dir));
+        let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let config = WechatConfig {
+            bot_token: text("bot_token")?,
+            ilink_bot_id: text("ilink_bot_id")?,
+            baseurl: text("baseurl")?,
+            binder: text("ilink_user_id")?,
+            consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
+            users: value.get("users").and_then(Value::as_array).map(|users| users.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+        };
+        (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let text = json!({
+            "enabled": true,
+            "bot_token": self.bot_token,
+            "ilink_bot_id": self.ilink_bot_id,
+            "baseurl": self.baseurl,
+            "ilink_user_id": self.binder,
+            "consented": self.consented,
+            "users": self.users,
+        });
+        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+    }
+}
+
+/// `wechat-state.json`: the long poll's cursor, when the one-hour pause (`errcode -14`) ends, and
+/// whether the server refused this client version, for `ragon chat status`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WechatState {
+    pub cursor: String,
+    pub paused_until: u64,
+    pub version_refused: bool,
+}
+
+impl WechatState {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wechat-state.json")
+    }
+
+    pub fn load(dir: &Path) -> WechatState {
+        let value = read_json(&Self::path(dir));
+        WechatState {
+            cursor: value.get("cursor").and_then(Value::as_str).unwrap_or_default().to_string(),
+            paused_until: value.get("paused_until").and_then(Value::as_u64).unwrap_or(0),
+            version_refused: value.get("version_refused") == Some(&Value::Bool(true)),
+        }
+    }
+
+    /// Changes the state under this process's lock, on what the file holds now: the poller, the
+    /// renderer and `ragon chat status` all touch it, and a snapshot taken before a 35-second
+    /// poll must not undo what another writer saved meanwhile.
+    pub fn update(dir: &Path, change: impl FnOnce(&mut WechatState)) {
+        let _guard = WECHAT_STATE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = Self::load(dir);
+        let before = state.clone();
+        change(&mut state);
+        if state != before {
+            state.save(dir);
+        }
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let text = json!({ "cursor": self.cursor, "paused_until": self.paused_until, "version_refused": self.version_refused });
+        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
+    }
+}
+
+/// `wecom.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §7), 0600: the intelligent bot's
+/// BotID and Secret, the consent, the members who may use it and the groups the owner allowed.
+/// `"enabled": true` is what the egress audit's declared exception keys on; `ragon chat wecom off`
+/// deletes the file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WecomConfig {
+    pub bot_id: String,
+    pub secret: String,
+    /// The bot's name as members @-mention it in a group (empty: not set, and then no group message
+    /// counts as a tag, fail closed). Bounded and printable, see `valid_bot_name`.
+    pub bot_name: String,
+    /// When the user typed `yes` to the consent (seconds since the epoch).
+    pub consented: u64,
+    /// Paired WeCom `userid`s: they may talk to the bot one to one. Groups and their named
+    /// members are the hub's group model (`groups.json`, MESSENGER_GROUPS), not this file's.
+    pub users: Vec<String>,
+}
+
+/// Whether `name` can be the bot's @-name: 1 to 64 characters, no control characters, no leading or
+/// trailing space, and no `@`. Spaces inside are allowed (WeCom names have them).
+pub fn valid_bot_name(name: &str) -> bool {
+    let n = name.chars().count();
+    (1..=64).contains(&n) && name.trim() == name && !name.contains('@') && !name.chars().any(char::is_control)
+}
+
+impl WecomConfig {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wecom.json")
+    }
+
+    /// The configuration, when WeCom is set up. Fails closed: no consent time, no BotID or no secret
+    /// is "not set up".
+    pub fn load(dir: &Path) -> Option<WecomConfig> {
+        let value = read_json(&Self::path(dir));
+        let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let list = |key: &str| value.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let config = WecomConfig {
+            bot_id: text("bot_id")?,
+            secret: text("secret")?,
+            bot_name: text("bot_name").filter(|name| valid_bot_name(name)).unwrap_or_default(),
+            consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
+            users: list("users"),
+        };
+        (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let text = json!({
+            "enabled": true,
+            "bot_id": self.bot_id,
+            "secret": self.secret,
+            "bot_name": self.bot_name,
+            "consented": self.consented,
+            "users": self.users,
+        });
+        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+    }
+}
+
+/// `wecom-state.json`: how the one connection stands, for `ragon chat status`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WecomState {
+    /// Another connection with the same bot took this one over (the first is not fought back).
+    pub kicked: bool,
+    /// WeCom refused the BotID or the Secret.
+    pub refused: bool,
+}
+
+impl WecomState {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wecom-state.json")
+    }
+
+    pub fn load(dir: &Path) -> WecomState {
+        let value = read_json(&Self::path(dir));
+        WecomState { kicked: value.get("kicked") == Some(&Value::Bool(true)), refused: value.get("refused") == Some(&Value::Bool(true)) }
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let text = json!({ "kicked": self.kicked, "refused": self.refused });
+        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
     }
 }
 
