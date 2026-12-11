@@ -18,7 +18,9 @@ cd "$here"
 manifest_version="$(node -p 'require("./package.json").version')"
 version="${RAGON_VERSION:-$manifest_version}"
 version="${version#v}"
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.]+)?$ ]]; then
+# The prerelease tail is dot-separated alphanumeric identifiers, none empty: the same rule as
+# is_valid_release_version in ragon-rs/src/ide_install.rs (`1.2.3-..` and `1.2.3-a-b` are refused).
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
   echo "❌ not a release version: $version" >&2
   exit 1
 fi
@@ -26,7 +28,7 @@ fi
 # patch release (0.9.9.2, 0.9.9.2-rc.1) keeps its full version in the release asset filename while
 # writing X.Y.Z(-prerelease) into the packed manifest.
 package_version="$version"
-if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
   package_version="${BASH_REMATCH[1]}${BASH_REMATCH[2]:-}"
 fi
 out="ragon-vscode-$version.vsix"
