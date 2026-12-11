@@ -104,6 +104,34 @@ def test_bindings_a_code_is_consumed_by_its_first_use(oauth, world):
     assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, fields)[0] == 400
 
 
+def test_bindings_kakao_is_a_chat_kind_with_its_own_codes(oauth, world):
+    """A KakaoTalk `botUserKey` binds like any chat id, and a code for another kind never binds it."""
+    alice, _, service = world
+    _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "kakao"})
+    assert made["chat_kind"] == "kakao"
+    key = "aBcD1234=_.-xyz"
+    other = {"code": made["code"], "chat_kind": "matrix", "chat_identity": key}
+    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, other)[0] == 400
+    right = {"code": made["code"], "chat_kind": "kakao", "chat_identity": key}
+    status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)
+    assert status == 200 and bound["chat_kind"] == "kakao" and bound["key"]
+    assert call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "fax"})[0] == 400
+
+
+def test_bindings_wechat_is_a_chat_kind_with_its_own_codes(oauth, world):
+    """An iLink user id binds like any chat id; a code for another kind never binds it."""
+    alice, _, service = world
+    _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "wechat"})
+    assert made["chat_kind"] == "wechat"
+    ident = "o9cq80abcDEF@im.wechat"
+    other = {"code": made["code"], "chat_kind": "kakao", "chat_identity": ident}
+    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, other)[0] == 400
+    right = {"code": made["code"], "chat_kind": "wechat", "chat_identity": ident}
+    status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)
+    assert status == 200 and bound["chat_kind"] == "wechat" and bound["key"]
+    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)[0] == 400, "a code works once"
+
+
 def test_bindings_a_code_is_for_its_chat_kind_and_expires(oauth, store, world):
     alice, _, service = world
     _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "matrix"})

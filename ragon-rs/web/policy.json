@@ -273,6 +273,10 @@
       "admin/audit": {
         "days": "int:1..90"
       },
+      "admin/messageLog": {
+        "after": "int:0..9007199254740991?",
+        "limit": "int:1..200?"
+      },
       "admin/pick": {
         "node": "nodeId",
         "list": "id"

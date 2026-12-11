@@ -128,7 +128,7 @@ pub fn adapter_of(chat: &str) -> &str {
 /// Whether `adapter`'s messenger carries the conversation off this machine (Telegram, Discord, WeChat): it
 /// is paused at `/airgapped on`, and typed text there is refused while a repository is current.
 pub fn off_node(adapter: &str) -> bool {
-    matches!(adapter, "telegram" | "discord" | "wechat" | "wecom")
+    matches!(adapter, "telegram" | "discord" | "kakao" | "wechat" | "wecom")
 }
 
 /// Whether the bridge's own pushes (Night Shift's morning report, automation reports, sync notices)
@@ -141,6 +141,7 @@ pub fn pushable(adapter: &str) -> bool {
 fn messenger_name(adapter: &str) -> &'static str {
     match adapter {
         "discord" => "Discord",
+        "kakao" => "KakaoTalk",
         "wechat" => "WeChat",
         "wecom" => "WeCom",
         _ => "Telegram",
@@ -225,6 +226,9 @@ pub struct HubConfig {
     /// After "answer now", how long before the interrupt; the final turn's time (limits.rs).
     pub grace: Duration,
     pub final_budget: Duration,
+    /// A shorter answer bound for one adapter (KakaoTalk's callback window, KAKAO_WECHAT §5.4);
+    /// never longer than the shared one.
+    pub adapter_answer: std::collections::BTreeMap<String, Duration>,
 }
 
 impl HubConfig {
@@ -243,6 +247,7 @@ impl HubConfig {
             repo_notice_interval: Duration::from_secs(2),
             grace: Duration::from_millis(limits::GRACE_MS),
             final_budget: Duration::from_millis(limits::FINAL_BUDGET_MS),
+            adapter_answer: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -627,6 +632,15 @@ pub fn file_limit(adapter: &str) -> u64 {
     }
 }
 
+/// The answer bound of a turn in `adapter`'s chat: the shared bound, or the adapter's own when that
+/// is shorter (an adapter can only tighten it).
+pub fn adapter_answer_ms(config: &HubConfig, adapter: &str, shared: Option<u64>) -> Option<u64> {
+    match config.adapter_answer.get(adapter).map(|bound| bound.as_millis() as u64) {
+        Some(own) => Some(shared.map_or(own, |shared| shared.min(own))),
+        None => shared,
+    }
+}
+
 /// "12 KB", "3.4 MB".
 pub fn size(bytes: u64) -> String {
     if bytes < 1024 * 1024 {
@@ -708,6 +722,9 @@ pub struct Hub {
     refused: HashMap<String, Instant>,
     threads: Threads,
     adapters: HashMap<String, mpsc::UnboundedSender<Outbound>>,
+    /// The 30-day message log of the logged bridges (KW-6), when switched on.
+    message_log: Option<std::sync::Arc<crate::msglog::Log>>,
+    /// When the log was last purged (seconds); 0 until the first tick.
     turns: HashMap<String, Turn>,
     /// Messages that arrived while a turn ran and could not steer it, as turn inputs.
     queued: HashMap<String, Vec<Value>>,
@@ -804,6 +821,7 @@ impl Hub {
             refused: HashMap::new(),
             threads,
             adapters: HashMap::new(),
+            message_log: None,
             turns: HashMap::new(),
             queued: HashMap::new(),
             group_queue: HashMap::new(),
@@ -898,7 +916,58 @@ impl Hub {
         self.adapters.insert(prefix.to_string(), sender);
     }
 
+    /// Switches the 30-day message log (KW-6) on for the logged bridges (`msglog::LOGGED`).
+    pub fn enable_message_log(&mut self) {
+        self.message_log = Some(std::sync::Arc::new(crate::msglog::Log::open(&self.config.dir)));
+    }
+
+    fn log_message(&self, direction: crate::msglog::Direction, chat: &str, text: &str) {
+        let Some(log) = &self.message_log else { return };
+        if !crate::msglog::is_logged(chat) {
+            return;
+        }
+        let sender = match direction {
+            crate::msglog::Direction::In => chat.split_once(':').map_or(chat, |(_, rest)| rest.rsplit('/').next().unwrap_or(rest)),
+            crate::msglog::Direction::Out => "ragon",
+        };
+        let before = log.failures();
+        log.record(crate::store::now_secs(), direction, chat, sender, text);
+        // One line per failure, without the content.
+        if log.failures() > before {
+            eprintln!("ragon chat: the message log could not be written ({} failures so far)", log.failures());
+        }
+    }
+
+    fn log_inbound(&self, message: &Inbound) {
+        match message {
+            Inbound::Text { chat, text } => self.log_message(crate::msglog::Direction::In, chat, text),
+            Inbound::Media { chat, text, attachments, dropped } => {
+                let names: Vec<String> = attachments.iter().map(|m| format!("{} ({} bytes)", m.name, m.bytes.len())).collect();
+                let line = format!("{text}\n[attachments: {}; dropped: {}]", names.join(", "), dropped.join(", "));
+                self.log_message(crate::msglog::Direction::In, chat, &line);
+            }
+            Inbound::Stop { chat } => self.log_message(crate::msglog::Direction::In, chat, "[stop]"),
+            Inbound::WecomText { chat, text, .. } => self.log_message(crate::msglog::Direction::In, chat, text),
+            Inbound::WecomAnswer { chat, choice, .. } => self.log_message(crate::msglog::Direction::In, chat, &format!("[approval answer: option {}]", choice + 1)),
+            Inbound::Answer { chat, choice, .. } => self.log_message(crate::msglog::Direction::In, chat, &format!("[approval answer: option {}]", choice + 1)),
+            // A group's words belong to the group's members, not to the owner's message log: never stored there.
+            Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } => {}
+        }
+    }
+
+    fn log_outbound(&self, out: &Outbound) {
+        let text = match out {
+            Outbound::Message { markdown, .. } => markdown.clone(),
+            Outbound::Notice { text, .. } => text.clone(),
+            Outbound::Approval { text, options, .. } => format!("{text}\n[options: {}]", options.join(" | ")),
+            Outbound::File { name, bytes, .. } => format!("[file: {name} ({} bytes)]", bytes.len()),
+            _ => return,
+        };
+        self.log_message(crate::msglog::Direction::Out, out.chat(), &text);
+    }
+
     fn send(&self, out: Outbound) {
+        self.log_outbound(&out);
         if let Some(adapter) = self.adapters.get(adapter_of(out.chat())) {
             let _ = adapter.send(out);
         }
@@ -920,11 +989,22 @@ impl Hub {
     /// Runs until both channels close.
     pub async fn run(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>) {
         let (_, bounded) = mpsc::channel(1);
-        self.run_with_input(inbound, events, bounded).await;
+        self.run_with_inputs(inbound, events, bounded, None).await;
     }
 
     /// Reads bounded adapter input directly, without copying it into the legacy queue.
-    pub async fn run_with_input(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut bounded: mpsc::Receiver<Inbound>) {
+    pub async fn run_with_input(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>, bounded: mpsc::Receiver<Inbound>) {
+        self.run_with_inputs(inbound, events, bounded, None).await;
+    }
+
+    pub(crate) async fn run_with_kakao(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>, kakao: Option<mpsc::Receiver<Inbound>>) {
+        let (_, bounded) = mpsc::channel(1);
+        self.run_with_inputs(inbound, events, bounded, kakao).await;
+    }
+
+    /// The legacy queue, the bounded adapter queue (WeCom) and KakaoTalk's bounded queue; ends when
+    /// all three are closed or the event stream ends.
+    pub(crate) async fn run_with_inputs(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut bounded: mpsc::Receiver<Inbound>, mut kakao: Option<mpsc::Receiver<Inbound>>) {
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut reports = tokio::time::interval_at(tokio::time::Instant::now() + self.config.report_interval, self.config.report_interval);
@@ -938,7 +1018,7 @@ impl Hub {
         repo_notices.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut legacy_open = true;
         let mut bounded_open = true;
-        while legacy_open || bounded_open {
+        while legacy_open || bounded_open || kakao.is_some() {
             tokio::select! {
                 message = bounded.recv(), if bounded_open => match message {
                     Some(message) => self.on_inbound(message).await,
@@ -947,6 +1027,10 @@ impl Hub {
                 message = inbound.recv(), if legacy_open => match message {
                     Some(message) => self.on_inbound(message).await,
                     None => legacy_open = false,
+                },
+                message = async { kakao.as_mut()?.recv().await }, if kakao.is_some() => match message {
+                    Some(message) => self.on_inbound(message).await,
+                    None => kakao = None,
                 },
                 event = events.recv() => match event {
                     Some(event) => self.on_event(event).await,
@@ -1016,6 +1100,7 @@ impl Hub {
         {
             return;
         }
+        self.log_inbound(&message);
         match message {
             Inbound::Text { chat, text } => self.on_text(chat, text).await,
             Inbound::WecomText { chat, request, text } => {
@@ -1315,7 +1400,15 @@ impl Hub {
                 let rest = text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_string();
                 self.auto_command(chat, &rest).await;
             }
-            "/help" | "/start" => self.notice(chat, HELP),
+            "/help" | "/start" => {
+                // KW-5: where the vendor delivers no group chats, /help says so.
+                if matches!(adapter_of(chat), "kakao" | "wechat") {
+                    let line = crate::lines::render(&crate::lines::Line::GroupsUnsupported, crate::lines::pick(&text, None));
+                    self.notice(chat, format!("{HELP}\n\n{line}"));
+                } else {
+                    self.notice(chat, HELP);
+                }
+            }
             "/pair" => self.notice(chat, "This chat is already paired."),
             "/whoami" | "/sessions" if self.factory.is_none() => self.notice(chat, crate::bindings::NO_ACCOUNTS.to_string()),
             "/whoami" => {
@@ -2469,6 +2562,7 @@ impl Hub {
         let mut actions = Vec::new();
         for (thread, turn) in self.turns.iter_mut() {
             let Some(turn_id) = turn.id.clone() else { continue };
+            let limits = Limits { answer_ms: adapter_answer_ms(&self.config, adapter_of(&turn.chat), limits.answer_ms), ..limits };
             match turn.watch.check(now, &limits) {
                 Some(Verdict::Steer(text)) => actions.push((turn.chat.clone(), thread.clone(), turn_id, Some(text), None)),
                 Some(Verdict::Interrupt(reason)) => {
@@ -2991,6 +3085,10 @@ impl Hub {
 
     pub fn on_tick(&mut self) {
         let now = Instant::now();
+        if let Some(log) = &self.message_log {
+            let seconds = crate::store::now_secs();
+            log.purge_in_background(seconds);
+        }
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {
             self.airgapped = (self.airgap)();
@@ -3096,11 +3194,24 @@ mod tests {
         assert_eq!(adapter_of("telegram:5/7"), "telegram");
         assert_eq!(adapter_of("matrix:!room:server"), "matrix");
         assert_eq!(adapter_of("bare"), "bare");
+        assert!(off_node("telegram") && off_node("discord") && off_node("kakao"));
         assert!(off_node("telegram") && off_node("discord") && off_node("wechat") && off_node("wecom"));
         assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat") && !pushable("wecom"));
         assert!(!off_node("matrix") && !off_node("signal") && !off_node(""));
         assert!(airgap_pause("discord").contains("so Discord is paused"));
         assert!(airgap_pause("telegram").contains("so Telegram is paused"));
+        assert!(airgap_pause("kakao").contains("so KakaoTalk is paused"));
+    }
+
+    #[test]
+    fn an_adapter_can_tighten_the_answer_bound_never_loosen_it() {
+        let mut config = HubConfig::new(PathBuf::from("/nonexistent"));
+        assert_eq!(adapter_answer_ms(&config, "kakao", Some(180_000)), Some(180_000));
+        config.adapter_answer.insert("kakao".to_string(), Duration::from_secs(150));
+        assert_eq!(adapter_answer_ms(&config, "kakao", Some(180_000)), Some(150_000));
+        assert_eq!(adapter_answer_ms(&config, "kakao", Some(60_000)), Some(60_000), "a shorter shared bound stays");
+        assert_eq!(adapter_answer_ms(&config, "kakao", None), Some(150_000));
+        assert_eq!(adapter_answer_ms(&config, "telegram", Some(180_000)), Some(180_000));
     }
 
     #[test]

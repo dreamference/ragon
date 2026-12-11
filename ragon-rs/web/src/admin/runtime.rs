@@ -79,6 +79,12 @@ struct LocalRuntime {
 }
 
 impl Fleet for LocalRuntime {
+    fn serves_primary(&self) -> bool {
+        crate::message_log_files::LogDir::role_advertisement(&self.config()).ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .is_some_and(|settings| Self::primary_role(&settings))
+    }
+
     fn nodes(&self) -> Vec<NodeInfo> {
         let Some(local) = self.local_node() else {
             return Vec::new();
@@ -432,6 +438,10 @@ impl LocalRuntime {
         let Ok(Some(settings)) = self.role_settings() else {
             return false;
         };
+        Self::primary_role(&settings)
+    }
+
+    fn primary_role(settings: &serde_json::Map<String, Value>) -> bool {
         settings.get("auth").and_then(Value::as_str) == Some("primary")
             && settings.get("primary").is_none_or(Value::is_null)
     }

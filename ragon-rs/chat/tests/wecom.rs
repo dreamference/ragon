@@ -1154,11 +1154,105 @@ async fn oversized_chunked_pairing_reply_cannot_write_a_binding() {
     let endpoint = format!("http://{}", socket.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
     let home = tempfile::tempdir().unwrap();
-    let config = home.path().join(".config/dreamference");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(config.join("service-key"), "test-key").unwrap();
+    let settings = home.path().join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
     let dir = home.path().join(".ragon/chat");
     write_primary(&dir, &endpoint, "node", None).unwrap();
+    config().save(&dir).unwrap();
     assert!(pair(&dir, home.path(), "wecom", "ABC234", "member", "wecom:member").await.is_err());
+    assert!(!dir.join("bindings.json").exists());
+}
+
+/// A primary whose redemption waits until the test lets it answer: the pairing is in flight while the
+/// setup changes. Returns (home, chat dir, entered, release).
+async fn slow_primary(tag: &str) -> (tempfile::TempDir, std::path::PathBuf, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    use axum::{Router, routing::post};
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate = Router::new().route("/ragon/v1/bindings/redeem", post({
+        let (entered, release) = (entered.clone(), release.clone());
+        move || async move {
+            entered.notify_one();
+            release.notified().await;
+            axum::Json(json!({"username":"member","key":"bound"}))
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, gate).await.unwrap() });
+    let home = scratch(tag);
+    let settings = home.path().join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
+    let dir = home.path().join("chat");
+    ragon_chat::bindings::write_primary(&dir, &endpoint, "node", None).unwrap();
+    config().save(&dir).unwrap();
+    (home, dir, entered, release)
+}
+
+fn cli_environment(home: &std::path::Path) -> ragon_chat::cli::Environment {
+    ragon_chat::cli::Environment { codex_home: home.to_path_buf(), home: home.to_path_buf(), ragon: home.join("unused"), accounts: Some(true) }
+}
+
+/// Runs a pairing for `member` and, once the primary has been reached, `change` on the setup; then lets
+/// the redemption return. The result of the pairing.
+async fn pair_while<F: std::future::Future<Output = ()>>(tag: &str, change: impl FnOnce(std::path::PathBuf, std::path::PathBuf) -> F) -> (bool, std::path::PathBuf, tempfile::TempDir) {
+    let (home, dir, entered, release) = slow_primary(tag).await;
+    let (result, ()) = tokio::join!(
+        ragon_chat::bindings::pair(&dir, home.path(), "wecom", "ABC234", "member", "wecom:member"),
+        async {
+            tokio::time::timeout(Duration::from_secs(3), entered.notified()).await.unwrap();
+            change(home.path().to_path_buf(), dir.clone()).await;
+            release.notify_one();
+        }
+    );
+    (result.is_ok(), dir, home)
+}
+
+#[tokio::test]
+async fn late_pairing_reply_cannot_recreate_a_wecom_binding_after_off() {
+    let (paired, dir, _home) = pair_while("late-off", |home, _| async move {
+        assert_eq!(ragon_chat::cli::run_cli(&["wecom".into(), "off".into()], cli_environment(&home)).await, 0);
+    }).await;
+    assert!(!paired, "a redemption that returns after `wecom off` must not pair");
+    assert!(!dir.join("bindings.json").exists(), "and nothing is written");
+    assert!(WecomConfig::load(&dir).is_none());
+}
+
+#[tokio::test]
+async fn late_pairing_reply_after_off_and_a_new_setup_writes_nothing() {
+    let (paired, dir, _home) = pair_while("late-resetup", |home, dir| async move {
+        assert_eq!(ragon_chat::cli::run_cli(&["wecom".into(), "off".into()], cli_environment(&home)).await, 0);
+        // A fresh setup (a new consent time) is another setup: the old pairing does not carry over.
+        let mut again = config();
+        again.consented += 60;
+        again.save(&dir).unwrap();
+    }).await;
+    assert!(!paired);
+    assert!(!dir.join("bindings.json").exists());
+}
+
+#[tokio::test]
+async fn late_pairing_reply_after_an_edit_of_the_setup_writes_nothing() {
+    for (change, tag) in [(vec!["wecom".to_string(), "remove".into(), NAMED.into()], "late-remove"), (vec!["wecom".to_string(), "add".into(), "zhao".into()], "late-add")] {
+        let (paired, dir, _home) = pair_while(tag, |home, _| async move {
+            assert_eq!(ragon_chat::cli::run_cli(&change, cli_environment(&home)).await, 0);
+        }).await;
+        assert!(!paired, "{tag}: the setup changed while the code was being redeemed");
+        assert!(!dir.join("bindings.json").exists(), "{tag}");
+    }
+}
+
+#[tokio::test]
+async fn a_pairing_under_an_unchanged_setup_still_binds_and_none_binds_without_a_setup() {
+    let (paired, dir, _home) = pair_while("unchanged", |_, _| async {}).await;
+    assert!(paired, "the lock must not refuse an ordinary pairing");
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("wecom", "member").is_some());
+    // No setup at all: refused before the primary is even asked.
+    let home = scratch("no-setup");
+    let dir = home.path().join("chat");
+    ragon_chat::bindings::write_primary(&dir, "http://127.0.0.1:9", "node", None).unwrap();
+    assert!(ragon_chat::bindings::pair(&dir, home.path(), "wecom", "ABC234", "member", "wecom:member").await.is_err());
     assert!(!dir.join("bindings.json").exists());
 }

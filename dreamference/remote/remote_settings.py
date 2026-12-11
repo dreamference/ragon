@@ -114,6 +114,14 @@ SETUP_KEY_MAX_MINUTES: Final[int] = 24 * 60
 
 TUNNEL_UNIT: Final[str] = "ragon-remote-tunnel.service"
 
+# The hooks name (KakaoTalk's inbound path, specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §4):
+# `hooks.<parent domain>`, its own ACME account, TLS ending in `ragon chat serve` on the node's
+# loopback port, reached through a second reverse-tunnel port on the box.
+HOOKS_LABEL: Final[str] = "hooks"
+HOOKS_ACCOUNT_ID: Final[str] = "ragon-hooks"
+HOOKS_PORT: Final[int] = 3110
+BOX_HOOKS_TUNNEL_PORT: Final[int] = 8444
+
 # The node's own peer name in the overlay: its id, so the name is the node's and nobody else's.
 NODE_PEER_PREFIX: Final[str] = "ragon-"
 NODE_PEER_PREFIXES: Final = (NODE_PEER_PREFIX, "mightling-")
@@ -185,12 +193,15 @@ class RemoteSettings:
         descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
         try:
             with os.fdopen(descriptor, "w") as handle:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(handle.fileno(), 0o600)
+                else:
+                    Path(temporary).chmod(0o600)
                 handle.write(text)
             Path(temporary).replace(path)
         except BaseException:
             Path(temporary).unlink(missing_ok=True)
             raise
-        Path(path).chmod(0o600)
         return path
 
     @classmethod
