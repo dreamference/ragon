@@ -193,7 +193,7 @@ def test_pixel_budget_precedes_conversion_and_inference(monkeypatch):
         thread.start()
         uri = "data:image/png;base64," + base64.b64encode(data).decode()
         request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_port}/embeddings",
+            f"http://{server.server_address[0]}:{server.server_port}/embeddings",
             data=json.dumps({"input": [uri], "modality": "image"}).encode(),
         )
         with pytest.raises(urllib.error.HTTPError) as caught:
@@ -216,7 +216,7 @@ def test_busy_embedder_refuses_work_and_recovers(monkeypatch):
     with serve(backend, port=0) as server:
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
-        addr = f"http://127.0.0.1:{server.server_port}"
+        addr = f"http://{server.server_address[0]}:{server.server_port}"
         request = urllib.request.Request(addr + "/embeddings", data=b'{"input":"one"}')
         results = []
 
@@ -270,3 +270,15 @@ def test_idle_connection_expires(monkeypatch):
         with socket.create_connection(server.server_address, timeout=2) as idle:
             assert idle.recv(1) == b""
         worker.join(2)
+
+
+def test_text_budget_precedes_tokenization(monkeypatch):
+    from unittest.mock import Mock
+
+    from dreamference.chat import siglip_onnx_server
+
+    backend = Mock()
+    monkeypatch.setattr(siglip_onnx_server, "MAX_TEXT_CHARS", 3, raising=False)
+    with pytest.raises(EmbedderError, match="text"):
+        embeddings_response(backend, {"input": ["ok", "long"]})
+    backend.embed_texts.assert_not_called()

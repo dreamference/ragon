@@ -41,6 +41,7 @@ __all__ = [
 DEFAULT_HOST: Final[str] = "127.0.0.1"
 DEFAULT_PORT: Final[int] = 9100
 MAX_BODY_BYTES: Final[int] = 64 * 1024 * 1024
+MAX_TEXT_CHARS: Final[int] = 16_384
 MAX_INPUTS: Final[int] = 64
 MODALITIES: Final[tuple[str, ...]] = ("text", "image")
 TEXT_MODALITY: Final[str] = "text"
@@ -74,6 +75,8 @@ def embeddings_response(backend: SiglipBackend, payload: object) -> dict[str, An
     if modality not in MODALITIES:
         raise EmbedderError("modality must be text or image")
     if modality == TEXT_MODALITY:
+        if any(len(text) > MAX_TEXT_CHARS for text in inputs):
+            raise EmbedderError("text exceeds the input limit")
         vectors = backend.embed_texts(inputs)
     else:
         vectors = backend.embed_images([decode_data_uri(i) for i in inputs])
