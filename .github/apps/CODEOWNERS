@@ -527,3 +527,5 @@
 /forge/windows/tests/upstream-unit-packages.txt @dreamference/quality
 /forge/windows/tests/backup-retention.ps1       @dreamference/quality
 /forge/windows/tests/staged-units.ps1           @dreamference/quality
+
+/docs/dev/admin-api-0.9.11.md @dreamference/docs
