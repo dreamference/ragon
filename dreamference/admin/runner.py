@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final, TextIO, TypeGuard
 
@@ -91,6 +91,8 @@ TEXT: Final[dict[str, str]] = {
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 ADMIN_FIELD: Final[str] = "admin"
+SERVER_START_ACTION: Final[str] = "server.start"
+OOM_EVENT: Final[str] = "oom"
 DASHBOARD: Final[str] = "dashboard.summary"
 METRICS_HISTORY: Final[str] = "metrics.history"
 FLEET_TAG_SET: Final[str] = "fleet.tag.set"
@@ -2397,6 +2399,7 @@ class AdminRunner:
     @classmethod
     def server_logs(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Tails bounded Docker lifecycle events, with no request logs or container attributes."""
+        from dreamference.admin import start_failure
         from dreamference.node.node_advertiser import NodeAdvertiser
 
         port = inputs.get("port") or NodeAdvertiser.model_port()
@@ -2404,7 +2407,7 @@ class AdminRunner:
         events = ("start", "stop", "restart", "oom", SERVER_EXIT)
         now = int(time.time())
         try:
-            result = subprocess.run(
+            output = start_failure.docker_events(
                 [
                     "docker",
                     "events",
@@ -2420,15 +2423,12 @@ class AdminRunner:
                     "--format",
                     '{{index .Actor.Attributes "name"}} {{.Action}} {{index .Actor.Attributes "exitCode"}}',
                 ],
-                capture_output=True,
-                text=True,
-                check=True,
                 timeout=5,
             )
-        except (OSError, subprocess.SubprocessError):
-            return {"summary": "Server events unavailable", "fields": {}}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            output = None
         tail = []
-        for line in result.stdout.splitlines():
+        for line in (output or "").splitlines():
             name, _, entry = line.partition(" ")
             event, _, exit_code = entry.partition(" ")
             if (
@@ -2437,10 +2437,42 @@ class AdminRunner:
                 and (event != SERVER_EXIT or exit_code.strip() != SUCCESS_EXIT)
             ):
                 tail.append(event)
+        fields = cls._last_start_failure(tail)
+        if output is not None:
+            fields["events"] = tail[-min(inputs["lines"], 100) :]
         return {
-            "summary": "Server events",
-            "fields": {"events": tail[-min(inputs["lines"], 100) :]},
+            "summary": "Server events" if output is not None else "Server events unavailable",
+            "fields": fields,
         }
+
+    @classmethod
+    def _last_start_failure(cls, events: Sequence[str]) -> dict[str, Any]:
+        """Classify the latest failed start from its own bounded log and recorded inputs."""
+        from dreamference.admin import start_failure
+        from dreamference.admin.jobs import STATE_FAILED, AdminJobs
+
+        for record in AdminJobs.records():
+            if record.get("action") != SERVER_START_ACTION:
+                continue
+            if record.get("state") != STATE_FAILED:
+                return {}
+            try:
+                text = AdminJobs.read_log_tail(record["id"], start_failure.TAIL_BYTES)
+            except (OSError, KeyError, ValueError):
+                text = ""
+            cause = start_failure.classify(text) or (
+                start_failure.MEMORY if OOM_EVENT in events else None
+            )
+            if not cause:
+                return {}
+            context = start_failure.attempted_context(
+                text, record.get("inputs", {}).get("maxContext")
+            )
+            return {
+                "failure": cause,
+                **({"failed_context": context} if context is not None else {}),
+            }
+        return {}
 
     @classmethod
     def energy_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:

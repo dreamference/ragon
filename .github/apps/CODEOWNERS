@@ -336,6 +336,7 @@
 /dreamference/admin/admin_actions.json           @dreamference/security @dreamference/web @dreamference/desktop
 /dreamference/admin/catalogue.py                 @dreamference/security @dreamference/web
 /dreamference/admin/runner.py                      @dreamference/security @dreamference/web
+/dreamference/admin/start_failure.py             @dreamference/security @dreamference/web
 /dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
 /dreamference/admin/fleet.py                      @dreamference/security @dreamference/web
 /dreamference/admin/fleet_busy_error.py            @dreamference/security @dreamference/web

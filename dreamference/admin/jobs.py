@@ -1589,6 +1589,23 @@ class AdminJobs:
             return False
 
     @classmethod
+    def read_log_tail(cls, job_id: str, limit: int) -> str:
+        """Read at most the last limit bytes from this job's regular log file."""
+        name = cls.job_dir(job_id).name
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with (
+            cls._directory_fd(cls.jobs_dir()) as store,
+            cls._directory_fd(name, dir_fd=store) as directory,
+            os.fdopen(os.open(LOG_FILE, flags, dir_fd=directory), "rb") as stream,
+        ):
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("invalid job log")
+            return os.pread(stream.fileno(), limit, max(0, info.st_size - limit)).decode(
+                "utf-8", "replace"
+            )
+
+    @classmethod
     def read_log(cls, job_id: str, offset: int = 0) -> tuple[str, int]:
         """What `admin-job log` relays: the log from an offset on.
 

@@ -65,6 +65,7 @@ def _say(*parts: object) -> None:
 
 
 DEFAULT_MAX_MODEL_LEN: Final[int] = 16384
+SPECULATIVE_CONFIG_KEY: Final[str] = "speculative_config"
 DEFAULT_GPU_MEMORY_UTILIZATION: Final[float] = 0.50
 # Memory held back from the vLLM container so the host keeps a responsive desktop and enough
 # page cache to stream weights. On unified memory every byte vLLM pins is a byte the compositor,
@@ -735,6 +736,7 @@ class VLLMServerManager:
         serve_adapters: bool = True,
         engine: str | None = None,
         ragon_sessions: int | None = None,
+        no_draft: bool = False,
     ) -> list[str]:
         """Constructs the shell command array to launch vLLM OpenAI API server.
 
@@ -787,6 +789,8 @@ class VLLMServerManager:
                 `server_engine` in the config); None is the model's default recipe's.
             ragon_sessions (int | None): Fewer ragon-serve sessions than the recipe's, when `start_server`
                 cut them to fit the memory available; the batch follows (never above the sessions).
+            no_draft (bool): Leave the recipe's drafter out (a retry after a failed start), not
+                just unnamed.
 
         Returns:
             List[str]: Complete executable command list.
@@ -823,6 +827,10 @@ class VLLMServerManager:
             recipe = self.with_platform_plan(recipe) or recipe
         if ragon_sessions:
             recipe = self.with_ragon_sessions(recipe, ragon_sessions)
+        if no_draft:
+            # A retry after a failed start: the recipe's drafter is left out, not just unnamed.
+            recipe = {k: v for k, v in recipe.items() if k != SPECULATIVE_CONFIG_KEY}
+            draft_model = None
 
         def resolved(value: _T | None, key: str, fallback: _T) -> _T:
             """Explicit caller argument wins; otherwise the model recipe; otherwise the module default."""
@@ -1077,7 +1085,11 @@ class VLLMServerManager:
         if quantization:
             cmd.extend(["--quantization", quantization])
 
-        speculative = self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
+        speculative = (
+            None
+            if no_draft
+            else self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
+        )
         if speculative:
             cmd.extend(["--speculative-config", json.dumps(speculative)])
 
@@ -2078,6 +2090,8 @@ class VLLMServerManager:
         docker_image: str | None = None,
         gate: bool = True,
         engine: str | None = None,
+        max_context: int | None = None,
+        no_draft: bool = False,
     ) -> subprocess.Popen | None:
         """Pre-downloads model weights, saves in tensorize format, and starts local vLLM OpenAI API server.
 
@@ -2109,6 +2123,8 @@ class VLLMServerManager:
                 engine serves `port` itself, as before the gate.
             engine (str | None): The engine to serve the model with; None is the model's
                 default recipe's (ragon-serve for the default model since 0.9.0; SGLang with `sglang`).
+            max_context (int | None): Cap the model's context length at this many tokens.
+            no_draft (bool): Leave the recipe's drafter out (a retry after a failed start).
 
         Returns:
             Optional[subprocess.Popen]: Popen object if background=True, else None.
@@ -2164,6 +2180,13 @@ class VLLMServerManager:
         from dreamference.hardware import get_model_launch_overrides
 
         overrides = get_model_launch_overrides(model, engine)
+        if max_context or no_draft:
+            # The retry after a failed start: the memory check below plans the smaller start.
+            overrides = dict(overrides)
+            if max_context:
+                overrides["max_model_len"] = max_context
+            if no_draft:
+                overrides.pop("speculative_config", None)
         # Same fallback the launch builder uses, and it has to stay that way. This read used to
         # default to 0.9 against build_launch_command's 0.50, so every model without a recipe — most
         # of the registry — was gated against a 109 GB arena it would never be given, aborted on a
@@ -2184,6 +2207,10 @@ class VLLMServerManager:
         # the container during the load, the one phase where this host cannot afford surprises.
         # The drafter of the engine that runs: the engines' recipes may name different ones.
         recipe_draft_model = (overrides.get("speculative_config") or {}).get("model") or None
+        if no_draft:
+            # The start-failure retry without the drafter: none is sized, fetched or launched.
+            recipe_draft_model = None
+            draft_model = None
         draft_models = [m for m in (draft_model, recipe_draft_model) if m]
 
         weights_gb = self._estimate_model_weights_gb(model)
@@ -2512,6 +2539,8 @@ class VLLMServerManager:
             "use_tensorizer": use_tensorizer,
             "docker_image": docker_image,
             "engine": engine,
+            "max_model_len": max_context,
+            "no_draft": no_draft,
         }
         # What serving adapters needs, before the engine starts: the patched /v1/responses and the
         # gate's list. If the patch cannot be prepared, this start serves the base alone.
