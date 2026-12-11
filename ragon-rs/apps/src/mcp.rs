@@ -695,10 +695,16 @@ fn sendable_file_between(folder: &Path, name: &str, cap: usize, between: &dyn Fn
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // A link swapped in after the checks opens as the link itself, not its target.
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let mut file = options.open(&resolved).map_err(|error| format!("{name} cannot be read: {error}"))?;
     let opened = file.metadata().map_err(|error| format!("{name} cannot be read: {error}"))?;
     // The open file must be the very file the name showed (also where O_NOFOLLOW does not exist).
-    if !opened.is_file() || !same_file(&meta, &opened) {
+    if !opened.is_file() || opened_is_link(&opened) || !same_file(&meta, &opened) {
         return Err(format!("{name} changed while it was being read; nothing was sent."));
     }
     if opened.len() as usize > cap {
@@ -712,6 +718,33 @@ fn sendable_file_between(folder: &Path, name: &str, cap: usize, between: &dyn Fn
         return Err(format!("{name} is larger than {} MiB.", cap / (1024 * 1024)));
     }
     Ok((name.to_string(), bytes))
+}
+
+/// Windows `FILE_FLAG_OPEN_REPARSE_POINT`: open a link or junction itself instead of following it.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// Windows `FILE_ATTRIBUTE_REPARSE_POINT`: the file is a symbolic link, junction or mount point.
+#[cfg_attr(not(windows), allow(dead_code))]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+/// Whether Windows file attributes mark a reparse point (a link of any kind): such a file is refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn attributes_are_link(attributes: u32) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Whether the opened file is a link on a platform whose open can return one (Windows).
+fn opened_is_link(opened: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        attributes_are_link(opened.file_attributes())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = opened;
+        false
+    }
 }
 
 /// Whether two metadata records are one file: device and inode on unix; elsewhere the length and
@@ -1271,6 +1304,32 @@ mod tests {
         let old = json!({"jsonrpc":"2.0","id":first["id"],"result":{"action":"accept","content":{"confirm":true}}});
         assert!(session.dispatch(App::Gmail, &stub, &old).is_none());
         assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_reparse_point_attribute_is_a_link_and_is_refused() {
+        assert!(attributes_are_link(0x0400));
+        assert!(attributes_are_link(0x0400 | 0x20));
+        assert!(!attributes_are_link(0x20));
+        assert!(!attributes_are_link(0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_open_refuses_a_link_swapped_in_after_the_check() {
+        use std::os::windows::fs::symlink_file;
+        let (_, folder) = sender("winswap");
+        let outside = work_folder("winswap-outside");
+        std::fs::write(outside.join("secret.txt"), b"secret").expect("secret");
+        let swap = |target: &Path| {
+            std::fs::remove_file(target).expect("remove");
+            if symlink_file(outside.join("secret.txt"), target).is_err() {
+                eprintln!("skipped: no symlink privilege");
+                std::fs::write(target, b"x").expect("plain");
+            }
+        };
+        let refused = sendable_file_between(&folder, "letter.pdf", 1 << 20, &swap);
+        assert!(refused.is_err() || refused.as_ref().is_ok_and(|(_, b)| b != b"secret"), "{refused:?}");
     }
 
     #[cfg(unix)]
