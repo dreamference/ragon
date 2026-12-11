@@ -90,12 +90,18 @@ impl HooksConfig {
         valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string() })
     }
 
+    /// The path the skill URL ends in (`/kakao/<secret>`), for `ragon chat kakao setup` to print once
+    /// on a terminal. The secret is never logged.
+    pub fn skill_path(&self) -> String {
+        format!("/kakao/{}", self.secret)
+    }
+
     /// The listener's configuration under `home`, or None unless everything is present and well
     /// formed: `hooks.json` with a port, the certificate and key files, and a path secret in a
     /// file that no other user can read. None means: open no socket.
     pub fn load(home: &Path) -> Option<Self> {
         let dir = folder(home);
-        let settings: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(SETTINGS_FILE)).ok()?).ok()?;
+        let settings: serde_json::Value = serde_json::from_slice(&read_file(&dir.join(SETTINGS_FILE), 4096, false)?).ok()?;
         if settings.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
             return None;
         }
@@ -105,24 +111,140 @@ impl HooksConfig {
         if !cert.is_file() || !key.is_file() {
             return None;
         }
-        let secret_path = dir.join(SECRET_FILE);
-        if !private_file(&secret_path) {
-            return None;
-        }
-        let secret = fs::read_to_string(secret_path).ok()?;
-        Self::new(port, cert, key, secret.trim())
+        let secret = read_file(&dir.join(SECRET_FILE), SECRET_LEN + 2, true)?;
+        Self::new(port, cert, key, std::str::from_utf8(&secret).ok()?.trim())
     }
 }
 
-#[cfg(unix)]
-fn private_file(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(path).map(|meta| meta.is_file() && meta.mode() & 0o077 == 0).unwrap_or(false)
+pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<u8>> {
+    read_regular(path, limit, private).ok()
 }
 
-#[cfg(not(unix))]
-fn private_file(path: &Path) -> bool {
-    path.is_file()
+/// The port the box answers the hooks name on (haproxy's public TLS port).
+pub const PUBLIC_PORT: u16 = 443;
+
+/// What the public handshake of the hooks name shows against the node's current certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaf {
+    /// The handshake presents the node's current leaf.
+    Current,
+    /// It presents another certificate: not the one the node holds (the box answers for another
+    /// backend, a stale certificate is served, or something else answers the name).
+    Other,
+    /// Nothing answered the handshake in time.
+    NoAnswer,
+    /// The node holds no readable certificate for the name, so there is nothing to compare with.
+    NoCertificate,
+}
+
+/// The hooks name `hooks.json` records while the listener is on, or None (off, unreadable, or a
+/// name that is not a plain host name).
+pub fn recorded_name(home: &Path) -> Option<String> {
+    let settings: serde_json::Value = serde_json::from_str(&fs::read_to_string(folder(home).join(SETTINGS_FILE)).ok()?).ok()?;
+    if settings.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    let name = settings.get("name")?.as_str()?;
+    let plain = !name.is_empty() && name.len() <= 253 && name.contains('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    plain.then(|| name.to_string())
+}
+
+/// How long the check waits for each of the connection and the handshake.
+const LEAF_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether the TLS handshake at `address` (SNI `name`) presents the leaf in `node_cert` (the PEM the
+/// listener serves). Nothing is sent after the handshake; the certificate is not trusted here, only
+/// compared, and the handshake's signature is still checked, so the server must hold the leaf's key.
+pub fn check_leaf(address: &str, name: &str, node_cert: &Path) -> Leaf {
+    use std::net::ToSocketAddrs;
+    let Some(expected) = CertificateDer::pem_file_iter(node_cert).ok().and_then(|mut iter| iter.next()).and_then(Result::ok) else {
+        return Leaf::NoCertificate;
+    };
+    let Ok(server_name) = rustls::pki_types::ServerName::try_from(name.to_string()) else { return Leaf::NoAnswer };
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let Ok(builder) = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions() else { return Leaf::NoAnswer };
+    let config = builder.dangerous().with_custom_certificate_verifier(Arc::new(CompareOnly(provider))).with_no_client_auth();
+    let Some(socket) = address.to_socket_addrs().ok().and_then(|mut addrs| addrs.next()) else { return Leaf::NoAnswer };
+    let Ok(mut tcp) = std::net::TcpStream::connect_timeout(&socket, LEAF_WAIT) else { return Leaf::NoAnswer };
+    let _ = tcp.set_read_timeout(Some(LEAF_WAIT));
+    let _ = tcp.set_write_timeout(Some(LEAF_WAIT));
+    let Ok(mut connection) = rustls::ClientConnection::new(Arc::new(config), server_name) else { return Leaf::NoAnswer };
+    let started = Instant::now();
+    while connection.is_handshaking() {
+        if started.elapsed() > LEAF_WAIT * 2 || connection.complete_io(&mut tcp).is_err() {
+            return Leaf::NoAnswer;
+        }
+    }
+    match connection.peer_certificates().and_then(|chain| chain.first()) {
+        Some(leaf) if leaf.as_ref() == expected.as_ref() => Leaf::Current,
+        Some(_) => Leaf::Other,
+        None => Leaf::NoAnswer,
+    }
+}
+
+/// The line `ragon chat status` prints for a [`Leaf`].
+pub fn leaf_line(name: &str, leaf: Leaf) -> String {
+    match leaf {
+        Leaf::Current => format!("Hooks: {name} presents the node's current certificate."),
+        Leaf::Other => format!("Hooks: {name} presents a certificate that is not the node's current one (`ragon-admin remote hooks status`)."),
+        Leaf::NoAnswer => format!("Hooks: nothing answers the TLS handshake on {name}:{PUBLIC_PORT}: is `ragon chat serve` running (`ragon chat start`)?"),
+        Leaf::NoCertificate => format!("Hooks: the node has no certificate for {name} (`ragon-admin remote hooks status`)."),
+    }
+}
+
+/// Takes any certificate and checks only that the handshake's signature is made by the leaf's key:
+/// the caller compares the leaf itself. It carries no data, so trusting nothing here costs nothing.
+#[derive(Debug)]
+struct CompareOnly(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for CompareOnly {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 { return Err(io::Error::other("invalid private file")); }
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    if !meta.is_file() || meta.len() > limit as u64 { return Err(io::Error::other("invalid private file")); }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit { return Err(io::Error::other("file too large")); }
+    Ok(bytes)
 }
 
 fn valid_secret(secret: &str) -> bool {
@@ -131,7 +253,7 @@ fn valid_secret(secret: &str) -> bool {
 
 /// Equality that does not stop at the first difference. Lengths are compared first: they are not
 /// secret (the secret's length is fixed).
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -152,11 +274,12 @@ fn stamp(cert: &Path, key: &Path) -> Stamp {
 }
 
 fn load_certified_key(cert: &Path, key: &Path) -> Option<Arc<CertifiedKey>> {
-    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert).ok()?.collect::<Result<_, _>>().ok()?;
+    let pem = read_file(cert, 256 * 1024, false)?;
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&pem).collect::<Result<_, _>>().ok()?;
     if chain.is_empty() {
         return None;
     }
-    let key = PrivateKeyDer::from_pem_file(key).ok()?;
+    let key = PrivateKeyDer::from_pem_slice(&read_file(key, 64 * 1024, false)?).ok()?;
     let signing = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).ok()?;
     Some(Arc::new(CertifiedKey::new(chain, signing)))
 }
@@ -164,14 +287,14 @@ fn load_certified_key(cert: &Path, key: &Path) -> Option<Arc<CertifiedKey>> {
 /// Presents the certificate in the files and re-reads them when either changes. A file that is
 /// half written (a renewal in progress) leaves the last good certificate in place.
 #[derive(Debug)]
-struct ReloadingCertificate {
+pub(crate) struct ReloadingCertificate {
     cert: PathBuf,
     key: PathBuf,
     current: Mutex<(Stamp, Arc<CertifiedKey>)>,
 }
 
 impl ReloadingCertificate {
-    fn new(cert: &Path, key: &Path) -> Option<Self> {
+    pub(crate) fn new(cert: &Path, key: &Path) -> Option<Self> {
         let first = load_certified_key(cert, key)?;
         Some(Self { cert: cert.to_path_buf(), key: key.to_path_buf(), current: Mutex::new((stamp(cert, key), first)) })
     }
@@ -300,7 +423,7 @@ fn ok_response(body: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Parsed {
+pub(crate) enum Parsed {
     Body(Vec<u8>),
     TooLarge,
     Refuse,
@@ -309,6 +432,12 @@ enum Parsed {
 /// Reads one request: the head (at most 8 KiB), the method and path, then the body by its length.
 /// No body byte is read before the method and path are right.
 async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str) -> io::Result<Parsed> {
+    read_post(stream, &|target| constant_time_eq(target.as_bytes(), expected.as_bytes()), &mut String::new()).await
+}
+
+/// [`request`] with the path rule as a predicate; the accepted target is left in `target_out`
+/// (the shared relay forwards it, the node's listener checks the secret in it).
+pub(crate) async fn read_post<S: AsyncReadExt + Unpin>(stream: &mut S, path_ok: &(dyn Fn(&str) -> bool + Sync), target_out: &mut String) -> io::Result<Parsed> {
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let end = loop {
@@ -335,10 +464,12 @@ async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str) -> io:
     let right = method == Some("POST")
         && extra.is_none()
         && matches!(version, Some("HTTP/1.1" | "HTTP/1.0"))
-        && target.is_some_and(|target| constant_time_eq(target.as_bytes(), expected.as_bytes()));
+        && target.is_some_and(path_ok);
     if !right {
         return Ok(Parsed::Refuse);
     }
+    target_out.clear();
+    target_out.push_str(target.unwrap_or_default());
     let mut length: Option<usize> = None;
     for header in lines {
         let Some((name, value)) = header.split_once(':') else { return Ok(Parsed::Refuse) };

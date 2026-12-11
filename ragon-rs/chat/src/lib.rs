@@ -23,11 +23,15 @@ pub mod limits;
 pub mod lines;
 pub mod matrix;
 pub mod msglog;
+pub mod relay;
+pub mod relay_client;
 pub mod render;
 pub mod repo_notice;
 pub mod store;
 pub mod telegram;
+pub mod wecom;
 pub mod wechat_ilink;
+pub mod wechat_media;
 
 pub use cli::Environment;
 pub use cli::check_primary_role;

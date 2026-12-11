@@ -83,12 +83,53 @@ def test_bindings_a_code_binds_one_chat_and_the_bridge_key_works(oauth, world):
     assert [b["chat_identity"] for b in listed] == ["42"]
 
 
+@pytest.mark.parametrize("kind", ["wechat", "wecom"])
+def test_vendor_pairing_uses_a_one_time_code_bound_to_its_kind(oauth, world, kind):
+    member, _, service = world
+    status, _, issued = call(oauth, "POST", "/ragon/v1/bindings", member, {"chat_kind": kind})
+    assert status == 200
+    fields = {"code": issued["code"], "chat_kind": "matrix", "chat_identity": "member-7"}
+    route = "/ragon/v1/bindings/redeem"
+    assert call(oauth, "POST", route, service, fields)[0] == 400
+    fields["chat_kind"] = kind
+    assert call(oauth, "POST", route, service, fields)[0] == 200
+    assert call(oauth, "POST", route, service, fields)[0] == 400
+
+
 def test_bindings_a_code_is_consumed_by_its_first_use(oauth, world):
     alice, _, service = world
     _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "matrix"})
     fields = {"code": made["code"], "chat_kind": "matrix", "chat_identity": "@a:b"}
     assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, fields)[0] == 200
     assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, fields)[0] == 400
+
+
+def test_bindings_kakao_is_a_chat_kind_with_its_own_codes(oauth, world):
+    """A KakaoTalk `botUserKey` binds like any chat id, and a code for another kind never binds it."""
+    alice, _, service = world
+    _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "kakao"})
+    assert made["chat_kind"] == "kakao"
+    key = "aBcD1234=_.-xyz"
+    other = {"code": made["code"], "chat_kind": "matrix", "chat_identity": key}
+    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, other)[0] == 400
+    right = {"code": made["code"], "chat_kind": "kakao", "chat_identity": key}
+    status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)
+    assert status == 200 and bound["chat_kind"] == "kakao" and bound["key"]
+    assert call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "fax"})[0] == 400
+
+
+def test_bindings_wechat_is_a_chat_kind_with_its_own_codes(oauth, world):
+    """An iLink user id binds like any chat id; a code for another kind never binds it."""
+    alice, _, service = world
+    _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "wechat"})
+    assert made["chat_kind"] == "wechat"
+    ident = "o9cq80abcDEF@im.wechat"
+    other = {"code": made["code"], "chat_kind": "kakao", "chat_identity": ident}
+    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, other)[0] == 400
+    right = {"code": made["code"], "chat_kind": "wechat", "chat_identity": ident}
+    status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)
+    assert status == 200 and bound["chat_kind"] == "wechat" and bound["key"]
+    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)[0] == 400, "a code works once"
 
 
 def test_bindings_a_code_is_for_its_chat_kind_and_expires(oauth, store, world):

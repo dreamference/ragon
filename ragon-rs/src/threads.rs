@@ -11,7 +11,7 @@
 //! Where a thread came from is what the rollout says (`session_meta.originator`: `ragon-signal`
 //! for the Signal bridge, `ragon-chat` for the Telegram, Discord and Matrix bridge) and the Ask
 //! folder's name (`q-…` for an app or web tab). The chat bridge does not record which of its
-//! messengers a thread came from, so `--from telegram|discord|matrix` selects the chat bridge's
+//! messengers a thread came from, so `--from telegram|discord|matrix|wechat` selects the chat bridge's
 //! threads as a whole and the origin of such a thread reads `chat`.
 
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 /// The origins `--from` accepts.
-const ORIGINS: &[&str] = &["signal", "telegram", "discord", "matrix", "web", "any"];
+const ORIGINS: &[&str] = &["signal", "telegram", "discord", "matrix", "wechat", "web", "any"];
 /// The most files `show` names for one folder.
 const MAX_FILES: usize = 500;
 /// The longest title `list` prints, in characters.
@@ -173,7 +173,7 @@ fn origin_of(originator: &str, folder: Option<&Path>) -> String {
 fn matches_from(origin: &str, from: &str) -> bool {
     match from {
         "any" => true,
-        "telegram" | "discord" | "matrix" => origin == "chat",
+        "telegram" | "discord" | "matrix" | "wechat" => origin == "chat",
         other => origin == other,
     }
 }
@@ -239,7 +239,7 @@ pub fn messages(thread: &Thread) -> Vec<Message> {
 }
 
 fn usage() -> i32 {
-    eprintln!("usage: ragon threads list [--limit N] [--from signal|telegram|discord|matrix|web|any] [--json]");
+    eprintln!("usage: ragon threads list [--limit N] [--from signal|telegram|discord|matrix|wechat|web|any] [--json]");
     eprintln!("       ragon threads show <id|prefix> [--json]");
     2
 }
@@ -457,6 +457,7 @@ mod tests {
         assert_eq!(ids("web"), [C]);
         assert_eq!(ids("telegram"), [B]);
         assert_eq!(ids("matrix"), [B]);
+        assert_eq!(ids("wechat"), [B], "wechat is an accepted origin and reads as a chat thread");
         let (code, text) = run(home.path(), &["list", "--from", "signal", "--json"]);
         assert_eq!(code, 0);
         let rows: Value = serde_json::from_str(&text).unwrap();

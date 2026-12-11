@@ -11,11 +11,16 @@ pub enum Lang {
     Zh,
 }
 
+/// SR-3 disclosure shared by the opt-in prompt, relay status and documentation.
+pub const KAKAO_SHARED_DISCLOSURE: &str = "The shared relay run by the Ragon project reads your KakaoTalk messages and the answers while it passes them on. It stores none of them. Use your own relay box to keep them from it.";
+
 /// Every fixed line an adapter says on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line<'a> {
-    /// The setup consent for KakaoTalk (Kakao's servers and the shared relay read the messages).
+    /// KakaoTalk through the user's private pass-through relay.
     ConsentKakao,
+    /// KakaoTalk through the opt-in project relay, which terminates TLS.
+    ConsentKakaoShared,
     /// The setup consent for personal WeChat through ClawBot (iLink).
     ConsentWeChat,
     /// The setup consent for WeCom.
@@ -64,8 +69,22 @@ pub enum Line<'a> {
     VendorReadsWeChat,
     /// This messenger does not deliver group chats to the bot: one-to-one chats only (KW-5).
     GroupsUnsupported,
+    /// An item is over the 20 MB limit (KW-1): not taken, not sent.
+    TooBig,
+    /// A kind the vendor's media path does not deliver (a video, a voice message, a sticker).
+    CantTake,
+    /// An item could not be fetched from, or decrypted from, the vendor.
+    NotReceived,
+    /// A file or image could not be sent through the vendor's media path.
+    NotSent,
+    /// What the vendor's media path takes, said at setup and under `/help` (KW-1).
+    MediaScope,
     /// An approval with more than two options: pick one by number.
     PickNumber { request: &'a str, code: &'a str },
+    /// A group the owner has not allowed (said once, then silence).
+    GroupUnknown,
+    /// A group member the owner has not named tagged the bot: only named members start tasks and approve.
+    NotNamed,
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -93,9 +112,12 @@ pub fn pick(message: &str, config_override: Option<Lang>) -> Lang {
 pub fn render(line: &Line<'_>, lang: Lang) -> String {
     use Lang::{En, Ko, Zh};
     match (line, lang) {
-        (Line::ConsentKakao, En) => "KakaoTalk reads every message you and Ragon exchange, and so does the shared relay that passes it to this node. Type yes to continue.".into(),
-        (Line::ConsentKakao, Ko) => "카카오톡은 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있으며, 이 노드로 전달하는 공유 중계 서버도 읽을 수 있습니다. 계속하려면 yes 를 입력하세요.".into(),
-        (Line::ConsentKakao, Zh) => "KakaoTalk 会读取您与 Ragon 往来的所有消息,将消息转发到此节点的共享中继也会读取。要继续,请输入 yes。".into(),
+        (Line::ConsentKakao, En) => "KakaoTalk reads every message you and Ragon exchange. Your own relay box forwards encrypted traffic. TLS ends on your node. Type yes to continue.".into(),
+        (Line::ConsentKakao, Ko) => "카카오톡은 Ragon과 주고받는 모든 메시지를 읽을 수 있습니다. 개인 중계 서버는 암호화된 트래픽만 전달하며 TLS 연결은 노드에서 종료됩니다. 계속하려면 yes를 입력하세요.".into(),
+        (Line::ConsentKakao, Zh) => "KakaoTalk 可以读取您与 Ragon 往来的所有消息。您自己的中继仅转发加密流量，TLS 连接在您的节点上终止。要继续，请输入 yes。".into(),
+        (Line::ConsentKakaoShared, En) => format!("KakaoTalk reads every message you and Ragon exchange. {KAKAO_SHARED_DISCLOSURE} Type yes to continue."),
+        (Line::ConsentKakaoShared, Ko) => "카카오톡은 Ragon과 주고받는 모든 메시지를 읽을 수 있습니다. Ragon 프로젝트가 운영하는 공유 중계 서버는 카카오톡 메시지와 답변을 전달하는 동안 그 내용을 읽습니다. 메시지와 답변은 저장하지 않습니다. 공유 중계 서버가 읽지 못하게 하려면 개인 중계 서버를 사용하세요. 계속하려면 yes를 입력하세요.".into(),
+        (Line::ConsentKakaoShared, Zh) => "KakaoTalk 可以读取您与 Ragon 往来的所有消息。Ragon 项目运营的共享中继在转发时读取您的 KakaoTalk 消息和答复。它不存储这些内容。使用自己的中继可以避免让共享中继读取它们。要继续，请输入 yes。".into(),
         (Line::ConsentWeChat, En) => "Ragon presents itself to WeChat as the ClawBot plugin. Tencent reads every message you and Ragon exchange, and can stop this at any time. Type yes to continue.".into(),
         (Line::ConsentWeChat, Ko) => "Ragon은 WeChat에 ClawBot 플러그인으로 자신을 표시합니다. 텐센트는 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있으며 언제든지 이를 중단할 수 있습니다. 계속하려면 yes 를 입력하세요.".into(),
         (Line::ConsentWeChat, Zh) => "Ragon 会以 ClawBot 插件的身份向微信表明自己。腾讯会读取您与 Ragon 往来的所有消息,并可随时停止此功能。要继续,请输入 yes。".into(),
@@ -168,8 +190,29 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::GroupsUnsupported, En) => "Group chats do not work with this messenger: Ragon answers in one-to-one chats only.".into(),
         (Line::GroupsUnsupported, Ko) => "이 메신저에서는 단체 채팅을 사용할 수 없습니다. Ragon은 1:1 대화에서만 답합니다.".into(),
         (Line::GroupsUnsupported, Zh) => "此通讯服务不支持群聊:Ragon 只在一对一对话中回答。".into(),
+        (Line::TooBig, En) => "That is over the 20 MB limit, so it was not taken or sent; send something smaller.".into(),
+        (Line::TooBig, Ko) => "20MB 제한을 넘어서 받거나 보내지 않았습니다. 더 작은 파일을 보내 주세요.".into(),
+        (Line::TooBig, Zh) => "超过 20 MB 上限,因此未接收或发送。请发送更小的文件。".into(),
+        (Line::CantTake, En) => "I can't take that kind here (video, voice or sticker); send text, an image or a file.".into(),
+        (Line::CantTake, Ko) => "이 대화에서는 동영상, 음성, 스티커를 받을 수 없습니다. 텍스트, 이미지 또는 파일을 보내 주세요.".into(),
+        (Line::CantTake, Zh) => "此对话无法接收视频、语音或表情。请发送文字、图片或文件。".into(),
+        (Line::NotReceived, En) => "I couldn't receive that attachment; send it again.".into(),
+        (Line::NotReceived, Ko) => "첨부 파일을 받지 못했습니다. 다시 보내 주세요.".into(),
+        (Line::NotReceived, Zh) => "未能接收该附件,请重新发送。".into(),
+        (Line::NotSent, En) => "I couldn't send that file here; open it in the app.".into(),
+        (Line::NotSent, Ko) => "파일을 보내지 못했습니다. 앱에서 열어 주세요.".into(),
+        (Line::NotSent, Zh) => "未能发送该文件,请在应用中打开。".into(),
+        (Line::MediaScope, En) => "Images and files up to 20 MB work both ways. Videos, voice messages and stickers are not taken here, and progress is one \"working…\" line, not a live edit.".into(),
+        (Line::MediaScope, Ko) => "20MB까지의 이미지와 파일을 주고받을 수 있습니다. 동영상, 음성 메시지, 스티커는 받지 않으며, 진행 상황은 실시간 수정 대신 \"작업 중…\" 한 줄로 알려 드립니다.".into(),
+        (Line::MediaScope, Zh) => "支持双向收发最大 20 MB 的图片和文件。不接收视频、语音和表情;进度只显示一条“处理中…”,不会实时编辑。".into(),
         (Line::PickNumber { request, code }, En) => format!("{request}\nReply with the number of your choice (code {code})"),
         (Line::PickNumber { request, code }, Ko) => format!("{request}\n선택한 번호로 답하세요 (코드 {code})"),
+        (Line::GroupUnknown, En) => "This group is not allowed yet. The owner can allow it with `ragon chat wecom group allow`.".into(),
+        (Line::GroupUnknown, Ko) => "이 그룹은 아직 허용되지 않았습니다. 소유자가 `ragon chat wecom group allow` 로 허용할 수 있습니다.".into(),
+        (Line::GroupUnknown, Zh) => "此群尚未获准。所有者可用 `ragon chat wecom group allow` 允许。".into(),
+        (Line::NotNamed, En) => "Only members the owner has named can start tasks or answer approvals here.".into(),
+        (Line::NotNamed, Ko) => "소유자가 지정한 구성원만 여기서 작업을 시작하거나 승인에 답할 수 있습니다.".into(),
+        (Line::NotNamed, Zh) => "只有所有者指定的成员才能在此发起任务或回复审批。".into(),
         (Line::PickNumber { request, code }, Zh) => format!("{request}\n请回复所选项的编号 (代码 {code})"),
     }
 }

@@ -28,20 +28,16 @@ use tokio_rustls::TlsConnector;
 const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
 const BOT: &str = "bot-1";
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+/// The chat folder (`.0`) inside a fake home (`.1`); `.2` owns the home and removes it on drop.
+struct Scratch(PathBuf, PathBuf, #[allow(dead_code)] tempfile::TempDir);
 
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn scratch() -> Scratch {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-    let _ = std::fs::remove_dir_all(&dir);
+    let guard = tempfile::Builder::new().prefix("ragon-chat-kakao-").tempdir().unwrap();
+    let home = guard.path().to_path_buf();
+    let dir = home.join(".ragon").join("chat");
     std::fs::create_dir_all(&dir).unwrap();
-    Scratch(dir)
+    Scratch(dir, home, guard)
 }
 
 // -- the stand-in callback receiver -----------------------------------------------------------
@@ -187,7 +183,7 @@ struct World {
     callbacks: Arc<Callbacks>,
     callback_port: u16,
     /// What the adapter forwarded to the hub.
-    inbound: mpsc::UnboundedReceiver<Inbound>,
+    inbound: mpsc::Receiver<Inbound>,
     /// What the hub says back.
     hub: mpsc::UnboundedSender<Outbound>,
     next: usize,
@@ -232,7 +228,7 @@ async fn world_with(tweak: impl FnOnce(&mut Options, &mut KakaoConfig)) -> World
     let mut options = quick_options(&config, callback_port);
     tweak(&mut options, &mut config);
     config.save(&dir).unwrap();
-    let (inbound_tx, inbound) = mpsc::unbounded_channel();
+    let (inbound_tx, inbound) = mpsc::channel(kakao::INBOUND_CAPACITY);
     let (hub, out_rx) = mpsc::unbounded_channel();
     let adapter = Kakao::new(dir.clone(), &config, inbound_tx, options);
     let handler = adapter.handler();
@@ -521,6 +517,31 @@ async fn an_approval_is_a_callback_with_two_quick_replies_and_the_tap_carries_th
     assert_eq!(w.forwarded(), None);
 }
 
+// The acceptance script's sequence (scripts/messenger_acceptance.py, spec §11.2): "ping" is answered
+// "pong", one approval is approved, the next is declined, in one conversation.
+#[tokio::test]
+async fn the_acceptance_sequence_ping_pong_approve_then_decline() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    assert!(w.say("alice", "ping", Some(&url)).await.uses_callback());
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "ping".into() }));
+    w.hub_says(message("pong"));
+    w.hub_says(Outbound::TurnEnded { chat: "kakao:alice".into() });
+    until("pong", || w.callbacks.count(&path) == 1).await;
+    assert_eq!(w.callbacks.body(&path).unwrap()["template"]["outputs"][0]["simpleText"]["text"], "pong");
+
+    for (id, tap, choice) in [("acc-1", "/approve acc-1", 0), ("acc-2", "/decline acc-2", 1)] {
+        let (url, path) = w.callback_url();
+        assert!(w.say("alice", "run ls", Some(&url)).await.uses_callback());
+        let _ = w.forwarded();
+        w.hub_says(approval(id));
+        until("the approval callback", || w.callbacks.count(&path) == 1).await;
+        let (next, _) = w.callback_url();
+        w.say("alice", tap, Some(&next)).await;
+        assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: id.into(), choice }));
+    }
+}
+
 #[tokio::test]
 async fn decline_is_the_last_option() {
     let mut w = world().await;
@@ -654,13 +675,121 @@ async fn the_wrong_bot_the_wrong_secret_and_a_bad_key_get_nothing_at_all() {
     assert_eq!(w.forwarded(), None);
 }
 
+// -- pairing to an account (the `kakao` binding kind) -----------------------------------------------
+
+/// A stand-in primary: `ABC234` redeems to "ada" once; anything else is a 400. `slow` delays the answer.
+async fn stand_in_primary(w: &World, slow: Duration) -> Arc<Mutex<Vec<Value>>> {
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let state = seen.clone();
+    let app = Router::new().route(
+        "/ragon/v1/bindings/redeem",
+        post(move |Json(body): Json<Value>| {
+            let state = state.clone();
+            async move {
+                tokio::time::sleep(slow).await;
+                let fresh = body["code"] == "ABC234" && state.lock().unwrap().iter().all(|b| b["code"] != "ABC234");
+                state.lock().unwrap().push(body);
+                if fresh {
+                    (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-kakao" })))
+                } else {
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+                }
+            }
+        }),
+    );
+    serve_primary(w, app).await;
+    seen
+}
+
+async fn serve_primary(w: &World, app: Router) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = w.dir.parent().unwrap().parent().unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    ragon_chat::bindings::write_primary(&w.dir, &gate, "node-one", None).unwrap();
+}
+
 #[tokio::test]
-async fn a_node_on_accounts_has_no_kakao_pairing_yet_so_every_key_is_a_stranger() {
+async fn a_node_on_accounts_treats_a_key_as_paired_only_through_a_binding() {
     let mut w = world_with(|options, _| options.accounts = true).await;
+    // `alice` is in kakao.json's list (a 0.9.7-style pairing): with accounts that counts for nothing.
     let answer = w.say("alice", "hi", None).await;
     assert_eq!(answer.texts(), ["This chat is not paired with a Ragon user."]);
-    assert_eq!(w.say("alice", "/pair 12345678", None).await.status, 404, "a /pair is no way round the once-a-day line");
+    assert_eq!(w.say("alice", "/pairing", None).await.status, 404, "the once-a-day line");
     assert_eq!(w.forwarded(), None);
+    // A binding makes a key paired, and only for this adapter's kind.
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("kakao", "bob", ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-1".into(), chat: "kakao:bob".into() });
+    bindings.bind("telegram", "carol", ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-2".into(), chat: "telegram:carol".into() });
+    bindings.save(&w.dir).unwrap();
+    w.say("bob", "from bob", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:bob".into(), text: "from bob".into() }));
+    assert_eq!(w.say("carol", "from a telegram id", None).await.texts(), ["This chat is not paired with a Ragon user."]);
+    assert_eq!(w.forwarded(), None);
+}
+
+#[tokio::test]
+async fn an_account_code_binds_the_key_through_the_primary_and_a_local_code_does_not() {
+    let mut w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::ZERO).await;
+    let local = kakao::issue_pairing_code(&w.dir).unwrap();
+    let refused = w.say("dave", &format!("/pair {local}"), None).await;
+    assert_eq!(refused.texts(), ["That pairing code is not valid."], "a 0.9.7 local code pairs nobody on a node with accounts");
+    assert!(seen.lock().unwrap().is_empty(), "a code of the wrong shape never reaches the primary");
+    assert_eq!(w.say("dave", "hello", None).await.texts(), ["This chat is not paired with a Ragon user."]);
+
+    let done = w.say("carol", "/pair abc234", None).await;
+    assert_eq!(done.texts(), ["Paired. Send a message to start."]);
+    assert_eq!(seen.lock().unwrap()[0], json!({ "code": "ABC234", "chat_kind": "kakao", "chat_identity": "carol" }));
+    let bindings = ragon_chat::bindings::Bindings::load(&w.dir);
+    let binding = bindings.get("kakao", "carol").unwrap();
+    assert_eq!((binding.username.as_str(), binding.key.as_str(), binding.chat.as_str()), ("ada", "sk-ragon-kakao", "kakao:carol"));
+    assert!(!KakaoConfig::load(&w.dir).unwrap().users.contains("carol"), "kakao.json's own list is not how an account pairing is kept");
+    w.say("carol", "now I can write", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:carol".into(), text: "now I can write".into() }));
+    // The code was used: the primary refuses it a second time, for another key.
+    assert_eq!(w.say("erin", "/pair ABC234", None).await.texts(), ["That pairing code is not valid."]);
+    assert!(ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "erin").is_none());
+}
+
+#[tokio::test]
+async fn wrong_account_codes_are_limited_and_a_bad_key_or_bot_never_binds() {
+    let mut w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::ZERO).await;
+    for n in 0..3 {
+        let wrong = w.say("mallory", &format!("/pair ZZZ99{}", n + 2), None).await;
+        assert_eq!(wrong.texts(), ["That pairing code is not valid."]);
+    }
+    assert_eq!(w.say("mallory", "/pair ABC234", None).await.status, 404, "locked: even the right code gets nothing");
+    assert_eq!(seen.lock().unwrap().len(), 3, "the locked try never reached the primary");
+    assert!(ragon_chat::bindings::Bindings::load(&w.dir).is_empty());
+    assert_eq!(w.forwarded(), None);
+    // A key that cannot be part of a chat key never gets as far as the primary.
+    let bad = w.send(&skill(BOT, "a:b", "/pair ABC234", None)).await;
+    assert_eq!(bad.status, 404);
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn an_unreachable_or_slow_primary_binds_nothing_and_the_reply_stays_inside_the_deadline() {
+    // No primary known to this bridge at all.
+    let w = world_with(|options, _| options.accounts = true).await;
+    let none = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(none.texts(), ["Something went wrong; please try again."]);
+    assert!(ragon_chat::bindings::Bindings::load(&w.dir).is_empty());
+    // A primary slower than the reply may wait.
+    let w = world_with(|options, _| {
+        options.accounts = true;
+        options.pair_wait = Duration::from_millis(200);
+    })
+    .await;
+    stand_in_primary(&w, Duration::from_millis(1500)).await;
+    let slow = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(slow.texts(), ["Something went wrong; please try again."]);
+    assert!(slow.elapsed < Duration::from_secs(2), "answered in {:?}", slow.elapsed);
+    assert_eq!(w.say("carol", "hi", None).await.texts(), ["This chat is not paired with a Ragon user."], "not paired before the redeem finished");
 }
 
 #[tokio::test]
@@ -813,4 +942,228 @@ async fn kw5_a_group_shaped_request_gets_one_fixed_line_and_reaches_nothing() {
     let direct = w.say("alice", "hello", None).await;
     assert_eq!(direct.status, 200);
     assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "hello".into() }));
+}
+
+#[tokio::test]
+async fn request_identity_distinguishes_more_taps_and_replays_each_page() {
+    for identity in ["requestId", "timestamp"] {
+        let w = world_with(|options, _| options.duplicate_window = Duration::from_secs(30)).await;
+        let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+        let mut tap = skill(BOT, &user, "/more", None);
+        w.say(&user, "start", None).await;
+        w.hub_says(message(&long_text().repeat(3)));
+        w.settle().await;
+        tap["userRequest"][identity] = json!("one");
+        let first = w.send(&tap).await;
+        assert!(first.texts().len() == 3);
+        if identity == "requestId" { tap["userRequest"]["timestamp"] = json!("redelivered"); }
+        assert_eq!(w.send(&tap).await.body, first.body, "retry changed the page");
+        tap["userRequest"][identity] = json!("two");
+        let second = w.send(&tap).await;
+        assert_ne!(second.body, first.body, "distinct {identity} reused a page");
+        assert_eq!(w.send(&tap).await.body, second.body);
+    }
+}
+
+#[tokio::test]
+async fn removed_recipient_loses_callback_and_pending_pages() {
+    let mut w = world().await;
+    let mut config = KakaoConfig::load(&w.dir).unwrap();
+    let user = config.users.iter().next().unwrap().clone();
+    let (url, path) = w.callback_url();
+    assert!(w.say(&user, "start", Some(&url)).await.uses_callback());
+    assert!(w.forwarded().is_some());
+    config.users.remove(&user);
+    config.save(&w.dir).unwrap();
+    w.hub_says(message(&long_text()));
+    w.settle().await;
+    assert_eq!(w.callbacks.count(&path), 0);
+    config.users.insert(user.clone());
+    config.save(&w.dir).unwrap();
+    assert_eq!(w.say(&user, "/answer", None).await.texts(), ["Nothing is waiting for your answer."]);
+}
+
+#[tokio::test]
+async fn stale_bot_or_withdrawn_consent_cannot_dispatch_or_post() {
+    for change_bot in [false, true] {
+        let mut w = world().await;
+        let mut config = KakaoConfig::load(&w.dir).unwrap();
+        let user = config.users.iter().next().unwrap().clone();
+        let (url, path) = w.callback_url();
+        assert!(w.say(&user, "start", Some(&url)).await.uses_callback());
+        assert!(w.forwarded().is_some());
+        if change_bot { config.bot_id.push('2'); } else { config.consented = 0; }
+        config.save(&w.dir).unwrap();
+        assert_eq!(w.say(&user, "new turn", None).await.status, 404);
+        w.hub_says(message("private answer"));
+        w.settle().await;
+        assert_eq!(w.callbacks.count(&path), 0);
+        assert!(w.forwarded().is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_full_inbound_queue_refuses_the_next_turn() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    // The stand-in hub deliberately does not read until the bridge refuses.
+    for n in 0..kakao::INBOUND_CAPACITY {
+        w.say(&user, &format!("turn {n}"), None).await;
+    }
+    let (url, _) = w.callback_url();
+    assert!(!w.say(&user, "overflow", Some(&url)).await.uses_callback());
+    for _ in 0..kakao::INBOUND_CAPACITY { assert!(w.forwarded().is_some()); }
+    assert!(w.forwarded().is_none());
+}
+
+#[tokio::test]
+async fn oversized_utterance_cannot_start_a_partial_turn() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    let (url, _) = w.callback_url();
+    assert!(!w.say(&user, &"x".repeat(4001), Some(&url)).await.uses_callback());
+    assert!(w.forwarded().is_none());
+}
+
+#[test]
+fn oversized_config_is_unavailable_and_cannot_replace_the_last_setup() {
+    let dir = scratch();
+    let mut config = KakaoConfig::new(BOT);
+    config.save(&dir.0).unwrap();
+    let path = KakaoConfig::path(&dir.0);
+    let valid = std::fs::read(&path).unwrap();
+    config.callback_hosts.push("x".repeat(256 * 1024));
+    assert!(config.save(&dir.0).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), valid);
+    let mut padded = vec![b' '; 256 * 1024];
+    padded.extend(valid);
+    std::fs::write(path, padded).unwrap();
+    assert!(KakaoConfig::load(&dir.0).is_none());
+}
+
+#[tokio::test]
+async fn undisplayed_approval_cannot_be_answered_by_nonce() {
+    let mut w = world().await;
+    let user = KakaoConfig::load(&w.dir).unwrap().users.into_iter().next().unwrap();
+    w.say(&user, "start", None).await;
+    assert!(w.forwarded().is_some());
+    w.hub_says(approval("queued"));
+    w.settle().await;
+    w.say(&user, "/approve queued", None).await;
+    assert!(w.forwarded().is_none());
+    assert!(!w.say(&user, "/answer", None).await.quick().is_empty());
+    w.say(&user, "/approve queued", None).await;
+    assert!(matches!(w.forwarded(), Some(Inbound::Answer { .. })));
+}
+
+#[tokio::test]
+async fn delayed_redemption_cannot_bind_after_a_bot_change() {
+    pending_redemption_after("replace").await;
+}
+
+#[tokio::test]
+async fn withdrawing_or_recreating_the_same_setup_cancels_pending_redemptions() {
+    for change in ["off", "off-and-setup", "remove"] {
+        pending_redemption_after(change).await;
+    }
+}
+
+async fn pending_redemption_after(change: &str) {
+    let w = world_with(|options, _| options.accounts = true).await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let signals = (entered.clone(), release.clone());
+    let app = Router::new().route("/ragon/v1/bindings/redeem", post(move || {
+        let (entered, release) = signals.clone();
+        async move {
+            entered.notify_one();
+            release.notified().await;
+            Json(json!({"username": "member", "key": "test-key"}))
+        }
+    }));
+    serve_primary(&w, app).await;
+    let change_setup = async {
+        tokio::time::timeout(Duration::from_secs(2), entered.notified()).await.unwrap();
+        let admin = |words: &[&str]| {
+            let args = words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+            let environment = ragon_chat::Environment {
+                home: w.dir.parent().unwrap().parent().unwrap().into(), codex_home: w.dir.parent().unwrap().into(),
+                ragon: w.dir.join("absent"), accounts: Some(true),
+            };
+            async move { ragon_chat::run_cli(&args, environment).await }
+        };
+        if change == "off" || change == "off-and-setup" {
+            assert_eq!(admin(&["kakao", "off"]).await, 0);
+        }
+        if change == "replace" || change == "off-and-setup" {
+            let hooks = HooksConfig::new(3110, w.dir.join("cert"), w.dir.join("key"), SECRET).unwrap();
+            let bot = if change == "replace" { "other-bot" } else { BOT };
+            let mut answers = ["yes", bot].into_iter();
+            assert_eq!(ragon_chat::cli::kakao_setup_with(
+                &w.dir, Some(&hooks), None, ragon_chat::lines::Lang::En,
+                &mut |_| answers.next().map(str::to_string), &mut |_| {}, &mut |_| {}
+            ), 0);
+        }
+        if change == "remove" {
+            assert_eq!(admin(&["kakao", "remove", "pending-user"]).await, 1, "no binding exists yet");
+        }
+        release.notify_one();
+    };
+    let (answer, ()) = tokio::join!(w.say("pending-user", "/pair ABC234", None), change_setup);
+    assert_eq!(answer.texts(), ["Something went wrong; please try again."]);
+    assert!(ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "pending-user").is_none());
+}
+
+#[tokio::test]
+async fn oversized_primary_reply_never_creates_a_binding() {
+    use axum::body::{Body, Bytes};
+    use std::convert::Infallible;
+    for chunked in [false, true] {
+        let w = world_with(|options, _| options.accounts = true).await;
+        let app = Router::new().route("/ragon/v1/bindings/redeem", post(move || async move {
+            let prefix = Bytes::from(vec![b' '; 64 * 1024]);
+            let record = Bytes::from_static(br#"{"username":"member","key":"test-key"}"#);
+            if chunked {
+                Body::from_stream(futures::stream::iter([Ok::<_, Infallible>(prefix), Ok(record)]))
+            } else {
+                Body::from([prefix.as_ref(), record.as_ref()].concat())
+            }
+        }));
+        serve_primary(&w, app).await;
+        assert_eq!(w.say("pending-user", "/pair ABC234", None).await.texts(), ["Something went wrong; please try again."]);
+        assert!(!w.dir.join("bindings.json").exists(), "no partial binding for overflow");
+    }
+}
+
+#[test]
+fn an_unrelated_writer_cannot_restore_an_old_kakao_binding() {
+    use ragon_chat::bindings::{Binding, Bindings};
+    let dir = scratch();
+    let binding = Binding { username: "member".into(), key: "key".into(), chat: "kakao:old".into() };
+    let mut setup = Bindings::default();
+    setup.bind("kakao", "old", binding.clone());
+    setup.save(&dir.0).unwrap();
+    let mut other = Bindings::load(&dir.0);
+    ragon_chat::bindings::drop_kind(&dir.0, "kakao").unwrap();
+    other.bind("matrix", "room", Binding { chat: "matrix:room".into(), ..binding });
+    other.save(&dir.0).unwrap();
+    let current = Bindings::load(&dir.0);
+    assert!(current.get("matrix", "room").is_some());
+    assert!(current.get("kakao", "old").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_pairing_directory_cannot_receive_codes_or_be_cleared() {
+    let dir = scratch();
+    let other = scratch();
+    KakaoConfig::new(BOT).save(&dir.0).unwrap();
+    std::fs::create_dir(other.0.join("pairing")).unwrap();
+    let marker = other.0.join("pairing").join("keep");
+    std::fs::write(&marker, "keep").unwrap();
+    std::os::unix::fs::symlink(&other.0, kakao::pairing_dir(&dir.0)).unwrap();
+    assert!(kakao::issue_pairing_code(&dir.0).is_err());
+    assert!(kakao::withdraw_pairing_codes(&dir.0).is_err());
+    assert_eq!(std::fs::read_dir(marker.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(std::fs::read(marker).unwrap(), b"keep");
 }

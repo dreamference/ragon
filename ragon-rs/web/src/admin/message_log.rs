@@ -113,9 +113,25 @@ fn bounded_line(reader: &mut impl BufRead, remaining: u64, line: &mut Vec<u8>) -
 mod tests {
     use super::*;
 
-    fn dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-msglog-page-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+
+    /// A private scratch folder the test owns: created exclusively under a random name, removed on drop.
+    struct Scratch(tempfile::TempDir);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    impl AsRef<Path> for Scratch {
+        fn as_ref(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    fn dir(name: &str) -> Scratch {
+        let dir = Scratch(tempfile::Builder::new().prefix(&format!("ragon-msglog-page-{name}-")).tempdir().unwrap());
         crate::auth::private_dir(&dir).unwrap();
         dir
     }
