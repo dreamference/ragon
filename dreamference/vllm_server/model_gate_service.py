@@ -1280,9 +1280,128 @@ class ModelGateService:
             self.log(f"session refused (placement {decision.code}) user={user}")
             await self.respond_placement_refusal(writer, decision)
             return
+        if config is not None and config.router:
+            await self.carry_routed(reader, writer, headers, (user, context[0]), (config, decision))
+            return
         await self.carry_session(
             reader, writer, headers, (user, context[0]), (decision.target, decision.ticket)
         )
+
+    @classmethod
+    def load_router(cls) -> Any:  # noqa: ANN401 - the module, loaded only for a primary that asks for the router
+        """The router module (§7.3), imported on first use so a gate without it still starts."""
+        try:
+            return importlib.import_module("dreamference.vllm_server.model_gate_router")
+        except ImportError:
+            return importlib.import_module("model_gate_router")
+
+    async def carry_routed(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        who: tuple[str, str],
+        placed: tuple["Config", "Decision"],
+    ) -> None:
+        """Serves an admitted attach through the router (§7.3).
+
+        The primary keeps the client's WebSocket and opens one upstream per node, each under a
+        fresh ticket. Every step that can fail answers before the 101 (a bad handshake 400, the
+        home node not answering 502), so a client never sees a connection that opens and closes
+        with no reason.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            headers: The client's upgrade headers.
+            who: The user's name and the client's address.
+            placed: The primary's config and the decision (the home node is where it placed it).
+        """
+        user, peer_address = who
+        config, decision = placed
+        try:
+            module = self.load_router()
+        except ImportError:
+            self.log(f"session refused (router module missing) user={user}")
+            await self.respond_session_unavailable(writer)
+            return
+        accepted = module.Handshake.answer(headers)
+        if accepted is None:
+            body = {"message": "Not a WebSocket upgrade.", "type": "invalid_request_error"}
+            await self.respond(
+                writer,
+                400,
+                "Bad Request",
+                {"error": {**body, "code": "bad_upgrade", "param": None}},
+            )
+            return
+        home = decision.target.node_id if decision.target is not None else config.node_id
+        first = {home: decision.ticket} if decision.target is not None else {}
+        targets = {peer_id: peer.target for peer_id, peer in config.peers.items()}
+        tickets = self.routed_tickets(config, user, first)
+        dialer = module.Dialer(config.node_id, self.app_server_socket, targets, tickets)
+        try:
+            spare = [await dialer.open(home)]
+        except ConnectionError:
+            self.log(f"session for user={user} from {peer_address}: home node not answering")
+            await self.respond_session_unavailable(writer)
+            return
+
+        async def opener(node_id: str) -> Any:  # noqa: ANN401
+            return spare.pop() if node_id == home and spare else await dialer.open(node_id)
+
+        settings = module.Settings(
+            home=home,
+            nodes=frozenset({config.node_id, *config.peers}),
+            opener=opener,
+            place=self.routed_place(config, user),
+        )
+        client = module.WsLink(reader, writer, server_side=True)
+        counted = False
+        try:
+            writer.write(accepted)
+            await writer.drain()
+            self.log(f"session attached (router) user={user} from {peer_address}")
+            self.count_session(decision.target, 1)
+            counted = True
+            await module.Router(client, settings).run()
+            self.log(f"session closed user={user} from {peer_address}")
+        finally:
+            if counted:
+                self.count_session(decision.target, -1)
+            for left in spare:
+                await left.close()
+            await client.close()
+
+    def routed_tickets(
+        self, config: "Config", user: str, first: dict[str, str | None]
+    ) -> Callable[[str], str | None]:
+        """The ticket source of one routed connection.
+
+        The placement's own ticket serves the first dial of the home node; every other dial gets a
+        fresh one (a ticket works once).
+        """
+
+        def ticket_for(node_id: str) -> str | None:
+            if first.get(node_id):
+                return first.pop(node_id)
+            minted = self.placement.forward_ticket(config, node_id, user)
+            return minted[1] if minted is not None else None
+
+        return ticket_for
+
+    def routed_place(
+        self, config: "Config", user: str
+    ) -> Callable[[dict[str, Any]], Awaitable[str | None]]:
+        """The per-thread placement of a routed connection: the §7.2 rule, no ticket issued."""
+
+        async def place(params: dict[str, Any]) -> str | None:
+            model = params.get("model") if isinstance(params.get("model"), str) else None
+            views = await self.placement.views(config)
+            chosen = gate_placement.Rule.choose(self.placement.last_table().get(user), views, model)
+            return chosen.node_id if chosen is not None else None
+
+        return place
 
     async def decide_placement(
         self,

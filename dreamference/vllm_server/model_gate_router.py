@@ -6,8 +6,8 @@ and opens one upstream per node it needs. Messages are JSON-RPC without the `jso
 router is transport-neutral: a `Link` carries parsed messages (`WsLink` is the WebSocket one, the
 tests use in-memory ones), so nothing reaches an upstream that the router did not parse and check.
 
-Stdlib only; it is staged beside the gate's service like `model_gate_placement.py`. Nothing in the
-gate imports it yet (the wiring is a later row), so a node's behaviour is unchanged.
+Stdlib only; it is staged beside the gate's service like `model_gate_placement.py`. The gate loads it
+only for a primary whose `placement.json` says `"router": true`; without that nothing here runs.
 
 The rules (each one fails closed):
 
@@ -42,6 +42,7 @@ import hashlib
 import hmac
 import itertools
 import json
+import re
 import secrets
 import struct
 from collections.abc import Awaitable, Callable
@@ -64,6 +65,13 @@ MAX_HOPS: Final[int] = 8
 NODE_TIMEOUT_S: Final[float] = 15.0
 SEND_TIMEOUT_S: Final[float] = 10.0
 MAX_MESSAGE: Final[int] = 16 * 1024 * 1024
+WS_GUID: Final[bytes] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+WS_VERSION: Final[bytes] = b"13"
+HEAD_END: Final[bytes] = b"\r\n\r\n"
+HEAD_MAX: Final[int] = 16384
+DIAL_TIMEOUT_S: Final[float] = 10.0
+TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
+SIZE_HEADER: Final[bytes] = b"x-codex-websocket-max-unfragmented-message-bytes"
 MAX_TIED: Final[int] = 1000
 MAX_CURSOR: Final[int] = 65536
 # Upstream cursors can be any string, including the empty string.
@@ -1374,3 +1382,162 @@ class WsLink:
         with contextlib.suppress(Exception):
             self.writer.write(self.frame(0x8, struct.pack(">H", 1000)))
             self.writer.close()
+
+
+class Handshake:
+    """The WebSocket opening handshake of RFC 6455, both sides, with no extension and no subprotocol.
+
+    The router only ever speaks plain text frames, so it never accepts `permessage-deflate` or any
+    other extension: a client's offer is answered without one, and an upstream that answers with
+    one is refused (its frames could not be read).
+    """
+
+    @classmethod
+    def accept(cls, key: bytes) -> bytes:
+        """The `Sec-WebSocket-Accept` value for a key."""
+        return base64.b64encode(hashlib.sha1(key + WS_GUID).digest())
+
+    @classmethod
+    def key_ok(cls, key: bytes) -> bool:
+        """True for a key that is base64 of exactly 16 bytes."""
+        try:
+            return len(base64.b64decode(key, validate=True)) == 16
+        except ValueError:
+            return False
+
+    @classmethod
+    def answer(cls, headers: list[tuple[bytes, bytes]]) -> bytes | None:
+        """The 101 answer to a client's upgrade (lower-case header names); None refuses it.
+
+        A missing, repeated or malformed key, or any version but 13, is refused.
+        """
+        keys = [value for name, value in headers if name == b"sec-websocket-key"]
+        versions = [value for name, value in headers if name == b"sec-websocket-version"]
+        if len(keys) != 1 or not cls.key_ok(keys[0].strip()) or versions != [WS_VERSION]:
+            return None
+        lines = [
+            b"HTTP/1.1 101 Switching Protocols",
+            b"Upgrade: websocket",
+            b"Connection: Upgrade",
+            b"Sec-WebSocket-Accept: " + cls.accept(keys[0].strip()),
+            # as Codex's own listener answers (unix_socket.rs); it is the router's frame limit too
+            SIZE_HEADER + b": " + str(MAX_MESSAGE).encode(),
+        ]
+        return b"\r\n".join(lines) + HEAD_END
+
+    @classmethod
+    def request(cls, host: bytes, key: bytes, ticket: bytes | None) -> bytes:
+        """The router's own upgrade to a node: path `/`, a fresh key, the ticket when it has one.
+
+        The user's bearer, origin and cookies are never part of it.
+        """
+        lines = [
+            b"GET / HTTP/1.1",
+            b"Host: " + host,
+            b"Upgrade: websocket",
+            b"Connection: Upgrade",
+            b"Sec-WebSocket-Version: " + WS_VERSION,
+            b"Sec-WebSocket-Key: " + key,
+        ]
+        if ticket:
+            lines.append(TICKET_HEADER + b": " + ticket)
+        return b"\r\n".join(lines) + HEAD_END
+
+    @classmethod
+    def verify(cls, head: bytes, key: bytes) -> bool:
+        """True when a node's answer is a 101 whose accept value matches the key we sent."""
+        if len(head) > HEAD_MAX or not head.endswith(HEAD_END):
+            return False
+        lines = head[: -len(HEAD_END)].split(b"\r\n")
+        if not re.fullmatch(rb"HTTP/1\.1 101 [\t\x20-\x7e\x80-\xff]*", lines[0]):
+            return False
+        found: dict[bytes, list[bytes]] = {}
+        for line in lines[1:]:
+            field = re.fullmatch(
+                rb"([!#$%&'*+.^_\x60|~0-9A-Za-z-]+):([\t\x20-\x7e\x80-\xff]*)", line
+            )
+            if field is None:
+                return False
+            found.setdefault(field[1].lower(), []).append(field[2].strip(b" \t"))
+        if found.get(b"sec-websocket-extensions") or found.get(b"sec-websocket-protocol"):
+            return False
+        accepts = found.get(b"sec-websocket-accept", [])
+        upgrades = [value.lower() for value in found.get(b"upgrade", [])]
+        tokens = [
+            token.strip().lower()
+            for value in found.get(b"connection", [])
+            for token in value.split(b",")
+        ]
+        return accepts == [cls.accept(key)] and upgrades == [b"websocket"] and b"upgrade" in tokens
+
+
+class Dialer:
+    """Opens the router's upstreams: this node's app-server, or another node over TLS with a ticket."""
+
+    def __init__(
+        self,
+        local: str,
+        socket_path: str | None,
+        targets: dict[str, Any],
+        ticket_for: Callable[[str], str | None],
+    ) -> None:
+        """Keeps the node set.
+
+        Args:
+            local: This node's id (its app-server is reached on `socket_path`, with no ticket).
+            socket_path: The app-server's socket, or None when there is none.
+            targets: Node id to target (`host`, `port`, `server_name`, `context()`).
+            ticket_for: A fresh single-use ticket for a node id, None when it cannot be issued.
+        """
+        self.local = local
+        self.socket_path = socket_path
+        self.targets = targets
+        self.ticket_for = ticket_for
+
+    async def open(self, node_id: str) -> Link:
+        """A `WsLink` to the node; raises ConnectionError for an unknown node or any failure."""
+        ticket: bytes | None = None
+        if node_id == self.local and self.socket_path:
+            host = b"localhost"
+        elif node_id in self.targets and node_id != self.local:
+            issued = self.ticket_for(node_id)
+            if not issued:
+                msg = "no ticket"
+                raise ConnectionError(msg)
+            ticket = issued.encode("latin-1")
+            host = self.targets[node_id].server_name.encode("latin-1")
+        else:
+            msg = "unknown node"
+            raise ConnectionError(msg)
+        key = base64.b64encode(secrets.token_bytes(16))
+        errors = (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError)
+        msg = "node not reachable"
+        try:
+            reader, writer = await asyncio.wait_for(self.connect(node_id), DIAL_TIMEOUT_S)
+        except errors as error:
+            raise ConnectionError(msg) from error
+        try:
+            writer.write(Handshake.request(host, key, ticket))
+            await writer.drain()
+            head = await asyncio.wait_for(reader.readuntil(HEAD_END), DIAL_TIMEOUT_S)
+        except errors as error:
+            writer.close()
+            raise ConnectionError(msg) from error
+        if not Handshake.verify(head, key):
+            writer.close()
+            msg = "node refused the upgrade"
+            raise ConnectionError(msg)
+        return WsLink(reader, writer, server_side=False)
+
+    async def connect(self, node_id: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The raw stream: the unix socket for this node, TLS under the node's pinned CA otherwise."""
+        if node_id == self.local:
+            return await asyncio.open_unix_connection(str(self.socket_path), limit=HEAD_MAX)
+        target = self.targets[node_id]
+        return await asyncio.open_connection(
+            target.host,
+            target.port,
+            ssl=target.context(),
+            server_hostname=target.server_name,
+            limit=HEAD_MAX,
+        )

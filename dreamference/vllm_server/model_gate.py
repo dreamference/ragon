@@ -54,6 +54,7 @@ AUTH_FILE: Final[str] = "auth.json"
 COMPAT_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_compat.py")
 # Placement and secondaries for remote sessions (§7.2 of the remote-sessions spec), copied too.
 PLACEMENT_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_placement.py")
+ROUTER_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_router.py")
 
 ENGINE_BIND_ADDRESS: Final[str] = "127.0.0.1"
 PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
@@ -204,6 +205,7 @@ class ModelGate:
             AUTH_SOURCE,
             COMPAT_SOURCE,
             PLACEMENT_SOURCE,
+            ROUTER_SOURCE,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
         cls.stage_tls()
