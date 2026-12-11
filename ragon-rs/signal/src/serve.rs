@@ -107,6 +107,42 @@ struct OpenStatus {
     broken: bool,
 }
 
+/// The ids of the owner's attachments waiting for their upload (§19.1). Shared with the reader's
+/// discard, so a dropped notification that names a held file never deletes it.
+#[derive(Clone, Default)]
+struct HeldSet(std::sync::Arc<std::sync::Mutex<HashSet<String>>>);
+
+impl HeldSet {
+    fn set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn hold(&self, ids: impl IntoIterator<Item = String>) {
+        self.set().extend(ids);
+    }
+    fn release(&self, id: &str) {
+        self.set().remove(id);
+    }
+    fn holds(&self, id: &str) -> bool {
+        self.set().contains(id)
+    }
+}
+
+/// The reader's discard: deletes the attachments of a notification it drops, except the held ones.
+fn discarder(dir: PathBuf, held: HeldSet) -> crate::rpc::Discard {
+    std::sync::Arc::new(move |ids: &[String]| {
+        let unheld: Vec<String> = ids.iter().filter(|id| !held.holds(id)).cloned().collect();
+        crate::rpc::remove_attachments(&dir, &unheld);
+    })
+}
+
+/// The held set and the reader's discard, built together from the state directory, so the set the
+/// daemon holds attachments in is by construction the one the reader's discard checks.
+fn reader_discard(state_dir: &Path) -> (HeldSet, crate::rpc::Discard) {
+    let held = HeldSet::default();
+    let discard = discarder(state_dir.join("signal-cli").join("attachments"), held.clone());
+    (held, discard)
+}
+
 struct Daemon {
     state_dir: PathBuf,
     runtime_dir: Option<PathBuf>,
@@ -140,7 +176,7 @@ struct Daemon {
     held: Vec<Held>,
     /// The owner's attachments waiting for their turn's upload; every other downloaded one is
     /// deleted on arrival (§19.1).
-    held_attachments: HashSet<String>,
+    held_attachments: HeldSet,
     /// The last Night Shift report sent (§19.7), and whether reports come here at all.
     night_seen: Option<String>,
     night_reports: bool,
@@ -269,7 +305,10 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         let dir = state_dir.to_path_buf();
         std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
     });
-    let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
+    // Whatever the reader drops leaves no file behind: the bridge acts on none of it (§19.1).
+    // The owner's held Note to Self files are not the reader's to delete: they stay until uploaded.
+    let (held_attachments, discard) = reader_discard(state_dir);
+    let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES, Some(discard)).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
     let mut gate = Gate::new(config.owner.clone());
     gate.binding = config.binding.clone();
     gate.restore_seen(&conversation.seen);
@@ -303,7 +342,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         group_turns: GroupTurns::default(),
         group_memory: groups::Memory::default(),
         held: Vec::new(),
-        held_attachments: HashSet::new(),
+        held_attachments,
         night_seen: conversation.night_seen.clone(),
         night_reports: true,
         automation_seen: conversation.automation_seen,
@@ -750,7 +789,7 @@ impl Daemon {
                 let (server_received, server_delivered) = envelope::server_times(&params);
                 eprintln!("{}", timing::received_line(message.timestamp, server_received, server_delivered, now));
                 let was_busy = self.bridge.is_busy();
-                self.held_attachments.extend(message.attachments.iter().map(|a| a.id.clone()));
+                self.held_attachments.hold(message.attachments.iter().map(|a| a.id.clone()));
                 let id = message.timestamp;
                 let actions = self.bridge.on_message(message, now);
                 // Timed from here when it starts work now; one that joins or waits is timed with
@@ -1127,7 +1166,7 @@ impl Daemon {
                     Err(err) => Err(err),
                 },
             };
-            self.held_attachments.remove(&attachment.id);
+            self.held_attachments.release(&attachment.id);
             let _ = std::fs::remove_file(&local);
             let bytes = match fetched {
                 Ok(bytes) => bytes,
@@ -1170,17 +1209,17 @@ impl Daemon {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let age = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
-            let held = self.held_attachments.contains(&name);
+            let held = self.held_attachments.holds(&name);
             if swept(age, held) {
                 let _ = std::fs::remove_file(entry.path());
-                self.held_attachments.remove(&name);
+                self.held_attachments.release(&name);
             }
         }
     }
 
     /// Deletes the downloaded attachments of a message the bridge does not act on.
     fn forget(&self, ids: &[String]) {
-        for id in ids.iter().filter(|id| !self.held_attachments.contains(*id)) {
+        for id in ids.iter().filter(|id| !self.held_attachments.holds(id)) {
             if !id.contains('/') && !id.starts_with('.') {
                 let _ = std::fs::remove_file(self.attachments_dir().join(id));
             }
@@ -1301,13 +1340,19 @@ mod tests {
         assert_eq!(STATUS_EDITS, 8, "§19.8: at most 8 edits");
     }
 
-    #[tokio::test]
-    async fn automation_reports_push_once_and_respect_airgap_and_setting() {
-        use std::os::unix::fs::PermissionsExt;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    /// A daemon over a stand-in signal-cli that logs every request it gets (`sent.log` in `dir`), talking to a web stand-in on `port`.
+    /// A fresh, private (0700) directory made exclusively under a random name: the stand-in signal-cli
+    /// script written into it is run, so it is never a name another user could have made first.
+    fn exclusive_dir() -> PathBuf {
+        use rand::Rng;
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    }
 
-        let dir = std::env::temp_dir().join(format!("ragon-signal-autorep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn fake_daemon(dir: &std::path::Path, port: u16) -> Daemon {
+        use std::os::unix::fs::PermissionsExt;
         let state = dir.join("state");
         std::fs::create_dir_all(state.join("signal-cli")).unwrap();
         let log = dir.join("sent.log");
@@ -1318,32 +1363,6 @@ mod tests {
         );
         std::fs::write(&cli, script).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
-                let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
-                    json!({
-                        "reports": [{ "run_id": "run-old", "stamp_ms": 500, "text": "**Old**\nOld\nragon://automations/run-old" }],
-                        "latest": 500
-                    })
-                } else if first.starts_with("GET /api/automations/reports?after=500 ") {
-                    json!({
-                        "reports": [{ "run_id": "run-2", "stamp_ms": 900, "text": "**Audit** (app)\nTwo issues\nragon://automations/run-2" }],
-                        "latest": 900
-                    })
-                } else {
-                    json!({ "reports": [], "latest": 900 })
-                }
-                .to_string();
-                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                let _ = stream.write_all(reply.as_bytes()).await;
-            }
-        });
 
         let config = Config {
             mode: Mode::Dedicated,
@@ -1362,7 +1381,10 @@ mod tests {
             delivery: crate::bridge::Delivery::Messages,
         };
         let launch = Launch::json_rpc(cli, &state.join("signal-cli"), &config.account, vec![]);
-        let (signal, _rx) = SignalCli::spawn(&launch).unwrap();
+        // A parallel test's fork can hold the script open for writing for a moment ("Text file busy"): retry.
+        let (signal, _rx) = (0..40)
+            .find_map(|_| SignalCli::spawn(&launch).map_err(|_| std::thread::sleep(Duration::from_millis(50))).ok())
+            .expect("the stand-in signal-cli starts");
         let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
         let mut bridge = Bridge::new(None, vec![], info);
         bridge.on_airgap(false, 0);
@@ -1389,7 +1411,7 @@ mod tests {
             group_turns: GroupTurns::default(),
             group_memory: groups::Memory::default(),
             held: Vec::new(),
-            held_attachments: HashSet::new(),
+            held_attachments: HeldSet::default(),
             night_seen: None,
             night_reports: true,
             automation_seen: None,
@@ -1399,6 +1421,43 @@ mod tests {
             status: None,
             timing: None,
         };
+        daemon
+    }
+
+    #[tokio::test]
+    async fn automation_reports_push_once_and_respect_airgap_and_setting() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = exclusive_dir();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
+                    json!({
+                        "reports": [{ "run_id": "run-old", "stamp_ms": 500, "text": "**Old**\nOld\nragon://automations/run-old" }],
+                        "latest": 500
+                    })
+                } else if first.starts_with("GET /api/automations/reports?after=500 ") {
+                    json!({
+                        "reports": [{ "run_id": "run-2", "stamp_ms": 900, "text": "**Audit** (app)\nTwo issues\nragon://automations/run-2" }],
+                        "latest": 900
+                    })
+                } else {
+                    json!({ "reports": [], "latest": 900 })
+                }
+                .to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let mut daemon = fake_daemon(&dir, port);
+        let state = dir.join("state");
+        let log = dir.join("sent.log");
 
         // First look notes `latest` (500) without sending old reports.
         daemon.push_automation_reports().await;
@@ -1423,6 +1482,180 @@ mod tests {
         assert_eq!(Conversation::load(&state).automation_seen, Some(900));
         let sent = std::fs::read_to_string(&log).unwrap_or_default();
         assert_eq!(sent.matches("ragon://automations/run-2").count(), 1, "{sent}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
+        let dir = exclusive_dir();
+        let log = dir.join("sent.log");
+        let sent = || std::fs::read_to_string(&log).unwrap_or_default().matches("Some incoming messages were dropped").count();
+        let mut daemon = fake_daemon(&dir, 1);
+        daemon.runtime_dir = Some(dir.join("run"));
+        let status = || -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join("run/status.json")).unwrap()).unwrap() };
+
+        // Nothing dropped: no notice, and the status says 0.
+        daemon.tell_drops().await;
+        daemon.write_status(true);
+        assert_eq!((sent(), status()["notificationsDropped"].clone()), (0, json!(0)));
+
+        // Drops: told once however often the tick runs, and the count is in the status.
+        daemon.signal.dropped.store(5, std::sync::atomic::Ordering::Relaxed);
+        daemon.tell_drops().await;
+        daemon.tell_drops().await;
+        daemon.write_status(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(sent(), 1, "told exactly once");
+        assert_eq!(status()["notificationsDropped"], json!(5));
+        assert!(daemon.last_error.as_deref().is_some_and(|e| e.contains("5 incoming")));
+
+        // At /airgapped on the bridge sends nothing (the status still carries the count).
+        let mut sealed = fake_daemon(&dir.join("sealed"), 1);
+        sealed.bridge.on_airgap(true, 1);
+        sealed.signal.dropped.store(3, std::sync::atomic::Ordering::Relaxed);
+        sealed.tell_drops().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!sealed.drops_told, "not marked as told");
+        assert_eq!(std::fs::read_to_string(dir.join("sealed/sent.log")).unwrap_or_default().matches("Some incoming messages were dropped").count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first air-gap answer releases the held group tags, and each is checked again then
+    /// (GR7): a sender who is no longer named, a group no longer allowed and a tag older than a day
+    /// start nothing; a named sender's fresh tag asks `ragon web` for the group's thread.
+    #[tokio::test]
+    async fn a_held_group_tag_is_replayed_only_for_a_sender_still_authorized_and_fresh() {
+        use futures::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let dir = exclusive_dir();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorded = asked.clone();
+        // `ragon web` stand-in: the air-gap level over HTTP, and the bridge's socket, whose requests it records.
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut peek = [0u8; 24];
+                let read = stream.peek(&mut peek).await.unwrap_or(0);
+                if peek[..read].starts_with(b"GET /api/airgapped") {
+                    let mut buf = [0u8; 2048];
+                    let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                    let body = json!({ "level": "off" }).to_string();
+                    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    continue;
+                }
+                let recorded = recorded.clone();
+                tokio::spawn(async move {
+                    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else { return };
+                    while let Some(Ok(frame)) = socket.next().await {
+                        if let Ok(text) = frame.to_text()
+                            && let Ok(value) = serde_json::from_str::<Value>(text)
+                            && let Some(method) = value.pointer("/message/message/method").and_then(Value::as_str)
+                        {
+                            recorded.lock().unwrap().push(method.to_string());
+                        }
+                    }
+                });
+            }
+        });
+        let mut daemon = fake_daemon(&dir, port);
+        daemon.config.mode = Mode::Linked { own_device: 2 };
+        daemon.config.own_uuid = Some("own".to_string());
+        let state = daemon.state_dir.clone();
+        for room in ["named", "removed", "stale"] {
+            groups::Groups::apply(&state, &groups::Change::Allow { group: room, name: "Group" }).unwrap();
+        }
+        groups::Groups::apply(&state, &groups::Change::AddMember { group: "named", user: "friend" }).unwrap();
+        groups::Groups::apply(&state, &groups::Change::AddMember { group: "stale", user: "friend" }).unwrap();
+        let (now, held) = (now_ms(), |group: &str, sender: &str, timestamp: u64| Held::Tagged { group: group.into(), sender: sender.into(), text: "question".into(), timestamp });
+        // One tag per round, so each effect shows alone. "removed": the sender was named when the tag
+        // was held and is not now; "gone": the group is no longer allowed.
+        let cases = [
+            ("removed", "ex-member", now, 0),
+            ("stale", "friend", now - crate::gate::STALE_MS - 1, 0),
+            ("gone", "own", now, 0),
+            ("named", "friend", now, 1),
+        ];
+        for (room, sender, timestamp, requests) in cases {
+            let (connection, incoming) = Connection::open(port, "ragon_device=test").await.unwrap();
+            daemon.agent = Some(Agent { connection, incoming, starting: None });
+            daemon.airgap_known = false;
+            daemon.held = vec![held(room, sender, timestamp)];
+            asked.lock().unwrap().clear();
+            daemon.poll_airgap().await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(daemon.airgap_known && daemon.held.is_empty(), "{room}: the held message was released once");
+            let methods = asked.lock().unwrap().clone();
+            assert_eq!(methods.iter().filter(|m| *m == "thread/start").count(), requests, "{room}: {methods:?}");
+            assert!(methods.iter().all(|m| m == "thread/start"), "{room}: nothing else went to the app-server: {methods:?}");
+            daemon.group_turns.reset();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reader_discard_keeps_the_owners_held_attachments_and_deletes_the_rest() {
+        let dir = exclusive_dir();
+        let held = HeldSet::default();
+        held.hold(["held.png".to_string()]);
+        for name in ["held.png", "other.png"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        // serve()'s own discard, driven by the reader on a stand-in signal-cli: an edit of a Note to Self
+        // photo's caption is noise and names the held file and a file nobody holds.
+        let line = r#"{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":5,"editMessage":{"dataMessage":{"message":"e"},"attachments":[{"id":"held.png","contentType":"image/png"},{"id":"other.png","contentType":"image/png"}]}}}}"#;
+        let launch = Launch { program: "sh".into(), args: vec!["-c".to_string(), format!("echo '{line}'\nsleep 5")], env: vec![] };
+        let (cli, _rx) = SignalCli::spawn_filtered(&launch, None, 8, crate::rpc::QUEUE_BYTES, Some(discarder(dir.clone(), held.clone()))).unwrap();
+        for _ in 0..60 {
+            if !dir.join("other.png").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!dir.join("other.png").exists(), "the reader dropped the notification and its file went");
+        assert!(dir.join("held.png").exists(), "the owner's held file survives a reader discard");
+        // Once uploaded it is no longer held, and the same discard takes it.
+        held.release("held.png");
+        discarder(dir.clone(), held)(&["held.png".to_string()]);
+        assert!(!dir.join("held.png").exists());
+        cli.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_id_survives_the_discard_reader_discard_builds() {
+        let dir = exclusive_dir();
+        let att = dir.join("signal-cli").join("attachments");
+        std::fs::create_dir_all(&att).unwrap();
+        for name in ["held.png", "other.png"] {
+            std::fs::write(att.join(name), b"x").unwrap();
+        }
+        let (held, discard) = reader_discard(&dir);
+        held.hold(["held.png".to_string()]);
+        discard(&["held.png".to_string(), "other.png".to_string()]);
+        assert!(att.join("held.png").exists(), "the held id survives the helper's own discard");
+        assert!(!att.join("other.png").exists(), "an unheld id is deleted by it");
+        held.release("held.png");
+        discard(&["held.png".to_string()]);
+        assert!(!att.join("held.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_daemons_held_set_is_the_one_the_readers_discard_checks() {
+        // serve() builds the discard from the same set the daemon holds attachments in.
+        let dir = exclusive_dir();
+        let daemon = fake_daemon(&dir, 1);
+        std::fs::create_dir_all(daemon.attachments_dir()).unwrap();
+        std::fs::write(daemon.attachments_dir().join("held.png"), b"x").unwrap();
+        daemon.held_attachments.hold(["held.png".to_string()]);
+        discarder(daemon.attachments_dir(), daemon.held_attachments.clone())(&["held.png".to_string()]);
+        assert!(daemon.attachments_dir().join("held.png").exists());
+        daemon.forget(&["held.png".to_string()]);
+        assert!(daemon.attachments_dir().join("held.png").exists(), "forget() skips a held file too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

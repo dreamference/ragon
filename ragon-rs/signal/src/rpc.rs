@@ -79,6 +79,18 @@ pub const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 /// Whether a group is on the owner's allow list; asked in the reader, linked mode only.
 pub type GroupFilter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// Called in the reader with the attachment ids of a notification it discards, so the files
+/// signal-cli already downloaded for it do not wait for the sweep.
+pub type Discard = Arc<dyn Fn(&[String]) + Send + Sync>;
+
+/// Deletes downloaded attachments by id from signal-cli's attachment folder; an id that is a path
+/// (a separator or a leading dot) is ignored.
+pub fn remove_attachments(dir: &std::path::Path, ids: &[String]) {
+    for id in ids.iter().filter(|id| !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.starts_with('.')) {
+        let _ = std::fs::remove_file(dir.join(id));
+    }
+}
+
 /// The notifications waiting for the daemon, counted in bytes as they leave.
 pub struct Notifications {
     rx: mpsc::Receiver<(Value, usize)>,
@@ -181,11 +193,13 @@ impl SignalCli {
     /// Starts signal-cli; incoming `receive` params arrive on the returned channel, which closes when
     /// signal-cli exits.
     pub fn spawn(launch: &Launch) -> std::io::Result<(SignalCli, Notifications)> {
-        Self::spawn_filtered(launch, None, QUEUE_ITEMS, QUEUE_BYTES)
+        Self::spawn_filtered(launch, None, QUEUE_ITEMS, QUEUE_BYTES, None)
     }
 
     /// `groups`: when given (linked mode), a message of a group it refuses is discarded unread.
-    pub fn spawn_filtered(launch: &Launch, groups: Option<GroupFilter>, max_items: usize, max_bytes: usize) -> std::io::Result<(SignalCli, Notifications)> {
+    /// `discard`: told the attachment ids of every notification the reader drops (noise, a refused
+    /// group, an overflow), so their files go at once.
+    pub fn spawn_filtered(launch: &Launch, groups: Option<GroupFilter>, max_items: usize, max_bytes: usize, discard: Option<Discard>) -> std::io::Result<(SignalCli, Notifications)> {
         let mut command = Command::new(&launch.program);
         command.args(&launch.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         for (key, value) in &launch.env {
@@ -213,18 +227,28 @@ impl SignalCli {
                     }
                     Line::Receive(params) => {
                         if is_noise(&params, groups.as_ref()) {
+                            if let Some(discard) = &discard {
+                                discard(&crate::envelope::attachment_ids(&params));
+                            }
                             continue;
                         }
                         // Replies share this pipe. Waiting on a full notification queue could deadlock an RPC call.
                         let size = line.len();
                         if reader_queued.load(Ordering::Relaxed).saturating_add(size) > max_bytes {
                             reader_dropped.fetch_add(1, Ordering::Relaxed);
+                            if let Some(discard) = &discard {
+                                discard(&crate::envelope::attachment_ids(&params));
+                            }
                             continue;
                         }
                         reader_queued.fetch_add(size, Ordering::Relaxed);
+                        let ids = discard.as_ref().map(|_| crate::envelope::attachment_ids(&params));
                         if tx.try_send((params, size)).is_err() {
                             reader_queued.fetch_sub(size, Ordering::Relaxed);
                             reader_dropped.fetch_add(1, Ordering::Relaxed);
+                            if let (Some(discard), Some(ids)) = (&discard, ids) {
+                                discard(&ids);
+                            }
                         }
                     }
                     Line::Other => {}
@@ -477,6 +501,14 @@ done
         assert!(cli.call("send", json!({})).await.is_err());
     }
 
+    /// A fresh private (0700) directory made exclusively under a random name.
+    fn exclusive_dir(tag: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("ragon-signal-{tag}-{:032x}", rand::random::<u128>()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    }
+
     fn flood_script(lines: &str) -> Launch {
         Launch { program: "sh".into(), args: vec!["-c".to_string(), format!("{lines}\nsleep 5")], env: vec![] }
     }
@@ -497,7 +529,7 @@ done
         // message, with a queue of 4 and nobody reading meanwhile.
         let script = format!("{}\n{}\n{}\n{OWNER_DM}", repeated(RECEIPT, 100), repeated(TYPING, 50), repeated(STRANGER_GROUP, 50));
         let filter: GroupFilter = Arc::new(|id: &str| id == "mine");
-        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), Some(filter), 4, QUEUE_BYTES).unwrap();
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), Some(filter), 4, QUEUE_BYTES, None).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         let params = incoming.recv().await.unwrap();
         assert_eq!(params.pointer("/envelope/dataMessage/message"), Some(&json!("owner")));
@@ -509,7 +541,7 @@ done
     async fn an_allowed_groups_message_is_kept_and_other_groups_are_not() {
         let script = format!("{STRANGER_GROUP}\n{ALLOWED_GROUP}");
         let filter: GroupFilter = Arc::new(|id: &str| id == "mine");
-        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), Some(filter), 4, QUEUE_BYTES).unwrap();
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), Some(filter), 4, QUEUE_BYTES, None).unwrap();
         let params = incoming.recv().await.unwrap();
         assert_eq!(params.pointer("/envelope/timestamp"), Some(&json!(2)));
         cli.kill().await;
@@ -517,7 +549,7 @@ done
 
     #[tokio::test]
     async fn without_a_group_filter_group_messages_pass_for_the_daemon_to_count() {
-        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(STRANGER_GROUP), None, 4, QUEUE_BYTES).unwrap();
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(STRANGER_GROUP), None, 4, QUEUE_BYTES, None).unwrap();
         assert!(incoming.recv().await.is_some());
         cli.kill().await;
     }
@@ -525,7 +557,7 @@ done
     #[tokio::test]
     async fn an_overflowing_queue_drops_the_newest_and_counts_every_drop() {
         let script = repeated(OWNER_DM, 10);
-        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), None, 3, QUEUE_BYTES).unwrap();
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), None, 3, QUEUE_BYTES, None).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         assert_eq!(cli.dropped.load(Ordering::Relaxed), 7);
         for _ in 0..3 {
@@ -536,14 +568,81 @@ done
 
     #[tokio::test]
     async fn the_byte_budget_bounds_the_queue_whatever_the_item_count() {
-        let script = repeated(OWNER_DM, 10);
+        // Ten at once, then (after the daemon has read) one more.
+        let script = format!("{}\nsleep 2\n{OWNER_DM}", repeated(OWNER_DM, 10));
         let one = OWNER_DM.len() - 7; // the line without `echo '` and the closing quote is close enough
-        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), None, 1000, one * 2 + one / 2).unwrap();
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), None, 1000, one * 2 + one / 2, None).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         assert_eq!(cli.dropped.load(Ordering::Relaxed), 8);
         assert!(incoming.recv().await.is_some() && incoming.recv().await.is_some());
-        // The budget is given back as the daemon reads: the next notification fits again.
+        // The budget is given back as the daemon reads: the later notification fits again (without
+        // the give-back the budget only grows and every later message would be dropped for good).
+        let later = tokio::time::timeout(std::time::Duration::from_secs(4), incoming.recv()).await;
+        assert!(matches!(later, Ok(Some(_))), "a notification after the queue was drained was refused");
+        assert_eq!(cli.dropped.load(Ordering::Relaxed), 8, "the later one is not a drop");
         cli.kill().await;
+    }
+
+    #[tokio::test]
+    async fn the_attachments_of_every_discarded_notification_are_deleted_at_once() {
+        let dir = exclusive_dir("discard");
+        let with = |kind: &str, id: &str, extra: &str| {
+            format!(r#"echo '{{"jsonrpc":"2.0","method":"receive","params":{{"envelope":{{"sourceUuid":"x","timestamp":5,{kind}"attachments":[{{"id":"{id}","contentType":"image/png"}}]{extra}}}}}}}'"#)
+        };
+        let group = |name: &str, group: &str| with(&format!(r#""dataMessage":{{"message":"hi","groupInfo":{{"groupId":"{group}"}},"#), name, "}");
+        // noise with a file, a refused group's file, an allowed group's file (kept, queued), an owner DM past the queue (dropped).
+        let edit = with(r#""editMessage":{"dataMessage":{"message":"e"},"#, "noise.png", "}");
+        let lines = [edit, group("stranger.png", "other"), group("kept.png", "mine"), group("over.png", "mine")].join("\n");
+        for name in ["noise.png", "stranger.png", "kept.png", "over.png"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let filter: GroupFilter = Arc::new(|id: &str| id == "mine");
+        let folder = dir.clone();
+        let discard: Discard = Arc::new(move |ids: &[String]| remove_attachments(&folder, ids));
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&lines), Some(filter), 1, QUEUE_BYTES, Some(discard)).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let left: Vec<bool> = ["noise.png", "stranger.png", "kept.png", "over.png"].iter().map(|n| dir.join(n).exists()).collect();
+        assert_eq!(left, vec![false, false, true, false], "noise, a refused group and an overflow lose their files; the queued message keeps its own");
+        assert_eq!(cli.dropped.load(Ordering::Relaxed), 1);
+        assert!(incoming.recv().await.is_some());
+        cli.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_notification_past_the_byte_budget_loses_its_files_too() {
+        let dir = exclusive_dir("budget");
+        let body = |id: &str| format!(r#"{{"jsonrpc":"2.0","method":"receive","params":{{"envelope":{{"sourceUuid":"x","timestamp":5,"dataMessage":{{"message":"hi","groupInfo":{{"groupId":"mine"}}}},"attachments":[{{"id":"{id}","contentType":"image/png"}}]}}}}}}"#);
+        let one = body("kept.png").len();
+        let lines = format!("echo '{}'\necho '{}'", body("kept.png"), body("over.png"));
+        for name in ["kept.png", "over.png"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let filter: GroupFilter = Arc::new(|id: &str| id == "mine");
+        let folder = dir.clone();
+        let discard: Discard = Arc::new(move |ids: &[String]| remove_attachments(&folder, ids));
+        // Room for one line, not two: the second is over the byte budget (the queue has plenty of items).
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&lines), Some(filter), 8, one + one / 2, Some(discard)).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(dir.join("kept.png").exists(), "the queued message keeps its file");
+        assert!(!dir.join("over.png").exists(), "an over-budget notification's file goes at once");
+        assert_eq!(cli.dropped.load(Ordering::Relaxed), 1);
+        assert!(incoming.recv().await.is_some());
+        cli.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_attachment_id_that_is_a_path_is_never_removed() {
+        let dir = exclusive_dir("ids");
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/inner"), b"x").unwrap();
+        std::fs::write(dir.join(".hidden"), b"x").unwrap();
+        std::fs::write(dir.join("ok.png"), b"x").unwrap();
+        remove_attachments(&dir, &["sub/inner".into(), "../x".into(), ".hidden".into(), "".into(), "ok.png".into()]);
+        assert!(dir.join("sub/inner").exists() && dir.join(".hidden").exists());
+        assert!(!dir.join("ok.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
