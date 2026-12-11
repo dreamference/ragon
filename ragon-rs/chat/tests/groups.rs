@@ -874,3 +874,15 @@ async fn changed_automation_targets_are_refused_at_confirmation() {
     }).await.unwrap();
     assert!(rig.web_calls().iter().all(|(path, _)| !path.ends_with("/run")));
 }
+
+#[tokio::test]
+async fn waiting_group_task_is_dropped_when_the_folder_changes() {
+    let mut rig = rig("stale-queued-folder", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "first").await;
+    rig.say("42", true, "waiting").await;
+    assert_eq!(rig.params("turn/start").len(), 1);
+    assert!(Groups::apply(&rig.dir, &Change::SetFolder { chat: GROUP, folder: "/srv/second" }).unwrap());
+    rig.finish("th1", "done").await;
+    assert_eq!(rig.params("turn/start").len(), 1);
+}
