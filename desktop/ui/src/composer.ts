@@ -394,7 +394,8 @@ export function pasteLabel(text: string): string {
  */
 export function withPastes(message: string, pastes: string[]): string {
   const blocks = pastes.map((text, index) => {
-    const longest = Math.max(2, ...Array.from(text.matchAll(/`{3,}/g), (found) => found[0].length));
+    let longest = 2;
+    for (const match of text.matchAll(/`{3,}/g)) longest = Math.max(longest, match[0].length);
     const fence = "`".repeat(longest + 1);
     return `Pasted text ${index + 1}:\n${fence}\n${text.replace(/\n+$/, "")}\n${fence}`;
   });
