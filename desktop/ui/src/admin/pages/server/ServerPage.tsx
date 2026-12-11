@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ActionForm } from "../../ActionForm";
 import { en } from "../../english";
+import { parseRequests, readPercent, type RequestView } from "./requests";
 import type { AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
 
 const refreshMs = 15_000;
@@ -18,6 +19,20 @@ function gib(value: unknown): string {
 function asFields(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
+}
+
+export function RequestsView({ view }: { view: RequestView }) {
+  return <>
+    <h3>{en.serverRequests}</h3>
+    {view.residents === undefined && view.waiting === undefined ? <p>{en.serverUnavailable}</p>
+      : <p>{en.serverRequestsCounts(count(view.residents), count(view.waiting))}</p>}
+    {!view.perRequest ? <p>{en.serverRequestsCountsOnly}</p>
+      : view.rows.length === 0 ? <p>{en.serverNoRequests}</p>
+      : <ul aria-label={en.serverRequests}>{view.rows.map(r => <li key={r.id}>
+        {r.id}: {en.serverReading(count(r.readDone), count(r.readTotal), readPercent(r))}, {en.serverCached} {count(r.cached)},
+        {" "}{en.serverGenerated} {count(r.generated)}{r.waitMs > 0 ? `, ${en.serverWaited(count(r.waitMs / 1000))}` : ""}
+        {r.reason ? `, ${en.serverReasons[r.reason]}` : ""}</li>)}</ul>}
+  </>;
 }
 
 const eventLabels = new Map([
@@ -56,6 +71,7 @@ export function ServerPage({ node, session, transport, openJob }: {
   const totalPages = count(status?.kv_pages_total);
   const pagePool = freePages === en.serverUnavailable || totalPages === en.serverUnavailable
     ? en.serverUnavailable : en.serverPoolFree(freePages, totalPages);
+  const requests = parseRequests(status);
   const actions = transport.catalogue(node.id);
   const port = status?.port;
   const hasPort = typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535;
@@ -88,6 +104,7 @@ export function ServerPage({ node, session, transport, openJob }: {
         <dt>{en.serverQueue}</dt><dd>{count(status?.queue)}</dd>
         <dt>{en.serverErrors}</dt><dd>{recentErrors ? recentErrors.map(event => eventLabels.get(event)).join(", ") || en.serverNone : en.serverUnavailable}</dd>
       </dl>
+      <RequestsView view={requests} />
       <h3>{en.serverLogTail}</h3>
       <pre tabIndex={0} aria-label={en.serverLogTail} style={{ maxBlockSize: "12rem", overflow: "auto" }}>
         {events ? events.map(event => eventLabels.get(event)).join("\n") || en.serverNone : en.serverUnavailable}

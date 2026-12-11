@@ -186,6 +186,8 @@
 /ragon-rs/src/images.rs                          @dreamference/web
 
 /desktop/ui/src/admin/pages/server/ServerPage.tsx @dreamference/desktop
+/desktop/ui/src/admin/pages/server/requests.ts @dreamference/desktop
+/desktop/ui/src/admin/pages/server/requests.test.ts @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/LabsPage.tsx     @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/labs.test.ts     @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/labsSource.ts    @dreamference/desktop
@@ -195,6 +197,7 @@
 
 # Desktop
 /desktop/                                       @dreamference/desktop
+/desktop/shared/monitor.ts                      @dreamference/desktop
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
 /desktop/ui/src/DeskView.tsx                    @dreamference/desktop
 /desktop/ui/src/desk.ts                         @dreamference/desktop
