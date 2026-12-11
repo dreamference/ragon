@@ -70,6 +70,11 @@ pub trait PromptSource: Send + Sync {
     fn is_answers_only(&self) -> bool {
         false
     }
+    /// True only when this connection opened the named answers thread.
+    fn owns_answers_thread(&self, _thread_id: &str) -> bool {
+        false
+    }
+
     /// Whether `cwd` is a folder a Work thread may work in: an existing directory, named by an
     /// absolute path, outside the Ask folders' root. A fork of an Ask thread may move there (a
     /// project's primary folder, DESKTOP §16 B33). An implementation that cannot tell answers false.
@@ -178,6 +183,7 @@ pub struct AnswersOnly {
     pub folder: String,
     pub input_types: BTreeSet<String>,
     pub thread_params: Map<String, Value>,
+    pub search_tool: Map<String, Value>,
     pub thread_config: Map<String, Value>,
 }
 
@@ -370,6 +376,7 @@ impl Policy {
                     input_types: strings(profile, "inputTypes")?.into_iter().collect(),
                     thread_params: object("threadParams")?,
                     thread_config: object("threadConfig")?,
+                    search_tool: object("searchTool")?,
                 }
             },
         };
@@ -576,7 +583,7 @@ impl Policy {
 
     /// Whether `thread_id` is a thread of an answers-only folder (`<folder>-<hex>`).
     fn answers_thread(&self, thread_id: &str, prompts: &dyn PromptSource) -> bool {
-        prompts
+        prompts.owns_answers_thread(thread_id) && prompts
             .scratch_folder_of(thread_id)
             .is_some_and(|folder| self.answers_only.owns_folder(std::path::Path::new(&folder)))
     }
@@ -624,6 +631,9 @@ impl Policy {
                         if prompts.airgapped_on(None) {
                             config.extend(self.airgapped_thread_config.clone());
                         }
+                        if !prompts.airgapped_on(None) {
+                            out.insert("dynamicTools".into(), serde_json::json!([profile.search_tool]));
+                        }
                         let folder = prompts.new_scratch_folder(&profile.folder)?;
                         out.insert("config".to_string(), Value::Object(config));
                         out.insert("baseInstructions".to_string(), Value::String(prompts.composed(&profile.prompt)?));
@@ -650,10 +660,8 @@ impl Policy {
                                 return Err(format!("an answers-only turn takes {} only, no file, image, skill or mention", profile.input_types.iter().cloned().collect::<Vec<_>>().join(", ")));
                             }
                         }
-                        // Read-only, and the network only while the air gap is off for the thread
-                        // and the user: at `on` the turn has no web search (GR-13).
-                        let network = !prompts.airgapped_on(None) && !prompts.airgapped_on(Some(&thread));
-                        out.insert("sandboxPolicy".to_string(), serde_json::json!({"type": "readOnly", "networkAccess": network}));
+                        // Search runs through the server’s fixed command, outside the model sandbox.
+                        out.insert("sandboxPolicy".to_string(), serde_json::json!({"type": "readOnly", "networkAccess": false}));
                         if let Some(policy) = profile.thread_params.get("approvalPolicy") {
                             out.insert("approvalPolicy".to_string(), policy.clone());
                         }
@@ -1545,6 +1553,9 @@ mod tests {
         }
         fn is_bridge(&self) -> bool {
             self.bridge.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        fn owns_answers_thread(&self, id: &str) -> bool {
+            id == "answers-1"
         }
         fn is_answers_only(&self) -> bool {
             self.answers.load(std::sync::atomic::Ordering::Relaxed)

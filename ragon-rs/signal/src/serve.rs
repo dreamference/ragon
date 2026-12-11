@@ -58,6 +58,38 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+const HELD_MESSAGES: usize = 64;
+const HELD_ENVELOPE_BYTES: usize = 64 * 1024;
+
+#[derive(Debug)]
+enum Held {
+    Other(Value),
+    Tagged { group: String, sender: String, text: String, timestamp: u64 },
+}
+
+// Keep only the authorized question while waiting for the air-gap level.
+// Malformed group envelopes must not fall through to the raw one-to-one queue.
+fn hold_message(params: Value, count: usize, config: &Config, dir: &Path, memory: &mut groups::Memory, now: u64) -> Option<Held> {
+    if count >= HELD_MESSAGES { return None; }
+    let own = envelope::OwnAccount { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
+    let linked_group = matches!(config.mode, Mode::Linked { .. }) &&
+        ["/envelope/dataMessage", "/envelope/syncMessage/sentMessage"].iter().any(|path| params.pointer(path).is_some_and(envelope::is_group));
+    if linked_group {
+        let envelope = envelope::parse(&params, own)?;
+        let envelope::Body::Group(message) = envelope.body else { return None };
+        let own = groups::Own { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
+        let decision = groups::decide(&groups::Groups::load(dir), memory, true, own, envelope.source_uuid.as_deref(), envelope.timestamp, now, &message);
+        return match decision {
+            groups::Decision::Turn { group, sender, text, .. } => Some(Held::Tagged { group, sender, text, timestamp: envelope.timestamp }),
+            _ => None,
+        };
+    }
+    // A fixed writer stops traversing oversized envelopes at the queue's byte limit.
+    let mut budget = vec![0u8; HELD_ENVELOPE_BYTES];
+    serde_json::to_writer(&mut budget[..], &params).ok()?;
+    Some(Held::Other(params))
+}
+
 struct Agent {
     connection: Connection,
     incoming: UnboundedReceiver<Incoming>,
@@ -95,21 +127,17 @@ struct Daemon {
     bridge: Bridge,
     translator: Translator,
     agent: Option<Agent>,
-    /// The answers-only link (GR-9), when this bridge holds a session for it: a stranger's tag runs
-    /// on it and nowhere else. `None` means a stranger's tag starts nothing (fail closed).
-    answers: Option<Agent>,
-    answers_translator: Translator,
-    next_answers_ms: u64,
-    answers_unavailable: bool,
     attempts: usize,
     next_attempt_ms: u64,
     last_owner_message_ms: Option<u64>,
     last_error: Option<String>,
+    /// The owner was told once that notifications were dropped.
+    drops_told: bool,
     /// Whether `ragon web` has told the bridge the air-gap level yet. Until it has, messages are
     /// held, not acted on: at a user-level `on` the bridge must send nothing, not even a receipt,
     /// and it cannot know the level any other way (§11).
     airgap_known: bool,
-    held: Vec<Value>,
+    held: Vec<Held>,
     /// The owner's attachments waiting for their turn's upload; every other downloaded one is
     /// deleted on arrival (§19.1).
     held_attachments: HashSet<String>,
@@ -234,7 +262,14 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         &config.account,
         config.signal_cli_env.clone(),
     );
-    let (signal, mut messages) = SignalCli::spawn(&launch).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
+    // Linked: a message of a group the owner has not allowed is discarded in the reader, so a busy
+    // account's chatter cannot fill the queue ahead of the owner's own messages. A dedicated
+    // bridge keeps counting group messages as ignored (the 0.9.10 path), so it filters none.
+    let group_filter: Option<crate::rpc::GroupFilter> = matches!(config.mode, Mode::Linked { .. }).then(|| {
+        let dir = state_dir.to_path_buf();
+        std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
+    });
+    let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
     let mut gate = Gate::new(config.owner.clone());
     gate.binding = config.binding.clone();
     gate.restore_seen(&conversation.seen);
@@ -259,14 +294,11 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         bridge,
         translator: Translator::default(),
         agent: None,
-        answers: None,
-        answers_translator: Translator::default(),
-        next_answers_ms: 0,
-        answers_unavailable: false,
         attempts: 0,
         next_attempt_ms: 0,
         last_owner_message_ms: None,
         last_error: None,
+        drops_told: false,
         airgap_known: false,
         group_turns: GroupTurns::default(),
         group_memory: groups::Memory::default(),
@@ -300,12 +332,11 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 };
                 if daemon.airgap_known {
                     daemon.on_signal(params).await;
-                } else if daemon.unallowed_group(&params) {
-                    // Read and dropped: a group the owner has not allowed is not even held.
-                    let downloaded = envelope::attachment_ids(&params);
-                    daemon.forget(&downloaded);
                 } else {
-                    daemon.held.push(params);
+                    let downloaded = envelope::attachment_ids(&params);
+                    let pending = hold_message(params, daemon.held.len(), &daemon.config, &daemon.state_dir, &mut daemon.group_memory, now_ms());
+                    if !matches!(pending, Some(Held::Other(_))) { daemon.forget(&downloaded); }
+                    if let Some(message) = pending { daemon.held.push(message); }
                 }
             }
             incoming = async {
@@ -316,14 +347,6 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
             } => {
                 daemon.on_incoming(incoming.unwrap_or(Incoming::Closed)).await;
             }
-            incoming = async {
-                match daemon.answers.as_mut() {
-                    Some(agent) => agent.incoming.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                daemon.on_answers_incoming(incoming.unwrap_or(Incoming::Closed)).await;
-            }
             _ = tick.tick() => {
                 if daemon.unlinked() {
                     daemon.signal.kill().await;
@@ -333,19 +356,9 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 if daemon.agent.is_none() && now >= daemon.next_attempt_ms {
                     daemon.connect().await;
                 }
-                if daemon.agent.is_some() && (daemon.answers.is_some() || now >= daemon.next_answers_ms) {
-                    let allowed = groups::STRANGER_DISPATCH && daemon.linked() && groups::Groups::load(&daemon.state_dir).list().next().is_some();
-                    if allowed && daemon.answers.is_none() {
-                        daemon.connect_answers().await;
-                    } else if !allowed {
-                        daemon.answers_unavailable = false;
-                        if daemon.answers.is_some() {
-                            daemon.drop_answers();
-                        }
-                    }
-                }
                 let actions = daemon.bridge.on_tick(now);
                 daemon.carry_out(actions).await;
+                daemon.tell_drops().await;
                 if now / 1000 % 5 == 0 {
                     daemon.write_status(true);
                 }
@@ -400,6 +413,19 @@ impl Daemon {
             self.automation_reports = settings.automation_reports;
             self.sync_notices = settings.sync_notices;
         }
+    }
+
+    /// Tell the owner, once, that signal-cli's queue overflowed and notifications were lost (never
+    /// at `/airgapped on`, where the bridge sends nothing; status.json carries the count always).
+    async fn tell_drops(&mut self) {
+        let dropped = self.signal.dropped.load(std::sync::atomic::Ordering::Relaxed);
+        if dropped == 0 || self.drops_told || self.bridge.airgapped() || self.config.owner.is_none() {
+            return;
+        }
+        self.drops_told = true;
+        self.note_error(format!("{dropped} incoming notification(s) were dropped: the queue was full"));
+        let reply = crate::format::reply("Some incoming messages were dropped because too many arrived at once. If one of yours got no answer, send it again.");
+        self.carry_out(vec![Action::Reply(reply)]).await;
     }
 
     /// Night Shift's morning reports since the last one sent, into the conversation (§19.7); the
@@ -496,8 +522,16 @@ impl Daemon {
         }
         if !self.airgap_known {
             self.airgap_known = true;
-            for params in std::mem::take(&mut self.held) {
-                self.on_signal(params).await;
+            for held in std::mem::take(&mut self.held) {
+                match held {
+                    Held::Other(params) => self.on_signal(params).await,
+                    Held::Tagged { group, sender, text, timestamp } => {
+                        if now_ms().saturating_sub(timestamp) <= crate::gate::STALE_MS && self.group_authorized(&group, &sender) {
+                            let todo = self.group_turns.message(&group, &sender, &text);
+                            self.carry_out_groups(todo).await;
+                        }
+                    }
+                }
             }
         }
     }
@@ -536,76 +570,8 @@ impl Daemon {
         self.last_error = Some(error);
     }
 
-    /// Opens the answers-only link with its own session. Failing leaves it closed, and a stranger's tag
-    /// is dropped until it opens.
-    async fn connect_answers(&mut self) {
-        self.next_answers_ms = now_ms() + 10_000;
-        // The session is minted by `ragon web` for this bridge's verified credential, never read from a file.
-        let opening = async {
-            let cookie = agent::answers_session(self.config.port, &self.cookie).await?;
-            let (mut connection, incoming) = Connection::open_answers(self.config.port, &cookie).await?;
-            let starting = connection.call(json!({ "type": "work/start" })).await?;
-            Ok::<_, String>(Agent { connection, incoming, starting: Some(starting) })
-        }.await;
-        self.answers_unavailable = opening.is_err();
-        if let Ok(agent) = opening {
-            self.answers_translator = Translator::default();
-            self.answers = Some(agent);
-        }
-    }
-
-    /// The answers-only link ended: its threads are forgotten, the owner's and the members' are not.
-    fn drop_answers(&mut self) {
-        self.answers = None;
-        self.group_turns.reset_answers();
-    }
-
-    async fn on_answers_incoming(&mut self, incoming: Incoming) {
-        match incoming {
-            Incoming::Closed => self.drop_answers(),
-            Incoming::Answer { call, error } => {
-                let Some(agent) = self.answers.as_mut() else { return };
-                if agent.starting != Some(call) {
-                    return;
-                }
-                agent.starting = None;
-                let mut sent = error.is_none();
-                if sent {
-                    for message in agent::handshake().into_iter().skip(1) {
-                        sent &= agent.connection.call(message).await.is_ok();
-                    }
-                }
-                if !sent {
-                    self.drop_answers();
-                }
-            }
-            Incoming::Message(message) => {
-                for translated in self.answers_translator.read(&message) {
-                    match translated {
-                        Translated::GroupThread { group, result } => {
-                            let todo = self.group_turns.opened(&group, true, result);
-                            self.carry_out_groups(todo).await;
-                        }
-                        // Only a stranger's lane hears this link; any other event is dropped, never the owner's bridge's.
-                        Translated::Event(event) if self.group_turns.owns_event(&event, true) => {
-                            let todo = self.group_turns.event(true, &event);
-                            self.carry_out_groups(todo).await;
-                        }
-                        Translated::Event(_) => {}
-                        Translated::Respond(response) => {
-                            if let Some(agent) = self.answers.as_mut() {
-                                let _ = agent.connection.send(response).await;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     async fn disconnect(&mut self) {
         self.group_turns.reset();
-        self.answers = None;
         if self.agent.take().is_some() {
             self.next_attempt_ms = now_ms() + 1000;
             let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
@@ -645,12 +611,12 @@ impl Daemon {
                 for translated in self.translator.read(&message) {
                     match translated {
                         Translated::GroupThread { group, result } => {
-                            let todo = self.group_turns.opened(&group, false, result);
+                            let todo = self.group_turns.opened(&group, result);
                             self.carry_out_groups(todo).await;
                         }
                         // A group thread's event is the group's, never the owner conversation's.
-                        Translated::Event(event) if self.group_turns.owns_event(&event, false) => {
-                            let todo = self.group_turns.event(false, &event);
+                        Translated::Event(event) if self.group_turns.owns_event(&event) => {
+                            let todo = self.group_turns.event(&event);
                             self.carry_out_groups(todo).await;
                         }
                         Translated::Event(event) => {
@@ -669,17 +635,70 @@ impl Daemon {
         }
     }
 
-    /// Whether this notification is a message of a group the owner has not allowed (or one the
-    /// bridge cannot read as a tag): such a message is dropped on arrival, before anything holds it.
-    fn unallowed_group(&self, params: &Value) -> bool {
-        let own = envelope::OwnAccount { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
-        // A bridge with a number of its own keeps 0.9.10's path: the gate counts the group message.
-        if !self.linked() {
-            return false;
-        }
-        match envelope::parse(params, own) {
-            Some(envelope::Envelope { body: envelope::Body::Group(message), .. }) => !groups::Groups::load(&self.state_dir).is_allowed(&message.group_id),
-            _ => false,
+    fn group_authorized(&self, group: &str, sender: &str) -> bool {
+        self.linked() && !self.bridge.airgapped()
+            && self.config.own_uuid.as_deref().is_some_and(|own| {
+                groups::Groups::load(&self.state_dir).group(group).is_some_and(|g| sender == own || g.members.contains(sender))
+            })
+    }
+
+    /// Carries out what the group turns decided.
+    async fn carry_out_groups(&mut self, todo: Vec<Do>) {
+        let mut todo = std::collections::VecDeque::from(todo);
+        while let Some(item) = todo.pop_front() {
+            match item {
+                Do::OpenThread { group, sender } => {
+                    if self.group_authorized(&group, &sender) {
+                        self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenGroupThread { group }).await;
+                    } else {
+                        self.group_turns.give_up(&group);
+                    }
+                }
+                Do::StartTurn { group, sender, thread, text } => {
+                    // A thread at `/airgapped on`, or whose level cannot be read, gets nothing.
+                    if self.bridge.airgapped() || agent::thread_airgap(self.config.port, &self.cookie, &thread).await != Ok(false) {
+                        self.group_turns.give_up(&group);
+                        continue;
+                    }
+                    if !self.group_authorized(&group, &sender) {
+                        todo.extend(self.group_turns.next(&group));
+                        continue;
+                    }
+                    let input = agent::turn_input(&text, &[]);
+                    self.request("turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
+                }
+                Do::Send { group, sender, parts } => {
+                    for part in parts {
+                        if let Some(thread) = self.group_turns.thread(&group)
+                            && agent::thread_airgap(self.config.port, &self.cookie, thread).await != Ok(false) {
+                            break;
+                        }
+                        if !self.group_authorized(&group, &sender) { break; }
+                        match self.signal.call("send", rpc::group_send_params(&group, &part)).await {
+                            Ok(result) => self.group_memory.note_sent(&group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms)),
+                            Err(err) => {
+                                self.note_error(format!("could not send to a Signal group: {err}"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                Do::RefuseTool { id } => {
+                    let result = crate::bridge::tool_result(false, "That tool is not available in a group.");
+                    if let Some(agent) = self.agent.as_mut()
+                        && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
+                    {
+                        self.disconnect().await;
+                    }
+                }
+                Do::Decline { id } => {
+                    if let Some(agent) = self.agent.as_mut()
+                        && agent.connection.send(json!({ "id": id, "result": { "decision": "decline" } })).await.is_err()
+                    {
+                        self.disconnect().await;
+                    }
+                }
+            }
         }
     }
 
@@ -689,7 +708,7 @@ impl Daemon {
         // A bridge with a number of its own is in none of the owner's groups: the message is only
         // counted, as the gate always did (`strangersIgnored`), and nothing else is done with it.
         if !self.linked() {
-            self.gate.ignored += 1;
+            self.gate.ignored = self.gate.ignored.saturating_add(1);
             self.save_conversation();
             return;
         }
@@ -701,71 +720,13 @@ impl Daemon {
         let allowed = groups::Groups::load(&self.state_dir);
         let linked = self.linked();
         let decision = groups::decide(&allowed, &mut self.group_memory, linked, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
-        if let groups::Decision::Turn { group, text, role, .. } = decision {
-            // A stranger's tag runs on the answers-only link or not at all (GR-9, fail closed).
-            let answers = role == groups::Role::AnswersOnly;
-            if answers && !groups::STRANGER_DISPATCH {
-                return;
-            }
-            if answers && !self.answers.as_ref().is_some_and(|a| a.starting.is_none()) {
-                return;
-            }
-            let todo = self.group_turns.message(&group, answers, &text);
+        if let groups::Decision::Turn { group, sender, text, .. } = decision {
+            let todo = self.group_turns.message(&group, &sender, &text);
             self.carry_out_groups(todo).await;
         }
     }
 
-    /// Carries out what the group turns decided.
-    async fn carry_out_groups(&mut self, todo: Vec<Do>) {
-        for item in todo {
-            match item {
-                Do::OpenThread { group, answers } => self.group_request(answers, &group, "thread/start", json!({ "prompt": "ask" }), Pending::OpenGroupThread { group: group.clone() }).await,
-                Do::StartTurn { group, answers, thread, text } => {
-                    // A thread at `/airgapped on`, or whose level cannot be read, gets nothing.
-                    if self.bridge.airgapped() || agent::thread_airgap(self.config.port, &self.cookie, &thread).await != Ok(false) {
-                        self.group_turns.give_up(&group, answers);
-                        continue;
-                    }
-                    let input = agent::turn_input(&text, &[]);
-                    self.group_request(answers, &group, "turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
-                }
-                Do::Send { group, parts } => {
-                    if self.bridge.airgapped() {
-                        continue;
-                    }
-                    for part in parts {
-                        match self.signal.call("send", rpc::group_send_params(&group, &part)).await {
-                            Ok(result) => self.group_memory.note_sent(&group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms)),
-                            Err(err) => {
-                                self.note_error(format!("could not send to a Signal group: {err}"));
-                                break;
-                            }
-                        }
-                    }
-                }
-                Do::RefuseTool { id, answers } => {
-                    let result = crate::bridge::tool_result(false, "That tool is not available in a group.");
-                    self.reply_group(answers, json!({ "id": id, "result": result })).await;
-                }
-                Do::Decline { id, answers } => {
-                    self.reply_group(answers, json!({ "id": id, "result": { "decision": "decline" } })).await;
-                }
-            }
-        }
-    }
 
-    /// Answers a tool call or approval on the link it came from. A failed write on the answers-only
-    /// link drops that link alone; the owner's link and the members' turns are not torn down for it.
-    async fn reply_group(&mut self, answers: bool, message: Value) {
-        let Some(agent) = (if answers { self.answers.as_mut() } else { self.agent.as_mut() }) else { return };
-        if agent.connection.send(message).await.is_err() {
-            if answers {
-                self.drop_answers();
-            } else {
-                self.disconnect().await;
-            }
-        }
-    }
 
     /// The owner's current identity fingerprint, if signal-cli trusts it.
     async fn fingerprint(&self, aci: &str) -> Option<String> {
@@ -1186,25 +1147,6 @@ impl Daemon {
         }
     }
 
-    /// A request of a group's lane: a stranger's goes to the answers-only link, and with no such link the
-    /// lane is given up and nothing is sent anywhere.
-    async fn group_request(&mut self, answers: bool, group: &str, method: &str, params: Value, pending: Pending) {
-        if !answers {
-            self.request(method, params, pending).await;
-            return;
-        }
-        let Some(agent) = self.answers.as_mut() else {
-            self.group_turns.give_up(group, true);
-            return;
-        };
-        match agent.connection.request(method, params).await {
-            Ok(id) => self.answers_translator.expect(&id, pending),
-            Err(_) => {
-                self.drop_answers();
-            }
-        }
-    }
-
     async fn disconnect_now(&mut self) {
         self.group_turns.reset();
         let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
@@ -1328,7 +1270,7 @@ impl Daemon {
 
     fn write_status(&self, running: bool) {
         let Some(runtime) = &self.runtime_dir else { return };
-        let mut status = json!({
+        let status = json!({
             "running": running,
             // Which bridge this is and whose agent it answers with (§18.3), for `ragon signal status`.
             "instance": self.config.instance.as_deref().unwrap_or(crate::unit::DEFAULT_INSTANCE),
@@ -1343,6 +1285,7 @@ impl Daemon {
             "strangersIgnored": if self.linked() { Value::Null } else { json!(self.gate.ignored) },
             "identityRefusals": self.gate.identity_refusals,
             "lastError": self.last_error,
+            "notificationsDropped": self.signal.dropped.load(std::sync::atomic::Ordering::Relaxed),
             // How the bridge reaches `ragon web`: `binding` (the account's key) or `device` (the
             // 0.9.8 device cookie), and when it last answered the owner over the binding.
             "credential": if self.cookie.starts_with(agent::BEARER) { "binding" } else { "device" },
@@ -1351,9 +1294,6 @@ impl Daemon {
             "signalCliVersion": self.config.signal_cli_version,
             "updatedMs": now_ms(),
         });
-        if self.answers_unavailable {
-            status["answersLinkUnavailable"] = json!(true);
-        }
         let _ = state::write_status(runtime, &status);
     }
 }
@@ -1367,6 +1307,27 @@ fn swept(age: Duration, held: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_airgap_holds_only_a_verified_group_question_and_its_sender() {
+        let config = Config::from_json(&json!({"account":"bridge","ownUuid":"own","signalCli":"stand-in","mode":{"kind":"linked","ownDevice":2}})).unwrap();
+        let dir = std::env::temp_dir().join(format!("signal-hold-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        groups::Groups::apply(&dir, &groups::Change::Allow { group:"room",name:"Group" }).unwrap();
+        let mut memory = groups::Memory::default();
+        let mut msg = json!({"envelope":{"timestamp":10,"sourceUuid":"own","dataMessage":{"groupInfo":{"groupId":"room"},
+            "message":"chatter","attachments":[{"id":"private-file","contentType":"image/png"}]}}});
+        assert!(hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11).is_none());
+        msg["envelope"]["dataMessage"]["mentions"] = json!([{"uuid":"own"}]);
+        msg["envelope"]["dataMessage"]["message"] = json!("question");
+        assert!(hold_message(msg.clone(), HELD_MESSAGES, &config, &dir, &mut memory, 11).is_none());
+        let Some(Held::Tagged { group, sender, text, timestamp }) = hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11) else { panic!("no tagged question") };
+        assert_eq!((group.as_str(), sender.as_str(), text.as_str(), timestamp), ("room","own","question",10));
+        msg["envelope"].as_object_mut().unwrap().remove("timestamp");
+        assert!(hold_message(msg, 0, &config, &dir, &mut memory, 11).is_none());
+        assert!(hold_message(json!({"text":"x".repeat(HELD_ENVELOPE_BYTES)}), 0, &config, &dir, &mut memory, 11).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn an_attachment_goes_after_two_minutes_or_an_hour_if_held() {
@@ -1438,10 +1399,6 @@ mod tests {
             bridge,
             translator: Translator::default(),
             agent: None,
-            answers: None,
-            answers_translator: Translator::default(),
-            next_answers_ms: 0,
-            answers_unavailable: false,
             attempts: 0,
             next_attempt_ms: 0,
             last_owner_message_ms: None,
@@ -1457,84 +1414,12 @@ mod tests {
             automation_reports: true,
             sync_seen: None,
             sync_notices: true,
+            drops_told: false,
             status: None,
             timing: None,
         };
 
         (daemon, dir)
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn answers_connection_failures_preserve_the_binding_error() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        for minted in [false, true] {
-            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-            let (mut daemon, dir) = test_daemon(listener.local_addr().unwrap().port());
-            let peer = tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = [0; 1024];
-                assert!(stream.read(&mut request).await.unwrap() > 0);
-                if minted {
-                    stream.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: ragon_session=test\r\nContent-Length: 0\r\n\r\n").await.unwrap();
-                    drop(stream);
-                    let (mut upgrade, _) = listener.accept().await.unwrap();
-                    assert!(upgrade.read(&mut request).await.unwrap() > 0);
-                    upgrade.write_all(b"HTTP/1.1 401 Refused\r\nContent-Length: 0\r\n\r\n").await.unwrap();
-                } else {
-                    stream.write_all(b"HTTP/1.1 401 Refused\r\nContent-Length: 0\r\n\r\n").await.unwrap();
-                }
-            });
-            daemon.note_error("refused the binding key".to_string());
-            daemon.connect_answers().await;
-            peer.await.unwrap();
-            assert!(daemon.answers.is_none());
-            let runtime = dir.join("run");
-            daemon.runtime_dir = Some(runtime.clone());
-            daemon.write_status(true);
-            let status: Value = serde_json::from_slice(&std::fs::read(runtime.join("status.json")).unwrap()).unwrap();
-            assert_eq!(status["lastError"], "refused the binding key");
-            assert_eq!(status["answersLinkUnavailable"], true);
-            daemon.signal.kill().await;
-            std::fs::remove_dir_all(dir).unwrap();
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_failed_answers_reply_preserves_the_open_owner_link_and_running_turn() {
-        use futures::StreamExt;
-        use tokio_tungstenite::tungstenite::Message;
-        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (mut daemon, dir) = test_daemon(port);
-        let peer = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut owner = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut answers = tokio_tungstenite::accept_async(stream).await.unwrap();
-            answers.close(None).await.unwrap();
-            let Some(Ok(Message::Text(text))) = owner.next().await else { panic!("owner link closed") };
-            serde_json::from_str::<Value>(&text).unwrap()
-        });
-        let (connection, incoming) = Connection::open(port, "owner").await.unwrap();
-        daemon.agent = Some(Agent { connection, incoming, starting: None });
-        daemon.bridge.on_agent(AgentEvent::Connected, 0);
-        daemon.bridge.on_message(crate::gate::OwnerMessage { text: "question".into(), timestamp: 1, attachments: vec![] }, 1);
-        daemon.bridge.on_agent(AgentEvent::ThreadReady { thread: "current".into() }, 1);
-        daemon.bridge.on_agent(AgentEvent::TurnStarted { thread: "current".into(), turn: "turn".into() }, 1);
-        assert_eq!(daemon.bridge.running_thread(), Some("current"));
-        let (connection, mut incoming) = Connection::open(port, "answers").await.unwrap();
-        // Tungstenite has consumed the close frame: writing the refusal now deterministically fails.
-        assert!(matches!(incoming.recv().await, Some(Incoming::Closed)));
-        daemon.answers = Some(Agent { connection, incoming, starting: None });
-        daemon.reply_group(true, json!({ "id": 7, "result": { "decision": "decline" } })).await;
-        assert!(daemon.answers.is_none());
-        assert_eq!(daemon.bridge.running_thread(), Some("current"));
-        daemon.agent.as_mut().expect("owner link").connection.send(json!({"id":8})).await.unwrap();
-        assert_eq!(peer.await.unwrap().pointer("/message/message/id"), Some(&json!(8)));
-        drop(daemon);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -1570,6 +1455,7 @@ mod tests {
         let (mut daemon, dir) = test_daemon(port);
         let state = daemon.state_dir.clone();
         let log = dir.join("sent.log");
+
         // First look notes `latest` (500) without sending old reports.
         daemon.push_automation_reports().await;
         assert_eq!(daemon.automation_seen, Some(500));

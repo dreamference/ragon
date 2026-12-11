@@ -1108,6 +1108,49 @@ async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() 
     ragon_web_server::ask::link_thread(&server.ask_root(), "other-thread", &other).unwrap();
     assert!(browser.call(input("other-thread")).await.get("error").is_some());
 
+    // A second thread/start (its first reply was spent above) registers the thread the next calls name.
+    let again = browser.call(json!({ "type": "work/send", "message": { "id": 40, "method": "thread/start", "params": { "prompt": "ask" } } })).await;
+    assert_eq!(again["result"], Value::Null, "{again}");
+    let (frame, reply) = next_frame(&mut app_server).await;
+    reply.send(json!({"id":40,"result":{"thread":{"id":"created-thread"}}})).unwrap();
+    assert_eq!(browser.message().await["id"], 40);
+    let name = json!({"type":"work/send","message":{"method":"thread/name/set","id":41,
+        "params":{"threadId":"created-thread","name":"Question"}}});
+    assert!(browser.call(name.clone()).await.get("error").is_none());
+    assert_eq!(next_frame(&mut app_server).await.0["method"], "thread/name/set");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let search = server.config.launch.ragon.with_file_name("ragon-search");
+        std::fs::write(&search, "#!/bin/sh\nprintf '%s' '{\"results\":[{\"title\":\"Fixture\"}]}'\n").unwrap();
+        std::fs::set_permissions(&search, std::fs::Permissions::from_mode(0o700)).unwrap();
+        reply.send(json!({"method":"turn/started","params":{"threadId":"created-thread","turn":{"id":"live"}}})).unwrap();
+        let invoke = |id| json!({"method":"item/tool/call","id":id,"params":{
+            "tool":"ragon_search","threadId":"created-thread","turnId":"live","arguments":{"query":"question"}
+        }});
+        reply.send(invoke(501)).unwrap();
+        let (found, _) = next_frame(&mut app_server).await;
+        assert_eq!(found["result"]["success"], true);
+        let cwd = Path::new(frame["params"]["cwd"].as_str().unwrap());
+        std::fs::write(cwd.join("dreamference.toml"), "ragon_airgapped = 'on'\n").unwrap();
+        reply.send(invoke(502)).unwrap();
+        let (closed, _) = next_frame(&mut app_server).await;
+        assert_eq!(closed["result"]["success"], false);
+        assert!(closed["result"]["contentItems"].as_array().unwrap().is_empty());
+    }
+    let other_cookie = ragon_web_server::ask_client::sign_in_answers(&server.config.state_dir, port).await.unwrap();
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut request = format!("ws://localhost:{port}/ws").into_client_request_with_origin(port);
+    request.headers_mut().insert(header::COOKIE, other_cookie.parse().unwrap());
+    request.headers_mut().insert(header::HOST, format!("{}:{port}", std::net::Ipv4Addr::LOCALHOST).parse().unwrap());
+    let (ws, _) = tokio_tungstenite::client_async(request, tcp).await.unwrap();
+    let (sink, stream) = ws.split();
+    let mut other = Browser {sink, stream, next:0};
+    assert!(other.call(json!({"type":"work/start"})).await.get("error").is_none());
+    assert!(other.call(name).await.get("error").is_some());
+    assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
+
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
 }

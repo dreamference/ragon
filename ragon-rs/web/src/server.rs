@@ -1377,7 +1377,7 @@ async fn websocket(State(server): State<Arc<Server>>, axum::Extension(identity):
         SocketIdentity::Regular { device_token, bridge, watch } => (device_token, bridge, None, watch),
     };
     upgrade
-        .max_message_size(64 << 20)
+        .max_message_size(if answers.is_some() { 64 << 10 } else { 64 << 20 })
         .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, bridge, answers, watch))
 }
 
@@ -2328,6 +2328,14 @@ mod tests {
         let both = with(format!("{session}={answers_token}; {session}={}", server.new_session_with(false)));
         assert!(server.answers_session(&both) && !server.authenticated("/", &both), "an owner cookie beside it does not widen it");
         assert!(!server.answers_session(&owner) && !server.answers_session(&bridge));
+        for _ in 0..128 {
+            server.new_session_as(false);
+        }
+        // Answers grants live apart from the owner's sessions: a flood of those evicts nothing of them.
+        assert!(server.authenticated("/ws", &answers));
+        assert!(!server.owner_session(&answers));
+        assert!(server.owner_session(&owner));
+
 
         let (_, token) = auth::add_device(&state_dir, "phone").unwrap();
         let phone = with(format!("{device}=tossed; {device}={token}"));

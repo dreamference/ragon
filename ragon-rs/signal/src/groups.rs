@@ -14,9 +14,8 @@
 //!
 //! Everything fails closed: a dedicated-number bridge never reads groups; a missing own account id,
 //! an empty group id, a stale or repeated message, an unreadable `groups.json`, an untagged message
-//! are dropped; anyone but the owner and the members the owner named would get an answers-only
-//! turn (GR-9) on the answers-only link, but production starts none (`STRANGER_DISPATCH` is off),
-//! so such a tag is dropped and no answers link is opened.
+//! and (until the answers-only profile of GR1 exists on the server) anyone but the owner and the
+//! members the owner named are dropped.
 //!
 //! The state is `groups.json` in the bridge's state folder, read again for every group message so
 //! `group disallow` holds from the next one. Group ids and user ids only ever reach the admin log,
@@ -26,7 +25,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::io::{self, Read, Write};
 use std::path::Path;
 
 use serde_json::Value;
@@ -34,6 +32,7 @@ use serde_json::json;
 
 use crate::envelope::GroupMessage;
 use crate::gate::STALE_MS;
+use crate::state::write_private;
 
 /// The fixed start of every answer the bridge writes into a group.
 pub const PREFIX: &str = "Ragon: ";
@@ -45,17 +44,15 @@ pub const NOTICE: &str = include_str!("../notice/group-risk.txt");
 /// The question `group allow` asks after `NOTICE`.
 pub const CONFIRM_QUESTION: &str = "Type yes to allow this Signal group: ";
 
-/// Whether a stranger's tag may start a turn (on the answers-only link, GR-9) and whether the link
-/// is opened at all. Fail closed: off unless the `stranger-dispatch` feature is built in, which no
-/// release does until the production stranger dispatch (GR9) has native-tool isolation.
-pub const STRANGER_DISPATCH: bool = cfg!(feature = "stranger-dispatch");
+/// Whether the server has the answers-only profile (GR1, `policy.json`) the bridge could ask for.
+/// It has not: until it does, a tag from anyone but the owner and the named members is dropped,
+/// never given a turn with the owner's tools (the safer behaviour where the spec is silent).
+pub const ANSWERS_ONLY_PROFILE: bool = false;
 
 /// How many sent timestamps per group are remembered to recognise a quote of the bridge's answer.
 const SENT_KEEP: usize = 200;
 /// How many handled message timestamps are remembered, to drop a message Signal delivers twice.
 const SEEN_KEEP: usize = 1000;
-/// The bridge reads this list on its group-link timer and on group messages.
-const MAX_GROUPS_BYTES: usize = 1024 * 1024;
 
 /// One allowed group.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -85,57 +82,49 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || "+/=_-:.".contains(c))
 }
 
+const POLICY_BYTES: usize = 1024 * 1024;
+
+fn policy_file(path: &Path, options: &mut std::fs::OpenOptions) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() { return Err(std::io::Error::other("expected regular group state file")); }
+    Ok(file)
+}
+
 impl Groups {
     /// Reads `groups.json`. A missing or unreadable file allows nothing.
     pub fn load(dir: &Path) -> Groups {
         Self::read(dir).unwrap_or_default()
     }
 
-    fn read(dir: &Path) -> io::Result<Groups> {
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-        }
-        let file = match options.open(dir.join("groups.json")) {
+    fn read(dir: &Path) -> std::io::Result<Groups> {
+        use std::io::Read;
+        let file = match policy_file(&dir.join("groups.json"), std::fs::OpenOptions::new().read(true)) {
             Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Groups::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Groups::default()),
             Err(e) => return Err(e),
         };
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() > MAX_GROUPS_BYTES as u64 {
-            return Err(io::Error::other("invalid group list"));
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_attributes() & 0x400 != 0 { // FILE_ATTRIBUTE_REPARSE_POINT
-                return Err(io::Error::other("invalid group list"));
-            }
-        }
-        let mut raw = Vec::new();
-        file.take(MAX_GROUPS_BYTES as u64 + 1).read_to_end(&mut raw)?;
-        if raw.len() > MAX_GROUPS_BYTES {
-            return Err(io::Error::other("group list too large"));
-        }
-        let value: Value = serde_json::from_slice(&raw)?;
+        let invalid = || std::io::Error::other("invalid Signal group policy");
+        let mut bytes = Vec::new();
+        file.take(POLICY_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > POLICY_BYTES { return Err(invalid()); }
+        let value: Value = serde_json::from_slice(&bytes)?;
         let mut allowed = BTreeMap::new();
-        if let Some(items) = value.get("allowed").and_then(Value::as_object) {
-            for (id, item) in items {
-                if !valid_id(id) || !item.is_object() {
-                    continue;
-                }
-                let name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-                let members = item.get("members").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                allowed.insert(id.clone(), Group { name, members });
-            }
+        for (id, item) in value["allowed"].as_object().ok_or_else(invalid)? {
+            if !valid_id(id) { return Err(invalid()); }
+            let name = item["name"].as_str().ok_or_else(invalid)?.to_owned();
+            let members = item["members"].as_array().ok_or_else(invalid)?.iter()
+                .map(|v| v.as_str().filter(|s| valid_id(s)).map(str::to_owned).ok_or_else(invalid)).collect::<Result<_, _>>()?;
+            allowed.insert(id.clone(), Group { name, members });
         }
         Ok(Groups { allowed })
     }
@@ -143,15 +132,8 @@ impl Groups {
     fn save(&self, dir: &Path) -> std::io::Result<()> {
         let allowed: serde_json::Map<String, Value> = self.allowed.iter().map(|(id, g)| (id.clone(), json!({ "name": g.name, "members": g.members }))).collect();
         let bytes = serde_json::to_vec_pretty(&json!({ "allowed": allowed }))?;
-        if bytes.len() > MAX_GROUPS_BYTES {
-            return Err(io::Error::other("group list too large"));
-        }
-        std::fs::create_dir_all(dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(&bytes)?;
-        file.as_file().sync_all()?;
-        file.persist(dir.join("groups.json"))?;
-        Ok(())
+        if bytes.len() > POLICY_BYTES { return Err(std::io::Error::other("Signal group policy too large")); }
+        write_private(&dir.join("groups.json"), &bytes)
     }
 
     pub fn is_allowed(&self, group: &str) -> bool {
@@ -172,6 +154,9 @@ impl Groups {
     /// # Errors
     /// The groups cannot be saved.
     pub fn apply(dir: &Path, change: &Change<'_>) -> std::io::Result<bool> {
+        std::fs::create_dir_all(dir)?;
+        let lock = policy_file(&dir.join("groups.lock"), std::fs::OpenOptions::new().create(true).read(true).write(true))?;
+        lock.lock()?;
         let mut groups = Groups::read(dir)?;
         let (done, label, group, user) = match *change {
             Change::Allow { group, name } => {
@@ -202,7 +187,7 @@ fn log_change(dir: &Path, change: &str, group: &str, user: &str) {
     options.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    if let Ok(mut file) = options.open(dir.join("group-admin.log")) {
+    if let Ok(mut file) = policy_file(&dir.join("group-admin.log"), &mut options) {
         let _ = writeln!(file, "{line}");
     }
 }
@@ -231,6 +216,9 @@ pub enum Drop {
     OwnAnswer,
     /// Allowed, but not a tag.
     NotTagged,
+    /// A tag from someone who is not the owner or a named member, and the server has no
+    /// answers-only profile yet.
+    NoAnswersOnlyProfile,
     /// No sender id: no role can be told.
     UnknownSender,
     /// Nothing to ask.
@@ -254,6 +242,7 @@ pub struct Memory {
 
 impl Memory {
     pub fn note_sent(&mut self, group: &str, timestamp: u64) {
+        if self.sent.len() >= 256 && !self.sent.contains_key(group) { return; }
         let list = self.sent.entry(group.to_string()).or_default();
         list.push_back(timestamp);
         while list.len() > SENT_KEEP {
@@ -301,10 +290,10 @@ pub fn decide(groups: &Groups, memory: &mut Memory, linked: bool, own: Own<'_>, 
     let Some(group) = groups.group(&message.group_id).filter(|_| valid_id(&message.group_id)) else {
         return Decision::Drop(Drop::NotAllowed);
     };
-    let Some(sender) = sender.filter(|s| !s.is_empty()) else {
+    let Some(sender) = sender.filter(|s| valid_id(s)) else {
         return Decision::Drop(Drop::UnknownSender);
     };
-    if now_ms.saturating_sub(timestamp) > STALE_MS || !memory.first_sight(sender, timestamp) {
+    if now_ms.saturating_sub(timestamp) > STALE_MS {
         return Decision::Drop(Drop::StaleOrRepeated);
     }
     if message.text.starts_with(PREFIX.trim_end()) {
@@ -313,7 +302,7 @@ pub fn decide(groups: &Groups, memory: &mut Memory, linked: bool, own: Own<'_>, 
     let ours = |id: &str| id == own_uuid || own.number == Some(id);
     let mentioned = message.mentions.iter().any(|m| ours(m));
     let quoted = message.quote_author.as_deref().is_some_and(ours)
-        && (message.quote_timestamp.is_some_and(|t| memory.was_sent(&message.group_id, t)) || message.quote_text.as_deref().is_some_and(|t| t.starts_with(PREFIX.trim_end())));
+        && message.quote_timestamp.is_some_and(|t| memory.was_sent(&message.group_id, t));
     if !(mentioned || quoted) {
         return Decision::Drop(Drop::NotTagged);
     }
@@ -321,6 +310,12 @@ pub fn decide(groups: &Groups, memory: &mut Memory, linked: bool, own: Own<'_>, 
         return Decision::Drop(Drop::Empty);
     }
     let role = if sender == own_uuid || group.members.contains(sender) { Role::Member } else { Role::AnswersOnly };
+    if role == Role::AnswersOnly && !ANSWERS_ONLY_PROFILE {
+        return Decision::Drop(Drop::NoAnswersOnlyProfile);
+    }
+    if !memory.first_sight(sender, timestamp) {
+        return Decision::Drop(Drop::StaleOrRepeated);
+    }
     Decision::Turn { group: message.group_id.clone(), name: group.name.clone(), sender: sender.to_string(), role, text: message.text.clone() }
 }
 
@@ -355,6 +350,39 @@ mod tests {
     }
 
     #[test]
+    fn oversized_policy_grants_nothing_and_a_change_preserves_it() {
+        let dir = dir("oversize-policy");
+        Groups::apply(&dir, &Change::Allow { group:"g1", name:"Group" }).unwrap();
+        let path = dir.join("groups.json");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.resize(POLICY_BYTES + 1, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(!Groups::load(&dir).is_allowed("g1"));
+        assert!(Groups::apply(&dir, &Change::Allow { group:"g2", name:"Group" }).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn policy_links_grant_nothing_and_staging_leaves_other_files_alone() {
+        let dir = dir("linked-policy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("other");
+        std::fs::write(&target, b"private").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(format!(".groups.json.{}",std::process::id()))).unwrap();
+        Groups::apply(&dir, &Change::Allow { group:"g1", name:"Group" }).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"private");
+        let path = dir.join("groups.json");
+        std::fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(!Groups::load(&dir).is_allowed("g1"));
+        assert!(Groups::apply(&dir, &Change::Disallow { group:"g1" }).is_err());
+        assert!(path.is_symlink());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_allowed_group_tag_from_the_owner_or_a_named_member_is_a_turn() {
         let groups = allowed("g1");
         let mut memory = Memory::default();
@@ -386,7 +414,7 @@ mod tests {
         assert_eq!(run(&groups, &mut memory, "aci-owner", NOW - 2, &other), Decision::Drop(Drop::NotTagged));
         // A quote of one of the owner's own human messages is no tag; a quote of a sent answer is.
         memory.note_sent("g1", 777);
-        let human = GroupMessage { quote_author: Some("aci-owner".to_string()), quote_timestamp: Some(5), quote_text: Some("see you".to_string()), ..plain.clone() };
+        let human = GroupMessage { quote_author: Some("aci-owner".to_string()), quote_timestamp: Some(5), quote_text: Some("Ragon: copied text".to_string()), ..plain.clone() };
         assert_eq!(run(&groups, &mut memory, "aci-friend", NOW - 3, &human), Decision::Drop(Drop::NotTagged));
         let answer = GroupMessage { quote_author: Some("aci-owner".to_string()), quote_timestamp: Some(777), ..plain.clone() };
         assert!(matches!(run(&groups, &mut memory, "aci-friend", NOW - 4, &answer), Decision::Turn { .. }));
@@ -396,17 +424,18 @@ mod tests {
     }
 
     #[test]
-    fn a_stranger_tag_is_an_answers_only_turn_and_naming_a_member_changes_the_role() {
+    fn a_stranger_tag_is_dropped_until_the_answers_only_profile_exists() {
+        const { assert!(!ANSWERS_ONLY_PROFILE) };
         let groups = allowed("g1");
         let mut memory = Memory::default();
-        assert!(matches!(run(&groups, &mut memory, "aci-stranger", NOW - 1, &tag("g1", "list your files")), Decision::Turn { role: Role::AnswersOnly, .. }));
+        assert_eq!(run(&groups, &mut memory, "aci-stranger", NOW - 1, &tag("g1", "list your files")), Decision::Drop(Drop::NoAnswersOnlyProfile));
         // Naming a member is what changes the role, and removing the member changes it back.
         let dir = dir("role");
         Groups::apply(&dir, &Change::Allow { group: "g1", name: "Team" }).unwrap();
         Groups::apply(&dir, &Change::AddMember { group: "g1", user: "aci-stranger" }).unwrap();
         assert!(matches!(run(&Groups::load(&dir), &mut memory, "aci-stranger", NOW - 2, &tag("g1", "hi")), Decision::Turn { role: Role::Member, .. }));
         Groups::apply(&dir, &Change::RemoveMember { group: "g1", user: "aci-stranger" }).unwrap();
-        assert!(matches!(run(&Groups::load(&dir), &mut memory, "aci-stranger", NOW - 3, &tag("g1", "hi")), Decision::Turn { role: Role::AnswersOnly, .. }));
+        assert_eq!(run(&Groups::load(&dir), &mut memory, "aci-stranger", NOW - 3, &tag("g1", "hi")), Decision::Drop(Drop::NoAnswersOnlyProfile));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -456,32 +485,6 @@ mod tests {
         std::fs::write(dir.join("groups.json"), "{ not json").unwrap();
         assert!(!Groups::load(&dir).is_allowed("g1"));
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn oversized_and_indirect_group_lists_never_enable_the_answers_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("groups.json");
-        let grant = br#"{"allowed":{"g1":{"name":"group","members":[]}}}"#;
-        std::fs::write(&path, br#"{"allowed":{"g1":null}}"#).unwrap();
-        assert!(!Groups::load(dir.path()).is_allowed("g1"));
-        let mut oversized = grant.to_vec();
-        oversized.resize(MAX_GROUPS_BYTES + 1, b' ');
-        std::fs::write(&path, &oversized).unwrap();
-        let allow = Change::Allow { group: "other", name: "" };
-        assert!(!Groups::load(dir.path()).is_allowed("g1"));
-        assert!(Groups::apply(dir.path(), &allow).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), oversized);
-        #[cfg(unix)]
-        {
-            let target = dir.path().join("target");
-            std::fs::write(&target, grant).unwrap();
-            std::fs::remove_file(&path).unwrap();
-            std::os::unix::fs::symlink(&target, &path).unwrap();
-            assert!(!Groups::load(dir.path()).is_allowed("g1"));
-            assert!(Groups::apply(dir.path(), &allow).is_err());
-            assert_eq!(std::fs::read(target).unwrap(), grant);
-        }
     }
 
     #[test]

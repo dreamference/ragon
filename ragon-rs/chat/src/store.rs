@@ -35,6 +35,55 @@ fn read_json(path: &Path) -> Value {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
 }
 
+/// Open one regular settings file without following its final symlink. Limit the
+/// read itself so a growing file cannot outrun a prior metadata check.
+pub(crate) fn read_settings(path: &Path) -> std::io::Result<Value> {
+    use std::io::{Error, ErrorKind, Read};
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidData, "expected a regular settings file"));
+    }
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Error::new(ErrorKind::InvalidData, "settings file exceeds its limit"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Serialize opt-out, recipient removal and completion of an in-flight pairing.
+pub(crate) fn messenger_lock(dir: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir)?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join("wechat.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Publish the completed private file in the same directory.
+pub(crate) fn save_settings(path: &Path, value: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    private_dir(dir)?;
+    let bytes = serde_json::to_vec_pretty(value)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "settings file exceeds its limit"));
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    staged.write_all(&bytes)?;
+    staged.persist(path)?;
+    Ok(())
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -122,7 +171,7 @@ impl WechatConfig {
     /// checked `load` and which only asks whether WeChat is still on and who is paired (tests build
     /// it against a loopback stand-in).
     pub fn load_unchecked(dir: &Path) -> Option<WechatConfig> {
-        let value = read_json(&Self::path(dir));
+        let value = read_settings(&Self::path(dir)).ok()?;
         let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
         let config = WechatConfig {
             bot_token: text("bot_token")?,
@@ -145,7 +194,7 @@ impl WechatConfig {
             "consented": self.consented,
             "users": self.users,
         });
-        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+        save_settings(&Self::path(dir), &text)
     }
 }
 
@@ -164,7 +213,11 @@ impl WechatState {
     }
 
     pub fn load(dir: &Path) -> WechatState {
-        let value = read_json(&Self::path(dir));
+        let value = match read_settings(&Self::path(dir)) {
+            Ok(value) if value.is_object() => value,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            _ => return Self { paused_until: u64::MAX, ..Default::default() },
+        };
         WechatState {
             cursor: value.get("cursor").and_then(Value::as_str).unwrap_or_default().to_string(),
             paused_until: value.get("paused_until").and_then(Value::as_u64).unwrap_or(0),
@@ -187,7 +240,7 @@ impl WechatState {
 
     pub fn save(&self, dir: &Path) {
         let text = json!({ "cursor": self.cursor, "paused_until": self.paused_until, "version_refused": self.version_refused });
-        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
+        let _ = save_settings(&Self::path(dir), &text);
     }
 }
 
@@ -199,11 +252,21 @@ impl WechatState {
 pub struct WecomConfig {
     pub bot_id: String,
     pub secret: String,
+    /// The bot's name as members @-mention it in a group (empty: not set, and then no group message
+    /// counts as a tag, fail closed). Bounded and printable, see `valid_bot_name`.
+    pub bot_name: String,
     /// When the user typed `yes` to the consent (seconds since the epoch).
     pub consented: u64,
     /// Paired WeCom `userid`s: they may talk to the bot one to one. Groups and their named
     /// members are the hub's group model (`groups.json`, MESSENGER_GROUPS), not this file's.
     pub users: Vec<String>,
+}
+
+/// Whether `name` can be the bot's @-name: 1 to 64 characters, no control characters, no leading or
+/// trailing space, and no `@`. Spaces inside are allowed (WeCom names have them).
+pub fn valid_bot_name(name: &str) -> bool {
+    let n = name.chars().count();
+    (1..=64).contains(&n) && name.trim() == name && !name.contains('@') && !name.chars().any(char::is_control)
 }
 
 impl WecomConfig {
@@ -214,12 +277,13 @@ impl WecomConfig {
     /// The configuration, when WeCom is set up. Fails closed: no consent time, no BotID or no secret
     /// is "not set up".
     pub fn load(dir: &Path) -> Option<WecomConfig> {
-        let value = read_json(&Self::path(dir));
+        let value = read_settings(&Self::path(dir)).ok()?;
         let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
         let list = |key: &str| value.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
         let config = WecomConfig {
             bot_id: text("bot_id")?,
             secret: text("secret")?,
+            bot_name: text("bot_name").filter(|name| valid_bot_name(name)).unwrap_or_default(),
             consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
             users: list("users"),
         };
@@ -231,10 +295,11 @@ impl WecomConfig {
             "enabled": true,
             "bot_id": self.bot_id,
             "secret": self.secret,
+            "bot_name": self.bot_name,
             "consented": self.consented,
             "users": self.users,
         });
-        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+        save_settings(&Self::path(dir), &text)
     }
 }
 
@@ -253,13 +318,13 @@ impl WecomState {
     }
 
     pub fn load(dir: &Path) -> WecomState {
-        let value = read_json(&Self::path(dir));
+        let value = read_settings(&Self::path(dir)).unwrap_or_default();
         WecomState { kicked: value.get("kicked") == Some(&Value::Bool(true)), refused: value.get("refused") == Some(&Value::Bool(true)) }
     }
 
     pub fn save(&self, dir: &Path) {
         let text = json!({ "kicked": self.kicked, "refused": self.refused });
-        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
+        let _ = save_settings(&Self::path(dir), &text);
     }
 }
 
@@ -312,12 +377,31 @@ pub struct MatrixState {
 }
 
 impl MatrixState {
+    const LIMIT: usize = 1024 * 1024;
+
     pub fn path(dir: &Path) -> PathBuf {
         dir.join("matrix-state.json")
     }
 
     pub fn load(dir: &Path) -> MatrixState {
-        let value = read_json(&Self::path(dir));
+        use std::io::Read;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        let Ok(file) = options.open(Self::path(dir)) else { return Self::default() };
+        if !file.metadata().is_ok_and(|m| m.is_file()) { return Self::default(); }
+        let mut bytes = Vec::new();
+        if file.take(Self::LIMIT as u64 + 1).read_to_end(&mut bytes).is_err() || bytes.len() > Self::LIMIT { return Self::default(); }
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         MatrixState {
             next_batch: value.get("next_batch").and_then(Value::as_str).map(str::to_string),
             rooms: value
@@ -329,7 +413,24 @@ impl MatrixState {
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        write_private(&Self::path(dir), &json!({ "next_batch": self.next_batch, "rooms": self.rooms }).to_string())
+        use std::io::Write;
+        let bytes = serde_json::to_vec(&json!({ "next_batch": self.next_batch, "rooms": self.rooms }))?;
+        if bytes.len() > Self::LIMIT { return Err(std::io::Error::other("Matrix state too large")); }
+        ragon_web_server::auth::private_dir(dir)?;
+        let temp = dir.join(format!("matrix-state-{}.tmp", ragon_web_server::auth::random_hex(16)));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+        drop(file);
+        let result = result.and_then(|_| std::fs::rename(&temp, Self::path(dir)));
+        if result.is_err() { let _ = std::fs::remove_file(temp); }
+        result
     }
 }
 

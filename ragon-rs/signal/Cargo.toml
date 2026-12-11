@@ -41,4 +41,4 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = "0.2.182"
