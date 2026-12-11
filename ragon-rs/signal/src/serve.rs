@@ -135,6 +135,14 @@ fn discarder(dir: PathBuf, held: HeldSet) -> crate::rpc::Discard {
     })
 }
 
+/// The held set and the reader's discard, built together from the state directory, so the set the
+/// daemon holds attachments in is by construction the one the reader's discard checks.
+fn reader_discard(state_dir: &Path) -> (HeldSet, crate::rpc::Discard) {
+    let held = HeldSet::default();
+    let discard = discarder(state_dir.join("signal-cli").join("attachments"), held.clone());
+    (held, discard)
+}
+
 struct Daemon {
     state_dir: PathBuf,
     runtime_dir: Option<PathBuf>,
@@ -299,8 +307,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
     });
     // Whatever the reader drops leaves no file behind: the bridge acts on none of it (§19.1).
     // The owner's held Note to Self files are not the reader's to delete: they stay until uploaded.
-    let held_attachments = HeldSet::default();
-    let discard = discarder(state_dir.join("signal-cli").join("attachments"), held_attachments.clone());
+    let (held_attachments, discard) = reader_discard(state_dir);
     let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES, Some(discard)).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
     let mut gate = Gate::new(config.owner.clone());
     gate.binding = config.binding.clone();
@@ -1663,6 +1670,25 @@ mod tests {
         discarder(dir.clone(), held)(&["held.png".to_string()]);
         assert!(!dir.join("held.png").exists());
         cli.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_id_survives_the_discard_reader_discard_builds() {
+        let dir = exclusive_dir();
+        let att = dir.join("signal-cli").join("attachments");
+        std::fs::create_dir_all(&att).unwrap();
+        for name in ["held.png", "other.png"] {
+            std::fs::write(att.join(name), b"x").unwrap();
+        }
+        let (held, discard) = reader_discard(&dir);
+        held.hold(["held.png".to_string()]);
+        discard(&["held.png".to_string(), "other.png".to_string()]);
+        assert!(att.join("held.png").exists(), "the held id survives the helper's own discard");
+        assert!(!att.join("other.png").exists(), "an unheld id is deleted by it");
+        held.release("held.png");
+        discard(&["held.png".to_string()]);
+        assert!(!att.join("held.png").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
