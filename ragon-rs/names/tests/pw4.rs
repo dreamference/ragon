@@ -499,3 +499,108 @@ fn an_https_service_address_is_not_silently_downgraded() {
     let t = HttpTransport { base: "https://names.example".into() };
     assert!(t.post("/v1/claim", "{}").unwrap_err().contains("TLS"));
 }
+
+#[test]
+fn equivalent_key_encodings_share_the_legacy_owner_quota() {
+    let dir = tmp("canonical");
+    let path = dir.join("records");
+    let k = key(3);
+    std::fs::write(&path, serde_json::to_vec(&[ragon_names::store::Record {
+        name: "first".into(), address: A1.into(), public_key: pk(&k).to_uppercase(), updated: NOW,
+    }]).unwrap()).unwrap();
+    let mut svc = Service::new(Config::new("names.test"), Store::open(path).unwrap(), MemoryZone::new());
+    svc.cfg.limits.max_names_per_key = 1;
+    for uppercase in [false, true] {
+        let mut request = claim_req(&k, "second", A1, NOW);
+        if uppercase { request.public_key.make_ascii_uppercase(); }
+        assert_eq!(code(&post(&mut svc, 2, "/v1/claim", request, NOW)), "too_many_names");
+    }
+    assert!(svc.zone.lookup("second").is_none());
+    assert_eq!(svc.store.len(), 1);
+}
+
+#[test]
+fn notice_and_durable_pending_claim_precede_transport_and_recover_a_lost_reply() {
+    struct Lost {
+        service: Mutex<Service<MemoryZone>>, dir: PathBuf, shown: Cell<bool>, calls: Cell<usize>,
+    }
+    impl Transport for Lost {
+        fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
+            assert!(self.shown.get());
+            assert!(self.dir.join("name.pending.json").is_file());
+            assert!(std::fs::File::open(self.dir.join("name.lock")).unwrap().try_lock().is_err());
+            self.calls.set(self.calls.get() + 1);
+            let req = Request { method: "POST".into(), path: path.into(), body: body.into(), peer: peer(1) };
+            let answer = self.service.lock().unwrap().handle(&req, NOW + 1);
+            if self.calls.get() == 1 { return Err("lost response".into()); }
+            Ok((answer.status, answer.body))
+        }
+    }
+    let dir = tmp("pending");
+    let t = Lost { service: Mutex::new(setup().0), dir: dir.clone(), shown: Cell::new(false), calls: Cell::new(0) };
+    let n = NodeNames { dir: dir.clone(), transport: &t, airgapped_on: false };
+    assert!(n.claim_with("first", A1, NOW, |_| Err("display unavailable".into())).is_err());
+    assert_eq!(t.calls.get(), 0);
+    assert!(!dir.join("name.pending.json").exists());
+    let show = |s: &str| { assert_eq!(s, PUBLIC_NOTICE); t.shown.set(true); Ok(()) };
+    assert!(n.claim_with("first", A1, NOW, show).is_err());
+    assert!(n.held().is_none());
+    let seed = std::fs::read(dir.join("name-key")).unwrap();
+    assert!(n.claim_with("second", A2, NOW + 1, show).is_err());
+    assert_eq!(t.calls.get(), 1);
+    n.claim_with("first", A1, NOW + 1, show).unwrap();
+    assert_eq!(n.held().unwrap().name, "first");
+    assert_eq!(seed, std::fs::read(dir.join("name-key")).unwrap());
+    assert!(!dir.join("name.pending.json").exists());
+}
+
+#[test]
+fn competing_claims_cannot_replace_the_local_key_or_claim_two_names() {
+    use std::sync::Barrier;
+    let (base, _, svc) = serve_loopback();
+    let dir = tmp("concurrent");
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        for name in ["alpha-box", "beta-box"] {
+            let start = &start;
+            let dir = dir.clone();
+            let t = HttpTransport { base: base.clone() };
+            tasks.push(scope.spawn(move || {
+                let node = NodeNames { dir, transport: &t, airgapped_on: false };
+                start.wait();
+                node.claim(name, A1, ragon_names::http::now_secs())
+            }));
+        }
+        let count = tasks.into_iter().map(|t| t.join().unwrap()).filter(Result::is_ok).count();
+        assert_eq!(count, 1);
+    });
+    let store = svc.lock().unwrap();
+    assert_eq!(store.store.len(), 1);
+    let held: client::Held = serde_json::from_slice(&std::fs::read(dir.join("name.json")).unwrap()).unwrap();
+    let seed: [u8; 32] = wire::from_hex(&std::fs::read_to_string(dir.join("name-key")).unwrap()).unwrap().try_into().unwrap();
+    assert_eq!(store.store.get(&held.name).unwrap().public_key, pk(&SigningKey::from_bytes(&seed)));
+}
+
+#[cfg(unix)]
+#[test]
+fn local_state_links_are_refused_and_fixed_temp_paths_are_untouched() {
+    use std::os::unix::fs::symlink;
+    let dir = tmp("links");
+    let outside = dir.join("sentinel");
+    std::fs::write(&outside, b"sentinel").unwrap();
+    let unused = HttpTransport { base: String::new() };
+    let t = Counting { inner: &unused, calls: Cell::new(0) };
+    let n = NodeNames { dir: dir.clone(), transport: &t, airgapped_on: false };
+    for file in ["name-key", "name.json", "name.pending.json", "name.lock"] {
+        let path = dir.join(file);
+        if path.exists() { std::fs::remove_file(&path).unwrap(); }
+        symlink(&outside, &path).unwrap();
+        assert!(n.claim("alpha-box", A1, NOW).is_err());
+        assert_eq!(t.calls.get(), 0);
+        std::fs::remove_file(path).unwrap();
+    }
+    symlink(&outside, dir.join("data.tmp")).unwrap();
+    ragon_names::store::write_private(&dir.join("data.json"), b"new").unwrap();
+    assert_eq!(std::fs::read(&outside).unwrap(), b"sentinel");
+}

@@ -84,6 +84,14 @@ impl<Z: DnsZone> Service<Z> {
         Ok(())
     }
 
+    pub fn restore_zone(&mut self, now: u64) -> Result<(), String> {
+        self.sweep(now);
+        if self.store.all().any(|r| now.saturating_sub(r.updated) >= self.cfg.expiry_secs) {
+            return Err("expired records could not be retired".into());
+        }
+        self.reconcile()
+    }
+
     /// Releases every name unused for the expiry period. A name whose zone removal fails stays,
     /// and the next sweep tries again. Returns the names released.
     pub fn sweep(&mut self, now: u64) -> Vec<String> {
@@ -173,13 +181,13 @@ impl<Z: DnsZone> Service<Z> {
                 "name": rec.name,
                 "fqdn": format!("{}.{}", rec.name, self.cfg.zone),
                 "address": rec.address,
-                "expires": rec.updated + self.cfg.expiry_secs,
+                "expires": rec.updated.saturating_add(self.cfg.expiry_secs),
             })
             .to_string(),
         }
     }
 
-    fn claim(&mut self, peer: &str, c: ClaimRequest, now: u64) -> Response {
+    fn claim(&mut self, peer: &str, mut c: ClaimRequest, now: u64) -> Response {
         if let Err(e) = rules::check_name(&c.name) {
             let code = if e == rules::NameError::Reserved { "reserved" } else { "bad_name" };
             return self.refuse(peer, now, 422, code, e.message());
@@ -194,6 +202,7 @@ impl<Z: DnsZone> Service<Z> {
         if !wire::verify(&c.public_key, &c.signature, "claim", &c.name, &c.address, c.ts) {
             return self.refuse(peer, now, 403, "bad_signature", "the signature does not verify with the key");
         }
+        c.public_key.make_ascii_lowercase();
         let lim = self.cfg.limits;
         if self.counters.count(Kind::AddrClaim, peer, now, DAY) >= lim.addr_claims_per_day {
             return fail(429, "rate_limited", "too many claims from this address today");
@@ -208,7 +217,9 @@ impl<Z: DnsZone> Service<Z> {
         if self.store.count_key(&c.public_key) >= lim.max_names_per_key {
             return fail(429, "too_many_names", "this key already holds the most names it may");
         }
-        self.counters.add(Kind::AddrClaim, peer, now, lim.max_subjects);
+        if !self.counters.add(Kind::AddrClaim, peer, now, lim.max_subjects) {
+            return fail(503, "busy", "the service is busy");
+        }
         let rec = Record { name: c.name.clone(), address: c.address, public_key: c.public_key, updated: c.ts };
         if let Err(e) = self.zone.set(&rec.name, ip, self.cfg.ttl) {
             return fail(503, "zone", &format!("the zone could not be written: {e}"));

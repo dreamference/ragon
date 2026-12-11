@@ -9,7 +9,8 @@
 
 use crate::http;
 use crate::rules;
-use crate::store::write_private;
+use crate::store::{private_options, publish, read_private, regular, write_private};
+use std::io::{ErrorKind, Write};
 use crate::wire::{self, ClaimRequest, ReleaseRequest, UpdateRequest};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -57,29 +58,50 @@ impl NodeNames<'_> {
     }
 
     pub fn held(&self) -> Option<Held> {
-        serde_json::from_str(&std::fs::read_to_string(self.held_path()).ok()?).ok()
+        self.read_state(&self.held_path()).ok().flatten()
+    }
+
+    fn read_state(&self, path: &Path) -> Result<Option<Held>, String> {
+        match read_private(path, 4096) {
+            Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn lock(&self) -> Result<std::fs::File, String> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        let file = private_options().read(true).write(true).create(true)
+            .open(self.dir.join("name.lock")).map_err(|e| e.to_string())?;
+        regular(&file).and_then(|_| file.lock()).map_err(|e| e.to_string())?;
+        Ok(file)
     }
 
     fn load_key(&self) -> Result<SigningKey, String> {
-        let text = std::fs::read_to_string(self.key_path()).map_err(|_| "this node has no name key; claim a name first".to_string())?;
+        let text = read_private(&self.key_path(), 128).map_err(|e| e.to_string())?;
         let seed = wire::from_hex(text.trim()).and_then(|b| <[u8; 32]>::try_from(b).ok()).ok_or("the name key file is damaged")?;
         Ok(SigningKey::from_bytes(&seed))
     }
 
     fn load_or_make_key(&self) -> Result<SigningKey, String> {
-        if self.key_path().exists() {
+        if std::fs::symlink_metadata(self.key_path()).is_ok() {
             return self.load_key();
         }
         let mut seed = [0u8; 32];
         getrandom::getrandom(&mut seed).map_err(|e| format!("no randomness: {e}"))?;
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        write_private(&self.key_path(), wire::to_hex(&seed).as_bytes())?;
+        publish(&self.key_path(), wire::to_hex(&seed).as_bytes(), true).map_err(|e| e.to_string())?;
         Ok(SigningKey::from_bytes(&seed))
     }
 
     fn call(&self, path: &str, body: String) -> Result<serde_json::Value, String> {
         let (status, text) = self.transport.post(path, &body)?;
-        let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| format!("the name service answered {status} with no reason"))?;
+        Self::answer(status, &text)
+    }
+
+    fn answer(status: u16, text: &str) -> Result<serde_json::Value, String> {
+        if text.len() > 64 * 1024 { return Err("name service response too large".into()); }
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|_| format!("the name service answered {status} with no reason"))?;
         if status == 200 && v["ok"] == true {
             Ok(v)
         } else {
@@ -93,14 +115,32 @@ impl NodeNames<'_> {
 
     /// Claims `name` for the box at `address`. Returns the text to show the user.
     pub fn claim(&self, name: &str, address: &str, now: u64) -> Result<String, String> {
+        let done = self.claim_with(name, address, now, display_notice)?;
+        Ok(format!("{PUBLIC_NOTICE}\n{done}"))
+    }
+
+    pub fn claim_with(&self, name: &str, address: &str, now: u64,
+                      notice: impl FnOnce(&str) -> Result<(), String>) -> Result<String, String> {
         self.guard()?;
         let name = name.to_ascii_lowercase();
         rules::check_name(&name).map_err(|e| e.message().to_string())?;
         rules::check_address(address)?;
-        if let Some(h) = self.held() {
+        let _lock = self.lock()?;
+        let pending = self.dir.join("name.pending.json");
+        if let Some(h) = self.read_state(&self.held_path())? {
             return Err(format!("this node already holds the name {}; release it first", h.name));
         }
-        let key = self.load_or_make_key()?;
+        let candidate = Held { name: name.clone(), address: address.to_string() };
+        let previous = self.read_state(&pending)?;
+        if previous.as_ref().is_some_and(|p| p != &candidate) {
+            return Err("retry the pending claim before claiming another name".into());
+        }
+        notice(PUBLIC_NOTICE)?;
+        let key = if previous.is_some() { self.load_key()? } else { self.load_or_make_key()? };
+        let state = serde_json::to_vec(&candidate).map_err(|e| e.to_string())?;
+        if previous.is_none() {
+            publish(&pending, &state, true).map_err(|e| e.to_string())?;
+        }
         let req = ClaimRequest {
             name: name.clone(),
             address: address.to_string(),
@@ -108,15 +148,30 @@ impl NodeNames<'_> {
             ts: now,
             signature: wire::sign(&key, "claim", &name, address, now),
         };
-        let v = self.call("/v1/claim", serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
-        write_private(&self.held_path(), serde_json::to_string(&Held { name: name.clone(), address: address.to_string() }).unwrap().as_bytes())?;
-        Ok(format!("{PUBLIC_NOTICE}\nClaimed {}.", v["fqdn"].as_str().unwrap_or(&name)))
+        let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
+        let (status, response) = self.transport.post("/v1/claim", &body)?;
+        let v = if status == 409 && previous.is_some() {
+            // Recover an ambiguous submission by demonstrating control of the stored key.
+            let update = UpdateRequest { name: name.clone(), address: address.into(), ts: now,
+                signature: wire::sign(&key, "update", &name, address, now) };
+            self.call("/v1/update", serde_json::to_string(&update).map_err(|e| e.to_string())?)?
+        } else {
+            if (400..500).contains(&status) && previous.is_none() {
+                std::fs::remove_file(&pending).map_err(|e| e.to_string())?;
+            }
+            Self::answer(status, &response)?
+        };
+        std::fs::rename(&pending, self.held_path()).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        std::fs::File::open(&self.dir).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
+        Ok(format!("Claimed {}.", v["fqdn"].as_str().unwrap_or(&name)))
     }
 
     pub fn update(&self, address: &str, now: u64) -> Result<String, String> {
         self.guard()?;
         rules::check_address(address)?;
-        let held = self.held().ok_or("this node holds no name")?;
+        let _lock = self.lock()?;
+        let held = self.read_state(&self.held_path())?.ok_or("this node holds no name")?;
         let key = self.load_key()?;
         let req = UpdateRequest {
             name: held.name.clone(),
@@ -131,7 +186,8 @@ impl NodeNames<'_> {
 
     pub fn release(&self, now: u64) -> Result<String, String> {
         self.guard()?;
-        let held = self.held().ok_or("this node holds no name")?;
+        let _lock = self.lock()?;
+        let held = self.read_state(&self.held_path())?.ok_or("this node holds no name")?;
         let key = self.load_key()?;
         let req = ReleaseRequest {
             name: held.name.clone(),
@@ -139,9 +195,14 @@ impl NodeNames<'_> {
             signature: wire::sign(&key, "release", &held.name, "", now),
         };
         self.call("/v1/release", serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
-        let _ = std::fs::remove_file(self.held_path());
+        std::fs::remove_file(self.held_path()).map_err(|e| e.to_string())?;
         Ok(format!("Released {}.", held.name))
     }
+}
+
+fn display_notice(notice: &str) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{notice}").and_then(|_| out.flush()).map_err(|e| e.to_string())
 }
 
 /// Runs `claim <name> --address A`, `update --address A` or `release`. The output lines go to
@@ -154,7 +215,7 @@ pub fn run(args: &[String], n: &NodeNames, now: u64) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("claim") => {
             let name = args.get(1).filter(|a| !a.starts_with("--")).ok_or("usage: name claim <name> --address <ip>")?;
-            n.claim(name, address()?, now)
+            n.claim_with(name, address()?, now, display_notice)
         }
         Some("update") => n.update(address()?, now),
         Some("release") => n.release(now),

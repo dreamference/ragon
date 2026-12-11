@@ -38,7 +38,7 @@ fn main() {
         std::process::exit(1);
     });
     let mut svc = Service::new(Config::new(&zone), store, ZoneFile::new(data.join("zone.inc")));
-    if let Err(e) = svc.reconcile() {
+    if let Err(e) = svc.restore_zone(http::now_secs()) {
         eprintln!("cannot write the zone: {e}");
         std::process::exit(1);
     }
