@@ -1,5 +1,6 @@
 """A packed bundle root and where SearXNG sits in it (SIDECARS SC6, M4)."""
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -42,6 +43,8 @@ class Layout:
         real = self.python.resolve()
         if not real.is_relative_to(root):
             raise LayoutError(f"{self.python} resolves outside the bundle: {real}")
+        if not os.access(real, os.X_OK):
+            raise LayoutError("the packed interpreter is not executable")
         if not any((site / SEARX_PACKAGE / "webapp.py").is_file() for site in self.site_packages()):
             raise LayoutError("SearXNG is not installed in the packed runtime")
         return self.python

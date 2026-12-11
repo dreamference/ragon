@@ -17,6 +17,7 @@ from dreamference.chat.searxng_macos import (
 def make_bundle(root: Path, with_searx: bool = True) -> Layout:
     (root / "python" / "bin").mkdir(parents=True)
     (root / "python" / "bin" / "python3").write_text("#!/bin/sh\n")
+    (root / "python" / "bin" / "python3").chmod(0o755)
     site = root / "python" / "lib" / "python3.12" / "site-packages" / "searx"
     site.mkdir(parents=True)
     if with_searx:
@@ -27,6 +28,7 @@ def make_bundle(root: Path, with_searx: bool = True) -> Layout:
 class FakeLaunchctl:
     def __init__(self, loaded: bool = False, print_text: str = "", bootstrap_code: int = 0):
         self.loaded, self.print_text, self.bootstrap_code = loaded, print_text, bootstrap_code
+        self.bootout_code = 0
         self.calls: list[list[str]] = []
 
     def __call__(self, argv):
@@ -36,7 +38,12 @@ class FakeLaunchctl:
         if argv[1] == "print":
             code, out = (0, self.print_text) if self.loaded else (113, "")
         elif argv[1] == "bootstrap":
-            code = self.bootstrap_code
+            code, self.bootstrap_code = self.bootstrap_code, 0
+            self.loaded = code == 0
+        elif argv[1] == "bootout":
+            code = self.bootout_code
+            if code == 0:
+                self.loaded = False
         return subprocess.CompletedProcess(argv, code, out, "")
 
 
@@ -97,20 +104,27 @@ def test_install_writes_plist_and_settings_and_bootstraps(tmp_path):
 def test_install_replaces_a_loaded_daemon_and_reports_failure(tmp_path):
     layout = make_bundle(tmp_path / "bundle")
     launchctl = FakeLaunchctl(loaded=True, print_text="state = running", bootstrap_code=5)
+    (tmp_path / "d.plist").write_bytes(b"previous")
     ok = SearxngMacDaemon.install(
         layout, plist_path=tmp_path / "d.plist", data_dir=tmp_path / "data", run=launchctl
     )
     assert not ok
     verbs = [call[1] for call in launchctl.calls]
-    assert verbs.index("bootout") < verbs.index("bootstrap")
+    assert verbs == ["print", "bootout", "bootstrap", "bootstrap"]
+    assert launchctl.loaded
+    assert (tmp_path / "d.plist").read_bytes() == b"previous"
 
 
 def test_install_with_a_bad_layout_changes_nothing(tmp_path):
     launchctl = FakeLaunchctl()
     with pytest.raises(LayoutError):
         SearxngMacDaemon.install(
-            Layout(tmp_path / "none"), plist_path=tmp_path / "d.plist", run=launchctl
+            Layout(tmp_path / "none"),
+            plist_path=tmp_path / "d.plist",
+            data_dir=tmp_path / "data",
+            run=launchctl,
         )
+    assert not (tmp_path / "data").exists()
     assert not (tmp_path / "d.plist").exists() and launchctl.calls == []
 
 
@@ -132,3 +146,55 @@ def test_state_reads_launchctl_print():
     )
     assert waiting.loaded and not waiting.running and waiting.pid is None and waiting.last_exit == 1
     assert not SearxngMacDaemon.state(FakeLaunchctl(loaded=False)).loaded
+
+
+def test_non_executable_runtime_refused_before_install(tmp_path):
+    layout = make_bundle(tmp_path / "bundle")
+    layout.python.chmod(0o644)
+    run = FakeLaunchctl()
+    with pytest.raises(LayoutError, match="executable"):
+        SearxngMacDaemon.install(layout, tmp_path / "daemon", tmp_path / "data", run)
+    assert not run.calls and not (tmp_path / "data").exists()
+
+
+def test_runtime_status_revalidates_the_installed_interpreter(tmp_path):
+    layout = make_bundle(tmp_path / "bundle")
+    document = SearxngMacDaemon.plist(layout)
+    relocated = tmp_path / "relocated"
+    layout.python.rename(relocated)
+    layout.python.symlink_to(relocated)
+    assert not SearxngMacDaemon.uses_packed_runtime(document, layout)
+
+
+def test_bootout_refusal_keeps_existing_service(tmp_path):
+    layout = make_bundle(tmp_path / "bundle")
+    path = tmp_path / "daemon"
+    path.write_bytes(b"old")
+    run = FakeLaunchctl(loaded=True)
+    run.bootout_code = 1
+    assert not SearxngMacDaemon.install(layout, path, tmp_path / "data", run)
+    assert path.read_bytes() == b"old" and run.loaded
+    assert all(call[1] != "bootstrap" for call in run.calls)
+
+
+def test_settings_refusal_preserves_loaded_service(tmp_path, monkeypatch):
+    layout = make_bundle(tmp_path / "bundle")
+    path = tmp_path / "daemon"
+    path.write_bytes(b"old")
+    run = FakeLaunchctl(loaded=True)
+    monkeypatch.setattr(SearxngMacDaemon, "write_settings", lambda _: "unwritten")
+    assert not SearxngMacDaemon.install(layout, path, tmp_path / "data", run)
+    assert path.read_bytes() == b"old" and run.loaded
+    assert all(call[1] == "print" for call in run.calls)
+
+
+def test_oversized_settings_preserved(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    with (data / "settings.yml").open("wb") as stream:
+        stream.truncate(1024 * 1024 + 1)
+    run = FakeLaunchctl()
+    assert not SearxngMacDaemon.install(
+        make_bundle(tmp_path / "bundle"), tmp_path / "daemon", data, run
+    )
+    assert not run.calls and not (tmp_path / "daemon").exists()
