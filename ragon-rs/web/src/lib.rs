@@ -34,6 +34,7 @@ pub mod night_phone;
 pub mod limits;
 pub mod ocr;
 pub mod policy;
+pub mod public;
 pub mod prompts;
 pub mod qr;
 pub mod relay;
