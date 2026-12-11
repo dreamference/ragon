@@ -74,7 +74,6 @@ class Kernel:
             and argv[:3] != ["nft", "delete", "table"]
         ):
             return 1, ""
-        joined = " ".join(argv)
         verdict = self.resources(argv)
         if verdict is not None:
             return verdict
@@ -83,10 +82,10 @@ class Kernel:
         elif argv[:3] == ["nft", "-f", "-"]:
             slot = re.search(r"table ip ragon_task_(\d+)", stdin).group(1)
             self.host[slot] = stdin
-        elif "nft list ruleset" in joined:
+        elif argv[-2:] == ["list", "ruleset"]:
             return 0, "" if self.hide_rules else self.inside.get(argv[3], "")
-        elif argv[:4] == ["nft", "list", "table", "ip"]:
-            return 0, "" if self.hide_rules else self.host.get(argv[4].rsplit("_", 1)[1], "")
+        elif argv[-4:-1] == ["list", "table", "ip"]:
+            return 0, "" if self.hide_rules else self.host.get(argv[-1].rsplit("_", 1)[1], "")
         elif argv == ["cat", FORWARD_FILE]:
             return 0, self.forward + "\n"
         elif argv[:3] == ["ip", "netns", "delete"]:
@@ -189,7 +188,9 @@ def test_a_made_namespace_has_both_layers_and_is_proved_by_reading_them_back():
     # The rules go in before the read-back, and the namespace rules before the host's forward rule.
     flat = [" ".join(c) for c in kernel.log[:15]]
     assert flat.index("ip netns exec ragon-task-a nft -f -") < flat.index("nft -f -")
-    assert flat.index("nft -f -") < flat.index("ip netns exec ragon-task-a nft list ruleset")
+    assert flat.index("nft -f -") < flat.index(
+        "ip netns exec ragon-task-a nft --numeric-priority list ruleset"
+    )
 
 
 def test_every_failing_command_removes_only_what_it_made():
@@ -443,6 +444,167 @@ def test_a_bad_build_folder_or_base_is_refused(context, base):
         image.build_command(context, base)
 
 
+# -- red-team fixes (D7 D11 D12) --------------------------------------------------------------------
+
+
+def test_a_name_with_a_trailing_newline_runs_nothing():
+    from dreamference.remote.cloud_task_egress import NAME_RE
+
+    node, kernel = egress()
+    assert NAME_RE.fullmatch("ragon-task-abc\n") is None
+    assert node.make("ragon-task-abc\n") is False
+    assert kernel.log == []
+
+
+@pytest.mark.parametrize("primary", ["10.200.0.1", "10.200.255.254", "10.200.1.5"])
+def test_the_primary_may_not_sit_in_the_tasks_own_range(primary):
+    with pytest.raises(ValueError):
+        TaskEgress(primary, 443)
+
+
+def test_the_host_rules_filter_the_veth_on_input_too():
+    node, _ = egress()
+    rules = node.host_rules(7)
+    assert "hook input" in rules
+    assert rules.index('iifname "rth7" ip daddr') < rules.index("chain forward")
+    head = rules[: rules.index("chain forward")]
+    assert 'iifname "rth7" drop' in head
+
+
+def test_a_host_table_without_the_input_chain_fails_the_read_back():
+    node, _ = egress()
+    original = node.host_rules
+    node.host_rules = lambda slot: original(slot).replace("hook input", "hook prerouting")
+    assert node.make("ragon-task-a") is False
+    assert "ragon-task-a" not in node.slots
+
+
+def _without_input_drop(rules: str) -> str:
+    """The host rules with the hook kept but the veth drop removed from the input chain only."""
+    head, _, tail = rules.partition("chain forward")
+    return head.replace('    iifname "rth0" drop\n', "") + "chain forward" + tail
+
+
+def test_an_input_hook_without_its_veth_drop_fails_the_read_back_even_if_forward_has_one():
+    node, _ = egress()
+    original = node.host_rules
+    node.host_rules = lambda slot: _without_input_drop(original(slot))
+    assert 'iifname "rth0" drop' in node.host_rules(0)  # the forward chain still has its drop
+    assert "hook input" in node.host_rules(0)
+    assert node.make("ragon-task-a") is False
+    assert "ragon-task-a" not in node.slots
+
+
+def test_an_input_chain_with_the_drop_before_the_allow_fails_the_read_back():
+    node, _ = egress()
+    original = node.host_rules
+    allow = f'    iifname "rth0" ip daddr {PRIMARY} tcp dport {PORT} accept\n'
+    drop = '    iifname "rth0" drop\n'
+
+    def swapped(slot):
+        return original(slot).replace(allow + drop, drop + allow, 1)
+
+    node.host_rules = swapped
+    assert node.make("ragon-task-a") is False
+
+
+def test_an_input_chain_missing_its_allow_for_the_primary_fails_the_read_back():
+    node, _ = egress()
+    original = node.host_rules
+    allow = f'    iifname "rth0" ip daddr {PRIMARY} tcp dport {PORT} accept\n'
+    node.host_rules = lambda slot: original(slot).replace(allow, "", 1)
+    assert node.make("ragon-task-a") is False
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '    iifname "rth0" accept\n',
+        "    accept\n",
+        '    iifname "rth0" tcp dport 22 accept\n',
+        "    jump other\n",
+        "    return\n",
+    ],
+)
+def test_an_earlier_terminal_verdict_in_the_input_chain_fails_the_read_back(extra):
+    node, _ = egress()
+    original = node.host_rules
+    allow = f'    iifname "rth0" ip daddr {PRIMARY} tcp dport {PORT} accept\n'
+    node.host_rules = lambda slot: original(slot).replace(allow, extra + allow, 1)
+    assert extra in node.host_rules(0)
+    assert node.make("ragon-task-a") is False
+    assert "ragon-task-a" not in node.slots
+
+
+def test_a_trailing_extra_rule_after_the_drop_fails_the_read_back():
+    node, _ = egress()
+    original = node.host_rules
+    drop = '    iifname "rth0" drop\n'
+    node.host_rules = lambda slot: original(slot).replace(drop, drop + "    counter\n", 1)
+    assert node.make("ragon-task-a") is False
+
+
+@pytest.mark.parametrize("flag", ["flags dormant", "flags dormant,owner"])
+def test_a_dormant_host_table_fails_the_read_back(flag):
+    node, _ = egress()
+    original = node.host_rules
+    node.host_rules = lambda slot: original(slot).replace(
+        " {\n  chain input", f" {{\n  {flag}\n  chain input", 1
+    )
+    assert "dormant" in node.host_rules(0)
+    assert node.make("ragon-task-a") is False
+    assert "ragon-task-a" not in node.slots
+
+
+def test_a_host_table_with_another_name_fails_the_read_back():
+    kernel = Kernel()
+    node = TaskEgress(PRIMARY, PORT, lambda argv, stdin="": _renamed(kernel, argv, stdin))
+    assert node.make("ragon-task-a") is False
+
+
+def _renamed(kernel, argv, stdin):
+    code, out = kernel(argv, stdin)
+    if argv[-4:-1] == ["list", "table", "ip"]:
+        out = out.replace("table ip ragon_task_", "table ip other_task_", 1)
+    return code, out
+
+
+def test_the_exact_input_chain_passes_the_read_back():
+    node, _ = egress()
+    assert node.make("ragon-task-a") is True
+
+
+@pytest.mark.parametrize(
+    ("layer", "expected", "changed"),
+    [
+        ("host", "table ip ragon_task_0", "table ip ragon_task_01"),
+        ("host", "table ip ragon_task_0", "table ip ragon_task_0_extra"),
+        ("host", "chain input {", "chain input_other {"),
+        ("host", "priority -10; policy accept", "priority 0; policy accept"),
+        ("host", "chain forward {", "chain unused {"),
+        ("host", 'oifname "rth0" drop', 'oifname "rth1" drop'),
+        ("host", "masquerade", "counter"),
+        ("inside", "table inet ragon_task", "table inet ragon_task_extra"),
+        ("inside", "chain output {", "chain unused {"),
+        ("inside", 'oif "lo" accept', 'oif "lo " accept'),
+    ],
+)
+def test_unexpected_table_readback_refuses_and_removes_namespace(layer, expected, changed):
+    node, kernel = egress()
+
+    def readback(argv, stdin=""):
+        code, output = kernel(argv, stdin)
+        if "list" in argv and "-j" not in argv and ("ruleset" in argv) == (layer == "inside"):
+            assert expected in output
+            output = output.replace(expected, changed, 1)
+        return code, output
+
+    node.run = readback
+    assert not node.make("ragon-task-a")
+    assert node.slots == {}
+    assert ["ip", "netns", "delete", "ragon-task-a"] in kernel.log
+
+
 # -- the slot stays reserved until the cleanup is confirmed (cross-family review of PR 376) -----------
 
 
@@ -558,7 +720,7 @@ def test_failed_removal_requires_a_complete_inventory(resource, delete, inventor
         ("ip netns add", "nft delete table ip handle 1"),
         ("ip link add", "ip netns delete ragon-task-a"),
         ("ip addr add", "ip link delete rth0"),
-        ("nft list ruleset", "ip link delete rth0"),
+        ("nft --numeric-priority list ruleset", "ip link delete rth0"),
     ],
 )
 def test_failed_setup_keeps_only_the_acquired_resources_until_retry(failure, stuck):

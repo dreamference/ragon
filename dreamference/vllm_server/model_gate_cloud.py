@@ -78,11 +78,11 @@ HTTP_BAD: Final[int] = 400
 HTTP_NOT_FOUND: Final[int] = 404
 HTTP_CONFLICT: Final[int] = 409
 HTTP_TOO_MANY: Final[int] = 429
-ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
-SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+$")
+ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
+BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
+SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+\Z")
 URL_RE: Final[re.Pattern[str]] = re.compile(
-    r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?$"
+    r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?\Z"
 )
 TAILS: Final[tuple[str, ...]] = ("wham/", "api/codex/")
 # The node-to-node routes (signed with the placement key, TLS only): a node reports a task to the
@@ -91,6 +91,8 @@ REPORT_PATH: Final[str] = "/ragon/v1/cloud/report"
 JOB_PATH: Final[str] = "/ragon/v1/cloud/job"
 SPOOL_DIR: Final[str] = "cloud-jobs"
 SPOOL_MAX: Final[int] = 16
+SEEN: Final[str] = ".seen"
+SEEN_MAX: Final[int] = 4096
 CREATE_BODY_LIMIT: Final[int] = 256 * 1024
 JOB_BODY_LIMIT: Final[int] = 256 * 1024
 REPORT_BODY_LIMIT: Final[int] = 16 * 1024 * 1024
@@ -118,7 +120,7 @@ def repo_url_ok(url: Any) -> bool:  # noqa: ANN401
         or any(c.isspace() or ord(c) < CONTROL for c in url)
     ):
         return False
-    return bool(URL_RE.match(url) or SCP_RE.match(url))
+    return bool(URL_RE.fullmatch(url) or SCP_RE.fullmatch(url))
 
 
 def digest(secret: str) -> str:
@@ -360,6 +362,8 @@ class CloudTasks:
         if not prompt.strip() or not bounded_text(prompt, PROMPT_LIMIT):
             return self.bad("The prompt is missing or too long.")
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
+        if sum(t["status"] in (PENDING, RUNNING) for t in mine) < ACTIVE_PER_USER:
+            mine = self.make_room(user, state)  # only a request that can be taken drops history
         if (
             len(mine) >= TASKS_PER_USER
             or sum(t["status"] in (PENDING, RUNNING) for t in mine) >= ACTIVE_PER_USER
@@ -390,6 +394,23 @@ class CloudTasks:
         }
         self.save(state)
         return HTTP_OK, {"task": {"id": identifier}, "id": identifier}
+
+    @classmethod
+    def make_room(cls, user: str, state: dict[str, Any]) -> list[dict[str, Any]]:
+        """The user's tasks after the oldest finished ones make way for a new one.
+
+        The cap counted finished tasks for ever, so after `TASKS_PER_USER` a user could never
+        create another. A task that is still pending or running is never dropped.
+        """
+        tasks = state["tasks"]
+        mine = [(k, t) for k, t in tasks.items() if t.get("user") == user]
+        finished = sorted(
+            (kt for kt in mine if kt[1].get("status") not in (PENDING, RUNNING)),
+            key=lambda kt: kt[1].get("created_at", 0),
+        )
+        for key, _ in finished[: max(0, len(mine) - TASKS_PER_USER + 1)]:
+            tasks.pop(key, None)
+        return [t for t in tasks.values() if t.get("user") == user]
 
     @classmethod
     def prompt_of(cls, items: list[Any]) -> str:
@@ -684,11 +705,58 @@ class CloudTasks:
                 if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
                     return False
                 fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                entries = stack.enter_context(os.scandir(directory))
-                if next(islice(entries, SPOOL_MAX - 1, SPOOL_MAX), None) is not None:
+                if not self._store(directory, job):
                     return False
-                self._publish_job(directory, job)
         except (ImportError, OSError):
+            return False
+        return True
+
+    def _store(self, directory: int, job: dict[str, Any]) -> bool:
+        """Marks the id, then publishes the job; a failed publication takes its marker back."""
+        if not self._room(directory) or not self._mark_spooled(directory, job["task_id"]):
+            return False
+        try:
+            self._publish_job(directory, job)
+        except OSError:
+            # nothing was spooled: the marker must not turn the honest retry away
+            with contextlib.suppress(OSError):
+                os.unlink(job["task_id"] + SEEN, dir_fd=directory)
+            raise
+        return True
+
+    def _room(self, directory: int) -> bool:
+        """Drops markers older than a task can live; True when the spool and marker counts have room.
+
+        The runner removes a job file when it takes it, so markers (not files) are what tell a
+        replayed signed call from a first one; they count apart from the jobs waiting.
+        """
+        now, jobs, markers = self.clock(), 0, 0
+        with os.scandir(directory) as entries:
+            for entry in islice(entries, 2 * (SEEN_MAX + SPOOL_MAX) + 1):
+                if not entry.name.endswith(SEEN):
+                    jobs += 1
+                elif not self._expired(directory, entry, now):
+                    markers += 1
+        return jobs < SPOOL_MAX and markers < SEEN_MAX
+
+    @staticmethod
+    def _expired(directory: int, entry: os.DirEntry[str], now: float) -> bool:
+        """Removes a marker older than a task can live; True when it is gone."""
+        try:
+            if now - entry.stat(follow_symlinks=False).st_mtime <= JOB_LIMIT_S:
+                return False
+            os.unlink(entry.name, dir_fd=directory)
+        except OSError:
+            return False
+        return True
+
+    @staticmethod
+    def _mark_spooled(directory: int, task_id: str) -> bool:
+        """Records that a task id was spooled; False on a repeat (or a marker that cannot be made)."""
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        try:
+            os.close(os.open(task_id + SEEN, flags, 0o600, dir_fd=directory))
+        except OSError:
             return False
         return True
 
@@ -703,7 +771,9 @@ class CloudTasks:
                 json.dump(job, handle)
             os.link(temp, final, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
         finally:
-            os.unlink(temp, dir_fd=directory)
+            # A failed cleanup cannot undo a successful link or turn a published job into a refusal.
+            with contextlib.suppress(OSError):
+                os.unlink(temp, dir_fd=directory)
 
     @classmethod
     def check_report(

@@ -31,7 +31,7 @@ from dreamference.remote.cloud_task_reservation import (
     Run,
 )
 
-NAME_RE: Final[re.Pattern[str]] = re.compile(r"^ragon-task-[A-Za-z0-9_-]{1,64}$")
+NAME_RE: Final[re.Pattern[str]] = re.compile(r"^ragon-task-[A-Za-z0-9_-]{1,64}\Z")
 SLOTS: Final[int] = 1024
 BASE: Final[str] = "10.200"  # slot n gets 10.200.(n // 64).(n % 64 * 4)/30
 COMMAND_TIMEOUT_S: Final[float] = 30.0
@@ -54,7 +54,7 @@ FORWARD_FILE: Final[str] = "/proc/sys/net/ipv4/ip_forward"  # the node install t
 READ_CHUNK: Final[int] = 16384
 
 
-def _read_output(process: subprocess.Popen[bytes]) -> tuple[int, str]:
+def _read_output(process: "subprocess.Popen[bytes]") -> tuple[int, str]:
     """Collect at most one bounded kernel reply before the command deadline."""
     assert process.stdout is not None
     deadline = time.monotonic() + COMMAND_TIMEOUT_S
@@ -194,6 +194,7 @@ class TaskEgress:
             or address.is_multicast
             or address.is_link_local
             or address.is_reserved
+            or address in ipaddress.ip_network(f"{BASE}.0.0/16")
         ):
             raise ValueError("The primary must be one routable IPv4 address.")
         if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:  # noqa: PLR2004
@@ -220,32 +221,63 @@ class TaskEgress:
 
     def inside_rules(self) -> str:
         """The nftables rules inside the namespace: loopback, replies, the primary, nothing else."""
+        return "\n".join(self._inside_policy()) + "\n"
+
+    def _inside_policy(self) -> tuple[str, ...]:
         return (
-            f"table inet {TABLE} {{\n"
-            "  chain input { type filter hook input priority 0; policy drop;\n"
-            '    iif "lo" accept\n    ct state established,related accept\n  }\n'
-            "  chain forward { type filter hook forward priority 0; policy drop; }\n"
-            "  chain output { type filter hook output priority 0; policy drop;\n"
-            '    oif "lo" accept\n    ct state established,related accept\n'
-            f"    ip daddr {self.primary} tcp dport {self.port} accept\n  }}\n"
-            "}\n"
+            f"table inet {TABLE} {{",
+            "  chain input {",
+            "    type filter hook input priority 0; policy drop;",
+            '    iif "lo" accept',
+            "    ct state established,related accept",
+            "  }",
+            "  chain forward {",
+            "    type filter hook forward priority 0; policy drop;",
+            "  }",
+            "  chain output {",
+            "    type filter hook output priority 0; policy drop;",
+            '    oif "lo" accept',
+            "    ct state established,related accept",
+            f"    ip daddr {self.primary} tcp dport {self.port} accept",
+            "  }",
+            "}",
         )
 
     def host_rules(self, slot: int) -> str:
-        """The host's rules for this task's veth: the primary, then drop; masquerade for it only."""
+        """The host's rules for this task's veth: the primary, then drop, on forward and input too.
+
+        The input chain keeps a task off the node's own listeners (gate, ssh, model server) when the
+        namespace's own output drop is bypassed; masquerade is for the primary only. The table is
+        IPv4 only: IPv6 from the veth is not filtered on the host (the veth has no IPv6 address
+        and the namespace's own `inet` output drop is the barrier); a later row loads it on a real
+        node and may add an `ip6` table.
+        """
+        return "\n".join(self._host_policy(slot)) + "\n"
+
+    def _host_policy(self, slot: int) -> tuple[str, ...]:
         host_dev, _ = self.devices(slot)
         network = self.addresses(slot)[0]
+        allow = f'    iifname "{host_dev}" ip daddr {self.primary} tcp dport {self.port} accept'
+        drop = f'    iifname "{host_dev}" drop'
         return (
-            f"table ip {TABLE}_{slot} {{\n"
-            "  chain forward { type filter hook forward priority -10; policy accept;\n"
-            f'    iifname "{host_dev}" ip daddr {self.primary} tcp dport {self.port} accept\n'
-            f'    iifname "{host_dev}" drop\n'
-            f'    oifname "{host_dev}" ct state established,related accept\n'
-            f'    oifname "{host_dev}" drop\n'
-            "  }\n"
-            "  chain postrouting { type nat hook postrouting priority 100; policy accept;\n"
-            f"    ip saddr {network} ip daddr {self.primary} masquerade\n  }}\n"
-            "}\n"
+            f"table ip {TABLE}_{slot} {{",
+            "  chain input {",
+            "    type filter hook input priority -10; policy accept;",
+            allow,
+            drop,
+            "  }",
+            "  chain forward {",
+            "    type filter hook forward priority -10; policy accept;",
+            allow,
+            drop,
+            f'    oifname "{host_dev}" ct state established,related accept',
+            f'    oifname "{host_dev}" drop',
+            "  }",
+            "  chain postrouting {",
+            "    type nat hook postrouting priority 100; policy accept;",
+            f"    ip saddr {network} ip daddr {self.primary} masquerade",
+            "  }",
+            "}",
         )
 
     def setup_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
@@ -271,8 +303,8 @@ class TaskEgress:
     def verify_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
         """The read-backs: the rules are really in place (checked by `verified`)."""
         return [
-            (["ip", "netns", "exec", name, "nft", "list", "ruleset"], ""),
-            (["nft", "list", "table", "ip", f"{TABLE}_{slot}"], ""),
+            (["ip", "netns", "exec", name, "nft", "--numeric-priority", "list", "ruleset"], ""),
+            (["nft", "--numeric-priority", "list", "table", "ip", f"{TABLE}_{slot}"], ""),
             (["cat", FORWARD_FILE], ""),
         ]
 
@@ -325,8 +357,9 @@ class TaskEgress:
             or forward.strip() != FORWARD_ON
         ):
             return False
-        want_in = parse_ruleset(self.inside_rules())
-        want_host = parse_ruleset(self.host_rules(slot))
+        # The policy itself, not the text sent: a read-back is checked against what should be there.
+        want_in = parse_ruleset("\n".join(self._inside_policy()) + "\n")
+        want_host = parse_ruleset("\n".join(self._host_policy(slot)) + "\n")
         got_in = parse_ruleset(inside)
         got_host = parse_ruleset(host)
         return (
