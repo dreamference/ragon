@@ -62,11 +62,19 @@ pub struct SendFailed;
 /// The session connection's write side.
 pub trait Outbound: Send + Sync {
     fn send(&self, frame: &str) -> Result<(), SendFailed>;
+    /// Tears the connection down. Called when a frame could not be written, so the far end's
+    /// reader sees the connection drop and ends its calls; it is not left to notice by itself.
+    /// Required, with no default: an implementation that cannot wake the peer would leave its
+    /// calls waiting.
+    fn close(&self);
 }
 
 impl<T: Outbound + ?Sized> Outbound for Arc<T> {
     fn send(&self, frame: &str) -> Result<(), SendFailed> {
         (**self).send(frame)
+    }
+    fn close(&self) {
+        (**self).close()
     }
 }
 
@@ -177,6 +185,7 @@ impl<O: Outbound> Transport for Arc<WireTransport<O>> {
             self.slots().remove(id);
             // The connection is gone: the other calls in flight cannot be answered either.
             self.fail_before(u64::MAX, TransportError::Detached);
+            self.out.close();
             return Err(TransportError::Closed);
         }
         match rx.recv_timeout(timeout) {
@@ -342,6 +351,8 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
         }
         let frame = json!({ TAG: "attach", "session_id": self.session_id }).to_string();
         if self.out.send(&frame).is_err() {
+            // The node never heard the attach: end the connection so its reader ends the calls.
+            self.out.close();
             self.on_closed();
             return false;
         }
@@ -354,6 +365,9 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
         if self.host.detach_connection(&self.connection)
             && self.out.send(&json!({ TAG: "detach" }).to_string()).is_err()
         {
+            // A detach that cannot be written means the node never hears it: tear the connection
+            // down so its reader ends the node's calls.
+            self.out.close();
             self.on_closed();
         }
     }
@@ -361,6 +375,14 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
     /// The connection dropped.
     pub fn on_closed(&self) {
         self.host.close_connection(&self.connection);
+    }
+
+    /// Writes a frame; a connection that cannot carry it is a dropped connection.
+    fn send_or_detach(&self, frame: &str) {
+        if self.out.send(frame).is_err() {
+            self.on_closed();
+            self.out.close();
+        }
     }
 
     /// One text frame from the node. Returns at once: the call runs on its own thread.
@@ -402,9 +424,7 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
         };
         if self.running.fetch_add(1, Ordering::SeqCst) >= MAX_RUNNING {
             self.running.fetch_sub(1, Ordering::SeqCst);
-            let _ = self
-                .out
-                .send(&error_reply(&call_id, "too many browser calls at once"));
+            self.send_or_detach(&error_reply(&call_id, "too many browser calls at once"));
             return Err(FrameError::Refused);
         }
         let guard = Running(self.running.clone());
@@ -418,7 +438,12 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
                 if frame.len() > MAX_REPLY_FRAME {
                     frame = error_reply(&call_id, "the browser answer was too large");
                 }
-                let _ = out.send(&frame);
+                // A reply that cannot be written means the connection is gone: detach the
+                // client at once so no other call (an open approval prompt included) lingers.
+                if out.send(&frame).is_err() {
+                    host.close_connection(&connection);
+                    out.close(); // the node's connection drops too: its calls end at once
+                }
             }
         };
         if std::thread::Builder::new()
@@ -426,12 +451,237 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
             .spawn(work)
             .is_err()
         {
-            let _ = self
-                .out
-                .send(&error_reply(&call_id, "the browser tool could not start"));
+            self.send_or_detach(&error_reply(&call_id, "the browser tool could not start"));
             return Err(FrameError::Refused);
         }
         Ok(())
+    }
+}
+
+/// A real byte stream as the session wire: one frame per line (`\n`, no `\n` inside a frame).
+/// Writes are serialized; [`close`](Outbound::close) shuts the socket both ways, so the peer's
+/// reader sees the end of the stream at once.
+pub struct SocketOutbound {
+    stream: std::net::TcpStream,
+    writing: Mutex<bool>,
+    available: std::sync::Condvar,
+}
+
+impl SocketOutbound {
+    pub fn new(stream: std::net::TcpStream) -> Self {
+        Self {
+            stream,
+            writing: Mutex::new(false),
+            available: std::sync::Condvar::new(),
+        }
+    }
+
+    fn write_frame(&self, frame: &str, deadline: std::time::Instant) -> std::io::Result<()> {
+        use std::io::{ErrorKind, Write};
+        let mut stream = &self.stream;
+        for mut bytes in [frame.as_bytes(), b"\n"] {
+            while !bytes.is_empty() {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                stream.set_write_timeout(Some(left))?;
+                match stream.write(bytes) {
+                    Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                    Ok(n) => bytes = &bytes[n..],
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Outbound for SocketOutbound {
+    fn send(&self, frame: &str) -> Result<(), SendFailed> {
+        if frame.len() > MAX_REPLY_FRAME || frame.contains('\n') {
+            return Err(SendFailed);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut writing, wait) = self
+            .available
+            .wait_timeout_while(
+                writing,
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                |busy| *busy,
+            )
+            .unwrap_or_else(|e| e.into_inner());
+        if wait.timed_out() {
+            self.close();
+            return Err(SendFailed);
+        }
+        *writing = true;
+        drop(writing);
+
+        let result = self.write_frame(frame, deadline);
+        if result.is_err() {
+            self.close(); // A partial frame can never be followed by another writer.
+        }
+        *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.available.notify_one();
+        result.map_err(|_| SendFailed)
+    }
+
+    fn close(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// The frames a socket delivers, one per line, ending at end of stream, a read error, a line over
+/// [`MAX_REPLY_FRAME`] or invalid UTF-8 (a stream that breaks the framing is a dropped connection).
+pub fn socket_frames(stream: std::net::TcpStream) -> impl Iterator<Item = String> {
+    let mut reader = std::io::BufReader::new(stream);
+    std::iter::from_fn(move || {
+        let frame = read_socket_frame(&mut reader);
+        if frame.is_none() {
+            // The writer may still own another handle. Wake the peer and its pending calls.
+            let _ = reader.get_ref().shutdown(std::net::Shutdown::Both);
+        }
+        frame
+    })
+    .fuse()
+}
+
+fn read_socket_frame(reader: &mut impl std::io::BufRead) -> Option<String> {
+    use std::io::{BufRead, Read};
+    let mut line = Vec::new();
+    reader
+        .take(MAX_REPLY_FRAME as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    if line.pop() != Some(b'\n') {
+        return None;
+    }
+    String::from_utf8(line).ok()
+}
+
+/// One end of the channel, as the session's connection sees it.
+pub trait Channel: Send + Sync {
+    /// The connection came up: the client attaches (and tells the node); the node waits for it.
+    fn on_open(&self);
+    /// One frame already known to carry [`TAG`].
+    fn on_frame(&self, text: &str) -> Result<(), FrameError>;
+    /// The connection dropped.
+    fn on_closed(&self);
+}
+
+impl<O: Outbound> Channel for NodeSession<O> {
+    fn on_open(&self) {}
+    fn on_frame(&self, text: &str) -> Result<(), FrameError> {
+        NodeSession::on_frame(self, text)
+    }
+    fn on_closed(&self) {
+        NodeSession::on_closed(self)
+    }
+}
+
+impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static> Channel
+    for ClientSession<B, A, O>
+{
+    fn on_open(&self) {
+        let _ = self.attach();
+    }
+    fn on_frame(&self, text: &str) -> Result<(), FrameError> {
+        ClientSession::on_frame(self, text)
+    }
+    fn on_closed(&self) {
+        ClientSession::on_closed(self)
+    }
+}
+
+/// What the connection did with a text frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Routed {
+    /// Not a frame of this channel: the session's own reader handles it.
+    Foreign,
+    /// A frame of this channel, handled (or refused) here; it never reaches the session's reader.
+    Taken(Result<(), FrameError>),
+}
+
+/// The remote-session connection's hook for the reverse channel: the session opens it when the
+/// connection comes up, hands it every text frame its reader receives, and closes it when the
+/// connection drops. Once closed it takes no frame, so a late `attach` cannot revive a dead
+/// connection.
+pub struct SessionConnection<E: Channel> {
+    end: E,
+    /// `true` once closed. Held for the whole of a frame's handling and of the close, so a close
+    /// never runs between the closed check and `on_frame` (an attach in flight finishes before the
+    /// teardown, which then ends it) and a frame after the close is refused.
+    closed: Mutex<bool>,
+}
+
+impl<E: Channel> SessionConnection<E> {
+    /// Session setup: the connection is up.
+    pub fn open(end: E) -> Self {
+        end.on_open();
+        Self {
+            end,
+            closed: Mutex::new(false),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, bool> {
+        self.closed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The session reader's entry point for one text frame. A frame is this channel's when it is
+    /// within the size cap and a JSON object with a top-level [`TAG`]; a larger one is never parsed
+    /// here and goes to the session's reader as it is.
+    pub fn dispatch(&self, text: &str) -> Routed {
+        if text.len() > MAX_REPLY_FRAME || !text.contains(TAG) {
+            return Routed::Foreign;
+        }
+        let ours = matches!(
+            serde_json::from_str::<Value>(text),
+            Ok(Value::Object(ref o)) if o.contains_key(TAG)
+        );
+        if !ours {
+            return Routed::Foreign;
+        }
+        let closed = self.state();
+        if *closed {
+            return Routed::Taken(Err(FrameError::Refused));
+        }
+        Routed::Taken(self.end.on_frame(text))
+    }
+
+    /// The remote session's reader loop: every text frame the connection delivers goes through
+    /// [`dispatch`](Self::dispatch); frames that are not this channel's go to `foreign` (the
+    /// session's own handling). When the frames end (the connection dropped or a read failed) the
+    /// connection is closed.
+    pub fn run(&self, frames: impl IntoIterator<Item = String>, mut foreign: impl FnMut(&str)) {
+        for text in frames {
+            if self.dispatch(&text) == Routed::Foreign {
+                foreign(&text);
+            }
+        }
+        self.close();
+    }
+
+    /// Session teardown: the connection dropped. Idempotent.
+    pub fn close(&self) {
+        let mut closed = self.state();
+        if !*closed {
+            *closed = true;
+            self.end.on_closed();
+        }
+    }
+
+    pub fn end(&self) -> &E {
+        &self.end
+    }
+}
+
+impl<E: Channel> Drop for SessionConnection<E> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -486,6 +736,14 @@ mod tests {
         hold: AtomicBool,
     }
     impl<P> Pipe<P> {
+        fn new_unshared() -> Self {
+            Self {
+                peer: Mutex::new(None),
+                log: Mutex::new(vec![]),
+                cut: AtomicBool::new(false),
+                hold: AtomicBool::new(false),
+            }
+        }
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 peer: Mutex::new(None),
@@ -497,6 +755,8 @@ mod tests {
     }
     trait Reader: Send + Sync {
         fn read(&self, frame: &str);
+        /// The connection this reader reads from dropped.
+        fn closed(&self);
     }
     impl<P: Reader> Outbound for Pipe<P> {
         fn send(&self, frame: &str) -> Result<(), SendFailed> {
@@ -513,6 +773,13 @@ mod tests {
             }
             Ok(())
         }
+        fn close(&self) {
+            // The far end's reader sees the connection drop, as a socket close would show it.
+            let peer = self.peer.lock().unwrap().clone();
+            if let Some(p) = peer {
+                p.closed();
+            }
+        }
     }
 
     type ToClient = Pipe<ClientEnd>;
@@ -523,10 +790,16 @@ mod tests {
         fn read(&self, frame: &str) {
             let _ = self.0.on_frame(frame);
         }
+        fn closed(&self) {
+            self.0.on_closed();
+        }
     }
     impl Reader for ClientEnd {
         fn read(&self, frame: &str) {
             let _ = self.0.on_frame(frame);
+        }
+        fn closed(&self) {
+            self.0.on_closed();
         }
     }
 
@@ -1225,5 +1498,503 @@ mod tests {
             "the first call waited for the timeout"
         );
         assert_eq!(r.node.0.waiting(), 0);
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_sent_detaches_the_client_and_ends_an_open_approval() {
+        let (open, gate) = channel();
+        let r = rig(
+            Outcome::Approved(Grant::Once),
+            false,
+            Duration::from_secs(30),
+            Some(gate),
+        );
+        assert!(r.client.0.attach());
+        let node = r.node.clone();
+        let first = std::thread::spawn(move || {
+            node.0
+                .call("browser_click", &json!({"ref": "e1", "element": "Send"}))
+        });
+        until(|| r.asked.load(Ordering::SeqCst) != 0); // the first call waits for approval
+        r.to_node.cut.store(true, Ordering::SeqCst); // the client's replies can no longer go out
+        let node = r.node.clone();
+        let second = std::thread::spawn(move || {
+            node.0
+                .call("browser_open", &json!({"url": "https://example.com"}))
+        });
+        until(|| !r.host.is_attached()); // the failed reply detached the client
+        let _ = open.send(());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            r.acted.load(Ordering::SeqCst),
+            0,
+            "the approval left open is a denial after the disconnect"
+        );
+        // The failed reply tore the connection down: the node's reader saw it drop and both
+        // calls end at once, with no notification made by hand.
+        for out in [first.join().unwrap(), second.join().unwrap()] {
+            assert!(
+                out.is_error && out.text == DETACHED_SENTENCE,
+                "{}",
+                out.text
+            );
+        }
+    }
+
+    struct NodeConn(SessionConnection<NodeSession<Arc<Pipe<ClientConn>>>>);
+    struct ClientConn(SessionConnection<ClientSession<Browser, Person, Pipe<NodeConn>>>);
+    impl Reader for NodeConn {
+        fn read(&self, frame: &str) {
+            let _ = self.0.dispatch(frame);
+        }
+        fn closed(&self) {
+            self.0.close();
+        }
+    }
+    impl Reader for ClientConn {
+        fn read(&self, frame: &str) {
+            let _ = self.0.dispatch(frame);
+        }
+        fn closed(&self) {
+            self.0.close();
+        }
+    }
+
+    #[test]
+    fn the_session_connection_opens_routes_and_closes_the_channel() {
+        let acted = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(ReverseHost::new(
+            Browser {
+                acted: acted.clone(),
+            },
+            Person {
+                asked: Arc::new(AtomicUsize::new(0)),
+                outcome: Outcome::Approved(Grant::Once),
+                gate: Mutex::new(None),
+            },
+        ));
+        let (to_client, to_node) = (
+            Pipe::<ClientConn>::new(),
+            Arc::new(Pipe::<NodeConn>::new_unshared()),
+        );
+        let node_end = NodeSession::new("s1", to_client.clone(), false, Duration::from_secs(20));
+        let node = Arc::new(NodeConn(SessionConnection::open(node_end)));
+        *to_node.peer.lock().unwrap() = Some(node.clone());
+        let client_end = ClientSession::new("s1", host.clone(), to_node.clone());
+        assert!(!host.is_attached() && !node.0.end().is_attached());
+        // Session setup: opening the client's connection attaches both ends. The pipes are wired
+        // after the open, so its attach frame is held until the node can answer.
+        to_node.hold.store(true, Ordering::SeqCst);
+        let client = Arc::new(ClientConn(SessionConnection::open(client_end)));
+        *to_client.peer.lock().unwrap() = Some(client.clone());
+        assert!(!client.0.end().attach(), "a second attach while one is outstanding is refused");
+        to_node.hold.store(false, Ordering::SeqCst);
+        let held = to_node.log.lock().unwrap().clone();
+        for frame in held {
+            node.read(&frame);
+        }
+        assert!(host.is_attached() && node.0.end().is_attached());
+        // The session's own frames pass through untouched; ours never reach its reader.
+        assert_eq!(
+            node.0.dispatch(r#"{"type":"chat","text":"hi"}"#),
+            Routed::Foreign
+        );
+        assert_eq!(node.0.dispatch("not json"), Routed::Foreign);
+        assert_eq!(
+            node.0.dispatch(&format!("{{\"{TAG}\":\"call\"}}")),
+            Routed::Taken(Err(FrameError::WrongRole))
+        );
+        let big = format!(
+            "{{\"{TAG}\":\"attach\",\"pad\":\"{}\"}}",
+            "x".repeat(MAX_REPLY_FRAME)
+        );
+        assert_eq!(
+            node.0.dispatch(&big),
+            Routed::Foreign,
+            "oversize is never parsed here"
+        );
+        // A call goes through the connections to the client's browser.
+        let out = node
+            .0
+            .end()
+            .call("browser_open", &json!({"url": "https://example.com"}));
+        assert!(!out.is_error, "{}", out.text);
+        // Teardown: closing the node's connection ends the node end and refuses a late attach.
+        node.0.close();
+        node.0.close();
+        assert!(!node.0.end().is_attached());
+        let attach = json!({TAG: "attach", "session_id": "s1", "epoch": 99}).to_string();
+        assert_eq!(
+            node.0.dispatch(&attach),
+            Routed::Taken(Err(FrameError::Refused))
+        );
+        assert!(
+            !node.0.end().is_attached(),
+            "a closed connection is not revived"
+        );
+        // Closing the client's connection detaches its host.
+        client.0.close();
+        assert!(!host.is_attached());
+    }
+
+    /// A real byte-stream stand-in: frames travel over a channel to the far end's reader loop;
+    /// closing drops the sender, which ends that loop as a closed socket would.
+    struct ChanOut {
+        tx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+        cut: AtomicBool,
+    }
+    impl ChanOut {
+        fn new(tx: std::sync::mpsc::Sender<String>) -> Arc<Self> {
+            Arc::new(Self {
+                tx: Mutex::new(Some(tx)),
+                cut: AtomicBool::new(false),
+            })
+        }
+    }
+    impl Outbound for ChanOut {
+        fn send(&self, frame: &str) -> Result<(), SendFailed> {
+            if self.cut.load(Ordering::SeqCst) {
+                return Err(SendFailed);
+            }
+            match self.tx.lock().unwrap().as_ref() {
+                Some(tx) => tx.send(frame.to_owned()).map_err(|_| SendFailed),
+                None => Err(SendFailed),
+            }
+        }
+        fn close(&self) {
+            self.tx.lock().unwrap().take();
+        }
+    }
+
+    #[test]
+    fn the_session_reader_loop_sets_up_routes_and_a_failed_reply_ends_the_nodes_calls() {
+        use std::sync::mpsc::channel as chan;
+        let (gate_tx, gate_rx) = channel();
+        let acted = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(ReverseHost::new(
+            Browser {
+                acted: acted.clone(),
+            },
+            Person {
+                asked: asked.clone(),
+                outcome: Outcome::Approved(Grant::Once),
+                gate: Mutex::new(Some(gate_rx)),
+            },
+        ));
+        let (to_client_tx, to_client_rx) = chan::<String>();
+        let (to_node_tx, to_node_rx) = chan::<String>();
+        let (node_out, client_out) = (ChanOut::new(to_client_tx), ChanOut::new(to_node_tx));
+        let node = Arc::new(SessionConnection::open(NodeSession::new(
+            "s1",
+            node_out.clone(),
+            false,
+            Duration::from_secs(30),
+        )));
+        let node_foreign = Arc::new(Mutex::new(vec![]));
+        let nr = {
+            let (node, seen) = (node.clone(), node_foreign.clone());
+            std::thread::spawn(move || {
+                node.run(to_node_rx, |t| seen.lock().unwrap().push(t.to_owned()))
+            })
+        };
+        // The reader loop is the entry: the open attaches, the loop routes the attach frame.
+        let client = Arc::new(SessionConnection::open(ClientSession::new(
+            "s1",
+            host.clone(),
+            client_out.clone(),
+        )));
+        let cr = {
+            let client = client.clone();
+            std::thread::spawn(move || client.run(to_client_rx, |_| {}))
+        };
+        until(|| host.is_attached() && node.end().is_attached());
+        // A frame that is not ours reaches the session's own handling.
+        client_out.send(r#"{"type":"chat","text":"hi"}"#).unwrap();
+        until(|| node_foreign.lock().unwrap().len() == 1);
+        // Two calls: the first waits at an approval prompt, then the client's replies fail.
+        let n1 = node.clone();
+        let first = std::thread::spawn(move || {
+            n1.end()
+                .call("browser_click", &json!({"ref": "e1", "element": "Send"}))
+        });
+        until(|| asked.load(Ordering::SeqCst) != 0);
+        client_out.cut.store(true, Ordering::SeqCst);
+        let n2 = node.clone();
+        let second = std::thread::spawn(move || {
+            n2.end()
+                .call("browser_open", &json!({"url": "https://example.com"}))
+        });
+        until(|| !host.is_attached());
+        let _ = gate_tx.send(());
+        for out in [first.join().unwrap(), second.join().unwrap()] {
+            assert!(
+                out.is_error && out.text == DETACHED_SENTENCE,
+                "{}",
+                out.text
+            );
+        }
+        // Both readers ended on the dropped connection and closed their ends.
+        nr.join().unwrap();
+        assert!(!node.end().is_attached());
+        assert_eq!(acted.load(Ordering::SeqCst), 0);
+        node_out.close(); // the node's connection closes: the client's reader loop ends
+        cr.join().unwrap();
+        assert!(!host.is_attached());
+    }
+
+    /// An end whose frame handling can be held open, to overlap a close with it.
+    struct Slow {
+        events: Mutex<Vec<&'static str>>,
+        entered: AtomicBool,
+        release: Mutex<Option<Receiver<()>>>,
+    }
+    impl Channel for Arc<Slow> {
+        fn on_open(&self) {}
+        fn on_frame(&self, _: &str) -> Result<(), FrameError> {
+            self.events.lock().unwrap().push("frame-start");
+            self.entered.store(true, Ordering::SeqCst);
+            let rx = self.release.lock().unwrap().take();
+            if let Some(rx) = rx {
+                let _ = rx.recv();
+            }
+            self.events.lock().unwrap().push("frame-end");
+            Ok(())
+        }
+        fn on_closed(&self) {
+            self.events.lock().unwrap().push("closed");
+        }
+    }
+
+    #[test]
+    fn a_close_never_runs_inside_a_frame_in_flight() {
+        let (release, rx) = channel();
+        let slow = Arc::new(Slow {
+            events: Mutex::new(vec![]),
+            entered: AtomicBool::new(false),
+            release: Mutex::new(Some(rx)),
+        });
+        let conn = Arc::new(SessionConnection::open(slow.clone()));
+        let c1 = conn.clone();
+        let frame = std::thread::spawn(move || c1.dispatch(&format!("{{\"{TAG}\":\"attach\"}}")));
+        until(|| slow.entered.load(Ordering::SeqCst));
+        let c2 = conn.clone();
+        let closer = std::thread::spawn(move || c2.close());
+        std::thread::sleep(Duration::from_millis(100)); // the close is now waiting its turn
+        assert_eq!(
+            *slow.events.lock().unwrap(),
+            vec!["frame-start"],
+            "the teardown must not run between the closed check and the frame's handling"
+        );
+        release.send(()).unwrap();
+        frame.join().unwrap();
+        closer.join().unwrap();
+        assert_eq!(
+            *slow.events.lock().unwrap(),
+            vec!["frame-start", "frame-end", "closed"],
+            "the frame finishes, then the teardown ends it"
+        );
+        assert_eq!(
+            conn.dispatch(&format!("{{\"{TAG}\":\"attach\"}}")),
+            Routed::Taken(Err(FrameError::Refused))
+        );
+    }
+
+    // A connected stream socket exercises read, write, timeout and shutdown without a listener.
+    #[cfg(unix)]
+    fn socket_pair() -> (std::net::TcpStream, std::net::TcpStream) {
+        use std::os::fd::OwnedFd;
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        (OwnedFd::from(a).into(), OwnedFd::from(b).into())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn framing_counts_payload_bytes_and_stops_permanently_at_a_violation() {
+        use std::io::Write;
+        for extra in [0, 1, 2] {
+            let (mut writer, reader) = socket_pair();
+            let tx = std::thread::spawn(move || {
+                let _ = writeln!(writer, "{}", "x".repeat(MAX_REPLY_FRAME + extra));
+                let _ = writeln!(writer, "next");
+            });
+            let mut frames = socket_frames(reader);
+            if extra == 0 {
+                assert_eq!(frames.next().unwrap().len(), MAX_REPLY_FRAME);
+                assert_eq!(frames.next().as_deref(), Some("next"));
+            } else {
+                assert_eq!(frames.next().map(|line| line.len()), None);
+                assert_eq!(frames.next(), None);
+            }
+            drop(frames);
+            tx.join().unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_framing_disconnects_the_peer_while_its_writer_is_still_owned() {
+        use std::io::{Read, Write};
+        let (reader, mut peer) = socket_pair();
+        let _still_open = reader.try_clone().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        peer.write_all(&[0xff, b'\n']).unwrap();
+        assert_eq!(socket_frames(reader).next(), None);
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0, "peer must observe EOF");
+    }
+
+    #[cfg(unix)]
+    fn full_socket() -> (std::net::TcpStream, std::net::TcpStream) {
+        use std::io::{ErrorKind, Write};
+        let (mut writer, reader) = socket_pair();
+        writer.set_nonblocking(true).unwrap();
+        let data = [0; 8192];
+        loop {
+            match writer.write(&data) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Ok(n) if n > 0 => continue,
+                other => panic!("unexpected write result {other:?}"),
+            }
+        }
+        writer.set_nonblocking(false).unwrap();
+        (writer, reader)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_interrupts_a_writer_even_when_the_peer_never_reads() {
+        let (writer, reader) = full_socket();
+        let out = Arc::new(SocketOutbound::new(writer));
+        let closer = out.clone();
+        let (done, completion) = channel();
+        let worker = std::thread::spawn(move || out.send("frame"));
+        // Observe the writer inside send before issuing the independent shutdown.
+        until(|| *closer.writing.lock().unwrap());
+        let shutdown = std::thread::spawn(move || {
+            closer.close();
+            let _ = done.send(());
+        });
+        let result = completion.recv_timeout(Duration::from_secs(1));
+        drop(reader);
+        shutdown.join().unwrap();
+        assert_eq!(worker.join().unwrap(), Err(SendFailed));
+        result.expect("shutdown waited behind a blocked write");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stalled_write_has_a_deadline_without_external_shutdown() {
+        let (writer, reader) = full_socket();
+        let (done, completion) = channel();
+        let worker = std::thread::spawn(move || {
+            let _ = done.send(SocketOutbound::new(writer).send("frame"));
+        });
+        let result = completion.recv_timeout(Duration::from_secs(5));
+        drop(reader);
+        worker.join().unwrap();
+        assert_eq!(result, Ok(Err(SendFailed)));
+    }
+
+    #[cfg(not(unix))]
+    fn socket_pair() -> (std::net::TcpStream, std::net::TcpStream) {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (client, listener.accept().unwrap().0)
+    }
+
+    #[test]
+    fn over_a_real_socket_a_failed_detach_wakes_the_peer_and_pending_calls_complete() {
+        struct FailDetach(SocketOutbound);
+        impl Outbound for FailDetach {
+            fn send(&self, frame: &str) -> Result<(), SendFailed> {
+                if serde_json::from_str::<Value>(frame).unwrap()[TAG] == "detach" {
+                    return Err(SendFailed);
+                }
+                self.0.send(frame)
+            }
+
+            fn close(&self) {
+                self.0.close();
+            }
+        }
+
+        let (client_sock, node_sock) = socket_pair();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (gate_tx, gate_rx) = channel();
+        let host = Arc::new(ReverseHost::new(
+            Browser {
+                acted: Arc::new(AtomicUsize::new(0)),
+            },
+            Person {
+                asked: asked.clone(),
+                outcome: Outcome::Approved(Grant::Once),
+                gate: Mutex::new(Some(gate_rx)),
+            },
+        ));
+        let node_out = Arc::new(SocketOutbound::new(node_sock.try_clone().unwrap()));
+        let client_out = Arc::new(FailDetach(SocketOutbound::new(client_sock.try_clone().unwrap())));
+        let node = Arc::new(SessionConnection::open(NodeSession::new(
+            "s1",
+            node_out,
+            false,
+            Duration::from_secs(30),
+        )));
+        let nr = {
+            let node = node.clone();
+            std::thread::spawn(move || node.run(socket_frames(node_sock), |_| {}))
+        };
+        let client = Arc::new(SessionConnection::open(ClientSession::new(
+            "s1",
+            host.clone(),
+            client_out,
+        )));
+        let cr = {
+            let client = client.clone();
+            std::thread::spawn(move || client.run(socket_frames(client_sock), |_| {}))
+        };
+        until(|| host.is_attached() && node.end().is_attached());
+        let n1 = node.clone();
+        let call = std::thread::spawn(move || {
+            n1.end()
+                .call("browser_click", &json!({"ref": "e1", "element": "Send"}))
+        });
+        until(|| asked.load(Ordering::SeqCst) != 0);
+        // The transport remains open until detach handles the injected write failure.
+        client.end().detach();
+        let out = call.join().unwrap();
+        assert!(out.is_error && out.text == DETACHED_SENTENCE, "{}", out.text);
+        nr.join().unwrap();
+        cr.join().unwrap();
+        assert!(!node.end().is_attached());
+        assert_eq!(node.end().waiting(), 0);
+        let _ = gate_tx.send(());
+    }
+
+    #[test]
+    fn a_failed_detach_write_closes_the_connection() {
+        struct Dead(AtomicUsize);
+        impl Outbound for Dead {
+            fn send(&self, _: &str) -> Result<(), SendFailed> {
+                Err(SendFailed)
+            }
+            fn close(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let host = Arc::new(ReverseHost::new(
+            Browser {
+                acted: Arc::new(AtomicUsize::new(0)),
+            },
+            Person {
+                asked: Arc::new(AtomicUsize::new(0)),
+                outcome: Outcome::Approved(Grant::Once),
+                gate: Mutex::new(None),
+            },
+        ));
+        let out = Arc::new(Dead(AtomicUsize::new(0)));
+        let client = ClientSession::new("s1", host, out.clone());
+        client.detach();
+        assert_eq!(out.0.load(Ordering::SeqCst), 1);
     }
 }
