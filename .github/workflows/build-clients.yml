@@ -96,8 +96,8 @@ jobs:
       # model tooling, PyTorch), only what the builder module imports.
       - name: Builder
         run: |
-          pip install --no-deps -e .
-          pip install rich requests toml pyyaml
+          pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/build-clients.txt
+          pip install --no-build-isolation --no-deps -e .
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
