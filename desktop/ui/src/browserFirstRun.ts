@@ -10,23 +10,15 @@ export interface BrowserFirstRun {
   lines: string[];
 }
 
+const MAX_NOTICE_BYTES = 64 * 1024;
+const MAX_BASE64_CHARS = 4 * Math.ceil(MAX_NOTICE_BYTES / 3);
 const MAX_LINES = 8;
 const MAX_LINE = 600;
 const KEY = /^[a-z0-9-]{1,48}$/;
 
-/** Where the launcher writes the note, from the folder of the agent's own files. */
-export function firstRunPath(codexHome: string): string {
-  return `${codexHome.replace(/[\\/]+$/, "")}/browser/first-run.json`;
-}
-
-/** The launcher's note that browser use is off only in the user's own settings, so `@Browser` may turn it on for a chat (§10.3). */
-export function switchablePath(codexHome: string): string {
-  return `${codexHome.replace(/[\\/]+$/, "")}/browser/switchable.json`;
-}
-
 /** The note from the file's text; null when it is not the launcher's shape. */
 export function parseFirstRun(text: string | null | undefined): BrowserFirstRun | null {
-  if (!text) return null;
+  if (!text || text.length > MAX_NOTICE_BYTES || new TextEncoder().encode(text).byteLength > MAX_NOTICE_BYTES) return null;
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -36,17 +28,18 @@ export function parseFirstRun(text: string | null | undefined): BrowserFirstRun 
   if (typeof value !== "object" || value === null) return null;
   const { key, title, lines } = value as Record<string, unknown>;
   if (typeof key !== "string" || !KEY.test(key) || typeof title !== "string" || !Array.isArray(lines)) return null;
-  const words = lines.filter((line): line is string => typeof line === "string" && line.trim() !== "");
-  if (words.length === 0) return null;
-  return { key, title: title.slice(0, 120), lines: words.slice(0, MAX_LINES).map((line) => line.slice(0, MAX_LINE)) };
+  if (!title.trim() || title.length > 120 || lines.length === 0 || lines.length > MAX_LINES) return null;
+  if (!lines.every((line): line is string => typeof line === "string" && line.trim() !== "" && line.length <= MAX_LINE)) return null;
+  return { key, title, lines };
 }
 
-/** The file's text from `fs/readFile`'s base64 answer. */
+/** The file's text from the desktop host's bounded base64 answer. */
 export function decodeFirstRun(dataBase64: string | null | undefined): string | null {
-  if (!dataBase64) return null;
+  if (!dataBase64 || dataBase64.length > MAX_BASE64_CHARS) return null;
   try {
     const bytes = Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
-    return new TextDecoder().decode(bytes);
+    if (bytes.byteLength > MAX_NOTICE_BYTES) return null;
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     return null;
   }

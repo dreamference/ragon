@@ -120,7 +120,7 @@ import {
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
 import { BrowserFirstRunCard } from "./BrowserFirstRun";
-import { decodeFirstRun, firstRunPath, firstRunToShow, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
+import { decodeFirstRun, firstRunToShow, parseFirstRun, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
@@ -968,16 +968,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   useEffect(() => {
     if (HOST === "web" || state.server !== "ready" || !askRoot) return;
     let current = true;
-    const codexHome = askRoot.replace(/[\\/]+ask[\\/]*$/, "");
-    client.request("fs/readFile", { path: firstRunPath(codexHome) })
-      .then((answer) => current && setBrowserNote(parseFirstRun(decodeFirstRun(answer.dataBase64))), () => current && setBrowserNote(null));
-    // The launcher's note that only the user's own settings keep it off: `@Browser` may turn it on for one chat.
-    client.request("fs/readFile", { path: switchablePath(codexHome) })
-      .then(() => current && setBrowserSwitchable(true), () => current && setBrowserSwitchable(false));
+    bridge.browserStatus().then((status) => {
+      if (!current) return;
+      setBrowserNote(parseFirstRun(decodeFirstRun(status?.dataBase64)));
+      setBrowserSwitchable(status?.switchable === true);
+    }, () => {
+      if (!current) return;
+      setBrowserNote(null);
+      setBrowserSwitchable(false);
+    });
     return () => {
       current = false;
     };
-  }, [state.server, askRoot, client]);
+  }, [state.server, askRoot]);
   const browserCard = browserNote ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
   const composeRoot = view === "work" ? (selected?.thread.cwd ?? (newCwd.trim() || null)) : (selected?.thread.cwd ?? null);
   // The tabs beside the thread are one list; each view shows its own part of it: Ask the files of the
