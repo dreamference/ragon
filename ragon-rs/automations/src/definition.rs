@@ -28,6 +28,7 @@ pub const DEFAULT_KEEP_WORKTREES: usize = 15;
 /// AU-4: attempts of a run when the user sets none. The `night` kind keeps Night Shift's own
 /// best-of-3 (`[night] best_of`); `best_of` in its sidecar is passed on when set.
 pub const DEFAULT_ATTEMPTS: u32 = 1;
+pub const MAX_STANDALONE_ATTEMPTS: u32 = 32;
 /// AU-4: the automation Night Shift window's default end (`HH:MM`, the next morning).
 pub const DEFAULT_NIGHT_WINDOW_END: &str = "08:00";
 pub const RUN_RETENTION_DAYS: u32 = 90;
@@ -285,6 +286,9 @@ impl Sidecar {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if !self.is_night() && self.best_of.is_some_and(|count| !(1..=MAX_STANDALONE_ATTEMPTS).contains(&count)) {
+            return Err(AutomationError::Validation(format!("best_of must be in 1..={MAX_STANDALONE_ATTEMPTS}")));
+        }
         crate::engine::sidecar_validate(self)
     }
 
