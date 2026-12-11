@@ -61,6 +61,7 @@ ENGINE_PID_CMD="${ENGINE_PID_CMD:-pgrep -x ragon-serve}"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 CLIENT_TWIN="${CLIENT_TWIN:-$here/mac_node_gate_client.sh}"
+FIT_SH="${FIT_SH:-$here/fit/fit.sh}"
 
 stage="preview"
 dry_run=0
@@ -161,6 +162,18 @@ conclude() {
 
 models_ok() { "$CURL" -fsS --max-time 5 "$engine_url/v1/models" 2>/dev/null | grep -q '"id"'; }
 
+fit_tier() {
+  [ -f "$FIT_SH" ] || return 0
+  sh "$FIT_SH" --json 2>/dev/null | sed -n '1s/.*"tier": *"\([a-z]*\)".*/\1/p'
+}
+
+fmt_gb() {
+  case "$1" in
+    ''|*[!0-9]*) printf '?' ;;
+    *) awk -v b="$1" 'BEGIN { r = sprintf("%.1f", b / 1073741824); sub(/\.0$/, "", r); printf "%s", r }' ;;
+  esac
+}
+
 # limit_unset CHECK VALUE: in a real run, an empty limit records a failure and returns 0.
 limit_unset() {
   if [ "$dry_run" -eq 1 ] || [ -n "$2" ]; then return 1; fi
@@ -179,8 +192,10 @@ check_G1() {
   if [ "$dry_run" -eq 1 ]; then
     if models_ok; then
       record G1 dry "the engine (stand-in) answers /v1/models at $engine_url; macOS probes listed, not run; health $(limit_note "$G1_HEALTH_LIMIT_S")"
+    elif [ "$(fit_tier)" = "client" ]; then
+      record G1 dry "no stand-in engine here (client-only host); engine probe skipped; macOS probes listed, not run; health $(limit_note "$G1_HEALTH_LIMIT_S")"
     else
-      record G1 fail "no stand-in engine here (client-only host?): no answer from $engine_url/v1/models"
+      record G1 fail "no answer from $engine_url/v1/models"
     fi
     return
   fi
@@ -188,11 +203,8 @@ check_G1() {
   arm="$("$SYSCTL" -n hw.optional.arm64 2>/dev/null)"
   [ "$arm" = "1" ] || bad="$bad not-apple-silicon"
   mem="$("$SYSCTL" -n hw.memsize 2>/dev/null)"
-  num_ge "${mem:-0}" "$((GATE_MEMORY_GB * 1000 * 1000 * 1000))" || {
-    case "$mem" in
-      ''|*[!0-9]*) mem_gb="?" ;;
-      *) mem_gb="$((mem / 1073741824))" ;;
-    esac
+  num_ge "${mem:-0}" "${GATE_MEMORY_GB}000000000" || {
+    mem_gb="$(fmt_gb "$mem")"
     bad="$bad memory=${mem_gb}GB<${GATE_MEMORY_GB}GB"
   }
   "$LAUNCHCTL" print "system/$DAEMON_LABEL" >/dev/null 2>&1 || bad="$bad daemon-not-loaded"
@@ -213,7 +225,7 @@ check_G1() {
     if [ $((now - boot)) -gt "$G1_HEALTH_LIMIT_S" ]; then bad="$bad no-health-within-${G1_HEALTH_LIMIT_S}s"; break; fi
     sleep 5
   done
-  if [ -n "$bad" ]; then record G1 fail "$bad; FileVault: $fv"; else record G1 pass "healthy $(( $(date +%s) - boot ))s after boot; FileVault: $fv"; fi
+  if [ -n "$bad" ]; then record G1 fail "${bad# }; FileVault: $fv"; else record G1 pass "healthy $(( $(date +%s) - boot ))s after boot; FileVault: $fv"; fi
 }
 
 check_G4() {
