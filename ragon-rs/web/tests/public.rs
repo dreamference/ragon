@@ -16,6 +16,8 @@ use tokio::net::TcpStream;
 
 const NAME: &str = "chat.example.org";
 
+const TAG: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 struct Fixture {
     ca: rustls::pki_types::CertificateDer<'static>,
     server: Arc<rustls::ServerConfig>,
@@ -57,8 +59,8 @@ async fn start(f: &Fixture, router: Router, hsts: bool, sources: Option<Arc<dyn 
     let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
     let port = tcp.local_addr().unwrap().port();
     let listener = match sources {
-        Some(s) => PublicListener::with_sources(tcp, f.server.clone(), s).unwrap(),
-        None => PublicListener::new(tcp, f.server.clone()).unwrap(),
+        Some(s) => PublicListener::with_sources(tcp, f.server.clone(), TAG.to_vec(), s).unwrap(),
+        None => PublicListener::new(tcp, f.server.clone(), TAG.to_vec()).unwrap(),
     };
     let app = public::public_router(PublicConfig::new(NAME, hsts).unwrap(), router);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -70,11 +72,13 @@ async fn start(f: &Fixture, router: Router, hsts: bool, sources: Option<Arc<dyn 
 
 fn proxy_v2(client: [u8; 4], port: u16) -> Vec<u8> {
     let mut out = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
-    out.extend([0x21, 0x11, 0, 12]);
+    out.extend([0x21, 0x11, 0, (12 + 3 + TAG.len()) as u8]);
     out.extend(client);
     out.extend([10, 0, 0, 1]);
     out.extend(port.to_be_bytes());
     out.extend(443u16.to_be_bytes());
+    out.extend([public::ROUTE_TLV, 0, TAG.len() as u8]);
+    out.extend(TAG);
     out
 }
 
@@ -261,42 +265,69 @@ async fn tls_1_2_and_1_3_both_work_and_a_wildcard_bind_is_refused() {
     run.stop().await;
     assert!(public::bind_loopback("0.0.0.0:0".parse().unwrap()).is_err());
     let wildcard = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
-    assert!(PublicListener::new(wildcard, fixture().server).is_err());
+    assert!(PublicListener::new(wildcard, fixture().server, TAG.to_vec()).is_err());
 }
 
-/// Listening TCP sockets on a non-loopback address, from /proc/net/tcp{,6}.
+/// Inspect the current process's listening sockets for the requested port.
 #[cfg(target_os = "linux")]
-fn non_loopback_listeners() -> std::collections::BTreeSet<String> {
-    let mut found = std::collections::BTreeSet::new();
-    for (file, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
-        let Ok(text) = std::fs::read_to_string(file) else { continue };
-        for line in text.lines().skip(1) {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() < 4 || fields[3] != "0A" {
-                continue;
-            }
-            let addr = fields[1].split(':').next().unwrap_or_default();
-            let loopback = if v6 {
-                addr == "00000000000000000000000001000000" || addr == "0000000000000000FFFF00000100007F"
-            } else {
-                addr.ends_with("7F")
-            };
-            if !loopback {
-                found.insert(format!("{file} {}", fields[1]));
+fn owned_listeners(port: u16) -> Vec<String> {
+    let own: std::collections::BTreeSet<_> = std::fs::read_dir("/proc/self/fd").unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter_map(|path| path.to_str()?.strip_prefix("socket:[")?.strip_suffix(']').map(str::to_owned))
+        .collect();
+    let mut addrs = Vec::new();
+    for file in ["/proc/self/net/tcp", "/proc/self/net/tcp6"] {
+        let table = match std::fs::read_to_string(file) {
+            Err(e) if file.ends_with("tcp6") && e.kind() == std::io::ErrorKind::NotFound => continue,
+            result => result.unwrap(),
+        };
+        for line in table.lines().skip(1) {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let (addr, local_port) = fields[1].split_once(':').unwrap();
+            if fields[3] == "0A" && own.contains(fields[9]) && u16::from_str_radix(local_port, 16).unwrap() == port {
+                addrs.push(addr.to_owned());
             }
         }
     }
-    found
+    addrs
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_listener_adds_no_non_loopback_socket() {
     let f = fixture();
-    let before = non_loopback_listeners();
     let run = start(&f, inner(), true, None).await;
-    let _ = ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &get_request("/who", NAME, "")).await;
-    let during = non_loopback_listeners();
+    assert_eq!(owned_listeners(run.port), ["0100007F"]);
     run.stop().await;
-    assert_eq!(before, during, "the public listener must open nothing beyond loopback");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_authenticated_tunnel_reaches_the_handler() {
+    let f = fixture();
+    let run = start(&f, inner(), true, None).await;
+    let good = proxy_v2([192, 0, 2, 1], 1);
+    let mut wrong = good.clone();
+    *wrong.last_mut().unwrap() ^= 1;
+    let mut missing = good[..28].to_vec();
+    missing[15] = 12;
+    let mut duplicate = good.clone();
+    duplicate.extend_from_slice(&good[28..]);
+    duplicate[15] = (duplicate.len() - 16) as u8;
+    for header in [wrong, missing, duplicate] {
+        assert!(ask(&f, run.port, Some(header), &get_request("/who", NAME, "")).await.is_none());
+    }
+    assert!(ask(&f, run.port, Some(good), &get_request("/who", NAME, "")).await.is_some());
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_public_certificate_policy_supplies_hsts() {
+    let f = fixture();
+    for enabled in [false, true] {
+        let inner = Router::new().fallback(|| async { ([("strict-transport-security", "max-age=42; includeSubDomains")], "ok") });
+        let run = start(&f, inner, enabled, None).await;
+        let reply = ask(&f, run.port, Some(proxy_v2([192, 0, 2, 1], 1)), &get_request("/", NAME, "")).await.unwrap();
+        assert_eq!(header_of(&reply, "strict-transport-security"), enabled.then_some("max-age=31536000"));
+        run.stop().await;
+    }
 }
