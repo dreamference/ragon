@@ -100,6 +100,12 @@ impl CarryOver {
     }
 
     /// Forget a conversation's record (its browser was closed).
+    /// Test only: drops everything read so far, so a test starts from what it arms itself.
+    #[cfg(test)]
+    pub(crate) fn clear_for_test(&mut self) {
+        self.threads.clear();
+    }
+
     pub fn forget(&mut self, thread: Option<&str>) {
         self.threads.remove(thread.unwrap_or(""));
     }
