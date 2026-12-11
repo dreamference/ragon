@@ -121,25 +121,51 @@ pub fn model_answers(host: &str, port: u16) -> bool {
 /// Largest `/health` body read for the session pool; a longer body counts as unknown.
 pub const HEALTH_BODY_MAX: u64 = 4096;
 
-/// The node's model session pool as the model server reports it on `GET /health` (a JSON object
-/// with a positive integer `session_pool`). A missing, malformed, oversized, zero or non-2xx
-/// answer is `None`: capacity unknown, which the scheduler treats as no automation slot (AU-3).
-pub fn model_session_pool(host: &str, port: u16) -> Option<usize> {
+/// Largest session count taken from a node's configuration; a larger value is ignored (unknown).
+pub const SESSION_POOL_MAX: usize = 4096;
+
+/// The session pool the node launched its engine with (`DREAMFERENCE_MODEL_SESSIONS`), or `None`
+/// when unset, not a positive integer or above `SESSION_POOL_MAX`.
+pub fn configured_session_pool() -> Option<usize> {
+    let value = std::env::var("DREAMFERENCE_MODEL_SESSIONS").ok()?;
+    parse_pool(value.trim())
+}
+
+fn parse_pool(text: &str) -> Option<usize> {
+    text.parse::<usize>().ok().filter(|pool| (1..=SESSION_POOL_MAX).contains(pool))
+}
+
+/// The node's model session pool (AU-3). The deployed engine answers `GET /health` with `ok`
+/// (docs/dev/models-and-engines.md) and does not report its sessions, so a healthy answer means the
+/// pool is the one the node launched with (`configured`); an engine that does report a positive
+/// `session_pool` in a JSON body is believed over the configuration. A missing, malformed,
+/// oversized, non-2xx or unhealthy answer, or a healthy one with no configured pool, is `None`:
+/// capacity unknown, which the scheduler treats as no automation slot.
+pub fn model_session_pool(host: &str, port: u16, configured: Option<usize>) -> Option<usize> {
     let (status, body) = health_response(host, port)?;
     if !(200..300).contains(&status) {
         return None;
     }
-    pool_from_health(&body)
+    pool_from_health(&body, configured)
 }
 
-/// Parses the pool out of a `/health` body; a body past `HEALTH_BODY_MAX` is unknown.
-pub fn pool_from_health(body: &[u8]) -> Option<usize> {
+/// Reads the pool out of a `/health` body; a body past `HEALTH_BODY_MAX` is unknown.
+pub fn pool_from_health(body: &[u8], configured: Option<usize>) -> Option<usize> {
     if body.len() as u64 > HEALTH_BODY_MAX {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let pool = value.get("session_pool")?.as_u64()?;
-    usize::try_from(pool).ok().filter(|pool| *pool > 0)
+    let configured = configured.and_then(|pool| parse_pool(&pool.to_string()));
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) {
+        if let Some(reported) = value.get("session_pool") {
+            return usize::try_from(reported.as_u64()?).ok().filter(|pool| *pool > 0);
+        }
+        return match value {
+            serde_json::Value::String(text) if text.eq_ignore_ascii_case("ok") => configured,
+            serde_json::Value::Object(map) if map.get("status").and_then(|s| s.as_str()).is_some_and(|s| s.eq_ignore_ascii_case("ok")) => configured,
+            _ => None,
+        };
+    }
+    std::str::from_utf8(body).ok().filter(|text| text.trim().eq_ignore_ascii_case("ok")).and(configured)
 }
 
 /// `GET /health`: the status and at most `HEALTH_BODY_MAX + 1` body bytes; `None` when it fails.
@@ -185,6 +211,8 @@ pub struct HostMachine {
     night_dir: PathBuf,
     model_host: String,
     model_port: u16,
+    /// Sessions the node's engine was launched with; `/health` only says `ok`.
+    session_pool: Option<usize>,
     /// The runner executable beside Ragon, or explicit argv for a synthetic machine.
     run_one: Vec<OsString>,
     /// Optional explicit command line for `ragon-admin` (Night Shift window runner).
@@ -205,12 +233,19 @@ impl HostMachine {
             model_host: std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty())
                 .unwrap_or_else(|| format!("http://{}:{model_port}", Ipv4Addr::LOCALHOST)),
             model_port,
+            session_pool: configured_session_pool(),
             run_one,
             night_admin: None,
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
         }
+    }
+
+    /// Sets the session pool the engine was launched with (tests, and a caller that knows it).
+    pub fn with_session_pool(mut self, pool: Option<usize>) -> Self {
+        self.session_pool = pool;
+        self
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
@@ -512,7 +547,7 @@ impl Machine for HostMachine {
     }
 
     fn session_pool(&self) -> Option<usize> {
-        model_session_pool(&self.model_host, self.model_port)
+        model_session_pool(&self.model_host, self.model_port, self.session_pool)
     }
 
     fn model_up(&self) -> bool {

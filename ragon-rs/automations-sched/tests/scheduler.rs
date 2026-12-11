@@ -24,11 +24,23 @@ struct Fake {
     started: Vec<String>,
     alive: bool,
     pool: Option<usize>,
+    /// People's sessions open on the node (AU-3).
+    people: usize,
 }
 
 impl Fake {
+    /// A person opens a model session: it takes a free one of the pool, the way the engine does.
+    fn open_person_session(&mut self) -> bool {
+        let pool = self.pool.unwrap_or(0);
+        if self.running + self.people < pool {
+            self.people += 1;
+            true
+        } else {
+            false
+        }
+    }
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, pool: Some(3) }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, pool: Some(3), people: 0 }
     }
 }
 
@@ -661,6 +673,11 @@ fn a_pool_of_four_runs_two_of_five_due_runs_and_keeps_two_sessions_for_people() 
     assert_eq!(rig.machine.started.len(), 2, "two run");
     assert_eq!(rig.machine.running, 2, "two of the four sessions stay free for people");
     assert!(rig.machine.running <= 4 - ragon_automations_sched::engine::PEOPLE_SESSIONS);
+    // AU-3 admission: with the automations at their cap, two people still open a session; a third does not.
+    assert!(rig.machine.open_person_session(), "the first person's session opens");
+    assert!(rig.machine.open_person_session(), "the second person's session opens");
+    assert!(!rig.machine.open_person_session(), "the pool is full, the third waits");
+    rig.machine.people = 0;
     let all = rig.store.list_runs(None, None).unwrap();
     assert_eq!(all.len(), 2, "the other three wait in the queue, not skipped");
     assert!(all.iter().all(|r| r.state != RunState::Skipped));

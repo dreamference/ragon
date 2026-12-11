@@ -134,6 +134,7 @@ mv "$run_file.tmp" "$run_file"
                 .env("HOME", dir.path())
                 .env("CODEX_HOME", &codex_home)
                 .env("DREAMFERENCE_VLLM_HOST", format!("http://{address}"))
+                .env("DREAMFERENCE_MODEL_SESSIONS", "3")
                 .env("PATH", "/usr/bin:/bin")
                 .spawn()
                 .unwrap(),
@@ -175,8 +176,10 @@ mv "$run_file.tmp" "$run_file"
             break;
         }
     }
-    // The model check and the session-pool read are two requests; every one gets a pool of three.
-    let reply: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"session_pool\":3}";
+    // The model check and the session-pool read are two requests; every one gets the deployed
+    // engine's answer, a bare `ok` (docs/dev/models-and-engines.md); the pool of three is the
+    // node's launch configuration, passed in the environment above.
+    let reply: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
     socket.write_all(reply).unwrap();
     drop(socket);
     let again = listener.try_clone().unwrap();
@@ -398,26 +401,52 @@ fn serve_health(reply: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
 }
 
 #[cfg(unix)]
+fn ok_reply(body: &[u8]) -> Vec<u8> {
+    [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes(), body.to_vec()].concat()
+}
+
+#[cfg(unix)]
 #[test]
-fn the_pool_is_read_from_the_model_servers_health_answer() {
-    let body = br#"{"session_pool":6}"#;
-    let reply = [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes(), body.to_vec()].concat();
-    let (url, handle) = serve_health(reply);
-    assert_eq!(host::model_session_pool(&url, 1), Some(6));
+fn the_deployed_engines_ok_health_answer_gives_the_configured_pool_through_the_host_machine() {
+    use ragon_automations_sched::engine::Machine;
+    // The engine's `/health` is `ok` and reports no pool: the node's launch configuration is the pool.
+    let (url, handle) = serve_health(ok_reply(b"ok"));
+    let dir = tempfile::tempdir().unwrap();
+    let machine = host::HostMachine::new(dir.path(), dir.path()).with_model_host(Some(url)).with_session_pool(Some(6));
+    assert_eq!(machine.session_pool(), Some(6));
+    handle.join().unwrap();
+    // Healthy but no configured pool: unknown, so no automation slot.
+    let (url, handle) = serve_health(ok_reply(b"ok"));
+    let machine = host::HostMachine::new(dir.path(), dir.path()).with_model_host(Some(url)).with_session_pool(None);
+    assert_eq!(machine.session_pool(), None);
     handle.join().unwrap();
 }
 
 #[cfg(unix)]
 #[test]
-fn a_health_answer_without_a_usable_pool_is_unknown() {
-    for body in [&br#"{}"#[..], br#"{"session_pool":0}"#, br#"{"session_pool":-3}"#, br#"{"session_pool":"4"}"#, b"not json", b""] {
-        assert_eq!(host::pool_from_health(body), None, "{}", String::from_utf8_lossy(body));
-    }
-    let reply = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"session_pool\":6}".to_vec();
-    let (url, handle) = serve_health(reply);
-    assert_eq!(host::model_session_pool(&url, 1), None, "a non-2xx answer is not trusted");
+fn a_pool_the_engine_reports_wins_over_the_configuration() {
+    let (url, handle) = serve_health(ok_reply(br#"{"session_pool":6}"#));
+    assert_eq!(host::model_session_pool(&url, 1, Some(10)), Some(6));
     handle.join().unwrap();
-    assert_eq!(host::model_session_pool("http://127.0.0.1:1", 1), None, "a down server is unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_health_answer_that_is_not_healthy_or_has_no_usable_pool_is_unknown() {
+    for body in [&br#"{}"#[..], br#"{"session_pool":0}"#, br#"{"session_pool":-3}"#, br#"{"session_pool":"4"}"#, b"not json", b"", b"error", br#"{"status":"down"}"#] {
+        assert_eq!(host::pool_from_health(body, Some(4)), None, "{}", String::from_utf8_lossy(body));
+    }
+    assert_eq!(host::pool_from_health(b"ok", Some(0)), None, "a zero configured pool is no pool");
+    assert_eq!(host::pool_from_health(b"ok", Some(host::SESSION_POOL_MAX + 1)), None, "an absurd configured pool is no pool");
+    let reply = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec();
+    let (url, handle) = serve_health(reply);
+    assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "a non-2xx answer is not trusted");
+    handle.join().unwrap();
+    // An injected connection failure: the server accepts and closes without a byte, so the request
+    // fails whatever ports are free on the machine running the test.
+    let (url, handle) = serve_health(Vec::new());
+    assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "a failed connection is unknown");
+    handle.join().unwrap();
 }
 
 #[cfg(unix)]
@@ -426,13 +455,13 @@ fn an_oversized_or_chunked_health_body_is_unknown() {
     let mut big = br#"{"session_pool":6,"pad":""#.to_vec();
     big.extend(std::iter::repeat_n(b'x', host::HEALTH_BODY_MAX as usize + 10));
     big.extend(br#""}"#);
-    assert_eq!(host::pool_from_health(&big), None);
+    assert_eq!(host::pool_from_health(&big, Some(4)), None);
     // Chunked, no Content-Length: the read stops at the cap and the truncated JSON does not parse.
     let mut reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
     reply.extend(format!("{:x}\r\n", big.len()).into_bytes());
     reply.extend(&big);
     reply.extend(b"\r\n0\r\n\r\n");
     let (url, handle) = serve_health(reply);
-    assert_eq!(host::model_session_pool(&url, 1), None);
+    assert_eq!(host::model_session_pool(&url, 1, Some(4)), None);
     handle.join().unwrap();
 }
