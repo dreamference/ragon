@@ -1,7 +1,7 @@
 {
   "faq.title": "Tanya jawab",
   "faq.q1": "Apakah saya perlu DGX Spark?",
-  "faq.a1": "Saat ini (0.9.9.2), DGX Spark menjalankan model. Baru di 0.9.10 (0.9.10 hadir pada 20 Desember 2026): Ragon juga menjalankan model berdukungan penuh di Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB), Windows 11 berprosesor AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB), dan Linux berprosesor AMD Ryzen AI Max (64 GB atau 128 GB); mesin fisik 32 GB ditolak disertai pesan jelas dalam GiB. Komputer Linux, macOS, atau Windows 11 mana pun dapat terhubung sebagai klien (Windows memakai <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">skrip instalasi PowerShell</a>).",
+  "faq.a1": "Saat ini (0.9.9.2), DGX Spark menjalankan model. Baru di 0.9.10 (0.9.10 hadir pada Desember 2026): Ragon juga menjalankan model berdukungan penuh di Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB), Windows 11 berprosesor AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB), dan Linux berprosesor AMD Ryzen AI Max (64 GB atau 128 GB); mesin fisik 32 GB ditolak disertai pesan jelas dalam GiB. Komputer Linux, macOS, atau Windows 11 mana pun dapat terhubung sebagai klien (Windows memakai <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">skrip instalasi PowerShell</a>).",
   "faq.q2": "Benarkah tidak ada biaya sama sekali?",
   "faq.a2": "Tidak ada untuk program maupun model. Ragon bersifat open source di bawah AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">baca LICENSE di GitHub</a>), dan bobot model boleh dipakai secara gratis. Anda membayar mesinnya dan listrik yang dipakainya.",
   "faq.q3": "Apa lagi yang saya butuhkan selain mesinnya?",

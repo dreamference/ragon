@@ -1,7 +1,7 @@
 {
   "faq.title": "প্রশ্নোত্তর",
   "faq.q1": "আমার কি DGX Spark লাগবে?",
-  "faq.a1": "আজ (0.9.9.2) মডেলটি চালায় DGX Spark। 0.9.10-এ নতুন (0.9.10 আসছে 20 ডিসেম্বর 2026 তারিখে): Ragon পূর্ণ সমর্থনসহ মডেলটি চালায় Apple silicon Mac (M5 Max ও M5 Pro, 64 GB বা 128 GB), AMD Ryzen AI Max-সহ Windows 11 (Strix Halo, 64 GB বা 128 GB) এবং AMD Ryzen AI Max-সহ Linux (64 GB বা 128 GB)-এও; প্রকৃত 32 GB মেশিন GiB এককে স্পষ্ট বার্তাসহ প্রত্যাখ্যাত হয়। যেকোনো Linux, macOS বা Windows 11 কম্পিউটার ক্লায়েন্ট হিসেবে যুক্ত হতে পারে (Windows ব্যবহার করে <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell ইনস্টল স্ক্রিপ্ট</a>)।",
+  "faq.a1": "আজ (0.9.9.2) মডেলটি চালায় DGX Spark। 0.9.10-এ নতুন (0.9.10 আসছে ডিসেম্বর 2026-এ): Ragon পূর্ণ সমর্থনসহ মডেলটি চালায় Apple silicon Mac (M5 Max ও M5 Pro, 64 GB বা 128 GB), AMD Ryzen AI Max-সহ Windows 11 (Strix Halo, 64 GB বা 128 GB) এবং AMD Ryzen AI Max-সহ Linux (64 GB বা 128 GB)-এও; প্রকৃত 32 GB মেশিন GiB এককে স্পষ্ট বার্তাসহ প্রত্যাখ্যাত হয়। যেকোনো Linux, macOS বা Windows 11 কম্পিউটার ক্লায়েন্ট হিসেবে যুক্ত হতে পারে (Windows ব্যবহার করে <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell ইনস্টল স্ক্রিপ্ট</a>)।",
   "faq.q2": "এটি কি সত্যিই বিনামূল্যে?",
   "faq.a2": "প্রোগ্রাম ও মডেল, দুটোর জন্যই কিছু লাগে না। Ragon হলো AGPL লাইসেন্সের আওতায় ওপেন সোর্স প্রোগ্রাম (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">GitHub-এ LICENSE পড়ুন</a>), আর মডেলের ওয়েটস বিনামূল্যে ব্যবহারযোগ্য। যন্ত্র ও তার বিদ্যুতের খরচ আপনাকেই দিতে হয়।",
   "faq.q3": "যন্ত্র ছাড়া আর কী লাগবে?",

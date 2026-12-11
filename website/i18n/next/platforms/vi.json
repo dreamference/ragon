@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Cài đặt trên nền tảng của bạn",
-  "platforms.lead": "Trình cài đặt sẽ cài bản 0.9.9.2 cho đến khi 0.9.10 được gắn thẻ; bản 0.9.10 sẽ ra mắt ngày 20 tháng 12 năm 2026. Mỗi nền tảng có mục riêng trên trang cài đặt kèm câu lệnh, bước tiếp theo và lệnh đầu tiên cần chạy.",
+  "platforms.lead": "Trình cài đặt sẽ cài bản 0.9.9.2 cho đến khi 0.9.10 được gắn thẻ; bản 0.9.10 sẽ ra mắt vào tháng 12 năm 2026. Mỗi nền tảng có mục riêng trên trang cài đặt kèm câu lệnh, bước tiếp theo và lệnh đầu tiên cần chạy.",
   "platforms.tile_node": "Nút NVIDIA DGX Spark",
   "platforms.tile_linux": "Trình khách Linux · nút AMD (Mới trong 0.9.10)",
   "platforms.tile_mac": "Trình khách Mac · nút Mac (Mới trong 0.9.10)",

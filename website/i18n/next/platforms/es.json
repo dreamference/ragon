@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Instale en su plataforma",
-  "platforms.lead": "El instalador instala 0.9.9.2 hasta que se etiquete 0.9.10; 0.9.10 llega el 20 de diciembre de 2026. Cada plataforma tiene su propia sección en la página de instalación, con el comando, qué sucede después y el primer comando a ejecutar.",
+  "platforms.lead": "El instalador instala 0.9.9.2 hasta que se etiquete 0.9.10; 0.9.10 llega en diciembre de 2026. Cada plataforma tiene su propia sección en la página de instalación, con el comando, qué sucede después y el primer comando a ejecutar.",
   "platforms.tile_node": "Nodo NVIDIA DGX Spark",
   "platforms.tile_linux": "Cliente Linux · nodo AMD (Novedad en 0.9.10)",
   "platforms.tile_mac": "Cliente Mac · nodo Mac (Novedad en 0.9.10)",

@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, 64 GB మెమరీ",
   "benchmarks.mac.speed_note": "0.9.10లో కొత్తది: డిఫాల్ట్ Q4 ప్రొజెక్షన్లు, Neural Engine తో macOS 26+ పై పూర్తి మద్దతు; చిన్న రాత పైన, M5 Max పై 934 tok/s 32K రీడ్, M5 Pro పై 4-స్ట్రీమ్ తొలి టోకెన్ 0.691 s (6 డిసెంబర్ 2026 కొలత; వేగ పోర్ట్‌లు, తుది కొలత పరీక్షలో).",
   "benchmarks.mac.tasks_note": "M5 Max పై Q4 నాణ్యత తనిఖీ (6 డిసెంబర్ 2026 కొలత); Metal స్ట్రక్చర్డ్ అవుట్‌పుట్ తుది పరీక్షలో ఉంది. 0.9.10లో చిత్ర ఇన్‌పుట్ లేదు (0.9.11లో వస్తుంది).",
-  "benchmarks.more.note": "0.9.10 20 డిసెంబర్ 2026న వస్తోంది; --auto-prefix డిఫాల్ట్‌గా ఆఫ్‌లో ఉంటుంది. 0.9.7లో DGX Spark పై 4-స్ట్రీమ్ తొలి టోకెన్ మరియు వార్మ్ టర్న్‌లలో SGLang ముందుంది.",
+  "benchmarks.more.note": "0.9.10 డిసెంబర్ 2026లో వస్తోంది; --auto-prefix డిఫాల్ట్‌గా ఆఫ్‌లో ఉంటుంది. 0.9.7లో DGX Spark పై 4-స్ట్రీమ్ తొలి టోకెన్ మరియు వార్మ్ టర్న్‌లలో SGLang ముందుంది.",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

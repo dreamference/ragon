@@ -1,6 +1,6 @@
 # Apps
 
-Besides the terminal, Ragon answers in browsers, a desktop window, your editor and phone messengers. All of them use the model on your Ragon node ([Nodes](../nodes/overview.md); 0.9.10 is coming on 20 December 2026, and the release installer gives 0.9.9.2 today).
+Besides the terminal, Ragon answers in browsers, a desktop window, your editor and phone messengers. All of them use the model on your Ragon node ([Nodes](../nodes/overview.md); 0.9.10 is coming in December 2026, and the release installer gives 0.9.9.2 today).
 
 - **[Web UI](web.md)**: `ragon web` serves Ask, Work and Admin (<strong class="new-0910">New in 0.9.10</strong>) in a browser on port 3100.
 - **[Admin mode](admin.md)**: <strong class="new-0910">New in 0.9.10</strong> — fleet dashboard, server controls, sidecars and the air-gap switch, keys and certificates, host checks and scrubbed support bundles for `admin` accounts.

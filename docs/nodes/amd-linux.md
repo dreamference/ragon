@@ -1,6 +1,6 @@
 # Linux on AMD Ryzen AI Max
 
-<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2 (DGX Spark nodes and Linux clients). The public <code>ragon-serve-hip</code> container image ships with the 0.9.10 release, and the full-stage live gate is in final testing.</p>
+<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming in December 2026; until it is tagged, the release installer installs 0.9.9.2 (DGX Spark nodes and Linux clients). The public <code>ragon-serve-hip</code> container image ships with the 0.9.10 release, and the full-stage live gate is in final testing.</p>
 
 Ragon can run the model on a machine with an AMD Ryzen AI Max+ 395 processor and its Radeon 8060S graphics
 (`gfx1151`) under Ubuntu 24.04. This page covers what the machine needs, the graphics memory setting that

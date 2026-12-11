@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, ƙwaƙwalwa 64 GB",
   "benchmarks.mac.speed_note": "Sabon a 0.9.10: cikakken tallafi a macOS 26+ tare da Q4 da Neural Engine a kunne tun farko; rubutu gajere a sama, 934 tok/s karatun 32K a M5 Max, alamar farko ta kwarara 4 a 0.691 s a M5 Pro (an auna 6 Disamba 2026; inganta gudu da sake aunawa suna cikin gwajin ƙarshe).",
   "benchmarks.mac.tasks_note": "Gwajin ingancin Q4 a M5 Max (an auna 6 Disamba 2026); fitarwa mai tsari ta Metal tana cikin gwajin ƙarshe. Babu shigarwar hoto a 0.9.10 (zai zo a 0.9.11).",
-  "benchmarks.more.note": "0.9.10 zai fito a 20 Disamba 2026; --auto-prefix yana kashe tun farko. A DGX Spark cikin 0.9.7, SGLang ya riga a alamar farko mai kwarara 4 da juyi masu ɗumi.",
+  "benchmarks.more.note": "0.9.10 zai fito a watan Disamba 2026; --auto-prefix yana kashe tun farko. A DGX Spark cikin 0.9.7, SGLang ya riga a alamar farko mai kwarara 4 da juyi masu ɗumi.",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

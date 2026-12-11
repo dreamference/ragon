@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># lädt das Modell einmalig herunter (~20 GB) und stellt es bereit</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># das war's</span></pre></div>
-<p class="note">Das Installationsskript installiert 0.9.9.2, bis 0.9.10 getaggt wird; 0.9.10 erscheint am 20. Dezember 2026. Es läuft heute auf dem NVIDIA DGX Spark und kompatiblen Rechnern sowie in 0.9.10 auch auf Apple-Silicon-Macs und AMD-Ryzen-AI-Max-Systemen (64 GB Einstieg, 128 GB voll). Das Skript prüft jeden Download anhand der Prüfsummen und zeigt jeden <code>sudo</code>-Befehl vor der Ausführung an. Du kannst <a href="https://github.com/dreamference/ragon/blob/main/install.sh">das Skript vorab lesen</a>.</p>
+<p class="note">Das Installationsskript installiert 0.9.9.2, bis 0.9.10 getaggt wird; 0.9.10 erscheint im Dezember 2026. Es läuft heute auf dem NVIDIA DGX Spark und kompatiblen Rechnern sowie in 0.9.10 auch auf Apple-Silicon-Macs und AMD-Ryzen-AI-Max-Systemen (64 GB Einstieg, 128 GB voll). Das Skript prüft jeden Download anhand der Prüfsummen und zeigt jeden <code>sudo</code>-Befehl vor der Ausführung an. Du kannst <a href="https://github.com/dreamference/ragon/blob/main/install.sh">das Skript vorab lesen</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac- und Linux-Clients</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark und kompatible Rechner teilen sich 128 GB Unified Memory und DGX OS 7. Neu in 0.9.10 (0.9.10 erscheint am 20. Dezember 2026): Ragon läuft als Node auch auf Apple-Silicon-Macs (M5 Max und M5 Pro) sowie unter Windows 11 oder Linux mit AMD Ryzen AI Max (64 GB Einstieg, 128 GB voll; 32-GB-Rechner werden mit klarer GiB-Meldung abgelehnt; Apple- und AMD-Builds lehnen in 0.9.10 Bildeingaben ab, Mac-Bildeingabe folgt in 0.9.11).</p>
+<p class="sub flush">DGX Spark und kompatible Rechner teilen sich 128 GB Unified Memory und DGX OS 7. Neu in 0.9.10 (0.9.10 erscheint im Dezember 2026): Ragon läuft als Node auch auf Apple-Silicon-Macs (M5 Max und M5 Pro) sowie unter Windows 11 oder Linux mit AMD Ryzen AI Max (64 GB Einstieg, 128 GB voll; 32-GB-Rechner werden mit klarer GiB-Meldung abgelehnt; Apple- und AMD-Builds lehnen in 0.9.10 Bildeingaben ab, Mac-Bildeingabe folgt in 0.9.11).</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>Brauche ich einen DGX Spark?</summary>
-<p>Heute (0.9.9.2) führt ein DGX Spark das Modell aus. Neu in 0.9.10 (0.9.10 erscheint am 20. Dezember 2026): Ragon führt das Modell mit voller Unterstützung auch auf Apple-Silicon-Macs (M5 Max und M5 Pro, 64 GB oder 128 GB) sowie unter Windows 11 oder Linux mit AMD Ryzen AI Max (64 GB oder 128 GB) aus. Jeder Linux-, macOS- oder Windows-11-Rechner kann sich als Client verbinden (Windows nutzt <a href="#install">die PowerShell-Zeile</a>).</p></details>
+<p>Heute (0.9.9.2) führt ein DGX Spark das Modell aus. Neu in 0.9.10 (0.9.10 erscheint im Dezember 2026): Ragon führt das Modell mit voller Unterstützung auch auf Apple-Silicon-Macs (M5 Max und M5 Pro, 64 GB oder 128 GB) sowie unter Windows 11 oder Linux mit AMD Ryzen AI Max (64 GB oder 128 GB) aus. Jeder Linux-, macOS- oder Windows-11-Rechner kann sich als Client verbinden (Windows nutzt <a href="#install">die PowerShell-Zeile</a>).</p></details>
 <details><summary>Ist es wirklich kostenlos?</summary>
 <p>Ja. Ragon ist Open Source unter der AGPL, und die Gewichte des Modells sind frei. Deine einzigen laufenden Kosten sind der Strom.</p></details>
 <details><summary>Was brauche ich außer der Maschine?</summary>

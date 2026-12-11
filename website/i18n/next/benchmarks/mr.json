@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, 64 GB मेमरी",
   "benchmarks.mac.speed_note": "0.9.10 मध्ये नवीन: डिफॉल्ट Q4 प्रोजेक्शन व Neural Engine सह macOS 26+ वर पूर्ण समर्थन; लहान लेखन वर, M5 Max वर 934 tok/s 32K वाचन, M5 Pro वर 4-स्ट्रीम पहिले टोकन 0.691 s (मोजमाप 6 डिसेंबर 2026; वेग पोर्ट व अंतिम मोजमाप चाचणीत).",
   "benchmarks.mac.tasks_note": "M5 Max वर Q4 गुणवत्ता तपासणी (मोजमाप 6 डिसेंबर 2026); Metal संरचित आउटपुट अंतिम चाचणीत आहे. 0.9.10 मध्ये चित्र इनपुट नाही (0.9.11 मध्ये येईल).",
-  "benchmarks.more.note": "0.9.10 हे 20 डिसेंबर 2026 रोजी येत आहे; --auto-prefix डिफॉल्टने बंद राहतो. 0.9.7 मध्ये DGX Spark वर 4-स्ट्रीम पहिल्या टोकन आणि वॉर्म टर्नमध्ये SGLang पुढे होते.",
+  "benchmarks.more.note": "0.9.10 हे डिसेंबर 2026 मध्ये येत आहे; --auto-prefix डिफॉल्टने बंद राहतो. 0.9.7 मध्ये DGX Spark वर 4-स्ट्रीम पहिल्या टोकन आणि वॉर्म टर्नमध्ये SGLang पुढे होते.",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

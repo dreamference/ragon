@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># మోడల్‌ను ఒక్కసారి డౌన్‌లోడ్ చేస్తుంది (~20 GB), తర్వాత సర్వ్ చేస్తుంది</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># అంతే</span></pre></div>
-<p class="note">0.9.10 ట్యాగ్ అయ్యేవరకు ఇన్‌స్టాలర్ 0.9.9.2 వేస్తుంది; 0.9.10 20 డిసెంబర్ 2026న వస్తోంది. ఇది నేడు NVIDIA DGX Spark పై, మరియు 0.9.10లో Apple silicon Mac, AMD Ryzen AI Max సిస్టమ్‌లపై (64 GB ఎంట్రీ, 128 GB పూర్తి) నడుస్తుంది. స్క్రిప్ట్ ప్రతి డౌన్‌లోడ్ చెక్‌సమ్ తనిఖీ చేసి <code>sudo</code> కమాండ్‌ను ముందుగా చూపుతుంది. మీరు <a href="https://github.com/dreamference/ragon/blob/main/install.sh">ముందుగా స్క్రిప్ట్ చదవవచ్చు</a>.</p>
+<p class="note">0.9.10 ట్యాగ్ అయ్యేవరకు ఇన్‌స్టాలర్ 0.9.9.2 వేస్తుంది; 0.9.10 డిసెంబర్ 2026లో వస్తోంది. ఇది నేడు NVIDIA DGX Spark పై, మరియు 0.9.10లో Apple silicon Mac, AMD Ryzen AI Max సిస్టమ్‌లపై (64 GB ఎంట్రీ, 128 GB పూర్తి) నడుస్తుంది. స్క్రిప్ట్ ప్రతి డౌన్‌లోడ్ చెక్‌సమ్ తనిఖీ చేసి <code>sudo</code> కమాండ్‌ను ముందుగా చూపుతుంది. మీరు <a href="https://github.com/dreamference/ragon/blob/main/install.sh">ముందుగా స్క్రిప్ట్ చదవవచ్చు</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac, Linux క్లయింట్లు</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark మరియు అనుకూల మెషీన్లలో 128 GB ఏకీకృత మెమరీ, DGX OS 7 ఉంటాయి. 0.9.10లో కొత్తది (0.9.10 20 డిసెంబర్ 2026న వస్తోంది): Apple silicon Mac (M5 Max, M5 Pro) మరియు AMD Ryzen AI Max ఉన్న Windows 11 లేదా Linux పై కూడా Ragon నోడ్‌గా నడుస్తుంది (64 GB ఎంట్రీ, 128 GB పూర్తి; 32 GB మెషీన్లు GiB సందేశంతో తిరస్కరించబడతాయి; 0.9.10లో Apple, AMD బిల్డ్‌లు చిత్ర ఇన్‌పుట్ తిరస్కరిస్తాయి, Mac చిత్ర ఇన్‌పుట్ 0.9.11లో వస్తుంది).</p>
+<p class="sub flush">DGX Spark మరియు అనుకూల మెషీన్లలో 128 GB ఏకీకృత మెమరీ, DGX OS 7 ఉంటాయి. 0.9.10లో కొత్తది (0.9.10 డిసెంబర్ 2026లో వస్తోంది): Apple silicon Mac (M5 Max, M5 Pro) మరియు AMD Ryzen AI Max ఉన్న Windows 11 లేదా Linux పై కూడా Ragon నోడ్‌గా నడుస్తుంది (64 GB ఎంట్రీ, 128 GB పూర్తి; 32 GB మెషీన్లు GiB సందేశంతో తిరస్కరించబడతాయి; 0.9.10లో Apple, AMD బిల్డ్‌లు చిత్ర ఇన్‌పుట్ తిరస్కరిస్తాయి, Mac చిత్ర ఇన్‌పుట్ 0.9.11లో వస్తుంది).</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>ప్రశ్నలు</h2>
 <details><summary>నాకు DGX Spark కావాలా?</summary>
-<p>ప్రస్తుతం (0.9.9.2) DGX Spark మోడల్‌ను నడుపుతుంది. 0.9.10లో కొత్తది (0.9.10 20 డిసెంబర్ 2026న వస్తోంది): Apple silicon Mac (M5 Max, M5 Pro, 64 GB లేదా 128 GB) మరియు AMD Ryzen AI Max ఉన్న Windows 11 లేదా Linux (64 GB లేదా 128 GB) పై కూడా Ragon పూర్తి మద్దతుతో నడుస్తుంది. ఏ Linux, macOS, Windows 11 కంప్యూటరైనా క్లయింట్ కాగలదు (Windows <a href="#install">PowerShell వరుస</a> వాడుతుంది).</p></details>
+<p>ప్రస్తుతం (0.9.9.2) DGX Spark మోడల్‌ను నడుపుతుంది. 0.9.10లో కొత్తది (0.9.10 డిసెంబర్ 2026లో వస్తోంది): Apple silicon Mac (M5 Max, M5 Pro, 64 GB లేదా 128 GB) మరియు AMD Ryzen AI Max ఉన్న Windows 11 లేదా Linux (64 GB లేదా 128 GB) పై కూడా Ragon పూర్తి మద్దతుతో నడుస్తుంది. ఏ Linux, macOS, Windows 11 కంప్యూటరైనా క్లయింట్ కాగలదు (Windows <a href="#install">PowerShell వరుస</a> వాడుతుంది).</p></details>
 <details><summary>ఇది నిజంగా ఉచితమేనా?</summary>
 <p>అవును. Ragon AGPL కింద ఓపెన్ సోర్స్, మోడల్ వెయిట్‌లు ఉచితం. మీకు అయ్యే నిర్వహణ ఖర్చు కరెంటు మాత్రమే.</p></details>
 <details><summary>మెషీన్ కాకుండా నాకు ఇంకా ఏమి కావాలి?</summary>

@@ -1,7 +1,7 @@
 {
   "faq.title": "Questions wey dey common",
   "faq.q1": "You need one DGX Spark?",
-  "faq.a1": "Today (0.9.9.2), na DGX Spark dey run di model. New for 0.9.10 (0.9.10 dey come for 20 December 2026): Ragon dey run di model with full support too for Apple silicon Mac dem (M5 Max and M5 Pro, 64 GB abi 128 GB), for Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB abi 128 GB) and for Linux with AMD Ryzen AI Max (64 GB abi 128 GB); physical 32 GB machine no go gree start with plain message for GiB. Any Linux, macOS abi Windows 11 computer fit connect as client (Windows dey use <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">di PowerShell install script</a>).",
+  "faq.a1": "Today (0.9.9.2), na DGX Spark dey run di model. New for 0.9.10 (0.9.10 dey come for December 2026): Ragon dey run di model with full support too for Apple silicon Mac dem (M5 Max and M5 Pro, 64 GB abi 128 GB), for Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB abi 128 GB) and for Linux with AMD Ryzen AI Max (64 GB abi 128 GB); physical 32 GB machine no go gree start with plain message for GiB. Any Linux, macOS abi Windows 11 computer fit connect as client (Windows dey use <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">di PowerShell install script</a>).",
   "faq.q2": "E really cost nothing?",
   "faq.a2": "Nothing for di program or di model. Ragon na open source under di AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">read di LICENSE for GitHub</a>), and di model weights dey free to use. You pay for di machine and di light wey e dey use.",
   "faq.q3": "Wetin you need besides di machine?",

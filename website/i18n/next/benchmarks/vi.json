@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, bộ nhớ 64 GB",
   "benchmarks.mac.speed_note": "Mới trong 0.9.10: hỗ trợ đầy đủ trên macOS 26+ cùng phép chiếu Q4 và Neural Engine bật mặc định; tốc độ ghi ngắn ở trên, đọc 32K đạt 934 tok/s trên M5 Max, token đầu 4 luồng mất 0.691 s trên M5 Pro (đo ngày 6 tháng 12 năm 2026; tối ưu tốc độ và đo lại lần cuối đang thử nghiệm).",
   "benchmarks.mac.tasks_note": "Kiểm tra chất lượng Q4 trên M5 Max (đo ngày 6 tháng 12 năm 2026); đầu ra có cấu trúc trên Metal đang thử nghiệm cuối. Chưa hỗ trợ đầu vào ảnh trong 0.9.10 (sẽ có ở 0.9.11).",
-  "benchmarks.more.note": "Bản 0.9.10 sẽ ra mắt ngày 20 tháng 12 năm 2026; --auto-prefix mặc định vẫn tắt. Trên DGX Spark ở bản 0.9.7, SGLang dẫn trước về token đầu với 4 luồng và số lượt ấm.",
+  "benchmarks.more.note": "Bản 0.9.10 sẽ ra mắt vào tháng 12 năm 2026; --auto-prefix mặc định vẫn tắt. Trên DGX Spark ở bản 0.9.7, SGLang dẫn trước về token đầu với 4 luồng và số lượt ấm.",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

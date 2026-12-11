@@ -444,7 +444,7 @@ ragon</code></pre>
 </section>
 <section id="platforms">
 <h2>お使いのプラットフォームにインストール</h2>
-<p>0.9.10 がタグ付けされるまでインストーラは 0.9.9.2 を導入します。0.9.10 は 2026 年 12 月 20 日に公開予定です。インストールページには各プラットフォームのコマンド、その後の動作、最初に実行するコマンドが記載されています。</p>
+<p>0.9.10 がタグ付けされるまでインストーラは 0.9.9.2 を導入します。0.9.10 は 2026 年 12 月に公開予定です。インストールページには各プラットフォームのコマンド、その後の動作、最初に実行するコマンドが記載されています。</p>
 <ul class="platform-tiles">
 <li class="platform-tile">
 <h3>NVIDIA DGX Spark ノード</h3>
@@ -582,7 +582,7 @@ ragon</code></pre>
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">0.9.10 は 2026 年 12 月 20 日公開予定。--auto-prefix は既定でオフのままです。0.9.7 の DGX Spark では 4 ストリーム初回トークンとウォームターン数で SGLang が先行していました。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+<p class="bench-note bench-foot">0.9.10 は 2026 年 12 月公開予定。--auto-prefix は既定でオフのままです。0.9.7 の DGX Spark では 4 ストリーム初回トークンとウォームターン数で SGLang が先行していました。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>他のコーディングエージェントとの比較</h2><p>他の製品に関する各セルは、その製品自身の公開ドキュメント(2026-12-01に確認)を引用しています。ページで事実が確定しない場合は、セルにその旨を記しています。</p></header>
@@ -604,7 +604,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>よくある質問</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>DGX Spark は必要ですか？</summary><p>現在（0.9.9.2）は DGX Spark がモデルを実行します。0.9.10 の新機能（0.9.10 は 2026 年 12 月 20 日公開予定）：Ragon は Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）、AMD Ryzen AI Max 搭載 Windows 11（Strix Halo、64 GB または 128 GB）、AMD Ryzen AI Max 搭載 Linux（64 GB または 128 GB）でも完全サポートでモデルを実行します。物理 32 GB マシンは GiB 表示で拒否されます。任意の Linux、macOS、Windows 11 PC からクライアント接続できます（Windows は <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell インストールスクリプト</a>を使用）。</p></details>
+<details class="faq-item"><summary>DGX Spark は必要ですか？</summary><p>現在（0.9.9.2）は DGX Spark がモデルを実行します。0.9.10 の新機能（0.9.10 は 2026 年 12 月公開予定）：Ragon は Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）、AMD Ryzen AI Max 搭載 Windows 11（Strix Halo、64 GB または 128 GB）、AMD Ryzen AI Max 搭載 Linux（64 GB または 128 GB）でも完全サポートでモデルを実行します。物理 32 GB マシンは GiB 表示で拒否されます。任意の Linux、macOS、Windows 11 PC からクライアント接続できます（Windows は <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell インストールスクリプト</a>を使用）。</p></details>
 <details class="faq-item"><summary>本当に費用はかからないのですか？</summary><p>プログラムもモデルの重みも無料です。Ragon は AGPL のもとでオープンソースです（<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">GitHub で LICENSE を読む</a>）。費用はマシンと、その消費電力だけです。</p></details>
 <details class="faq-item"><summary>マシン以外に何が必要ですか？</summary><p>DGX Spark では DGX OS 7 または Ubuntu 24.04、NVIDIA Container Toolkit 付き Docker、Python 3、Git。0.9.10 の新機能：AMD Ryzen AI Max の Linux ではファームウェア GPU メモリ確保済みの Ubuntu 24.04 と Docker、Apple silicon Mac では macOS 26 以降、AMD Ryzen AI Max の Windows 11 では PowerShell（Docker 不要）。不足項目は <code>ragon-admin host check</code> で確認できます。</p></details>
 <details class="faq-item"><summary>インターネットに何か送信されますか？</summary><p>あなたやアシスタントが要求したものだけです。マシン上で動くプライベート検索サービスを経由した Web 検索と、初回利用時のダウンロードです。<code>/airgapped on</code> にすると、これらはすべて止まります。</p></details>

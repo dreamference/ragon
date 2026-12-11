@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Install for your platform",
-  "platforms.lead": "Di installer dey put 0.9.9.2 until dem tag 0.9.10; 0.9.10 dey come for 20 December 2026. Every platform get im own section for di install page, with di command, wetin go happen next and di first command wey you go run.",
+  "platforms.lead": "Di installer dey put 0.9.9.2 until dem tag 0.9.10; 0.9.10 dey come for December 2026. Every platform get im own section for di install page, with di command, wetin go happen next and di first command wey you go run.",
   "platforms.tile_node": "NVIDIA DGX Spark node wey dey",
   "platforms.tile_linux": "Linux client · AMD node (New for 0.9.10)",
   "platforms.tile_mac": "Mac client · Mac node (New for 0.9.10)",

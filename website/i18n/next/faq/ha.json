@@ -1,7 +1,7 @@
 {
   "faq.title": "Tambayoyin da ake yawan yi",
   "faq.q1": "Ina bukatar DGX Spark?",
-  "faq.a1": "Yau (0.9.9.2), DGX Spark ne ke gudanar da samfurin. Sabon a 0.9.10 (0.9.10 zai fito a 20 Disamba 2026): Ragon yana kuma gudanar da samfurin da cikakken tallafi a Mac masu Apple silicon (M5 Max da M5 Pro, 64 GB ko 128 GB), a Windows 11 mai AMD Ryzen AI Max (Strix Halo, 64 GB ko 128 GB) da Linux mai AMD Ryzen AI Max (64 GB ko 128 GB); ana ƙin na'urori masu 32 GB da saƙo a GiB. Kowace kwamfutar Linux, macOS ko Windows 11 tana iya haɗuwa a matsayin abokin ciniki (Windows yana amfani da <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">rubutun shigarwa na PowerShell</a>).",
+  "faq.a1": "Yau (0.9.9.2), DGX Spark ne ke gudanar da samfurin. Sabon a 0.9.10 (0.9.10 zai fito a watan Disamba 2026): Ragon yana kuma gudanar da samfurin da cikakken tallafi a Mac masu Apple silicon (M5 Max da M5 Pro, 64 GB ko 128 GB), a Windows 11 mai AMD Ryzen AI Max (Strix Halo, 64 GB ko 128 GB) da Linux mai AMD Ryzen AI Max (64 GB ko 128 GB); ana ƙin na'urori masu 32 GB da saƙo a GiB. Kowace kwamfutar Linux, macOS ko Windows 11 tana iya haɗuwa a matsayin abokin ciniki (Windows yana amfani da <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">rubutun shigarwa na PowerShell</a>).",
   "faq.q2": "Da gaske ba ya kashe komai?",
   "faq.a2": "Babu komai ga shirin ko samfurin. Ragon buɗaɗɗen tushe ne a ƙarƙashin AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">karanta LICENSE a GitHub</a>), kuma ana iya amfani da nauyin samfurin kyauta. Kana biyan na'urar da wutar lantarkin da take amfani da ita kawai.",
   "faq.q3": "Me ake bukata banda na'urar?",

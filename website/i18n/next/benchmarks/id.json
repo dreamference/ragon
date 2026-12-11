@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, memori 64 GB",
   "benchmarks.mac.speed_note": "Baru di 0.9.10: dukungan penuh di macOS 26+ memakai proyeksi Q4 dan Neural Engine bawaan; tulis singkat di atas, baca 32K 934 tok/s di M5 Max, token pertama 4 aliran 0.691 s di M5 Pro (diukur 6 Desember 2026; optimasi kecepatan dan ukur ulang akhir dalam pengujian akhir).",
   "benchmarks.mac.tasks_note": "Uji mutu Q4 di M5 Max (diukur 6 Desember 2026); keluaran terstruktur Metal sedang dalam pengujian akhir. Tanpa input gambar di 0.9.10 (hadir di 0.9.11).",
-  "benchmarks.more.note": "0.9.10 hadir pada 20 Desember 2026; --auto-prefix tetap nonaktif secara bawaan. Pada DGX Spark di 0.9.7, SGLang unggul pada token pertama 4 aliran dan giliran hangat.",
+  "benchmarks.more.note": "0.9.10 hadir pada Desember 2026; --auto-prefix tetap nonaktif secara bawaan. Pada DGX Spark di 0.9.7, SGLang unggul pada token pertama 4 aliran dan giliran hangat.",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Install on your platform",
-  "platforms.lead": "The installer installs 0.9.9.2 until 0.9.10 is tagged; 0.9.10 is coming on 20 December 2026. Each platform has its own section on the install page, with the command, what happens next and the first command to run.",
+  "platforms.lead": "The installer installs 0.9.9.2 until 0.9.10 is tagged; 0.9.10 is coming in December 2026. Each platform has its own section on the install page, with the command, what happens next and the first command to run.",
   "platforms.tile_node": "NVIDIA DGX Spark node",
   "platforms.tile_linux": "Linux client · AMD node (New in 0.9.10)",
   "platforms.tile_mac": "Mac client · Mac node (New in 0.9.10)",

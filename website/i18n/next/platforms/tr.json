@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Platformunuza kurun",
-  "platforms.lead": "Yükleyici, 0.9.10 etiketlenene kadar 0.9.9.2 sürümünü kurar; 0.9.10 sürümü 20 Aralık 2026'da geliyor. Kurulum sayfasında her platformun komutu, sonraki adımları ve çalıştırılacak ilk komutu içeren kendi bölümü vardır.",
+  "platforms.lead": "Yükleyici, 0.9.10 etiketlenene kadar 0.9.9.2 sürümünü kurar; 0.9.10 sürümü Aralık 2026'da geliyor. Kurulum sayfasında her platformun komutu, sonraki adımları ve çalıştırılacak ilk komutu içeren kendi bölümü vardır.",
   "platforms.tile_node": "NVIDIA DGX Spark düğümü",
   "platforms.tile_linux": "Linux istemcisi · AMD düğümü (0.9.10'da yeni)",
   "platforms.tile_mac": "Mac istemcisi · Mac düğümü (0.9.10'da yeni)",

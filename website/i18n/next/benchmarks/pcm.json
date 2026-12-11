@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, 64 GB memory wey dey",
   "benchmarks.mac.speed_note": "New for 0.9.10: full support for macOS 26+ with Q4 projection and Neural Engine wey dey on by default; short-answer write dey up, 934 tok/s 32K read for M5 Max, 0.691 s 4-stream first token for M5 Pro (dem measure am 6 December 2026; speed port and final re-measure dey final testing).",
   "benchmarks.mac.tasks_note": "Q4 quality check for M5 Max (dem measure am 6 December 2026); Metal structured output dey final testing. Picture input no dey for 0.9.10 (e dey come for 0.9.11).",
-  "benchmarks.more.note": "0.9.10 dey come for 20 December 2026; --auto-prefix still dey off by default. For DGX Spark inside 0.9.7, SGLang lead for 4-stream first token and warm turn dem.",
+  "benchmarks.more.note": "0.9.10 dey come for December 2026; --auto-prefix still dey off by default. For DGX Spark inside 0.9.7, SGLang lead for 4-stream first token and warm turn dem.",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

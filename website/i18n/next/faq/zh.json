@@ -1,7 +1,7 @@
 {
   "faq.title": "常见问题",
   "faq.q1": "我需要 DGX Spark 吗？",
-  "faq.a1": "目前（0.9.9.2）由 DGX Spark 运行模型。0.9.10 新增（0.9.10 将于 2026 年 12 月 20 日发布）：Ragon 还完整支持在 Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB）、搭载 AMD Ryzen AI Max 的 Windows 11（Strix Halo，64 GB 或 128 GB）以及搭载 AMD Ryzen AI Max 的 Linux（64 GB 或 128 GB）上运行模型；物理 32 GB 机器会以 GiB 提示拒绝。任何 Linux、macOS 或 Windows 11 电脑都可作为客户端连接（Windows 使用 <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell 安装脚本</a>）。",
+  "faq.a1": "目前（0.9.9.2）由 DGX Spark 运行模型。0.9.10 新增（0.9.10 将于 2026 年 12 月发布）：Ragon 还完整支持在 Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB）、搭载 AMD Ryzen AI Max 的 Windows 11（Strix Halo，64 GB 或 128 GB）以及搭载 AMD Ryzen AI Max 的 Linux（64 GB 或 128 GB）上运行模型；物理 32 GB 机器会以 GiB 提示拒绝。任何 Linux、macOS 或 Windows 11 电脑都可作为客户端连接（Windows 使用 <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell 安装脚本</a>）。",
   "faq.q2": "真的完全免费吗？",
   "faq.a2": "程序和模型都不收费。Ragon 是基于 AGPL 的开源软件（<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">在 GitHub 上阅读 LICENSE</a>），模型权重可免费使用。您需要支付机器本身及其耗电的费用。",
   "faq.q3": "除了机器，我还需要什么？",

@@ -29,7 +29,7 @@ The monitor reads the node's state from the machine and from the model server's 
 
 ## History, fleet monitoring and messenger alerts
 
-<strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2.
+<strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming in December 2026; until it is tagged, the release installer installs 0.9.9.2.
 
 - **Stored history and Dashboard charts**: read stored check series from a terminal with `ragon-admin monitor history` (`--window 30m`, `6h`, `2d`, or `--item <name>`), or view live CPU, memory, GPU, power and model-server history charts in [Admin mode](../apps/admin.md) (**Admin › Dashboard**).
 - **Power, reboot and model-port checks**: the monitor records unexpected reboots and power events and verifies model-port reachability alongside local unit health.

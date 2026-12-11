@@ -48,7 +48,7 @@ prints one command, to run once at a terminal where sudo can ask:
 Until then `ragon app` falls back to a setuid sandbox helper where the build has one;
 otherwise the app dies at start with `No usable sandbox!`.
 
-In 0.9.9.2 the release job builds the `.deb` for `arm64` (a DGX Spark). <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming on 20 December 2026) adds the `amd64` `.deb` alongside `arm64` so x86-64 Linux desktops and AMD Ryzen AI Max nodes get `ragon-app` from the same `install.sh` run. On a release without one for your
+In 0.9.9.2 the release job builds the `.deb` for `arm64` (a DGX Spark). <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming in December 2026) adds the `amd64` `.deb` alongside `arm64` so x86-64 Linux desktops and AMD Ryzen AI Max nodes get `ragon-app` from the same `install.sh` run. On a release without one for your
 machine, the installer installs the client and says the release has no app for it. The `.deb`
 installed system-wide (`sudo apt install ./ragon_<version>_<arm64|amd64>.deb`) still works and is the
 way to get the app in every user's launcher.
@@ -114,7 +114,7 @@ shows.
 ## On a Mac (preview)
 
 The app runs on Apple silicon and Intel Macs, macOS 12 or later. In 0.9.9.2 on a Mac it is a client: Ask and
-Work run the `ragon` bundled in the app against the model of a node on your network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming on 20 December 2026, when an Apple silicon Mac with M5 Max or M5 Pro and 64 GB+ unified memory can also serve the model locally; see [Nodes](../../nodes/overview.md)). It finds the
+Work run the `ragon` bundled in the app against the model of a node on your network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming in December 2026, when an Apple silicon Mac with M5 Max or M5 Pro and 64 GB+ unified memory can also serve the model locally; see [Nodes](../../nodes/overview.md)). It finds the
 node the way `ragon` does (the node must have run `ragon-admin node enable`); with several on the
 network, choose one with `ragon node use <name>`.
 
@@ -160,7 +160,7 @@ its window quits it, as on Linux.
 
 A release carries `Ragon-Setup-<version>-arm64.exe` (Windows on Arm) and
 `Ragon-Setup-<version>-x64.exe` (x86-64) for Windows 11, with `ragon.exe` inside, a client of a
-Ragon node on your network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming on 20 December 2026, when Windows 11 x64 machines with an AMD Ryzen AI Max+ 395 and 64 GB+ memory can also run as a local node with `install.ps1 -Role node`; see [Nodes](../../nodes/overview.md)). `install.ps1` (above) checks the one for your PC against
+Ragon node on your network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming in December 2026, when Windows 11 x64 machines with an AMD Ryzen AI Max+ 395 and 64 GB+ memory can also run as a local node with `install.ps1 -Role node`; see [Nodes](../../nodes/overview.md)). `install.ps1` (above) checks the one for your PC against
 the release's signed `SHA256SUMS` and runs it silently: it installs for you alone, with no
 administrator, under `%LOCALAPPDATA%\Programs\Ragon\App`, and adds a Start menu entry. The
 installers are not signed, so Smart App Control must be off. `ragon update` updates it with the
