@@ -615,7 +615,6 @@ pub struct Hub {
     /// The 30-day message log of the logged bridges (KW-6), when switched on.
     message_log: Option<std::sync::Arc<crate::msglog::Log>>,
     /// When the log was last purged (seconds); 0 until the first tick.
-    log_purged: u64,
     turns: HashMap<String, Turn>,
     /// Messages that arrived while a turn ran and could not steer it, as turn inputs.
     queued: HashMap<String, Vec<Value>>,
@@ -707,7 +706,6 @@ impl Hub {
             threads,
             adapters: HashMap::new(),
             message_log: None,
-            log_purged: 0,
             turns: HashMap::new(),
             queued: HashMap::new(),
             approvals: HashMap::new(),
@@ -2458,12 +2456,7 @@ impl Hub {
         let now = Instant::now();
         if let Some(log) = &self.message_log {
             let seconds = crate::store::now_secs();
-            if seconds.saturating_sub(self.log_purged) >= crate::msglog::PURGE_EVERY_SECS {
-                // On a thread of its own: a large log never holds up the message loop (KW-6).
-                if log.purge_in_background(seconds).is_some() {
-                    self.log_purged = seconds;
-                }
-            }
+            log.purge_in_background(seconds);
         }
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {

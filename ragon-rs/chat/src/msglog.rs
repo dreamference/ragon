@@ -13,20 +13,24 @@
 
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use ragon_web_server::admin::message_log;
+use ragon_web_server::message_log_files::{LogDir, MAX_LINE};
+use std::fs::File;
+use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// How long a record is kept (spec KW-6).
-pub const KEEP_SECS: u64 = 30 * 24 * 3600;
+pub const KEEP_SECS: u64 = message_log::KEEP_SECS;
 /// What a purge may copy while it holds the append lock: only the last few lines.
 const LOCKED_TAIL_MAX: u64 = 64 * 1024;
-/// How many unlocked tail rounds a purge makes before it takes the lock anyway.
+/// How many unlocked tail rounds a purge makes before deferring a busy rotation.
 const TAIL_ROUNDS: usize = 16;
 /// How often the purge runs.
 pub const PURGE_EVERY_SECS: u64 = 24 * 3600;
 /// A logged text is cut here (characters), so one huge message cannot fill the disk.
-pub const TEXT_MAX: usize = 8_000;
+pub const TEXT_MAX: usize = message_log::TEXT_CHARS;
 /// Adapters whose traffic is logged: the two bridges of this spec and WeCom.
 pub const LOGGED: [&str; 3] = ["kakao", "wechat", "wecom"];
 
@@ -51,15 +55,7 @@ impl Direction {
     }
 }
 
-/// One record as the admin sees it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Record {
-    pub time: u64,
-    pub direction: String,
-    pub chat: String,
-    pub sender: String,
-    pub text: String,
-}
+pub use message_log::Record;
 
 /// Permission to read the log. Only [`Reader::admin`] makes one.
 pub struct Reader(());
@@ -76,7 +72,7 @@ impl Reader {
 /// The log file of a chat directory.
 pub struct Log {
     path: PathBuf,
-    lock: Mutex<()>,
+    next_purge: AtomicU64,
     failures: std::sync::atomic::AtomicU64,
     purging: std::sync::atomic::AtomicBool,
     /// Bytes the last purge copied while holding the append lock (a test reads it).
@@ -85,11 +81,11 @@ pub struct Log {
 
 impl Log {
     pub fn path(dir: &Path) -> PathBuf {
-        dir.join("message-log.jsonl")
+        message_log::path(dir)
     }
 
     pub fn open(dir: &Path) -> Log {
-        Log { path: Self::path(dir), lock: Mutex::new(()), failures: std::sync::atomic::AtomicU64::new(0), purging: Default::default(), locked_tail: Default::default() }
+        Log { path: Self::path(dir), next_purge: Default::default(), failures: std::sync::atomic::AtomicU64::new(0), purging: Default::default(), locked_tail: Default::default() }
     }
 
     /// How many appends failed since this log was opened.
@@ -99,155 +95,137 @@ impl Log {
 
     /// Appends one record. Returns whether it was written; a failure is counted, never raised.
     pub fn record(&self, now: u64, direction: Direction, chat: &str, sender: &str, text: &str) -> bool {
-        let text: String = text.chars().take(TEXT_MAX).collect();
-        let line = json!({ "t": now, "dir": direction.word(), "chat": chat, "sender": sender, "text": text }).to_string();
-        let written = self.append(&line).is_ok();
+        let written = chat.len() <= message_log::ID_BYTES && sender.len() <= message_log::ID_BYTES && {
+            let text: String = text.chars().take(TEXT_MAX).collect();
+            let line = json!({ "t": now, "dir": direction.word(), "chat": chat, "sender": sender, "text": text }).to_string();
+            self.append(&line).is_ok()
+        };
         if !written {
-            self.failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.failures.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_add(1))).ok();
         }
         written
     }
 
-    fn append(&self, line: &str) -> std::io::Result<()> {
-        let _guard = self.lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(parent) = self.path.parent().filter(|parent| !parent.exists()) {
-            crate::store::private_dir(parent)?;
-        }
-        let mut options = std::fs::OpenOptions::new();
-        options.append(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&self.path)?;
-        file.write_all(format!("{line}\n").as_bytes())
+    fn dir(&self) -> &Path {
+        self.path.parent().expect("log is in a chat directory")
     }
 
-    /// The records of the last 30 days, oldest first, streamed line by line (the file is never held
-    /// whole). A line that is not a record is skipped. The Admin UI route reads pages from the same
-    /// file (`ragon-web-server`'s `admin::message_log`).
-    pub fn read(&self, _reader: &Reader, now: u64) -> Vec<Record> {
-        let Ok(file) = std::fs::File::open(&self.path) else { return Vec::new() };
-        let mut out = Vec::new();
-        for line in BufReader::new(file).lines() {
-            let Ok(line) = line else { break };
-            if let Some(record) = parse(&line).filter(|record| !expired(record.time, now)) {
-                out.push(record);
+    fn append(&self, line: &str) -> io::Result<()> {
+        let dir = match LogDir::open(self.dir()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+                // The chat root's parent is the configured application home.
+                match builder.create(self.dir()) {
+                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                    _ => LogDir::open(self.dir())?,
+                }
             }
-        }
-        out
+            result => result?,
+        };
+        let _writer = dir.writer()?;
+        dir.append()?.write_all(format!("{line}\n").as_bytes())
     }
 
-    /// Removes every record older than 30 days; returns how many went.
-    ///
-    /// The retained records are streamed to a private (0600) temporary file next to the log with the
-    /// append lock NOT held, so a message arriving during a large purge is written at once; only the
-    /// last step (copying what was appended meanwhile, then the rename) takes the lock, and it is
-    /// short. Nothing is lost: when any step fails the temporary file is removed, the log is left
-    /// as it was and `read` still hides the expired.
-    pub fn purge(&self, now: u64) -> std::io::Result<usize> {
+    /// Convenience reader for small logs. Use the paginated admin route for larger logs.
+    /// A read error or a result above five pages returns no partial history.
+    pub fn read(&self, _reader: &Reader, now: u64) -> Vec<Record> {
+        let mut records = Vec::new();
+        let mut offset = 0;
+        for _ in 0..5 {
+            let Ok((page, next)) = message_log::records(self.dir(), now, offset, message_log::MAX_PAGE) else { break };
+            records.extend(page);
+            let Some(next) = next else { return records };
+            offset = next;
+        }
+        Vec::new()
+    }
+
+    /// Stream a snapshot to a private sibling, then replace the live log atomically.
+    pub fn purge(&self, now: u64) -> io::Result<usize> {
         self.purge_with(now, || {})
     }
 
-    /// [`Log::purge`] with `between` called after the copy and before the lock is taken (a test
-    /// appends there).
-    fn purge_with(&self, now: u64, mut between: impl FnMut()) -> std::io::Result<usize> {
-        let file = match std::fs::File::open(&self.path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(err) => return Err(err),
-        };
-        // Only whole lines up to this length are copied in the first pass; the rest is the tail.
-        let copied_to = file.metadata()?.len();
-        let temp = self.path.with_extension("jsonl.purge");
-        let _ = std::fs::remove_file(&temp);
-        let result = self.rewrite(file, copied_to, &temp, now, between);
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        result
+    fn purge_with(&self, now: u64, between: impl FnMut()) -> io::Result<usize> {
+        self.purge_with_sync(now, between, File::sync_all)
     }
 
-    fn rewrite(&self, file: std::fs::File, copied_to: u64, temp: &Path, now: u64, mut between: impl FnMut()) -> std::io::Result<usize> {
-        let mut out = {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            std::io::BufWriter::new(options.open(temp)?)
+    fn purge_with_sync(&self, now: u64, mut between: impl FnMut(), mut sync: impl FnMut(&File) -> io::Result<()>) -> io::Result<usize> {
+        let dir = match LogDir::open(self.dir()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            result => result?,
         };
-        let mut reader = BufReader::new(file.take(copied_to));
-        let (mut dropped, mut position) = (0usize, 0u64);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let read = reader.read_line(&mut line)?;
-            if read == 0 {
-                break;
+        let purge = dir.purge_lock()?;
+        let mut stage = purge.stage()?;
+        let (mut source, snapshot) = {
+            let _writer = dir.writer()?;
+            let file = match dir.read() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+                result => result?,
+            };
+            let size = file.metadata()?.len();
+            (file, size)
+        };
+        let mut reader = BufReader::new(Read::by_ref(&mut source).take(snapshot));
+        let mut dropped = 0usize;
+        {
+            let mut out = io::BufWriter::new(&stage.file);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let count = Read::by_ref(&mut reader).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut line)?;
+                if count == 0 { break; }
+                if count > MAX_LINE && !line.ends_with(b"\n") {
+                    reader.skip_until(b'\n')?;
+                }
+                if count <= MAX_LINE && line.ends_with(b"\n") && Record::retained(&line, now).is_some() {
+                    out.write_all(&line)?;
+                } else {
+                    dropped = dropped.saturating_add(1);
+                }
             }
-            if !line.ends_with('\n') {
-                // A write that was still going when the copy began: it belongs to the tail.
-                break;
-            }
-            position += read as u64;
-            // An unreadable line has no time to keep it by: it goes with the expired.
-            match parse(line.trim_end_matches('\n')) {
-                Some(record) if !expired(record.time, now) => out.write_all(line.as_bytes())?,
-                _ => dropped += 1,
-            }
+            out.flush()?;
         }
-        out.flush()?;
-        if dropped == 0 {
-            // Nothing to remove: the log stays as it is.
-            drop(out);
-            std::fs::remove_file(temp)?;
-            return Ok(0);
-        }
+        if dropped == 0 { return Ok(0); }
         between();
-        // The tail (what was appended since the copy began) is copied in rounds WITHOUT the append
-        // lock, whole lines only, until what is left is small; the flush to disk happens here too.
-        let mut source = std::fs::File::open(&self.path)?;
+        let mut position = snapshot;
         for _ in 0..TAIL_ROUNDS {
             let end = source.metadata()?.len();
-            if end.saturating_sub(position) <= LOCKED_TAIL_MAX {
-                break;
-            }
-            position += copy_whole_lines(&mut source, position, end, &mut out)?;
+            copy_tail(&mut source, &mut stage.file, position, end)?;
+            position = end;
+            sync(&stage.file)?;
+            between();
+            let _writer = dir.writer()?;
+            let end = source.metadata()?.len();
+            let tail = end.checked_sub(position).ok_or_else(|| io::Error::other("log truncated"))?;
+            if tail > LOCKED_TAIL_MAX { continue; }
+            copy_tail(&mut source, &mut stage.file, position, end)?;
+            self.locked_tail.store(tail, Ordering::Relaxed);
+            // These last bytes have the same durability as ordinary appends. Sync the open
+            // descriptor after releasing the writer, including when a new message arrives.
+            stage.publish(&source)?;
+            drop(_writer);
+            sync(&stage.file)?;
+            return Ok(dropped);
         }
-        out.flush()?;
-        out.get_ref().sync_all()?;
-        between();
-        // Only the last few lines are copied under the lock, then the rename: appends wait for that
-        // bounded step alone, never for the bulk copy or the flush.
-        let _guard = self.lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        source.seek(SeekFrom::Start(position))?;
-        let locked = std::io::copy(&mut source, &mut out)?;
-        self.locked_tail.store(locked, std::sync::atomic::Ordering::Relaxed);
-        out.flush()?;
-        let file = out.into_inner().map_err(|err| err.into_error())?;
-        if locked > 0 {
-            file.sync_data()?;
-        }
-        std::fs::rename(temp, &self.path)?;
-        Ok(dropped)
+        Err(io::Error::new(io::ErrorKind::WouldBlock, "busy message log"))
     }
 
     /// Runs [`Log::purge`] on a thread of its own, so the message loop never waits for it. Returns
     /// `None` when a purge is already running (the next tick tries again) or no thread could be
     /// made; a failed purge is reported once without content.
     pub fn purge_in_background(self: &std::sync::Arc<Self>, now: u64) -> Option<std::thread::JoinHandle<()>> {
-        if self.purging.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        if now < self.next_purge.load(Ordering::Acquire) || self.purging.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
         let log = std::sync::Arc::clone(self);
         let spawned = std::thread::Builder::new().name("msglog-purge".into()).spawn(move || {
-            if log.purge(now).is_err() {
+            let delay = if log.purge(now).is_err() {
                 eprintln!("ragon chat: the message log could not be purged; expired records stay hidden");
-            }
+                60
+            } else { PURGE_EVERY_SECS };
+            log.next_purge.store(now.saturating_add(delay), Ordering::Release);
             log.purging.store(false, std::sync::atomic::Ordering::Release);
         });
         match spawned {
@@ -260,35 +238,13 @@ impl Log {
     }
 }
 
-/// Copies the whole lines of `source` between `from` and `upto` to `out` and returns the bytes
-/// copied; a line still being written (no newline yet) is left for the next round.
-fn copy_whole_lines(source: &mut std::fs::File, from: u64, upto: u64, out: &mut impl Write) -> std::io::Result<u64> {
+fn copy_tail(source: &mut File, out: &mut File, from: u64, end: u64) -> io::Result<()> {
+    let count = end.checked_sub(from).ok_or_else(|| io::Error::other("log truncated"))?;
     source.seek(SeekFrom::Start(from))?;
-    let mut reader = BufReader::new(Read::by_ref(source).take(upto.saturating_sub(from)));
-    let (mut copied, mut line) = (0u64, Vec::new());
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 || line.last() != Some(&b'\n') {
-            return Ok(copied);
-        }
-        out.write_all(&line)?;
-        copied += line.len() as u64;
+    if io::copy(&mut source.take(count), out)? != count {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "log truncated"));
     }
-}
-
-fn expired(time: u64, now: u64) -> bool {
-    now.saturating_sub(time) > KEEP_SECS
-}
-
-fn parse(line: &str) -> Option<Record> {
-    let value: Value = serde_json::from_str(line).ok()?;
-    Some(Record {
-        time: value.get("t")?.as_u64()?,
-        direction: value.get("dir")?.as_str()?.to_string(),
-        chat: value.get("chat")?.as_str()?.to_string(),
-        sender: value.get("sender")?.as_str()?.to_string(),
-        text: value.get("text")?.as_str()?.to_string(),
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -298,8 +254,12 @@ mod tests {
     fn dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-msglog-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::private_dir(&dir).unwrap();
         dir
+    }
+
+    fn writer_free(dir: &Path) -> bool {
+        File::options().write(true).open(dir.join("message-log.writer.lock")).unwrap().try_lock().is_ok()
     }
 
     const DAY: u64 = 24 * 3600;
@@ -366,7 +326,7 @@ mod tests {
         assert_eq!(records[0].text.chars().count(), TEXT_MAX);
         let blocker = d.join("blocker");
         std::fs::write(&blocker, "x").unwrap();
-        let broken = Log { path: blocker.join("log"), lock: Mutex::new(()), failures: Default::default(), purging: Default::default(), locked_tail: Default::default() };
+        let broken = Log { path: blocker.join("log"), next_purge: Default::default(), failures: Default::default(), purging: Default::default(), locked_tail: Default::default() };
         assert!(!broken.record(1, Direction::In, "wechat:a", "a", "x"));
         assert_eq!(broken.failures(), 1);
     }
@@ -387,7 +347,7 @@ mod tests {
         let appended = std::cell::Cell::new(false);
         let dropped = log
             .purge_with(now, || {
-                assert!(log.lock.try_lock().is_ok(), "the append lock is not held during the copy");
+                assert!(writer_free(&d), "the append lock is not held during the copy");
                 if !appended.replace(true) {
                     assert!(log.record(now, Direction::Out, "wechat:u", "ragon", "during"));
                 }
@@ -413,7 +373,7 @@ mod tests {
         let dropped = log
             .purge_with(now, || {
                 // Every call: the append lock is free (a message is written at once).
-                assert!(log.lock.try_lock().is_ok(), "the append lock is not held in a purge's unlocked phases");
+                assert!(writer_free(&d), "the append lock is not held in a purge's unlocked phases");
                 calls.set(calls.get() + 1);
                 if calls.get() == 1 {
                     // About 150 KB arrives while the first copy is done: far above the locked limit.
@@ -439,12 +399,146 @@ mod tests {
     }
 
     #[test]
+    fn kw6_a_sustained_tail_at_finalization_defers_without_losing_an_append() {
+        let d = dir("sustained");
+        let log = Log::open(&d);
+        let other_writer = Log::open(&d);
+        assert!(log.record(1, Direction::In, "wechat:u", "u", "expired"));
+        let now = KEEP_SECS + 2;
+        let mut writes = 0;
+        let result = log.purge_with(now, || {
+            for _ in 0..10 {
+                assert!(other_writer.record(now, Direction::In, "wechat:u", "u", &"x".repeat(TEXT_MAX)));
+                writes += 1;
+            }
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(log.locked_tail.load(Ordering::Relaxed), 0);
+        let before = std::fs::read_to_string(Log::path(&d)).unwrap();
+        assert_eq!(before.lines().count(), writes + 1);
+        assert!(before.contains("expired"));
+        assert_eq!(log.purge(now).unwrap(), 1);
+        let after = std::fs::read_to_string(Log::path(&d)).unwrap();
+        assert_eq!(after, before.split_once('\n').unwrap().1);
+    }
+
+    #[test]
+    fn kw6_an_independent_writer_can_append_during_every_disk_sync() {
+        let d = dir("sync");
+        let log = Log::open(&d);
+        assert!(log.record(1, Direction::In, "wechat:u", "u", "expired"));
+        let now = KEEP_SECS + 2;
+        let mut syncs = 0;
+        log.purge_with_sync(now, || {}, |file| {
+            assert!(writer_free(&d), "writer held during disk sync");
+            assert!(Log::open(&d).record(now, Direction::In, "wechat:u", "u", "during sync"));
+            syncs += 1;
+            file.sync_all()
+        }).unwrap();
+        assert_eq!(syncs, 2);
+        let kept = std::fs::read_to_string(Log::path(&d)).unwrap();
+        assert_eq!(kept.lines().count(), 2);
+        assert!(!kept.contains("expired"));
+    }
+
+    #[test]
+    fn kw6_oversized_identifiers_are_refused_without_writing() {
+        let d = dir("ids");
+        let log = Log::open(&d);
+        let huge = "x".repeat(1025);
+        for (chat, sender) in [("wechat:u", huge.as_str()), (huge.as_str(), "u")] {
+            assert!(!log.record(1, Direction::In, chat, sender, "ignored"));
+        }
+        assert!(!Log::path(&d).exists());
+        assert_eq!(log.failures(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kw6_links_never_redirect_the_writer_reader_or_purge() {
+        use std::os::unix::fs::symlink;
+        let d = dir("links");
+        let target = dir("target");
+        let target_log = Log::open(&target);
+        assert!(target_log.record(1, Direction::In, "wechat:u", "u", "private"));
+        let sentinel = std::fs::read(Log::path(&target)).unwrap();
+        symlink(Log::path(&target), Log::path(&d)).unwrap();
+        symlink(&target, d.join("linked-dir")).unwrap();
+        for path in [d.clone(), d.join("linked-dir")] {
+            let log = Log::open(&path);
+            assert!(!log.record(1, Direction::In, "wechat:u", "u", "refused"));
+            assert!(message_log::page(&path, 1, 0, 10).is_err());
+            assert!(log.purge(KEEP_SECS + 2).is_err());
+            assert_eq!(std::fs::read(Log::path(&target)).unwrap(), sentinel);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kw6_unsafe_files_and_writable_directories_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("unsafe");
+        let log = Log::open(&d);
+        assert!(log.record(1, Direction::In, "wechat:u", "u", "original"));
+        let path = Log::path(&d);
+        let before = std::fs::read(&path).unwrap();
+        for case in ["hard-link", "file-mode", "directory-mode"] {
+            match case {
+                "hard-link" => std::fs::hard_link(&path, d.join("alias")).unwrap(),
+                "file-mode" => std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap(),
+                _ => std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o777)).unwrap(),
+            }
+            assert!(!log.record(2, Direction::In, "wechat:u", "u", "refused"));
+            assert!(message_log::page(&d, 2, 0, 10).is_err());
+            assert!(log.purge(KEEP_SECS + 2).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            if case == "hard-link" { std::fs::remove_file(d.join("alias")).unwrap(); }
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+
+    #[test]
+    fn kw6_a_failed_background_purge_retries_before_the_next_daily_run() {
+        let d = dir("retry");
+        let log = std::sync::Arc::new(Log::open(&d));
+        assert!(log.record(1, Direction::In, "wechat:u", "u", "expired"));
+        let now = KEEP_SECS + 2;
+        let dir = LogDir::open(&d).unwrap();
+        let other = dir.purge_lock().unwrap();
+        log.purge_in_background(now).unwrap().join().unwrap();
+        assert!(log.purge_in_background(now + 59).is_none());
+        drop(other);
+        log.purge_in_background(now + 60).unwrap().join().unwrap();
+        assert!(std::fs::read(Log::path(&d)).unwrap().is_empty());
+        assert!(log.purge_in_background(now + 120).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kw6_rotation_preserves_a_replaced_destination() {
+        let d = dir("replace");
+        let log = Log::open(&d);
+        assert!(log.record(1, Direction::In, "wechat:u", "u", "old"));
+        let mut moved = false;
+        let result = log.purge_with(KEEP_SECS + 2, || {
+            if !moved {
+                std::fs::rename(Log::path(&d), d.join("original")).unwrap();
+                assert!(log.record(2, Direction::In, "wechat:u", "u", "replacement"));
+                moved = true;
+            }
+        });
+        assert!(result.is_err());
+        assert!(std::fs::read_to_string(Log::path(&d)).unwrap().contains("replacement"));
+    }
+
+    #[test]
     fn kw6_a_purge_with_nothing_expired_leaves_the_log_and_takes_no_lock() {
         let d = dir("nothing");
         let log = Log::open(&d);
         log.record(100, Direction::In, "wechat:u", "u", "fresh");
         let before = std::fs::read(Log::path(&d)).unwrap();
-        assert_eq!(log.purge_with(200, || assert!(log.lock.try_lock().is_ok())).unwrap(), 0);
+        assert_eq!(log.purge_with(200, || assert!(writer_free(&d))).unwrap(), 0);
         assert_eq!(std::fs::read(Log::path(&d)).unwrap(), before);
         assert_eq!(log.locked_tail.load(std::sync::atomic::Ordering::Relaxed), 0);
         assert!(!d.join("message-log.jsonl.purge").exists());
@@ -460,20 +554,43 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::cell::Cell::new(0);
-            log.purge_with(now, || mode.set(std::fs::metadata(d.join("message-log.jsonl.purge")).unwrap().permissions().mode() & 0o777)).unwrap();
+            log.purge_with(now, || {
+                let stage = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path())
+                    .find(|p| p.extension().is_some_and(|ext| ext == "purge")).unwrap();
+                mode.set(stage.metadata().unwrap().permissions().mode() & 0o777);
+            }).unwrap();
             assert_eq!(mode.get(), 0o600);
         }
-        // A purge that cannot finish (the temporary name is a directory) changes nothing.
         let d2 = dir("temp-fail");
         let log2 = Log::open(&d2);
         log2.record(1, Direction::In, "wechat:a", "a", "old");
         log2.record(now, Direction::In, "wechat:a", "a", "new");
-        std::fs::create_dir(d2.join("message-log.jsonl.purge")).unwrap();
-        let _ = std::fs::remove_dir(d2.join("message-log.jsonl.purge"));
-        std::fs::create_dir_all(d2.join("message-log.jsonl.purge").join("x")).unwrap();
+        let dir = LogDir::open(&d2).unwrap();
+        let _first_purge = dir.purge_lock().unwrap();
         assert!(log2.purge(now).is_err());
         let text = std::fs::read_to_string(Log::path(&d2)).unwrap();
         assert!(text.contains("old") && text.contains("new"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kw6_an_interrupted_purge_is_recovered_but_a_staging_link_is_refused() {
+        use std::os::unix::fs::{OpenOptionsExt, symlink};
+        let d = dir("interrupted");
+        let log = Log::open(&d);
+        assert!(log.record(1, Direction::In, "wechat:u", "u", "expired"));
+        let stage = d.join("message-log.jsonl.purge");
+        let target = d.join("elsewhere");
+        std::fs::write(&target, b"sentinel").unwrap();
+        symlink(&target, &stage).unwrap();
+        assert!(log.purge(KEEP_SECS + 2).is_err());
+        assert!(stage.is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"sentinel");
+        std::fs::remove_file(&stage).unwrap();
+        File::options().create_new(true).write(true).mode(0o600).open(&stage).unwrap().write_all(b"old staging data").unwrap();
+        assert_eq!(log.purge(KEEP_SECS + 2).unwrap(), 1);
+        assert!(!stage.exists());
+        assert!(std::fs::read(Log::path(&d)).unwrap().is_empty());
     }
 
     #[test]
