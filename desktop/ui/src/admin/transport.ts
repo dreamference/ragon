@@ -69,6 +69,7 @@ export async function webSession(): Promise<Session | null> {
 
 export type Inputs = Record<string, string | boolean | number | File | string[] | Record<string, number | boolean>>;
 export interface NodeInfo {
+  publicCertificateWarning?: string;
   id: string;
   name: string;
   state: "online" | "offline" | "unknown";
