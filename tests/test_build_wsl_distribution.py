@@ -77,7 +77,8 @@ def test_two_builds_are_byte_identical_whatever_the_file_times_and_directory(tmp
     with tarfile.open(fileobj=io.BytesIO(t1)) as tf:
         names = tf.getnames()
         assert names == sorted(names)
-        assert {m.uid for m in tf} == {0} and {m.mtime for m in tf} == {1796601600}
+        assert all(m.uid == (1000 if m.name in NAMES else 0) for m in tf)
+        assert {m.mtime for m in tf} == {1796601600}
         assert "opt/ragon/debs/docker.deb" in names
         lines = tf.extractfile("usr/share/ragon/images.lock").read().decode().splitlines()
         assert [x.split()[0] for x in lines] == ["forge", "image_search", "search", "speech"]
@@ -206,3 +207,114 @@ def test_the_workflow_is_manual_hosted_pinned_and_compares_two_builds():
     assert "ubuntu-24.04-arm" in text and text.count("cmp ") >= 2
     for use in re.findall(r"uses: (\S+)", text):
         assert re.search(r"@[0-9a-f]{40}$", use), use
+
+
+# --- red-team pass 2 fixes (D10, D11) ---------------------------------------------------------
+def test_d10_dot_files_in_the_base_keep_their_dot(tmp_path):
+    d, lock = _inputs(
+        tmp_path, "dots", ["./.dockerenv", "./.config/x", "./etc/os-release", "././y"], 1, 0
+    )
+    bwd.pack(lock, "amd64", d, tmp_path / "o")
+    with tarfile.open(tmp_path / "o" / "ragon-wsl-amd64.tar.gz") as tf:
+        names = [m.name for m in tf.getmembers()]
+    assert ".dockerenv" in names and ".config/x" in names and "y" in names, names
+    assert "dockerenv" not in names and "config/x" not in names
+
+
+@pytest.mark.parametrize("suffix", ["\n", "\r\n", " ", "\t"])
+def test_d11_a_digest_with_trailing_whitespace_is_refused(tmp_path, suffix):
+    d, lock = _inputs(tmp_path, "nl", NAMES, 1, 0)
+    lock["images"]["search"] = "a/b@sha256:" + "a" * 64 + suffix
+    with pytest.raises(bwd.Refused):
+        bwd.pack(lock, "amd64", d, tmp_path / "o")
+    assert not (tmp_path / "o").exists()
+
+
+def test_d11_a_base_hash_with_a_trailing_newline_is_refused(tmp_path):
+    d, lock = _inputs(tmp_path, "nl2", NAMES, 1, 0)
+    lock["arches"]["amd64"]["base"]["sha256"] += "\n"
+    with pytest.raises(bwd.Refused):
+        bwd.pack(lock, "amd64", d, tmp_path / "o")
+
+
+def test_service_and_setgid_group_ownership_survives_pack(tmp_path):
+    d, lock = _inputs(tmp_path, "pins", NAMES, 1, 0)
+    base = d / "base.tar.gz"
+    with tarfile.open(base, "w:gz") as tf:
+        for name, kind, uid, gid, mode in [
+            ("var/service", tarfile.DIRTYPE, 71, 72, 0o750),
+            ("bin/helper", tarfile.REGTYPE, 0, 72, 0o2755),
+        ]:
+            ti = tarfile.TarInfo(name)
+            ti.type, ti.uid, ti.gid, ti.mode = kind, uid, gid, mode
+            tf.addfile(ti)
+    lock["arches"]["amd64"]["base"]["sha256"] = hashlib.sha256(base.read_bytes()).hexdigest()
+    manifest = bwd.pack(lock, "amd64", d, tmp_path / "out")
+    with tarfile.open(tmp_path / "out" / manifest["file"]) as tf:
+        assert (tf.getmember("var/service").uid, tf.getmember("var/service").gid) == (71, 72)
+        assert (tf.getmember("bin/helper").gid, tf.getmember("bin/helper").mode) == (72, 0o2755)
+
+
+@pytest.mark.parametrize(
+    "names", [["/etc/a"], ["./../a"], ["./.config", ".config"], ["x", "x/y"], [bwd.IMAGES_LOCK]]
+)
+def test_unsafe_or_colliding_base_is_refused_before_output(tmp_path, names):
+    d, lock = _inputs(tmp_path, "pins", names, 1, 0)
+    with pytest.raises(bwd.Refused):
+        bwd.pack(lock, "amd64", d, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("missing", ["forge", "image_search", "search", "speech"])
+def test_missing_role_refused_before_plan_fetch_or_pack(tmp_path, missing):
+    d, lock = _inputs(tmp_path, "pins", NAMES, 1, 0)
+    del lock["images"][missing]
+    for operation in (
+        lambda: bwd.plan(lock, "amd64"),
+        lambda: bwd.fetch(lock, "amd64", tmp_path / "fetch"),
+        lambda: bwd.pack(lock, "amd64", d, tmp_path / "out"),
+    ):
+        with pytest.raises(bwd.Refused, match="roles"):
+            operation()
+    assert not (tmp_path / "fetch").exists() and not (tmp_path / "out").exists()
+
+
+def test_fetch_refuses_oversized_stream_without_replacing_prior_input(tmp_path, monkeypatch):
+    d, lock = _inputs(tmp_path, "src", NAMES, 1, 0)
+    for pin in [lock["arches"]["amd64"]["base"], *lock["arches"]["amd64"]["debs"]]:
+        pin["url"] = (d / pin["file"]).as_uri()
+    dst = tmp_path / "got"
+    dst.mkdir()
+    prior = dst / "base.tar.gz"
+    prior.write_bytes(b"prior")
+    monkeypatch.setattr(bwd, "MAX_INPUT_BYTES", 8, raising=False)
+    with pytest.raises(bwd.Refused, match="limit"):
+        bwd.fetch(lock, "amd64", dst)
+    assert prior.read_bytes() == b"prior"
+    assert list(dst.iterdir()) == [prior]
+
+
+def test_snapshot_is_the_verified_input_even_if_its_source_changes(tmp_path, monkeypatch):
+    d, lock = _inputs(tmp_path, "pins", NAMES, 1, 0)
+    unpack = bwd._plain_base
+
+    def change_source_then_unpack(snapshot, output):
+        (d / "docker.deb").write_bytes(b"replacement")
+        unpack(snapshot, output)
+
+    monkeypatch.setattr(bwd, "_plain_base", change_source_then_unpack)
+    result = bwd.pack(lock, "amd64", d, tmp_path / "out")
+    with tarfile.open(tmp_path / "out" / result["file"]) as tf:
+        assert tf.extractfile(f"{bwd.DEBS_DIR}/docker.deb").read() == b"deb-bytes"
+
+
+def test_output_replaces_symlink_without_modifying_its_target(tmp_path):
+    d, lock = _inputs(tmp_path, "pins", NAMES, 1, 0)
+    out = tmp_path / "out"
+    out.mkdir()
+    target = tmp_path / "kept"
+    target.write_bytes(b"keep")
+    (out / "ragon-wsl-amd64.tar.gz").symlink_to(target)
+    result = bwd.pack(lock, "amd64", d, out)
+    assert target.read_bytes() == b"keep"
+    assert not (out / result["file"]).is_symlink()
