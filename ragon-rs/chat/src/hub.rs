@@ -615,7 +615,7 @@ pub struct Hub {
     limiter: crate::grouplog::Limiter,
     /// Seconds since the epoch; a test replaces it (GR-14's 30 days).
     clock: Box<dyn Fn() -> u64 + Send>,
-    last_purge: u64,
+    retention: crate::grouplog::Retention,
     /// The names the user's own attachments were saved under, per thread: never offered back.
     uploaded: HashMap<String, HashSet<String>>,
     /// Pending approvals by their nonce.
@@ -708,7 +708,7 @@ impl Hub {
             group_queue: HashMap::new(),
             limiter: crate::grouplog::Limiter::default(),
             clock: Box::new(crate::store::now_secs),
-            last_purge: 0,
+            retention: crate::grouplog::Retention::default(),
             approvals: HashMap::new(),
             next_approval: 0,
             uploaded: HashMap::new(),
@@ -955,7 +955,7 @@ impl Hub {
         let text = crate::grouplog::cut_for_model(adapter_of(chat), text);
         let text = text.as_str();
         let now = (self.clock)();
-        self.purge_if_due(now);
+        self.retention.tick(&self.config.dir, now);
         // Only tagged messages are logged (GR-14), with the sender's id and role.
         let role = self.group_role(chat, sender);
         // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
@@ -1027,13 +1027,6 @@ impl Hub {
         }
     }
 
-    /// The daily job that removes log lines older than 30 days (GR-14).
-    fn purge_if_due(&mut self, now: u64) {
-        if now.saturating_sub(self.last_purge) >= crate::grouplog::PURGE_EVERY_SECS {
-            self.last_purge = now;
-            crate::grouplog::purge(&self.config.dir, now);
-        }
-    }
 
     /// The group's one thread, on the node's own link (a group has no binding), named for the group.
     async fn ensure_group_thread(&mut self, chat: &str, name: &str) -> Result<String, String> {
@@ -2613,7 +2606,7 @@ impl Hub {
     pub fn on_tick(&mut self) {
         let now = Instant::now();
         let at = (self.clock)();
-        self.purge_if_due(at);
+        self.retention.tick(&self.config.dir, at);
         self.limiter.sweep(at);
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {

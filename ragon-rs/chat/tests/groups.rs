@@ -419,6 +419,12 @@ async fn the_log_holds_tagged_messages_and_answers_only_and_ages_out_after_thirt
     // Thirty-one days on, the next tagged message runs the daily job and the old lines are gone.
     rig.clock.fetch_add(31 * 24 * 3600, Ordering::SeqCst);
     rig.say("42", true, "back again").await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while std::fs::read_to_string(rig.dir.join("group-log.jsonl")).unwrap().contains("what is up") {
+            rig.hub.on_tick();
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
     let after = std::fs::read_to_string(rig.dir.join("group-log.jsonl")).unwrap();
     assert!(!after.contains("what is up") && !after.contains("all quiet") && !after.contains("stranger asks"));
     assert!(after.contains("back again"));

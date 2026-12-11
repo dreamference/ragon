@@ -8,7 +8,8 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::io::Write;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use serde_json::Value;
@@ -59,7 +60,9 @@ fn within(window: &mut VecDeque<u64>, now: u64) {
 impl Limiter {
     /// Counts one answers-only turn of `sender` in `chat` at `now`; a refused turn is not counted.
     pub fn admit(&mut self, chat: &str, sender: &str, now: u64) -> Admit {
+        if chat.len() > 256 || sender.len() > 256 { return Admit::No { tell: false }; }
         let user_key = format!("{}\u{1f}{sender}", crate::hub::adapter_of(chat));
+        if (!self.users.contains_key(&user_key) && self.users.len() >= 4096) || (!self.groups.contains_key(chat) && self.groups.len() >= 4096) { return Admit::No { tell: false }; }
         within(self.users.entry(user_key.clone()).or_default(), now);
         within(self.groups.entry(chat.to_string()).or_default(), now);
         if self.users[&user_key].len() >= USER_PER_HOUR || self.groups[chat].len() >= GROUP_PER_HOUR {
@@ -120,62 +123,172 @@ pub enum Way {
     Out,
 }
 
-fn append(dir: &Path, name: &str, line: &Value) {
-    let _ = std::fs::create_dir_all(dir);
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    if let Ok(mut file) = options.open(dir.join(name)) {
-        let _ = writeln!(file, "{line}");
+const RECORD_LIMIT: usize = 64 * 1024;
+const PAGE_RECORDS: usize = 32;
+const MAX_SCANNED: usize = 256;
+const MESSAGE_LOG: &str = "group-log.jsonl";
+const ADMIN_LOG: &str = "group-admin.log";
+
+fn invalid_log() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid or oversized group log record")
+}
+
+fn append(dir: &Path, name: &str, line: &Value) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(line)?;
+    bytes.push(b'\n');
+    if bytes.len() > RECORD_LIMIT { return Err(invalid_log()); }
+    crate::groups::Groups::locked(dir, |_| {
+        let mut file = crate::groups::private_file(&dir.join(name), OpenOptions::new().create(true).append(true))?;
+        file.write_all(&bytes)
+    })
+}
+
+/// Records a tagged message or answer, within the same limits used by the reader.
+pub fn record(dir: &Path, now: u64, chat: &str, sender: &str, role: &str, way: Way, text: &str) {
+    if chat.len() > 256 || sender.len() > 256 || role.len() > 64 || text.len() > 32_000 { return; }
+    let way = if way == Way::In { "in" } else { "out" };
+    if let Err(e) = append(dir, MESSAGE_LOG, &json!({ "at": now, "chat": chat, "sender": sender, "role": role, "way": way, "text": text })) {
+        eprintln!("ragon chat: could not record group message: {e}");
     }
 }
 
-/// Records a tagged message or an answer (GR-14): time, group, sender id and role, text. Never call
-/// it for an untagged message.
-pub fn record(dir: &Path, now: u64, chat: &str, sender: &str, role: &str, way: Way, text: &str) {
-    let way = if way == Way::In { "in" } else { "out" };
-    append(dir, "group-log.jsonl", &json!({ "at": now, "chat": chat, "sender": sender, "role": role, "way": way, "text": text }));
-}
-
-/// A refusal in a group (GR-15): one line in `group-admin.log`, ids and a kind, never text.
+/// Records refusal metadata, without message text.
 pub fn refusal(dir: &Path, now: u64, chat: &str, sender: &str, kind: &str) {
-    append(dir, "group-admin.log", &json!({ "at": now, "change": "refusal", "kind": kind, "chat": chat, "user": sender }));
+    if chat.len() > 256 || sender.len() > 256 || kind.len() > 128 { return; }
+    if let Err(e) = append(dir, ADMIN_LOG, &json!({ "at": now, "change": "refusal", "kind": kind, "chat": chat, "user": sender })) {
+        eprintln!("ragon chat: could not record group refusal: {e}");
+    }
 }
 
-fn lines(dir: &Path, name: &str, chat: &str) -> Vec<Value> {
-    let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
-    text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|v| v["chat"] == chat).collect()
+fn open_log(dir: &Path, name: &str) -> io::Result<Option<File>> {
+    match crate::groups::private_file(&dir.join(name), OpenOptions::new().read(true)) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
-/// What the Admin UI shows for one group: role changes and refusals, oldest first (GR-15).
+fn read_record(reader: &mut BufReader<File>, bytes: &mut Vec<u8>) -> io::Result<Option<Value>> {
+    bytes.clear();
+    let count = reader.take((RECORD_LIMIT + 1) as u64).read_until(b'\n', bytes)?;
+    if count == 0 { return Ok(None); }
+    if count > RECORD_LIMIT || bytes.last() != Some(&b'\n') { return Err(invalid_log()); }
+    Ok(Some(serde_json::from_slice(bytes)?))
+}
+
+/// A bounded page and the byte offset for the next call.
+#[derive(Debug, Default)]
+pub struct Page {
+    pub entries: Vec<Value>,
+    pub next: Option<u64>,
+}
+
+fn page(dir: &Path, name: &str, chat: &str, offset: u64) -> io::Result<Page> {
+    let Some(file) = open_log(dir, name)? else { return Ok(Page::default()) };
+    let end = file.metadata()?.len();
+    if offset > end { return Err(invalid_log()); }
+    let mut reader = BufReader::new(file);
+    if offset > 0 {
+        reader.seek(SeekFrom::Start(offset - 1))?;
+        let mut last = [0];
+        reader.read_exact(&mut last)?;
+        if last != [b'\n'] { return Err(invalid_log()); }
+    }
+    let mut result = Page::default();
+    let mut pos = offset;
+    let mut bytes = Vec::new();
+    for _ in 0..MAX_SCANNED {
+        if pos >= end || result.entries.len() == PAGE_RECORDS { break; }
+        let Some(row) = read_record(&mut reader, &mut bytes)? else { break };
+        pos += bytes.len() as u64;
+        if row["chat"].as_str() == Some(chat) { result.entries.push(row); }
+    }
+    result.next = (pos < end).then_some(pos);
+    Ok(result)
+}
+
+pub fn admin_page(dir: &Path, chat: &str, offset: u64) -> io::Result<Page> { page(dir, ADMIN_LOG, chat, offset) }
+pub fn log_page(dir: &Path, chat: &str, offset: u64) -> io::Result<Page> { page(dir, MESSAGE_LOG, chat, offset) }
+
+/// First page of the group admin history.
 pub fn admin_lines(dir: &Path, chat: &str) -> Vec<Value> {
-    lines(dir, "group-admin.log", chat)
+    admin_page(dir, chat, 0).map(|page| page.entries).unwrap_or_default()
 }
 
-/// The group's message log for the admin, oldest first (GR-14).
+/// First page of the group message history.
 pub fn log_lines(dir: &Path, chat: &str) -> Vec<Value> {
-    lines(dir, "group-log.jsonl", chat)
+    log_page(dir, chat, 0).map(|page| page.entries).unwrap_or_default()
 }
 
-/// Removes the message log's lines older than 30 days; returns how many went.
-pub fn purge(dir: &Path, now: u64) -> usize {
-    let path = dir.join("group-log.jsonl");
-    let Ok(text) = std::fs::read_to_string(&path) else { return 0 };
-    let (mut kept, mut gone) = (String::new(), 0);
-    for line in text.lines() {
-        let at = serde_json::from_str::<Value>(line).ok().and_then(|v| v["at"].as_u64());
-        if at.is_some_and(|at| now.saturating_sub(at) <= RETENTION_SECS) {
-            kept.push_str(line);
-            kept.push('\n');
-        } else {
-            gone += 1;
+/// Rewrites the journal only after every retained record has been copied successfully.
+pub fn purge(dir: &Path, now: u64) -> io::Result<usize> {
+    purge_with(dir, now, |from, to| std::fs::rename(from, to))
+}
+
+fn purge_with(dir: &Path, now: u64, replace: impl FnOnce(&Path, &Path) -> io::Result<()>) -> io::Result<usize> {
+    if open_log(dir, MESSAGE_LOG)?.is_none() { return Ok(0); }
+    crate::groups::Groups::locked(dir, |_| {
+        let Some(source) = open_log(dir, MESSAGE_LOG)? else { return Ok(0) };
+        let mut reader = BufReader::new(source);
+        let tmp = dir.join(format!(".group-log.{}.tmp", ragon_web_server::auth::random_hex(16)));
+        let mut out = crate::groups::private_file(&tmp, OpenOptions::new().create_new(true).write(true))?;
+        let result = (|| {
+            let mut gone = 0usize;
+            let mut bytes = Vec::new();
+            while let Some(row) = read_record(&mut reader, &mut bytes)? {
+                let at = row["at"].as_u64().ok_or_else(invalid_log)?;
+                if now.saturating_sub(at) <= RETENTION_SECS { out.write_all(&bytes)?; } else { gone += 1; }
+            }
+            if gone > 0 {
+                out.sync_all()?;
+                drop(out);
+                drop(reader);
+                replace(&tmp, &dir.join(MESSAGE_LOG))?;
+                #[cfg(unix)]
+                File::open(dir)?.sync_all()?;
+            }
+            Ok(gone)
+        })();
+        if result.as_ref().is_err() || matches!(result, Ok(0)) { let _ = std::fs::remove_file(tmp); }
+        result
+    })
+}
+
+/// Runs at most one retention rewrite; failed attempts are retried after one minute.
+#[derive(Debug, Default)]
+pub struct Retention {
+    next_purge: u64,
+    purge_work: Option<(u64, std::sync::mpsc::Receiver<bool>)>,
+}
+
+impl Retention {
+    pub fn tick(&mut self, dir: &Path, now: u64) {
+        use std::sync::mpsc::TryRecvError;
+        if let Some((started, result)) = &self.purge_work {
+            let delay = match result.try_recv() {
+                Ok(true) => PURGE_EVERY_SECS,
+                Ok(false) | Err(TryRecvError::Disconnected) => 60,
+                Err(TryRecvError::Empty) => return,
+            };
+            self.next_purge = started.saturating_add(delay);
+            self.purge_work = None;
+        }
+        if now < self.next_purge { return; }
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let dir = dir.to_path_buf();
+        let started = std::thread::Builder::new().name("group-retention".into()).spawn(move || {
+            let result = purge(&dir, now);
+            if let Err(e) = &result { eprintln!("ragon chat: group retention failed: {e}"); }
+            let _ = send.send(result.is_ok());
+        });
+        match started {
+            Ok(_) => self.purge_work = Some((now, receive)),
+            Err(e) => {
+                self.next_purge = now.saturating_add(60);
+                eprintln!("ragon chat: could not start group retention: {e}");
+            }
         }
     }
-    if gone > 0 {
-        let _ = crate::bindings::write_private(&path, &kept);
-    }
-    gone
 }
 
 #[cfg(test)]
@@ -236,12 +349,96 @@ mod tests {
         let day = 24 * HOUR;
         record(&dir, 10 * day, "matrix:!a", "@u:n", "member", Way::In, "old question");
         record(&dir, 39 * day, "matrix:!a", "@u:n", "member", Way::Out, "newer answer");
-        assert_eq!(purge(&dir, 41 * day), 1);
+        assert_eq!(purge(&dir, 41 * day).unwrap(), 1);
         let kept = log_lines(&dir, "matrix:!a");
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0]["way"], "out");
         assert!(!std::fs::read_to_string(dir.join("group-log.jsonl")).unwrap().contains("old question"));
-        assert_eq!(purge(&dir, 41 * day), 0);
+        assert_eq!(purge(&dir, 41 * day).unwrap(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn bounded_pages_resume_across_other_groups() {
+        let dir = std::env::temp_dir().join(format!("group-pages-{}", ragon_web_server::auth::random_hex(10)));
+        std::fs::create_dir(&dir).unwrap();
+        let mut file = File::create(dir.join(MESSAGE_LOG)).unwrap();
+        for i in 0..(MAX_SCANNED + PAGE_RECORDS + 2) {
+            let chat = if i < MAX_SCANNED { "other" } else { "wanted" };
+            writeln!(file, "{}", json!({"chat":chat,"at":i})).unwrap();
+        }
+        drop(file);
+        let first = log_page(&dir, "wanted", 0).unwrap();
+        assert!(first.entries.is_empty());
+        let next = log_page(&dir, "wanted", first.next.unwrap()).unwrap();
+        assert_eq!(next.entries.len(), PAGE_RECORDS);
+        assert!(next.entries.iter().all(|value| value["chat"] == "wanted"));
+        let last = log_page(&dir, "wanted", next.next.unwrap()).unwrap();
+        assert_eq!(last.entries.len(), 2);
+        assert_eq!(last.next, None);
+        assert!(log_page(&dir, "wanted", 2).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_replacement_preserves_log_and_next_attempt_recovers() {
+        let dir = std::env::temp_dir().join(format!("group-retry-{}", ragon_web_server::auth::random_hex(10)));
+        record(&dir, 1, "chat", "member", "member", Way::In, "expired");
+        record(&dir, RETENTION_SECS + 10, "chat", "member", "member", Way::In, "keep");
+        let path = dir.join(MESSAGE_LOG);
+        let original = std::fs::read(&path).unwrap();
+        let failure = purge_with(&dir, RETENTION_SECS + 10, |_, _| Err(io::Error::other("write unavailable")));
+        assert!(failure.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(purge(&dir, RETENTION_SECS + 10).unwrap(), 1);
+        assert_eq!(log_lines(&dir, "chat")[0]["text"], "keep");
+        std::fs::write(&path, vec![b'x'; RECORD_LIMIT + 1]).unwrap();
+        assert!(log_page(&dir, "chat", 0).is_err());
+        assert!(purge(&dir, RETENTION_SECS + 10).is_err());
+        assert_eq!(std::fs::metadata(path).unwrap().len(), (RECORD_LIMIT + 1) as u64);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn limiter_refuses_new_keys_at_capacity() {
+        let mut limiter = Limiter::default();
+        for i in 0..4096 { assert_eq!(limiter.admit(&format!("chat:{i}"), &i.to_string(), 0), Admit::Yes); }
+        let held = limiter.held();
+        assert_eq!(limiter.admit("chat:extra", "extra", 0), Admit::No { tell: false });
+        assert_eq!(limiter.held(), held);
+        limiter.sweep(HOUR);
+        assert_eq!(limiter.admit("chat:extra", "extra", HOUR), Admit::Yes);
+    }
+
+    #[test]
+    fn retention_retries_failure_after_one_minute() {
+        let dir = std::env::temp_dir().join(format!("group-backoff-{}", ragon_web_server::auth::random_hex(10)));
+        let (send, receive) = std::sync::mpsc::channel();
+        send.send(false).unwrap();
+        let mut job = Retention { next_purge: 0, purge_work: Some((100, receive)) };
+        job.tick(&dir, 120);
+        assert!(job.purge_work.is_none());
+        assert_eq!(job.next_purge, 160);
+        job.tick(&dir, 160);
+        let (_, outcome) = job.purge_work.take().expect("a new attempt was scheduled");
+        assert!(outcome.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_refuses_symlinks_and_oversized_messages() {
+        let dir = std::env::temp_dir().join(format!("group-journal-{}", ragon_web_server::auth::random_hex(10)));
+        std::fs::create_dir(&dir).unwrap();
+        let marker = dir.join("marker");
+        std::fs::write(&marker, b"unchanged").unwrap();
+        std::os::unix::fs::symlink(&marker, dir.join(MESSAGE_LOG)).unwrap();
+        record(&dir, 1, "chat", "member", "member", Way::In, "message");
+        assert!(log_page(&dir, "chat", 0).is_err());
+        assert!(purge(&dir, 5).is_err());
+        assert_eq!(std::fs::read(&marker).unwrap(), b"unchanged");
+        std::fs::remove_file(dir.join(MESSAGE_LOG)).unwrap();
+        record(&dir, 1, "chat", "member", "member", Way::In, &"x".repeat(32_001));
+        assert!(!dir.join(MESSAGE_LOG).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
 }
