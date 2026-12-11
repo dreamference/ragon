@@ -150,7 +150,7 @@ impl Bindings {
         self.save_checked(dir, crate::kakao::KakaoConfig::path(dir).exists())
     }
 
-    fn save_checked(&self, dir: &Path, kakao: bool) -> std::io::Result<()> {
+    pub(crate) fn save_checked(&self, dir: &Path, kakao: bool) -> std::io::Result<()> {
         let _guard = crate::kakao::file_lock(dir, "bindings.lock")?;
         // A different adapter may have updated the shared file since this caller loaded it.
         // Apply only this caller's edits, so a stale writer cannot resurrect a removed key.
@@ -603,7 +603,7 @@ fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str
     };
     bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
     if matches!(kind, "wechat" | "wecom") {
-        crate::store::save_settings(&path(dir), &bindings.value())
+        bindings.save_checked(dir, true)
     } else {
         bindings.save(dir)
     }.map_err(|_| Refused::Unreachable)?;

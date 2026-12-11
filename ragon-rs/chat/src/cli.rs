@@ -930,7 +930,7 @@ impl<W: std::io::Write> TerminalIo<W> {
     }
 }
 
-impl<W: std::io::Write> wechat_ilink::SetupIo for TerminalIo<W> {
+impl<W: std::io::Write + Send> wechat_ilink::SetupIo for TerminalIo<W> {
     fn say(&mut self, text: &str) {
         println!("{text}");
     }
@@ -1638,7 +1638,7 @@ mod tests {
         assert!(!off.contains("reads every message"), "no warning for a bridge that is off: {off}");
         assert!(!a_messenger_is_set_up(&dir));
 
-        let kakao = crate::kakao::KakaoConfig { bot_id: "b".into(), consented: 5, users: Default::default(), callback_hosts: Vec::new() };
+        let kakao = crate::kakao::KakaoConfig { bot_id: "b".into(), consented: 5, setup_id: String::new(), pairing_revision: 0, users: Default::default(), callback_hosts: Vec::new() };
         kakao.save(&dir).unwrap();
         let wechat = WechatConfig { bot_token: "t".into(), ilink_bot_id: "i".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u".into(), consented: 5, users: vec!["u".into()] };
         wechat.save(&dir).unwrap();

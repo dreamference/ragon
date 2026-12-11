@@ -830,6 +830,8 @@ impl Hub {
                 self.log_message(crate::msglog::Direction::In, chat, &line);
             }
             Inbound::Stop { chat } => self.log_message(crate::msglog::Direction::In, chat, "[stop]"),
+            Inbound::WecomText { chat, text, .. } => self.log_message(crate::msglog::Direction::In, chat, text),
+            Inbound::WecomAnswer { chat, choice, .. } => self.log_message(crate::msglog::Direction::In, chat, &format!("[approval answer: option {}]", choice + 1)),
             Inbound::Answer { chat, choice, .. } => self.log_message(crate::msglog::Direction::In, chat, &format!("[approval answer: option {}]", choice + 1)),
         }
     }

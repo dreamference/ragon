@@ -540,7 +540,7 @@ impl Link {
 // Setup (`ragon chat wecom setup`)
 
 /// What setup says and asks, so a test can drive it.
-pub trait SetupIo {
+pub trait SetupIo: Send {
     fn say(&mut self, text: &str);
     /// A line of input after `prompt`; None at the end of input.
     fn ask(&mut self, prompt: &str, secret: bool) -> Option<String>;
