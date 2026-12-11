@@ -1,4 +1,5 @@
 import { en } from "./english";
+import { webMessageLog } from "./pages/messages/messagesSource";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
 import { parseNames, parseStatus } from "./pages/backups/backups";
@@ -434,6 +435,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       const body = successful(await send({ type: "admin/job", job: id }));
       return parseBundleJobStatus(body.job);
     },
+    messageLog: send === webAdminMessage ? webMessageLog : undefined,
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);
       if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);

@@ -16,15 +16,18 @@ pub mod cli;
 pub mod discord;
 pub mod discord_gateway;
 pub mod hooks;
+pub mod groups;
 pub mod hub;
 pub mod kakao;
 pub mod limits;
 pub mod lines;
 pub mod matrix;
+pub mod msglog;
 pub mod render;
 pub mod repo_notice;
 pub mod store;
 pub mod telegram;
+pub mod wechat_ilink;
 
 pub use cli::Environment;
 pub use cli::check_primary_role;

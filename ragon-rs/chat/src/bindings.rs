@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 4] = ["telegram", "discord", "matrix", "kakao"];
+pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "kakao", "wechat"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
@@ -70,6 +70,10 @@ impl Bindings {
     /// Reads `bindings.json`; empty when there is none.
     pub fn load(dir: &Path) -> Bindings {
         let value: Value = std::fs::read_to_string(path(dir)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+        Self::from_value(&value)
+    }
+
+    fn from_value(value: &Value) -> Bindings {
         let mut map = BTreeMap::new();
         if let Some(items) = value.get("bindings").and_then(Value::as_object) {
             for (id, item) in items {
@@ -80,6 +84,24 @@ impl Bindings {
             }
         }
         Bindings { map }
+    }
+
+    /// Reads `bindings.json` strictly: no file is an empty set, a file that cannot be read or
+    /// parsed is an error (so a caller never reports "deleted" for a file that is still there).
+    ///
+    /// # Errors
+    /// The file exists but cannot be read, or is not a bindings document.
+    pub fn load_strict(dir: &Path) -> std::io::Result<Bindings> {
+        let text = match std::fs::read_to_string(path(dir)) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Bindings { map: BTreeMap::new() }),
+            Err(err) => return Err(err),
+        };
+        let value: Value = serde_json::from_str(&text).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        if value.get("bindings").is_some_and(|b| !b.is_object()) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bindings is not an object"));
+        }
+        Ok(Self::from_value(&value))
     }
 
     /// Saves the bindings, mode 0600.
