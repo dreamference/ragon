@@ -320,29 +320,18 @@ def _apply_limit(cap: int) -> None:
         apply_address_limit(cap)
 
 
-def office_consent() -> int:
-    """Print the sentence the front end asks the user, with the size and source of the pins."""
-    from desk_office import CONSENT
-    from desk_office_pins import OFFICE_PINS
-
-    print(CONSENT.format(size=OFFICE_PINS.get("approx_size_mb", 300), source=OFFICE_PINS.get("source")))
-    return 0
-
-
 def office_setup(args: list[str]) -> int:
-    """`ragon desk setup --office`: install the suite per user, only with consent."""
+    """Run first-use setup with the launcher's policy and the user's terminal."""
     from desk_office import install
     from desk_office_pins import OFFICE_PINS
     import platform as host
     import urllib.request
 
-    flags = {arg for arg in args if arg.startswith("--")}
-    local = next((Path(a) for a in args if not a.startswith("--")), None)
-
-    def fetch(url: str, path: Path) -> None:
-        if not url.startswith("https://"):
-            raise ValueError("The installer address must be https.")
-        urllib.request.urlretrieve(url, path)
+    airgapped = args[:1] == ["--airgapped"]
+    files = args[1:] if airgapped else args
+    if len(files) > 1 or any(not name or name.startswith("-") for name in files):
+        print("Unknown office setup option or installer.", file=sys.stderr)
+        return 2
 
     return install(
         OFFICE_PINS,
@@ -350,10 +339,9 @@ def office_setup(args: list[str]) -> int:
         machine=host.machine(),
         home=Path.home(),
         env=dict(os.environ),
-        consent="--yes" in flags,
-        airgapped="--airgapped" in flags,
-        installer=local,
-        fetch=fetch,
+        airgapped=airgapped,
+        installer=Path(files[0]) if files else None,
+        fetch=lambda url: urllib.request.urlopen(url, timeout=60),
     )
 
 
@@ -376,8 +364,6 @@ def main(name: str, args: list[str]) -> int:
         return check(args, root=ROOT, worker_command=_worker, docs_command=docs_command())
     if name == "_office_setup":
         return office_setup(args)
-    if name == "_office_consent":
-        return office_consent()
     if name == "_check_office":
         return convert("soffice", args[1:], recalculate=args[0] == "xlsx")
     if name in {"python", "python3"}:

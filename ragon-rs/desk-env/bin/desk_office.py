@@ -3,11 +3,13 @@
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Callable
+from typing import BinaryIO, Callable, Iterator
 
 CONSENT = (
     "To check how your file looks, Ragon needs LibreOffice (about {size} MB, free software) "
@@ -52,12 +54,34 @@ def candidates(root: Path, platform: str, env: dict[str, str], home: Path | None
     return found
 
 
-def sha256_of(path: Path) -> str:
+# Bound both local files and streamed downloads, including responses without Content-Length.
+MAX_INSTALLER_BYTES = 1024**3
+
+
+@contextmanager
+def _open_local(path: Path) -> Iterator[BinaryIO]:
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("Choose a regular installer file.")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        if not os.path.samestat(before, os.fstat(stream.fileno())):
+            raise ValueError("The selected installer file changed.")
+        yield stream
+
+
+def _verify(stream: BinaryIO, expected: str, dest: BinaryIO | None = None) -> None:
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    remaining = MAX_INSTALLER_BYTES
+    while block := stream.read(min(1 << 20, remaining + 1)):
+        remaining -= len(block)
+        if remaining < 0:
+            raise ValueError("The installer exceeds the size limit.")
+        digest.update(block)
+        if dest is not None:
+            dest.write(block)
+    if digest.hexdigest() != expected:
+        raise ValueError("The installer does not match its pinned checksum.")
 
 
 def install(
@@ -67,14 +91,16 @@ def install(
     machine: str,
     home: Path,
     env: dict[str, str],
-    consent: bool,
     airgapped: bool,
     installer: Path | None = None,
-    fetch: Callable[[str, Path], None] | None = None,
+    fetch: Callable[[str], BinaryIO] | None = None,
     run: Callable[[list[str]], int] = lambda argv: subprocess.run(argv, check=False).returncode,
-    out=sys.stderr,
+    input_stream=None,
+    out=None,
 ) -> int:
-    """Install the suite per user. Exit 0 done, 2 not installed by choice, 1 failed."""
+    """Confirm the selected, pinned source at the terminal before installing it per user."""
+    out = sys.stderr if out is None else out
+    input_stream = sys.stdin if input_stream is None else input_stream
     entry = pins.get("targets", {}).get(target(platform, machine) or "")
     if entry is None:
         print("Ragon installs LibreOffice itself only on macOS and Windows.", file=out)
@@ -83,27 +109,45 @@ def install(
         print(AIRGAPPED, file=out)
         return 2
     expected = entry.get("sha256")
-    if not expected or (installer is None and not entry.get("url")):
+    url = entry.get("url") or ""
+    if not expected or (installer is None and not url.startswith("https://")):
         print(UNPINNED, file=out)
         return 1
-    if not consent:
-        print(CONSENT.format(size=pins.get("approx_size_mb", 300), source=pins.get("source")), file=out)
-        print(DECLINED, file=out)
+    if not input_stream.isatty() or not out.isatty():
+        print("Office setup needs your confirmation at a terminal.", file=out)
         return 2
-    with tempfile.TemporaryDirectory(prefix="ragon-office-setup-") as scratch:
-        file = installer
-        if file is None:
-            if fetch is None:
-                print("No downloader is available.", file=out)
-                return 1
-            file = Path(scratch) / f"installer.{entry['kind']}"
-            fetch(entry["url"], file)
-        if not file.is_file() or sha256_of(file) != expected:
-            print("The installer does not match its pinned checksum; nothing was installed.", file=out)
-            return 1
-        if entry["kind"] == "dmg":
-            return _install_dmg(file, home, Path(scratch), run, out)
-        return _install_msi(file, env, run, out)
+    try:
+        with ExitStack() as stack:
+            source = url
+            local = None
+            if installer is not None:
+                local = stack.enter_context(_open_local(installer))
+                _verify(local, expected)
+                local.seek(0)
+                name = str(installer.absolute())
+                source = f"local installer {name if name.isprintable() else ascii(name)}"
+            prompt = CONSENT.format(size=pins.get("approx_size_mb", 300), source=source)
+            print(prompt, "[y/N] ", end="", flush=True, file=out)
+            answer = input_stream.readline(16)
+            if not answer.endswith("\n") or answer.strip().lower() not in {"y", "yes"}:
+                print(DECLINED, file=out)
+                return 2
+            if local is None:
+                if fetch is None:
+                    raise ValueError("No downloader is available.")
+                stream = stack.enter_context(fetch(url))
+            else:
+                stream = local
+            scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="ragon-office-setup-")))
+            file = scratch / f"installer.{entry['kind']}"
+            with file.open("xb") as dest:
+                _verify(stream, expected, dest)
+            if entry["kind"] == "dmg":
+                return _install_dmg(file, home, scratch, run, out)
+            return _install_msi(file, env, run, out)
+    except (OSError, ValueError) as error:
+        print(f"Office setup failed: {error}", file=out)
+        return 1
 
 
 def _install_dmg(file: Path, home: Path, scratch: Path, run, out) -> int:

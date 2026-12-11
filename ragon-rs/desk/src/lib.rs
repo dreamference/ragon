@@ -115,7 +115,7 @@ fn docs_binary_from(env_bin: Option<OsString>, home: Option<&Path>) -> Option<Pa
 }
 
 fn usage() -> i32 {
-    eprintln!("Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup --office [--yes] [<installer file>]");
+    eprintln!("Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup --office [<installer file>]");
     2
 }
 
