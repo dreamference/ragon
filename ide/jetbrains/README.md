@@ -8,21 +8,24 @@ network code: it speaks to `ragon app-server` on this machine, as the VS Code ex
 
 | Module | What | Needs an IDE? |
 |---|---|---|
-| `core` | `Policy`/`Vetting` (a port of `desktop/shared/policy.ts`), `PolicyFilter`, `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines, restart, `initialize` handshake), `AirgapReader`, `EditorHost`; the account messages of `account.json` too | no, plain Kotlin tests (TestNG) |
+| `core` | `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines to `ragon ide-bridge --stdio`, restart, an `initialize` for every spawn), `ProjectController` (one child at most, none after the project closes) | no, plain TestNG |
 | `plugin` | the IntelliJ Platform part: tool window, settings page, project service | built against IntelliJ IDEA 2025.3, runs in 2025.3 and newer |
 
-The policy is the file `ragon web` enforces: `core` copies `ragon-rs/web/policy.json` into its
-resources at build time (task `policyResource`) and never keeps a second copy. Its tests run every
-case of `ragon-rs/web/vectors/outgoing.json`, the file the Rust crate, the desktop app and the VS Code
-extension run too, so the four cannot drift. The shared context vectors (IX4b) will be read from
-`ide/vscode/test/vectors/context.json` the same way.
+The plug-in carries no policy code (spec §7). It starts `ragon ide-bridge --stdio` (Rust,
+`ragon-rs/web/src/ide_bridge.rs`), which starts `ragon app-server` and runs `ragon-rs/web/policy.json`
+through the same `Policy` as `ragon web` on every message both ways; a refused message is never forwarded
+and comes back as a line with `__ragonFailed`. There is no fallback: a `ragon` without that command makes
+the child exit and the window says it is not connected. The conformance cases
+`ragon-rs/web/vectors/outgoing.json` and `account.json` run through the bridge's own stdin-to-child path in
+the Rust tests (`cargo test -p ragon-web-server ide_bridge`, in the export). The shared context vectors
+(IX4b) will be read from `ide/vscode/test/vectors/context.json`.
 
 ## Build and test
 
 Needs JDK 21. From `ide/jetbrains/`:
 
 ```
-./gradlew :core:test            # no IDE: policy vectors, filter, finder, session against a stand-in server
+./gradlew :core:test            # no IDE: finder, session and start logic against a stand-in bridge
 ./gradlew build                 # also compiles the plugin against the IDE (downloaded once)
 ./gradlew :plugin:buildPlugin   # plugin/build/distributions/plugin-<version>.zip
 ```

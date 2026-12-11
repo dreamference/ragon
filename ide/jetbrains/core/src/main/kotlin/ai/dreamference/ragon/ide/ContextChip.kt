@@ -12,6 +12,9 @@ data class ContextChip(val enabled: Boolean, val text: String) {
 
         fun newLabel() = JLabel().apply { putClientProperty("html.disable", true) }
 
+        fun capture(enabled: Boolean, read: () -> IdeContext?) =
+            of(if (enabled) read() else null, enabled)
+
         fun of(context: IdeContext?, enabled: Boolean): ContextChip = ContextChip(enabled, describe(context))
 
         fun describe(context: IdeContext?): String {

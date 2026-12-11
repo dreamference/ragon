@@ -1,6 +1,6 @@
 package ai.dreamference.ragon.ide.plugin
 
-import ai.dreamference.ragon.ide.ContextChip
+import ai.dreamference.ragon.ide.RagonState
 import ai.dreamference.ragon.ide.FoundVia
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
@@ -14,8 +14,9 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.content.ContentFactory
 import java.awt.BorderLayout
 import java.awt.FlowLayout
+import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.components.JBTextField
 import javax.swing.JButton
-import javax.swing.JCheckBox
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
@@ -41,10 +42,14 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private val log = JBTextArea().apply { isEditable = false; lineWrap = true }
     private val restart = JButton("Restart")
     private var link: String? = null
-    // The context chip: what the next message will carry, with its toggle (spec §4.1). The composer itself comes with IX4c.
-    private val chip = JCheckBox("Editor context", service.contextEnabled)
-    private val chipText = ContextChip.newLabel()
+    private val input = JBTextField()
+    private val send = JButton("Send")
+    /** The editor-context chip (spec §4.1): on by default; off sends the plain text and reads nothing from the editor. */
+    private val contextChip = JBCheckBox("Editor context", service.composer.enabled)
+
+    private val chipText = ai.dreamference.ragon.ide.ContextChip.newLabel()
     private val refresh = javax.swing.Timer(2000) { refreshChip() }
+    private var readingChip = false
 
     init {
         val top = JPanel(BorderLayout())
@@ -55,15 +60,28 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         line.add(install)
         top.add(line, BorderLayout.NORTH)
         top.add(help, BorderLayout.CENTER)
-        val chipLine = JPanel(FlowLayout(FlowLayout.LEFT))
-        chipLine.add(chip)
-        chipLine.add(chipText)
-        top.add(chipLine, BorderLayout.SOUTH)
+        top.add(chipText, BorderLayout.SOUTH)
         add(top, BorderLayout.NORTH)
         add(JBScrollPane(log), BorderLayout.CENTER)
+        val composer = JPanel(BorderLayout())
+        composer.add(contextChip, BorderLayout.WEST)
+        composer.add(input, BorderLayout.CENTER)
+        composer.add(send, BorderLayout.EAST)
+        add(composer, BorderLayout.SOUTH)
+        contextChip.addActionListener { service.composer.enabled = contextChip.isSelected; refreshChip() }
+        val submit = {
+            val text = input.text
+            if (text.isNotBlank()) {
+                input.text = ""
+                ApplicationManager.getApplication().executeOnPooledThread {
+                    service.submit(text)?.let { refusal -> ui { log.append("not sent: " + ai.dreamference.ragon.ide.Json.stringify(refusal) + "\n") } }
+                }
+            }
+        }
+        send.addActionListener { submit() }
+        input.addActionListener { submit() }
         restart.addActionListener { service.restart() }
         install.addActionListener { link?.let(BrowserUtil::browse) }
-        chip.addActionListener { service.contextEnabled = chip.isSelected; refreshChip() }
         service.addObserver(this)
         render(service.state)
         refresh.start()
@@ -71,9 +89,15 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     }
 
     private fun refreshChip() {
+        if (!contextChip.isSelected) { chipText.text = "off: messages go as plain text"; return }
+        if (readingChip) return
+        readingChip = true
         ApplicationManager.getApplication().executeOnPooledThread {
-            val now = try { service.chip() } catch (_: Exception) { return@executeOnPooledThread }
-            ui { chipText.text = if (now.enabled) now.text else "off: messages go as plain text" }
+            val chip = runCatching { service.chip() }.getOrNull()
+            ui {
+                readingChip = false
+                if (refresh.isRunning && contextChip.isSelected && chip?.enabled == true) chipText.text = chip.text
+            }
         }
     }
 
@@ -93,6 +117,9 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private fun render(state: RagonState) {
         help.text = ""
         install.isVisible = false
+        val ready = state is RagonState.Ready
+        send.isEnabled = ready
+        input.isEnabled = ready
         status.text = when (state) {
             RagonState.Idle -> "Ragon is not started"
             is RagonState.MissingBinary -> {

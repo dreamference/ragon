@@ -14,6 +14,10 @@ class ContextChipTest {
         assertEquals("a.kt · selection of 3 lines · 2 tabs", ContextChip.describe(ctx))
     }
 
+    @Test fun refreshingADisabledChipDoesNotReadTheEditor() {
+        assertEquals(false, ContextChip.capture(false) { error("editor read with chip off") }.enabled)
+    }
+
     @Test fun labelDisplaysTheFilenameLiterally() {
         val label = ContextChip.newLabel()
         val filename = "<html><b>context</b>"
