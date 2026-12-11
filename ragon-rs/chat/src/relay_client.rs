@@ -355,4 +355,3 @@ async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::M
     }
     writer.abort();
 }
-
