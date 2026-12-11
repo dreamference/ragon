@@ -201,7 +201,7 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     let mut app_auto = standalone("audit-deps");
     app_auto["name"] = json!("Audit dependencies");
     app_auto["cwds"] = json!(["/work/app", "/work/lib"]);
-    app_auto["sidecar"] = json!({ "bridge": true });
+    app_auto["sidecar"]["bridge"] = json!(true);
     assert_eq!(call(&rig, "POST", "/api/automations", &[], app_auto).status, 201);
 
     let mut night_auto = standalone("night-shift");
