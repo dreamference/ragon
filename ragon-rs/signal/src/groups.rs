@@ -14,8 +14,9 @@
 //!
 //! Everything fails closed: a dedicated-number bridge never reads groups; a missing own account id,
 //! an empty group id, a stale or repeated message, an unreadable `groups.json`, an untagged message
-//! are dropped; anyone but the owner and the members the owner named gets an answers-only
-//! turn (GR-9) on the answers-only link, and none while the bridge has no such link.
+//! are dropped; anyone but the owner and the members the owner named would get an answers-only
+//! turn (GR-9) on the answers-only link, but production starts none (`STRANGER_DISPATCH` is off),
+//! so such a tag is dropped and no answers link is opened.
 //!
 //! The state is `groups.json` in the bridge's state folder, read again for every group message so
 //! `group disallow` holds from the next one. Group ids and user ids only ever reach the admin log,
@@ -43,6 +44,11 @@ pub const NOTICE: &str = include_str!("../notice/group-risk.txt");
 
 /// The question `group allow` asks after `NOTICE`.
 pub const CONFIRM_QUESTION: &str = "Type yes to allow this Signal group: ";
+
+/// Whether a stranger's tag may start a turn (on the answers-only link, GR-9) and whether the link
+/// is opened at all. Fail closed: off unless the `stranger-dispatch` feature is built in, which no
+/// release does until the production stranger dispatch (GR9) has native-tool isolation.
+pub const STRANGER_DISPATCH: bool = cfg!(feature = "stranger-dispatch");
 
 /// How many sent timestamps per group are remembered to recognise a quote of the bridge's answer.
 const SENT_KEEP: usize = 200;

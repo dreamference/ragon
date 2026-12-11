@@ -334,7 +334,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                     daemon.connect().await;
                 }
                 if daemon.agent.is_some() && (daemon.answers.is_some() || now >= daemon.next_answers_ms) {
-                    let allowed = daemon.linked() && groups::Groups::load(&daemon.state_dir).list().next().is_some();
+                    let allowed = groups::STRANGER_DISPATCH && daemon.linked() && groups::Groups::load(&daemon.state_dir).list().next().is_some();
                     if allowed && daemon.answers.is_none() {
                         daemon.connect_answers().await;
                     } else if !allowed {
@@ -704,6 +704,9 @@ impl Daemon {
         if let groups::Decision::Turn { group, text, role, .. } = decision {
             // A stranger's tag runs on the answers-only link or not at all (GR-9, fail closed).
             let answers = role == groups::Role::AnswersOnly;
+            if answers && !groups::STRANGER_DISPATCH {
+                return;
+            }
             if answers && !self.answers.as_ref().is_some_and(|a| a.starting.is_none()) {
                 return;
             }
