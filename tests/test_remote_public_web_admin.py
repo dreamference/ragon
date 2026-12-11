@@ -493,3 +493,35 @@ def test_the_commands_parse_and_the_old_web_command_is_unchanged() -> None:
     assert plain.port == 9000 and plain.web_command is None
     with pytest.raises(SystemExit):
         parse(["web", "public", "enable"])
+
+
+def test_stale_settings_cannot_authorize_renewal_until_explicit_enable(setup: Setup) -> None:
+    setup.settings.write(NAME, staging=True)
+    permit = setup.settings.path.with_suffix(".resume")
+    permit.write_bytes(b"")  # a stopped process consumed the previous permission
+    assert setup.settings.read() is None
+    assert setup.admin.renew() == 0
+    assert setup.rig.authority.log == []
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert permit.read_bytes() == b"1"
+    assert setup.settings.read() == (NAME, True)
+
+
+def test_an_untrusted_permission_is_never_followed_or_replaced(
+    setup: Setup, tmp_path: Path
+) -> None:
+    target = tmp_path / "unrelated"
+    target.write_bytes(b"untouched")
+    setup.settings.path.with_suffix(".resume").symlink_to(target)
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert target.read_bytes() == b"untouched"
+    assert setup.settings.read() is None
+
+
+def test_a_setting_writable_by_others_never_authorizes_renewal(setup: Setup) -> None:
+    setup.settings.write(NAME, staging=True)
+    setup.settings.path.chmod(0o666)
+    assert setup.admin.renew() == 0
+    assert setup.rig.authority.log == []
+    with pytest.raises(PublicRouteError):
+        setup.settings.read()
