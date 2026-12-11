@@ -46,6 +46,7 @@ toml = "0.9.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The fleet notices route reads the monitor's outbox through its read-only store API.
