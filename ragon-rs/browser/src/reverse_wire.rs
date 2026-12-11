@@ -424,52 +424,104 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
 /// Writes are serialized; [`close`](Outbound::close) shuts the socket both ways, so the peer's
 /// reader sees the end of the stream at once.
 pub struct SocketOutbound {
-    stream: Mutex<std::net::TcpStream>,
+    stream: std::net::TcpStream,
+    writing: Mutex<bool>,
+    available: std::sync::Condvar,
 }
 
 impl SocketOutbound {
     pub fn new(stream: std::net::TcpStream) -> Self {
         Self {
-            stream: Mutex::new(stream),
+            stream,
+            writing: Mutex::new(false),
+            available: std::sync::Condvar::new(),
         }
+    }
+
+    fn write_frame(&self, frame: &str, deadline: std::time::Instant) -> std::io::Result<()> {
+        use std::io::{ErrorKind, Write};
+        let mut stream = &self.stream;
+        for mut bytes in [frame.as_bytes(), b"\n"] {
+            while !bytes.is_empty() {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                stream.set_write_timeout(Some(left))?;
+                match stream.write(bytes) {
+                    Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                    Ok(n) => bytes = &bytes[n..],
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(())
     }
 }
 
 impl Outbound for SocketOutbound {
     fn send(&self, frame: &str) -> Result<(), SendFailed> {
-        use std::io::Write;
-        if frame.contains('\n') {
+        if frame.len() > MAX_REPLY_FRAME || frame.contains('\n') {
             return Err(SendFailed);
         }
-        let mut s = self.stream.lock().unwrap_or_else(|e| e.into_inner());
-        s.write_all(frame.as_bytes())
-            .and_then(|()| s.write_all(b"\n"))
-            .and_then(|()| s.flush())
-            .map_err(|_| SendFailed)
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut writing, wait) = self
+            .available
+            .wait_timeout_while(
+                writing,
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                |busy| *busy,
+            )
+            .unwrap_or_else(|e| e.into_inner());
+        if wait.timed_out() {
+            self.close();
+            return Err(SendFailed);
+        }
+        *writing = true;
+        drop(writing);
+
+        let result = self.write_frame(frame, deadline);
+        if result.is_err() {
+            self.close(); // A partial frame can never be followed by another writer.
+        }
+        *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.available.notify_one();
+        result.map_err(|_| SendFailed)
     }
+
     fn close(&self) {
-        let s = self.stream.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = s.shutdown(std::net::Shutdown::Both);
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
 /// The frames a socket delivers, one per line, ending at end of stream, a read error, a line over
 /// [`MAX_REPLY_FRAME`] or invalid UTF-8 (a stream that breaks the framing is a dropped connection).
 pub fn socket_frames(stream: std::net::TcpStream) -> impl Iterator<Item = String> {
-    use std::io::{BufRead, Read};
     let mut reader = std::io::BufReader::new(stream);
     std::iter::from_fn(move || {
-        let mut line = Vec::new();
-        let n = (&mut reader)
-            .take(MAX_REPLY_FRAME as u64 + 2)
-            .read_until(b'\n', &mut line)
-            .ok()?;
-        if n == 0 || line.last() != Some(&b'\n') {
-            return None;
+        let frame = read_socket_frame(&mut reader);
+        if frame.is_none() {
+            // The writer may still own another handle. Wake the peer and its pending calls.
+            let _ = reader.get_ref().shutdown(std::net::Shutdown::Both);
         }
-        line.pop();
-        String::from_utf8(line).ok()
+        frame
     })
+    .fuse()
+}
+
+fn read_socket_frame(reader: &mut impl std::io::BufRead) -> Option<String> {
+    use std::io::{BufRead, Read};
+    let mut line = Vec::new();
+    reader
+        .take(MAX_REPLY_FRAME as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    if line.pop() != Some(b'\n') {
+        return None;
+    }
+    String::from_utf8(line).ok()
 }
 
 /// One end of the channel, as the session's connection sees it.
@@ -1558,15 +1610,126 @@ mod tests {
         );
     }
 
-    /// The real socket route: both ends over a loopback TCP connection, the reader loop is the
-    /// only entry, and a failed detach write tears the socket down so pending calls complete.
+    // A connected stream socket exercises read, write, timeout and shutdown without a listener.
+    #[cfg(unix)]
+    fn socket_pair() -> (std::net::TcpStream, std::net::TcpStream) {
+        use std::os::fd::OwnedFd;
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        (OwnedFd::from(a).into(), OwnedFd::from(b).into())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn framing_counts_payload_bytes_and_stops_permanently_at_a_violation() {
+        use std::io::Write;
+        for extra in [0, 1, 2] {
+            let (mut writer, reader) = socket_pair();
+            let tx = std::thread::spawn(move || {
+                let _ = writeln!(writer, "{}", "x".repeat(MAX_REPLY_FRAME + extra));
+                let _ = writeln!(writer, "next");
+            });
+            let mut frames = socket_frames(reader);
+            if extra == 0 {
+                assert_eq!(frames.next().unwrap().len(), MAX_REPLY_FRAME);
+                assert_eq!(frames.next().as_deref(), Some("next"));
+            } else {
+                assert_eq!(frames.next().map(|line| line.len()), None);
+                assert_eq!(frames.next(), None);
+            }
+            drop(frames);
+            tx.join().unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_framing_disconnects_the_peer_while_its_writer_is_still_owned() {
+        use std::io::{Read, Write};
+        let (reader, mut peer) = socket_pair();
+        let _still_open = reader.try_clone().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        peer.write_all(&[0xff, b'\n']).unwrap();
+        assert_eq!(socket_frames(reader).next(), None);
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0, "peer must observe EOF");
+    }
+
+    #[cfg(unix)]
+    fn full_socket() -> (std::net::TcpStream, std::net::TcpStream) {
+        use std::io::{ErrorKind, Write};
+        let (mut writer, reader) = socket_pair();
+        writer.set_nonblocking(true).unwrap();
+        let data = [0; 8192];
+        loop {
+            match writer.write(&data) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Ok(n) if n > 0 => continue,
+                other => panic!("unexpected write result {other:?}"),
+            }
+        }
+        writer.set_nonblocking(false).unwrap();
+        (writer, reader)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_interrupts_a_writer_even_when_the_peer_never_reads() {
+        let (writer, reader) = full_socket();
+        let out = Arc::new(SocketOutbound::new(writer));
+        let closer = out.clone();
+        let (done, completion) = channel();
+        let worker = std::thread::spawn(move || out.send("frame"));
+        // Observe the writer inside send before issuing the independent shutdown.
+        until(|| *closer.writing.lock().unwrap());
+        let shutdown = std::thread::spawn(move || {
+            closer.close();
+            let _ = done.send(());
+        });
+        let result = completion.recv_timeout(Duration::from_secs(1));
+        drop(reader);
+        shutdown.join().unwrap();
+        assert_eq!(worker.join().unwrap(), Err(SendFailed));
+        result.expect("shutdown waited behind a blocked write");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stalled_write_has_a_deadline_without_external_shutdown() {
+        let (writer, reader) = full_socket();
+        let (done, completion) = channel();
+        let worker = std::thread::spawn(move || {
+            let _ = done.send(SocketOutbound::new(writer).send("frame"));
+        });
+        let result = completion.recv_timeout(Duration::from_secs(5));
+        drop(reader);
+        worker.join().unwrap();
+        assert_eq!(result, Ok(Err(SendFailed)));
+    }
+
+    #[cfg(not(unix))]
+    fn socket_pair() -> (std::net::TcpStream, std::net::TcpStream) {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (client, listener.accept().unwrap().0)
+    }
+
     #[test]
     fn over_a_real_socket_a_failed_detach_wakes_the_peer_and_pending_calls_complete() {
-        use std::net::{TcpListener, TcpStream};
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let client_sock = TcpStream::connect(addr).unwrap();
-        let (node_sock, _) = listener.accept().unwrap();
+        struct FailDetach(SocketOutbound);
+        impl Outbound for FailDetach {
+            fn send(&self, frame: &str) -> Result<(), SendFailed> {
+                if serde_json::from_str::<Value>(frame).unwrap()[TAG] == "detach" {
+                    return Err(SendFailed);
+                }
+                self.0.send(frame)
+            }
+
+            fn close(&self) {
+                self.0.close();
+            }
+        }
+
+        let (client_sock, node_sock) = socket_pair();
         let asked = Arc::new(AtomicUsize::new(0));
         let (gate_tx, gate_rx) = channel();
         let host = Arc::new(ReverseHost::new(
@@ -1580,7 +1743,7 @@ mod tests {
             },
         ));
         let node_out = Arc::new(SocketOutbound::new(node_sock.try_clone().unwrap()));
-        let client_out = Arc::new(SocketOutbound::new(client_sock.try_clone().unwrap()));
+        let client_out = Arc::new(FailDetach(SocketOutbound::new(client_sock.try_clone().unwrap())));
         let node = Arc::new(SessionConnection::open(NodeSession::new(
             "s1",
             node_out,
@@ -1594,7 +1757,7 @@ mod tests {
         let client = Arc::new(SessionConnection::open(ClientSession::new(
             "s1",
             host.clone(),
-            client_out.clone(),
+            client_out,
         )));
         let cr = {
             let client = client.clone();
@@ -1607,8 +1770,7 @@ mod tests {
                 .call("browser_click", &json!({"ref": "e1", "element": "Send"}))
         });
         until(|| asked.load(Ordering::SeqCst) != 0);
-        // The write side is gone (peer closed under us): the detach cannot be written.
-        client_out.close();
+        // The transport remains open until detach handles the injected write failure.
         client.end().detach();
         let out = call.join().unwrap();
         assert!(out.is_error && out.text == DETACHED_SENTENCE, "{}", out.text);
