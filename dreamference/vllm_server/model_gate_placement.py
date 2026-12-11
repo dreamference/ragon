@@ -444,18 +444,25 @@ class GatePlacement:
         Raises:
             NodeUnavailableError: Every validated address refused, or the connect timed out.
         """
-        last: OSError | None = None
         try:
             async with asyncio.timeout(CALL_TIMEOUT_S):
-                for address in await cls.dial_addresses(host, port):
-                    try:
-                        return await asyncio.open_connection(address, port, **kwargs)
-                    except ssl.SSLError:
-                        raise
-                    except OSError as error:
-                        last = error
+                return await cls.dial_first(host, port, kwargs)
         except TimeoutError as error:
             raise NodeUnavailableError("node connection timed out") from error
+
+    @classmethod
+    async def dial_first(
+        cls, host: str, port: int, kwargs: dict[str, Any]
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The first validated address that accepts a TCP connection; `NodeUnavailableError` if none."""
+        last: OSError | None = None
+        for address in await cls.dial_addresses(host, port):
+            try:
+                return await asyncio.open_connection(address, port, **kwargs)
+            except ssl.SSLError:
+                raise
+            except OSError as error:
+                last = error
         raise NodeUnavailableError(str(last)) from last
 
     @classmethod
