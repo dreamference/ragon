@@ -15,14 +15,18 @@ Support code only: pytest collects `test_sidecar_conformance.py`.
 
 from __future__ import annotations
 
+import io
 import json
-import socket
+import os
 import threading
-import urllib.error
-import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import wave
+from email import policy
+from email.parser import BytesParser
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
 DATA = Path(__file__).parent / "data" / "sidecar_conformance" / "cases.json"
 LOOPBACK = "127.0.0.1"
@@ -81,64 +85,97 @@ def shape_errors(value: Any, shape: Any, where: str = "$") -> list[str]:
     )
 
 
-def request(base: str, case: dict[str, Any]) -> tuple[int, Any]:
-    """Sends one recorded request.
+MAX_BODY = 1024 * 1024
+SPEECH_MODEL = "Systran/faster-whisper-small"
 
-    Returns:
-        tuple[int, Any]: The status and the decoded JSON body.
-    """
+
+def _audio_form() -> tuple[str, bytes]:
+    """A recorded PCM clip in the three fields sent by web/src/sidecars.rs."""
+    with DATA.with_name("check.wav").open("rb") as stream:
+        clip = stream.read(MAX_BODY + 1)
+    if len(clip) > MAX_BODY:
+        raise ValueError("audio fixture exceeds the byte limit")
+    boundary = "ragon-conformance-audio"
+    parts = []
+    for name, value in (("model", SPEECH_MODEL), ("response_format", "json")):
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+        )
+    parts.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n"
+        ).encode()
+    )
+    parts.extend((clip, f"\r\n--{boundary}--\r\n".encode()))
+    return f"multipart/form-data; boundary={boundary}", b"".join(parts)
+
+
+def valid_audio(content_type: str, raw: bytes) -> bool:
+    if not content_type.startswith("multipart/form-data;"):
+        return False
+    msg = BytesParser(policy=policy.default).parsebytes(
+        b"Content-Type: " + content_type.encode("ascii") + b"\r\n\r\n" + raw
+    )
+    parts = list(msg.iter_parts())
+    fields = {p.get_param("name", header="content-disposition"): p for p in parts}
+    if len(parts) != 3 or set(fields) != {"file", "model", "response_format"}:
+        return False
+    file = fields["file"]
+    if (
+        fields["model"].get_payload(decode=True) != SPEECH_MODEL.encode()
+        or fields["response_format"].get_payload(decode=True) != b"json"
+        or file.get_content_type() != "audio/wav"
+        or not file.get_filename()
+    ):
+        return False
+    try:
+        with wave.open(io.BytesIO(file.get_payload(decode=True)), "rb") as wav:
+            size = wav.getnframes() * wav.getnchannels() * wav.getsampwidth()
+            return 0 < size <= MAX_BODY and len(wav.readframes(wav.getnframes())) == size
+    except (wave.Error, EOFError):
+        return False
+
+
+def decode_response(response):
+    body = response.read(MAX_BODY + 1)
+    if len(body) > MAX_BODY:
+        raise ValueError("sidecar response exceeds the byte limit")
+    return response.status, json.loads(body or b"{}")
+
+
+def request(base: str, case: dict[str, Any], headers=None) -> tuple[int, Any]:
+    """Send only to the loopback endpoint. Redirects and proxies never receive credentials."""
+    dest = urlsplit(base)
+    if dest.scheme != "http" or dest.hostname != LOOPBACK:
+        raise ValueError("sidecar must be on loopback")
     data = None
-    headers = dict(case.get("headers", {}))
+    headers = dict(headers or {})
     if "body" in case:
         data = json.dumps(case["body"]).encode()
         headers["Content-Type"] = "application/json"
+    elif case.get("multipart_audio"):
+        headers["Content-Type"], data = _audio_form()
     elif "raw_body" in case:
         data = case["raw_body"].encode()
-    req = urllib.request.Request(
-        base + case["path"], data=data, headers=headers, method=case["method"]
-    )
+    client = HTTPConnection(dest.hostname, dest.port, timeout=5)
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, json.loads(resp.read())
-    except urllib.error.HTTPError as err:
-        return err.code, json.loads(err.read() or b"{}")
+        client.request(case["method"], case["path"], body=data, headers=headers)
+        return decode_response(client.getresponse())
+    finally:
+        client.close()
 
 
-def listening_here() -> list[tuple[str, int]]:
-    """Lists the TCP sockets this process listens on (Linux `/proc`).
-
-    Returns:
-        list[tuple[str, int]]: Address and port of each listening socket.
-    """
-    inodes = set()
-    for fd in Path("/proc/self/fd").iterdir():
-        try:
-            target = str(fd.readlink())
-        except OSError:
-            continue
-        if target.startswith("socket:["):
-            inodes.add(target[8:-1])
-    found = []
-    for table, width in (("/proc/net/tcp", 8), ("/proc/net/tcp6", 32)):
-        try:
-            rows = Path(table).read_text().splitlines()[1:]
-        except OSError:
-            continue
-        for row in rows:
-            fields = row.split()
-            if fields[3] != "0A" or fields[9] not in inodes:
-                continue
-            host, port = fields[1].split(":")
-            raw = bytes.fromhex(host)
-            addr = (
-                socket.inet_ntop(socket.AF_INET, raw[::-1])
-                if width == 8
-                else socket.inet_ntop(
-                    socket.AF_INET6, b"".join(raw[i : i + 4][::-1] for i in range(0, 16, 4))
-                )
-            )
-            found.append((addr, int(port, 16)))
-    return found
+def image_headers(case, token):
+    if not case.get("auth"):
+        return {}
+    if not token or len(token) > 1024:
+        raise ValueError("a configured test-node image credential is required")
+    if case["auth"] == "authorized":
+        return {"X-Ragon-Image-Token": token}
+    if case["auth"] == "invalid":
+        return {}
+    raise ValueError("unknown authorization case")
 
 
 def non_loopback(
@@ -159,13 +196,6 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _body(self) -> Any:
-        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        try:
-            return json.loads(raw or b"{}")
-        except ValueError:
-            return {}
-
     def do_GET(self) -> None:
         kind = self.server.kind  # type: ignore[attr-defined]
         if kind == "search" and self.path.startswith("/search"):
@@ -185,11 +215,22 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         kind = self.server.kind  # type: ignore[attr-defined]
-        body = self._body()
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if self.headers.get("Transfer-Encoding") or not 0 <= length <= MAX_BODY:
+            self._reply(413, {"error": "request size unsupported"})
+            return
+        raw = self.rfile.read(length)
         if kind == "image" and self.path == "/search":
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                body = None
             if self.headers.get("X-Ragon-Image-Token") != IMAGE_TOKEN:
                 self._reply(403, {"error": "bad token"})
-            elif not body.get("queries"):
+            elif not isinstance(body, dict) or not body.get("queries"):
                 self._reply(400, {"error": "queries required"})
             else:
                 self._reply(
@@ -200,9 +241,14 @@ class _Handler(BaseHTTPRequestHandler):
                     },
                 )
         elif kind == "speech" and self.path == "/v1/audio/transcriptions":
-            self._reply(200, {"text": "conformance clip"})
+            if valid_audio(self.headers.get("Content-Type", ""), raw):
+                self._reply(200, {"text": "conformance clip"})
+            else:
+                self._reply(400, {"error": "invalid audio form"})
         else:
             self._reply(404, {"error": "not found"})
+
+    timeout = 5
 
     def log_message(self, fmt: str, *args: object) -> None:
         """Silences the access log."""
@@ -215,10 +261,9 @@ class StandInPlatform:
     # Models downloaded on first use, per sidecar (C5).
     MODELS: ClassVar[dict[str, str]] = {"image": "image-embedder", "speech": "speech-model"}
 
-    def __init__(self, bind: str = LOOPBACK) -> None:
+    def __init__(self) -> None:
         self.data = load()
-        self.bind = bind
-        self.servers: dict[str, ThreadingHTTPServer] = {}
+        self.servers: dict[str, HTTPServer] = {}
         self.broken: set[str] = set()
         self.downloads: list[str] = []
         self.prompts: list[str] = []
@@ -230,9 +275,9 @@ class StandInPlatform:
         for name in SIDECARS:
             if name in self.broken:
                 continue
-            server = ThreadingHTTPServer((self.bind, 0), _Handler)
+            server = HTTPServer((LOOPBACK, 0), _Handler)
             server.kind = name  # type: ignore[attr-defined]
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, args=(0.03,), daemon=True).start()
             self.servers[name] = server
 
     def stop(self) -> None:
@@ -249,11 +294,10 @@ class StandInPlatform:
 
     def listening(self) -> list[tuple[str, int]]:
         """The sockets the node's sidecars listen on."""
-        return [
-            s
-            for s in listening_here()
-            if s[1] in {srv.server_address[1] for srv in self.servers.values()}
-        ]
+        return [srv.socket.getsockname()[:2] for srv in self.servers.values()]
+
+    def headers(self, case):
+        return image_headers(case, IMAGE_TOKEN)
 
     # C3: the caps come from the registry's platform entry.
     def caps(self, platform: str) -> dict[str, int]:
@@ -301,20 +345,52 @@ class StandInPlatform:
 class LivePlatform:
     """A real node's sidecars on their real loopback ports (`RAGON_SIDECAR_LIVE=<platform>`)."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, image_token=None, pids=None) -> None:
         self.name = name
+        self.token = os.environ.get("RAGON_IMAGE_SECRET") if image_token is None else image_token
+        self.pids = pids
         self.data = load()
 
     def base(self, sidecar: str) -> str:
         """The sidecar's base URL on its recorded port."""
         return f"http://{LOOPBACK}:{self.data['sidecars'][sidecar]['port']}"
 
-    def listening(self) -> list[tuple[str, int]]:
-        """Every listening TCP socket on the box (needs psutil)."""
-        import psutil
+    def speech_status(self):
+        from dreamference.chat.speech_sidecar import SpeechSidecar
 
-        return [
+        return SpeechSidecar.status_lines()[0]
+
+    def service_allowance(self):
+        from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+        return dict(VLLMServerManager.side_service_allowance())
+
+    def headers(self, case):
+        return image_headers(case, self.token)
+
+    def listening(self, sidecar, process=None):
+        """Inspect the configured listener process for each role, including unexpected ports."""
+        if process is None:
+            from psutil import Process
+
+            process = Process
+        pids = self.pids
+        if pids is None:
+            config = os.environ.get("RAGON_SIDECAR_PIDS", "")
+            if not config or len(config) > 2048:
+                raise ValueError("RAGON_SIDECAR_PIDS must map each sidecar to its listener PID")
+            pids = json.loads(config)
+        if (
+            not isinstance(pids, dict)
+            or set(pids) != set(SIDECARS)
+            or any(type(pid) is not int or pid <= 0 for pid in pids.values())
+        ):
+            raise ValueError("invalid sidecar process map")
+        sockets = [
             (c.laddr.ip, c.laddr.port)
-            for c in psutil.net_connections(kind="tcp")
-            if c.status == psutil.CONN_LISTEN
+            for c in process(pids[sidecar]).net_connections(kind="tcp")
+            if c.status == "LISTEN"
         ]
+        if self.data["sidecars"][sidecar]["port"] not in {port for _, port in sockets}:
+            raise ValueError("configured process does not own the sidecar listener")
+        return sockets
