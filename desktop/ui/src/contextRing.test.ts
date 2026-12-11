@@ -4,6 +4,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import appSource from "./App.tsx?raw";
+import { StatusMenu, statusLines } from "./StatusButton";
 import { ContextRing } from "./ComposerView";
 import { countContext, nextPromptDetail, debounce, draftTokens, effortReserve, IMAGE_TOKENS, ringTooltip } from "./contextRing";
 import type { ThreadTokenUsage } from "./protocol/v2/ThreadTokenUsage";
@@ -69,16 +71,17 @@ describe("debounce (the typing pause)", () => {
 });
 
 describe("ContextRing", () => {
-  const html = (props: Partial<Parameters<typeof ContextRing>[0]>) =>
-    renderToStaticMarkup(createElement(ContextRing, { usage: usage(40_000, 100_000), draft: "", images: 0, effort: "minimal", ...props }));
+  const html = (limit: number | null) => renderToStaticMarkup(createElement(ContextRing, {
+    count: countContext(usage(40_000, limit), "", 0, "minimal"),
+  }));
   it("draws the ring with its percentage and tooltip", () => {
-    const out = html({});
+    const out = html(100_000);
     expect(out).toContain("context-ring ok");
     expect(out).toContain("Context 40% used");
     expect(out).toContain("of 100,000 tokens");
   });
   it("draws nothing when the window is unknown", () => {
-    expect(html({ usage: usage(1, null) })).toBe("");
+    expect(html(null)).toBe("");
   });
 });
 
@@ -86,8 +89,17 @@ describe("R4/R5 follow-up: estimates are labelled", () => {
   it("the tooltip says the draft, images and reserve are estimates", () => {
     expect(ringTooltip(countContext(usage(10, 8192), "x", 0, "low")!)).toContain("estimates");
   });
-  it("the popover detail is history plus reserve, labelled, and absent without a window", () => {
-    expect(nextPromptDetail(usage(1000, 8192), "low")).toBe("Next prompt about 1,512 of 8,192 tokens (estimate: history 1,000 + effort reserve 512).");
-    expect(nextPromptDetail(null, "low")).toBeNull();
+  it("shows the ring's draft and image estimate as text in the open status menu", () => {
+    const count = countContext(usage(1000, 8192), "hello!", 1, "low");
+    const ring = renderToStaticMarkup(createElement(ContextRing, { count }));
+    const lines = statusLines({ working: 0, monitor: null, airgap: null,
+      usage: { used: 1000, window: 8192, percent: 12 }, onCompress: null, nextPrompt: nextPromptDetail(count) });
+    const text = renderToStaticMarkup(createElement(StatusMenu, { lines, close: () => {} })).replace(/<[^>]+>/g, "");
+    expect(ring).toContain("3,014 of 8,192");
+    expect(text).toContain("Next prompt about 3,014 of 8,192 tokens");
+    expect(text).toContain("draft 2 + images 1,500");
+    expect(appSource).toContain("nextPrompt: nextPromptDetail(contextCount)");
+    expect(appSource).toContain("contextCount={contextCount}");
+    expect(nextPromptDetail(null)).toBeNull();
   });
 });

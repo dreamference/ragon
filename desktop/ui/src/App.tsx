@@ -123,7 +123,7 @@ import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type 
 import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
 import { StatusButton, statusLines } from "./StatusButton";
-import { nextPromptDetail } from "./contextRing";
+import { countContext, debounce, nextPromptDetail, TYPING_PAUSE_MS } from "./contextRing";
 import { DOCS_URL } from "./docslink";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminShell, ModeSwitch } from "./admin/AdminShell";
@@ -1317,6 +1317,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const model = models.find((entry) => entry.id === (modelChoice ?? servedModel)) ?? models[0] ?? null;
     return effortFor(model, prefs.effort);
   })();
+
+  const [settledDraft, setSettledDraft] = useState(draft);
+  useEffect(() => {
+    const update = debounce(setSettledDraft, TYPING_PAUSE_MS);
+    update.call(draft);
+    return update.cancel;
+  }, [draft]);
+  const contextCount = countContext(selected?.usage ?? null, settledDraft, pending.filter((item) => item.kind === "image").length, effort);
 
   /** The thread's collaboration mode for its next turn: Plan when it (or, for a new thread, the composer) is in Plan mode. */
   const planFor = (threadId: string) => {
@@ -3377,7 +3385,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
-            nextPrompt: nextPromptDetail(selected?.usage ?? null, effort),
+            nextPrompt: nextPromptDetail(contextCount),
             onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
           })} />
         </SidebarFoot>
@@ -3658,7 +3666,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             running={Boolean(selected?.activeTurnId)} sending={sending}
             enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
             root={view === "work" ? composeRoot : null}
-            context={{ view, hasThread: selected !== null }} usage={selected?.usage ?? null}
+            context={{ view, hasThread: selected !== null }} contextCount={contextCount}
             history={promptHistory} threadTexts={userTexts(selected)}
             attachments={attachments} onRemoveAttachment={removeFile}
             queue={queue}

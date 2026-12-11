@@ -53,12 +53,11 @@ export function countContext(
 /** The server has no token-count route, so draft, images and the reserve are estimates; say so. */
 export const ESTIMATE_NOTE = "Draft, images and effort reserve are estimates (no server token count).";
 
-/** The sidebar-foot popover's detail for the next prompt: history plus the thinking reserve, no draft. */
-export function nextPromptDetail(usage: ThreadTokenUsage | null, effort: string | null): string | null {
-  const count = countContext(usage, "", 0, effort);
+/** Format the same settled estimate that the composer displays. */
+export function nextPromptDetail(count: ContextCount | null): string | null {
   if (!count) return null;
   const n = (value: number) => value.toLocaleString("en-US");
-  return `Next prompt about ${n(count.used)} of ${n(count.limit)} tokens (estimate: history ${n(count.history)} + effort reserve ${n(count.effort)}).`;
+  return `Next prompt about ${n(count.used)} of ${n(count.limit)} tokens (estimate: history ${n(count.history)} + draft ${n(count.draft)} + images ${n(count.images)} + effort reserve ${n(count.effort)}).`;
 }
 
 /** The tooltip: the total, then each thing that counts. */
