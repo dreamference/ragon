@@ -45,6 +45,7 @@ export interface PromptSource {
   isBridge(): boolean;
   /** Whether the caller is a messenger group's answers-only link (`policy.json` `answersOnly`): held to that profile whatever it sends. Without it, or when it cannot tell, the answer is no. */
   isAnswersOnly?(): boolean;
+  ownsAnswersThread?(threadId: string): boolean;
   /**
    * Whether `cwd` is a folder a Work thread may work in: an existing directory, named by an absolute
    * path, outside the Ask folders' root. A fork of an Ask thread may move there (a project's primary
@@ -138,6 +139,7 @@ export interface AnswersOnly {
   inputTypes: ReadonlySet<string>;
   threadParams: JsonObject;
   threadConfig: JsonObject;
+  searchTool: JsonObject;
 }
 
 function answersOnlyProfile(value: unknown): AnswersOnly {
@@ -154,6 +156,7 @@ function answersOnlyProfile(value: unknown): AnswersOnly {
     inputTypes: new Set(strings(value, "inputTypes")),
     threadParams: object("threadParams"),
     threadConfig: object("threadConfig"),
+    searchTool: object("searchTool"),
   };
 }
 
@@ -851,7 +854,7 @@ function vetImportParams(policy: Policy, original: JsonObject, airgappedOn: bool
 
 /** Whether `threadId` is a thread of an answers-only folder (`<folder>-<hex>`). */
 function isAnswersThread(threadId: unknown, prompts: PromptSource, policy: Policy): threadId is string {
-  if (typeof threadId !== "string") return false;
+  if (typeof threadId !== "string" || prompts.ownsAnswersThread?.(threadId) !== true) return false;
   const folder = prompts.scratchFolderOf(threadId);
   return folder !== null && (folder.split("/").pop() ?? "").startsWith(`${policy.answersOnly.folder}-`);
 }
@@ -892,6 +895,7 @@ function vetAnswersOnly(object: JsonObject, prompts: PromptSource, policy: Polic
         if (prompts.airgappedOn(null)) Object.assign(config, policy.airgappedThreadConfig);
         const folder = prompts.newScratchFolder(profile.folder);
         out = { config, baseInstructions: prompts.composed(profile.prompt), cwd: folder, ...profile.threadParams };
+        if (!prompts.airgappedOn(null)) out.dynamicTools = [profile.searchTool];
         break;
       }
       case "thread/name/set":
@@ -911,10 +915,7 @@ function vetAnswersOnly(object: JsonObject, prompts: PromptSource, policy: Polic
             throw new Error(`an answers-only turn takes ${[...profile.inputTypes].join(", ")} only, no file, image, skill or mention`);
           }
         }
-        // Read-only, and the network only while the air gap is off for the thread and the user: at
-        // `on` the turn has no web search (GR-13).
-        const network = !prompts.airgappedOn(null) && !prompts.airgappedOn(thread);
-        out = { sandboxPolicy: { type: "readOnly", networkAccess: network } };
+        out = { sandboxPolicy: { type: "readOnly", networkAccess: false } };
         if ("approvalPolicy" in profile.threadParams) out.approvalPolicy = profile.threadParams.approvalPolicy;
         out.threadId = thread;
         out.input = params.input;
