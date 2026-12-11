@@ -4,7 +4,9 @@ Static checks of workflows and packaging files; nothing is built, downloaded or 
 """
 
 import hashlib
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -72,6 +74,40 @@ def test_d2_the_signing_job_holds_the_key_and_runs_no_build_tool():
     assert jobs["smoke"]["needs"] == "package"
 
 
+def test_failed_signer_leaves_no_key_material(tmp_path):
+    step = next(s for s in load(JETBRAINS)["jobs"]["sign"]["steps"] if s.get("id") == "sign")
+    (tmp_path / "unsigned").mkdir()
+    (tmp_path / "unsigned/plugin.zip").touch()
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    # Observe the actual inputs handed to the failing signer.
+    java = tmp_path / "java"
+    java.write_text(
+        "#!/bin/sh\n"
+        'while [ "$#" -gt 0 ]; do\n'
+        '  case "$1" in\n'
+        '    -cert-file) shift; [ "$(cat "$1")" = fixture-chain ] || exit 2;;\n'
+        '    -key-file) shift; [ "$(cat "$1")" = fixture-key ] || exit 2;;\n'
+        "  esac\n  shift\ndone\nexit 19\n"
+    )
+    java.chmod(0o700)
+    output = tmp_path / "output"
+    output.touch()
+    env = {
+        "UPLOAD": "true",
+        "JETBRAINS_CERTIFICATE_CHAIN": "fixture-chain",
+        "JETBRAINS_PRIVATE_KEY": "fixture-key",
+        "JETBRAINS_PRIVATE_KEY_PASSWORD": "fixture-password",
+        "GITHUB_OUTPUT": str(output),
+        "RUNNER_TEMP": str(runner),
+        "PATH": f"{tmp_path}:{os.defpath}",
+    }
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=tmp_path, env=env)
+    assert result.returncode == 19
+    assert list(runner.iterdir()) == []
+    assert output.read_text() == ""
+
+
 def test_d2_the_signer_jar_is_pinned_by_address_and_sha256():
     lock = (ROOT / "ide" / "jetbrains" / "signer.lock").read_text()
     url = re.search(r"^SIGNER_URL=(\S+)$", lock, re.M)
@@ -117,7 +153,8 @@ def test_d13_the_job_installs_from_a_hashed_requirements_file_only(workflow, req
     assert installs
     for line in installs:
         if "-e ." in line:
-            assert "--no-deps" in line
+            assert "--no-deps" in line and "--no-build-isolation" in line
+            assert any("--require-hashes" in cmd for cmd in installs[: installs.index(line)])
             continue
         assert "--require-hashes" in line and "only-binary=:all:" in line and "--no-deps" in line, (
             line
@@ -134,3 +171,6 @@ def test_d13_every_requirement_is_exact_and_hashed(requirements):
     assert entries and len(entries) == len(names)
     for spec, _hashes in entries:
         assert re.fullmatch(r"[A-Za-z0-9._-]+==[A-Za-z0-9.!+_-]+", spec), spec
+
+    if requirements == "build-clients.txt":
+        assert any(spec.startswith("setuptools==") for spec, _hashes in entries)
