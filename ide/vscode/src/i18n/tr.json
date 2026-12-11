@@ -3,5 +3,10 @@
   "viewContainerTitle": "Ragon",
   "openInTabTitle": "Ragon: Düzenleyici sekmesinde aç",
   "tabTitle": "Ragon",
-  "emptyBundle": "Ragon yükleniyor."
+  "emptyBundle": "Ragon yükleniyor.",
+  "notInstalled": "Bu cihazda Ragon yüklü değil",
+  "noAskThreads": "Bir Ask konuşması başlatmak için Ragon uygulamasında Ask’ı açın.",
+  "noPrompt": "{name} istemi hazırlanamadı.",
+  "unsupportedMessage": "Ragon paneli {type} gönderemiyor.",
+  "description": "Düzenleyicinizde yerel programlama ortağınız Ragon ile kod yazın."
 }

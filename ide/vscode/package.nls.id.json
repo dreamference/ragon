@@ -1,5 +1,6 @@
 {
   "ragon.viewContainerTitle": "Ragon",
   "ragon.panelTitle": "Ragon",
-  "ragon.openInTab": "Ragon: buka di tab editor"
+  "ragon.openInTab": "Ragon: buka di tab editor",
+  "ragon.description": "Tulis kode di editor bersama Ragon, rekan pemrograman lokal Anda."
 }

@@ -1,5 +1,6 @@
 {
   "ragon.viewContainerTitle": "Ragon",
   "ragon.panelTitle": "Ragon",
-  "ragon.openInTab": "Ragon：在编辑器标签页中打开"
+  "ragon.openInTab": "Ragon：在编辑器标签页中打开",
+  "ragon.description": "在编辑器中与本地编程助手 Ragon 一起编程。"
 }

@@ -21,13 +21,7 @@ import sw from "./i18n/sw.json";
 import ha from "./i18n/ha.json";
 import tr from "./i18n/tr.json";
 
-export const STRINGS = {
-  panelTitle: "Ragon",
-  viewContainerTitle: "Ragon",
-  openInTabTitle: "Ragon: Open in editor tab",
-  tabTitle: "Ragon",
-  emptyBundle: "Ragon is loading.",
-} as const;
+export const STRINGS = en;
 
 export type StringKey = keyof typeof STRINGS;
 export type Strings = Record<StringKey, string>;

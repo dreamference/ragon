@@ -3,5 +3,10 @@
   "viewContainerTitle": "Ragon",
   "openInTabTitle": "Ragon: エディタータブで開く",
   "tabTitle": "Ragon",
-  "emptyBundle": "Ragon を読み込み中です。"
+  "emptyBundle": "Ragon を読み込み中です。",
+  "notInstalled": "この端末には Ragon がインストールされていません",
+  "noAskThreads": "Ask のスレッドを開始するには、Ragon アプリで Ask を開いてください。",
+  "noPrompt": "プロンプト {name} を作成できませんでした。",
+  "unsupportedMessage": "Ragon パネルから {type} を送信できません。",
+  "description": "エディターでローカルのペアプログラミングパートナー Ragon とコードを書くことができます。"
 }

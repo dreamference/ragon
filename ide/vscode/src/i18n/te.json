@@ -3,5 +3,10 @@
   "viewContainerTitle": "Ragon",
   "openInTabTitle": "Ragon: ఎడిటర్ ట్యాబ్‌లో తెరవండి",
   "tabTitle": "Ragon",
-  "emptyBundle": "Ragon లోడ్ అవుతోంది."
+  "emptyBundle": "Ragon లోడ్ అవుతోంది.",
+  "notInstalled": "ఈ పరికరంలో Ragon ఇన్‌స్టాల్ చేయలేదు",
+  "noAskThreads": "Ask సంభాషణను ప్రారంభించడానికి Ragon యాప్‌లో Ask తెరవండి.",
+  "noPrompt": "{name} ప్రాంప్ట్‌ను సిద్ధం చేయలేకపోయాం.",
+  "unsupportedMessage": "Ragon ప్యానెల్ {type} పంపలేదు.",
+  "description": "మీ ఎడిటర్‌లో స్థానిక ప్రోగ్రామింగ్ భాగస్వామి Ragon తో కలిసి కోడ్ రాయండి."
 }

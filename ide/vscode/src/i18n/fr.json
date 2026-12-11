@@ -3,5 +3,10 @@
   "viewContainerTitle": "Ragon",
   "openInTabTitle": "Ragon : ouvrir dans un onglet de l'éditeur",
   "tabTitle": "Ragon",
-  "emptyBundle": "Ragon se charge."
+  "emptyBundle": "Ragon se charge.",
+  "notInstalled": "Ragon n’est pas installé sur cet ordinateur",
+  "noAskThreads": "Ouvrez Ask dans l’application Ragon pour démarrer une discussion Ask.",
+  "noPrompt": "Impossible de préparer l’invite {name}.",
+  "unsupportedMessage": "Le panneau Ragon ne peut pas envoyer {type}.",
+  "description": "Programmez dans votre éditeur avec Ragon, votre partenaire de programmation local."
 }

@@ -1,5 +1,6 @@
 {
   "ragon.viewContainerTitle": "Ragon",
   "ragon.panelTitle": "Ragon",
-  "ragon.openInTab": "Ragon: abrir en una pestaña del editor"
+  "ragon.openInTab": "Ragon: abrir en una pestaña del editor",
+  "ragon.description": "Programa en tu editor con Ragon, tu compañero de programación local."
 }

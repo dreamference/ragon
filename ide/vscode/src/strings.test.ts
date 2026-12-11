@@ -8,7 +8,7 @@ const site = JSON.parse(readFileSync(new URL("../../../website/src/languages.jso
 }[];
 const nlsOf = (suffix: string) => new URL(`../package.nls${suffix}.json`, import.meta.url);
 const NLS_SUFFIX: Record<string, string> = { zh: "zh-cn", pt: "pt-br" };
-const LIMIT: Record<string, number> = { panelTitle: 40, viewContainerTitle: 40, tabTitle: 40, openInTabTitle: 60, emptyBundle: 120 };
+const LIMIT: Record<string, number> = { panelTitle: 40, viewContainerTitle: 40, tabTitle: 40, openInTabTitle: 60, emptyBundle: 120, notInstalled: 120, noAskThreads: 180, noPrompt: 120, unsupportedMessage: 120, description: 180 };
 
 type Issue = { key: string; issue: "missing" | "unknown" | "invalid" | "empty" | "placeholders" | "too-long" | "untranslated" };
 
@@ -48,6 +48,8 @@ test("every language file is shipped, checked, and the folder holds no other", (
 
 test("the manifest's translation files carry the same text as the language files", () => {
   const en = JSON.parse(readFileSync(nlsOf(""), "utf8"));
+  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  expect(manifest.description).toBe("%ragon.description%");
   const keys = Object.keys(en).sort();
   for (const code of LANGUAGES) {
     const path = nlsOf(code === "en" ? "" : `.${NLS_SUFFIX[code] ?? code}`);
@@ -55,6 +57,7 @@ test("the manifest's translation files carry the same text as the language files
     const nls = JSON.parse(readFileSync(path, "utf8"));
     expect(Object.keys(nls).sort(), code).toEqual(keys);
     expect(nls, code).toEqual({
+      "ragon.description": TABLES[code].description,
       "ragon.viewContainerTitle": TABLES[code].viewContainerTitle,
       "ragon.panelTitle": TABLES[code].panelTitle,
       "ragon.openInTab": TABLES[code].openInTabTitle,
