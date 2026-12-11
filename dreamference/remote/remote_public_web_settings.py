@@ -28,6 +28,20 @@ FILE_MODE: Final[int] = 0o600
 MAX_BYTES: Final[int] = 4096
 
 
+def replace_public_web_file(path: Path, text: str) -> None:
+    """Publishes complete UTF-8 text as an owner-only file in an existing user directory."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".web-public-")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            if hasattr(os, "fchmod"):
+                os.fchmod(stream.fileno(), FILE_MODE)
+            stream.write(text)
+        Path(temporary).replace(path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
 class PublicWebSettings:
     """Whether the public page is on, for which name, and against which authority."""
 

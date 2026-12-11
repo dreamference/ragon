@@ -42,7 +42,10 @@ from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 from dreamference.remote.remote_public_web_gates import PublicWebGates
 from dreamference.remote.remote_public_web_notice import PublicWebNotice
-from dreamference.remote.remote_public_web_settings import PublicWebSettings
+from dreamference.remote.remote_public_web_settings import (
+    PublicWebSettings,
+    replace_public_web_file,
+)
 from dreamference.remote.remote_public_web_store import PublicWebStore, valid_name
 from dreamference.remote.remote_public_web_timer import PublicWebTimer
 from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
@@ -608,9 +611,7 @@ class PublicWebAdmin:
         """Leaves the request the node's web server reads to end every internet session (PW-55)."""
         try:
             self.end_request.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            handle = os.open(self.end_request, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                stream.write("end-all\n")
+            replace_public_web_file(self.end_request, "end-all\n")
         except OSError:
             return False
         return True
@@ -634,10 +635,12 @@ class PublicWebAdmin:
                 except (PublicRouteError, OSError) as error:
                     print(f"The certificate and key could not be deleted: {error}")
                     closed = False
+        if not closed:
+            return EXIT_FAILED
         print(
             "The public page is off: the listener closes, the route is stopped, every session ends."
         )
-        return EXIT_OK if closed else EXIT_FAILED
+        return EXIT_OK
 
     def _remembered_name(self) -> str | None:
         """The name of a page that is off (the setting keeps it), for `--forget`."""
@@ -669,7 +672,7 @@ class PublicWebAdmin:
         self._close()
         try:
             self.closed_marker.parent.mkdir(parents=True, exist_ok=True)
-            self.closed_marker.write_text("closed by /airgapped on\n", encoding="utf-8")
+            replace_public_web_file(self.closed_marker, "closed by /airgapped on\n")
         except OSError:
             pass
         print(
