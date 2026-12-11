@@ -103,6 +103,18 @@ def test_mac_install_needs_consent_and_checks_hash_before_opening(tmp_path):
     assert calls == []
 
 
+@pytest.fixture(params=["direct", "symlink"])
+def scratch_parent(request, tmp_path, monkeypatch):
+    parent = tmp_path / "scratch"
+    parent.mkdir()
+    if request.param == "symlink":
+        alias = tmp_path / "alias"
+        alias.symlink_to(parent, target_is_directory=True)
+        parent = alias
+    monkeypatch.setattr(desk_office.tempfile, "tempdir", str(parent))
+
+
+@pytest.mark.usefixtures("scratch_parent")
 def test_mac_install_copies_app_per_user_and_detaches(tmp_path):
     data = b"disk image"
     calls: list = []
@@ -479,7 +491,8 @@ def test_downloader_refuses_insecure_initial_address_and_redirect(tmp_path, monk
         assert not path.exists()
 
 
-def test_image_with_an_external_executable_leaves_existing_app_alone(tmp_path):
+@pytest.mark.usefixtures("scratch_parent")
+def test_image_with_an_external_executable_leaves_existing_app_alone(tmp_path, monkeypatch):
     home = tmp_path / "home"
     old = home / "Applications" / desk_office.MAC_SOFFICE
     old.parent.mkdir(parents=True)
@@ -496,6 +509,11 @@ def test_image_with_an_external_executable_leaves_existing_app_alone(tmp_path):
             binary.symlink_to(old)
         return 0
 
+    def unexpected_promotion(app, target):
+        pytest.fail("The installer tried to promote an image with an external executable")
+
+    monkeypatch.setattr(desk_office, "_promote_app", unexpected_promotion)
+    out = io.StringIO()
     result = install(
         _pins("dmg", "aarch64-apple-darwin", b"x"),
         platform="darwin",
@@ -506,9 +524,10 @@ def test_image_with_an_external_executable_leaves_existing_app_alone(tmp_path):
         airgapped=False,
         run=run,
         fetch=lambda _, dest: dest.write_bytes(b"x"),
-        out=io.StringIO(),
+        out=out,
     )
     assert result == 1 and calls == ["attach", "detach"]
+    assert "does not contain a usable LibreOffice.app" in out.getvalue()
     assert old.read_bytes() == b"old"
 
 
