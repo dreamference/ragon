@@ -55,3 +55,31 @@ test("the offer copies the command only when the action is chosen", async () => 
   expect(await offerInstall(make("Copy"), "m", "Copy")).toBe(true);
   expect(copied).toEqual([INSTALL_COMMAND]);
 });
+
+test("a directory named ragon is skipped and a later executable file is found; a plain file is not a binary", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { isExecutableFile } = await import("./container");
+  const root = mkdtempSync(join(tmpdir(), "ragon-find-"));
+  try {
+    const first = join(root, "a");
+    const second = join(root, "b");
+    mkdirSync(join(first, "ragon"), { recursive: true });
+    mkdirSync(second);
+    writeFileSync(join(second, "ragon"), "#!/bin/sh\n");
+    chmodSync(join(second, "ragon"), 0o755);
+    const plain = join(root, "c");
+    mkdirSync(plain);
+    writeFileSync(join(plain, "ragon"), "x");
+    chmodSync(join(plain, "ragon"), 0o644);
+    expect(isExecutableFile(join(first, "ragon"))).toBe(false);
+    expect(isExecutableFile(join(plain, "ragon"))).toBe(false);
+    expect(isExecutableFile(join(root, "missing"))).toBe(false);
+    const env = { PATH: [first, plain, second].join(":") };
+    expect(findRagon({ env, isExecutable: isExecutableFile })).toBe(join(second, "ragon"));
+    expect(findRagon({ env: { PATH: [first, plain].join(":") }, isExecutable: isExecutableFile })).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

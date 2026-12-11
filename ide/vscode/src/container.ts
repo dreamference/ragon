@@ -5,6 +5,7 @@
 // session reaches the node exactly as a local one does: this module adds no proxy, port or
 // environment, so the spawn specification is the same in both places.
 
+import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 /** The editor's `env.remoteName` values that mean "inside a container". */
@@ -23,6 +24,17 @@ export function placement(remoteName: string | undefined): Placement {
 export interface Probe {
   env: Record<string, string | undefined>;
   isExecutable(path: string): boolean;
+}
+
+/** True only for an executable regular file (a directory named `ragon` is searchable but not a binary). */
+export function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Finds `ragon` on this machine's PATH, then in the installer's user folder; undefined when absent. */

@@ -103,3 +103,60 @@ test("a local window without ragon shows no container offer", () => {
     expect(messages).toEqual([]);
   });
 });
+
+function resolveView(): { disposed: () => void } {
+  const handlers: (() => void)[] = [];
+  const view = { webview: new FakeWebview(), onDidDispose: (h: () => void) => void handlers.push(h) };
+  (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+  return { disposed: () => handlers.forEach((h) => h()) };
+}
+
+test("a container with ragon starts the app-server with the binary the lookup found, and stops it with the view", async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { env } = await import("../test/mocks/vscode");
+  const dir = mkdtempSync(join(tmpdir(), "ragon-ext-"));
+  const binary = join(dir, "ragon");
+  writeFileSync(binary, "#!/bin/sh\n");
+  chmodSync(binary, 0o755);
+  env.remoteName = "dev-container";
+  const saved = process.env.PATH;
+  process.env.PATH = dir;
+  const started: { ragon: string; args: string[]; killed: boolean }[] = [];
+  try {
+    activate(context, (ragon, args) => {
+      const entry = { ragon, args, killed: false };
+      started.push(entry);
+      return { kill: () => void (entry.killed = true) };
+    });
+  } finally {
+    if (saved === undefined) delete process.env.PATH; else process.env.PATH = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
+  expect(started).toEqual([]);
+  const view = resolveView();
+  expect(started).toEqual([{ ragon: binary, args: ["app-server"], killed: false }]);
+  view.disposed();
+  expect(started[0].killed).toBe(true);
+});
+
+test("without a successful lookup nothing is started, in a container or locally", () => {
+  return import("../test/mocks/vscode").then(({ env, messages }) => {
+    for (const remote of ["dev-container", undefined]) {
+      env.remoteName = remote;
+      messages.length = 0;
+      reset();
+      const saved = process.env.PATH;
+      process.env.PATH = "/nonexistent-dir";
+      let spawned = 0;
+      try {
+        activate(context, () => ({ kill: () => void spawned++ }));
+      } finally {
+        if (saved === undefined) delete process.env.PATH; else process.env.PATH = saved;
+      }
+      resolveView();
+      expect(spawned).toBe(0);
+    }
+  });
+});
