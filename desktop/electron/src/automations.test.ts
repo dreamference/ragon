@@ -285,23 +285,78 @@ describe("local automations store, apply, diff and discard with snapshot", () =>
 });
 
 describe("bridge delivery switch (AU-2)", () => {
-  it("is off by default, accepts only a boolean, and a run is not reported to a bridge until it is set", async () => {
-    const root = makeTempDir("bridge");
+  // No process environment and no network: the stand-in transport answers "ragon web is not running".
+  const noWeb = async () => ({ handled: false as const });
+  const setup = (tag: string) => {
+    const root = makeTempDir(tag);
     const codexHome = path.join(root, ".ragon");
-    const env = { ...process.env, RAGON_AUTOMATIONS_NODE: "box-a", RAGON_WEB_PORT: "65531" };
-    const body = (sidecar: Record<string, unknown>) => ({
-      id: "daily-check", name: "Daily check", prompt: "Check.", status: "ACTIVE",
-      rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: ["/work/app"], sidecar,
-    });
-    const call = (method: string, p: string, b?: unknown) =>
-      handleAutomationsRequest({ codexHome, home: root, env, request: { method, path: p, body: b } } as never);
-    await expect(call("POST", "/api/automations", body({ bridge: "yes" }))).rejects.toThrow(/bridge/);
-    await call("POST", "/api/automations", body({ notify: "always" }));
-    const runDir = path.join(codexHome, "automations", "daily-check", "runs");
-    fs.mkdirSync(runDir, { recursive: true });
-    const reports = async () =>
-      ((await call("GET", "/api/automations/reports?after=0")) as { reports: { text: string }[] }).reports;
-    expect(await reports()).toEqual([]);
+    const env: NodeJS.ProcessEnv = { RAGON_AUTOMATIONS_NODE: "box-a" };
+    const call = (method: string, p: string, b?: unknown, airgapped = false) =>
+      handleAutomationsRequest({
+        codexHome, home: root, env, airgapped, webTransport: noWeb, request: { method, path: p, body: b },
+      } as never);
+    const create = (sidecar: Record<string, unknown>) =>
+      call("POST", "/api/automations", {
+        id: "daily-check", name: "Daily check", prompt: "Check.", status: "ACTIVE",
+        rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: ["/work/app"], sidecar,
+      });
+    const seed = (runId: string, at: number) => {
+      const runDir = path.join(codexHome, "ragon-automations", "daily-check", "runs");
+      fs.mkdirSync(runDir, { recursive: true });
+      fs.writeFileSync(path.join(runDir, `${runId}.json`), JSON.stringify({
+        run_id: runId, automation_id: "daily-check", scheduled_at_ms: at, started_at_ms: at, ended_at_ms: at + 1000,
+        state: "done", machine: "box-a", thread_id: "t", worktree: null, branch: null, diff_stat: " 2 files changed, 3 insertions(+)",
+        final_message: "SECRET-BODY", error: null, findings: true, read: false, archived: false, pinned: false,
+      }), "utf8");
+    };
+    type Item = { run_id: string; text: string; final_message?: unknown };
+    type Reply = { reports: Item[]; latest: number; airgapped?: boolean };
+    const poll = async (after: number, desktop = false, airgapped = false) =>
+      (await call("GET", `/api/automations/reports?after=${after}${desktop ? "&desktop=1" : ""}`, undefined, airgapped)) as Reply;
+    return { root, call, create, seed, poll };
+  };
+
+  it("is off by default and accepts only a boolean", async () => {
+    const t = setup("bridge");
+    await expect(t.create({ bridge: "yes" })).rejects.toThrow(/bridge/);
+    await t.create({ notify: "always" });
+    t.seed("run-1", 1_796_083_200_000);
+    expect((await t.poll(0)).reports).toEqual([]);
+  });
+
+  it("delivers a finished run once, redacted, across repeated polls, only after opt-in and never at air-gap", async () => {
+    const t = setup("bridge-on");
+    await t.create({ notify: "always", bridge: true });
+    t.seed("run-1", 1_796_083_200_000);
+    const first = await t.poll(0);
+    expect(first.reports.map((r) => r.run_id)).toEqual(["run-1"]);
+    const item = first.reports[0];
+    expect(item.text).toBe("**Daily check** (app)\nDone, 2 files changed, findings\nragon://automations/run-1");
+    expect(JSON.stringify(first)).not.toContain("SECRET-BODY");
+    expect(item.final_message).toBeUndefined();
+    // Repeated polls from the returned watermark deliver nothing more.
+    expect((await t.poll(first.latest)).reports).toEqual([]);
+    expect((await t.poll(first.latest)).reports).toEqual([]);
+    // The desktop view of the same run still carries the message.
+    expect((await t.poll(0, true)).reports[0].final_message).toBe("SECRET-BODY");
+    // At air-gap nothing is delivered, whatever the opt-in.
+    const silent = await t.poll(0, false, true);
+    expect(silent.reports).toEqual([]);
+    expect(silent.airgapped).toBe(true);
+  });
+
+  it("does not release results of the period the switch was off when it is turned on (off, poll, on)", async () => {
+    const t = setup("bridge-cursor");
+    await t.create({ notify: "always" });
+    t.seed("old-run", 1_796_083_200_000);
+    const off = await t.poll(0);
+    expect(off.reports).toEqual([]);
+    expect(off.latest).toBe(1_796_083_201_000); // the filtered run advanced the watermark
+    await t.call("PATCH", "/api/automations/daily-check", { sidecar: { bridge: true, notify: "always" } });
+    t.seed("new-run", 1_796_086_800_000);
+    const on = await t.poll(off.latest);
+    expect(on.reports.map((r) => r.run_id)).toEqual(["new-run"]);
+    expect(JSON.stringify(on)).not.toContain("old-run");
   });
 });
 
@@ -507,15 +562,110 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
     }
   });
 
+  it("uses the owner login for a paired desktop notifier and keeps device requests restricted", async () => {
+    const home = makeTempDir("paired-notifier");
+    const web = path.join(home, "web");
+    fs.mkdirSync(web);
+    fs.writeFileSync(path.join(web, "device-cookie"), "paired-device");
+    const cookies: string[] = [];
+    let stamp = 1;
+    let count = 1;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname === "/login") {
+        const hash = crypto.createHash("sha256").update(url.searchParams.get("code") ?? "").digest("hex");
+        const code = path.join(web, "logins", hash);
+        if (!fs.existsSync(code)) { res.writeHead(403).end(); return; }
+        fs.unlinkSync(code);
+        res.writeHead(303, { "Set-Cookie": "ragon_session=owner-session; HttpOnly" }).end();
+        return;
+      }
+      const cookie = req.headers.cookie ?? "";
+      cookies.push(cookie);
+      const item = { run_id: "run-new", stamp_ms: stamp, summary: "Desktop finding" };
+      const reports = cookie === "ragon_session=owner-session" ? Array(count).fill(item) : [];
+      res.end(JSON.stringify({ latest: stamp, reports }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+    try {
+      const addr = server.address() as { address: string; port: number };
+      const host = addr.address.includes(":") ? `[${addr.address}]` : addr.address;
+      const env = { RAGON_AUTOMATIONS_API_URL: `http://${host}:${addr.port}` };
+      const delivered: AutomationNotification[] = [];
+      const poller = new AutomationReportPoller({
+        codexHome: () => home, home, env, now: () => 1,
+        airgappedOn: async () => false, onNotify: item => delivered.push(item),
+      });
+      await poller.tick();
+      stamp = 2;
+      count = 1025;
+      await poller.tick();
+      expect(delivered).toEqual([]);
+      count = 1;
+      await poller.tick();
+      await poller.tick();
+      expect(delivered.map(item => item.body)).toEqual(["Desktop finding"]);
+      const result = await handleAutomationsRequest({
+        codexHome: home, home, env, request: { method: "GET", path: "/api/automations/reports?desktop=1" },
+      });
+      expect(result).toEqual({ latest: 2, reports: [] });
+      expect(cookies.at(-1)).toBe("ragon_device=paired-device");
+      const sent = cookies.length;
+      for (const invalid of ["x".repeat(4097), "invalid;cookie"]) {
+        fs.writeFileSync(path.join(web, "device-cookie"), invalid);
+        await expect(handleAutomationsRequest({
+          codexHome: home, home, env, request: { method: "GET", path: "/api/automations" },
+        })).rejects.toThrow(/cookie/);
+        expect(cookies.length).toBe(sent);
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("refuses a symlinked, FIFO or directory device cookie and sends no request", async () => {
+    for (const kind of ["symlink", "fifo", "directory"] as const) {
+      const home = makeTempDir(`cookie-${kind}`);
+      const web = path.join(home, "web");
+      fs.mkdirSync(web);
+      const cookie = path.join(web, "device-cookie");
+      if (kind === "symlink") {
+        fs.writeFileSync(path.join(home, "elsewhere"), "paired-device");
+        fs.symlinkSync(path.join(home, "elsewhere"), cookie);
+      } else if (kind === "fifo") {
+        execFileSync("mkfifo", [cookie]);
+      } else {
+        fs.mkdirSync(cookie);
+      }
+      let requests = 0;
+      const server = http.createServer((_req, res) => { requests += 1; res.end("{}"); });
+      await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+      try {
+        const addr = server.address() as { address: string; port: number };
+        const host = addr.address.includes(":") ? `[${addr.address}]` : addr.address;
+        const env = { RAGON_AUTOMATIONS_API_URL: `http://${host}:${addr.port}` };
+        // A FIFO with no writer would block a plain open: the call must fail, not hang.
+        await expect(handleAutomationsRequest({
+          codexHome: home, home, env, request: { method: "GET", path: "/api/automations" },
+        })).rejects.toThrow();
+        expect(requests).toBe(0);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }
+  });
+
   it("notifies on new findings while open and stays silent at /airgapped on (§4.7)", async () => {
     const root = makeTempDir("notify");
     const codexHome = path.join(root, ".ragon");
-    const env = { ...process.env, RAGON_AUTOMATIONS_NODE: "box-a", RAGON_WEB_PORT: "65531" };
+    const env = { RAGON_AUTOMATIONS_NODE: "box-a" };
+    const webTransport = async () => ({ handled: false as const });
 
     await handleAutomationsRequest({
       codexHome,
       home: root,
       env,
+      webTransport,
       request: {
         method: "POST",
         path: "/api/automations",
@@ -561,6 +711,7 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
       airgappedOn: async () => airgapped,
       onNotify: (item) => delivered.push(item),
       env,
+      webTransport,
       now: () => now,
     });
 
