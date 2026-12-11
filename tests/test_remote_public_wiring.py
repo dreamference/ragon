@@ -538,7 +538,7 @@ def _stubs(tmp_path, failing=(), present=("haproxy", "rsyslogd", "logrotate", "a
     """A PATH of its own: real grep/sed/rm/mv/cp/install/mkdir, stubs for all else (nothing real runs)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("grep", "sed", "rm", "mv", "cp", "install", "mkdir", "env", "cat", "tar"):
+    for tool in ("awk", "grep", "sed", "rm", "mv", "cp", "install", "mkdir", "env", "cat", "tar"):
         real = shutil.which(tool)
         if real:
             (bin_dir / tool).symlink_to(real)
@@ -547,6 +547,10 @@ def _stubs(tmp_path, failing=(), present=("haproxy", "rsyslogd", "logrotate", "a
         *present,
     ):  # fmt: skip
         (bin_dir / tool).write_text("#!/bin/bash\nexit 0\n")
+    for query in ("dpkg-query", "rpm"):
+        (bin_dir / query).write_text(
+            "#!/bin/sh\necho 'rsyslog installed'\necho 'haproxy installed'\n"
+        )
     for tool in failing:
         # a failing step: the stub tool exits 1 (for systemctl only when its arguments name it)
         name, _, arg = tool.partition(":")

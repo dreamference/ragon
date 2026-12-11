@@ -1,6 +1,10 @@
-set -u
+set -uo pipefail
 manifest=/opt/ragon-relay/MANIFEST
-has() { grep -qx "$1" "$manifest" 2>/dev/null; }
+records=''
+if [ -e "$manifest" ] || [ -L "$manifest" ]; then
+  [ -f "$manifest" ] && records=$(cat "$manifest") || exit 1
+fi
+has() { [[ $'\n'"$records"$'\n' == *$'\n'"$1"$'\n'* ]]; }
 failed=0
 must() { "$@" || { echo "failed: $*" >&2; failed=1; }; }
 if [ -f /etc/haproxy/haproxy.cfg.ragon-prev ]; then must mv -f /etc/haproxy/haproxy.cfg.ragon-prev /etc/haproxy/haproxy.cfg; fi
@@ -15,16 +19,28 @@ fi
 if has public_only=yes; then
   if has public_firewall=ufw; then must ufw delete allow 443/tcp; fi
   if has public_firewall=firewalld; then must firewall-cmd --quiet --permanent --remove-port=443/tcp; must firewall-cmd --quiet --reload; fi
-  if has rsyslog=installed; then
-    must systemctl disable --now rsyslog
-    if command -v apt-get >/dev/null; then pk='apt-get purge -y -q rsyslog'; else pk='dnf remove -y -q rsyslog'; fi
-    if DEBIAN_FRONTEND=noninteractive $pk; then sed -i '/^rsyslog=installed$/d' "$manifest" || failed=1; else echo "failed: $pk" >&2; failed=1; fi
-  fi
-  if has haproxy=installed; then
-    must systemctl disable --now haproxy
-    if command -v apt-get >/dev/null; then pk='apt-get purge -y -q haproxy'; else pk='dnf remove -y -q haproxy'; fi
-    if DEBIAN_FRONTEND=noninteractive $pk; then sed -i '/^haproxy=installed$/d' "$manifest" || failed=1; else echo "failed: $pk" >&2; failed=1; fi
-  fi
+  purge_owned() {
+    local pkg="$1" state
+    if command -v apt-get >/dev/null; then
+      state=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' |
+        awk -v p="$pkg" '$1 == p {print $2}') || return 1
+    else
+      state=$(rpm -qa --qf '%{NAME} installed\n' |
+        awk -v p="$pkg" '$1 == p {print $2}') || return 1
+    fi
+    case "$state" in
+      ''|not-installed) ;;
+      installed|config-files)
+        if [ "$state" = installed ]; then systemctl disable --now "$pkg" || return 1; fi
+        if command -v apt-get >/dev/null; then
+          DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "$pkg" || return 1
+        else dnf remove -y -q "$pkg" || return 1; fi ;;
+      *) echo "unexpected package state for $pkg: $state" >&2; return 1 ;;
+    esac
+    sed -i "/^${pkg}=installed$/d" "$manifest"
+  }
+  if has rsyslog=installed; then must purge_owned rsyslog; fi
+  if has haproxy=installed; then must purge_owned haproxy; fi
   if [ -f /etc/haproxy/haproxy.cfg.ragon-orig ]; then must mv -f /etc/haproxy/haproxy.cfg.ragon-orig /etc/haproxy/haproxy.cfg; fi
   must rm -f /etc/ssh/sshd_config.d/ragon-tunnel.conf
   if sshd -t; then systemctl reload ssh 2>/dev/null || must systemctl reload sshd; else echo 'sshd -t refused the configuration' >&2; failed=1; fi
