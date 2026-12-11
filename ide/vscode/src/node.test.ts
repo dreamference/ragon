@@ -1,0 +1,339 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs, { readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { describe, expect, it } from "vitest";
+
+import { ChildProcess, encodeLine, parseLine, restartDelay } from "../../../desktop/shared/server";
+import {
+  APP_SERVER_ARGS,
+  INSTALL_COMMAND,
+  RELEASE_PAGE,
+  WINDOWS_INSTALL_COMMAND,
+  childEnvironment,
+  findRagon,
+  installLocations,
+  notInstalled,
+} from "./node";
+import { STRINGS } from "./strings";
+
+const files = (...present: string[]) => (candidate: string) => present.includes(candidate);
+
+describe("the binary finder (T3, spec 3.2)", () => {
+  it("1: the setting wins over PATH and the install places", () => {
+    const found = findRagon({ setting: "/opt/r/ragon", env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files("/opt/r/ragon", "/usr/bin/ragon") });
+    expect(found).toEqual({ path: "/opt/r/ragon", via: "setting" });
+  });
+  it("a setting naming no file is not silently replaced by another binary", () => {
+    expect(findRagon({ setting: "/nope", env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files("/usr/bin/ragon") })).toBeNull();
+    expect(notInstalled("/nope").message).toContain("/nope");
+  });
+  it("2: PATH of the host, absolute entries only", () => {
+    const found = findRagon({ env: { PATH: ":rel/bin:/usr/local/bin:/usr/bin" }, platform: "linux", home: "/h", isFile: files("rel/bin/ragon", "/usr/bin/ragon") });
+    expect(found).toEqual({ path: "/usr/bin/ragon", via: "path" });
+  });
+  it("3: the install places, per platform", () => {
+    expect(findRagon({ env: { PATH: "" }, platform: "linux", home: "/h", isFile: files("/h/.local/bin/ragon") })).toEqual({ path: "/h/.local/bin/ragon", via: "install" });
+    expect(installLocations("darwin", {}, "/h")).toContain("/Applications/Ragon.app/Contents/Resources/ragon");
+    const win = findRagon({ env: { Path: "C:\\x", LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }, platform: "win32", isFile: files("C:\\Users\\u\\AppData\\Local\\Programs\\Ragon\\bin\\ragon.exe") });
+    expect(win?.via).toBe("install");
+  });
+  it("Windows looks for ragon.exe on PATH", () => {
+    expect(findRagon({ env: { Path: "C:\\tools" }, platform: "win32", isFile: files("C:\\tools\\ragon.exe") })).toEqual({ path: "C:\\tools\\ragon.exe", via: "path" });
+  });
+  it("4: nothing found offers the install command and the release page only", () => {
+    expect(findRagon({ env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files() })).toBeNull();
+    const posix = notInstalled(undefined, "linux");
+    expect(posix.message).toBe("Ragon is not installed on this machine");
+    expect(posix.command).toBe(INSTALL_COMMAND);
+    expect(posix.command).not.toMatch(/https?:\/\//i);
+    expect(posix.link).toBe(RELEASE_PAGE);
+    const win = notInstalled(undefined, "win32");
+    expect(win.command).toBe(WINDOWS_INSTALL_COMMAND);
+    expect(win.command).not.toMatch(/https?:\/\//i);
+    expect(win.link).toBe(RELEASE_PAGE);
+  });
+});
+
+describe("the child", () => {
+  it("runs the desktop app's command and environment", () => {
+    expect(APP_SERVER_ARGS).toEqual(["-c", "features.code_mode_host=true", "app-server"]);
+    expect(childEnvironment({ A: "1" })).toEqual({ A: "1", LOG_FORMAT: "json", RUST_LOG: "warn" });
+    expect(childEnvironment({ RUST_LOG: "debug" }).RUST_LOG).toBe("debug");
+  });
+  it("frames JSON lines", () => {
+    expect(encodeLine({ a: 1 })).toBe('{"a":1}\n');
+    expect(parseLine('{"a":1}')).toEqual({ a: 1 });
+    expect(parseLine("not json")).toBeNull();
+  });
+  it("backs off by doubling, capped", () => {
+    const policy = { max: 5, delayMs: 100, maxDelayMs: 350 };
+    expect([1, 2, 3, 4].map((n) => restartDelay(policy, n))).toEqual([100, 200, 350, 350]);
+  });
+  const script = (body: string) => ({ file: process.execPath, args: ["-e", body] });
+  const waitFor = async (check: () => boolean) => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(check()).toBe(true);
+  };
+
+  it("echoes lines both ways and splits a stream into whole lines", async () => {
+    const lines: string[] = [];
+    const errs: string[] = [];
+    const proc = new ChildProcess(
+      script(`process.stderr.write("hello\\n"); process.stdout.write('{"a":'); setTimeout(()=>process.stdout.write('1}\\n\\n{"b":2}\\n'),30); process.stdin.on("data",d=>process.stdout.write(d)); setTimeout(()=>{},3000)`),
+      { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: () => undefined },
+    );
+    proc.start();
+    await waitFor(() => lines.length >= 2);
+    expect(lines.slice(0, 2)).toEqual(['{"a":1}', '{"b":2}']);
+    expect(errs).toContain("hello");
+    expect(proc.write({ c: 3 })).toBe(true);
+    await waitFor(() => lines.includes('{"c":3}'));
+    proc.stop();
+    expect(proc.write({ d: 4 })).toBe(false);
+  });
+
+  it("reports a missing binary on stderr and as an exit", async () => {
+    const errs: string[] = [];
+    const exits: Array<number | null> = [];
+    const proc = new ChildProcess({ file: "/nonexistent/ragon", args: [] }, { line: () => undefined, stderr: (l) => errs.push(l), exit: (c) => exits.push(c) });
+    proc.start();
+    await waitFor(() => exits.length === 1);
+    expect(errs[0]).toContain("could not start /nonexistent/ragon");
+    expect(proc.running).toBe(false);
+  });
+
+  it("restarts after an unexpected exit, up to the limit, and not after stop", async () => {
+    const exits: Array<number | null> = [];
+    const restarts: number[] = [];
+    const proc = new ChildProcess(script("process.exit(3)"), { line: () => undefined, stderr: () => undefined, exit: (c) => exits.push(c), restarting: (n) => restarts.push(n) }, { restart: { max: 2, delayMs: 10, stableMs: 60_000 } });
+    proc.start();
+    await waitFor(() => exits.length === 3);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(exits).toEqual([3, 3, 3]);
+    expect(restarts).toEqual([1, 2]);
+    expect(proc.running).toBe(false);
+  });
+
+  it("stop cancels a pending restart", async () => {
+    const exits: Array<number | null> = [];
+    const proc = new ChildProcess(script("process.exit(1)"), { line: () => undefined, stderr: () => undefined, exit: (c) => exits.push(c) }, { restart: { max: 3, delayMs: 200 } });
+    proc.start();
+    await waitFor(() => exits.length === 1);
+    proc.stop();
+    await new Promise((r) => setTimeout(r, 350));
+    expect(exits).toHaveLength(1);
+    expect(proc.running).toBe(false);
+  });
+
+  function fakeChild() {
+    const emitter = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    return Object.assign(emitter, {
+      pid: 4242,
+      stdin,
+      stdout,
+      stderr,
+      kill: () => true,
+    }) as unknown as ChildProcessWithoutNullStreams & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+    };
+  }
+
+  it("delivers trailing stdout and stderr lines flushed after exit before stdio close", async () => {
+    const fake = fakeChild();
+    const lines: string[] = [];
+    const errs: string[] = [];
+    const exits: Array<number | null> = [];
+    const proc = new ChildProcess(
+      { file: "/bin/ragon", args: [] },
+      { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: (c) => exits.push(c) },
+      { spawn: (() => fake) as unknown as typeof import("node:child_process").spawn },
+    );
+    proc.start();
+    // Process exit fires before the OS pipe buffers flush and close.
+    fake.emit("exit", 1, null);
+    expect(exits).toEqual([1]);
+    expect(proc.running).toBe(false);
+    expect(lines).toEqual([]);
+    expect(errs).toEqual([]);
+
+    fake.stdout.write('{"jsonrpc":"2.0","method":"last"}\n{"jsonrpc":"2.0","method":"eof"}');
+    fake.stdout.end();
+    fake.stderr.write("fatal: model gate unreachable\n");
+    fake.stderr.end();
+    fake.emit("close", 1, null);
+
+    await waitFor(() => lines.length === 2 && errs.length === 1);
+    expect(lines).toEqual(['{"jsonrpc":"2.0","method":"last"}', '{"jsonrpc":"2.0","method":"eof"}']);
+    expect(errs).toEqual(["fatal: model gate unreachable"]);
+  });
+
+  it("ignores late stdout and stderr lines from a stopped or superseded child", async () => {
+    const spawned = [fakeChild(), fakeChild(), fakeChild()];
+    let index = 0;
+    const lines: string[] = [];
+    const errs: string[] = [];
+    const proc = new ChildProcess(
+      { file: "/bin/ragon", args: [] },
+      { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: () => undefined },
+      { spawn: (() => spawned[index++]) as unknown as typeof import("node:child_process").spawn },
+    );
+
+    // Stopped child: late buffered lines after stop() are dropped.
+    proc.start();
+    proc.stop();
+    spawned[0].stdout.write('{"stale":"stopped"}\n');
+    spawned[0].stdout.end();
+    spawned[0].stderr.write("stopped-err\n");
+    spawned[0].stderr.end();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(lines).toEqual([]);
+    expect(errs).toEqual([]);
+
+    // Superseded child: once a new spawn starts, late lines from the previous child are dropped.
+    proc.start();
+    spawned[1].emit("exit", 1, null);
+    proc.start();
+    spawned[1].stdout.write('{"stale":"superseded"}\n');
+    spawned[1].stdout.end();
+    spawned[1].stderr.write("superseded-err\n");
+    spawned[1].stderr.end();
+    spawned[2].stdout.write('{"live":true}\n');
+    spawned[2].stderr.write("live-err\n");
+    await waitFor(() => lines.length === 1 && errs.length === 1);
+    expect(lines).toEqual(['{"live":true}']);
+    expect(errs).toEqual(["live-err"]);
+    proc.stop();
+  });
+});
+
+describe("the ragon.executable setting (spec 3.2)", () => {
+  it("is machine scoped, so a workspace cannot name the program that runs", () => {
+    const pkg = JSON.parse(readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+    expect(pkg.contributes.configuration.properties["ragon.executable"].scope).toBe("machine");
+  });
+  it("a set setting that names no file ends the search without falling through", () => {
+    const found = findRagon({ setting: "/gone/ragon", env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files("/usr/bin/ragon") });
+    expect(found).toBeNull();
+    expect(notInstalled("/gone/ragon", "linux").message).toBe(`${STRINGS.executableNotRunnable}: /gone/ragon`);
+  });
+  it("rejects relative and ~/... paths without probing cwd or falling through (I2-f2)", () => {
+    for (const bad of ["ragon", "./ragon", "../bin/ragon", "bin/ragon", "~/ragon", "~/.local/bin/ragon"]) {
+      const probed: string[] = [];
+      const found = findRagon({
+        setting: bad,
+        env: { PATH: "/usr/bin" },
+        platform: "linux",
+        home: "/h",
+        isFile: (candidate) => {
+          probed.push(candidate);
+          return true;
+        },
+      });
+      expect(found, bad).toBeNull();
+      expect(probed, bad).toEqual([]);
+      const help = notInstalled(bad, "linux");
+      expect(help.message).toBe(`${STRINGS.executableMustBeAbsolute}: ${bad}`);
+    }
+  });
+  it("rejects relative and ~/... paths on Windows while accepting drive and UNC paths (I2-f2)", () => {
+    for (const bad of ["ragon.exe", ".\\ragon.exe", "..\\ragon.exe", "bin\\ragon.exe", "C:ragon.exe", "~\\ragon.exe", "~/ragon.exe"]) {
+      const probed: string[] = [];
+      const found = findRagon({
+        setting: bad,
+        env: { Path: "C:\\tools" },
+        platform: "win32",
+        isFile: (candidate) => {
+          probed.push(candidate);
+          return true;
+        },
+      });
+      expect(found, bad).toBeNull();
+      expect(probed, bad).toEqual([]);
+      expect(notInstalled(bad, "win32").message).toBe(`${STRINGS.executableMustBeAbsolute}: ${bad}`);
+    }
+    expect(findRagon({ setting: "C:\\Tools\\ragon.exe", platform: "win32", isFile: files("C:\\Tools\\ragon.exe") })).toEqual({
+      path: "C:\\Tools\\ragon.exe",
+      via: "setting",
+    });
+    expect(findRagon({ setting: "\\\\srv\\share\\ragon.exe", platform: "win32", isFile: files("\\\\srv\\share\\ragon.exe") })).toEqual({
+      path: "\\\\srv\\share\\ragon.exe",
+      via: "setting",
+    });
+  });
+  it("never produces relative install locations when HOME or Windows install vars are empty or relative", () => {
+    expect(installLocations("linux", {}, "")).toEqual([]);
+    expect(installLocations("linux", {}, "rel/home")).toEqual([]);
+    expect(installLocations("darwin", {}, "")).toEqual(["/Applications/Ragon.app/Contents/Resources/ragon"]);
+    expect(installLocations("win32", { LOCALAPPDATA: "rel\\AppData", RAGON_INSTALL_DIR: ".\\bin" }, "")).toEqual([]);
+  });
+});
+
+describe("POSIX executable check on candidate binaries (I2-f1)", () => {
+  it.skipIf(process.platform === "win32")(
+    "skips a directory or non-executable file early on PATH and picks a later executable binary",
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-node-xok-"));
+      try {
+        const dirEntry = path.join(root, "dir-entry");
+        const nonExecDir = path.join(root, "nonexec");
+        const execDir = path.join(root, "exec");
+        const home = path.join(root, "home");
+        fs.mkdirSync(path.join(dirEntry, "ragon"), { recursive: true, mode: 0o755 });
+        fs.mkdirSync(nonExecDir, { recursive: true });
+        fs.mkdirSync(execDir, { recursive: true });
+        fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
+
+        const nonExecBin = path.join(nonExecDir, "ragon");
+        const execBin = path.join(execDir, "ragon");
+        fs.writeFileSync(nonExecBin, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+        fs.chmodSync(nonExecBin, 0o644);
+        fs.writeFileSync(execBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        fs.chmodSync(execBin, 0o755);
+
+        expect(findRagon({ env: { PATH: `${dirEntry}:${nonExecDir}:${execDir}` }, home })).toEqual({
+          path: execBin,
+          via: "path",
+        });
+
+        // Falls through a non-executable PATH entry to a symlinked install location too.
+        const linkBin = path.join(home, ".local", "bin", "ragon");
+        fs.symlinkSync(execBin, linkBin);
+        expect(findRagon({ env: { PATH: `${dirEntry}:${nonExecDir}` }, home })).toEqual({
+          path: linkBin,
+          via: "install",
+        });
+
+        // An explicit ragon.executable naming a non-executable file is refused without falling through.
+        expect(findRagon({ setting: nonExecBin, env: { PATH: execDir }, home })).toBeNull();
+        expect(findRagon({ setting: execBin, env: { PATH: "" }, home })).toEqual({
+          path: execBin,
+          via: "setting",
+        });
+
+        // Even a real executable file is refused when passed as a path relative to process.cwd().
+        const relExec = path.relative(process.cwd(), execBin);
+        expect(path.isAbsolute(relExec)).toBe(false);
+        expect(findRagon({ setting: relExec, env: { PATH: "" }, home })).toBeNull();
+
+        // Windows checks isFile() without POSIX execute bits.
+        const winFile = path.join(nonExecDir, "ragon.exe");
+        fs.writeFileSync(winFile, "MZ", { mode: 0o644 });
+        fs.chmodSync(winFile, 0o644);
+        expect(findRagon({ setting: winFile, platform: "win32" })).toEqual({
+          path: winFile,
+          via: "setting",
+        });
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+});

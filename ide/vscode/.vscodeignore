@@ -1,6 +1,8 @@
 # Ship only named extension files.
 **
 !dist/extension.js
+!dist/ipc.js
+!dist/context.js
 !package.json
 !media/icon.svg
 !media/main.css

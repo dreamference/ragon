@@ -40,12 +40,8 @@ fi
 
 rm -f -- ./*.vsix
 rm -rf dist
-# Typecheck first (esbuild and vitest strip TypeScript types without checking them).
-npx --no-install tsc --noEmit -p .
-# One bundled file: the extension's own modules and the shared ones it imports from desktop/,
-# with the editor's API left to the editor. Node 20 is the runtime of the engines floor, 1.96.
-npx --no-install esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 \
-  --external:vscode --outfile=dist/extension.js --log-level=warning
+# Use the same entry point as the editor tests, including the audited standalone socket module.
+npm run build
 
 args=(package --out "$out" --no-dependencies --skip-license --allow-missing-repository)
 if [[ "$package_version" != "$manifest_version" ]]; then
