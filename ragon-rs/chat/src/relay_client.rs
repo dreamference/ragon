@@ -173,11 +173,11 @@ impl std::fmt::Display for SetupError {
 /// Turns the shared relay on: shows SR-3's sentence through `say`, asks for the typed reply through
 /// `ask` and goes on only for exactly `yes`; then registers one random name and saves the setup.
 /// `relay_box_configured` (hooks.json present) refuses first. Returns the skill URL.
-pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> Result<String, SetupError> {
+pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, say: &(impl Fn(&str) + ?Sized), ask: &(impl Fn(&str) -> Option<String> + ?Sized)) -> Result<String, SetupError> {
     setup_in(dir, endpoint, relay_box_configured, tls, crate::lines::Lang::En, say, ask).await
 }
 
-pub async fn setup_in(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, lang: crate::lines::Lang, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> Result<String, SetupError> {
+pub async fn setup_in(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, lang: crate::lines::Lang, say: &(impl Fn(&str) + ?Sized), ask: &(impl Fn(&str) -> Option<String> + ?Sized)) -> Result<String, SetupError> {
     if relay_box_configured {
         return Err(SetupError::RelayBoxConfigured);
     }
