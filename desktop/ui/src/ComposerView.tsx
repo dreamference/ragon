@@ -7,6 +7,7 @@
 
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
+import { ringTooltip, type ContextCount } from "./contextRing";
 import {
   activeTrigger, applyCompletion, effortChoices, effortWord, enterSends, modelChipLabel, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
   THIRD_PARTY_ADAPTER_WARNING, type CommandContext, type ModelEntry, type PromptHistory, type SlashCommand, type Trigger,
@@ -56,6 +57,7 @@ export interface ComposerProps {
   /** The folder `@` searches and paths are made relative to; null hides `@`. */
   root: string | null;
   context: CommandContext;
+  contextCount?: ContextCount | null;
   history: PromptHistory;
   threadTexts: string[];
   attachments: ComposerAttachment[];
@@ -339,6 +341,7 @@ export function Composer(props: ComposerProps) {
           <AddMenu onAttach={props.onAttach} onWorkInProject={props.onWorkInProject} incognito={props.incognito ?? null} plan={props.plan} onTogglePlan={props.onTogglePlan} plugins={props.plugins ?? []} />
           {props.leading}
           <ModelPicker {...props} />
+          <ContextRing count={props.contextCount ?? null} />
           <span className="spacer" />
           {props.trailing}
           {props.running ? <button className="round stop" onClick={props.onStop} title="Stop (Esc)" aria-label="Stop"><Icon name="square" size={14} /></button> : null}
@@ -365,6 +368,23 @@ function caretAtStart(element: HTMLTextAreaElement | null): boolean {
 function caretAtEnd(element: HTMLTextAreaElement | null): boolean {
   if (!element) return true;
   return element.selectionStart === element.selectionEnd && !element.value.slice(element.selectionEnd).includes("\n");
+}
+
+/** The ring beside the model chip: used/limit of the window for the next prompt; the draft is recounted after a typing pause. */
+export function ContextRing({ count }: { count: ContextCount | null }) {
+  if (!count) return null;
+  const radius = 7;
+  const circumference = 2 * Math.PI * radius;
+  const tip = ringTooltip(count);
+  return (
+    <span className={`context-ring ${count.level}`} role="img" aria-label={`Context ${count.percent}% used`} title={tip}>
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+        <circle cx="9" cy="9" r={radius} className="ring-track" fill="none" strokeWidth="2" />
+        <circle cx="9" cy="9" r={radius} className="ring-fill" fill="none" strokeWidth="2" strokeLinecap="round" transform="rotate(-90 9 9)"
+          strokeDasharray={circumference} strokeDashoffset={circumference * (1 - count.percent / 100)} />
+      </svg>
+    </span>
+  );
 }
 
 /**

@@ -1,6 +1,6 @@
 /** The webview's page and its content security policy (spec §3.3). */
 
-import { STRINGS } from "./strings";
+import { languageOf, RTL, stringsFor } from "./strings";
 
 /** The folder, inside the extension, that holds the only files the webview may load. */
 export const MEDIA_DIR = "media";
@@ -30,18 +30,21 @@ export function contentSecurityPolicy(cspSource: string): string {
  * @param cspSource The editor's webview resource origin.
  * @param scriptUri The webview URI of `media/main.js`.
  * @param styleUri The webview URI of `media/main.css`.
+ * @param language The editor's UI language id; English when absent or not one of the 20.
  */
-export function webviewHtml(cspSource: string, scriptUri: string, styleUri: string): string {
+export function webviewHtml(cspSource: string, scriptUri: string, styleUri: string, language?: string): string {
+  const lang = languageOf(language);
+  const text = stringsFor(language);
   return [
     "<!DOCTYPE html>",
-    '<html lang="en">',
+    `<html lang="${lang}"${RTL.includes(lang) ? ' dir="rtl"' : ""}>`,
     "<head>",
     '<meta charset="utf-8">',
     `<meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(cspSource)}">`,
     `<link rel="stylesheet" href="${styleUri}">`,
-    `<title>${STRINGS.panelTitle}</title>`,
+    `<title>${text.panelTitle}</title>`,
     "</head>",
-    `<body><div id="root">${STRINGS.emptyBundle}</div><script src="${scriptUri}"></script></body>`,
+    `<body><div id="root">${text.emptyBundle}</div><script src="${scriptUri}"></script></body>`,
     "</html>",
   ].join("\n");
 }

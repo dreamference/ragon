@@ -1,15 +1,18 @@
 .admin-shell { display: grid; grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr); height: 100dvh; color: var(--text); background: var(--canvas); font: inherit; }
-.admin-shell aside, .admin-shell main { overflow: auto; padding: 1rem; }
+.admin-shell aside { overflow: auto; padding: 16px 12px; }
+.admin-shell main { overflow: auto; padding: 24px 32px 48px; max-inline-size: 820px; inline-size: 100%; box-sizing: border-box; justify-self: center; }
 .admin-shell aside { border-inline-end: 1px solid var(--line); background: var(--panel); }
 .admin-shell nav:not(.views) { display: grid; margin-block-start: 1rem; }
-.admin-shell nav:not(.views) button { text-align: start; padding: .45rem .7rem; }
-.admin-shell [aria-current="page"] { background: var(--selected); }
+.admin-shell nav:not(.views) { gap: 2px; }
+.admin-shell nav:not(.views) button { border: none; background: none; text-align: start; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--muted); }
+.admin-shell nav:not(.views) button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.admin-shell [aria-current="page"] { background: var(--selected); color: var(--text); font-weight: 500; }
 .admin-preview, .admin-action summary { color: var(--muted); }
 .admin-action { border-block-start: 1px solid var(--line); padding-block: 1rem; }
 .admin-shell form, .admin-shell label, .admin-dialog form, .admin-dialog label { display: grid; gap: .5rem; justify-items: start; }
 .admin-action details { margin-block-start: .5rem; }
-.admin-dialog { background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: .75rem; padding: 1.5rem; max-inline-size: min(32rem, 100%); }
-.admin-dialog::backdrop { background: rgb(0 0 0 / .35); }
+.admin-dialog { background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-focus); padding: 16px 20px 20px; max-inline-size: min(32rem, 100%); }
+.admin-dialog::backdrop { background: var(--scrim); }
 .admin-dialog[open][data-drawer] { margin-inline-end: 0; height: 100%; }
 @media (width < 700px) {
   .admin-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
@@ -17,3 +20,25 @@
   .admin-dialog[open] { display: flex; flex-direction: column; align-items: start; inset: 0; box-sizing: border-box; margin: 0; inline-size: 100%; max-inline-size: 100%; block-size: 100dvh; max-block-size: 100dvh; border-radius: 0; }
   .admin-dialog form { flex: 1; align-content: space-between; inline-size: 100%; }
 }
+
+/* Type, tables, cards and fields: the settings page's scale, from the shared tokens in styles.css. */
+.admin-shell h1 { margin: 0 0 16px; font-size: 20px; font-weight: 600; }
+.admin-shell h2, .admin-dialog h2 { margin: 24px 0 8px; font-size: 17px; font-weight: 600; }
+.admin-shell h3, .admin-dialog h3 { margin: 16px 0 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.admin-shell h4 { margin: 12px 0 4px; font-size: 13px; font-weight: 500; }
+.admin-shell table { inline-size: 100%; border-collapse: collapse; font-size: 13px; }
+.admin-shell th, .admin-shell td { padding: 4px 6px; border-block-end: 1px solid var(--line); text-align: start; vertical-align: middle; }
+.admin-shell th { font-size: 12px; font-weight: 500; color: var(--muted); }
+.admin-shell dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0; }
+.admin-shell dt { color: var(--muted); }
+.admin-shell dd { margin: 0; }
+.admin-shell input[type="text"], .admin-shell input:not([type]), .admin-shell input[type="search"], .admin-shell input[type="password"], .admin-shell input[type="number"], .admin-shell select, .admin-shell textarea { box-sizing: border-box; max-inline-size: 100%; }
+.admin-shell textarea { font-family: var(--font-code); font-size: 12.5px; }
+.admin-shell button.danger, .admin-dialog button.danger { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
+.admin-shell summary { cursor: pointer; }
+.admin-tile, .admin-node-card, .admin-sidecar-card { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); padding: 10px 12px; box-shadow: var(--shadow); }
+.admin-node-cards, .admin-sidecars-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 10px; }
+.admin-tag { display: inline-block; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--hover); color: var(--muted); font-size: 12px; }
+.admin-node-card[data-status="down"], .admin-node-card[data-status="error"] { border-color: var(--danger); }
+.admin-shell pre { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--code-bg); }
+.admin-field { display: grid; gap: 4px; }

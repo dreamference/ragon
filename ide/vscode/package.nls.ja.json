@@ -1,0 +1,11 @@
+{
+  "ragon.viewContainerTitle": "Ragon",
+  "ragon.panelTitle": "Ragon",
+  "ragon.openInTab": "Ragon: エディタータブで開く",
+  "ragon.acceptDiff": "Ragon: 変更を承諾",
+  "ragon.acceptDiffShort": "承諾",
+  "ragon.declineDiff": "Ragon: 変更を拒否",
+  "ragon.declineDiffShort": "拒否",
+  "ragon.reviewChanges": "Ragon: 変更を確認",
+  "ragon.undoTurnChanges": "Ragon: このやり取りの変更を元に戻す"
+}

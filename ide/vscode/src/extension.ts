@@ -1,7 +1,7 @@
 /** Ragon's VS Code extension: entry point. Registers the panel view and the editor tab. */
 
 import * as vscode from "vscode";
-import { STRINGS } from "./strings";
+import { stringsFor } from "./strings";
 import { MEDIA_DIR, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
 export const VIEW_ID = "ragon.panel";
@@ -14,7 +14,7 @@ function fill(webview: vscode.Webview, extensionUri: vscode.Uri): void {
   webview.options = { enableScripts: true, localResourceRoots: [media] };
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, SCRIPT_FILE)).toString();
   const style = webview.asWebviewUri(vscode.Uri.joinPath(media, STYLE_FILE)).toString();
-  webview.html = webviewHtml(webview.cspSource, script, style);
+  webview.html = webviewHtml(webview.cspSource, script, style, vscode.env.language);
 }
 
 /** Activates the extension: the side-bar view and the command that opens the same page as an editor tab. */
@@ -27,7 +27,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(VIEW_ID, provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand(OPEN_TAB_COMMAND, () => {
-      const panel = vscode.window.createWebviewPanel(TAB_VIEW_TYPE, STRINGS.tabTitle, vscode.ViewColumn.Beside, {
+      const panel = vscode.window.createWebviewPanel(TAB_VIEW_TYPE, stringsFor(vscode.env.language).tabTitle, vscode.ViewColumn.Beside, {
         enableScripts: true,
         retainContextWhenHidden: true,
       });

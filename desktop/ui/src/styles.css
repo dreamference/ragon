@@ -1411,6 +1411,7 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .status-dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: #c58a00; }
 .status-menu { min-width: 240px; }
 .status-line { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; font-size: 12.5px; }
+.status-detail { white-space: pre-line; overflow-wrap: anywhere; }
 .status-line.warn strong { color: #c58a00; }
 .avatar-button .avatar { display: inline-flex; width: 24px; height: 24px; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 12px; font-weight: 600; }
 .avatar-menu .account-line { padding: 6px 10px; color: var(--muted); font-size: 12.5px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
@@ -1636,3 +1637,10 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
   .desk-columns { grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr); grid-template-rows: minmax(0, 1fr) minmax(0, 32%); }
   .desk-steps { grid-column: 1 / -1; border-top: 1px solid var(--line); border-left: 0; }
 }
+
+/* The context ring beside the model chip (rival study R5). */
+.context-ring { display: inline-flex; align-items: center; margin-left: 2px; color: var(--muted); }
+.context-ring .ring-track { stroke: var(--hover); }
+.context-ring .ring-fill { stroke: currentColor; }
+.context-ring.warn { color: var(--warning, #b7791f); }
+.context-ring.full { color: var(--danger, #c53030); }

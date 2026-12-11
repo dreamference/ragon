@@ -1,0 +1,11 @@
+{
+  "ragon.viewContainerTitle": "Ragon",
+  "ragon.panelTitle": "Ragon",
+  "ragon.openInTab": "Ragon: Open in editor tab",
+  "ragon.acceptDiff": "Ragon: Accept changes",
+  "ragon.acceptDiffShort": "Accept",
+  "ragon.declineDiff": "Ragon: Decline changes",
+  "ragon.declineDiffShort": "Decline",
+  "ragon.reviewChanges": "Ragon: Review changes",
+  "ragon.undoTurnChanges": "Ragon: Undo turn's changes"
+}
