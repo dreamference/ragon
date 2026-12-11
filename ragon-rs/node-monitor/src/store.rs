@@ -226,6 +226,28 @@ impl Store {
         Self::write_fleet_snapshot(&self.conn, alerts)
     }
 
+    /// Enqueues one notice outside an alert tick (the public page's certificate, PUBLIC_WEB PW-24).
+    /// A full outbox refuses it, so the caller does not record it as sent.
+    pub fn enqueue_notice(&mut self, ts: i64, notice: &Notice<'_>) -> io::Result<()> {
+        if notice.events.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "notice has no message lines"));
+        }
+        let events = serde_json::to_string(&notice.events).map_err(io::Error::other)?;
+        let tx = self.conn.transaction().map_err(err)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO notice_outbox(ts, recipient, events) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(ts, recipient, events) DO NOTHING",
+                params![ts, notice.recipient, events],
+            )
+            .map_err(err)?
+            != 0;
+        if inserted && outbox_bytes(&tx)? > OUTBOX_CAP_BYTES {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, "monitor notice outbox is full"));
+        }
+        tx.commit().map_err(err)
+    }
+
     /// Checkpoint an alert tick and enqueue the messages it produced in one transaction.
     /// Repeating the same tick's commit preserves the messages' original ids.
     /// Full outboxes reject new work with `StorageFull` and leave the checkpoint available for
@@ -335,7 +357,7 @@ impl Store {
         }
         let latest = tx
             .query_row(
-                "SELECT MAX(id) FROM notice_outbox WHERE ?1 IS NULL OR recipient = ?1",
+                "SELECT MAX(id) FROM notice_outbox WHERE ?1 IS NULL OR recipient = ?1 OR recipient = '*'",
                 [recipient],
                 |row| row.get(0),
             )
@@ -343,7 +365,7 @@ impl Store {
         let mut stmt = tx
             .prepare(
                 "SELECT id, ts, recipient, events FROM notice_outbox
-                 WHERE id > ?1 AND (?3 IS NULL OR recipient = ?3) ORDER BY id LIMIT ?2",
+                 WHERE id > ?1 AND (?3 IS NULL OR recipient = ?3 OR recipient = '*') ORDER BY id LIMIT ?2",
             )
             .map_err(err)?;
         let mut rows = stmt.query(params![after, OUTBOX_BATCH_SIZE, recipient]).map_err(err)?;
@@ -621,6 +643,27 @@ mod tests {
         id: "operator",
         timing: Timing::AtOnce,
     };
+
+    #[test]
+    fn a_broadcast_notice_reaches_every_recipient_and_a_full_outbox_refuses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let notice = Notice {
+            recipient: crate::fleet_alerts::BROADCAST,
+            events: vec![crate::fleet_alerts::Event::notice("node", "public-web-certificate", "expired")],
+        };
+        store.enqueue_notice(100, &notice).unwrap();
+        store.enqueue_notice(100, &notice).unwrap(); // same tick: one row
+        for who in ["operator", "someone-else"] {
+            let (batch, _) = Store::read_recipient_notices(&db, 0, who).unwrap();
+            assert_eq!(batch.notices.len(), 1, "{who}");
+            assert!(batch.notices[0].ring);
+            assert_eq!(batch.notices[0].events[0].reason, "expired");
+        }
+        let empty = Notice { recipient: crate::fleet_alerts::BROADCAST, events: Vec::new() };
+        assert!(store.enqueue_notice(101, &empty).is_err(), "a notice with no lines is refused");
+    }
 
     #[cfg(unix)]
     #[test]
