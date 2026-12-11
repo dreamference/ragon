@@ -29,9 +29,18 @@ keystroke.
 Choices where the spec is silent: the over-estimating draft ratio and the fixed image cost err on
 the safe side; no ring rather than a guessed limit.
 
+## Web page and popover follow-up
+
+- `ragon web` serves this same UI build, and its usage feed is the app-server's
+  `thread/tokenUsage/updated` relayed unchanged, so the web composer shows the same ring; no
+  separate web code exists.
+- The server has no token-count route, so the draft, image and effort figures stay estimates; the
+  tooltip now says so (`ESTIMATE_NOTE`).
+- Opening the sidebar status popover shows the composer's settled estimate, including history,
+  draft, images and the effort reserve.
+
 ## Not done here (later box rows)
 
-- Exact draft and image token counts from the live server's tokenizer (needs a running model
-  server; small).
-- The web page's composer (`ragon-rs/web`) shows no ring yet (needs the page's token usage feed;
-  small).
+- Exact draft and image token counts need a token-count route on the model server (none exists; engine
+  row, small) plus a test against a running server.
+- A real `ragon web` session check of the ring in a browser (needs a box; small).

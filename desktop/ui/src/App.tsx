@@ -122,7 +122,7 @@ import { QuestionCard } from "./QuestionCard";
 import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
-import { usePromptEstimate } from "./contextRing";
+import { nextPromptDetail, usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
@@ -3379,6 +3379,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
+            nextPrompt: nextPromptDetail(contextCount),
             onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
           })} />
         </SidebarFoot>

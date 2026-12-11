@@ -105,5 +105,7 @@ describe("R9: the status button holds what the chips held", () => {
     expect(lines.map((line) => line.key)).toEqual(["working", "node", "airgap", "context"]);
     expect(lines.find((line) => line.key === "context")?.action?.label).toBe("Compress");
     expect(lines.some((line) => line.tone === "warn")).toBe(true);
+    const next = statusLines({ working: 0, monitor: null, airgap: null, usage: { used: 5, window: 100, percent: 5 }, onCompress: null, nextPrompt: "Next prompt about 9 (estimate)" });
+    expect(next[0].detail).toContain("Next prompt about 9 (estimate)");
   });
 });

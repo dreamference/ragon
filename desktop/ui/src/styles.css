@@ -1411,6 +1411,7 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .status-dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: #c58a00; }
 .status-menu { min-width: 240px; }
 .status-line { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; font-size: 12.5px; }
+.status-detail { white-space: pre-line; overflow-wrap: anywhere; }
 .status-line.warn strong { color: #c58a00; }
 .avatar-button .avatar { display: inline-flex; width: 24px; height: 24px; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 12px; font-weight: 600; }
 .avatar-menu .account-line { padding: 6px 10px; color: var(--muted); font-size: 12.5px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }

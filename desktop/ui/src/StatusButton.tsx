@@ -22,6 +22,8 @@ export function statusLines(input: {
   airgap: { level: string; source: string } | null;
   usage: { used: number; window: number; percent: number } | null;
   onCompress: (() => void) | null;
+  /** The next-prompt estimate (contextRing.nextPromptDetail), shown under the context line. */
+  nextPrompt?: string | null;
 }): StatusLine[] {
   const lines: StatusLine[] = [];
   if (input.working > 1) lines.push({ key: "working", label: `${input.working} working`, detail: "Chats and subagents working at once share the one model server." });
@@ -30,7 +32,7 @@ export function statusLines(input: {
   }
   if (input.airgap) lines.push({ key: "airgap", label: `Air-gapped ${input.airgap.level}`, detail: input.airgap.source, tone: "ok" });
   if (input.usage) {
-    lines.push({ key: "context", label: `Context ${input.usage.percent}%`, detail: `${input.usage.used.toLocaleString()} of ${input.usage.window.toLocaleString()} tokens`, tone: input.usage.percent >= 90 ? "warn" : "ok",
+    lines.push({ key: "context", label: `Context ${input.usage.percent}%`, detail: `${input.usage.used.toLocaleString()} of ${input.usage.window.toLocaleString()} tokens${input.nextPrompt ? `\n${input.nextPrompt}` : ""}`, tone: input.usage.percent >= 90 ? "warn" : "ok",
       ...(input.onCompress ? { action: { label: "Compress", run: input.onCompress } } : {}) });
   }
   return lines;
@@ -46,15 +48,22 @@ export function StatusButton(props: { lines: StatusLine[] }) {
         <Icon name="activity" size={16} />{warn ? <span className="status-dot" aria-hidden="true" /> : null}
       </button>
       {open ? (
-        <span className="menu status-menu" role="menu" aria-label="Status" onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
-          {props.lines.map((line) => (
-            <span key={line.key} className={`menu-line status-line ${line.tone ?? ""}`} role="presentation" title={line.detail}>
-              <strong>{line.label}</strong>
-              {line.action ? <button className="link-button" role="menuitem" onClick={() => { setOpen(false); line.action?.run(); }}>{line.action.label}</button> : null}
-            </span>
-          ))}
-        </span>
+        <StatusMenu lines={props.lines} close={() => setOpen(false)} />
       ) : null}
+    </span>
+  );
+}
+
+export function StatusMenu(props: { lines: StatusLine[]; close: () => void }) {
+  return (
+    <span className="menu status-menu" role="menu" aria-label="Status" onKeyDown={(event) => event.key === "Escape" && props.close()}>
+      {props.lines.map((line) => (
+        <span key={line.key} className={`menu-line status-line ${line.tone ?? ""}`} role="presentation" title={line.detail}>
+          <strong>{line.label}</strong>
+          {line.key === "context" && line.detail ? <span className="status-detail">{line.detail}</span> : null}
+          {line.action ? <button className="link-button" role="menuitem" onClick={() => { props.close(); line.action?.run(); }}>{line.action.label}</button> : null}
+        </span>
+      ))}
     </span>
   );
 }
