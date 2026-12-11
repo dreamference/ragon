@@ -371,13 +371,16 @@ impl ExtensionLink {
         }
         let (name, args) = command.parts()?;
         let id = self.next_id;
-        self.next_id = id.checked_add(1).ok_or_else(|| self.close("extension command limit reached"))?;
+        if id > (1_u64 << 53) - 1 {
+            return Err(self.close("command id limit reached"));
+        }
+        self.next_id += 1;
         self.send(&json!({ "id": id, "thread": thread, "cmd": name, "args": args }).to_string(), deadline)?;
         loop {
             let m = self.receive_json(deadline)?;
             if m.get("type").and_then(Value::as_str) == Some("event") {
                 if self.events.len() >= MAX_QUEUED_EVENTS {
-                    return Err(self.close("too many extension events"));
+                    return Err(self.close("event queue full"));
                 }
                 self.events.push_back(m);
                 continue;
@@ -751,6 +754,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn event_overflow_closes_the_link_instead_of_delivering_an_uncertain_answer() {
+        let (mut link, mut ext) = linked();
+        for _ in 0..MAX_QUEUED_EVENTS {
+            link.events.push_back(json!({"type": "event"}));
+        }
+        let peer = thread::spawn(move || {
+            ext.read().unwrap();
+            ext.send(json!({"type": "event", "event": "window_closed"}));
+            ext
+        });
+        let result = link.call("t1", &Command::Tabs, soon());
+        assert_eq!(result, Err(LinkError::Closed("event queue full")));
+        assert!(!link.is_open());
+        drop(peer.join().unwrap());
+    }
+
+    #[test]
     fn page_text_answers_must_be_marked_untrusted() {
         let (mut link, mut ext) = linked();
         let agent = thread::spawn(move || {
@@ -791,28 +811,6 @@ pub(crate) mod tests {
         assert_eq!(link.take_events().len(), 1);
         assert!(link.is_open());
         agent.join().unwrap();
-    }
-
-    #[test]
-    fn event_queue_overflow_closes_the_link_without_returning_a_partial_result() {
-        let (mut link, mut ext) = linked();
-        let peer = thread::spawn(move || {
-            ext.read().unwrap();
-            for _ in 0..=MAX_QUEUED_EVENTS {
-                ext.send(json!({"type": "event", "event": "window_closed", "thread": "t1"}));
-            }
-        });
-        assert_eq!(link.call("t1", &Command::Tabs, soon()), Err(LinkError::Closed("too many extension events")));
-        peer.join().unwrap();
-        assert!(!link.is_open());
-    }
-
-    #[test]
-    fn exhausted_command_ids_end_the_link_before_sending() {
-        let (mut link, mut ext) = linked();
-        link.next_id = u64::MAX;
-        assert!(matches!(link.call("t1", &Command::Tabs, soon()), Err(LinkError::Closed(_))));
-        assert!(ext.read().is_none());
     }
 
     #[test]

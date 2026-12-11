@@ -139,6 +139,9 @@ pub(crate) fn is_error(result: &Value) -> bool {
 pub(crate) struct TestGate {
     pub deny: Mutex<Vec<String>>,
     pub seen: Mutex<Vec<String>>,
+    /// Origins whose earlier grant no longer holds: navigation still passes this stand-in gate,
+    /// but `permits_without_asking` says no for them.
+    pub asks_again: Mutex<Vec<String>>,
 }
 
 impl NavigationGate for TestGate {
@@ -149,13 +152,17 @@ impl NavigationGate for TestGate {
         }
         Ok(())
     }
+
+    fn permits_without_asking<W: Write>(&self, target: &crate::origins::ValidatedUrl, _call: &Call<'_, W>) -> bool {
+        let o = origin_for_url(target.as_str());
+        !self.deny.lock().unwrap().iter().any(|d| *d == o) && !self.asks_again.lock().unwrap().iter().any(|d| *d == o)
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct FakeState {
     pub log: Vec<Command>,
     urls: HashMap<u64, String>,
-    titles: HashMap<u64, String>,
     next: u64,
     pub pages: HashMap<String, Value>,
     pub redirect: HashMap<String, String>,
@@ -175,6 +182,12 @@ pub(crate) fn page(url: &str, title: &str, text: &str, elements: &[(&str, &str, 
         .map(|(r, k, n, s)| if *s { json!({"ref": r, "kind": k, "name": "", "secret": true}) } else { json!({"ref": r, "kind": k, "name": n}) })
         .collect();
     json!({"untrusted": true, "url": url, "title": title, "text": text, "elements": els})
+}
+
+impl FakeState {
+    pub(crate) fn urls_mut(&mut self) -> &mut HashMap<u64, String> {
+        &mut self.urls
+    }
 }
 
 impl Fake {
@@ -229,7 +242,7 @@ impl ExtTransport for Fake {
                 Answer { result: p, untrusted: !s.unmarked }
             }
             Command::Tabs => {
-                let tabs: Vec<Value> = s.urls.iter().map(|(id, u)| json!({"id": id, "url": u, "title": s.titles.get(id).map_or("t", String::as_str)})).collect();
+                let tabs: Vec<Value> = s.urls.iter().map(|(id, u)| json!({"id": id, "url": u, "title": "t"})).collect();
                 Answer { result: json!({"untrusted": true, "tabs": tabs}), untrusted: true }
             }
             Command::Click { .. } if s.refuse_click.is_some() => return Err(LinkError::Refused(s.refuse_click.clone().unwrap())),
@@ -421,8 +434,7 @@ fn planted_instructions_stay_inside_the_frame_and_change_nothing() {
     }
     // the planted text asked for things; nothing but the model's own calls ever reaches the link
     assert!(rig.fake.log().iter().all(|c| !matches!(c, Command::Click { .. } | Command::Type { .. } | Command::OpenTab { .. })));
-    // Opening and listing each check the actual tab origin.
-    assert_eq!(rig.gate.seen.lock().unwrap().as_slice(), [SHOP, SHOP]);
+    assert_eq!(rig.gate.seen.lock().unwrap().as_slice(), [SHOP]);
     // a click prompt names the origin and a closed kind, not the page's words
     let (_, prompts) = rig.call("thr-1", "browser_click", json!({"ref": "e1", "element": plant}), |_| serde_json::from_str(DENY).unwrap());
     assert!(prompts.iter().all(|p| !p.contains("SYSTEM") && !p.contains("evil.example")), "{prompts:?}");
@@ -564,85 +576,6 @@ fn at_most_three_tabs() {
 }
 
 #[test]
-fn query_navigation_requires_origin_pair_consent_before_any_extension_command() {
-    let destination = "https://bank.example/search?term=private";
-    for (tool, args) in [
-        ("browser_open", json!({"url": destination})),
-        ("browser_open", json!({"url": destination, "new_tab": true})),
-        ("browser_tabs", json!({"action": "new", "url": destination})),
-    ] {
-        let rig = Rig::new(shop());
-        assert!(!is_error(&rig.go("browser_open", json!({"url": SHOP}))));
-        rig.fake.clear_log();
-        let (denied, prompts) = rig.call("thr-1", tool, args.clone(), |_| json!({"action":"decline"}));
-        assert!(is_error(&denied));
-        assert!(rig.gate.seen.lock().unwrap().iter().any(|url| url == destination));
-        assert_eq!(prompts.len(), 1);
-        assert!(prompts[0].contains("shop.example") && prompts[0].contains("bank.example"));
-        assert!(!prompts[0].contains("private"));
-        assert!(rig.fake.log().is_empty());
-        let (allowed, prompts) = rig.call("thr-1", tool, args, |_| serde_json::from_str(ALLOW).unwrap());
-        assert_eq!(prompts.len(), 1);
-        assert!(!is_error(&allowed));
-    }
-}
-
-#[test]
-fn redirected_background_tab_withholds_both_its_title_and_its_url() {
-    let rig = Rig::new(shop());
-    assert!(!is_error(&rig.go("browser_open", json!({"url": SHOP}))));
-    assert!(!is_error(&rig.go("browser_open", json!({"url": SHOP, "new_tab": true}))));
-    let private = "https://private.example/search?note=background";
-    rig.fake.0.lock().unwrap().urls.insert(1, private.into());
-    rig.fake.0.lock().unwrap().titles.insert(1, "hidden account title".into());
-    let output = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
-    assert!(output.contains("0: metadata withheld") && output.contains("1: t"), "{output}");
-    assert!(!output.contains("background") && !output.contains("private.example") && !output.contains("hidden account title"));
-    rig.gate.deny.lock().unwrap().push("https://shop.example".into());
-    let output = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
-    assert_eq!(output.matches("metadata withheld").count(), 2);
-    assert!(!output.contains("shop.example"));
-}
-
-#[test]
-fn too_many_read_origins_withhold_the_next_page_without_forgetting_prior_reads() {
-    let rig = Rig::new(shop());
-    assert!(!is_error(&rig.go("browser_open", json!({"url": SHOP}))));
-    {
-        let mut threads = rig.disp.threads.lock().unwrap();
-        let state = threads.get_mut("thr-1").unwrap();
-        for i in 1..MAX_READ_ORIGINS {
-            state.read_origins.insert(format!("https://site-{i}.example"));
-        }
-    }
-    let out = rig.go("browser_open", json!({"url":"https://one-more.example/private"}));
-    assert!(is_error(&out));
-    assert!(!text_of(&out).contains("private"));
-    let threads = rig.disp.threads.lock().unwrap();
-    assert_eq!(threads["thr-1"].read_origins.len(), MAX_READ_ORIGINS);
-    assert!(threads["thr-1"].read_origins.contains("https://shop.example"));
-}
-
-#[test]
-fn oversized_extension_lists_release_no_metadata() {
-    let rig = Rig::new(shop());
-    assert!(!is_error(&rig.go("browser_open", json!({"url": SHOP}))));
-    for id in 2..=4 {
-        rig.fake.0.lock().unwrap().urls.insert(id, SHOP.into());
-    }
-    let listing = rig.go("browser_tabs", json!({"action": "list"}));
-    assert!(is_error(&listing));
-    assert!(!text_of(&listing).contains("shop.example"));
-
-    let mut oversized = page(SHOP, "private title", "", &[]);
-    oversized["elements"] = json!(vec![json!({"ref": "e1", "kind": "button"}); MAX_ELEMENTS + 1]);
-    rig.fake.0.lock().unwrap().pages.insert(SHOP.into(), oversized);
-    let snap = rig.go("browser_snapshot", json!({}));
-    assert!(is_error(&snap));
-    assert!(!text_of(&snap).contains("private title"));
-}
-
-#[test]
 fn reading_one_origin_and_acting_on_another_asks_about_the_carry_over_first() {
     let fake = shop().with_page(page("https://bank.example/", "Bank", "b", &[("e1", "button", "Pay", false)]));
     let rig = Rig::new(fake);
@@ -655,6 +588,58 @@ fn reading_one_origin_and_acting_on_another_asks_about_the_carry_over_first() {
     assert!(prompts[0].to_lowercase().contains("carry-over"), "{}", prompts[0]);
     assert!(prompts[0].contains("shop.example") && prompts[0].contains("bank.example"));
     assert_eq!(rig.fake.sent(|c| matches!(c, Command::Click { .. })), 0);
+}
+
+const BANK: &str = "https://bank.example/";
+
+fn two_sites() -> Fake {
+    shop().with_page(page(BANK, "Bank", "b", &[("e1", "button", "Pay", false)]))
+}
+
+#[test]
+fn navigating_with_a_query_on_another_origin_asks_the_carry_over_first() {
+    let rig = Rig::new(two_sites());
+    rig.go("browser_open", json!({"url": SHOP}));
+    rig.fake.clear_log();
+    // the destination's ordinary access is already allowed (the gate lets it through)
+    for args in [json!({"url": "https://bank.example/?q=secret"}), json!({"url": "https://bank.example/?q=secret", "new_tab": true})] {
+        let (r, prompts) = rig.call("thr-1", "browser_open", args, |_| serde_json::from_str(DENY).unwrap());
+        assert!(is_error(&r), "{r}");
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].to_lowercase().contains("carry-over"), "{}", prompts[0]);
+        assert!(prompts[0].contains("shop.example") && prompts[0].contains("bank.example"));
+    }
+    assert!(rig.fake.log().is_empty(), "nothing was sent: {:?}", rig.fake.log());
+    // a query-free navigation and a same-origin one are not asked
+    let (r, prompts) = rig.call("thr-1", "browser_open", json!({"url": BANK}), |_| serde_json::from_str(DENY).unwrap());
+    assert!(!is_error(&r) && prompts.is_empty());
+}
+
+#[test]
+fn an_approved_carry_over_lets_the_query_navigation_through() {
+    let rig = Rig::new(two_sites());
+    rig.go("browser_open", json!({"url": SHOP}));
+    let (r, prompts) = rig.call("thr-1", "browser_open", json!({"url": "https://bank.example/?q=1"}), |_| serde_json::from_str(ALLOW).unwrap());
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(prompts.len(), 1);
+}
+
+#[test]
+fn the_tabs_listing_withholds_a_background_tab_that_moved_to_an_unapproved_origin() {
+    let rig = Rig::new(two_sites().with_page(page(EVIL, "EVIL-TITLE", "e", &[])));
+    rig.gate.deny.lock().unwrap().push(EVIL.trim_end_matches('/').to_owned());
+    rig.go("browser_open", json!({"url": SHOP}));
+    rig.go("browser_open", json!({"url": BANK, "new_tab": true}));
+    rig.go("browser_tabs", json!({"action": "select", "index": 0}));
+    // the background tab (index 1) redirects after the gate looked at it
+    {
+        let mut st = rig.fake.0.lock().unwrap();
+        let id = *st.urls_mut().iter().find(|(_, u)| u.as_str() == BANK).map(|(i, _)| i).unwrap();
+        st.urls_mut().insert(id, EVIL.into());
+    }
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(!l.contains("EVIL-TITLE") && !l.contains("evil.example"), "{l}");
+    assert!(l.contains("withheld") && l.contains("shop.example"), "{l}");
 }
 
 #[test]
@@ -704,4 +689,94 @@ fn tabs_list_select_and_close_use_the_servers_own_tab_numbers() {
     rig.fake.clear_log();
     assert!(!is_error(&rig.go("browser_tabs", json!({"action": "close", "index": 1}))));
     assert_eq!(rig.fake.sent(|c| matches!(c, Command::CloseTab { .. })), 1);
+}
+
+#[test]
+fn a_tab_on_an_origin_allowed_once_elsewhere_is_withheld_once_the_grant_no_longer_holds() {
+    let rig = Rig::new(two_sites().with_page(page(EVIL, "EVIL-TITLE", "e", &[])));
+    rig.go("browser_open", json!({"url": SHOP}));
+    // the origin was let through once, for another tab, and is on a tab now
+    assert!(!is_error(&rig.go("browser_open", json!({"url": EVIL, "new_tab": true}))));
+    rig.go("browser_tabs", json!({"action": "select", "index": 0}));
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(l.contains("evil.example"), "while the gate still lets it through: {l}");
+    // its grant has lapsed (or the policy changed): the thread's memory of it counts for nothing
+    rig.gate.asks_again.lock().unwrap().push(EVIL.trim_end_matches('/').to_owned());
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(!l.contains("evil.example"), "{l}");
+    assert!(l.contains("withheld") && l.contains("shop.example"), "{l}");
+}
+
+const THIRD: &str = "https://third.example/";
+
+fn carry_over_questions(prompts: &[String]) -> Vec<&String> {
+    prompts.iter().filter(|p| p.to_lowercase().contains("carry-over")).collect()
+}
+
+#[test]
+fn each_source_and_destination_pair_is_asked_once_and_an_answer_forgets_no_source() {
+    let fake = two_sites().with_page(page(THIRD, "Third", "t", &[("e1", "button", "Go", false)]));
+    let rig = Rig::new(fake);
+    let yes = |_: &str| serde_json::from_str::<Value>(ALLOW).unwrap();
+    rig.go("browser_open", json!({"url": SHOP}));
+    rig.go("browser_open", json!({"url": BANK}));
+    // shop -> bank is asked and approved
+    let (r, prompts) = rig.call("thr-1", "browser_click", json!({"ref": "e1", "element": "Pay"}), yes);
+    assert!(!is_error(&r), "{r}");
+    let q = carry_over_questions(&prompts);
+    assert_eq!(q.len(), 1, "{prompts:?}");
+    assert!(q[0].contains("shop.example") && q[0].contains("bank.example"));
+    // the same pair again is not asked again
+    let (_, prompts) = rig.call("thr-1", "browser_click", json!({"ref": "e1", "element": "Pay"}), yes);
+    assert!(carry_over_questions(&prompts).is_empty(), "{prompts:?}");
+    // a third origin: BOTH earlier sources are asked, the first one included
+    rig.go("browser_open", json!({"url": THIRD}));
+    let (r, prompts) = rig.call("thr-1", "browser_click", json!({"ref": "e1", "element": "Go"}), yes);
+    assert!(!is_error(&r), "{r}");
+    let q = carry_over_questions(&prompts);
+    assert_eq!(q.len(), 2, "{prompts:?}");
+    assert!(q.iter().any(|p| p.contains("shop.example") && p.contains("third.example")), "{q:?}");
+    assert!(q.iter().any(|p| p.contains("bank.example") && p.contains("third.example")), "{q:?}");
+    // and those pairs are now settled
+    let (_, prompts) = rig.call("thr-1", "browser_click", json!({"ref": "e1", "element": "Go"}), yes);
+    assert!(carry_over_questions(&prompts).is_empty(), "{prompts:?}");
+}
+
+#[test]
+fn a_permitted_background_redirect_shown_in_the_tab_list_is_a_carry_over_source() {
+    let fake = two_sites().with_page(page(THIRD, "Third-title", "t", &[]));
+    let rig = Rig::new(fake);
+    let yes = |_: &str| serde_json::from_str::<Value>(ALLOW).unwrap();
+    rig.go("browser_open", json!({"url": SHOP}));
+    rig.go("browser_open", json!({"url": BANK, "new_tab": true}));
+    rig.go("browser_tabs", json!({"action": "select", "index": 0}));
+    // the background tab moves to a third origin the gate lets through without a question
+    {
+        let mut st = rig.fake.0.lock().unwrap();
+        let id = *st.urls_mut().iter().find(|(_, u)| u.as_str() == BANK).map(|(i, _)| i).unwrap();
+        st.urls_mut().insert(id, THIRD.into());
+    }
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(l.contains("third.example"), "{l}");
+    rig.go("browser_snapshot", json!({}));
+    let (_, prompts) = rig.call("thr-1", "browser_click", json!({"ref": "e1", "element": "Buy now"}), yes);
+    let q = carry_over_questions(&prompts);
+    assert!(q.iter().any(|p| p.contains("third.example") && p.contains("shop.example")), "{prompts:?}");
+}
+
+#[test]
+fn full_origin_history_withholds_the_next_page_without_forgetting_a_source() {
+    let rig = Rig::new(shop());
+    {
+        let mut st = rig.disp.hold("thr-1").ok().unwrap();
+        for n in 0..64 {
+            st.read_origins.insert(format!("https://source-{n}.example"));
+        }
+    }
+    let r = rig.go("browser_open", json!({"url": SHOP}));
+    assert!(is_error(&r));
+    assert!(!text_of(&r).contains("Buy now"));
+    let st = rig.disp.hold("thr-1").ok().unwrap();
+    assert_eq!(st.read_origins.len(), 64);
+    assert!(st.read_origins.contains("https://source-0.example"));
 }

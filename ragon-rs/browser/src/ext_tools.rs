@@ -36,7 +36,6 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_MAX_CHARS: usize = 32_000;
 const SNAPSHOT_MAX_CHARS: usize = 32_000;
 const MAX_ELEMENTS: usize = 500;
-const MAX_READ_ORIGINS: usize = 64;
 
 pub const UNSUPPORTED: &str = "is not available on the extension route; nothing was sent";
 pub const LINK_GONE: &str = "the link to your Firefox ended; no tool will use another browser in this conversation. Run `ragon browser pair` and start a new conversation";
@@ -69,18 +68,30 @@ impl ExtTransport for ExtensionLink {
 struct ThreadState {
     scope_open: bool,
     tabs: Vec<u64>,
-    tab_origins: HashMap<u64, String>,
     active: Option<usize>,
     /// The origin of the active tab's last page that the gate let through.
     approved_origin: Option<String>,
     /// Ref -> (kind, secret) of the active tab's last snapshot.
     refs: HashMap<String, (String, bool)>,
-    /// Internet origins whose content this thread has received.
+    /// Every origin whose page text this thread has read. Never cleared by an answer: each
+    /// source stays a source for every later destination (§7.1).
     read_origins: BTreeSet<String>,
+    /// The (source, destination) pairs the person has approved in this thread. A pair is asked
+    /// once; an approval for one destination says nothing of another source or destination.
+    approved_pairs: BTreeSet<(String, String)>,
     lost: bool,
 }
 
 impl ThreadState {
+    // Refuse the new page instead of evicting an origin needed for a later approval.
+    fn remember_origin(&mut self, origin: String) -> Result<(), ToolOutput> {
+        if !self.read_origins.contains(&origin) && self.read_origins.len() >= 64 {
+            return Err(ToolOutput::error("browser origin history limit reached"));
+        }
+        self.read_origins.insert(origin);
+        Ok(())
+    }
+
     fn forget_page(&mut self) {
         self.approved_origin = None;
         self.refs.clear();
@@ -166,9 +177,7 @@ fn parse_snapshot(result: &Value) -> Option<Snap> {
     let title = result.get("title").and_then(Value::as_str).unwrap_or("").to_owned();
     let text = result.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
     let mut elements = Vec::new();
-    let listed = result.get("elements")?.as_array()?;
-    if listed.len() > MAX_ELEMENTS { return None; }
-    for e in listed {
+    for e in result.get("elements")?.as_array()?.iter().take(MAX_ELEMENTS) {
         let r = e.get("ref")?.as_str()?;
         if !valid_ref(r) {
             return None;
@@ -228,7 +237,6 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             if event.get("event").and_then(Value::as_str) == Some("window_closed") && event.get("thread").and_then(Value::as_str).is_none_or(|t| t == thread) {
                 st.scope_open = false;
                 st.tabs.clear();
-                st.tab_origins.clear();
                 st.active = None;
                 st.forget_page();
             }
@@ -335,15 +343,8 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             }
             st.approved_origin = Some(origin.clone());
         }
+        st.remember_origin(origin)?;
         st.refs = snap.elements.iter().map(|(r, k, _, s)| (r.clone(), (k.clone(), *s))).collect();
-        if matches!(target, crate::origins::ValidatedUrl::Internet { .. }) {
-            if !st.read_origins.contains(&origin) && st.read_origins.len() >= MAX_READ_ORIGINS {
-                st.forget_page();
-                return Err(ToolOutput::error("too many page origins in this conversation; nothing was read"));
-            }
-            st.read_origins.insert(origin.clone());
-        }
-        st.tab_origins.insert(tab, origin);
         Ok(snap)
     }
 
@@ -383,14 +384,13 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         if let Err(denied) = gate.check_navigation(&target, call) {
             return denied;
         }
-        if let crate::origins::ValidatedUrl::Internet { url, origin } = &target
-            && url::Url::parse(url).is_ok_and(|url| url.query().is_some())
-            && let Err(denied) = Self::authorize_carry_over(st, origin, call)
+        let target_origin = origin_for_url(target.as_str());
+        // §7.1 carry-over: navigating with a query string on another origin than the ones read
+        // asks about the pair first, for a new tab as for the current one, whatever the access rule.
+        if target.as_str().split('#').next().is_some_and(|u| u.contains('?'))
+            && let Err(e) = Self::carry_over_to(st, &target_origin, call)
         {
-            return denied;
-        }
-        if call.is_cancelled() || !call.is_turn_live() {
-            return ToolOutput::error("browser call cancelled");
+            return e;
         }
         let url = target.as_str().to_owned();
         let step = if !st.scope_open {
@@ -525,25 +525,27 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                     st.lost = true;
                     return ToolOutput::error(LINK_GONE);
                 }
-                let Some(listed) = answer.result.get("tabs").and_then(Value::as_array).filter(|tabs| tabs.len() <= MAX_AGENT_TABS) else {
-                    return ToolOutput::error("invalid tab list; metadata withheld");
-                };
+                let listed = answer.result.get("tabs").and_then(Value::as_array).cloned().unwrap_or_default();
                 let mut body = String::new();
-                for (i, id) in st.tabs.iter().enumerate() {
+                for (i, id) in st.tabs.clone().into_iter().enumerate() {
+                    let entry = listed.iter().find(|t| t.get("id").and_then(Value::as_u64) == Some(id));
+                    let title = entry.and_then(|t| t.get("title")).and_then(Value::as_str).unwrap_or("");
+                    let url = entry.and_then(|t| t.get("url")).and_then(Value::as_str).unwrap_or("(no address)");
                     let mark = if st.active == Some(i) { "*" } else { " " };
-                    let mut entries = listed.iter().filter(|t| t.get("id").and_then(Value::as_u64) == Some(*id));
-                    let metadata = entries.next().and_then(|entry| {
-                        if entries.next().is_some() { return None; }
-                        let url = entry.get("url")?.as_str().filter(|url| url_allowed(url))?;
-                        let target = validate_navigation_url(url).ok()?;
-                        if st.tab_origins.get(id)?.as_str() != target.frame_origin() || gate.check_navigation(&target, call).is_err() {
-                            return None;
+                    // The tab may have moved (a redirect, a script) since the gate looked at it:
+                    // its title and address are shown only while the gate, as it stands now, lets
+                    // that origin through without a question (a once-only grant or a changed
+                    // policy no longer does). Otherwise nothing of it is returned.
+                    let shown = entry.is_none()
+                        || validate_navigation_url(url).is_ok_and(|t| url_allowed(t.as_str()) && gate.permits_without_asking(&t, call));
+                    if shown {
+                        // what is displayed has been read: its origin joins the carry-over sources (§7.1)
+                        if entry.is_some() {
+                            if let Err(e) = st.remember_origin(origin_for_url(url)) { return e; }
                         }
-                        Some((entry.get("title")?.as_str()?, url))
-                    });
-                    match metadata {
-                        Some((title, url)) => body.push_str(&format!("{mark} {i}: {title} ({url})\n")),
-                        None => body.push_str(&format!("{mark} {i}: metadata withheld\n")),
+                        body.push_str(&format!("{mark} {i}: {title} ({url})\n"));
+                    } else {
+                        body.push_str(&format!("{mark} {i}: (withheld: this tab is on an address the agent has not been let to see)\n"));
                     }
                 }
                 ToolOutput::ok(frame_untrusted_page("about:blank", &cap(&body, SNAPSHOT_MAX_CHARS)))
@@ -566,7 +568,6 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                     return e;
                 }
                 st.tabs.remove(i);
-                st.tab_origins.remove(&tab);
                 st.active = match st.active {
                     Some(a) if a == i => st.tabs.len().checked_sub(1),
                     Some(a) if a > i => Some(a - 1),
@@ -590,7 +591,6 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         }
         st.scope_open = false;
         st.tabs.clear();
-        st.tab_origins.clear();
         st.active = None;
         st.forget_page();
         ToolOutput::ok("the agent's window is closed")
@@ -606,18 +606,26 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         let Some(here) = st.approved_origin.clone() else {
             return Err(ToolOutput::error(STALE));
         };
-        Self::authorize_carry_over(st, &here, call)
+        Self::carry_over_to(st, &here, call)
     }
 
-    fn authorize_carry_over<W: Write>(st: &ThreadState, here: &str, call: &Call<'_, W>) -> Result<(), ToolOutput> {
-        for source in st.read_origins.iter().filter(|origin| origin.as_str() != here) {
-            let Some(prompt) = ApprovalPrompt::carry_over(source, here) else {
+    /// The question for acting on `here`, whichever origin the thread read before.
+    fn carry_over_to<W: Write>(st: &mut ThreadState, here: &str, call: &Call<'_, W>) -> Result<(), ToolOutput> {
+        let here = here.to_owned();
+        st.remember_origin(here.clone())?;
+        let sources: Vec<String> = st.read_origins.iter().filter(|o| **o != here).cloned().collect();
+        for source in sources {
+            if st.approved_pairs.contains(&(source.clone(), here.clone())) {
+                continue;
+            }
+            let Some(prompt) = ApprovalPrompt::carry_over(&source, &here) else {
                 return Err(ToolOutput::error("not sent: the origins could not be named"));
             };
             let outcome = call.authorize(&prompt);
             if !outcome.is_approved() {
                 return Err(ToolOutput::denied(outcome));
             }
+            st.approved_pairs.insert((source, here.clone()));
         }
         Ok(())
     }

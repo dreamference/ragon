@@ -65,10 +65,11 @@ then a deterministic zip and its hash; no store submission).
 handlers are untouched; the extension route is a second dispatcher that `serve` tries first, and
 it answers `None` for a conversation that is not on it.
 
-- **Choice.** An attended session with a screen can select a paired Firefox on its first browser
-  call if both the user and managed policy permit it. A conversation keeps that choice. Pairing
-  later leaves running conversations on their original browser. Losing eligibility or the link
-  ends access for a conversation that selected the extension. An unsafe socket produces an error.
+- **Choice.** A conversation picks its browser on its first browser call and keeps it. A live
+  `ragon browser pair` (a socket that answers) puts a new conversation on the extension; none
+  leaves everything as it was. Pairing later does not move a running conversation; the end of the
+  pairing does not move one to another browser (it gets a fixed error and must start anew). A
+  socket directory or file that is not private to the user is an error, never a fallback.
 - **Checks kept in the server:** `validate_navigation_url` and the origin gate before every open,
   and again for the page a tab shows after every open, click and type (a redirect to a refused
   origin blanks the tab and returns no page text); only http, https and `about:blank`; refs only
@@ -86,28 +87,27 @@ it answers `None` for a conversation that is not on it.
   `browser_screenshot`, `browser_console`) answer with a fixed refusal, and so does
   `browser_handoff` (it needs no extension command, only the elicitation the attach route uses;
   not wired here). Six of the sixteen tools are therefore not available on this route.
-- Each conversation runs one call at a time. Air-gapped sessions use the clean browser.
-- Tab lists withhold a tab's title and URL if its origin changed or access was revoked.
-  Query navigation checks carry-over consent for each previously read internet origin,
-  including when opening a tab.
-- Typing fires the page's `input` and `change` events, which may save an auto-saving form.
-  A click may start a download or submit browser-autofilled data. Events for other
-  conversations are dropped.
+- One call per conversation at a time; a second is refused. Under `/airgapped on` a new
+  conversation is left to the clean browser, and one already on the extension gets an error.
+- Known limits, stated: typing fires the page's `input` and `change` events (a page may act on
+  them, an auto-saving form may save); a click may start a download or submit what the browser
+  autofilled (the attach route refuses both; the extension cannot see them); a tab list names
+  titles the gate has not seen (inside the frame); events for other conversations are dropped.
 - `browser_read` is the snapshot text capped at 32,000 characters (the attach route's 8,000 tokens
   at four characters each) with the `[continued]` marker.
 
 ## Pairing (BX1c)
 
-On Linux, `ragon browser pair` checks the feature switch, managed requirements and air-gap
-state before opening the loopback listener and broker socket. The broker owns
-`<home>/browser/ext/link.sock` with mode 0600 in a private directory with mode 0700.
-Each endpoint checks the peer's user and executable. Pairing prints the code to standard output,
-waits five minutes for the extension, then relays commands until the pairing window closes.
-The relay re-validates every command with the
+`ragon browser pair` (Linux and macOS): checks the feature switch (user and managed) and
+`/airgapped on`, binds the loopback socket and a private broker socket
+(`<home>/browser/ext/link.sock`, directory 0700, socket 0600, same owner on both ends, no
+symlinks, a second pairing is refused while one answers; a connection is served only when its
+process is the same `ragon` executable and user, checked with the socket's peer credentials on
+Linux; on macOS the user only, the executable check is a Mac-box row), prints the first-run message and the
+pairing code to standard output only, waits five minutes for the extension, then relays validated
+commands from the server until its window is closed. The relay re-validates every command with the
 closed schema (`Command::from_wire`). The first-run message, the Settings text and the one-line
 route notice are the constants `FIRST_RUN`, `SETTINGS_TEXT` and `ROUTE_NOTICE` in `ext_pair.rs`.
-
-macOS pairing stays closed until the broker can verify the peer executable. It creates no listener or pairing code.
 
 ## Tests
 
@@ -127,4 +127,4 @@ played by a thread.
 - Narrowing the per-click prompt (needs form data from the page script, reviewed).
 - The link inside the `serve` process itself (pair then only shows the code), which removes the
   socket and its peer check from the trust path.
-- Pairing on Windows (the broker currently runs on Linux).
+- Pairing on Windows (the browser crate's route is Linux and macOS).
