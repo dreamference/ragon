@@ -1,0 +1,213 @@
+// The process half of the connection to `ragon app-server`, shared by the desktop app's main process
+// (desktop/electron/src/server.ts) and the editor extension's host (ide/vscode/src/node.ts): spawn
+// the child, frame its stdout as JSON lines, write JSON lines to its stdin, and, when asked, start
+// it again after an unexpected exit. Nothing here knows Electron or an editor, and nothing here
+// decides what may be sent: the policy filter (policy.ts) does that before `write`.
+
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { Readable } from "node:stream";
+
+export const MAX_FRAME_BYTES = 1024 * 1024;
+
+/** Split on bytes so fragmented UTF-8 and frames without a newline obey the same limit. */
+export function readLines(input: Readable, line: (text: string) => void, overflow: () => void): void {
+  let parts: Buffer[] = [];
+  let size = 0;
+  let refused = false;
+  input.on("data", (chunk: Buffer) => {
+    if (refused) return;
+    let offset = 0;
+    while (offset < chunk.length) {
+      const newline = chunk.indexOf(10, offset);
+      const end = newline < 0 ? chunk.length : newline;
+      const length = end - offset;
+      if (size + length > MAX_FRAME_BYTES) {
+        refused = true;
+        parts = [];
+        overflow();
+        return;
+      }
+      if (length) parts.push(chunk.subarray(offset, end));
+      size += length;
+      if (newline < 0) break;
+      line(Buffer.concat(parts, size).toString("utf8").replace(/\r$/, ""));
+      parts = [];
+      size = 0;
+      offset = newline + 1;
+    }
+  });
+}
+
+/** How to start the file: the desktop app wraps a `.cmd` for Windows; the default runs it as it is. */
+export type Launcher = (file: string, args: string[]) => { file: string; args: string[]; shell: boolean };
+
+export interface ChildEvents {
+  /** One line of the child's stdout (blank lines are dropped): the protocol, one JSON object. */
+  line(line: string): void;
+  /** One line of the child's stderr: the launcher's own messages (the wait for a model server). */
+  stderr(line: string): void;
+  /** The child is gone, by itself or by `stop`; `code` is null when it never started or was killed. */
+  exit(code: number | null): void;
+  /** A restart is about to happen (attempt counts from 1), after `delayMs`. */
+  restarting?(attempt: number, delayMs: number): void;
+}
+
+export interface RestartPolicy {
+  /** Restarts allowed in a row; a child that stays up for `stableMs` resets the count. */
+  max: number;
+  /** The wait before the first restart; it doubles each time up to `maxDelayMs`. */
+  delayMs: number;
+  maxDelayMs?: number;
+  /** How long a child must stay up before the count is forgotten (default 30 s). */
+  stableMs?: number;
+}
+
+export interface SpawnSpec {
+  file: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+}
+
+/** Splits JSON lines, `JSON.parse` for the value; `null` for a line that is not JSON. */
+export function parseLine(line: string): unknown | null {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
+/** One message as the protocol carries it: JSON, one line, a newline after. */
+export function encodeLine(message: unknown): string {
+  return `${JSON.stringify(message)}\n`;
+}
+
+/** The wait before restart number `attempt` (1-based): `delayMs` doubled each time, capped. */
+export function restartDelay(policy: RestartPolicy, attempt: number): number {
+  const cap = policy.maxDelayMs ?? policy.delayMs * 16;
+  return Math.min(cap, policy.delayMs * 2 ** Math.max(0, attempt - 1));
+}
+
+export class ChildProcess {
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private generation = 0;
+  private stopped = true;
+  private attempts = 0;
+  private startedAt = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly spec: SpawnSpec,
+    private readonly events: ChildEvents,
+    private readonly options: {
+      restart?: RestartPolicy;
+      launcher?: Launcher;
+      now?: () => number;
+      spawn?: typeof spawn;
+    } = {},
+  ) {}
+
+  get running(): boolean {
+    return this.child !== null;
+  }
+
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
+
+  /** Starts the child if it is not running; a call while it runs does nothing. */
+  start(): void {
+    if (this.child) return;
+    this.stopped = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.spawnNow();
+  }
+
+  private spawnNow(): void {
+    const generation = ++this.generation;
+    const launch = (this.options.launcher ?? ((file, args) => ({ file, args, shell: false })))(this.spec.file, this.spec.args);
+    const child = (this.options.spawn ?? spawn)(launch.file, launch.args, {
+      env: this.spec.env ?? process.env,
+      cwd: this.spec.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: launch.shell,
+      windowsHide: true,
+    });
+    this.child = child;
+    this.startedAt = (this.options.now ?? Date.now)();
+    // Guard by generation (bumped only on spawn and stop, never on natural exit) so trailing
+    // lines flushed between `exit` and stdio `close` still arrive, while stopped or replaced
+    // children stay silent.
+    const overflow = () => {
+      if (this.child !== child) return;
+      this.events.stderr("app-server frame exceeded the size limit");
+      this.stop();
+    };
+    readLines(child.stdout, line => {
+      if (this.generation === generation && line.trim() !== "") this.events.line(line);
+    }, overflow);
+    readLines(child.stderr, line => {
+      if (this.generation === generation) this.events.stderr(line);
+    }, overflow);
+    // A child going down closes its input before it exits: a write then fails with EPIPE, which unheard would crash the host.
+    child.stdin.on("error", () => undefined);
+    child.once("exit", (code) => this.gone(child, code));
+    child.once("error", (error) => {
+      if (this.generation === generation) {
+        this.events.stderr(`could not start ${this.spec.file}: ${error.message}`);
+      }
+      this.gone(child, null);
+    });
+  }
+
+  private gone(child: ChildProcessWithoutNullStreams, code: number | null): void {
+    if (this.child !== child) return;
+    this.child = null;
+    this.events.exit(code);
+    const policy = this.options.restart;
+    if (this.stopped || !policy) return;
+    const now = (this.options.now ?? Date.now)();
+    if (now - this.startedAt >= (policy.stableMs ?? 30_000)) this.attempts = 0;
+    if (this.attempts >= policy.max) return;
+    this.attempts += 1;
+    const delay = restartDelay(policy, this.attempts);
+    this.events.restarting?.(this.attempts, delay);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (!this.stopped && !this.child) this.spawnNow();
+    }, delay);
+  }
+
+  /** Writes one JSON line to the child's stdin; false when there is no child to take it. */
+  write(message: unknown): boolean {
+    const child = this.child;
+    if (!child || !child.stdin.writable) return false;
+    const frame = encodeLine(message);
+    const bytes = Buffer.byteLength(frame);
+    if (bytes > MAX_FRAME_BYTES || child.stdin.writableLength + bytes > MAX_FRAME_BYTES) return false;
+    child.stdin.write(frame);
+    return true;
+  }
+
+  /** Kills the child and cancels a pending restart; `exit` is reported once. */
+  stop(): void {
+    this.stopped = true;
+    this.generation += 1;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const child = this.child;
+    if (!child) return;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Already gone.
+    }
+    this.gone(child, null);
+  }
+}

@@ -31,7 +31,7 @@ export function contentSecurityPolicy(cspSource: string): string {
  * @param scriptUri The webview URI of `media/main.js`.
  * @param styleUri The webview URI of `media/main.css`.
  */
-export function webviewHtml(cspSource: string, scriptUri: string, styleUri: string): string {
+export function webviewHtml(cspSource: string, scriptUri: string, styleUri: string, preloadUri?: string): string {
   return [
     "<!DOCTYPE html>",
     '<html lang="en">',
@@ -41,7 +41,7 @@ export function webviewHtml(cspSource: string, scriptUri: string, styleUri: stri
     `<link rel="stylesheet" href="${styleUri}">`,
     `<title>${STRINGS.panelTitle}</title>`,
     "</head>",
-    `<body><div id="root">${STRINGS.emptyBundle}</div><script src="${scriptUri}"></script></body>`,
+    `<body><div id="root">${STRINGS.emptyBundle}</div>${preloadUri ? `<script src="${preloadUri}"></script>` : ""}<script src="${scriptUri}"></script></body>`,
     "</html>",
   ].join("\n");
 }
