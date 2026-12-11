@@ -1029,3 +1029,30 @@ async fn late_pairing_reply_cannot_recreate_a_binding_after_off() {
     assert!(result.is_err());
     assert!(!dir.join("bindings.json").exists());
 }
+
+#[tokio::test]
+async fn a_rewritten_setup_identity_stops_a_live_poller_and_nothing_is_delivered() {
+    // The poller was started for one bot token, API address and consent time. A setup that
+    // replaced any of the three is a different setup: the old poller must stop at once.
+    for variant in ["token", "baseurl", "consented"] {
+        let mut rig = rig("identity", false, false).await;
+        let mut cfg = config(&rig.root);
+        match variant {
+            "token" => cfg.bot_token = "another-bot-token".into(),
+            "baseurl" => cfg.baseurl = format!("{}/other", rig.root),
+            _ => cfg.consented += 1,
+        }
+        cfg.save(&rig.dir).unwrap();
+        let step = rig.poll(batch("c", vec![msg(1, USER, "do things", "ctx")])).await;
+        settle().await;
+        assert_eq!(step, Step::Stop, "{variant}: the old poller must stop");
+        assert!(rig.turn_starts().is_empty(), "{variant}: nothing is dispatched");
+        assert!(rig.stand.calls_to("/ilink/bot/sendmessage").is_empty(), "{variant}: nothing is sent");
+    }
+    // Control: the same identity (only the paired list differs) keeps polling.
+    let mut rig = rig("identity-same", false, false).await;
+    let mut cfg = config(&rig.root);
+    cfg.users.push("second@im.wechat".into());
+    cfg.save(&rig.dir).unwrap();
+    assert_ne!(rig.poll(batch("c", vec![])).await, Step::Stop);
+}
