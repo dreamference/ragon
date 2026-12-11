@@ -41,9 +41,30 @@ impl CategoryPolicy {
     }
 }
 
-/// The five policy keys, resolved across the user and managed copies.
+/// The `browser` key: whose browser the agent works in (§5.1, §7.4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowserSetting {
+    /// The user's own browser when it can be attached to (the default).
+    User,
+    /// Always the clean browser.
+    Clean,
+}
+
+impl BrowserSetting {
+    /// Either copy asking for the clean browser wins; so does a value that is not `user`.
+    fn strictest(self, other: Self) -> Self {
+        if self == Self::Clean || other == Self::Clean {
+            Self::Clean
+        } else {
+            Self::User
+        }
+    }
+}
+
+/// The five policy keys and the browser choice, resolved across the user and managed copies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MutationPolicy {
+    browser: BrowserSetting,
     submit: CategoryPolicy,
     purchase: CategoryPolicy,
     send: CategoryPolicy,
@@ -57,6 +78,10 @@ impl MutationPolicy {
 
     const fn uniform(value: CategoryPolicy) -> Self {
         Self {
+            browser: match value {
+                CategoryPolicy::Ask => BrowserSetting::User,
+                CategoryPolicy::Deny => BrowserSetting::Clean,
+            },
             submit: value,
             purchase: value,
             send: value,
@@ -74,6 +99,7 @@ impl MutationPolicy {
 
     fn combine(self, other: Self) -> Self {
         Self {
+            browser: self.browser.strictest(other.browser),
             submit: self.submit.strictest(other.submit),
             purchase: self.purchase.strictest(other.purchase),
             send: self.send.strictest(other.send),
@@ -107,13 +133,28 @@ impl MutationPolicy {
             Some(toml::Value::String(s)) if s == "allow" => CategoryPolicy::Ask,
             Some(_) => CategoryPolicy::Deny,
         };
+        let browser = match table.get("browser") {
+            None => BrowserSetting::User,
+            // `own` is the spec §7.4 word for the user's own browser; `user` stays accepted.
+            Some(toml::Value::String(s)) if s == "user" || s == "own" => BrowserSetting::User,
+            // `clean`, and any other word, keeps the user's browser out.
+            Some(toml::Value::String(_)) => BrowserSetting::Clean,
+            // Not a word at all: no reading of it may let the user's browser in.
+            Some(_) => BrowserSetting::Clean,
+        };
         Self {
+            browser,
             submit: value("submit"),
             purchase: value("purchase"),
             send: value("send"),
             delete: value("delete"),
             download: value("download"),
         }
+    }
+
+    /// Whose browser the agent works in (§5.1).
+    pub fn browser(&self) -> BrowserSetting {
+        self.browser
     }
 
     /// What the policy says about downloads (`BU18`, §7.4).
@@ -133,7 +174,7 @@ impl MutationPolicy {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_policy_file(path: &Path) -> PolicyFile {
-    use rustix::fs::{openat, Mode, OFlags};
+    use rustix::fs::{Mode, OFlags, openat};
     use rustix::io::Errno;
     use std::fs::File;
 
@@ -230,8 +271,15 @@ mod tests {
             MutationPolicy::parse("purchse = 'deny'"),
             MutationPolicy::DENY
         );
+        // A `browser` that is not a word leaves the five categories alone and keeps the
+        // user's browser out.
+        let odd = MutationPolicy::parse("download = 'ask'\n[browser]\nx = 1");
+        assert_eq!(odd.browser(), BrowserSetting::Clean);
         assert_eq!(
-            MutationPolicy::parse("download = 'ask'\n[browser]\nx = 1"),
+            MutationPolicy {
+                browser: BrowserSetting::User,
+                ..odd
+            },
             MutationPolicy::ASK
         );
         let junk = MutationPolicy::parse("send = 3\ndelete = 'maybe'");
@@ -373,5 +421,37 @@ mod tests {
             MutationPolicy::load(home.path(), &requirements),
             MutationPolicy::DENY
         );
+    }
+
+    #[test]
+    fn the_browser_key_picks_whose_browser_and_the_stricter_copy_wins() {
+        assert_eq!(MutationPolicy::parse("").browser(), BrowserSetting::User);
+        assert_eq!(
+            MutationPolicy::parse("browser = 'user'").browser(),
+            BrowserSetting::User
+        );
+        assert_eq!(
+            MutationPolicy::parse("browser = 'own'").browser(),
+            BrowserSetting::User
+        );
+        assert_eq!(
+            MutationPolicy::parse("browser = 'clean'").browser(),
+            BrowserSetting::Clean
+        );
+        assert_eq!(
+            MutationPolicy::parse("browser = 'bogus'").browser(),
+            BrowserSetting::Clean
+        );
+        // Any other word keeps the user's browser out.
+        assert_eq!(
+            MutationPolicy::parse("browser = 'both'").browser(),
+            BrowserSetting::Clean
+        );
+        // Unreadable files deny everything, the browser choice included.
+        assert_eq!(MutationPolicy::DENY.browser(), BrowserSetting::Clean);
+        let user = MutationPolicy::parse("browser = 'user'");
+        let managed = MutationPolicy::parse("browser = 'clean'");
+        assert_eq!(user.combine(managed).browser(), BrowserSetting::Clean);
+        assert_eq!(managed.combine(user).browser(), BrowserSetting::Clean);
     }
 }

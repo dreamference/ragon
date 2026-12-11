@@ -285,11 +285,34 @@ pub(crate) fn canonical_origin(value: &str) -> Option<String> {
 }
 
 fn read_document<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> io::Result<T> {
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
+    use std::io::Read;
+    const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
         Err(error) => return Err(error),
     };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "browser settings must be regular files"));
+    }
+    let mut source = String::new();
+    file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut source)?;
+    if source.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "browser settings exceed size limit"));
+    }
     // TOML diagnostics can quote arbitrary settings elsewhere in the source file.
     toml::from_str(&source)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid browser configuration"))
