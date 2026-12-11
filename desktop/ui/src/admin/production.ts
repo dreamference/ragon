@@ -28,7 +28,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
-import { messageLogRequest } from "./pages/messageLog/messageLog";
+import { MESSAGE_LOG_REPLY_BYTES, messageLogRequest } from "./pages/messageLog/messageLog";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
@@ -42,6 +42,29 @@ type Send = (message: AdminMessage) => Promise<Answer>;
 function object(value: unknown): ObjectValue {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(en.failed);
   return value as ObjectValue;
+}
+
+async function messageLogBody(reply: Response): Promise<unknown> {
+  const reader = reply.body?.getReader();
+  if (!reader) throw new Error(en.failed);
+  const bytes = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let text = "";
+  try {
+    if (Number(reply.headers.get("content-length")) > MESSAGE_LOG_REPLY_BYTES) throw new Error(en.failed);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(text + bytes.decode());
+      size += value.byteLength;
+      if (size > MESSAGE_LOG_REPLY_BYTES) throw new Error(en.failed);
+      text += bytes.decode(value, { stream: true });
+    }
+  } catch (error) {
+    await reader.cancel();
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 // A same-origin POST carries the browser's own Origin. The Electron main process uses GET
@@ -59,7 +82,7 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
       method: "GET", headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       credentials: "same-origin", cache: "no-store", redirect: "error",
     });
-    const readBody: unknown = read.headers.get("content-type")?.includes("application/json") ? await read.json() : null;
+    const readBody: unknown = read.headers.get("content-type")?.includes("application/json") ? await messageLogBody(read) : null;
     return { status: read.status, body: readBody };
   }
   const reply = await fetch(`/api/admin/${match[1]}`, {

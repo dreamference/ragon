@@ -1,8 +1,8 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AdminLayout, AdminPage } from "../../AdminShell";
-import { connectAdmin } from "../../production";
+import { connectAdmin, webAdminMessage } from "../../production";
 import { mockPrimary, type AdminTransport, type Session } from "../../transport";
 import { MessageLogPage } from "./MessageLogPage";
 import { messageLogController, messageLogRequest, parseMessageLogPage, type MessageLogSource } from "./messageLog";
@@ -37,12 +37,72 @@ describe("KW-6 message log page", () => {
     expect(source.calls).toEqual([[0, 2], [2, 2], [4, 2], [2, 2], [0, 2]]);
   });
 
+  it("offers Newer from the oldest dated page and Older from the newest", async () => {
+    const source = log(2);
+    const controller = messageLogController(source, 1);
+    const markup = (initial: Awaited<ReturnType<typeof controller.first>>) => render(h(MessageLogPage, { source, initial }));
+    const first = markup(await controller.first());
+    expect(first).toContain("1970-01-01T00:16:40Z");
+    expect(first).toMatch(/<button disabled="">Older page<\/button><button>Newer page<\/button>/);
+    const second = markup(await controller.forward());
+    expect(second).toContain("1970-01-01T00:16:41Z");
+    expect(second).toMatch(/<button>Older page<\/button><button disabled="">Newer page<\/button>/);
+    expect(markup(await controller.back())).toBe(first);
+  });
+
+  it("refuses a response over the byte limit before parsing, with or without a declared size", async () => {
+    vi.stubGlobal("localStorage", { getItem: () => null });
+    try {
+      for (const declared of [true, false]) {
+        const cancel = vi.fn();
+        let chunks = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (++chunks > 66) c.close();
+            else c.enqueue(new Uint8Array(64 * 1024).fill(32));
+          },
+          cancel,
+        });
+        const headers = new Headers({ "content-type": "application/json" });
+        if (declared) headers.set("content-length", String(4 * 1024 * 1024 + 1));
+        vi.stubGlobal("fetch", async () => new Response(body, { headers }));
+        await expect(webAdminMessage(messageLogRequest(0, 1))).rejects.toThrow();
+        expect(cancel).toHaveBeenCalledOnce();
+      }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("retains a bounded previous-page history on a long traversal", async () => {
+    const source = log(132);
+    const controller = messageLogController(source, 1);
+    let view = await controller.first();
+    while (view.hasNext) view = await controller.forward();
+    let back = 0;
+    while (view.hasPrevious) {
+      view = await controller.back();
+      back++;
+    }
+    expect(back).toBe(128);
+    expect(view.records[0].text).toBe("m3");
+  });
+
+  it("refuses a cursor that repeats or goes backwards", async () => {
+    for (const cursor of [0, 1]) {
+      const source = { page: async (after: number) => ({ records: [], next: after === 0 ? 2 : cursor, keepDays: 30 }) };
+      const controller = messageLogController(source);
+      await controller.first();
+      expect(await controller.forward()).toMatchObject({ failed: true, records: [], hasNext: false });
+    }
+  });
+
   it("shows nothing from an answer that is malformed or longer than the page", async () => {
     const bad: unknown[] = [
       { records: [], next: null }, { records: [{ ...record(0), direction: "sideways" }], next: null, keepDays: 30 },
       { records: [{ ...record(0), time: -1 }], next: null, keepDays: 30 }, { records: [{ ...record(0), text: 5 }], next: null, keepDays: 30 },
       { records: [record(0), record(1), record(2)], next: null, keepDays: 30 }, { records: [], next: -3, keepDays: 30 },
-      { records: [], next: 1.5, keepDays: 30 }, "x", null, [],
+      { records: [], next: 1.5, keepDays: 30 }, { records: [], next: null, keepDays: 31 },
+      ...[{ time: 8_640_000_000_001 }, { chat: "x".repeat(1025) }, { sender: "x".repeat(1025) }, { text: "x".repeat(16001) }]
+        .map(fields => ({ records: [{ ...record(0), ...fields }], next: null, keepDays: 30 })), "x", null, [],
     ];
     for (const answer of bad) {
       expect(() => parseMessageLogPage(answer, 2), JSON.stringify(answer)).toThrow();
@@ -67,8 +127,7 @@ describe("KW-6 message log page", () => {
     expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
     expect(html).not.toContain("<img");
     expect(html).toContain("kakao:K1");
-    expect(html).toContain("Older page");
-    expect(html).toMatch(/<button disabled="">Newer page<\/button>/);
+    expect(html).toMatch(/<button disabled="">Older page<\/button>/);
   });
 
   it("is a navigable area of the primary, and only there, and only when the host offers the log", () => {
