@@ -56,6 +56,9 @@ pub enum Inbound {
     Group { chat: String, sender: String, tagged: bool, text: String },
     /// The stop control in a group: only the owner and named members may stop its turn.
     GroupStop { chat: String, sender: String },
+    /// A button pressed or a reaction on an approval in a group (GR-7): only the owner or a named
+    /// member's counts; anyone else's is ignored and answered with one line.
+    GroupAnswer { chat: String, sender: String, approval: String, choice: usize },
 }
 
 /// What the hub asks an adapter to show.
@@ -238,6 +241,8 @@ struct Turn {
     started_ms: u64,
     /// The role of the person who sent the message that started it; `None` in a one-to-one chat.
     role: Option<Role>,
+    /// The file changes the agent made, as (path, diff), for the group to see (GR-6).
+    changes: Vec<(String, String)>,
 }
 
 impl Turn {
@@ -280,6 +285,15 @@ impl Turn {
         }
     }
 
+    /// The paths and diffs of a `fileChange` item.
+    fn add_changes(&mut self, item: &Value) {
+        for change in item.get("changes").and_then(Value::as_array).into_iter().flatten() {
+            let path = change.get("path").and_then(Value::as_str).unwrap_or("(a file)").to_string();
+            let diff = change.get("diff").and_then(Value::as_str).unwrap_or_default().to_string();
+            self.changes.push((path, diff));
+        }
+    }
+
     fn delta(&mut self, item: &str, delta: &str) {
         match self.items.iter_mut().find(|(id, _, _)| id == item) {
             Some((_, text, _)) => text.push_str(delta),
@@ -303,8 +317,52 @@ impl Turn {
     }
 }
 
+/// The one line a group gives anyone who answers an approval they may not (GR-7).
+pub const WHO_MAY_APPROVE: &str = "Only the owner or a named member of this group can approve; your answer was ignored.";
+
+/// What a typed word answers an approval with: `yes` (when there are two choices), `no`, or a
+/// choice's number; the same words as in a one-to-one chat.
+fn text_choice(text: &str, replies: usize) -> Option<usize> {
+    if replies == 0 {
+        return None;
+    }
+    match text.trim().to_ascii_lowercase().as_str() {
+        "yes" | "y" | "approve" | "ok" | "✅" if replies == 2 => Some(0),
+        "no" | "n" | "decline" | "❌" => Some(replies - 1),
+        number => number.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|n| *n < replies),
+    }
+}
+
+/// The diff of a group task's file changes, as the group sees it (GR-6): paths relative to the
+/// group's folder, capped, fenced so it cannot be taken for the bot's own words.
+/// Whether `path` is the group's folder or under it: absolute, no `..` step, compared by path
+/// components (so `/srv/projectX` is not inside `/srv/project`).
+fn inside_folder(folder: &str, path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    path.is_absolute() && !path.components().any(|part| matches!(part, std::path::Component::ParentDir)) && path.starts_with(folder)
+}
+
+fn diff_text(changes: &[(String, String)], folder: &str) -> String {
+    const CAP: usize = 3_000;
+    let mut body = String::new();
+    for (path, diff) in changes {
+        let shown = if inside_folder(folder, path) {
+            std::path::Path::new(path).strip_prefix(folder).map_or_else(|_| path.clone(), |rest| rest.display().to_string())
+        } else {
+            format!("{path} (OUTSIDE the group's folder)")
+        };
+        body.push_str(&format!("--- {shown}\n{}\n", diff.trim_end().replace("```", "` ` `")));
+    }
+    let total = body.chars().count();
+    let body: String = body.chars().take(CAP).collect();
+    let more = if total > CAP { format!("\n… {} more characters; the rest is in the group's folder.", total - CAP) } else { String::new() };
+    format!("Ragon changed {} file(s) in the group's folder:\n```diff\n{}\n```{more}", changes.len(), body.trim_end())
+}
+
 /// How many messages may wait behind a group thread's running turn, and how many of them one sender's.
 pub const GROUP_QUEUE_PER_THREAD: usize = 8;
+/// Answers-only turns running at once on the node (GR-9); GR11 adds the per-user and per-group rates.
+pub const ANSWERS_RUNNING_MAX: usize = 4;
 pub const GROUP_QUEUE_PER_SENDER: usize = 2;
 
 /// When no repository can take a phone's Night Shift task.
@@ -586,11 +644,21 @@ enum Local {
     /// to this bridge's session, the thread, the intent and the commit and target it was issued
     /// for; it is sent only when the user presses the button.
     RepoConfirm { action: RefusedAction, thread: String, confirm: String, repo: RepoName, notified: bool },
+    /// `/auto pause|resume|run <id>` from a group (GR-8): done only after a member confirms.
+    AutoOp { op: AutoOp },
 }
 
 pub struct Hub {
     config: HubConfig,
     agent: AgentHandle,
+    /// The link that `ragon web` holds to the answers-only profile (`policy.json` `answersOnly`):
+    /// a stranger's tag in a group runs on it and nowhere else. `None` means no answers-only turn
+    /// runs at all (fail closed, GR-9).
+    answers: Option<AgentHandle>,
+    /// The threads of running answers-only turns: each runs on `answers`, alone in its own thread.
+    answers_threads: HashSet<String>,
+    /// Who was already told, for an approval, that they may not answer it (one line each).
+    refusal_told: HashSet<(String, String)>,
     /// One link to `ragon web` per bound user (their binding key), started on first use.
     agents: std::sync::Mutex<HashMap<String, AgentHandle>>,
     /// Starts a link that signs in with a binding key; `None` keeps every chat on `agent`.
@@ -690,6 +758,8 @@ impl Hub {
         Hub {
             config,
             agent,
+            answers: None,
+            answers_threads: HashSet::new(),
             agents: std::sync::Mutex::new(HashMap::new()),
             factory: None,
             owner: None,
@@ -700,6 +770,7 @@ impl Hub {
             queued: HashMap::new(),
             group_queue: HashMap::new(),
             approvals: HashMap::new(),
+            refusal_told: HashSet::new(),
             next_approval: 0,
             uploaded: HashMap::new(),
             closed: std::collections::VecDeque::new(),
@@ -710,6 +781,12 @@ impl Hub {
             airgapped,
             airgap_read: Instant::now(),
         }
+    }
+
+    /// The answers-only link (GR-9): without it a stranger's tag starts nothing.
+    pub fn with_answers_link(mut self, answers: AgentHandle) -> Hub {
+        self.answers = Some(answers);
+        self
     }
 
     /// Makes every chat with a binding reach the model as its user: `factory` opens a link that
@@ -858,7 +935,7 @@ impl Hub {
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
             Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
-            Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
+            Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } => None,
         };
         if let Some(chat) = named
             && Groups::load(&self.config.dir).is_allowed(chat)
@@ -917,6 +994,7 @@ impl Hub {
                 }
             }
             Inbound::Group { chat, sender, tagged, text } => self.group_message(&chat, &sender, tagged, &text).await,
+            Inbound::GroupAnswer { chat, sender, approval, choice } => self.group_answer(&chat, &sender, &approval, choice),
         }
     }
 
@@ -936,21 +1014,33 @@ impl Hub {
         if !tagged || text.is_empty() {
             return;
         }
-        // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
-        // until the answers-only profile (GR1) can run one without tools.
-        let role = self.group_role(chat, sender);
-        if role != Role::Member {
+        // A task needs a member and the group's folder (GR-6): without one, everyone gets answers only.
+        let role = self.task_role(chat, sender);
+        // A reply to an open approval is the group's own business, whoever sends it (GR-7).
+        if self.group_text_answer(chat, sender, text) {
             return;
         }
         // The air gap holds in a group as in a chat (CHAT §3).
+        if role != Role::Member && !self.answers_ready() {
+            // Fail closed (GR-9): without the answers-only link a stranger gets no turn, no thread and no queue place.
+            return;
+        }
         if off_node(adapter_of(chat)) && self.airgapped {
             self.notice(chat, airgap_pause(adapter_of(chat)));
+            return;
+        }
+        if role != Role::Member {
+            self.answers_turn(chat, text).await;
+            return;
+        }
+        if text.starts_with('/') {
+            self.group_command(chat, text, group.folder.as_deref().unwrap_or_default()).await;
             return;
         }
         if !self.current_open_here(chat).await {
             return;
         }
-        let thread = match self.ensure_group_thread(chat, &group.name).await {
+        let thread = match self.ensure_group_thread(chat, &group.name, group.folder.as_deref().unwrap_or_default()).await {
             Ok(thread) => thread,
             Err(err) => {
                 self.notice(chat, format!("Ragon is not reachable right now: {err}"));
@@ -971,11 +1061,53 @@ impl Hub {
         self.start_group_turn(chat, &thread, role, input).await;
     }
 
+    fn answers_ready(&self) -> bool {
+        self.answers.is_some()
+    }
+
+    /// A stranger's tag (GR-9): a thread of its own on the answers-only link, so it shares nothing
+    /// with the group's thread, the owner's threads or another stranger's tag (GR-10), and a
+    /// request of its own is never run with a member's tools. Capped, so a flood is told to wait.
+    async fn answers_turn(&mut self, chat: &str, text: &str) {
+        let Some(link) = self.answers.clone() else { return };
+        if self.answers_threads.len() >= ANSWERS_RUNNING_MAX {
+            self.notice(chat, "Too many questions are being answered right now: ask again in a minute.");
+            return;
+        }
+        let started = match link.request("thread/start", json!({ "prompt": "ask" })).await {
+            Ok(started) => started,
+            Err(err) => {
+                self.notice(chat, format!("Ragon is not reachable right now: {err}"));
+                return;
+            }
+        };
+        let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return };
+        self.subscribed.insert(thread.clone());
+        self.answers_threads.insert(thread.clone());
+        self.start_turn(chat, &thread, text_input(text)).await;
+        if !self.turns.contains_key(&thread) {
+            self.answers_threads.remove(&thread);
+        }
+    }
+
+    /// The link a turn on `thread` for `chat` runs on: the answers-only one for a stranger's.
+    fn link_for_turn(&self, chat: &str, thread: &str) -> AgentHandle {
+        match &self.answers {
+            Some(answers) if self.answers_threads.contains(thread) => answers.clone(),
+            _ => self.agent_for(chat),
+        }
+    }
+
     /// Whether `sender` is the owner: the identity a pairing bound on this messenger, and, with
     /// accounts on, bound to the account that owns this home.
     fn is_owner(&self, chat: &str, sender: &str) -> bool {
         let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).get(adapter_of(chat), sender).cloned() else { return false };
         self.factory.is_none() || self.owner.as_ref().and_then(|owner| owner()).is_some_and(|owner| binding.username == owner)
+    }
+
+    /// The role of `sender` in `chat` for a task now: a member's, in a group with a folder (GR-6).
+    fn task_role(&self, chat: &str, sender: &str) -> Role {
+        Groups::load(&self.config.dir).task_role(chat, sender, self.is_owner(chat, sender))
     }
 
     /// The role of `sender` in `chat` now (GR-2, GR-10).
@@ -991,20 +1123,22 @@ impl Hub {
     }
 
     /// The group's one thread, on the node's own link (a group has no binding), named for the group.
-    async fn ensure_group_thread(&mut self, chat: &str, name: &str) -> Result<String, String> {
-        if let Some(thread) = self.current(chat) {
+    async fn ensure_group_thread(&mut self, chat: &str, name: &str, folder: &str) -> Result<String, String> {
+        // A thread runs where it began: a group whose folder changed (or whose thread's folder is
+        // unknown) starts a new one rather than keep the old folder's reach (GR-6).
+        if let Some(thread) = self.current(chat).filter(|_| crate::groups::thread_folder(&self.config.dir, chat).as_deref() == Some(folder)) {
             if !self.subscribed.contains(&thread) {
                 self.agent.request("thread/resume", json!({ "threadId": thread })).await?;
                 self.subscribed.insert(thread.clone());
             }
             return Ok(thread);
         }
-        let started = match self.agent.request("thread/start", json!({ "prompt": "chat" })).await {
-            Err(err) if err.contains("no prompt named") => self.agent.request("thread/start", json!({ "prompt": "ask" })).await?,
-            other => other?,
-        };
+        // A Work thread in the group's folder, placed by the primary like any task (GR-6); no
+        // fallback to a prompt without the folder.
+        let started = self.agent.request("thread/start", json!({ "prompt": "chat-work", "cwd": folder })).await?;
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
         self.subscribed.insert(thread.clone());
+        crate::groups::set_thread_folder(&self.config.dir, chat, folder);
         let name = thread_name(name);
         let _ = self.agent.request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
         self.threads.started(chat, ThreadRef { id: thread.clone(), name }, self.config.max_threads);
@@ -1410,10 +1544,15 @@ impl Hub {
                 limit_reason: None,
                 started_ms: now_ms(),
                 role: None,
+                changes: Vec::new(),
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
-        match self.agent_for(chat).request("turn/start", json!({ "threadId": thread, "input": input })).await {
+        let strangers = self.answers_threads.contains(thread);
+        if let Some(turn) = self.turns.get_mut(thread).filter(|_| strangers) {
+            turn.role = Some(Role::AnswersOnly);
+        }
+        match self.link_for_turn(chat, thread).request("turn/start", json!({ "threadId": thread, "input": input })).await {
             Ok(result) => {
                 if let (Some(turn), Some(id)) = (self.turns.get_mut(thread), result.pointer("/turn/id").and_then(Value::as_str)) {
                     turn.id.get_or_insert_with(|| id.to_string());
@@ -1480,6 +1619,9 @@ impl Hub {
                     if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") {
                         turn.completed_item(&params["item"]);
                     }
+                    if params.pointer("/item/type").and_then(Value::as_str) == Some("fileChange") {
+                        turn.add_changes(&params["item"]);
+                    }
                     turn.watch.tool_completed(params.pointer("/item/id").and_then(Value::as_str).unwrap_or_default());
                 }
             }
@@ -1510,6 +1652,11 @@ impl Hub {
         if let Some(items) = turn_value.get("items").and_then(Value::as_array) {
             for item in items.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("agentMessage")) {
                 turn.completed_item(item);
+            }
+            if turn.changes.is_empty() {
+                for item in items.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("fileChange")) {
+                    turn.add_changes(item);
+                }
             }
         }
         let chat = turn.chat.clone();
@@ -1560,7 +1707,13 @@ impl Hub {
             }
             _ => {}
         }
-        if status == "completed" && wrote {
+        // A group is read by everyone in it: a file is never offered there (GR-5), the diff is shown instead.
+        let in_group = Groups::load(&self.config.dir).is_allowed(&chat);
+        if turn.role == Some(Role::Member) && in_group && !turn.changes.is_empty() {
+            let folder = Groups::load(&self.config.dir).folder(&chat).unwrap_or_default().to_string();
+            self.send(Outbound::Message { chat: chat.clone(), markdown: diff_text(&turn.changes, &folder) });
+        }
+        if status == "completed" && wrote && !in_group && !self.answers_threads.contains(thread) {
             self.offer_files(&chat, thread, turn.started_ms, &answer).await;
         }
         self.after_turn(&chat, thread).await;
@@ -1648,25 +1801,7 @@ impl Hub {
                 Ok(value) => auto_show_text(&value, &id),
                 Err(err) => format!("Scheduled automations could not be read: {err}"),
             },
-            AutoOp::Pause(id) => {
-                match agent.web_request("PATCH", &format!("/api/automations/{id}"), Some(json!({ "status": "PAUSED" }))).await {
-                    Ok(_) => format!("Paused {id}."),
-                    Err(err) => format!("Could not pause {id}: {err}"),
-                }
-            }
-            AutoOp::Resume(id) => {
-                match agent.web_request("PATCH", &format!("/api/automations/{id}"), Some(json!({ "status": "ACTIVE" }))).await {
-                    Ok(_) => format!("Resumed {id}."),
-                    Err(err) => format!("Could not resume {id}: {err}"),
-                }
-            }
-            AutoOp::Run(id) => match agent.web(&format!("/api/automations/{id}/run"), Some(json!({}))).await {
-                Ok(value) => match value.get("run_id").and_then(Value::as_str).filter(|r| !r.is_empty()) {
-                    Some(run) => format!("Started {id} ({run})."),
-                    None => format!("Started {id}."),
-                },
-                Err(err) => format!("Could not run {id}: {err}"),
-            },
+            write @ (AutoOp::Pause(_) | AutoOp::Resume(_) | AutoOp::Run(_)) => run_auto_write(agent, write).await,
         };
         self.notice(chat, answer);
     }
@@ -1729,6 +1864,28 @@ impl Hub {
 
 }
 
+/// `/auto pause|resume|run <id>` through `ragon web`, and what to tell the chat.
+async fn run_auto_write(agent: AgentHandle, op: AutoOp) -> String {
+    match op {
+        AutoOp::Pause(id) => match agent.web_request("PATCH", &format!("/api/automations/{id}"), Some(json!({ "status": "PAUSED" }))).await {
+            Ok(_) => format!("Paused {id}."),
+            Err(err) => format!("Could not pause {id}: {err}"),
+        },
+        AutoOp::Resume(id) => match agent.web_request("PATCH", &format!("/api/automations/{id}"), Some(json!({ "status": "ACTIVE" }))).await {
+            Ok(_) => format!("Resumed {id}."),
+            Err(err) => format!("Could not resume {id}: {err}"),
+        },
+        AutoOp::Run(id) => match agent.web(&format!("/api/automations/{id}/run"), Some(json!({}))).await {
+            Ok(value) => match value.get("run_id").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+                Some(run) => format!("Started {id} ({run})."),
+                None => format!("Started {id}."),
+            },
+            Err(err) => format!("Could not run {id}: {err}"),
+        },
+        AutoOp::List | AutoOp::Show(_) => String::new(),
+    }
+}
+
 /// A thread's last question and answer, for a Night Shift task's context.
 async fn last_exchange(agent: AgentHandle, thread: Option<String>) -> Option<(String, String)> {
     {
@@ -1747,6 +1904,16 @@ async fn last_exchange(agent: AgentHandle, thread: Option<String>) -> Option<(St
 }
 
 impl Hub {
+    /// Does a confirmed automation operation of a group and says what came of it (GR-8).
+    fn auto_confirmed(&self, chat: &str, op: AutoOp) {
+        let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
+        let (agent, chat) = (self.agent_for(chat), chat.to_string());
+        tokio::spawn(async move {
+            let text = run_auto_write(agent, op).await;
+            let _ = adapter.send(Outbound::Notice { chat, text });
+        });
+    }
+
     /// Queues a confirmed task through `ragon web` and says what Night Shift said.
     fn night_queue(&self, chat: &str, repo: &str, task: &str) {
         let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
@@ -2251,6 +2418,7 @@ impl Hub {
     /// After a turn's answer: its approvals close, and messages that waited start the next turn.
     async fn after_turn(&mut self, chat: &str, thread: &str) {
         let chat = chat.to_string();
+        self.answers_threads.remove(thread);
         // Approvals of a finished turn can no longer be answered.
         let stale: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.thread == thread).map(|(id, _)| id.clone()).collect();
         for id in stale {
@@ -2264,7 +2432,7 @@ impl Hub {
             if !Groups::load(&self.config.dir).is_allowed(&group) {
                 continue;
             }
-            let role = self.group_role(&group, &sender);
+            let role = self.task_role(&group, &sender);
             if role != Role::Member {
                 continue;
             }
@@ -2284,6 +2452,13 @@ impl Hub {
     /// that ended while the bridge was away.
     async fn reconnected(&mut self) {
         self.subscribed.clear();
+        // A stranger's turn does not outlive its connection: its link cannot resume or read a thread back.
+        for thread in std::mem::take(&mut self.answers_threads) {
+            if let Some(turn) = self.turns.remove(&thread) {
+                self.send(Outbound::TurnEnded { chat: turn.chat.clone() });
+                self.notice(&turn.chat, "That answer was cut off; ask again.");
+            }
+        }
         let running: Vec<String> = self.turns.keys().cloned().collect();
         for thread in running {
             // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
@@ -2306,9 +2481,27 @@ impl Hub {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
         let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
-        // A group's turn asks no one: approvals in groups are GR2's, and until then every request
-        // is declined, so a button in a group never runs anything for a stranger.
-        if self.turns.get(&thread).is_some_and(|t| t.role.is_some()) || Groups::load(&self.config.dir).is_allowed(&chat) {
+        // A stranger's turn asks no one and answers nothing: its link refuses every answer, so the
+        // turn is interrupted instead of left waiting (approvalPolicy `never` should not ask).
+        if self.answers_threads.contains(&thread) {
+            if let (Some(link), Some(turn)) = (self.answers.clone(), self.turns.get(&thread).and_then(|t| t.id.clone())) {
+                tokio::spawn(async move {
+                    let _ = link.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await;
+                });
+            }
+            return;
+        }
+        // A group's turn asks only for what a member of the group may answer (GR-7): a command or a
+        // file change, and more permissions for the owner alone. Anything else, a turn that is not a
+        // member's, or a group with no folder, is declined, so nothing runs for a stranger.
+        let groups = Groups::load(&self.config.dir);
+        let in_group = groups.is_allowed(&chat);
+        let askable = matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/permissions/requestApproval");
+        let member_turn = self.turns.get(&thread).is_some_and(|t| t.role == Some(Role::Member)) && groups.folder(&chat).is_some();
+        // A request that names a place outside the group's folder is declined, never shown (GR-6).
+        let strays = in_group
+            && ["cwd", "grantRoot"].iter().any(|key| params.get(*key).is_some_and(|v| v.as_str().is_none_or(|path| !inside_folder(groups.folder(&chat).unwrap_or_default(), path))));
+        if strays || (in_group && !(askable && member_turn)) || (!in_group && self.turns.get(&thread).is_some_and(|t| t.role.is_some())) {
             let payload = match method {
                 "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
                 "item/tool/requestUserInput" => json!({ "answers": {} }),
@@ -2389,6 +2582,10 @@ impl Hub {
             }
             _ => return,
         };
+        let mut text = text;
+        if in_group {
+            text.push_str(if method == "item/permissions/requestApproval" { "\nOnly the owner can answer this." } else { "\nOnly the owner or a named member can answer this." });
+        }
         self.next_approval += 1;
         // An unguessable id: a callback naming one the hub never issued is ignored (MOONSHOT §3.2).
         let approval = ragon_web_server::auth::random_hex(8);
@@ -2462,6 +2659,11 @@ impl Hub {
                     if *action == RefusedAction::Merge { "Merging." } else { "Pushing." }
                 }
                 (Local::RepoConfirm { .. }, _) => "Cancelled.",
+                (Local::AutoOp { op }, Reply::Approve) => {
+                    self.auto_confirmed(&pending.chat, op.clone());
+                    "Doing it."
+                }
+                (Local::AutoOp { .. }, _) => "Not done.",
             };
             self.close(pending.chat, approval.to_string(), outcome);
             return;
@@ -2474,6 +2676,150 @@ impl Hub {
             Reply::Answer(answer) => format!("Answered: {}", cut(answer, 100)),
         };
         self.close(pending.chat, approval.to_string(), &outcome);
+    }
+
+    /// Whether `sender` may answer `approval` in a group (GR-7, GR-8): the owner or a named member of
+    /// a group that still has its folder, and only the owner for more permissions. Else the one line
+    /// saying who may.
+    fn may_answer(&self, chat: &str, sender: &str, approval: &str) -> Result<(), &'static str> {
+        if self.task_role(chat, sender) != Role::Member {
+            return Err(WHO_MAY_APPROVE);
+        }
+        let owner_only = self.approvals.get(approval).is_some_and(|p| p.method == "item/permissions/requestApproval");
+        if owner_only && !self.is_owner(chat, sender) {
+            return Err("Only the owner can approve more permissions.");
+        }
+        Ok(())
+    }
+
+    /// Tells a refused answerer the one line, once per approval.
+    fn refuse_answer(&mut self, chat: &str, sender: &str, approval: &str, line: &str) {
+        if self.refusal_told.len() >= 512 {
+            self.refusal_told.clear();
+        }
+        if self.refusal_told.insert((approval.to_string(), sender.to_string())) {
+            self.notice(chat, line);
+        }
+    }
+
+    /// A tap on an approval in a group (GR-7): the nonce must be one asked in this group, and the
+    /// sender's role is read now.
+    fn group_answer(&mut self, chat: &str, sender: &str, approval: &str, choice: usize) {
+        if !Groups::load(&self.config.dir).is_allowed(chat) {
+            return;
+        }
+        let Some(pending) = self.approvals.get(approval) else {
+            if self.closed.iter().any(|closed| closed == approval) {
+                self.notice(chat, "That request is no longer open.");
+            }
+            return;
+        };
+        if pending.chat != chat {
+            return;
+        }
+        let Some(reply) = pending.replies.get(choice).cloned() else { return };
+        match self.may_answer(chat, sender, approval) {
+            Ok(()) => self.resolve(approval, reply),
+            Err(line) => self.refuse_answer(chat, sender, approval, line),
+        }
+    }
+
+    /// A typed `yes`/`no` in a group while an approval is open there (GR-7). True when the message
+    /// was an answer to it, counted for a member and refused with one line for anyone else.
+    fn group_text_answer(&mut self, chat: &str, sender: &str, text: &str) -> bool {
+        let Some((approval, replies)) = self
+            .approvals
+            .iter()
+            .filter(|(_, p)| p.chat == chat && !p.free_text)
+            .max_by_key(|(_, p)| p.seq)
+            .map(|(id, p)| (id.clone(), p.replies.clone()))
+        else {
+            return false;
+        };
+        let Some(choice) = text_choice(text, replies.len()) else { return false };
+        match self.may_answer(chat, sender, &approval) {
+            Ok(()) => self.resolve(&approval, replies[choice].clone()),
+            Err(line) => self.refuse_answer(chat, sender, &approval, line),
+        }
+        true
+    }
+
+    /// A command from a named member or the owner in a group (GR-8): `/night add` and the
+    /// automations of the group's folder, each after a confirmation reply; `/stop`; nothing else.
+    async fn group_command(&mut self, chat: &str, text: &str, folder: &str) {
+        let mut words = text.split_whitespace();
+        let name = words.next().unwrap_or_default().split('@').next().unwrap_or_default().to_ascii_lowercase();
+        let rest = text.split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_string();
+        match name.as_str() {
+            "/stop" => self.stop(chat).await,
+            "/night" => match rest.split_once(char::is_whitespace).map(|(verb, task)| (verb, task.trim())) {
+                Some(("add", task)) if !task.is_empty() => {
+                    let preview = cut(task, 400);
+                    let base = std::path::Path::new(folder).file_name().map_or_else(|| "the group's folder".to_string(), |n| n.to_string_lossy().into_owned());
+                    let text = format!("Queue this for Night Shift tonight, in {base}? Only the owner or a named member can confirm.\n\n{preview}");
+                    let replies = vec![Reply::Answer(folder.to_string()), Reply::Decline];
+                    self.group_confirm(chat, Local::NightAdd { task: task.to_string() }, "local/nightAdd", text, vec!["Queue it".to_string(), "Cancel".to_string()], replies);
+                }
+                _ => self.notice(chat, "/night add <task> queues a task for Night Shift tonight, in this group's folder."),
+            },
+            "/auto" => match parse_auto_op(&rest) {
+                Ok(op @ (AutoOp::Pause(_) | AutoOp::Resume(_) | AutoOp::Run(_))) => self.group_auto(chat, op, folder).await,
+                Ok(_) => self.notice(chat, "A group can pause, resume or run an automation of its folder; the list is shown at a computer."),
+                Err(help) => self.notice(chat, help),
+            },
+            _ => self.notice(chat, "That command is not available in a group."),
+        }
+    }
+
+    /// An automation of the group's folder (its `cwds` name it), after a confirmation (GR-8).
+    async fn group_auto(&mut self, chat: &str, op: AutoOp, folder: &str) {
+        let (AutoOp::Pause(id) | AutoOp::Resume(id) | AutoOp::Run(id)) = &op else { return };
+        let listed = match self.agent_for(chat).web("/api/automations", None).await {
+            Ok(value) => value,
+            Err(err) => {
+                self.notice(chat, format!("Scheduled automations could not be read: {err}"));
+                return;
+            }
+        };
+        let in_folder = listed.get("automations").and_then(Value::as_array).into_iter().flatten().any(|item| {
+            item.get("id").and_then(Value::as_str) == Some(id.as_str())
+                && item.get("foreign") != Some(&Value::Bool(true))
+                && item.pointer("/file/cwds").and_then(Value::as_array).into_iter().flatten().any(|cwd| cwd.as_str() == Some(folder))
+        });
+        if !in_folder {
+            self.notice(chat, format!("No automation \"{id}\" belongs to this group's folder."));
+            return;
+        }
+        let text = format!("{} automation {id}? Only the owner or a named member can confirm.", match &op {
+            AutoOp::Pause(_) => "Pause",
+            AutoOp::Resume(_) => "Resume",
+            _ => "Run",
+        });
+        self.group_confirm(chat, Local::AutoOp { op }, "local/autoOp", text, vec!["Yes".to_string(), "Cancel".to_string()], vec![Reply::Approve, Reply::Decline]);
+    }
+
+    /// The confirmation reply a group's queued task or automation waits for (GR-8, owner answer
+    /// Q38): the bridge's own question, answered by a press or a reply of a member only.
+    fn group_confirm(&mut self, chat: &str, local: Local, method: &str, text: String, options: Vec<String>, replies: Vec<Reply>) {
+        self.next_approval += 1;
+        let id = ragon_web_server::auth::random_hex(8);
+        let thread = self.current(chat).unwrap_or_default();
+        self.approvals.insert(
+            id.clone(),
+            Pending {
+                local: Some(local),
+                chat: chat.to_string(),
+                thread,
+                request: Value::Null,
+                method: method.to_string(),
+                params: Value::Null,
+                replies,
+                free_text: false,
+                deadline: Instant::now() + self.config.approval_timeout,
+                seq: self.next_approval,
+            },
+        );
+        self.send(Outbound::Approval { chat: chat.to_string(), id, text, options });
     }
 
     fn answer(&mut self, chat: &str, approval: &str, choice: usize) {
@@ -2563,6 +2909,7 @@ impl Hub {
                             "Declined: no answer in time."
                         }
                         Local::RepoConfirm { .. } => "No answer in time; nothing was sent.",
+                        Local::AutoOp { .. } => "No answer in time; not done.",
                     };
                     self.close(pending.chat, approval, outcome);
                     continue;
@@ -2590,6 +2937,7 @@ mod tests {
             limit_reason: None,
             started_ms: 0,
             role: None,
+            changes: Vec::new(),
         }
     }
 
