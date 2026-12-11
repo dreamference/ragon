@@ -12,7 +12,8 @@ import plistlib
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
@@ -41,6 +42,20 @@ Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
 def _run(argv: list[str]) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+
+@contextmanager
+def _lock_plist_directory(directory: Path) -> Iterator[None]:
+    # The directory is stable across atomic plist replacements. Locking its
+    # descriptor leaves no lock file behind on a refused installation.
+    import fcntl
+
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _copy_existing_settings(path: Path, staged: Path) -> None:
@@ -172,9 +187,15 @@ class SearxngMacDaemon:
             out first, so a second install replaces it instead of failing.
         """
         content = cls.plist(layout, bind=bind, data_dir=data_dir)
-        if cls.write_settings(data_dir) not in {WRITTEN, CURRENT, OWN}:
-            return False
         plist_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with _lock_plist_directory(plist_path.parent):
+                return cls._install_locked(content, plist_path, data_dir, run)
+        except BlockingIOError:
+            return False
+
+    @classmethod
+    def _install_locked(cls, content: bytes, plist_path: Path, data_dir: Path, run: Runner) -> bool:
         with tempfile.TemporaryDirectory(dir=plist_path.parent) as directory:
             staged = Path(directory) / "replacement"
             previous = Path(directory) / "previous"
@@ -187,6 +208,8 @@ class SearxngMacDaemon:
             else:
                 if not stat.S_ISREG(previous.lstat().st_mode):
                     return False
+            if cls.write_settings(data_dir) not in {WRITTEN, CURRENT, OWN}:
+                return False
             loaded = cls.state(run).loaded
             if loaded and (
                 not previous.exists() or run(["launchctl", "bootout", f"system/{LABEL}"]).returncode
@@ -197,9 +220,10 @@ class SearxngMacDaemon:
     @classmethod
     def uninstall(cls, plist_path: Path = PLIST_PATH, run: Runner = _run) -> None:
         """Boots the daemon out and removes its plist."""
-        if cls.state(run).loaded:
-            run(["launchctl", "bootout", f"system/{LABEL}"])
-        plist_path.unlink(missing_ok=True)
+        with _lock_plist_directory(plist_path.parent):
+            if cls.state(run).loaded:
+                run(["launchctl", "bootout", f"system/{LABEL}"]).check_returncode()
+            plist_path.unlink(missing_ok=True)
 
     @classmethod
     def state(cls, run: Runner = _run) -> "DaemonState":

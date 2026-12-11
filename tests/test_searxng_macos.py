@@ -198,3 +198,31 @@ def test_oversized_settings_preserved(tmp_path):
         make_bundle(tmp_path / "bundle"), tmp_path / "daemon", data, run
     )
     assert not run.calls and not (tmp_path / "daemon").exists()
+
+
+def test_concurrent_replacement_leaves_the_service_and_settings_alone(tmp_path):
+    import fcntl
+    import os
+
+    layout = make_bundle(tmp_path / "bundle")
+    path = tmp_path / "daemon"
+    path.write_bytes(b"working")
+    run = FakeLaunchctl(loaded=True)
+    directory = os.open(tmp_path, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert not SearxngMacDaemon.install(layout, path, tmp_path / "data", run)
+    finally:
+        os.close(directory)
+    assert path.read_bytes() == b"working" and run.loaded
+    assert not run.calls and not (tmp_path / "data").exists()
+
+
+def test_uninstall_preserves_plist_when_bootout_is_refused(tmp_path):
+    path = tmp_path / "daemon"
+    path.write_bytes(b"working")
+    run = FakeLaunchctl(loaded=True)
+    run.bootout_code = 1
+    with pytest.raises(subprocess.CalledProcessError):
+        SearxngMacDaemon.uninstall(path, run)
+    assert run.loaded and path.read_bytes() == b"working"
