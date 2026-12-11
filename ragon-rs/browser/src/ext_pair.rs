@@ -163,14 +163,17 @@ pub struct ExtensionRoute {
     situation: Box<dyn Fn(&str) -> crate::choice::Situation + Send + Sync>,
 }
 
-fn real_situation(home: std::path::PathBuf) -> Box<dyn Fn(&str) -> crate::choice::Situation + Send + Sync> {
-    let marks = ragon_airgapped::bridge_marks_dir();
+fn real_situation(
+    home: std::path::PathBuf,
+    marks: Option<std::path::PathBuf>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
+) -> Box<dyn Fn(&str) -> crate::choice::Situation + Send + Sync> {
     Box::new(move |thread| {
         crate::read_tools::session_situation_with(
             &home,
             &system_requirements_file(),
             Some(thread),
-            |n| std::env::var_os(n),
+            &var,
             false,
             |ids| crate::read_tools::marks_say_bridge(marks.as_deref(), ids),
         )
@@ -188,7 +191,18 @@ fn is_browser_tool(name: &str) -> bool {
 impl ExtensionRoute {
     pub fn new(home: std::path::PathBuf) -> Self {
         let home_for_policy = home.clone();
-        Self { home, picks: Mutex::new(HashMap::new()), current: Mutex::new(None), generation: Mutex::new(0), timing: None, airgapped: Box::new(real_airgap), situation: real_situation(home_for_policy) }
+        Self { home, picks: Mutex::new(HashMap::new()), current: Mutex::new(None), generation: Mutex::new(0), timing: None, airgapped: Box::new(real_airgap), situation: real_situation(home_for_policy, ragon_airgapped::bridge_marks_dir(), |n| std::env::var_os(n)) }
+    }
+
+    /// The production situation reader, with the marks folder and the environment given.
+    #[cfg(test)]
+    pub fn with_environment(
+        mut self,
+        marks: Option<std::path::PathBuf>,
+        var: impl Fn(&str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
+    ) -> Self {
+        self.situation = real_situation(self.home.clone(), marks, var);
+        self
     }
 
     #[cfg(test)]
@@ -560,6 +574,21 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         ragon_airgapped::mark_bridge_thread_in(other.path(), "launch-thread").unwrap();
         paired_but_not_eligible_with(true, true, BrowserSetting::User, |r| r.with_bridge_marks(Some(other.path().to_path_buf()), Some("launch-thread")));
+    }
+
+    #[test]
+    fn the_production_situation_reads_the_bridge_marks_for_the_conversation() {
+        let marks = tempfile::tempdir().unwrap();
+        ragon_airgapped::mark_bridge_thread_in(marks.path(), "thr-1").unwrap();
+        let attended = |n: &str| -> Option<std::ffi::OsString> {
+            match n {
+                n if n == crate::turn::CHANNEL_ENV => Some("1".into()),
+                "DISPLAY" => Some(":0".into()),
+                _ => None,
+            }
+        };
+        let m = marks.path().to_path_buf();
+        paired_but_not_eligible_with(true, true, BrowserSetting::User, |r| r.with_environment(Some(m), attended));
     }
 
     #[test]
