@@ -270,6 +270,10 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 | G19 | 8-hour soak, 60-minute thermal | No restart; step-time drift and thermal state reported |
 | G20 | A SWE-bench night served by the Mac and run by a GB10 | No significant loss (McNemar), the Metal spec's M7 |
 
+**Limits set so far.** G16's restart: 180 s from the kill to `/v1/models` answering (measured 21 to 32 s start to healthy over four starts on the M5 Max gate box, 2026-12-08, of which 5 s was the engine's memory wait; the limit leaves room for the engine's own 120 s memory-wait bound, which an M2 Ultra needed about 60 s of, and launchd's 10 s restart throttle). G1's health limit is set from the first real install-and-restart on the gate box; G7's after a measured long client turn on a Mac node. Until then a real run fails those two checks.
+
+**Not in 0.9.10's scope** (owner ruling 2026-12-11; release notes 0.9.10, Known issues): G8, because the Metal engine refuses image attachments with an error (`HTTP 400`; the row's structured-output and batch-of-two parts go with it), and G17, because there is no macOS egress audit yet. The gate records both as `scope` with the reason and the release that brings them (0.9.11), never as a pass and never as a failure.
+
 ---
 
 ## 9. What 1.0 requires
