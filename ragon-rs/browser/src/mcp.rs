@@ -246,10 +246,6 @@ fn serve_stdio() -> io::Result<()> {
 pub fn run_cli(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("serve") => serve(),
-        #[cfg(unix)]
-        Some("serve-node") if args.len() == 1 || (args.len() == 2 && args[1] == "--attended") => {
-            crate::reverse_node::serve_node(args.len() == 2)
-        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("clear") if args.len() == 1 => {
             // Validate the configured path before resolving its components.
