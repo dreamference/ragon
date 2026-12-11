@@ -463,6 +463,22 @@ async fn oversized_connector_redirect_is_not_returned_or_remembered() {
 }
 
 #[tokio::test]
+async fn non_https_connector_urls_are_not_returned_or_remembered() {
+    for (i, bad) in ["http://accounts.example.com/auth", "javascript:alert(1)", "//accounts.example.com/auth", "HTTPS://accounts.example.com/auth", "ftp://accounts.example.com/"].into_iter().enumerate() {
+        let env = env(&format!("non-https-{i}"), &[NAME]).await;
+        *env.google.next_url.lock().unwrap() = Some(bad.to_string());
+        let spec = Spec::post("/api/apps/connect?app=gmail").public_only(PUBLIC_COOKIE);
+        let (status, body, _) = send(&env, Side::Public, &spec).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{bad}");
+        assert!(!body.contains(bad) && !body.contains("url"), "{bad}");
+        // The state was never remembered, so its callback reaches nothing.
+        let callback = Spec::get("/apps/callback?state=state-1&code=sample");
+        assert_eq!(send(&env, Side::Public, &callback).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        assert!(env.google.completed.lock().unwrap().is_empty(), "{bad}");
+    }
+}
+
+#[tokio::test]
 async fn a_non_admins_admin_request_gets_the_same_refusal_on_both_listeners() {
     let env = env("nonadmin", &[NAME]).await;
     for spec in [
