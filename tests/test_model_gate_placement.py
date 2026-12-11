@@ -974,6 +974,28 @@ def test_failed_upgrade_preserves_previous_placement(tmp_path, entry):
     run(go())
 
 
+def test_a_secondary_whose_own_upgrade_fails_leaves_the_last_node_table_unchanged(tmp_path):
+    """The receipt (a reservation) records nothing: only a confirmed 101 at the secondary does."""
+
+    async def go():
+        async with cluster(tmp_path, capacity=1) as c:
+            primary = c.nodes["P"]["gate"].placement
+            primary.remember_last("bob", "previous")
+            held = await attach_at(c.nodes["P"], ALICE)  # the primary is now full
+            await say(held[0], held[1], b"hold")
+            before = (c.nodes["P"]["state"] / mgp.LAST_FILE).read_bytes()
+            c.nodes["S"]["app"].status = b"503 Unavailable"
+            _, writer, head = await attach_at(c.nodes["S"], BOB)  # placed on S, S's upgrade fails
+            writer.close()
+            held[1].close()
+            assert status(head) == 503
+            assert len(primary.pending) == 1  # the reservation was issued and never confirmed
+            assert (c.nodes["P"]["state"] / mgp.LAST_FILE).read_bytes() == before
+            assert json.loads(before)["bob"] == "previous"
+
+    run(go())
+
+
 def test_local_upgrade_receipt_is_bound_to_account_and_peer_and_expires(tmp_path):
     now = [100.0]
     placement = mgp.GatePlacement(str(tmp_path), lambda: now[0])
