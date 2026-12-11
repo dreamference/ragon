@@ -450,3 +450,79 @@ def test_the_inventory_write_never_reuses_or_follows_an_existing_staging_name(
     monkeypatch.setattr(mgp.json, "dumps", lambda *_a, **_k: (_ for _ in ()).throw(ValueError("x")))
     assert gate.record_inventory([OTHER]) is False
     assert {p.name for p in state.iterdir()} == before
+
+
+def test_inventory_refuses_oversized_input_and_output_without_replacing_config(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / mgp.PLACEMENT_FILE
+    contents = b'{"node_id":"test","role":"primary"}'
+    path.write_bytes(contents)
+    gate = mgp.GatePlacement(str(tmp_path))
+    monkeypatch.setattr(mgp, "CONFIG_LIMIT", len(contents))
+    assert gate.config() is not None
+    assert not gate.record_inventory([REPO])
+    assert path.read_bytes() == contents
+    path.write_bytes(contents + b" ")
+    assert gate.config() is None and gate.unusable
+    assert not gate.record_inventory([])
+    assert path.read_bytes() == contents + b" "
+
+
+def test_inventory_refuses_a_link_and_preserves_a_replaced_config(tmp_path, monkeypatch):
+    path = tmp_path / mgp.PLACEMENT_FILE
+    original = tmp_path / "original"
+    contents = b'{"node_id":"test","role":"primary"}'
+    original.write_bytes(contents)
+    path.symlink_to(original)
+    gate = mgp.GatePlacement(str(tmp_path))
+    assert gate.config() is None and gate.unusable
+    assert not gate.record_inventory([REPO])
+    assert path.is_symlink() and original.read_bytes() == contents
+
+    path.unlink()
+    path.write_bytes(contents)
+    replacement = contents.replace(b"test", b"next")
+    create = mgp.tempfile.mkstemp
+
+    def change_config(**kwargs):
+        fresh = tmp_path / "fresh"
+        fresh.write_bytes(replacement)
+        fresh.replace(path)
+        return create(**kwargs)
+
+    monkeypatch.setattr(mgp.tempfile, "mkstemp", change_config)
+    assert not gate.record_inventory([REPO])
+    assert path.read_bytes() == replacement
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["original", mgp.PLACEMENT_FILE]
+
+
+def test_inventory_refuses_malformed_peers_without_writing(tmp_path):
+    path = tmp_path / mgp.PLACEMENT_FILE
+    contents = b'{"node_id":"test","role":"primary","peers":42}'
+    path.write_bytes(contents)
+    gate = mgp.GatePlacement(str(tmp_path))
+    assert gate.config() is None and gate.unusable
+    assert not gate.record_inventory([REPO])
+    assert path.read_bytes() == contents
+
+
+def test_inventory_uses_the_inspected_file_and_enforces_the_reader_limit(tmp_path, monkeypatch):
+    path = tmp_path / mgp.PLACEMENT_FILE
+    contents = b'{"node_id":"test","role":"primary"}'
+    path.write_bytes(contents)
+    gate = mgp.GatePlacement(str(tmp_path))
+    stamp = gate.config_stamp(path.lstat())
+    moved = tmp_path / "new"
+    moved.write_bytes(contents)
+    moved.replace(path)
+    with pytest.raises(ValueError, match="changed"):
+        gate.read_config(path, stamp)
+
+    # Simulate a file growing after the size check. The reader has its own byte limit.
+    stamp = gate.config_stamp(path.lstat())
+    monkeypatch.setattr(mgp, "CONFIG_LIMIT", len(contents) - 1)
+    monkeypatch.setattr(gate.__class__, "config_stamp", staticmethod(lambda _info: stamp))
+    assert gate.config() is None and gate.unusable
+    assert not gate.record_inventory([])
+    assert path.read_bytes() == contents
