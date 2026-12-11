@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
+use crate::lines::Lang;
 use crate::agent::AgentHandle;
 use crate::agent::WebTarget;
 use crate::hub::Hub;
@@ -32,7 +33,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao pair | kakao users | kakao remove <key> | kakao off | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -210,8 +211,8 @@ pub fn user_airgapped(user_config: &Path) -> bool {
 fn has_extra_words(args: &[String]) -> bool {
     let takes = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
         (Some("serve" | "start" | "stop" | "status"), _) => 1,
-        (Some("telegram" | "discord"), Some("setup" | "pair" | "users" | "off")) => 2,
-        (Some("telegram" | "discord"), Some("remove")) => 3,
+        (Some("telegram" | "discord" | "kakao"), Some("setup" | "pair" | "users" | "off")) => 2,
+        (Some("telegram" | "discord" | "kakao"), Some("remove")) => 3,
         _ => return false,
     };
     args.len() > takes
@@ -224,7 +225,7 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     }
     matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
-        (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
+        (Some("start" | "serve"), None) | (Some("telegram" | "discord" | "kakao"), Some("setup"))
     )
 }
 
@@ -316,6 +317,23 @@ pub async fn run_cli_with_browse(
                 2
             }
         },
+        Some("kakao") => match args.get(1).map(String::as_str) {
+            Some("setup") => kakao_setup(&environment),
+            Some("pair") => kakao_pair(&dir, environment.accounts_mode()),
+            Some("users") => kakao_users(&dir, environment.accounts_mode()),
+            Some("remove") => match args.get(2) {
+                Some(which) => kakao_remove(&dir, which, environment.accounts_mode()),
+                None => {
+                    eprintln!("{USAGE}");
+                    2
+                }
+            },
+            Some("off") => kakao_off(&dir),
+            _ => {
+                eprintln!("{USAGE}");
+                2
+            }
+        },
         _ => {
             eprintln!("{USAGE}");
             2
@@ -328,7 +346,9 @@ async fn serve(environment: &Environment) -> i32 {
     let telegram_config = TelegramConfig::load(&dir);
     let matrix_config = MatrixConfig::load(&dir);
     let discord_config = DiscordConfig::load(&dir);
-    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() {
+    let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
+    let kakao_config = crate::kakao::KakaoConfig::load(&dir);
+    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && hooks_config.is_none() && kakao_config.is_none() {
         eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, or `ragon-admin matrix start`.");
         return 1;
     }
@@ -344,7 +364,12 @@ async fn serve(environment: &Environment) -> i32 {
     let state_for_users = ragon_web_server::auth::state_dir(&environment.codex_home);
     let ragon_for_users = environment.ragon.clone();
     let events_for_users = events_tx.clone();
-    let mut hub = Hub::new(hub_config(environment), agent, Box::new(move || user_airgapped(&user_config)));
+    let mut config = hub_config(environment);
+    if kakao_config.is_some() {
+        let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+        config.adapter_answer.insert(crate::kakao::ADAPTER.to_string(), kakao_answer_bound(&text));
+    }
+    let mut hub = Hub::new(config, agent, Box::new(move || user_airgapped(&user_config)));
     if accounts {
         let codex_home = environment.codex_home.clone();
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
@@ -409,17 +434,62 @@ async fn serve(environment: &Environment) -> i32 {
             Err(err) => eprintln!("ragon chat: Discord is not answering ({err}); `ragon chat start` tries again."),
         }
     }
+    // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
+    // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
+    let mut hooks_handler = crate::hooks::refuse_all();
+    let mut kakao_transport = None;
+    if let Some(config) = kakao_config {
+        if hooks_config.is_none() {
+            eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
+        } else {
+            let (out_tx, out_rx) = mpsc::unbounded_channel();
+            let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
+            let (tx, rx) = mpsc::channel(crate::kakao::INBOUND_CAPACITY);
+            let adapter = crate::kakao::Kakao::new(dir.clone(), &config, tx, options);
+            hooks_handler = adapter.handler();
+            kakao_transport = Some((adapter, out_tx, out_rx, rx));
+        }
+    }
+    let hooks = match hooks_config {
+        None => None,
+        Some(config) => match crate::hooks::start(config, hooks_handler).await {
+            Ok(listener) => {
+                eprintln!("ragon chat: hooks listener on {}", listener.address);
+                Some(listener)
+            }
+            Err(err) => {
+                eprintln!("ragon chat: the hooks listener did not start ({err}); nothing is open.");
+                None
+            }
+        },
+    };
+    let mut kakao = None;
+    if hooks.is_some() && let Some((adapter, out_tx, out_rx, rx)) = kakao_transport {
+        tokio::spawn(adapter.run(out_rx));
+        hub.add_adapter(crate::kakao::ADAPTER, out_tx);
+        kakao = Some(rx);
+        adapters += 1;
+        eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+    }
     if adapters == 0 {
-        return 1;
+        if hooks.is_none() { return 1; }
+        let _ = tokio::signal::ctrl_c().await;
+        return 0;
     }
     let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
     tokio::select! {
-        () = hub.run(inbound, events) => {}
+        () = hub.run_with_kakao(inbound, events, kakao) => {}
         _ = tokio::signal::ctrl_c() => {}
     }
     0
+}
+
+/// `[chat] kakao_answer_seconds` (default 150, between 30 and 180): KakaoTalk's answer bound, so the
+/// answer, the 30 s grace and the 90 s final turn end inside the 5-minute callback (§5.4).
+pub fn kakao_answer_bound(text: &str) -> Duration {
+    Duration::from_secs(chat_setting(text, "kakao_answer_seconds").map_or(150, |s| s.clamp(30, 180)))
 }
 
 /// The one line `serve` prints about how chats pair here.
@@ -665,6 +735,249 @@ fn telegram_off(dir: &Path) -> i32 {
     0
 }
 
+// -- KakaoTalk (spec KAKAO_WECHAT §5.1, row KW7b) ----------------------------------------------
+
+/// The consent text, in the three languages of the adapter's lines (spec §2). The Korean and Chinese
+/// texts wait for the two-model check (KW-9).
+pub fn kakao_warning(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "KakaoTalk is the less private way to reach Ragon:\n\
+- everything you send to Ragon in KakaoTalk, and every answer, passes through Kakao's servers in plain text;\n\
+- Kakao can read and keep it under its terms and Korean law;\n\
+- answers may contain your mail, files and code that Ragon reads.\n\
+For a private chat, use Signal (`ragon signal setup`) or Matrix (`ragon-admin matrix start`) instead.",
+        Lang::Ko => "카카오톡은 Ragon에 연결하는 덜 비공개적인 방법입니다:\n\
+- 카카오톡에서 Ragon에 보내는 모든 메시지와 모든 답변은 카카오 서버를 평문으로 거칩니다;\n\
+- 카카오는 약관과 한국 법에 따라 이를 읽고 보관할 수 있습니다;\n\
+- 답변에는 Ragon이 읽는 메일, 파일, 코드가 들어 있을 수 있습니다.\n\
+비공개 대화를 원하면 Signal(`ragon signal setup`) 또는 Matrix(`ragon-admin matrix start`)를 사용하세요.",
+        Lang::Zh => "KakaoTalk 是连接 Ragon 的较不私密的方式:\n\
+- 您在 KakaoTalk 中发给 Ragon 的所有内容和每条回答,都以明文经过 Kakao 的服务器;\n\
+- Kakao 可以依其条款和韩国法律读取并保存这些内容;\n\
+- 回答中可能包含 Ragon 读取的邮件、文件和代码。\n\
+如需私密聊天,请改用 Signal(`ragon signal setup`)或 Matrix(`ragon-admin matrix start`)。",
+    }
+}
+
+fn kakao_lang() -> Lang {
+    let tag = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty())).unwrap_or_default().to_lowercase();
+    if tag.starts_with("ko") {
+        Lang::Ko
+    } else if tag.starts_with("zh") {
+        Lang::Zh
+    } else {
+        Lang::En
+    }
+}
+
+/// A bot id as the chatbot admin center shows it: letters, digits, `-`, `_`, at most 64.
+pub fn valid_bot_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// A DNS name (labels of letters, digits and `-`, 4 to 253 characters, with a dot).
+fn valid_host(host: &str) -> bool {
+    host.len() >= 4
+        && host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(|label| !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+/// The hooks name `ragon-admin remote hooks on` recorded (`host` in `hooks.json`), if it is a DNS name.
+fn hooks_host(home: &Path) -> Option<String> {
+    let bytes = crate::hooks::read_file(&crate::hooks::folder(home).join(crate::hooks::SETTINGS_FILE), 4096, false)?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value.get("name").or_else(|| value.get("host"))?.as_str().map(str::to_string).filter(|host| valid_host(host))
+}
+
+const KAKAO_BLOCKS: &str = "In the chatbot admin center (https://chatbot.kakao.com), make one skill with that URL and three blocks that call it:\n\
+1. Fallback (every message): callback on;\n\
+2. Approve / Decline (the quick-reply texts `/approve <code>` and `/decline <code>`): callback on;\n\
+3. Answer (the quick-reply text `/answer`): callback off.\n\
+Deploy the bot (it takes up to 30 minutes), add the channel as a friend in KakaoTalk, then pair.";
+
+fn kakao_setup(environment: &Environment) -> i32 {
+    if !stdin_is_terminal() {
+        eprintln!("`ragon chat kakao setup` asks for your consent and the bot id at a terminal; run it in one.");
+        return 1;
+    }
+    let hooks = crate::hooks::HooksConfig::load(&environment.home);
+    let host = hooks_host(&environment.home);
+    kakao_setup_with(
+        &environment.dir(),
+        hooks.as_ref(),
+        host.as_deref(),
+        kakao_lang(),
+        &mut |prompt| read_line(prompt, false),
+        &mut |line| println!("{line}"),
+        &mut |line| eprintln!("{line}"),
+    )
+}
+
+/// The setup, with its terminal and the hooks setup given: nothing is asked or saved before the
+/// hooks listener is set up, the consent is a typed `yes`, and a bot id that does not look like one
+/// saves nothing.
+pub fn kakao_setup_with(
+    dir: &Path,
+    hooks: Option<&crate::hooks::HooksConfig>,
+    host: Option<&str>,
+    lang: Lang,
+    ask: &mut dyn FnMut(&str) -> Option<String>,
+    say: &mut dyn FnMut(&str),
+    complain: &mut dyn FnMut(&str),
+) -> i32 {
+    let Some(hooks) = hooks else {
+        complain("KakaoTalk reaches this node through the hooks name on your relay box, and it is not set up: run `ragon-admin remote setup` (once), then `ragon-admin remote hooks on`, then this command again. There is no other way in: no public port on this machine and no third-party tunnel.");
+        return 1;
+    };
+    say(&format!("{}\n", kakao_warning(lang)));
+    if ask("Type yes to turn KakaoTalk on: ").as_deref().map(str::trim) != Some("yes") {
+        say("KakaoTalk stays off.");
+        return 1;
+    }
+    say("\nThe bot id is shown in the chatbot admin center (https://chatbot.kakao.com) under your bot.");
+    let Some(bot_id) = ask("Bot id: ").map(|id| id.trim().to_string()).filter(|id| valid_bot_id(id)) else {
+        complain("That does not look like a bot id (letters, digits, - and _ only).");
+        return 1;
+    };
+    // The pairings belong to one bot (a `botUserKey` differs between bots): a new bot starts empty.
+    let _guard = match crate::kakao::setup_lock(dir) {
+        Ok(lock) => lock,
+        Err(err) => { complain(&format!("Could not lock the setup: {err}")); return 1; }
+    };
+    let mut config = crate::kakao::KakaoConfig::new(&bot_id);
+    if let Some(previous) = crate::kakao::KakaoConfig::load(dir).filter(|previous| previous.bot_id == bot_id) {
+        config.users = previous.users;
+        config.callback_hosts = previous.callback_hosts;
+    } else {
+        if let Err(err) = crate::kakao::withdraw_pairing_codes(dir)
+            .and_then(|()| crate::bindings::drop_kind(dir, crate::kakao::ADAPTER)) {
+            complain(&format!("Could not clear previous Kakao pairings: {err}"));
+            return 1;
+        }
+    }
+    if let Err(err) = config.save(dir) {
+        complain(&format!("Could not save the setup: {err}"));
+        return 1;
+    }
+    let name = host.unwrap_or("<your hooks name>");
+    say(&format!("\nKakaoTalk is on for bot {bot_id}. The skill URL to paste there (it holds a secret: keep it private):\n\n    https://{name}{}\n\n{KAKAO_BLOCKS}", hooks.skill_path()));
+    if host.is_none() {
+        say("(`hooks.json` does not name the hooks host yet; use the name `ragon-admin remote hooks status` shows.)");
+    }
+    say("\nNext: `ragon pair kakao` (or `ragon chat kakao pair` on a node without accounts), then `ragon chat start`.");
+    0
+}
+
+fn kakao_pair(dir: &Path, accounts: bool) -> i32 {
+    if !accounts {
+        if crate::kakao::KakaoConfig::load(dir).is_none() {
+            eprintln!("KakaoTalk is off: run `ragon chat kakao setup` first.");
+            return 1;
+        }
+        return match crate::kakao::issue_pairing_code(dir) {
+            Ok(code) => {
+                println!("Send this to your channel in KakaoTalk within 10 minutes:\n\n    /pair {code}\n\nThe code works once.");
+                0
+            }
+            Err(err) => {
+                eprintln!("Could not write a pairing code: {err}");
+                1
+            }
+        };
+    }
+    eprintln!("KakaoTalk chats pair to a Ragon account now: run `ragon pair kakao` where you are signed in, then send the code to the channel as `/pair <code>`.");
+    1
+}
+
+fn kakao_users(dir: &Path, accounts: bool) -> i32 {
+    let Some(config) = crate::kakao::KakaoConfig::load(dir) else {
+        println!("KakaoTalk is off.");
+        return 0;
+    };
+    // With accounts a key is paired only by its binding; `users` of kakao.json does not count there.
+    let users: Vec<String> = if accounts {
+        match crate::bindings::Bindings::try_load(dir) {
+            Ok(bindings) => bindings.identities(crate::kakao::ADAPTER),
+            Err(err) => { eprintln!("Could not read the Kakao pairings: {err}"); return 1; }
+        }
+    } else {
+        config.users.into_iter().collect()
+    };
+    if users.is_empty() {
+        println!("No paired users: `ragon pair kakao`.");
+    }
+    for user in users {
+        println!("{user}");
+    }
+    0
+}
+
+fn kakao_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
+    let Ok(_guard) = crate::kakao::setup_lock(dir) else { eprintln!("Could not lock the Kakao setup."); return 1; };
+    let Some(mut config) = crate::kakao::KakaoConfig::load(dir) else {
+        eprintln!("KakaoTalk is off.");
+        return 1;
+    };
+    if !crate::kakao::valid_user_key(which) {
+        eprintln!("That is not a KakaoTalk user key, as `ragon chat kakao users` lists them.");
+        return 2;
+    }
+    let Some(next_revision) = config.pairing_revision.checked_add(1) else {
+        eprintln!("The pairing revision is exhausted. Run setup again.");
+        return 1;
+    };
+    config.pairing_revision = next_revision;
+    if accounts {
+        let mut bindings = match crate::bindings::Bindings::try_load(dir) {
+            Ok(bindings) => bindings,
+            Err(err) => { eprintln!("Could not read the pairings: {err}"); return 1; }
+        };
+        // Invalidate even a still-pending redemption for this identity.
+        if let Err(err) = config.save(dir) { eprintln!("Could not update the setup: {err}"); return 1; }
+        if !bindings.remove(crate::kakao::ADAPTER, which) {
+            eprintln!("{which} is not paired.");
+            return 1;
+        }
+        if let Err(err) = bindings.save(dir) {
+            eprintln!("{err}");
+            return 1;
+        }
+        println!("{which} can no longer use the bot: this bridge dropped its binding and the key with it. The account's session list still shows the binding until it is revoked where you are signed in.");
+        return 0;
+    }
+    if !config.users.remove(which) {
+        eprintln!("{which} is not paired.");
+        return 1;
+    }
+    match config.save(dir) {
+        Ok(()) => {
+            println!("{which} can no longer use the bot.");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn kakao_off(dir: &Path) -> i32 {
+    let Ok(_guard) = crate::kakao::setup_lock(dir) else { eprintln!("Could not lock the Kakao setup."); return 1; };
+    let config = crate::kakao::already_removed(std::fs::remove_file(crate::kakao::KakaoConfig::path(dir)));
+    let codes = crate::kakao::withdraw_pairing_codes(dir);
+    let bindings = crate::bindings::drop_kind(dir, crate::kakao::ADAPTER);
+    if let Err(err) = config.and(codes).and(bindings) {
+        eprintln!("Could not finish removing Kakao; run off again: {err}");
+        return 1;
+    }
+    println!(
+        "KakaoTalk is off: the setup, the pairings and the pending codes are deleted. Remove the skill and the deploy in the chatbot admin center too.\n\
+         A running bridge stops answering Kakao requests at once; restart it (`ragon chat start`) to drop the adapter entirely."
+    );
+    0
+}
+
 async fn discord_setup(dir: &Path, user_config: &Path) -> i32 {
     if !stdin_is_terminal() {
         eprintln!("`ragon chat discord setup` asks for your consent and the bot token at a terminal; run it in one.");
@@ -818,7 +1131,7 @@ mod tests {
     #[test]
     fn a_command_refuses_an_unknown_flag_and_a_stray_word() {
         let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for command in [&["serve"][..], &["start"], &["stop"], &["status"], &["telegram", "setup"], &["telegram", "pair"], &["telegram", "users"], &["telegram", "off"], &["discord", "setup"], &["discord", "pair"], &["discord", "users"], &["discord", "off"]] {
+        for command in [&["serve"][..], &["start"], &["stop"], &["status"], &["kakao", "setup"], &["kakao", "pair"], &["kakao", "users"], &["kakao", "off"], &["telegram", "setup"], &["telegram", "pair"], &["telegram", "users"], &["telegram", "off"], &["discord", "setup"], &["discord", "pair"], &["discord", "users"], &["discord", "off"]] {
             for extra in ["--bogus-flag", "stray"] {
                 let mut line = command.to_vec();
                 line.push(extra);
@@ -830,6 +1143,184 @@ mod tests {
         assert!(!has_extra_words(&words(&["telegram", "remove", "42"])));
         assert!(has_extra_words(&words(&["discord", "remove", "42", "--bogus-flag"])));
         assert!(!has_extra_words(&words(&["discord", "remove", "42"])));
+        assert!(has_extra_words(&words(&["kakao", "remove", "k1", "--bogus-flag"])));
+        assert!(!has_extra_words(&words(&["kakao", "remove", "k1"])));
+        assert!(is_bridge_command(&words(&["kakao", "setup"])), "setup starts a bridge: a secondary node refuses it");
+        assert!(!is_bridge_command(&words(&["kakao", "users"])));
+    }
+
+    fn kakao_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-kakao-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
+
+    /// Runs the setup with scripted answers; returns (exit code, what it said, what it complained of).
+    #[test]
+    fn kakao_cleanup_failures_return_an_error_and_block_bot_switch() {
+        let dir = kakao_dir("cleanup-errors");
+        assert_eq!(run_kakao_setup(&dir, true, None, Lang::En, &["yes", "original"]).0, 0);
+        let bindings = dir.join("bindings.json");
+        std::fs::create_dir(&bindings).unwrap();
+        assert_ne!(run_kakao_setup(&dir, true, None, Lang::En, &["yes", "changed"]).0, 0);
+        assert_ne!(crate::kakao::KakaoConfig::load(&dir).map(|config| config.bot_id), Some("changed".into()));
+        assert_ne!(kakao_users(&dir, true), 0, "an unreadable store is unknown");
+        assert_ne!(kakao_off(&dir), 0, "could not read or clear bindings");
+        std::fs::remove_dir(bindings).unwrap();
+        let config = crate::kakao::KakaoConfig::path(&dir);
+        if config.is_file() { std::fs::remove_file(&config).unwrap(); }
+        std::fs::create_dir(&config).unwrap();
+        assert_ne!(kakao_off(&dir), 0, "the config could not be removed");
+        std::fs::remove_dir(config).unwrap();
+        assert_eq!(kakao_off(&dir), 0, "missing files are already gone");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn run_kakao_setup(dir: &Path, hooks: bool, host: Option<&str>, lang: Lang, answers: &[&str]) -> (i32, String, String, usize) {
+        let config = crate::hooks::HooksConfig::new(3110, PathBuf::from("c"), PathBuf::from("k"), SECRET).filter(|_| hooks);
+        let mut answers: Vec<String> = answers.iter().rev().map(|a| a.to_string()).collect();
+        let mut asked = 0;
+        let (mut said, mut complained) = (String::new(), String::new());
+        let code = kakao_setup_with(
+            dir,
+            config.as_ref(),
+            host,
+            lang,
+            &mut |_| {
+                asked += 1;
+                answers.pop()
+            },
+            &mut |line| said.push_str(&format!("{line}\n")),
+            &mut |line| complained.push_str(&format!("{line}\n")),
+        );
+        (code, said, complained, asked)
+    }
+
+    #[test]
+    fn kakao_setup_needs_the_hooks_setup_then_a_typed_yes_and_a_plain_bot_id() {
+        let dir = kakao_dir("setup");
+        // No hooks setup: it refuses before asking anything, names the command, and saves nothing.
+        let (code, _, complained, asked) = run_kakao_setup(&dir, false, None, Lang::En, &["yes", "bot-1"]);
+        assert_eq!((code, asked), (1, 0));
+        assert!(complained.contains("ragon-admin remote hooks on"), "{complained}");
+        assert!(!crate::kakao::KakaoConfig::path(&dir).exists());
+        // Anything but a typed yes leaves it off, and the warning names Kakao reading the messages.
+        for answer in ["", "y", "YES", "no"] {
+            let (code, said, _, _) = run_kakao_setup(&dir, true, Some("hooks.example.org"), Lang::En, &[answer, "bot-1"]);
+            assert_eq!(code, 1, "{answer:?}");
+            assert!(said.contains("Kakao can read and keep it") && said.contains("stays off"), "{said}");
+            assert!(!crate::kakao::KakaoConfig::path(&dir).exists());
+        }
+        // A bot id that is not one saves nothing.
+        for bad in ["", "a b", "a/b", "../x", &"x".repeat(65)] {
+            let (code, ..) = run_kakao_setup(&dir, true, Some("hooks.example.org"), Lang::En, &["yes", bad]);
+            assert_eq!(code, 1, "{bad:?}");
+            assert!(!crate::kakao::KakaoConfig::path(&dir).exists(), "{bad:?}");
+        }
+        // The good run saves a private file with the consent time, and prints the skill URL once.
+        let (code, said, _, _) = run_kakao_setup(&dir, true, Some("hooks.example.org"), Lang::En, &["yes", "bot-1"]);
+        assert_eq!(code, 0);
+        assert!(said.contains(&format!("https://hooks.example.org/kakao/{SECRET}")), "{said}");
+        assert!(said.contains("Fallback") && said.contains("Approve / Decline") && said.contains("Answer"), "the three blocks");
+        let config = crate::kakao::KakaoConfig::load(&dir).unwrap();
+        assert_eq!(config.bot_id, "bot-1");
+        assert!(config.consented > 0 && config.users.is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(crate::kakao::KakaoConfig::path(&dir)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn kakao_setup_for_another_bot_drops_the_old_bots_pairings_and_the_same_bot_keeps_them() {
+        let dir = kakao_dir("rebot");
+        run_kakao_setup(&dir, true, Some("hooks.example.org"), Lang::En, &["yes", "bot-1"]);
+        let mut config = crate::kakao::KakaoConfig::load(&dir).unwrap();
+        config.users.insert("alice".into());
+        config.save(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("kakao", "alice", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "kakao:alice".into() });
+        bindings.bind("telegram", "7", crate::bindings::Binding { username: "ada".into(), key: "sk-2".into(), chat: "telegram:7".into() });
+        bindings.save(&dir).unwrap();
+        let code = crate::kakao::issue_pairing_code(&dir).unwrap();
+        // The same bot again: everything stays.
+        run_kakao_setup(&dir, true, None, Lang::En, &["yes", "bot-1"]);
+        assert!(crate::kakao::KakaoConfig::load(&dir).unwrap().users.contains("alice"));
+        assert!(crate::bindings::Bindings::load(&dir).get("kakao", "alice").is_some());
+        // Another bot: a `botUserKey` differs between bots, so nothing carries over; Telegram's binding stays.
+        run_kakao_setup(&dir, true, None, Lang::En, &["yes", "bot-2"]);
+        assert!(crate::kakao::KakaoConfig::load(&dir).unwrap().users.is_empty());
+        let bindings = crate::bindings::Bindings::load(&dir);
+        assert!(bindings.get("kakao", "alice").is_none() && bindings.get("telegram", "7").is_some());
+        assert!(!crate::kakao::pairing_dir(&dir).join(&code).exists() || std::fs::read_dir(crate::kakao::pairing_dir(&dir)).map_or(0, Iterator::count) == 0);
+    }
+
+    #[test]
+    fn the_consent_is_said_in_each_language_and_names_the_vendor() {
+        for lang in [Lang::En, Lang::Ko, Lang::Zh] {
+            let text = kakao_warning(lang);
+            assert!(text.contains("Kakao") || text.contains("카카오"), "{text}");
+            assert!(text.contains("Signal"), "points at a private way");
+        }
+        let (_, said, _, _) = run_kakao_setup(&kakao_dir("lang"), true, None, Lang::Ko, &["no"]);
+        assert!(said.contains("카카오톡"));
+    }
+
+    #[test]
+    fn kakao_pair_issues_a_local_code_only_without_accounts_and_only_after_setup() {
+        let dir = kakao_dir("pair");
+        assert_eq!(kakao_pair(&dir, false), 1, "off: no code");
+        assert!(!crate::kakao::pairing_dir(&dir).exists());
+        crate::kakao::KakaoConfig::new("bot-1").save(&dir).unwrap();
+        assert_eq!(kakao_pair(&dir, true), 1, "with accounts the code comes from `ragon pair kakao`");
+        assert!(!crate::kakao::pairing_dir(&dir).exists());
+        assert_eq!(kakao_pair(&dir, false), 0);
+        assert!(crate::kakao::pairing_dir(&dir).is_dir());
+    }
+
+    #[test]
+    fn kakao_users_remove_and_off_cut_a_key_off_in_both_modes() {
+        let dir = kakao_dir("users");
+        assert_eq!(kakao_remove(&dir, "alice", false), 1, "off");
+        let mut config = crate::kakao::KakaoConfig::new("bot-1");
+        config.users.insert("alice".into());
+        config.save(&dir).unwrap();
+        assert_eq!(kakao_remove(&dir, "../x", false), 2);
+        assert_eq!(kakao_remove(&dir, "nobody", false), 1);
+        assert_eq!(kakao_remove(&dir, "alice", false), 0);
+        assert!(crate::kakao::KakaoConfig::load(&dir).unwrap().users.is_empty());
+        // With accounts the binding is what pairs a key: remove drops it (and its key), the file's list is not consulted.
+        config.users.insert("alice".into());
+        config.save(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("kakao", "bob", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "kakao:bob".into() });
+        bindings.save(&dir).unwrap();
+        assert_eq!(kakao_remove(&dir, "alice", true), 1, "alice has no binding");
+        assert_eq!(kakao_remove(&dir, "bob", true), 0);
+        assert!(crate::bindings::Bindings::load(&dir).is_empty());
+        assert_eq!(kakao_users(&dir, true), 0);
+        // Off deletes the setup, the codes and every kakao binding; other kinds stay.
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("kakao", "bob", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "kakao:bob".into() });
+        bindings.bind("matrix", "@a:b", crate::bindings::Binding { username: "ada".into(), key: "sk-2".into(), chat: "matrix:!r".into() });
+        bindings.save(&dir).unwrap();
+        crate::kakao::issue_pairing_code(&dir).unwrap();
+        assert_eq!(kakao_off(&dir), 0);
+        assert!(crate::kakao::KakaoConfig::load(&dir).is_none() && !crate::kakao::KakaoConfig::path(&dir).exists());
+        let bindings = crate::bindings::Bindings::load(&dir);
+        assert!(bindings.get("kakao", "bob").is_none() && bindings.get("matrix", "@a:b").is_some());
+        assert!(std::fs::read_dir(crate::kakao::pairing_dir(&dir)).map_or(0, Iterator::count) == 0, "no pending code survives");
+        assert_eq!(kakao_pair(&dir, false), 1, "off again: no new code");
+    }
+
+    #[test]
+    fn a_bot_id_and_a_hooks_host_are_checked() {
+        assert!(valid_bot_id("abc-DEF_1") && !valid_bot_id("") && !valid_bot_id("a.b") && !valid_bot_id("a b"));
+        assert!(valid_host("hooks.example.org") && !valid_host("localhost") && !valid_host("a..b") && !valid_host("-a.b") && !valid_host("a b.c") && !valid_host("x.y/z"));
     }
 
     /// Without accounts `ragon chat <telegram|discord> pair` issues a local code as in 0.9.7; with
@@ -863,6 +1354,14 @@ mod tests {
         let text = "approval_timeout_s = 5\n[chat]\napproval_timeout_s = 120 # two minutes\n[other]\nmax_threads_listed = 3\n";
         assert_eq!(chat_setting(text, "approval_timeout_s"), Some(120));
         assert_eq!(chat_setting(text, "max_threads_listed"), None);
+    }
+
+    #[test]
+    fn kakaos_answer_bound_leaves_room_for_the_grace_and_the_final_turn() {
+        assert_eq!(kakao_answer_bound(""), Duration::from_secs(150));
+        assert_eq!(kakao_answer_bound("[chat]\nkakao_answer_seconds = 1\n"), Duration::from_secs(30));
+        assert_eq!(kakao_answer_bound("[chat]\nkakao_answer_seconds = 9999\n"), Duration::from_secs(180));
+        assert_eq!(kakao_answer_bound("[chat]\nkakao_answer_seconds = 100\n"), Duration::from_secs(100));
     }
 
     #[test]

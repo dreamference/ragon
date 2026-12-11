@@ -18,9 +18,11 @@ from pathlib import Path
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.remote.remote_settings import (
+    BOX_HOOKS_TUNNEL_PORT,
     BOX_TUNNEL_PORT,
     BOX_TUNNEL_USER,
     CONTROL_PLANE_PORT,
+    HOOKS_PORT,
     TUNNEL_UNIT,
     RemoteSettings,
 )
@@ -116,20 +118,21 @@ class RemoteTunnel:
             return None
 
     @classmethod
-    def authorized_line(cls, public_key: str) -> str:
+    def authorized_line(cls, public_key: str, hooks: bool = False) -> str:
         """The tunnel account's `authorized_keys` line.
 
         Args:
             public_key: The tunnel's public key.
+            hooks: Also allow the hooks name's second listener (`remote hooks on`).
 
         Returns:
             str: The box's `authorized_keys` line: a remote listener on the box's loopback tunnel
             port and nothing else (no shell, no TTY, no other forwarding).
         """
-        return (
-            f'restrict,port-forwarding,permitlisten="127.0.0.1:{BOX_TUNNEL_PORT}",'
-            f'command="/usr/sbin/nologin" {public_key}'
-        )
+        listens = f'permitlisten="127.0.0.1:{BOX_TUNNEL_PORT}"'
+        if hooks:
+            listens += f',permitlisten="127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}"'
+        return f'restrict,port-forwarding,{listens},command="/usr/sbin/nologin" {public_key}'
 
     @classmethod
     def write_known_host(cls, dns_name: str, host_key: str) -> None:
@@ -143,16 +146,20 @@ class RemoteTunnel:
         RemoteSettings.write_private("known_hosts", f"{dns_name} {fields[0]} {fields[1]}\n")
 
     @classmethod
-    def render_unit(cls, dns_name: str) -> str:
+    def render_unit(cls, dns_name: str, hooks: bool = False) -> str:
         """The tunnel's user unit.
 
         Args:
             dns_name: The box's public DNS name.
+            hooks: A second `-R` for the hooks listener (`remote hooks on`).
 
         Returns:
             str: The user unit's text.
         """
         ssh = shutil.which("ssh") or "/usr/bin/ssh"
+        forwards = ["-R", f"127.0.0.1:{BOX_TUNNEL_PORT}:127.0.0.1:{CONTROL_PLANE_PORT}"]
+        if hooks:
+            forwards += ["-R", f"127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}:127.0.0.1:{HOOKS_PORT}"]
         command = " ".join(
             unit_word(word)
             for word in [
@@ -176,8 +183,7 @@ class RemoteTunnel:
                 "StrictHostKeyChecking=yes",
                 "-o",
                 f"UserKnownHostsFile={cls.known_hosts()}",
-                "-R",
-                f"127.0.0.1:{BOX_TUNNEL_PORT}:127.0.0.1:{CONTROL_PLANE_PORT}",
+                *forwards,
                 f"{BOX_TUNNEL_USER}@{dns_name}",
             ]
         )
@@ -201,18 +207,19 @@ class RemoteTunnel:
         )
 
     @classmethod
-    def install(cls, dns_name: str) -> bool:
+    def install(cls, dns_name: str, hooks: bool = False) -> bool:
         """Writes, enables and (re)starts the unit.
 
         Args:
             dns_name: The box's public DNS name.
+            hooks: With the hooks listener's second `-R`.
 
         Returns:
             bool: True when systemd started it.
         """
         path = cls.unit_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(cls.render_unit(dns_name))
+        path.write_text(cls.render_unit(dns_name, hooks))
         cls._run(["systemctl", "--user", "daemon-reload"])
         enabled = cls._run(["systemctl", "--user", "enable", TUNNEL_UNIT])
         started = cls._run(["systemctl", "--user", "restart", TUNNEL_UNIT])
