@@ -11,11 +11,16 @@ pub enum Lang {
     Zh,
 }
 
+/// SR-3 disclosure shared by the opt-in prompt, relay status and documentation.
+pub const KAKAO_SHARED_DISCLOSURE: &str = "The shared relay run by the Ragon project reads your KakaoTalk messages and the answers while it passes them on. It stores none of them. Use your own relay box to keep them from it.";
+
 /// Every fixed line an adapter says on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line<'a> {
-    /// The setup consent for KakaoTalk (Kakao's servers and the shared relay read the messages).
+    /// KakaoTalk through the user's private pass-through relay.
     ConsentKakao,
+    /// KakaoTalk through the opt-in project relay, which terminates TLS.
+    ConsentKakaoShared,
     /// The setup consent for personal WeChat through ClawBot (iLink).
     ConsentWeChat,
     /// The setup consent for WeCom.
@@ -69,9 +74,12 @@ pub fn pick(message: &str, config_override: Option<Lang>) -> Lang {
 pub fn render(line: &Line<'_>, lang: Lang) -> String {
     use Lang::{En, Ko, Zh};
     match (line, lang) {
-        (Line::ConsentKakao, En) => "KakaoTalk reads every message you and Ragon exchange, and so does the shared relay that passes it to this node. Type yes to continue.".into(),
-        (Line::ConsentKakao, Ko) => "카카오톡은 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있으며, 이 노드로 전달하는 공유 중계 서버도 읽을 수 있습니다. 계속하려면 yes 를 입력하세요.".into(),
-        (Line::ConsentKakao, Zh) => "KakaoTalk 会读取您与 Ragon 往来的所有消息,将消息转发到此节点的共享中继也会读取。要继续,请输入 yes。".into(),
+        (Line::ConsentKakao, En) => "KakaoTalk reads every message you and Ragon exchange. Your own relay box forwards encrypted traffic. TLS ends on your node. Type yes to continue.".into(),
+        (Line::ConsentKakao, Ko) => "카카오톡은 Ragon과 주고받는 모든 메시지를 읽을 수 있습니다. 개인 중계 서버는 암호화된 트래픽만 전달하며 TLS 연결은 노드에서 종료됩니다. 계속하려면 yes를 입력하세요.".into(),
+        (Line::ConsentKakao, Zh) => "KakaoTalk 可以读取您与 Ragon 往来的所有消息。您自己的中继仅转发加密流量，TLS 连接在您的节点上终止。要继续，请输入 yes。".into(),
+        (Line::ConsentKakaoShared, En) => format!("KakaoTalk reads every message you and Ragon exchange. {KAKAO_SHARED_DISCLOSURE} Type yes to continue."),
+        (Line::ConsentKakaoShared, Ko) => "카카오톡은 Ragon과 주고받는 모든 메시지를 읽을 수 있습니다. Ragon 프로젝트가 운영하는 공유 중계 서버는 카카오톡 메시지와 답변을 전달하는 동안 그 내용을 읽습니다. 메시지와 답변은 저장하지 않습니다. 공유 중계 서버가 읽지 못하게 하려면 개인 중계 서버를 사용하세요. 계속하려면 yes를 입력하세요.".into(),
+        (Line::ConsentKakaoShared, Zh) => "KakaoTalk 可以读取您与 Ragon 往来的所有消息。Ragon 项目运营的共享中继在转发时读取您的 KakaoTalk 消息和答复。它不存储这些内容。使用自己的中继可以避免让共享中继读取它们。要继续，请输入 yes。".into(),
         (Line::ConsentWeChat, En) => "Ragon presents itself to WeChat as the ClawBot plugin. Tencent reads every message you and Ragon exchange, and can stop this at any time. Type yes to continue.".into(),
         (Line::ConsentWeChat, Ko) => "Ragon은 WeChat에 ClawBot 플러그인으로 자신을 표시합니다. 텐센트는 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있으며 언제든지 이를 중단할 수 있습니다. 계속하려면 yes 를 입력하세요.".into(),
         (Line::ConsentWeChat, Zh) => "Ragon 会以 ClawBot 插件的身份向微信表明自己。腾讯会读取您与 Ragon 往来的所有消息,并可随时停止此功能。要继续,请输入 yes。".into(),
