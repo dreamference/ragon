@@ -14,20 +14,46 @@ out="${1:?out dir}"
 if [[ "${DRY_RUN:-0}" != "1" ]]; then
     : "${MAC_SIGN_IDENTITY:?}" "${MAC_SIGN_KEYCHAIN:?}" "${APPLE_TEAM_ID:?}"
 fi
+# On a retry forgejo.sha256 describes the last signature. Save the build manifest
+# once, before codesign can change the binary, and never write through either manifest.
+if [[ "${DRY_RUN:-0}" == "1" ]]; then
+    scratch="$out"
+    echo "+ preserve the build checksum once as $out/forgejo.unsigned.sha256"
+else
+    out="$(cd -- "$out" && pwd -P)"
+    manifest="$out/forgejo.sha256"
+    unsigned="$out/forgejo.unsigned.sha256"
+    if [[ -L "$manifest" || ( -e "$manifest" && ! -f "$manifest" ) ||
+          -L "$unsigned" || ( -e "$unsigned" && ! -f "$unsigned" ) ]]; then
+        echo "forge checksum must be a regular file" >&2
+        exit 1
+    fi
+    scratch="$(mktemp -d "$out/.forge-sign.XXXXXXXX")"
+    trap 'rm -rf -- "$scratch"' EXIT
+    # Sign a private copy so a verification failure leaves the previous binary and sum together.
+    ln -P "$out/forgejo" "$scratch/input"
+    [[ -f "$scratch/input" && ! -L "$scratch/input" ]]
+    cp -p "$scratch/input" "$scratch/forgejo"
+    if [[ ! -e "$unsigned" ]]; then
+        # Pin the build manifest while comparing it to the known, fixed-size checksum record.
+        ln -P "$manifest" "$scratch/build-sum"
+        [[ -f "$scratch/build-sum" && ! -L "$scratch/build-sum" ]]
+        (cd "$scratch" && shasum -a 256 forgejo > forgejo.unsigned.sha256)
+        cmp "$scratch/build-sum" "$scratch/forgejo.unsigned.sha256"
+        ln "$scratch/forgejo.unsigned.sha256" "$out/"
+    fi
+fi
 requirement="anchor apple generic and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID:-TEAMID}\""
 step codesign --force --sign "${MAC_SIGN_IDENTITY:-IDENTITY}" --keychain "${MAC_SIGN_KEYCHAIN:-KEYCHAIN}" \
-    --timestamp --options runtime "$out/forgejo"
-step codesign --verify --strict --verbose=2 -R="$requirement" "$out/forgejo"
-# build.sh wrote forgejo.sha256 before signing; codesign --force rewrites the binary, so that sum no
-# longer verifies the shipped file. Keep it as forgejo.unsigned.sha256 (reproduce.sh compares the
-# unsigned builds) and publish the sum of the signed binary under the name a verifier reads.
+    --timestamp --options runtime "$scratch/forgejo"
+step codesign --verify --strict --verbose=2 -R="$requirement" "$scratch/forgejo"
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
-    echo "+ mv $out/forgejo.sha256 $out/forgejo.unsigned.sha256"
     echo "+ shasum -a 256 $out/forgejo > $out/forgejo.sha256"
 else
-    [[ -f "$out/forgejo.sha256" ]] && mv "$out/forgejo.sha256" "$out/forgejo.unsigned.sha256"
-    (cd "$out" && shasum -a 256 forgejo > forgejo.sha256)
-    (cd "$out" && shasum -a 256 -c forgejo.sha256 > /dev/null)
+    (cd "$scratch" && shasum -a 256 forgejo > forgejo.sha256 && shasum -a 256 -c forgejo.sha256 > /dev/null)
 fi
-step ditto -c -k --keepParent "$out/forgejo" "$out/forgejo.zip"
+step ditto -c -k --keepParent "$scratch/forgejo" "$scratch/forgejo.zip"
+if [[ "${DRY_RUN:-0}" != "1" ]]; then
+    mv -f "$scratch/forgejo" "$scratch/forgejo.sha256" "$scratch/forgejo.zip" "$out/"
+fi
 step "$here/../notarize.sh" "$out/forgejo.zip"
