@@ -85,9 +85,16 @@ serde_json = { workspace = true }
 # Claude Code's agent files: their YAML frontmatter (src/compat_agents.rs).
 serde_yaml = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
 toml = { workspace = true }
 toml_edit = { workspace = true }
+
+# `ragon server`: the node's model server under a supervisor, as a Windows service with the engine
+# in a Job Object (src/supervisor_windows.rs) or a macOS LaunchDaemon with the engine in a guarded
+# process group (src/supervisor_macos.rs); both on the crate's shared neutral core. Built on every
+# target: src/mac_engine.rs reads the supervisor's options and its tests run everywhere.
+ragon-supervisor = { path = "supervisor" }
 
 # Build OpenSSL from source on glibc Linux, as upstream does only for musl, so building ragon needs
 # no libssl-dev. Cargo unifies features across the build, so enabling `vendored` here applies to the
@@ -135,9 +142,6 @@ windows-sys = { version = "0.52", features = [
 codex-windows-sandbox = { workspace = true }
 # `ragon audit egress`: the ETW real-time trace (src/audit.rs; WINDOWS_ARM §14).
 ferrisetw = "1.2"
-# `ragon server`: the node's model server under a supervisor, as a Windows service with the engine
-# in a Job Object (src/supervisor_windows.rs; the crate's neutral core is shared with the Mac node).
-ragon-supervisor = { path = "supervisor" }
 
 [dev-dependencies]
 ragon-test-home-macros = { path = "test-home-macros" }
@@ -155,7 +159,6 @@ codex-agent-roles = { workspace = true }
 codex-protocol = { workspace = true }
 codex-sandboxing = { workspace = true }
 tar = { workspace = true }
-tempfile = { workspace = true }
 # tests/overlay_session.rs: a fake node, a squatter and a relay on loopback, under test CAs.
 rcgen = { workspace = true }
 rustls = { workspace = true }

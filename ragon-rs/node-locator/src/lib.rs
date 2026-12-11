@@ -998,7 +998,10 @@ pub fn short_node_id(node_id: &str) -> String {
             None
         }
     };
-    prefix.map_or_else(|| "node-unknown".to_string(), |part| format!("node-{}", part.to_ascii_lowercase()))
+    prefix.map_or_else(
+        || "node-unknown".to_string(),
+        |part| format!("node-{}", part.to_ascii_lowercase()),
+    )
 }
 
 /// Optional TXT record for a display name supplied independently of the service instance.
@@ -1036,7 +1039,10 @@ pub fn parse_node_role(text: &str) -> Option<NodeRole> {
 }
 
 fn skip_json_space(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    while chars.peek().is_some_and(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+    while chars
+        .peek()
+        .is_some_and(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+    {
         chars.next();
     }
 }
@@ -2039,7 +2045,12 @@ mod tests {
             }
         );
 
-        for broken in ["{broken", "[true]", "\"primary\"", "{\"auth\": \"primary\",}"] {
+        for broken in [
+            "{broken",
+            "[true]",
+            "\"primary\"",
+            "{\"auth\": \"primary\",}",
+        ] {
             assert_eq!(parse_node_role(broken), None, "{broken}");
             std::fs::write(&file, broken).unwrap();
             assert_eq!(node_role(&home), NodeRole::Single, "{broken}");
@@ -2065,7 +2076,10 @@ mod tests {
         assert_eq!(short_node_id("host.local"), "node-unknown");
         assert_eq!(short_node_id("short"), "node-unknown");
         assert_eq!(short_node_id("deadbeef.local"), "node-unknown");
-        assert_eq!(clean_display_node_name("primary-box").as_deref(), Some("primary-box"));
+        assert_eq!(
+            clean_display_node_name("primary-box").as_deref(),
+            Some("primary-box")
+        );
         assert_eq!(clean_display_node_name("primary-box.local"), None);
         assert_eq!(clean_display_node_name("192.0.2.10"), None);
         assert_eq!(clean_display_node_name("fe80::1"), None);

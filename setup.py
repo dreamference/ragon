@@ -8,7 +8,7 @@ LONG_DESCRIPTION = (Path(__file__).parent / "README.md").read_text(encoding="utf
 setup(
     name="dreamference",
     version="0.9.0",
-    description="Ragon by Dreamference: Frontier AI on hardware you own (the ragon-admin CLI)",
+    description="Ragon by Dreamference: Frontier AI on hardware you own. Fully compatible with Claude and OpenAI (the ragon-admin CLI)",
     long_description=LONG_DESCRIPTION,
     long_description_content_type="text/markdown",
     url="https://github.com/dreamference/ragon",

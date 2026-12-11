@@ -12,13 +12,18 @@
   "main": "./dist/extension.js",
   "activationEvents": [],
   "scripts": {
-    "build": "tsc -p .",
+    "build": "tsc --noEmit -p . && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --external:./ipc --outfile=dist/extension.js && esbuild src/ipc.ts src/context.ts --platform=node --format=cjs --target=node20 --outdir=dist",
     "typecheck": "tsc --noEmit -p .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "package": "bash scripts/package.sh",
+    "test:ide-link": "node test/ide-link/run.cjs"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
     "@types/vscode": "1.96.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "ovsx": "1.4.0",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
   },
@@ -52,6 +57,17 @@
         "command": "ragon.openInTab",
         "title": "Ragon: Open in editor tab"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Ragon",
+      "properties": {
+        "ragon.executable": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Absolute path to the `ragon` executable (`~` is not expanded). Leave empty to find it on PATH or in the installer's folders. Machine scope: a workspace cannot set it."
+        }
+      }
+    }
   }
 }

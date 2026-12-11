@@ -16,7 +16,7 @@ LISTINGS: Final[Path] = REPO / "docs" / "listings.json"
 
 # D3: the one definition sentence, identical everywhere (site, README, docs, …).
 DEFINITION: Final[str] = (
-    "Ragon is an open-source coding agent that runs entirely on a desk-side "
+    "Ragon is an OpenAI Codex fork that runs entirely on a desk-side "
     "NVIDIA DGX Spark (or a compatible machine), with no cloud."
 )
 

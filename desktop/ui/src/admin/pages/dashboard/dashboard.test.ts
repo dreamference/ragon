@@ -137,7 +137,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
       overlay: true,
       overrides: {
         1: { state: "offline", up: false },
-        2: { freeDiskGb: 30, totalDiskGb: 1000, backupState: "failed", version: "0.9.9", certDaysLeft: 7 },
+        2: { freeDiskGb: 30, totalDiskGb: 1000, backupState: "failed", version: "0.9.9", certDaysLeft: 7, totalGb: 34, usedGb: 10 },
       },
       alerts: [
         { kind: "node-down", node: "node-01", message: "Node 01 is down.", detail: "ssh unreachable" },
@@ -151,7 +151,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     await controller.load();
 
     const html = render(h(AdminShell, { session: admin, transport, modes: null }));
-    for (const kind of ["node-down", "disk-full", "memory-pressure", "backup-failed", "update-failed", "cert-expiring", "older-version"]) {
+    for (const kind of ["node-down", "disk-full", "memory-pressure", "backup-failed", "update-failed", "cert-expiring", "older-version", "small-memory"]) {
       expect(html).toContain(`data-problem-kind="${kind}"`);
     }
     expect(html).toContain("Clean caches");

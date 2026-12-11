@@ -1,7 +1,8 @@
 # The release pipeline's builds and tests, for every platform: the test suite, the wheel and sdist,
 # `ragon` for the GB10 (arm64 Linux) with its tools and their tests, the Linux desktop app, the Windows
 # client and desktop installer (windows.yml), the Intel/AMD Linux and macOS clients
-# (build-clients.yml) and the Mac dmgs (mac-preview.yml).
+# (build-clients.yml), the Mac dmgs (mac-preview.yml) and the editor extension's .vsix
+# (ide-extension.yml).
 #
 # Called by release.yml, which then signs and publishes what this uploads, and by
 # release-dry-run.yml, which runs the same jobs nightly on main and publishes nothing. One file for
@@ -64,6 +65,18 @@ on:
         description: "Build the Mac dmgs (mac-preview.yml); needs build_clients"
         type: boolean
         default: true
+      build_mac_engine:
+        description: "Build the Mac node's engine tarball (mac-engine.yml); needs the engine read token to build anything"
+        type: boolean
+        default: true
+      engine_ref:
+        description: "ragon-engine commit or tag for the Mac engine; empty for the commit the submodule pins"
+        type: string
+        default: ""
+      build_ide_extension:
+        description: "Build the VS Code family editor extension (.vsix; ide-extension.yml)"
+        type: boolean
+        default: false
       sign:
         description: "Sign and notarise the macOS builds with the Developer ID when the release environment has the Apple secrets"
         type: boolean
@@ -245,6 +258,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+
   desktop:
     # The Electron app bundles `ragon` and `codex-code-mode-host` (desktop/electron, built the way
     # the Codex desktop app is built), so it waits for the `ragon` job and takes its binaries.
@@ -407,11 +421,49 @@ jobs:
             "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
             "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
           ls -l dist
+      - name: Build plugin mirror
+        if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
+        env:
+          PLUGIN_CATALOGUE_URL: ${{ vars.PLUGIN_CATALOGUE_URL }}
+          # The immutable snapshot: the catalogue's digest, its own date and the approved hosts.
+          PLUGIN_CATALOGUE_SHA256: ${{ vars.PLUGIN_CATALOGUE_SHA256 }}
+          PLUGIN_CATALOGUE_DATE: ${{ vars.PLUGIN_CATALOGUE_DATE }}
+          PLUGIN_ALLOWED_HOSTS: ${{ vars.PLUGIN_ALLOWED_HOSTS }}
+        run: |
+          : "${PLUGIN_CATALOGUE_URL:?set PLUGIN_CATALOGUE_URL}" \
+            "${PLUGIN_CATALOGUE_SHA256:?set PLUGIN_CATALOGUE_SHA256}" \
+            "${PLUGIN_CATALOGUE_DATE:?set PLUGIN_CATALOGUE_DATE}" \
+            "${PLUGIN_ALLOWED_HOSTS:?set PLUGIN_ALLOWED_HOSTS}"
+          hosts=()
+          for h in ${PLUGIN_ALLOWED_HOSTS//,/ }; do hosts+=(--allowed-host "$h"); done
+          # The egress notes stay on the build machine, outside the uploaded dist/.
+          mkdir -p "$RUNNER_TEMP/plugin-egress"
+          python scripts/plugin_mirror.py build --catalogue-url "$PLUGIN_CATALOGUE_URL" \
+            --catalogue-sha256 "$PLUGIN_CATALOGUE_SHA256" --pinned-date "$PLUGIN_CATALOGUE_DATE" \
+            "${hosts[@]}" --out dist --notes-out "$RUNNER_TEMP/plugin-egress/plugins-mirror-egress.txt"
+          python scripts/plugin_mirror.py verify dist/plugins-mirror.tar.zst
+      # Build-only egress notes (never part of the release assets).
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
+        with:
+          name: plugins-mirror-egress
+          path: ${{ runner.temp }}/plugin-egress/plugins-mirror-egress.txt
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ragon-binaries
           path: dist/*
           if-no-files-found: error
+
+  # The editor extension (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11): one platform-neutral
+  # .vsix with this release's version, built and gated by the same workflow CI runs on the
+  # extension's changes; its artifact is ragon-vscode.
+  ide-extension:
+    needs: [test]
+    if: ${{ inputs.build_ide_extension && !failure() && !cancelled() }}
+    uses: ./.github/workflows/ide-extension.yml
+    with:
+      version: ${{ inputs.version }}
 
   # The Windows client (specs/DREAMFERENCE_RAGON_WINDOWS_ARM.md, Phase 1): the same workflow that
   # runs on pushes to windows/** branches, with this release's version compiled in.
@@ -435,6 +487,19 @@ jobs:
       # The macOS binaries signed and notarised with the Developer ID when the caller asks (a release)
       # and the Apple secrets are in the release environment; unsigned while they are not
       # (docs/dev/macos-signing.md).
+      sign: ${{ inputs.sign }}
+
+  # The Mac node's engine, ragon-engine-macos-arm64-<version>.tar.gz (scripts/mac_engine_tarball.py),
+  # which install.sh --role node checks against SHA256SUMS. Needs RAGON_ENGINE_READ_TOKEN and, to be
+  # Developer ID signed, the Apple secrets (docs/dev/macos-signing.md).
+  mac-engine:
+    needs: [test]
+    if: ${{ inputs.build_mac_engine && !failure() && !cancelled() }}
+    uses: ./.github/workflows/mac-engine.yml
+    with:
+      version: ${{ inputs.version }}
+      macos_runner: ${{ inputs.macos_runner }}
+      engine_ref: ${{ inputs.engine_ref }}
       sign: ${{ inputs.sign }}
 
   # The Mac desktop app: the Electron app with the macOS ragon of `ragon-clients` inside, one dmg per

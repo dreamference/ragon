@@ -1,6 +1,6 @@
 # Ragon Advisor Node: a dedicated DGX Spark that runs a larger model from SSD and advises the main model
 
-**Status:** *Proposed 2026-12-07 for 0.9.11; nothing built:* a dedicated second DGX Spark serves one large open model whose weights are read from its SSD, and the sessions of the main model ask it for advice when they are stuck and for a verdict before they finish. The document replaces the earlier on-hold draft (a Flash-Next advisor that fits in memory, written for the first release it was proposed for); §1.2 lists what was kept and what is replaced. The owner's answers of 2026-12-07 to questions Q101 to Q106 are folded in (§0.1, §0.3); the one coordinator default left is question Q104, which the owner may veto.
+**Status:** *Proposed 2026-12-07 for 0.9.11, with the owner's rulings of 2026-12-08 in §0.1b; nothing built:* a dedicated second DGX Spark serves one large open model whose weights are read from its SSD, and the sessions of the main model ask it for advice when they are stuck and for a verdict before they finish. The document replaces the earlier on-hold draft (a Flash-Next advisor that fits in memory, written for the first release it was proposed for); §1.2 lists what was kept and what is replaced. The owner's answers of 2026-12-07 to questions Q101 to Q106 are folded in (§0.1, §0.3); the one coordinator default left is question Q104, which the owner may veto.
 
 **Builds on:**
 - the client and node split, the advertised TXT records, `node.json`, pairing and `ragon-admin node set` ([RAGON_NODE](./DREAMFERENCE_RAGON_NODE.md));
@@ -36,6 +36,15 @@ Estimates are marked **[E]**: nothing in this document was measured on an adviso
 | A15 | **The advisor box is not a normal coding node; a warning if forced** (owner answer Q106 of 2026-12-07). | §5.4, ADV-N4. |
 | A16 | **The advisor caches the most-used weights in memory to run faster:** the hot layers and experts stay resident, the rest is read from SSD on demand. | §4.2; AD0 reports the speed with and without the cache and the hit rate; row AD11 builds it. |
 
+### 0.1b Decisions of 2026-12-08
+
+| # | Decision | What it means here |
+|---|---|---|
+| A17 | **The three models measured first: DeepSeek-V4-Pro-0813, GLM-5.2 and Kimi K3.** The coordinator brought five candidates (the best open models that fit the SSD, with scores, size and licence) and the owner picked three; MiniMax M3 was offered and not chosen (owner, 2026-12-08). | §6.1; row AD0 measures these three. |
+| A18 | **One model at a time on the advisor box: download, measure, delete, next.** A copy of each stays on the project's model store, so a model is never downloaded twice. | Row AD0; the box's SSD holds one candidate at a time. |
+| A19 | **The measurement reports each model's benchmark gain in three roles:** as judge of attempts (the pick among a night's attempts), as verdict before finishing, and as hint when stuck; in points on SWE-bench Verified with their intervals, and in minutes per task (owner, 2026-12-08). | §6.3, ADV-Q4. |
+| A20 | **The advisor box is a fleet DGX Spark for now; a further DGX Spark is not bought yet** and is decided after the measurements (owner answer C-19 of 2026-12-08). | §8; the box is given over from the fleet and stops being a test box for the main model while it serves the advisor. |
+
 ### 0.2 Earlier rulings that still bind
 
 - 2026-11-06: nodes have no stored roles; what a node serves follows from the model assigned to it (RAGON_NODE). The advisor is a property of the assigned model, advertised like the main model is (§2).
@@ -48,7 +57,7 @@ P1 to P6 were questions Q101 to Q106 of the 0.9.11 owner questions. The owner's 
 
 | Point | Question | Status |
 |---|---|---|
-| P1 (Q101) | Which two or three models are measured | ANSWERED: the owner names them from the coordinator's short list (owner answer Q101 of 2026-12-07; §6.1) |
+| P1 (Q101) | Which two or three models are measured | ANSWERED: the owner names them from the coordinator's short list (owner answer Q101 of 2026-12-07; §6.1); named on 2026-12-08: DeepSeek-V4-Pro-0813, GLM-5.2 and Kimi K3 (A17) |
 | P2 (Q102) | The time limits of one consult | ANSWERED: 10 minutes for `stuck`, 20 minutes for `verdict` (owner answer Q102 of 2026-12-07; §3.5) |
 | P3 (Q103) | Whether the main model waits during a `stuck` consult | ANSWERED: it waits (owner answer Q103 of 2026-12-07; §3.5) |
 | P4 (Q104) | Whether a `revise` verdict may block the main model more than once | coordinator default, owner may veto, question Q104: once per turn (§3.3) |
@@ -262,7 +271,7 @@ Requirement:
 
 ### 6.1 The candidates
 
-**The owner names the candidates** (owner answer Q101 of 2026-12-07). The coordinator brings the owner a short list of open models larger than 128 GB of memory whose files fit the box's SSD, made by this rule: from the earlier draft's survey, keep models whose published coding scores beat the main model's and whose size is under the disk rule; list each with its size on disk, its published score on a code-agent benchmark, its licence (read before any download) and, once measured, row AD0's speeds. Order: the short list goes to the owner; the owner names three of them; row AD0 measures those three read from SSD; with those numbers the owner confirms the two or three candidates; §6.2 to §6.4 run on them only and the owner's pick decides among them only. The survey lists these as the realistic set, all unverified on SM121: DeepSeek V4.1-Flash (763 billion parameters as published, about 246 GiB at 2 bits), GLM-5.3-Flash (about 180 GB at NVFP4 **[E]**), DeepSeek V4-Flash (167 GB as released). The survey also found no sparse-attention backend on SM121 for the older 671-billion model, so it is excluded unless that changed.
+**The owner names the candidates** (owner answer Q101 of 2026-12-07). The coordinator brings the owner a short list of open models larger than 128 GB of memory whose files fit the box's SSD, made by this rule: from the earlier draft's survey, keep models whose published coding scores beat the main model's and whose size is under the disk rule; list each with its size on disk, its published score on a code-agent benchmark, its licence (read before any download) and, once measured, row AD0's speeds. Order: the short list goes to the owner; the owner names three of them; row AD0 measures those three read from SSD; with those numbers the owner confirms the two or three candidates; §6.2 to §6.4 run on them only and the owner's pick decides among them only. The owner's pick of 2026-12-08 (A17) replaces this set for row AD0: DeepSeek-V4-Pro-0813, GLM-5.2 and Kimi K3. Before that pick, the survey listed these as the realistic set, all unverified on SM121: DeepSeek V4.1-Flash (763 billion parameters as published, about 246 GiB at 2 bits), GLM-5.3-Flash (about 180 GB at NVFP4 **[E]**), DeepSeek V4-Flash (167 GB as released). The survey also found no sparse-attention backend on SM121 for the older 671-billion model, so it is excluded unless that changed.
 
 Controls, measured in the same runs and not candidates: no advisor (arm A), and the main model itself with thinking on as its own advisor (the cheapest possible advisor). The earlier draft's Flash-Next (124 GiB, fits in memory) is a third control if the box has a spare night, since it is the strongest model that needs no SSD.
 
@@ -283,7 +292,7 @@ The speed rows (SSD read rate, prefill, decode) are row AD0's numbers for a cand
 ### 6.3 The quality set
 
 1. **Offline replay (cheap first signal).** Recorded benchmark trajectories, failed and passed, run through each candidate as a `verdict` and as a `stuck` consult at the points the rules of §3.2 would fire. Counted: failed trajectories the advisor flags (recall), passed ones it wrongly flags (harm), findings that name the real fault, scored against the reference patch with an n-gram overlap test so that an advisor that recalls a gold patch is caught. The benchmark's repositories were very likely seen by large models in training (RAGON_SWE_BENCH); a finding that copies the reference patch's lines counts as contaminated and is excluded.
-2. **The A/B on the SWE-bench slice,** run as existing nights are: the fixed slice, the fixed seed, the stratification and the paired analysis of RAGON_SWE_BENCH, with these arms: A, no advisor; B, each candidate with both consult kinds; C, the best candidate with `verdict` only (so that the gain of `stuck` is known); D, the control of the main model as its own advisor. Same box class, same nights, same runner revision.
+2. **The A/B on the SWE-bench slice,** run as existing nights are: the fixed slice, the fixed seed, the stratification and the paired analysis of RAGON_SWE_BENCH, with these arms: A, no advisor; B, each candidate with both consult kinds; C, each candidate with `verdict` only; E, each candidate with `stuck` only, the verdict off (C and E give each model's gain as verdict and as hint when stuck, A19); D, the control of the main model as its own advisor. The gain as judge of attempts comes from step 3. Same box class, same nights, same runner revision.
 3. **Night Shift set.** The stored multi-attempt nights of 2026-11 re-judged by each candidate as a verdict-only pick against chooser v1, for comparison with the 2026-11-30 trial of §0.2.
 
 ### 6.4 The pass bar
@@ -299,6 +308,7 @@ Requirements:
 - **ADV-Q1.** The report contains, per candidate, every row of §6.2 and every arm of §6.3.
 - **ADV-Q2.** The contamination check runs on every finding and its result is in the report.
 - **ADV-Q3.** The advisor entry is added to the matrix only after the report names a winner that passes §6.4.
+- **ADV-Q4.** For each model the report gives its benchmark gain in the three roles of A19: as judge of a night's attempts (against chooser v1), as verdict before finishing (arm B against arm A of §6.3), and as hint when stuck (the `stuck` consults alone, verdict off); each as points on SWE-bench Verified with the paired interval, and the minutes per task each role adds. The 2026-11-30 trial's figures (first attempt 53.4 percent, chooser 67.2, stand-in judge 70.7, ceiling 74.1, on 58 tasks) are the reference for the judge role.
 
 ---
 
@@ -317,7 +327,7 @@ Requirement:
 ## 8. Fleet and install
 
 - The advisor box is provisioned as any further DGX Spark in the fleet (RAGON_FLEET): first-boot wizard, `node provision`, pairing. The install adds no software specific to the advisor; the model is the assignment.
-- **The owner steps:** a second DGX Spark for the fleet, if one is not already a fleet box that can be given over; **the owner names which DGX Spark becomes the advisor box.** A box taken from the fleet stops being a test box for the main model while it serves the advisor. The owner also says how large its SSD is, because §4.1's size bound is the disk. **The owner names the candidate models** from the coordinator's short list with row AD0's numbers in hand (§6.1, A8); rows AD2, AD6 and AD7 wait for that pick.
+- **The owner steps:** done for the start. A fleet DGX Spark serves as the advisor box for now (A20); it stops being a test box for the main model while it serves the advisor, and a further DGX Spark is decided after the measurements. The owner named the three models on 2026-12-08 (A17), so AD0 runs on them; the owner confirms the two or three candidates for AD2, AD6 and AD7 with AD0's numbers in hand. The owner also says how large the box's SSD is, because §4.1's size bound is the disk.
 - Nothing is bought, moved or switched by this document.
 
 ## 9. Out of scope
@@ -340,20 +350,20 @@ Box classes: "DGX Spark gate box" is the advisor box (§8); "Linux build host" b
 
 | Row | What | Depends on | Size (agent-days) | Box | Model |
 |---|---|---|---|---|---|
-| AD0 | **SSD speed of three candidates, before the model is chosen:** download the three models the owner names from the §6.1 short list (A8), load each read from SSD on a DGX Spark, and measure load time, decode seconds per token at batch 1, throughput at batch sizes 1, 2 and 4, prompt reading speed at 8,000, 32,000 and 48,000 tokens, and the SSD read rate observed, cold and warm, each with and without the hot-weight cache (A16) and with the cache's hit rate ("with the cache" here is a measurement-only pin of the most-used weight files in memory; AD11 turns it into the shipped recipe); the numbers go back to the owner beside the short list | the advisor box, the short list (§6.1), the owner's pick of three (A8) | 4 | DGX Spark gate box | mid |
+| AD0 | **SSD speed of three candidates, before the model is chosen:** download the three models the owner named from the §6.1 short list (A8, A17: DeepSeek-V4-Pro-0813, GLM-5.2, Kimi K3) one at a time (A18: download, measure, delete from the box, next; a copy kept on the project's model store), load each read from SSD on a DGX Spark, and measure load time, decode seconds per token at batch 1, throughput at batch sizes 1, 2 and 4, prompt reading speed at 8,000, 32,000 and 48,000 tokens, and the SSD read rate observed, cold and warm, each with and without the hot-weight cache (A16) and with the cache's hit rate ("with the cache" here is a measurement-only pin of the most-used weight files in memory; AD11 turns it into the shipped recipe); the numbers go back to the owner beside the short list | the advisor box, the short list (§6.1), the owner's pick of three (A8) | 4 | DGX Spark gate box | mid |
 | AD1 | Hard security review of the consult path: what leaves the main node in a packet (user text, diff, tool outputs), the advisor box's channel and its authentication, the advice injected into the coder, the log contents, air-gap behaviour, the sandbox of the advisor's engine | AD3, AD4, AD11 | 2 | Linux build host | strongest; **gates the release** |
 | AD2 | Phase 0 on the owner's pick: each picked candidate's memory, page cache, PSI and watchdog behaviour under churn, the disk rule, the Esc check of §3.5, the Codex hook check of §3.1, and the speed rows of §6.2 for a picked candidate AD0 did not measure | AD0, the owner's pick (A8) | 3 | DGX Spark gate box | mid |
 | AD3 | Matrix fields `role`, `exclusive`, `mmap_weights_gb`; advertisement of `advisor=1`; pre-flight disk and mapped-size checks; exclusive profile | none | 3 | Linux build host | mid |
 | AD4 | `ragon advise` with the hooks, the gate rules, the packet, the schema, fail-open, limits and the log | none | 5 | Linux build host | mid |
 | AD5 | Client-side resolution of the advisor, `advisor.level`, `--status`, the status-line message, the warning when a coding session is forced onto the advisor node (ADV-N4) | AD4 | 2 | Linux build host | cheapest |
 | AD6 | Offline replay of §6.3, step 1, for each candidate | AD2, AD4 | 3 | DGX Spark gate box | mid |
-| AD7 | The model choice: the A/B nights of §6.3, step 2, and the Night Shift set, step 3; the report and the winner among the owner's pick | AD6, AD0, the owner's pick (A8) | 5 | DGX Spark gate box | strongest |
+| AD7 | The model choice: the A/B nights of §6.3, step 2, and the Night Shift set, step 3, with the arms for the three roles of A19 (judge, verdict, hint when stuck; ADV-Q4); the report and the winner among the owner's pick | AD6, AD0, the owner's pick (A8, A17) | 6.5 | DGX Spark gate box | strongest |
 | AD8 | The advisor matrix entry of the winner with the hot-weight cache; download and disk rule; the default on; both consult kinds for Night Shift and automations; the Night Shift, automation and benchmark report sections | AD7, AD11 | 2 | Linux build host | mid |
 | AD9 | Stub-advisor hook tests on each platform's gate box | AD4 | 3 | Windows AMD box, Mac gate box, DGX Spark gate box | cheapest |
 | AD10 | Docs: the user page for the advisor node, `docs/dev/advisor.md`, the spec's status update; the Night Shift cost of `stuck` consults (§3.7) and the warning of §5.4 | AD8 | 1 | none | cheapest |
 | AD11 | The hot-weight cache in the engine (A16): the most-used layers and experts pinned in memory, the rest read from SSD on demand, the pinned set's size from AD0's hit rate, inside the memory budget of §4.2 and under the watchdog | AD0, AD3 | 5 | DGX Spark gate box | strongest |
 
-Total about 38 agent-days (30 before the owner's answers of 2026-12-07; AD0 adds 4 agent-days, AD11 adds 5 agent-days, and AD2 shrinks by 1 agent-day because AD0 takes over its speed measurements). AD0 runs first; AD3, AD4 and AD5 run in parallel with it.
+Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the three roles of A19; 30 before the owner's answers of 2026-12-07; AD0 adds 4 agent-days, AD11 adds 5 agent-days, and AD2 shrinks by 1 agent-day because AD0 takes over its speed measurements). AD0 runs first; AD3, AD4 and AD5 run in parallel with it.
 
 ### 10.1 Acceptance
 
@@ -366,7 +376,7 @@ Total about 38 agent-days (30 before the owner's answers of 2026-12-07; AD0 adds
 | AD4 | ADV-T1, ADV-T2 and ADV-T3 pass against a stub advisor, including a stub that never answers |
 | AD5 | ADV-N2 and ADV-N4 pass; `--status` prints the resolved node and the level |
 | AD6 | ADV-Q1 and ADV-Q2 hold for the replay |
-| AD7 | the report names a winner by §6.4, or names none and the result goes to the owner, the default staying on (A4) until the owner decides; it records how often a queued consult was skipped (§4.4) |
+| AD7 | the report gives ADV-Q4's three gains per model with intervals and minutes per task, and names a winner by §6.4, or names none and the result goes to the owner, the default staying on (A4) until the owner decides; it records how often a queued consult was skipped (§4.4) |
 | AD8 | ADV-Q3 and ADV-T4 hold; a fresh pairing on a second box assigns the model and a consult succeeds |
 | AD9 | ADV-P1 passes on every platform's gate box |
 | AD10 | the docs build, and the README line and the spec status agree |

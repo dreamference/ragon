@@ -1,0 +1,4 @@
+# The JetBrains Marketplace zip signer the signing job runs (the only thing it runs besides java).
+# Fetched over https and checked against SIGNER_SHA256 before use; to change it, change both lines.
+SIGNER_URL=https://github.com/JetBrains/marketplace-zip-signer/releases/download/0.1.45/marketplace-zip-signer-cli.jar
+SIGNER_SHA256=fc48b8a4165907e8164fc2a1256ed0d0fe6f7b25acb33ac48660ab13e7f64bb8

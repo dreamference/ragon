@@ -81,8 +81,9 @@ host would be left without room (the check described in [Troubleshooting](#troub
 
 What this means in practice:
 
-- **64 GB entry tier and 128 GB full tier** (<strong class="new-0910">New in 0.9.10</strong>): nodes with 64 GB of memory run the entry tier (fewer simultaneous long sessions); 128 GB nodes run the full four-session pool.
-- **32 GiB hosts are refused in plain words** (<strong class="new-0910">New in 0.9.10</strong>): starting `ragon-serve` on a 32 GiB machine exits with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs.
+- **64 GB entry tier and 128 GB full tier** (<strong class="new-0910">New in 0.9.10</strong>): on an Apple silicon Mac the server fits the number of conversations to the memory that is free when it starts and says so on its start line. A 64 GB Mac starts two conversations of 131,072 tokens, or one when other apps hold memory; a 128 GB Mac starts four of 262,144 when idle and fewer with apps open; a 256 GB Mac starts eight. Ask the running server (`/metrics`, the Admin page) for the number it started with.
+- **A Mac with 32 GB starts with a warning** (<strong class="new-0910">New in 0.9.10</strong>): it is below the 36 GB the model is sized for. The server starts and prints the warning with what it started with, and the Admin page shows it as a problem on that node; expect one short conversation at a time. Requests are still refused with the `host_memory_low` reason when memory runs short, so the machine stays usable.
+- **32 GiB hosts other than Macs are refused in plain words** (<strong class="new-0910">New in 0.9.10</strong>): starting `ragon-serve` on a 32 GiB machine (a Mac starts with the warning above) exits with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs.
 - Free memory before you start the server for the best result; closing the desktop session on the
   machine recovers the most.
 - The context a conversation can reach is not reduced; what shrinks on a loaded machine is the number
@@ -140,7 +141,7 @@ SGLang keeps its own limits and settings, below.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `ragon-serve` exits with status `3` naming installed memory, host reserve and model GiB (<strong class="new-0910">New in 0.9.10</strong>) | The machine has 32 GiB (below the 64 GB node minimum) | Use the machine as a client connected to a 64 GB+ node ([Nodes](../nodes/overview.md)) |
+| `ragon-serve` exits with status `3` naming installed memory, host reserve and model GiB (<strong class="new-0910">New in 0.9.10</strong>) | The machine has 32 GiB and is not a Mac (a 32 GB Mac starts with a warning) | Use the machine as a client connected to a 64 GB+ node ([Nodes](../nodes/overview.md)) |
 | `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | The plan for four conversations at 196,608 tokens, plus the load peak, does not fit in the memory free now | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
 | `server start` reports a failed NVFP4 or tool-call check and prints the way back | The engine started but its output failed a check | Run the printed `--engine sglang` command, and report it with `ragon-admin server logs` |
 | A request is answered with HTTP 503 and a `host_memory_low` reason | The machine is nearly out of memory; the server refuses new work to protect the host | Free memory and retry; the work already running continues |

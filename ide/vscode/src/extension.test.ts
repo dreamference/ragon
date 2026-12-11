@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
-import { beforeEach, expect, test } from "vitest";
-import { FakeWebview, registered, reset, Uri } from "../test/mocks/vscode";
+import { beforeEach, expect, test, vi } from "vitest";
+import { FakeWebview, registered, reset, Uri, workspace } from "../test/mocks/vscode";
 import { activate, deactivate, OPEN_TAB_COMMAND, TAB_VIEW_TYPE, VIEW_ID } from "./extension";
+import { ContextSocket } from "./ipc";
 import { STRINGS } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
@@ -75,4 +76,18 @@ test("the manifest's titles are the strings module's", () => {
   expect(Object.values(manifest.contributes.views).flat()[0]).toMatchObject({ name: STRINGS.panelTitle });
   expect(manifest.contributes.commands[0].title).toBe(STRINGS.openInTabTitle);
   expect(manifest.displayName).toBe(STRINGS.panelTitle);
+});
+
+test("with a workspace folder open the context socket starts and is disposed with the context (I6)", async () => {
+  const start = vi.spyOn(ContextSocket.prototype, "start").mockResolvedValue();
+  const dispose = vi.spyOn(ContextSocket.prototype, "dispose");
+  try {
+    workspace.workspaceFolders = [{ uri: { fsPath: "/w" } }];
+    activate(context);
+    expect(start).toHaveBeenCalledOnce();
+    for (const sub of subscriptions) (sub as { dispose(): void }).dispose();
+    expect(dispose.mock.instances).toEqual(start.mock.instances);
+  } finally {
+    vi.restoreAllMocks();
+  }
 });

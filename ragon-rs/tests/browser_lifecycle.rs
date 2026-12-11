@@ -199,7 +199,10 @@ mod unix {
         prompt_user: bool,
         response_sequence: Vec<String>,
     ) -> Result<(TestCodex, UnixDatagram, wiremock::MockServer, ResponseMock)> {
-        let home = Arc::new(tempfile::tempdir()?);
+        // The home holds Unix sockets (the hook's events and the browser's turn channel), whose
+        // paths are limited to SUN_LEN bytes: 104 on macOS, which the isolated test home under
+        // macOS's long TMPDIR exceeds. A short root keeps them under it on every Unix.
+        let home = Arc::new(tempfile::Builder::new().prefix("rbl").tempdir_in("/tmp")?);
         let events_path = home.path().join("events");
         let events = UnixDatagram::bind(&events_path)?;
         let executable = std::env::current_exe()?;

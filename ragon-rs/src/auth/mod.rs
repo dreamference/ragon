@@ -746,7 +746,7 @@ async fn probe(client: &reqwest::Client, url: &str) -> Probe {
                 source = inner.source();
             }
             let refused = text.contains("connection refused") || text.contains("unreachable") || text.contains("connection reset");
-            if !refused && ["certificate", "tls", "handshake", "invalid peer", "unknownissuer", "corrupt", "alert", "eof", "token supplied", "badly formatted"].iter().any(|word| text.contains(word)) {
+            if !refused && ["certificate", "tls", "handshake", "invalid peer", "unknownissuer", "corrupt", "alert", "eof", "token supplied", "badly formatted", "record overflow", "wrong version number", "packet length too long"].iter().any(|word| text.contains(word)) {
                 Probe::Certificate
             } else {
                 Probe::Silent
