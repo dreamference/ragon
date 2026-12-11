@@ -454,3 +454,25 @@ describe("A53 Keys and certificates mount in AdminPage", () => {
     expect(fallback).toContain("This node offers no actions in this area.");
   });
 });
+
+it("shows messenger group controls on the primary and refuses a stale member selection", async () => {
+  const submitted: unknown[] = [];
+  const transport = await connectAdmin(async message => {
+    if (message.type === "admin/nodes") return { status: 200, body: { primary: "primary", nodes: [
+      { id: "primary", name: "Primary" }, { id: "other", name: "Member" },
+    ] } };
+    if (message.type === "admin/catalogue") return { status: 200, body: {
+      actions: { "chat.group.member-add": { risk: "risky" } },
+    } };
+    submitted.push(message);
+    return { status: 200, body: { ok: true, result: { summary: "Named." } } };
+  }, true);
+  expect(transport.catalogue("primary").map(action => action.id)).toEqual(["chat.group.member-add"]);
+  expect(transport.catalogue("other")).toEqual([]);
+  const request = { node: "other", action: "chat.group.member-add",
+    inputs: { messenger: "matrix", group: "matrix:!room", user: "member" } };
+  await expect(transport.run(request)).rejects.toThrow();
+  expect(submitted).toHaveLength(0);
+  expect(await transport.run({ ...request, node: "primary" })).toEqual({ summary: "Named." });
+  expect(submitted).toHaveLength(1);
+});
