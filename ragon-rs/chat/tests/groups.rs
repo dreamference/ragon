@@ -23,6 +23,8 @@ use tokio::sync::mpsc;
 const GROUP: &str = "telegram:-100";
 
 struct Rig {
+    air: Arc<std::sync::atomic::AtomicBool>,
+    level: Arc<Mutex<String>>,
     hub: Hub,
     out: mpsc::UnboundedReceiver<Outbound>,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
@@ -81,6 +83,9 @@ fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let responses = Arc::new(Mutex::new(Vec::new()));
     let (log, replies) = (requests.clone(), responses.clone());
+    let air = Arc::new(std::sync::atomic::AtomicBool::new(airgapped));
+    let level = Arc::new(Mutex::new("off".to_string()));
+    let level_for_agent = level.clone();
     tokio::spawn(async move {
         let mut threads = 0;
         while let Some(command) = commands.recv().await {
@@ -100,7 +105,8 @@ fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
                 }
                 AgentCommand::Web { path, reply, .. } => {
                     let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default();
-                    let _ = reply.send(Ok(json!({ "level": "off", "thread": thread })));
+                    let answer = level_for_agent.lock().unwrap().clone();
+                    let _ = if answer == "none" { reply.send(Err("no answer".to_string())) } else { reply.send(Ok(json!({ "level": answer, "thread": thread }))) };
                 }
                 AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
                 _ => {}
@@ -111,14 +117,15 @@ fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
     config.draft_interval = std::time::Duration::from_millis(10);
     let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
     let ticking = clock.clone();
-    let mut hub = Hub::new(config, agent, Box::new(move || airgapped)).with_clock(Box::new(move || ticking.load(std::sync::atomic::Ordering::SeqCst)));
+    let air_for_hub = air.clone();
+    let mut hub = Hub::new(config, agent, Box::new(move || air_for_hub.load(std::sync::atomic::Ordering::SeqCst))).with_clock(Box::new(move || ticking.load(std::sync::atomic::Ordering::SeqCst)));
     if accounts {
         let closed: Box<dyn Fn(&str) -> AgentHandle + Send + Sync> = Box::new(|_| AgentHandle::channel().0);
         hub = hub.with_user_links(closed);
     }
     let (tx, out) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", tx);
-    Rig { hub, out, requests, responses, dir, clock }
+    Rig { clock, air, level, hub, out, requests, responses, dir }
 }
 
 #[tokio::test]
@@ -427,4 +434,64 @@ async fn a_refused_capability_is_a_line_the_admin_ui_reads_for_the_group() {
     let lines = ragon_chat::grouplog::admin_lines(&rig.dir, GROUP);
     assert!(lines.iter().any(|l| l["change"] == "refusal" && l["kind"] == "capability-refused" && l["user"] == "42"));
     assert!(lines.iter().any(|l| l["change"] == "member-add"), "role changes are in the same list");
+}
+
+/// Two messages queued behind a running turn; the policy changes before the first one's turn ends.
+async fn waiting_rig(tag: &str) -> Rig {
+    let mut rig = rig(tag, false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "first").await;
+    rig.say("42", true, "second").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first"]);
+    let _ = rig.shown();
+    rig
+}
+
+#[tokio::test]
+async fn a_waiting_message_is_not_started_when_the_air_gap_came_on_meanwhile() {
+    let mut rig = waiting_rig("wait-airgap").await;
+    rig.air.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.finish("th1", "one").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first"], "a queued turn started under /airgapped on");
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { chat, .. } if chat == GROUP)));
+}
+
+#[tokio::test]
+async fn a_waiting_message_is_not_started_when_its_thread_was_sealed_meanwhile() {
+    let mut rig = waiting_rig("wait-sealed").await;
+    *rig.level.lock().unwrap() = "on".to_string();
+    rig.finish("th1", "one").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first"], "a queued turn started on a sealed thread");
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { chat, .. } if chat == GROUP)));
+    // The sealed thread is left: the next tagged message starts a new one.
+    *rig.level.lock().unwrap() = "off".to_string();
+    rig.say("42", true, "third").await;
+    assert_eq!(rig.params("thread/start").len(), 2);
+}
+
+#[tokio::test]
+async fn a_waiting_message_is_not_started_when_the_web_server_gives_no_level() {
+    let mut rig = waiting_rig("wait-nolevel").await;
+    *rig.level.lock().unwrap() = "none".to_string();
+    rig.finish("th1", "one").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first"], "a queued turn started without a level");
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { chat, .. } if chat == GROUP)));
+}
+
+#[tokio::test]
+async fn a_waiting_message_still_starts_when_nothing_changed() {
+    let mut rig = waiting_rig("wait-same").await;
+    rig.finish("th1", "one").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first", "second"]);
+}
+
+#[tokio::test]
+async fn the_unknown_group_line_does_not_rewrite_a_revocation_back() {
+    let mut rig = rig("told", false);
+    rig.allow(&["42"]);
+    assert!(Groups::apply(&rig.dir, &Change::RemoveMember { chat: GROUP, user: "42" }).unwrap());
+    rig.hub.on_inbound(Inbound::Group { chat: "telegram:-200".into(), sender: "9".into(), tagged: true, text: "hi".into() }).await;
+    let groups = Groups::load(&rig.dir);
+    assert_eq!(groups.role(GROUP, "42", false), Role::AnswersOnly);
+    assert!(groups.is_allowed(GROUP));
 }
