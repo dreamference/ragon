@@ -4,8 +4,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ContextRing } from "./ComposerView";
-import { countContext, debounce, draftTokens, effortReserve, IMAGE_TOKENS, ringTooltip } from "./contextRing";
+import { PromptHistory, withPastes } from "./composer";
+import { Composer, type ComposerAttachment, ContextRing } from "./ComposerView";
+import { countContext, debounce, draftTokens, effortReserve, IMAGE_TOKENS, ringTooltip, usePromptEstimate } from "./contextRing";
 import type { ThreadTokenUsage } from "./protocol/v2/ThreadTokenUsage";
 
 const breakdown = (totalTokens: number) => ({ totalTokens, inputTokens: totalTokens, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 });
@@ -69,15 +70,46 @@ describe("debounce (the typing pause)", () => {
 });
 
 describe("ContextRing", () => {
-  const html = (props: Partial<Parameters<typeof ContextRing>[0]>) =>
-    renderToStaticMarkup(createElement(ContextRing, { usage: usage(40_000, 100_000), draft: "", images: 0, effort: "minimal", ...props }));
+  const html = (limit: number | null) => renderToStaticMarkup(createElement(ContextRing, {
+    count: countContext(usage(40_000, limit), "", 0, "minimal"),
+  }));
   it("draws the ring with its percentage and tooltip", () => {
-    const out = html({});
+    const out = html(100_000);
     expect(out).toContain("context-ring ok");
     expect(out).toContain("Context 40% used");
     expect(out).toContain("of 100,000 tokens");
   });
   it("draws nothing when the window is unknown", () => {
-    expect(html({ usage: usage(1, null) })).toBe("");
+    expect(html(null)).toBe("");
   });
+});
+
+it("adding and removing a long Work paste changes the composer's visible estimate", () => {
+  const paste = "note with a fence: ```\n".repeat(900);
+  type Attachment = ComposerAttachment & { kind: string; text: string };
+  const attached: Attachment = { id: 1, kind: "file", name: "pasted.txt", preview: null, text: paste };
+  const draft = "summarize";
+  function WorkComposer({ pending, inline }: { pending: Attachment[]; inline: boolean }) {
+    const { count, messageForSend } = usePromptEstimate(usage(0, 8192), draft, pending, "minimal", inline);
+    expect(messageForSend(draft)).toBe(inline && pending.length ? withPastes(draft, [paste]) : draft);
+    const noop = () => {};
+    return createElement(Composer, {
+      contextCount: count, draft, setDraft: noop, placeholder: "", running: false, sending: false,
+      enterBehaviour: "enter", followUp: "queue", root: null, context: { view: inline ? "work" : "ask", hasThread: true },
+      history: new PromptHistory(), threadTexts: [], attachments: pending, onRemoveAttachment: noop,
+      queue: [], onSteerQueued: noop, onDropQueued: noop, onEditQueued: noop, onMoveQueued: noop,
+      approvalOpen: false, onApprovalKey: noop, onSend: noop, onStop: noop, onEditPrevious: noop, onCommand: noop,
+      onFiles: noop, onPaste: noop, searchFiles: async () => [], skills: [], leading: null,
+      onAttach: noop, onWorkInProject: null, models: [], model: null, effort: "minimal", recentModels: [],
+      picker: "closed", setPicker: noop, onPick: noop, plan: null, onTogglePlan: noop,
+    });
+  }
+  const html = (pending: Attachment[], inline = true) => renderToStaticMarkup(createElement(WorkComposer, { pending, inline }));
+  const withFile = html([attached]);
+  expect(withFile).toContain("Remove pasted.txt");
+  expect(withFile).toContain(`Draft ${draftTokens(withPastes(draft, [paste])).toLocaleString("en-US")}`);
+  expect(html([attached], false)).toContain("Draft 3\n");
+  const removed = html([]);
+  expect(removed).not.toContain("Remove pasted.txt");
+  expect(removed).toContain("Draft 3\n");
 });

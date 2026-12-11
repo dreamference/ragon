@@ -17,7 +17,7 @@ import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { HomeSuggestions, StartRow, type StartNode } from "./StartRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
-import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, withPastes, type SlashCommand } from "./composer";
+import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
@@ -122,6 +122,7 @@ import { QuestionCard } from "./QuestionCard";
 import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
+import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
@@ -1317,6 +1318,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return effortFor(model, prefs.effort);
   })();
 
+  const sendsAsAsk = view === "ask" || startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject });
+  const { count: contextCount, messageForSend } = usePromptEstimate(selected?.usage ?? null, draft, pending, effort, !sendsAsAsk);
+
   /** The thread's collaboration mode for its next turn: Plan when it (or, for a new thread, the composer) is in Plan mode. */
   const planFor = (threadId: string) => {
     const inPlan = planning.has(threadId) || (planning.has("") && !selected);
@@ -1357,7 +1361,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
     // The draft this message came from: a new thread's is cleared, not the thread's it starts.
     // No folder to start in (APP_UI_MATCH Q1): the first message runs as a chat with no workspace.
-    if (startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject })) {
+    if (sendsAsAsk) {
       setView("ask");
       return sendAsk(message, mode);
     }
@@ -1374,8 +1378,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     // Long pastes go into the message itself: Work writes nothing into a project for them.
-    const pastes = pending.flatMap((item) => (item.text !== undefined ? [item.text] : []));
-    const typed = composeInput(pastes.length ? withPastes(message, pastes) : message, rootSkills, images);
+    const typed = composeInput(messageForSend(message), rootSkills, images);
     if (typed.length === 0) return;
     const shownActive = selected?.thread.id === target.id ? selected.activeTurnId : null;
     const { input, stamp } = shownActive ? { input: typed, stamp: null } : await withProjectContext(target, typed, starting);
@@ -3656,7 +3659,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             running={Boolean(selected?.activeTurnId)} sending={sending}
             enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
             root={view === "work" ? composeRoot : null}
-            context={{ view, hasThread: selected !== null }} usage={selected?.usage ?? null}
+            context={{ view, hasThread: selected !== null }} contextCount={contextCount}
             history={promptHistory} threadTexts={userTexts(selected)}
             attachments={attachments} onRemoveAttachment={removeFile}
             queue={queue}
