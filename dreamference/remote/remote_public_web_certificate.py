@@ -85,7 +85,8 @@ class PublicWebCertificate:
 
     # -- getting a certificate --------------------------------------------------------------------
 
-    def _refuse_when_airgapped(self) -> None:
+    def refuse_when_airgapped(self) -> None:
+        """Raises unless the air-gap level reads `off`; an unreadable level is on (fail closed)."""
         try:
             current = self.airgapped()
         except (OSError, ValueError, RuntimeError) as error:
@@ -97,7 +98,7 @@ class PublicWebCertificate:
 
     def obtain(self, name: str, *, staging: bool = False) -> IssuedCertificate:
         """Gets a certificate for `name` and installs it, replacing the kept one only on success."""
-        self._refuse_when_airgapped()
+        self.refuse_when_airgapped()
         self.store.prepare(name, staging=staging)
         client = AcmeClient(
             self.directory or directory_url(staging=staging),
@@ -130,7 +131,7 @@ class PublicWebCertificate:
         if window is not None and not renew_due(window, now):
             return "kept"
         try:
-            self._refuse_when_airgapped()
+            self.refuse_when_airgapped()
         except PublicRouteError:
             return "refused"
         try:
