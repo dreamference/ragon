@@ -421,7 +421,9 @@ def test_a_consistent_payload_is_still_placed(tmp_path):
     assert asked(nodes)[1] == {"outcome": "placed", "node": TWO}
 
 
-def test_the_inventory_write_never_reuses_or_follows_an_existing_staging_name(tmp_path, monkeypatch):
+def test_the_inventory_write_never_reuses_or_follows_an_existing_staging_name(
+    tmp_path, monkeypatch
+):
     state = tmp_path / "s"
     state.mkdir()
     doc = {
