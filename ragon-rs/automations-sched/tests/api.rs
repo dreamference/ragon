@@ -1160,3 +1160,121 @@ fn deleted_and_foreign_runs_do_not_block_local_reports() {
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0]["run_id"], "run-local");
 }
+
+fn report_ids(response: &ApiResponse) -> Vec<String> {
+    response.body["reports"].as_array().unwrap().iter()
+        .map(|r| r["run_id"].as_str().unwrap().to_owned()).collect()
+}
+
+// G1: a result saved after a bridge's cursor passed its completion time is still delivered.
+#[test]
+fn a_result_saved_after_the_cursor_passed_its_completion_is_still_delivered() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    rig.store.save_run(&finished("saved-first", id, NOW + 10, true)).unwrap();
+    let first = call(&rig, "GET", "/api/automations/reports", &[("after", "1")], Value::Null);
+    assert_eq!(report_ids(&first), vec!["saved-first".to_string()]);
+    let after = first.body["latest"].as_i64().unwrap().to_string();
+    rig.store.save_run(&finished("saved-late", id, NOW + 5, true)).unwrap();
+    let second = call(&rig, "GET", "/api/automations/reports", &[("after", &after)], Value::Null);
+    assert_eq!(report_ids(&second), vec!["saved-late".to_string()]);
+}
+
+// G3: with a full response and a continuation, nothing between the pages is skipped.
+#[test]
+fn a_full_response_with_a_continuation_skips_nothing() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    for n in 0..300 {
+        let mut record = finished(&format!("result-{n}"), id, NOW + n, true);
+        record.final_message = Some("A".repeat(4_000));
+        rig.store.save_run(&record).unwrap();
+    }
+    let mut after = 1;
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..400 {
+        let response = call(&rig, "GET", "/api/automations/reports", &[("after", &after.to_string())], Value::Null);
+        assert_eq!(response.status, 200);
+        for run in report_ids(&response) {
+            assert!(seen.insert(run), "delivered twice");
+        }
+        let next = response.body["latest"].as_i64().unwrap();
+        if next == after { break; }
+        assert!(next > after);
+        after = next;
+    }
+    assert_eq!(seen, (0..300).map(|n| format!("result-{n}")).collect());
+}
+
+// G2: a hard-linked (otherwise valid) report index is refused like a symlink.
+#[cfg(unix)]
+#[test]
+fn hard_linked_report_index_blocks_delivery_and_leaves_the_other_link_untouched() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    rig.store.save_run(&finished("pending", id, NOW, true)).unwrap();
+    // The index is a valid database now; a second name for it must still be refused.
+    let ok = call(&rig, "GET", "/api/automations/reports", &[("after", "1")], Value::Null);
+    assert_eq!(ok.status, 200);
+    let index = rig.store.sidecars_root().join(".report-index");
+    let other = tempfile::tempdir().unwrap();
+    let alias = other.path().join("alias");
+    std::fs::hard_link(&index, &alias).unwrap();
+    let before = std::fs::read(&alias).unwrap();
+    let response = call(&rig, "GET", "/api/automations/reports", &[("after", "1")], Value::Null);
+    assert_eq!(response.status, 503);
+    assert!(response.body.get("reports").is_none());
+    assert!(response.body.get("latest").is_none());
+    assert!(rig.store.save_run(&finished("blocked", id, NOW + 1, true)).is_err());
+    assert!(!rig.store.run_record_path(id, "blocked").exists());
+    assert_eq!(std::fs::read(&alias).unwrap(), before);
+}
+
+// G4: a re-saved run with a new completion time is delivered once, not at its stale position.
+#[test]
+fn a_resaved_run_with_a_new_completion_is_delivered_once() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    rig.store.save_run(&finished("r", id, NOW, true)).unwrap();
+    rig.store.save_run(&finished("r", id, NOW + 50, true)).unwrap();
+    let response = call(&rig, "GET", "/api/automations/reports", &[("after", "1")], Value::Null);
+    assert_eq!(report_ids(&response), vec!["r".to_string()]);
+}
+
+// G5: an index that could not be built from an unverifiable legacy record delivers nothing.
+#[test]
+fn an_unverifiable_legacy_record_leaves_the_index_not_ready_and_polls_503() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    rig.store.save_run(&finished("good", id, NOW, true)).unwrap();
+    // A pre-index store: no index, one valid record and one unverifiable one.
+    std::fs::remove_file(rig.store.sidecars_root().join(".report-index")).unwrap();
+    std::fs::write(rig.store.run_record_path(id, "bad"), "broken").unwrap();
+    let api = Api::new(AutomationStore::new(rig._dir.path()), "box-a", Arc::new(Control::default()),
+        Arc::new(|| {}), Arc::new(|| false));
+    let query: HashMap<String, String> = HashMap::new();
+    let response = api.handle("GET", "/api/automations/reports", &query, &[], NOW).expect("a route");
+    assert_eq!(response.status, 503);
+    assert!(response.body.get("reports").is_none());
+    assert!(response.body.get("latest").is_none());
+}
+
+// G6: a completion time outside the supported range is refused and never indexed.
+#[test]
+fn an_out_of_range_completion_time_is_refused_and_not_delivered() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    let mut record = finished("far", id, NOW, true);
+    record.ended_at_ms = Some(253_402_300_800_000);
+    assert!(rig.store.save_run(&record).is_err());
+    assert!(!rig.store.run_record_path(id, "far").exists());
+    let response = call(&rig, "GET", "/api/automations/reports", &[("after", "1")], Value::Null);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body["reports"], json!([]));
+}
