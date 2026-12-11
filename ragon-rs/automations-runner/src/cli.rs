@@ -11,7 +11,7 @@ use ragon_automations::{
 };
 
 use crate::appserver::{ChildTransport, Client};
-use crate::env::run_env;
+use crate::env::{browser_declaration, run_env};
 use crate::limits::Limits;
 use crate::limits::scope_unit;
 use crate::run::{Host, RunInput, SystemHost, ragon_program, run};
@@ -67,7 +67,15 @@ pub fn parse_args(args: &[String], env_codex_home: Option<String>, home: Option<
 
 /// The command `ChildTransport` starts: `ragon app-server`, inside a scope on Linux.
 pub fn app_server_command(program: &Path, limits: &Limits, scope_unit: Option<&str>) -> Vec<OsString> {
-    let inner = vec![program.as_os_str().to_owned(), OsString::from("app-server")];
+    app_server_command_with(program, &[], limits, scope_unit)
+}
+
+/// As [`app_server_command`], with `flags` (the `-c` settings of the browser declaration) before
+/// the `app-server` subcommand.
+pub fn app_server_command_with(program: &Path, flags: &[OsString], limits: &Limits, scope_unit: Option<&str>) -> Vec<OsString> {
+    let mut inner = vec![program.as_os_str().to_owned()];
+    inner.extend(flags.iter().cloned());
+    inner.push(OsString::from("app-server"));
     match scope_unit {
         Some(unit) => limits.wrap(unit, &inner),
         None => inner,
@@ -165,7 +173,15 @@ pub fn main_with(args: &[String]) -> i32 {
         if linux && !scope_works() {
             return Err("systemd-run --user --scope is not available; refusing to run without limits".to_owned());
         }
-        let argv = app_server_command(&ragon_program(), &limits, linux.then_some(unit.as_str()));
+        // BR-2: an automation may read pages in the clean browser, read-only, unless the run is
+        // `/airgapped on`, which has no browser at all.
+        let program = ragon_program();
+        let flags = if airgapped {
+            Vec::new()
+        } else {
+            browser_declaration(&program, &parsed.codex_home)
+        };
+        let argv = app_server_command_with(&program, &flags, &limits, linux.then_some(unit.as_str()));
         ChildTransport::spawn(&argv, &env, cwd).map(Client::new).map_err(|e| e.to_string())
     });
     if linux {

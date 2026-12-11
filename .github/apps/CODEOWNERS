@@ -74,6 +74,8 @@
 
 # Agent
 /ragon-rs/                                       @dreamference/agent
+/ragon-rs/automations-runner/src/browser_report.rs @dreamference/agent
+/contracts/ragon-rs-automations/v1/browser-denial-result.json @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent

@@ -63,6 +63,18 @@ pub struct ChildTransport {
     rx: Receiver<Value>,
 }
 
+// Closing the channel on an oversized or malformed message makes the run fail closed.
+fn receive_messages(mut input: impl BufRead, tx: mpsc::SyncSender<Value>) {
+    const MAX_BYTES: u64 = 1024 * 1024;
+    loop {
+        let mut line = Vec::new();
+        let Ok(n) = std::io::Read::take(&mut input, MAX_BYTES + 1).read_until(b'\n', &mut line) else { break };
+        if n == 0 || n as u64 > MAX_BYTES { break; }
+        let Ok(message) = serde_json::from_slice(&line) else { break };
+        if tx.send(message).is_err() { break; }
+    }
+}
+
 impl ChildTransport {
     /// Starts `argv` with `env` added, in `cwd`, stdin and stdout piped; stderr goes to the caller's.
     pub fn spawn(
@@ -83,17 +95,8 @@ impl ChildTransport {
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                    if tx.send(v).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
+        let (tx, rx) = mpsc::sync_channel(8);
+        std::thread::spawn(move || receive_messages(BufReader::new(stdout), tx));
         Ok(ChildTransport { child, stdin, rx })
     }
 
@@ -185,7 +188,7 @@ impl<T: Transport> Client<T> {
     /// Sends a request and waits for its answer; other messages are queued for [`Client::next`].
     pub fn request(&mut self, method: &str, params: Value, wait: Duration) -> Result<Value, RpcError> {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id.checked_add(1).ok_or_else(|| RpcError::Io("request id limit reached".into()))?;
         self.transport
             .send(&json!({"id": id, "method": method, "params": params}))
             .map_err(|e| RpcError::Io(e.to_string()))?;
@@ -206,7 +209,7 @@ impl<T: Transport> Client<T> {
                         }
                         return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
                     }
-                    self.queue(msg);
+                    self.queue(msg)?;
                 }
             }
         }
@@ -215,7 +218,7 @@ impl<T: Transport> Client<T> {
     /// Sends a request and does not wait for the answer (`turn/interrupt`).
     pub fn fire(&mut self, method: &str, params: Value) -> Result<(), RpcError> {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id.checked_add(1).ok_or_else(|| RpcError::Io("request id limit reached".into()))?;
         self.transport
             .send(&json!({"id": id, "method": method, "params": params}))
             .map_err(|e| RpcError::Io(e.to_string()))
@@ -256,7 +259,7 @@ impl<T: Transport> Client<T> {
                 Recv::Closed => return Err(RpcError::Closed),
                 Recv::Timeout => return Err(RpcError::Timeout),
                 Recv::Msg(msg) => {
-                    self.queue(msg);
+                    self.queue(msg)?;
                     if let Some(m) = self.pending.pop_front() {
                         return Ok(m);
                     }
@@ -265,7 +268,11 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    fn queue(&mut self, msg: Value) {
+    fn queue(&mut self, msg: Value) -> Result<(), RpcError> {
+        if self.pending.len() >= 64 {
+            self.pending.clear();
+            return Err(RpcError::Io("pending notification limit reached".into()));
+        }
         let method = msg.get("method").and_then(Value::as_str).map(str::to_owned);
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         match (method, msg.get("id")) {
@@ -277,5 +284,20 @@ impl<T: Transport> Client<T> {
             (Some(method), None) => self.pending.push_back(Incoming::Notification { method, params }),
             _ => {}
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_chunked_line_closes_without_forwarding_even_a_valid_suffix() {
+        let payload = format!("{}{{}}\n{{}}\n", " ".repeat(1024 * 1024));
+        let input = BufReader::with_capacity(11, payload.as_bytes());
+        let (tx, rx) = mpsc::sync_channel(2);
+        receive_messages(input, tx);
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
     }
 }

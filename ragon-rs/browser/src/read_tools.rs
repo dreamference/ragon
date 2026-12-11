@@ -281,6 +281,10 @@ impl NavigationGate for ConfigNavigationGate {
     ) -> Result<(), ToolOutput> {
         use crate::downloads::{DOWNLOAD_NEEDS_APPROVAL, DownloadVerdict, evaluate};
         use crate::elicit::{ApprovalPrompt, Outcome};
+        // BR-2: no download in an unattended run, not even where `downloads = "allow"`.
+        if call.deny_if_unattended("download", target.frame_origin()) {
+            return Err(ToolOutput::error(DOWNLOAD_NEEDS_APPROVAL));
+        }
         if call.is_cancelled() || !call.is_turn_live() {
             return Err(ToolOutput::error(DOWNLOAD_NEEDS_APPROVAL));
         }
@@ -7963,6 +7967,7 @@ mod tests {
                 screen: true,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
+                unattended: false,
             },
             seams,
         ));
@@ -8031,6 +8036,7 @@ mod tests {
                     screen: true,
                     airgapped: *live.lock().unwrap(),
                     setting: crate::policy::BrowserSetting::User,
+                    unattended: false,
                 }
             },
             seams,
@@ -8078,6 +8084,7 @@ mod tests {
                 screen: false,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
+                unattended: false,
             },
             Seams {
                 attach: Box::new(|| panic!("a node never attaches")),
@@ -8111,5 +8118,45 @@ mod tests {
         assert!(!framed.contains(notice));
         let again = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
         assert_eq!(again.text, "opened", "the line comes once");
+    }
+}
+
+#[cfg(test)]
+mod unattended_tests {
+    use super::*;
+    use crate::mcp::run_unattended;
+
+    #[test]
+    fn a_download_the_policy_allows_is_still_refused_and_listed_in_an_unattended_run() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            "[browser_use.origins.\"http://127.0.0.1:8080\"]\ndownloads = \"allow\"\n",
+        )
+        .unwrap();
+        let gate = ConfigNavigationGate::new(home, dir.path().join("requirements.toml"));
+        let info = crate::downloads::DownloadInfo {
+            url: "http://127.0.0.1:8080/files/report.zip".to_owned(),
+            filename: "report.zip".to_owned(),
+            mime: None,
+            size: Some(10),
+        };
+        let target = crate::downloads::download_target(&info.url).unwrap();
+        let input = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_open", "arguments": {}}}).to_string() + "\n";
+        let refused = std::sync::atomic::AtomicBool::new(false);
+        let mut out = Vec::new();
+        run_unattended(input.as_bytes(), &mut out, |_, _, call| {
+            let verdict = gate.check_download(&target, &info, call);
+            refused.store(verdict.is_err(), std::sync::atomic::Ordering::SeqCst);
+            ToolOutput::ok("done")
+        })
+        .unwrap();
+        assert!(refused.load(std::sync::atomic::Ordering::SeqCst));
+        let reply: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let lines = reply["result"]["_meta"]["ragon/browserDenials"].as_array().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].as_str().unwrap().contains(&format!("download on {}", target.frame_origin())), "{lines:?}");
     }
 }

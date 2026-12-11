@@ -26,6 +26,7 @@ pub mod read_tools;
 pub mod scope;
 pub mod snapshot;
 pub mod tools;
+pub mod unattended;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod triggers;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
