@@ -898,3 +898,37 @@ def test_a_placement_file_that_is_there_but_unusable_refuses_every_attach(tmp_pa
     bearer, ticketed, secondary = run(go())
     assert status(bearer) == 503 and b"no_placement" in body(bearer)
     assert status(ticketed) == 503 and secondary == []
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_cached_attach_fallback_depends_on_when_the_primary_times_out(
+    tmp_path, monkeypatch, connected
+):
+    from unittest.mock import AsyncMock, Mock
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            gate = c.nodes["S"]["gate"]
+            reader = AsyncMock()
+            reader.read.side_effect = TimeoutError
+            writer = Mock()
+            writer.drain = AsyncMock()
+
+            async def connect(*args, **kwargs):
+                if not connected:
+                    raise TimeoutError
+                return reader, writer
+
+            # Establish the cached identity before simulating either transport failure.
+            headers = [(b"authorization", f"Bearer {ALICE}".encode())]
+            admitted = await gate.auth.check_credential(ALICE, headers)
+            assert admitted["user"] == USERS[ALICE]
+            monkeypatch.setattr(gate.placement, "open_connection", connect)
+            decided = await gate.decide_placement(
+                gate.placement.config(), admitted["user"], headers
+            )
+            assert decided.kind == (mgp.REFUSE if connected else mgp.LOCAL)
+            if connected:
+                writer.close.assert_called_once()
+
+    run(go())
