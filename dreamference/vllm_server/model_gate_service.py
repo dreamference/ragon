@@ -46,6 +46,7 @@ import os
 import re
 import sys
 import time
+import urllib.parse
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -97,6 +98,13 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     gate_placement = importlib.import_module("model_gate_placement")
 GatePlacement = gate_placement.GatePlacement
+# Cloud tasks as node jobs (§7.5): the store and the node-to-node routes, copied the same way.
+try:
+    gate_cloud = importlib.import_module("dreamference.vllm_server.model_gate_cloud")
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    gate_cloud = importlib.import_module("model_gate_cloud")
+GateCloud = gate_cloud.CloudTasks
 if TYPE_CHECKING:  # the names annotations use; the module itself is imported above
     from dreamference.vllm_server.model_gate_placement import Config, Decision, Target
 
@@ -125,6 +133,9 @@ REQUEST_LINE_PARTS: Final[int] = 3
 HTTP_CONTINUE: Final[int] = 100
 HTTP_SWITCHING_PROTOCOLS: Final[int] = 101
 HTTP_OK_FLOOR: Final[int] = 200
+HTTP_BAD_REQUEST: Final[int] = 400
+# The longest a node's or a client's cloud body may take to arrive.
+CLOUD_READ_TIMEOUT_S: Final[float] = 60.0
 HTTP_NOT_FOUND: Final[int] = 404
 IDS_TTL_S: Final[float] = 5.0
 
@@ -198,7 +209,8 @@ DROPPED_HEADERS: Final[tuple[bytes, ...]] = (
     NODE_ID_HEADER.lower().encode("ascii"),
 )
 # Replaced when the gate sends a body of its own, or the engine's key.
-FRAMING_HEADERS: Final[tuple[bytes, ...]] = (b"content-length", b"transfer-encoding")
+CONTENT_LENGTH_HEADER: Final[bytes] = b"content-length"
+FRAMING_HEADERS: Final[tuple[bytes, ...]] = (CONTENT_LENGTH_HEADER, b"transfer-encoding")
 AUTHORIZATION: Final[bytes] = b"authorization"
 # A generation request's body is read whole only while adapters are served; bounded.
 BODY_LIMIT: Final[int] = 64 << 20
@@ -316,6 +328,8 @@ class ModelGateService:
         self.plain_peers: set[str] = set()
         self.auth = GateAuth(state_dir, accounts)
         self.placement = GatePlacement(state_dir)
+        self.cloud = GateCloud(state_dir)
+        self.cloud_jobs: set[asyncio.Future[Any]] = set()
         self.ids: list[str] = []
         self.ids_at = 0.0
 
@@ -1101,6 +1115,8 @@ class ModelGateService:
             return True
         if await self.answer_placement_route(reader, writer, request, peer_address):
             return True
+        if await self.answer_cloud_route(reader, writer, request, peer_address):
+            return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -1843,7 +1859,7 @@ class ModelGateService:
             )
             return True
         if GateCompat.is_backend(path):
-            await self.respond_backend(writer, (method, path, head))
+            await self.respond_backend(reader, writer, (method, path, head))
             return True
         return False
 
@@ -1883,9 +1899,12 @@ class ModelGateService:
         await writer.drain()
 
     async def respond_backend(
-        self, writer: asyncio.StreamWriter, request: tuple[str, str, bytes]
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, bytes],
     ) -> None:
-        """Answers a `/backend-api/` request itself (the stubs and the 404 of specs/DREAMFERENCE_AUTH.md §5.9)."""
+        """Answers a `/backend-api/` request itself: the stubs, the cloud tasks, the 404 (AUTH §5.9)."""
         method, path, head = request
         parsed = self.parse_head(head)
         headers = parsed[2] if parsed else []
@@ -1893,6 +1912,9 @@ class ModelGateService:
         status, body = GateCompat.backend(path, bearer)
         route = path.split("?", 1)[0].rstrip("/")
         tail = route[len(gate_compat.BACKEND_PREFIX) :].strip("/")
+        if self.cloud.handles(tail):
+            await self.respond_cloud(reader, writer, (method, path, tail, headers))
+            return
         if tail == CLOUD_ENV_TAIL or tail.startswith(CLOUD_ENV_TAIL + "/"):
             status, body = HTTP_NOT_FOUND, GateCompat.error(f"Not found: {route}", "not_found")
         self.log(f"stub {method} {path} -> {status}")
@@ -1904,6 +1926,201 @@ class ModelGateService:
             self.origin_headers(headers),
             head_only=method == METHOD_HEAD,
         )
+
+    async def respond_cloud(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, str, list[tuple[bytes, bytes]]],
+    ) -> None:
+        """A cloud task or environment route, for the user the gate's own credential check names.
+
+        Only reached with `cloud.json` on. No bearer, an unverifiable one, or a request with no
+        user is refused (401, or the store's 404 for a user of `-`); a body is read by its
+        Content-Length only and capped, so a chunked or oversize create is a 400, never read.
+        """
+        method, path, tail, headers = request
+        bearer = self.auth.credential(headers)
+        outcome = (
+            self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
+            if bearer is None
+            else await self.auth.check_credential(bearer, headers)
+        )
+        if outcome["verdict"] != gate_auth.SERVE:
+            await self.respond(
+                writer,
+                int(outcome["status"]),
+                "Unauthorized",
+                outcome["body"],
+                [("WWW-Authenticate", gate_auth.BEARER_REALM)],
+            )
+            return
+        user = str(outcome["user"])
+        data = b""
+        if method == POST:
+            taken = await self.read_capped_body(reader, headers, gate_cloud.CREATE_BODY_LIMIT)
+            if taken is None:
+                status, document = GateCloud.bad("The body is missing, chunked or too large.")
+                await self.respond(writer, status, "Bad Request", document)
+                return
+            data = taken
+        query = dict(urllib.parse.parse_qsl(path.partition("?")[2]))
+        status, document = self.cloud.answer(user, method, tail, query, data)
+        self.log(f"cloud {method} /backend-api/{tail} user={user} -> {status}")
+        identifier = document.get("id") if isinstance(document, dict) else None
+        if method == POST and status == HTTP_OK_FLOOR and isinstance(identifier, str):
+            self.start_cloud_job(user, identifier)
+        await self.respond(
+            writer,
+            status,
+            "OK" if status == HTTP_OK_FLOOR else "Error",
+            document,  # type: ignore[arg-type]
+            self.origin_headers(headers),
+            head_only=method == METHOD_HEAD,
+        )
+
+    def start_cloud_job(self, user: str, identifier: str) -> None:
+        """Place the new task and hand it to a node, off the request (the answer does not wait)."""
+
+        async def run() -> None:
+            try:
+                await self.cloud.dispatch(user, identifier, self.cloud_place, self.cloud_launch)
+            except (OSError, ValueError) as error:
+                self.log(f"cloud dispatch of {identifier} failed: {type(error).__name__}")
+
+        future = asyncio.ensure_future(run())
+        self.cloud_jobs.add(future)
+        future.add_done_callback(self.cloud_jobs.discard)
+
+    async def cloud_place(self, user: str) -> str | None:
+        """A secondary that is up for a task; None when this gate is no primary or none can take it.
+
+        Never the primary itself: a job runs on a node the primary reports to by a signed call, and
+        a gate with no placement file has no node to give it (the task then ends as an error).
+        """
+        config = self.placement.config()
+        if not self.cloud.enabled() or config is None or config.role != gate_placement.PRIMARY:
+            return None
+        views = [view for view in await self.placement.views(config) if not view.primary]
+        chosen = gate_placement.Rule.choose(None, views)
+        return chosen.node_id if chosen is not None and chosen.up else None
+
+    async def cloud_launch(self, node: str, job: dict[str, Any]) -> bool:
+        """Hand a job to a secondary over the signed node channel; True only when it kept it."""
+        config = self.placement.config()
+        peer = config.peers.get(node) if config is not None else None
+        if (
+            not self.cloud.enabled()
+            or config is None
+            or config.role != gate_placement.PRIMARY
+            or peer is None
+        ):
+            return False
+        try:
+            status, document = await self.placement.call(
+                peer.target,
+                POST,
+                gate_cloud.JOB_PATH,
+                json.dumps(job).encode(),
+                (peer.key, config.node_id),
+                None,
+            )
+        except OSError:
+            return False
+        return (
+            status == HTTP_OK_FLOOR
+            and isinstance(document, dict)
+            and document.get("accepted") is True
+        )
+
+    async def read_capped_body(
+        self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]], limit: int
+    ) -> bytes | None:
+        """A body by Content-Length alone, at most `limit`; None for chunked, bad, or too large."""
+        lengths = [value for key, value in headers if key == CONTENT_LENGTH_HEADER]
+        if len(lengths) != 1 or any(key == gate_placement.CHUNKED_HEADER for key, _ in headers):
+            return None
+        raw = lengths[0]
+        digits = raw.lstrip(b"0") or b"0"
+        if not raw.isdigit() or len(digits) > len(str(limit)):
+            return None
+        size = int(digits)
+        if size > limit:
+            return None
+        try:
+            return await asyncio.wait_for(reader.readexactly(size), CLOUD_READ_TIMEOUT_S)
+        except (TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+            return None
+
+    async def answer_cloud_route(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        peer_address: str,
+    ) -> bool:
+        """`POST /ragon/v1/cloud/report` (the primary) and `POST /ragon/v1/cloud/job` (a secondary).
+
+        Node calls only: cloud on, the right role (a primary takes reports and never jobs, a
+        secondary takes jobs and never reports), TLS, and the caller's signature must hold (a
+        secondary accepts only its primary, the primary only its registered secondaries). Any
+        other state answers 404 as if the route did not exist.
+        """
+        method, path, headers = request
+        route = path.split("?", 1)[0]
+        if route not in (gate_cloud.REPORT_PATH, gate_cloud.JOB_PATH):
+            return False
+        reporting = route == gate_cloud.REPORT_PATH
+        config = self.placement.config()
+        role = gate_placement.PRIMARY if reporting else gate_placement.SECONDARY
+        if config is None or config.role != role or not self.cloud.enabled():
+            await self.respond(
+                writer,
+                NOT_FOUND,
+                "Not Found",
+                {"error": {"message": "Not found.", "code": "not_found"}},
+            )
+            return True
+        if method != POST:
+            await self.respond_empty(
+                writer, (METHOD_NOT_ALLOWED, "Method Not Allowed"), [("Allow", POST)]
+            )
+            return True
+        limit = gate_cloud.REPORT_BODY_LIMIT if reporting else gate_cloud.JOB_BODY_LIMIT
+        body = await self.read_capped_body(reader, headers, limit)
+        caller = (
+            self.placement.verify_call(config, (method, route, body), dict(headers))
+            if body is not None and writer.get_extra_info("ssl_object") is not None
+            else None
+        )
+        if body is None or caller is None:
+            self.log(f"cloud node call refused from {peer_address}")
+            await self.respond(
+                writer,
+                UNAUTHORIZED,
+                "Unauthorized",
+                gate_auth.INVALID_BODY,
+                [("WWW-Authenticate", gate_auth.BEARER_REALM)],
+            )
+            return True
+        if reporting:
+            status, document = self.cloud.report_call(caller, body)
+            await self.respond(
+                writer, status, "OK" if status == HTTP_OK_FLOOR else "Error", document
+            )
+            return True
+        try:
+            job = json.loads(body)
+        except (ValueError, RecursionError):
+            job = None
+        kept = self.cloud.spool(job)
+        await self.respond(
+            writer,
+            HTTP_OK_FLOOR if kept else HTTP_BAD_REQUEST,
+            "OK" if kept else "Bad Request",
+            {"accepted": kept},
+        )
+        return True
 
     @classmethod
     def is_account_route(cls, path: str) -> bool:

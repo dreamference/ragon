@@ -31,6 +31,7 @@ setup(
         "dreamference.admin": ["admin_actions.json", "units/*"],
         "dreamference.cli": ["code_index_pins/*"],
         "dreamference.swe_bench": ["image_digests/*"],
+        "dreamference.remote": ["task_image/*"],
     },
     # Floors for requests, sentence-transformers, sqlite-vec and Pillow are the first
     # releases without a published advisory (specs/DREAMFERENCE_RAGON_DEPENDENCY_AUDIT.md).

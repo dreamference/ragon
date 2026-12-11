@@ -18,6 +18,7 @@ Every refusal is closed:
 * sizes are capped (prompt, turns, diff) and over-size input is refused, not cut.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -27,10 +28,20 @@ import secrets
 import stat
 import time
 from collections.abc import Awaitable, Callable
+from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
-from dreamference.remote.cloud_task_rules import bounded_text
+
+def bounded_text(value: str, limit: int) -> bool:
+    """Whether text is valid UTF-8 within a byte budget (this module runs alone in the gate image)."""
+    if len(value) > limit:
+        return False
+    try:
+        return len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
 
 CLOUD_FILE: Final[str] = "cloud.json"
 STATE_FILE: Final[str] = "cloud-state.json"
@@ -74,6 +85,20 @@ URL_RE: Final[re.Pattern[str]] = re.compile(
     r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?$"
 )
 TAILS: Final[tuple[str, ...]] = ("wham/", "api/codex/")
+# The node-to-node routes (signed with the placement key, TLS only): a node reports a task to the
+# primary, and the primary hands a job to a secondary.
+REPORT_PATH: Final[str] = "/ragon/v1/cloud/report"
+JOB_PATH: Final[str] = "/ragon/v1/cloud/job"
+SPOOL_DIR: Final[str] = "cloud-jobs"
+SPOOL_MAX: Final[int] = 16
+CREATE_BODY_LIMIT: Final[int] = 256 * 1024
+JOB_BODY_LIMIT: Final[int] = 256 * 1024
+REPORT_BODY_LIMIT: Final[int] = 16 * 1024 * 1024
+SECRET_MIN: Final[int] = 20
+SECRET_MAX: Final[int] = 128
+JOB_KEYS: Final[frozenset[str]] = frozenset(
+    {"task_id", "repo_url", "branch", "setup_script", "prompt", "report_secret"}
+)
 
 Place = Callable[[str], Awaitable[str | None]]
 Launch = Callable[[str, dict[str, Any]], Awaitable[bool]]
@@ -332,7 +357,7 @@ class CloudTasks:
         ):
             return self.bad("Unknown environment or bad branch.")
         prompt = self.prompt_of(items)
-        if not prompt or not bounded_text(prompt, PROMPT_LIMIT):
+        if not prompt.strip() or not bounded_text(prompt, PROMPT_LIMIT):
             return self.bad("The prompt is missing or too long.")
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
         if (
@@ -573,7 +598,9 @@ class CloudTasks:
         if not (
             isinstance(node_id, str)
             and isinstance(secret, str)
-            and ID_RE.fullmatch(identifier or "")
+            and len(secret) <= SECRET_MAX
+            and isinstance(identifier, str)
+            and ID_RE.fullmatch(identifier)
         ):
             return self.not_found("report")
         try:
@@ -601,6 +628,82 @@ class CloudTasks:
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=self.clock())
         self.save(state)
         return HTTP_OK, {"ok": True}
+
+    def report_call(self, caller: str, body: bytes) -> tuple[int, dict[str, Any]]:
+        """A node's signed report call: `{"task_id", "secret", "report"}`; `caller` is verified."""
+        try:
+            document = json.loads(body)
+        except (ValueError, RecursionError):
+            return self.bad("The body is not JSON.")
+        if not isinstance(document, dict) or set(document) != {"task_id", "secret", "report"}:
+            return self.bad("Bad report call.")
+        return self.report(caller, document["task_id"], document["secret"], document["report"])
+
+    @classmethod
+    def job_ok(cls, job: object) -> bool:
+        """True for a well formed job document: exactly the six keys, every value checked."""
+        if not isinstance(job, dict) or set(job) != JOB_KEYS:
+            return False
+        secret, setup, prompt = job["report_secret"], job["setup_script"], job["prompt"]
+        branch = job["branch"]
+        return (
+            isinstance(job["task_id"], str)
+            and bool(ID_RE.fullmatch(job["task_id"]))
+            and repo_url_ok(job["repo_url"])
+            and isinstance(branch, str)
+            and bool(BRANCH_RE.fullmatch(branch))
+            and PARENT not in branch
+            and isinstance(prompt, str)
+            and bool(prompt)
+            and bounded_text(prompt, PROMPT_LIMIT)
+            and isinstance(setup, str)
+            and len(setup) <= SETUP_LIMIT
+            and isinstance(secret, str)
+            and SECRET_MIN <= len(secret) <= SECRET_MAX
+        )
+
+    def spool(self, job: object) -> bool:
+        """A secondary keeps a job the primary handed it, for the node's runner to pick up.
+
+        The job is one private file (0600) in a private folder of the gate's state; a task id that
+        is already there, a full spool, a folder that is not this user's own real directory, and a
+        malformed job all refuse (False), and nothing is written.
+        """
+        if not self.enabled() or not self.job_ok(job):
+            return False
+        assert isinstance(job, dict)
+        folder = self.state_dir / SPOOL_DIR
+        try:
+            import fcntl
+
+            folder.mkdir(mode=0o700, exist_ok=True)
+            directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            with contextlib.ExitStack() as stack:
+                stack.callback(os.close, directory)
+                info = os.fstat(directory)
+                if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                    return False
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                entries = stack.enter_context(os.scandir(directory))
+                if next(islice(entries, SPOOL_MAX - 1, SPOOL_MAX), None) is not None:
+                    return False
+                self._publish_job(directory, job)
+        except (ImportError, OSError):
+            return False
+        return True
+
+    @staticmethod
+    def _publish_job(directory: int, job: dict[str, Any]) -> None:
+        final = job["task_id"] + ".json"
+        temp = f".{secrets.token_hex(16)}.tmp"
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        fd = os.open(temp, flags, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(job, handle)
+            os.link(temp, final, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        finally:
+            os.unlink(temp, dir_fd=directory)
 
     @classmethod
     def check_report(

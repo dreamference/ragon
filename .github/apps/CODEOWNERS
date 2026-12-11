@@ -303,6 +303,7 @@
 /dreamference/vllm_server/network_retry_forever.py    @dreamference/nodes
 /dreamference/vllm_server/psi_guard_unit.py     @dreamference/models @dreamference/nodes
 /dreamference/remote/                            @dreamference/nodes @dreamference/security
+/dreamference/remote/cloud_task_reservation.py   @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_certificate_inventory.py @dreamference/security @dreamference/nodes @dreamference/models
 /tests/test_remote_certificate_inventory.py     @dreamference/security @dreamference/nodes @dreamference/models
 /ragon-rs/src/remote_join.rs                     @dreamference/nodes
