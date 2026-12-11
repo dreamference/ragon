@@ -25,9 +25,11 @@ use tower::ServiceExt;
 const NAME: &str = "node.example.org";
 const N1: &str = "11111111-1111-4111-8111-111111111111";
 const LAN_HOST: &str = "192.168.1.2:3100";
-const ANA: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.ana";
-const PUBLIC_COOKIE: &str = "__Host-pw=ok";
-const CY: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.cy";
+const ADMIN_TOKEN: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.admin";
+const PUBLIC_COOKIE: &str = "__Host-pw=admin";
+const MEMBER_COOKIE: &str = "__Host-pw=member";
+const STALE_COOKIE: &str = "__Host-pw=stale";
+const MEMBER_TOKEN: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.member";
 
 struct Scratch(PathBuf);
 
@@ -38,9 +40,8 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = PathBuf::from("/tmp").join(format!("lw-pw8-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::env::temp_dir().join(format!("pw8-{tag}-{}", auth::random_hex(16)));
+    std::fs::create_dir(&dir).unwrap();
     Scratch(dir)
 }
 
@@ -48,8 +49,18 @@ fn scratch(tag: &str) -> Scratch {
 struct PublicSession;
 
 impl PublicAuth for PublicSession {
-    fn signed_in(&self, headers: &axum::http::HeaderMap) -> bool {
-        headers.get_all(header::COOKIE).iter().any(|value| value.to_str().is_ok_and(|text| text.split(';').any(|part| part.trim() == PUBLIC_COOKIE)))
+    fn verified_session(&self, request: &axum::extract::Request) -> Option<public::VerifiedSession> {
+        let mut matches = request.headers().get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok())
+            .flat_map(|text| text.split(';').map(str::trim))
+            .filter_map(|part| match part {
+                PUBLIC_COOKIE => Some((part, ADMIN_TOKEN)),
+                MEMBER_COOKIE => Some((part, MEMBER_TOKEN)),
+                STALE_COOKIE => Some((part, "unknown.token")),
+                _ => None,
+            });
+        let (cookie, bearer) = matches.next()?;
+        if matches.next().is_some() { return None; }
+        public::VerifiedSession::new(&auth::sha256_hex(cookie), bearer)
     }
 }
 
@@ -83,7 +94,7 @@ struct Roles;
 
 impl Directory for Roles {
     fn role_of(&self, username: &str) -> Option<String> {
-        (username == "ana").then(|| "user".to_string())
+        (username == "operator").then(|| "user".to_string())
     }
 }
 
@@ -165,8 +176,8 @@ struct Env {
 async fn env(tag: &str, public_names: &[&str]) -> Env {
     let dir = scratch(tag);
     let mut users = HashMap::new();
-    users.insert(ANA.to_string(), json!({ "user_id": "u1", "username": "ana", "role": "admin" }));
-    users.insert(CY.to_string(), json!({ "user_id": "u3", "username": "cy", "role": "user" }));
+    users.insert(ADMIN_TOKEN.to_string(), json!({ "user_id": "u1", "username": "operator", "role": "admin" }));
+    users.insert(MEMBER_TOKEN.to_string(), json!({ "user_id": "u3", "username": "member", "role": "user" }));
     let config = Config {
         accounts_addr: accounts(users).await,
         public_names: public_names.iter().map(|name| name.to_string()).collect(),
@@ -209,24 +220,29 @@ struct Spec {
     public_cookie: Option<String>,
     body: Option<Value>,
     form: Option<&'static str>,
+    supplied_authorization: Option<&'static str>,
 }
 
 impl Spec {
     fn get(path: &str) -> Spec {
-        Spec { method: "GET", path: path.to_string(), token: None, cookie: None, public_cookie: None, body: None, form: None }
+        Spec { method: "GET", path: path.to_string(), token: None, cookie: None, public_cookie: None, body: None, form: None, supplied_authorization: None }
     }
     fn post(path: &str) -> Spec {
         Spec { method: "POST", ..Spec::get(path) }
     }
     fn admin(path: &str) -> Spec {
-        Spec { token: Some(ANA), public_cookie: Some(PUBLIC_COOKIE.to_string()), ..Spec::get(&format!("/api/admin/{path}")) }
+        Spec { token: Some(ADMIN_TOKEN), public_cookie: Some(PUBLIC_COOKIE.to_string()), ..Spec::get(&format!("/api/admin/{path}")) }
     }
     fn run(action: &str, inputs: Value, nonce: u32, token: &'static str) -> Spec {
         let body = json!({ "node": N1, "action": action, "inputs": inputs, "nonce": format!("00000000-0000-4000-8000-{nonce:012}") });
-        Spec { method: "POST", token: Some(token), public_cookie: Some(PUBLIC_COOKIE.to_string()), body: Some(body), ..Spec::get("/api/admin/run") }
+        Spec { method: "POST", token: Some(token), public_cookie: Some(Self::cookie_for(token).to_owned()), body: Some(body), ..Spec::get("/api/admin/run") }
+    }
+    fn cookie_for(token: &str) -> &'static str {
+        match token { ADMIN_TOKEN => PUBLIC_COOKIE, MEMBER_TOKEN => MEMBER_COOKIE, _ => STALE_COOKIE }
     }
     fn token(mut self, token: &'static str) -> Spec {
         self.token = Some(token);
+        self.public_cookie = Some(Self::cookie_for(token).to_owned());
         self
     }
     fn cookie(mut self, cookie: &str) -> Spec {
@@ -260,8 +276,11 @@ async fn send(env: &Env, side: Side, spec: &Spec) -> (StatusCode, String, axum::
     let mut builder = Request::builder().method(spec.method).uri(&spec.path).header(header::HOST, host);
     // The admin routes ask for the page's own `Origin` on every call, a GET included.
     builder = builder.header(header::ORIGIN, origin);
-    if let Some(token) = spec.token {
+    if side == Side::Lan && let Some(token) = spec.token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if side == Side::Public && let Some(value) = spec.supplied_authorization {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {value}"));
     }
     let cookie = if side == Side::Lan { spec.cookie.as_ref() } else { spec.public_cookie.as_ref() };
     if let Some(cookie) = cookie {
@@ -338,19 +357,19 @@ async fn an_admin_uses_the_admin_actions_alike_on_both_listeners() {
     assert_eq!(status, StatusCode::OK);
     assert!(json_of(&body)["actions"]["server.start"].is_object());
     // A read, and a change (an invite for a user needs no password): both run, on both.
-    assert_eq!(both(&env, &Spec::run("dashboard.summary", json!({}), 1, ANA)).await.0, StatusCode::OK);
-    assert_eq!(both(&env, &Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), 2, ANA)).await.0, StatusCode::OK);
+    assert_eq!(both(&env, &Spec::run("dashboard.summary", json!({}), 1, ADMIN_TOKEN)).await.0, StatusCode::OK);
+    assert_eq!(both(&env, &Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), 2, ADMIN_TOKEN)).await.0, StatusCode::OK);
     // Each ran once per listener, or neither side's runner was needed: the same count on both.
     let ran = runs(&env);
     assert!(ran >= 2 && ran % 2 == 0, "{ran}");
     assert_eq!(ran, 4, "the read and the change ran once on each listener");
     // Danger asks for the password on both, and nothing ran.
-    let (status, body) = both(&env, &Spec::run("node.disable", json!({}), 3, ANA)).await;
+    let (status, body) = both(&env, &Spec::run("node.disable", json!({}), 3, ADMIN_TOKEN)).await;
     assert_eq!((status, json_of(&body)["risk"].as_str()), (StatusCode::PRECONDITION_REQUIRED, Some("danger")));
     assert_eq!(runs(&env), ran);
     // With the password's token it runs on both.
     for (nonce, side) in [(4, Side::Lan), (5, Side::Public)] {
-        let spec = Spec::run("node.disable", json!({}), nonce, ANA).with_step_up();
+        let spec = Spec::run("node.disable", json!({}), nonce, ADMIN_TOKEN).with_step_up();
         let (status, body, _) = send(&env, side, &spec).await;
         assert_eq!(status, StatusCode::OK, "{side:?} {body}");
     }
@@ -363,11 +382,11 @@ async fn config_and_node_control_actions_reach_the_runner_from_the_public_listen
     // The settings page's write (the model's host, the sandbox mode, the approvals live here) and
     // a read of it, as the LAN page makes them; nothing is refused by reason of the listener.
     let settings = json!({ "section": "web", "settings": {} });
-    let read = Spec::run("settings.get", json!({ "section": "web" }), 1, ANA);
+    let read = Spec::run("settings.get", json!({ "section": "web" }), 1, ADMIN_TOKEN);
     let (lan_read, lan_body, _) = send(&env, Side::Lan, &read).await;
     let (public_read, public_body, _) = send(&env, Side::Public, &read).await;
     assert_eq!((lan_read, lan_body), (public_read, public_body));
-    let write = Spec::run("settings.set", settings, 2, ANA);
+    let write = Spec::run("settings.set", settings, 2, ADMIN_TOKEN);
     let (a, a_body, _) = send(&env, Side::Lan, &write).await;
     let (b, b_body, _) = send(&env, Side::Public, &write).await;
     assert_eq!((a, a_body), (b, b_body));
@@ -376,7 +395,7 @@ async fn config_and_node_control_actions_reach_the_runner_from_the_public_listen
 #[tokio::test]
 async fn a_risky_action_is_judged_by_the_lan_rule_on_the_public_listener() {
     let env = env("risky", &[NAME]).await;
-    let pair = |nonce| Spec::run("signal.pair-code", json!({ "user": "ana", "ttl": "1h" }), nonce, ANA);
+    let pair = |nonce| Spec::run("signal.pair-code", json!({ "user": "operator", "ttl": "1h" }), nonce, ADMIN_TOKEN);
     // Owner ruling Q114: nothing is added by coming from the internet. A risky action runs at once
     // on both; danger asks for the password on both (the admin case above).
     assert_eq!(both(&env, &pair(1)).await.0, StatusCode::OK);
@@ -387,19 +406,24 @@ async fn a_risky_action_is_judged_by_the_lan_rule_on_the_public_listener() {
 async fn a_non_admins_admin_request_gets_the_same_refusal_on_both_listeners() {
     let env = env("nonadmin", &[NAME]).await;
     for spec in [
-        Spec::admin("catalogue").token(CY),
-        Spec::admin("nodes").token(CY),
-        Spec::admin("no-such-thing").token(CY),
-        Spec::run("dashboard.summary", json!({}), 1, CY),
-        Spec::run("node.disable", json!({}), 2, CY).with_step_up(),
+        Spec::admin("catalogue").token(MEMBER_TOKEN),
+        Spec::admin("nodes").token(MEMBER_TOKEN),
+        Spec::admin("no-such-thing").token(MEMBER_TOKEN),
+        Spec::run("dashboard.summary", json!({}), 1, MEMBER_TOKEN),
+        Spec::run("node.disable", json!({}), 2, MEMBER_TOKEN).with_step_up(),
     ] {
         let (status, body) = both(&env, &spec).await;
         assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "Not found.\n"), "{}", spec.path);
     }
-    // No token, a token the accounts service does not know, and a cookie are not admin credentials.
+    let mut member = Spec::run("dashboard.summary", json!({}), 88, MEMBER_TOKEN);
+    member.supplied_authorization = Some(ADMIN_TOKEN);
+    assert_eq!(send(&env, Side::Public, &member).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(both(&env, &Spec::admin("catalogue").token("unknown.token")).await.0, StatusCode::NOT_FOUND);
     let owner = owner_cookie(&env).await;
-    for spec in [Spec::admin("catalogue").token("unknown.token"), Spec { token: None, ..Spec::admin("catalogue") }, Spec { token: None, ..Spec::admin("catalogue") }.cookie(&owner)] {
-        assert_eq!(both(&env, &spec).await.0, StatusCode::NOT_FOUND);
+    for cookie in [owner.as_str(), ""] {
+        let spec = Spec { token: None, cookie: Some(cookie.into()), public_cookie: Some(cookie.into()), ..Spec::admin("catalogue") };
+        assert_eq!(send(&env, Side::Lan, &spec).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(send(&env, Side::Public, &spec).await.0, StatusCode::UNAUTHORIZED);
     }
     assert_eq!(runs(&env), 0);
 }
