@@ -28,22 +28,22 @@ use tokio_rustls::TlsConnector;
 const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
 const BOT: &str = "bot-1";
 
-/// The chat folder (`.0`) inside a fake home (`.1`), which goes with it.
-struct Scratch(PathBuf, PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.1);
-    }
-}
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
+/// The chat folder (`.0`) inside a fake home (`.1`), a private scratch folder: created exclusively
+/// with a random name by `tempfile` (mode set to 0700 at once) and removed with it on drop; no
+/// predictable path is created or deleted.
+struct Scratch(PathBuf, PathBuf, #[allow(dead_code)] tempfile::TempDir);
 
 fn scratch() -> Scratch {
-    let home = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-    let _ = std::fs::remove_dir_all(&home);
+    let held = tempfile::Builder::new().prefix("ragon-chat-kakao-").tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(held.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let home = held.path().to_path_buf();
     let dir = home.join(".ragon").join("chat");
     std::fs::create_dir_all(&dir).unwrap();
-    Scratch(dir, home)
+    Scratch(dir, home, held)
 }
 
 // -- the stand-in callback receiver -----------------------------------------------------------
@@ -1118,4 +1118,23 @@ fn linked_pairing_directory_cannot_receive_codes_or_be_cleared() {
     assert!(kakao::withdraw_pairing_codes(&dir.0).is_err());
     assert_eq!(std::fs::read_dir(marker.parent().unwrap()).unwrap().count(), 1);
     assert_eq!(std::fs::read(marker).unwrap(), b"keep");
+}
+
+#[test]
+fn scratch_folders_are_exclusive_private_and_never_predictable() {
+    let planted = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-0", std::process::id()));
+    let _ = std::fs::remove_dir_all(&planted);
+    std::fs::create_dir(&planted).unwrap();
+    std::fs::write(planted.join("keep"), "x").unwrap();
+    let (a, b) = (scratch(), scratch());
+    assert_ne!(a.0, b.0, "two scratch folders never share a path");
+    assert_ne!(a.0, planted, "the folder is not the old predictable name");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&a.1).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    drop((a, b));
+    assert!(planted.join("keep").exists(), "a planted folder is never deleted");
+    std::fs::remove_dir_all(&planted).unwrap();
 }

@@ -1107,9 +1107,8 @@ mod tests {
 
     #[test]
     fn the_config_is_private_and_off_unless_complete() {
-        let dir = std::env::temp_dir().join(format!("ragon-kakao-config-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let held = tempfile::Builder::new().prefix("ragon-kakao-config-").tempdir().unwrap();
+        let dir = held.path().to_path_buf();
         assert_eq!(KakaoConfig::load(&dir), None);
         let mut config = KakaoConfig::new("bot1");
         config.users.insert("u1".into());
@@ -1127,6 +1126,5 @@ mod tests {
         }
         std::fs::write(KakaoConfig::path(&dir), r#"{"enabled":true,"bot_id":"b","consented":1,"users":["ok","bad:key","a/b"]}"#).unwrap();
         assert_eq!(KakaoConfig::load(&dir).unwrap().users.into_iter().collect::<Vec<_>>(), ["ok"]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

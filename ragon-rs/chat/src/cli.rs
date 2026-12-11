@@ -1149,11 +1149,43 @@ mod tests {
         assert!(!is_bridge_command(&words(&["kakao", "users"])));
     }
 
-    fn kakao_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-kakao-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A private test folder: `tempfile` creates it exclusively under a random name (mode set to
+    /// 0700 at once) and removes exactly that folder on drop.
+    struct KakaoDir(tempfile::TempDir);
+    impl std::ops::Deref for KakaoDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    fn kakao_dir(tag: &str) -> KakaoDir {
+        let held = tempfile::Builder::new().prefix(&format!("ragon-chat-cli-kakao-{tag}-")).tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(held.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        KakaoDir(held)
+    }
+
+    #[test]
+    fn kakao_test_folders_are_exclusive_private_and_never_predictable() {
+        let planted = std::env::temp_dir().join(format!("ragon-chat-cli-kakao-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&planted);
+        std::fs::create_dir(&planted).unwrap();
+        std::fs::write(planted.join("keep"), "x").unwrap();
+        let (a, b) = (kakao_dir("planted"), kakao_dir("planted"));
+        assert_ne!(*a, *b, "two folders never share a path");
+        assert_ne!(*a, *planted, "not the old predictable name");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&*a).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        drop((a, b));
+        assert!(planted.join("keep").exists(), "a planted folder is never deleted");
+        std::fs::remove_dir_all(&planted).unwrap();
     }
 
     const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
@@ -1176,7 +1208,6 @@ mod tests {
         assert_ne!(kakao_off(&dir), 0, "the config could not be removed");
         std::fs::remove_dir(config).unwrap();
         assert_eq!(kakao_off(&dir), 0, "missing files are already gone");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn run_kakao_setup(dir: &Path, hooks: bool, host: Option<&str>, lang: Lang, answers: &[&str]) -> (i32, String, String, usize) {
