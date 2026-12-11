@@ -170,3 +170,27 @@ def test_the_http_routes_need_the_secret_and_refuse_a_browser_and_a_big_file(ser
     assert not sent
     status, answer = _post(port, "/gmail/send", {**meta, "X-Ragon-Gmail-Token": "s3"})
     assert status == 200 and answer["sent"] is True and len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "ordinary@site.example\n",
+        "first@second@site.example",
+        "first.last@site.example\r\nBcc: other@site.example",
+        "first..last@site.example",
+        "first\x00name@site.example",
+        "name@-bad.example",
+        "a" * 65 + "@site.example",
+        "name@" + "a" * 64 + ".example",
+        "a@" + ".".join(["b" * 63] * 4),
+    ],
+)
+def test_malformed_mailbox_refuses_the_whole_send_before_construction(monkeypatch, address):
+    sent = connect(monkeypatch, [GMAIL_SCOPE])
+    message = Mock(side_effect=AssertionError("constructed a message for invalid recipients"))
+    monkeypatch.setattr("dreamference.chat.gmail_search_service.EmailMessage", message)
+    result = GmailSearchService.send_file({**MAIL, "to": ["valid@site.example", address]}, b"%PDF")
+    assert "plain email addresses" in result["error"]
+    message.assert_not_called()
+    assert not sent
