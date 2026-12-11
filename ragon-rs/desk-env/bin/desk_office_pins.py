@@ -8,6 +8,7 @@ OFFICE_PINS = {
     "version": None,
     "license": "MPL-2.0",
     "approx_size_mb": 300,
+    "max_bytes": 512 * 1024 * 1024,
     "source": "download.documentfoundation.org",
     "targets": {
         "aarch64-apple-darwin": {"kind": "dmg", "url": None, "sha256": None},

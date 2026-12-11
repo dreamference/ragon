@@ -1,8 +1,10 @@
 """Find, and install on first use with consent, the office suite on macOS and Windows."""
 
+import ctypes
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -52,6 +54,38 @@ def candidates(root: Path, platform: str, env: dict[str, str], home: Path | None
     return found
 
 
+def _copy_bounded(source, dest: Path, limit: int) -> None:
+    with dest.open("xb") as output:
+        remaining = limit
+        while block := source.read(min(1 << 20, remaining + 1)):
+            if len(block) > remaining:
+                raise ValueError("The installer exceeds its pinned size limit.")
+            output.write(block)
+            remaining -= len(block)
+
+
+def _download(url: str, dest: Path, limit: int) -> None:
+    import urllib.request
+
+    if not url.startswith("https://"):
+        raise ValueError("The installer address must be https.")
+    with urllib.request.urlopen(url, timeout=30) as response:
+        if not response.geturl().startswith("https://"):
+            raise ValueError("The installer address must be https.")
+        _copy_bounded(response, dest, limit)
+
+
+def _stage_local(source: Path, dest: Path, limit: int) -> None:
+    before = source.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+        raise ValueError("The installer must be a regular file within the size limit.")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(source, flags), "rb") as stream:
+        if not os.path.samestat(before, os.fstat(stream.fileno())):
+            raise ValueError("The installer was replaced.")
+        _copy_bounded(stream, dest, limit)
+
+
 def sha256_of(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -91,15 +125,22 @@ def install(
         print(DECLINED, file=out)
         return 2
     with tempfile.TemporaryDirectory(prefix="ragon-office-setup-") as scratch:
-        file = installer
-        if file is None:
-            if fetch is None:
-                print("No downloader is available.", file=out)
-                return 1
-            file = Path(scratch) / f"installer.{entry['kind']}"
-            fetch(entry["url"], file)
-        if not file.is_file() or sha256_of(file) != expected:
-            print("The installer does not match its pinned checksum; nothing was installed.", file=out)
+        file = Path(scratch) / f"installer.{entry['kind']}"
+        limit = pins.get("max_bytes")
+        if type(limit) is not int or limit <= 0:
+            print("No installer size limit is pinned.", file=out)
+            return 1
+        try:
+            if installer is not None:
+                _stage_local(installer, file, limit)
+            elif fetch is None:
+                _download(entry["url"], file, limit)
+            else:
+                fetch(entry["url"], file)
+            if not stat.S_ISREG(file.lstat().st_mode) or file.stat().st_size > limit or sha256_of(file) != expected:
+                raise ValueError("The installer does not match its pinned checksum or size.")
+        except (OSError, ValueError) as error:
+            print(f"{error} Nothing was installed.", file=out)
             return 1
         if entry["kind"] == "dmg":
             return _install_dmg(file, home, Path(scratch), run, out)
@@ -119,15 +160,34 @@ def _install_dmg(file: Path, home: Path, scratch: Path, run, out) -> int:
             return 1
         target_dir = home / "Applications"
         target_dir.mkdir(parents=True, exist_ok=True)
-        staged = target_dir / ".LibreOffice.app.ragon-new"
-        shutil.rmtree(staged, ignore_errors=True)
-        shutil.copytree(app, staged, symlinks=True)
-        final = target_dir / "LibreOffice.app"
-        shutil.rmtree(final, ignore_errors=True)
-        os.replace(staged, final)
+        with tempfile.TemporaryDirectory(prefix=".ragon-office-", dir=target_dir) as staging:
+            staged = Path(staging) / "LibreOffice.app"
+            shutil.copytree(app, staged, symlinks=True)
+            final = target_dir / "LibreOffice.app"
+            if final.is_symlink():
+                raise OSError("The installed application is a symbolic link.")
+            if final.exists():
+                _swap_apps(staged, final)
+            else:
+                os.rename(staged, final)
+    except OSError as error:
+        print(f"Could not install LibreOffice: {error}", file=out)
+        return 1
     finally:
         run(["hdiutil", "detach", str(mount), "-force"])
     return 0
+
+
+def _swap_apps(staged: Path, installed: Path) -> None:
+    """Atomically exchange two directories on macOS, leaving both intact on failure."""
+    swap = getattr(ctypes.CDLL(None, use_errno=True), "renamex_np", None)
+    if swap is None:
+        raise OSError("Atomic application replacement is unavailable.")
+    swap.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    swap.restype = ctypes.c_int
+    if swap(os.fsencode(staged), os.fsencode(installed), 0x00000002):  # RENAME_SWAP
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
 
 
 def _install_msi(file: Path, env: dict[str, str], run, out) -> int:
