@@ -1,0 +1,373 @@
+//! The phone page (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §8, RS-3; tests for RS7). No real
+//! network beyond loopback, no real `ragon`, no real app-server, no relay box and no overlay: the
+//! three routes are made by the request's `Host` and forwarding headers, the app-server is a
+//! stand-in on a scratch Unix socket, and the primary is a stand-in on an ephemeral loopback port.
+
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::Request;
+use axum::http::StatusCode;
+use axum::http::header;
+use futures::SinkExt;
+use futures::StreamExt;
+use ragon_web_server::app_server::Launch;
+use ragon_web_server::auth;
+use ragon_web_server::phone;
+use ragon_web_server::server;
+use ragon_web_server::server::Config;
+use ragon_web_server::server::Server;
+use serde_json::Value;
+use serde_json::json;
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
+use tokio_tungstenite::tungstenite::Message;
+use tower::ServiceExt;
+
+const LAN: &str = "lan-box.test:3100";
+const OVERLAY: &str = "ragon-0001.netbird.selfhosted:3100";
+const INTERNET: &str = "home.example.org:3100";
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(tag: &str) -> Scratch {
+    let dir = std::env::temp_dir().join(format!("phone-{tag}-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir(&dir).unwrap();
+    Scratch(dir)
+}
+
+fn config(dir: &Path, port: u16) -> Config {
+    let codex_home = dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    Config {
+        codex_home,
+        socket: dir.join("run").join("s.sock"),
+        launch: Launch { ragon: PathBuf::from("/bin/true"), env: Vec::new(), log: state_dir.join("app-server.log") },
+        images_dir: dir.join("images"),
+        speech_addr: "127.0.0.1:9".to_string(),
+        accounts_addr: "127.0.0.1:9".to_string(),
+        user_config: Some(dir.join("user/config.toml")),
+        forge_url: None,
+        phone_admin: None,
+        monitor: None,
+        monitor_store: None,
+        accounts_url: None,
+        state_dir,
+        port,
+        // The names this node answers to: the LAN address, the overlay name and the relay box's name.
+        lan_names: vec!["lan-box.test".to_string(), "ragon-0001.netbird.selfhosted".to_string(), "home.example.org".to_string()],
+        public_names: Vec::new(),
+    }
+}
+
+/// A request by one of the three routes: the relay box adds forwarding headers, the others do not.
+fn by(route: &str, method: &str, uri: &str, cookie: Option<&str>, body: Body) -> Request<Body> {
+    let (host, port) = match route {
+        "lan" => (LAN.to_string(), 3100),
+        "overlay" => (OVERLAY.to_string(), 3100),
+        _ => (INTERNET.to_string(), 3100),
+    };
+    let mut builder = Request::builder().method(method).uri(uri).header(header::HOST, host);
+    if route == "internet" {
+        builder = builder.header("x-forwarded-for", "203.0.113.9");
+    }
+    if method != "GET" {
+        builder = builder.header(header::ORIGIN, format!("http://{}", if route == "lan" { LAN } else if route == "overlay" { OVERLAY } else { INTERNET }));
+        let _ = port;
+    }
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    builder.header(header::CONTENT_TYPE, "application/json").body(body).unwrap()
+}
+
+async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, String) {
+    let response = server::router(server.clone()).oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+async fn sign_in(server: &Arc<Server>) -> String {
+    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
+    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, format!("127.0.0.1:{}", server.config.port));
+    let response = server::router(server.clone()).oneshot(login.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
+}
+
+const ROUTES: [&str; 3] = ["lan", "overlay", "internet"];
+
+#[tokio::test]
+async fn a_request_without_sign_in_is_refused_on_each_route_and_nothing_is_served() {
+    let scratch = scratch("unauth");
+    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    // Even with the internet route switched on, and a forged credential.
+    std::fs::write(server.config.state_dir.join(phone::INTERNET_MARKER), "").unwrap();
+    for route in ROUTES {
+        for (method, uri) in [("GET", "/phone"), ("GET", "/phone.js"), ("GET", "/api/phone/route"), ("POST", "/api/phone/cloud-task"), ("GET", "/ws")] {
+            for cookie in [None, Some("ragon_session=forged"), Some("ragon_device=forged")] {
+                let (status, body) = call(&server, by(route, method, uri, cookie, Body::from("{}"))).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{route} {method} {uri} {cookie:?}");
+                assert!(!body.contains("Cloud task") && !body.contains("sessions()"), "{route} {uri} leaked the page");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_page_is_served_on_the_lan_and_the_overlay_and_the_internet_only_when_switched_on() {
+    let scratch = scratch("routes");
+    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    let cookie = sign_in(&server).await;
+    for (route, want) in [("lan", "lan"), ("overlay", "overlay")] {
+        let (status, page) = call(&server, by(route, "GET", "/phone", Some(&cookie), Body::empty())).await;
+        assert_eq!(status, StatusCode::OK, "{route}");
+        assert!(page.contains("/phone.js") && page.contains("Cloud task"));
+        let (status, body) = call(&server, by(route, "GET", "/api/phone/route", Some(&cookie), Body::empty())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["route"], want);
+        let (status, script) = call(&server, by(route, "GET", "/phone.js", Some(&cookie), Body::empty())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(script.contains("thread/resume") && script.contains("requestApproval") && script.contains("/api/phone/cloud-task"));
+    }
+    // Signed in but the internet route is off: refused, the page is not sent.
+    for uri in ["/phone", "/phone.js", "/api/phone/route"] {
+        let (status, body) = call(&server, by("internet", "GET", uri, Some(&cookie), Body::empty())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert!(!body.contains("<script"));
+    }
+    let (status, _) = call(&server, by("internet", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from("{}"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Switched on, a signed-in request is served and told its route; an unsigned one still is not.
+    std::fs::write(server.config.state_dir.join(phone::INTERNET_MARKER), "").unwrap();
+    let (status, body) = call(&server, by("internet", "GET", "/api/phone/route", Some(&cookie), Body::empty())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["route"], "internet");
+    let (status, _) = call(&server, by("internet", "GET", "/phone", None, Body::empty())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A client on the LAN cannot pose as the overlay or the LAN by a header: forwarded is internet.
+    let (status, _) = call(&server, {
+        let mut request = by("lan", "GET", "/phone", Some(&cookie), Body::empty());
+        request.headers_mut().insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        std::fs::remove_file(server.config.state_dir.join(phone::INTERNET_MARKER)).unwrap();
+        request
+    })
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// A stand-in primary on loopback: answers one create call, keeping what it received.
+async fn fake_primary() -> (String, tokio::sync::oneshot::Receiver<String>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (kept, received) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut seen = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut buffer).await.unwrap();
+            seen.extend_from_slice(&buffer[..n]);
+            let text = String::from_utf8_lossy(&seen).into_owned();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                if body.len() >= length {
+                    break;
+                }
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        let answer = r#"{"task":{"id":"task_1"}}"#;
+        stream
+            .write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
+            .await
+            .unwrap();
+        let _ = kept.send(String::from_utf8_lossy(&seen).into_owned());
+    });
+    (address, received)
+}
+
+#[tokio::test]
+async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential() {
+    let scratch = scratch("cloud");
+    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    let cookie = sign_in(&server).await;
+    let task = |body: Value| Body::from(body.to_string());
+    let good = json!({ "environment_id": "env-1", "prompt": "fix the build", "branch": "main", "extra": "dropped" });
+    // No primary set: a sentence, nothing sent.
+    let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(good.clone()))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    // A primary that is not on loopback is not used.
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), "primary.example.org:8000").unwrap();
+    let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(good.clone()))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (address, received) = fake_primary().await;
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
+    let chunks = futures::stream::iter([
+        Ok::<_, std::io::Error>(vec![b' '; phone::PROMPT_MAX]),
+        Ok(vec![b' '; 1025]),
+    ]);
+    let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from_stream(chunks))).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" })] {
+        let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(bad))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, answer) = call(&server, by("overlay", "POST", "/api/phone/cloud-task", Some(&cookie), task(good))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["task"]["id"], "task_1");
+    let seen = received.await.unwrap();
+    assert!(seen.starts_with("POST /backend-api/wham/tasks "), "{seen}");
+    assert!(!seen.to_ascii_lowercase().contains("cookie") && !seen.contains(&cookie), "the page's credential was passed on");
+    let body: Value = serde_json::from_str(seen.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["new_task"]["environment_id"], "env-1");
+    assert_eq!(body["input_items"][0]["content"][0]["text"], "fix the build");
+    assert!(!seen.contains("dropped"));
+}
+
+#[tokio::test]
+async fn a_watch_device_may_open_the_page_and_start_no_task() {
+    let scratch = scratch("watch");
+    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    let (_, secret) = auth::add_device(&server.config.state_dir, "viewer").unwrap();
+    auth::set_scope(&server.config.state_dir, "viewer", auth::Scope::Watch).unwrap();
+    let cookie = format!("{}={secret}", auth::DEVICE_COOKIE);
+    let (status, _) = call(&server, by("lan", "GET", "/phone", Some(&cookie), Body::empty())).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from("{}"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+trait OriginRequest {
+    fn with_origin(self, port: u16) -> tokio_tungstenite::tungstenite::handshake::client::Request;
+}
+
+impl OriginRequest for String {
+    fn with_origin(self, port: u16) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = self.into_client_request().unwrap();
+        request.headers_mut().insert(header::ORIGIN, format!("http://127.0.0.1:{port}").parse().unwrap());
+        request
+    }
+}
+
+type Frames = tokio::sync::mpsc::UnboundedReceiver<(Value, tokio::sync::mpsc::UnboundedSender<Value>)>;
+
+async fn fake_app_server(socket: &Path) -> Frames {
+    let listener = ragon_web_server::app_server::TestListener::bind(socket).unwrap();
+    let (frames, received) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok(stream) = listener.accept().await {
+            let frames = frames.clone();
+            tokio::spawn(async move {
+                let websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let (mut sink, mut stream) = websocket.split();
+                let (reply, mut replies) = tokio::sync::mpsc::unbounded_channel::<Value>();
+                tokio::spawn(async move {
+                    while let Some(value) = replies.recv().await {
+                        if sink.send(Message::Text(value.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                while let Some(Ok(Message::Text(text))) = stream.next().await {
+                    let _ = frames.send((serde_json::from_str::<Value>(text.as_str()).unwrap(), reply.clone()));
+                }
+            });
+        }
+    });
+    received
+}
+
+async fn next(frames: &mut Frames) -> (Value, tokio::sync::mpsc::UnboundedSender<Value>) {
+    tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.unwrap().unwrap()
+}
+
+/// The page's own frames, over the relay every tab uses, against a stand-in app-server: it lists
+/// sessions, attaches to one and answers an approval. The messages are the ones `phone.js` sends.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn the_page_lists_attaches_and_answers_an_approval_through_the_relay() {
+    let scratch = scratch("ws");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.0, port);
+    let mut app = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    // The page's script names exactly the messages this test sends.
+    let script = phone::PHONE_JS;
+    for needle in ["work/start", "work/send", "thread/list", "thread/resume", "work://message", "item/commandExecution/requestApproval"] {
+        assert!(script.contains(needle), "{needle}");
+    }
+    // No credential: the upgrade is refused.
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    assert!(tokio_tungstenite::client_async(format!("ws://127.0.0.1:{port}/ws").with_origin(port), tcp).await.is_err());
+
+    let cookie = sign_in(&server).await;
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (mut sink, mut stream) = websocket.split();
+    let mut calls = 0u64;
+    let mut frame_call = |message: Value| {
+        calls += 1;
+        (calls, Message::Text(json!({ "call": calls, "message": message }).to_string().into()))
+    };
+    async fn answer(stream: &mut futures::stream::SplitStream<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>>, call: u64) -> Value {
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(10), stream.next()).await.unwrap().unwrap().unwrap();
+            let value: Value = serde_json::from_str(frame.into_text().unwrap().as_str()).unwrap();
+            if value.get("answer") == Some(&json!(call)) {
+                return value;
+            }
+        }
+    }
+    let (n, frame) = frame_call(json!({ "type": "work/start" }));
+    sink.send(frame).await.unwrap();
+    assert!(answer(&mut stream, n).await.get("error").is_none());
+    let (n, frame) = frame_call(json!({ "type": "work/send", "message": { "id": 1, "method": "thread/list", "params": { "limit": 30 } } }));
+    sink.send(frame).await.unwrap();
+    assert!(answer(&mut stream, n).await.get("error").is_none());
+    let (listed, _) = next(&mut app).await;
+    assert_eq!(listed["method"], "thread/list");
+    let (n, frame) = frame_call(json!({ "type": "work/send", "message": { "id": 2, "method": "thread/resume", "params": { "threadId": "t1" } } }));
+    sink.send(frame).await.unwrap();
+    assert!(answer(&mut stream, n).await.get("error").is_none());
+    let (resumed, reply) = next(&mut app).await;
+    assert_eq!(resumed["method"], "thread/resume");
+    // The host asks for an approval; the page gets it and answers it.
+    reply.send(json!({ "id": "ap-1", "method": "item/commandExecution/requestApproval", "params": { "command": "rm -rf build" } })).unwrap();
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), stream.next()).await.unwrap().unwrap().unwrap();
+        let value: Value = serde_json::from_str(frame.into_text().unwrap().as_str()).unwrap();
+        if value.pointer("/event/payload/method") == Some(&json!("item/commandExecution/requestApproval")) {
+            assert_eq!(value["event"]["payload"]["id"], "ap-1");
+            break;
+        }
+    }
+    let (n, frame) = frame_call(json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "accept" } } }));
+    sink.send(frame).await.unwrap();
+    assert!(answer(&mut stream, n).await.get("error").is_none());
+    let (decided, _) = next(&mut app).await;
+    assert_eq!(decided["id"], "ap-1");
+    assert_eq!(decided["result"]["decision"], "accept");
+    let _ = stop.send(());
+    let _ = serving.await;
+}

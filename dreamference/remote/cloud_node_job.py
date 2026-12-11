@@ -1,0 +1,156 @@
+"""The node side of a cloud task (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §7.5 and RS-1).
+
+A node that takes a job clones the environment's repository into a fresh worktree, runs the setup
+script and the prompt with `ragon exec`, collects the diff, reports it to the primary and removes
+everything it made.
+
+RS-1 (isolation): two tasks never share a worktree, a home directory or a network namespace. Each
+task gets its own folder under the node's jobs root (made with `mkdir`, never reused, mode 0700), its
+own `home`, and its own network namespace name. On Linux the commands run in a fresh container
+(`podman run --rm`, nothing of the node mounted but the task's two folders); on macOS and Windows
+they run in the node's own sandbox, with the same folders and the same scrubbed environment.
+
+The processes and the namespace are behind seams (`Runner`, the namespace callables) so the flow runs
+against stand-ins in tests. Fail closed: a malformed job, a path that escapes the root, an id in use
+or a failing step ends the job as failed and still cleans up; nothing falls back to running on the
+node's own folders.
+"""
+
+from collections.abc import Callable
+from typing import Any, Final
+
+from dreamference.remote.cloud_task_isolation import Isolation
+from dreamference.remote.cloud_task_outcome import Outcome
+from dreamference.remote.cloud_task_result import Result
+from dreamference.remote.cloud_task_rules import (
+    BRANCH_RE,
+    DIFF_LIMIT,
+    GIT_SAFE,
+    ID_RE,
+    PARENT,
+    PROMPT_LIMIT,
+    SETUP_LIMIT,
+    STEP_TIMEOUT_S,
+    TURN_LIMIT,
+    repo_url_ok,
+)
+from dreamference.remote.cloud_task_sandbox import Sandbox
+from dreamference.remote.cloud_task_space import Space
+
+Runner = Callable[..., Result]  # (argv, *, cwd, env, stdin, timeout) -> Result
+
+
+class NodeJob:
+    """Runs one job document to its report."""
+
+    def __init__(self, isolation: Isolation, sandbox: Sandbox, runner: Runner) -> None:
+        """Set up with the node's isolation, sandbox and process runner."""
+        self.isolation = isolation
+        self.sandbox = sandbox
+        self.runner = runner
+
+    @classmethod
+    def valid(cls, job: object) -> str | None:  # noqa: PLR0911
+        """None when the job is well formed; otherwise the reason it is refused."""
+        if not isinstance(job, dict):
+            return "The job is not a document."
+        if not isinstance(job.get("task_id"), str) or not ID_RE.match(job["task_id"]):
+            return "Bad task id."
+        if not repo_url_ok(job.get("repo_url")):
+            return "The repository URL is not allowed."
+        branch = job.get("branch")
+        if not isinstance(branch, str) or not BRANCH_RE.match(branch) or PARENT in branch:
+            return "Bad branch."
+        prompt, setup = job.get("prompt"), job.get("setup_script", "")
+        if not isinstance(prompt, str) or not prompt or len(prompt) > PROMPT_LIMIT:
+            return "Bad prompt."
+        if not isinstance(setup, str) or len(setup) > SETUP_LIMIT:
+            return "Bad setup script."
+        return None
+
+    def step(
+        self, space: Space, command: list[str], stdin: str = "", *, sandboxed: bool = True
+    ) -> Result:
+        """Run one command with the scrubbed environment; a crash of the runner is a failed step."""
+        try:
+            # Wrapping is inside the try: a platform with no sandbox fails the step, it never runs bare.
+            argv = self.sandbox.wrap(space, command) if sandboxed else command
+            return self.runner(
+                argv,
+                cwd=str(space.work),
+                env=self.sandbox.environment(space),
+                stdin=stdin,
+                timeout=STEP_TIMEOUT_S,
+            )
+        except Exception as error:  # noqa: BLE001
+            return Result(1, "", f"{type(error).__name__}")
+
+    def run(self, job: object, send: Callable[[dict[str, Any]], bool]) -> Outcome:
+        """Run the job and `send` the report; the space is always removed.
+
+        Args:
+            job: The job document the primary handed over.
+            send: Delivers the report document to the primary; True when it accepted it.
+
+        Returns:
+            Outcome: What was reported (a failure outcome when the job was refused or a step failed).
+        """
+        reason = self.valid(job)
+        if reason is None and not self.sandbox.ready():
+            # Fail closed before any clone: no sandbox here means no task on the node's folders.
+            reason = "This node cannot isolate a task yet."
+        document: dict[str, Any] = job if isinstance(job, dict) else {}
+        outcome = Outcome(FAILED, error=reason) if reason else None
+        space = None if reason else self.isolation.create(document["task_id"])
+        if not reason and space is None:
+            outcome = Outcome(FAILED, error="No isolated space could be made.")
+        try:
+            if outcome is None and space is not None:
+                outcome = self.execute(space, document)
+        finally:
+            if space is not None:
+                self.isolation.release(space)
+        assert outcome is not None
+        send(outcome.document())
+        return outcome
+
+    def execute(self, space: Space, job: dict[str, Any]) -> Outcome:
+        """Clone, set up, run the prompt, take the diff."""
+        clone = [
+            *GIT_SAFE,
+            "clone",
+            "--no-local",
+            "--single-branch",
+            "--branch",
+            job["branch"],
+            "--",
+            job["repo_url"],
+            ".",
+        ]
+        if self.step(space, clone, sandboxed=False).code != 0:
+            return Outcome(FAILED, error="The clone failed.")
+        # The clone ran on the node's side of the container (it needs the forge); everything after
+        # runs in the task's sandbox.
+        setup = job.get("setup_script", "")
+        if setup and self.step(space, ["sh", "-s"], setup).code != 0:
+            return Outcome(FAILED, error="The setup script failed.")
+        run = self.step(space, ["ragon", "exec", "-"], job["prompt"])
+        turns = [{"role": "user", "text": job["prompt"]}]
+        if run.out.strip():
+            turns.append({"role": "assistant", "text": run.out[:TURN_LIMIT]})
+        if run.code != 0:
+            return Outcome(FAILED, turns, error="ragon exec failed.")
+        staged = self.step(space, [*GIT_SAFE, "add", "-A"])
+        shown = self.step(
+            space,
+            [*GIT_SAFE, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"],
+        )
+        if staged.code != 0 or shown.code != 0:
+            return Outcome(FAILED, turns, error="The diff could not be taken.")
+        if len(shown.out) > DIFF_LIMIT:
+            return Outcome(FAILED, turns, error="The diff is too large.")
+        return Outcome(COMPLETED, turns, shown.out)
+
+
+COMPLETED: Final[str] = "completed"
+FAILED: Final[str] = "failed"

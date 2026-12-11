@@ -31,6 +31,7 @@ pub mod documents;
 pub mod forge;
 pub mod monitor_status;
 pub mod night_phone;
+pub mod phone;
 pub mod limits;
 pub mod ocr;
 pub mod policy;
