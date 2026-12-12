@@ -32,13 +32,13 @@ The answer is one of three tiers, with the reason in one plain sentence.
 | --- | --- |
 | **Full node** | The machine runs the model (128 GB tier) with room for several conversations at once. |
 | **Entry node** | The machine runs the model (64 GB tier) at the same per-conversation speed as the full machine of the same chip, with fewer conversations at once. |
-| **Client only** | The machine cannot run a Ragon node today because of chip support, the operating system version or available memory (including 32 GiB machines). |
+| **Client only** | The machine is below the 64 GB entry-node tier or lacks a supported chip or operating system version (including 32 GiB machines; see item 3 below for Apple M5 Macs below 36 GB). |
 
 The check determines your tier from chip and operating system support, then memory.
 
-1. **Chip and operating system.** The chip family must have a supported engine (NVIDIA DGX Spark, Apple M5 Max / M5 Pro on macOS 26+, or AMD Ryzen AI Max+ 395 on Windows 11 or Ubuntu 24.04), on a supported operating system version.
+1. **Chip and operating system.** The chip family must have a supported engine (NVIDIA DGX Spark on Linux, any **Apple M5** family chip — measured on M5 Max and M5 Pro at 64 GB+ — on macOS 26+, or AMD Ryzen AI Max+ 395 on Windows 11 or Ubuntu 24.04), on a supported operating system version. Earlier Apple silicon generations (M1–M4) report **Client only** (`install.sh --role node` likewise requires Apple M5 or later).
 2. **Memory.** The nominal size is read honestly, including the part reserved for the graphics chip on machines that split it off. Sizes between the steps take the step below; on Linux on AMD Ryzen AI Max, a firmware graphics carve-out that is still on `Auto` (0.5 to 4 GB) triggers a warning naming the BIOS setting to raise.
-3. **32 GiB machines.** A machine with 32 GiB of memory is reported as **Client only** for the default 27B model; if `ragon-serve` is started directly on a 32 GiB host in 0.9.10, it exits with a plain-words message stating the installed memory, the host reserve and the GiB needed.
+3. **32 GiB machines and Macs below 36 GB.** Any machine below 64 GB (including 32 GiB) is reported by `fit.sh` and `fit.ps1` as **Client only** for the default 27B model. On Linux and Windows, starting `ragon-serve` directly on a 32 GiB host in 0.9.10 exits (code 3) with a plain-words message stating the installed memory, the host reserve and the GiB needed. On an Apple M5 Mac below 36 GB, `install.sh --role node` and `ragon server` start with a clear small-memory warning (expect one short conversation at a time, and requests refused while other apps use memory) rather than refusing, unless macOS does not report a memory size or even one short session cannot fit in available memory ([Apple silicon Mac](../nodes/mac.md)).
 
 The check reports free disk separately. If a node is short on space, it keeps its tier and the check tells you how much space to free before installing.
 
@@ -52,7 +52,7 @@ The [website fit table](https://ragon.dreamference.ai/#fit) shows each listed ch
 
 ## The next step
 
-- **Full or entry node:** the fit check gives node installation guidance. Follow the [installation instructions](installation.md) for your release once you have enough free disk. In 0.9.10, `--role node` (`install.sh`) and `-Role node` (`install.ps1`) run the verified fit check first and stop cleanly before changing the machine if the check reports client only.
+- **Full or entry node:** the fit check gives node installation guidance. Follow the [installation instructions](installation.md) for your release once you have enough free disk. In 0.9.10, `--role node` (`install.sh`) and `-Role node` (`install.ps1`) run the verified fit check first and stop cleanly on Linux and Windows before changing the machine if the check reports client only (on macOS, `install.sh --role node` enforces Apple M5+ and macOS 26+, and below 36 GB prints the small-memory warning and goes on).
 - **Client only:** Install the client and use a node on your network. See [Installation](installation.md#install-a-release) and [System requirements](system-requirements.md).
 
 Use the fit check or the system requirements before requesting a node installation. Installer support for automatic fit checks arrives in 0.9.10.

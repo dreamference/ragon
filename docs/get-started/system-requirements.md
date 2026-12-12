@@ -21,19 +21,19 @@ See [how to install a node](installation.md#install-node).
 
 | Platform | Hardware | Memory tiers | Images & structured output in 0.9.10 |
 | --- | --- | --- | --- |
-| **macOS** (full support) | Apple silicon **M5 Max** or **M5 Pro** in a Mac mini, Mac Studio or MacBook Pro (macOS 26+) | **64 GB** entry tier · **128 GB** full tier | Image requests refused with HTTP 400 (image input arrives in 0.9.11); structured output in final testing |
+| **macOS** (full support) | Apple silicon **M5** family (**M5 Max** and **M5 Pro** at 64 GB+; `fit.sh` and `install.sh` accept any Apple M5 on macOS 26+, while M1–M4 are client-only) | **64 GB** entry tier · **128 GB** full tier | Image requests refused with HTTP 400 (image input arrives in 0.9.11); structured JSON output off by default on macOS in 0.9.10 |
 | **Windows 11** (in final testing) | **AMD Ryzen AI Max+ 395** with Radeon 8060S (`gfx1151`), x86-64 | **64 GB** entry tier · **128 GB** full tier | Structured output supported; image requests refused with HTTP 400 |
 | **Linux** (Ubuntu 24.04, in final testing) | **AMD Ryzen AI Max+ 395** with Radeon 8060S (`gfx1151`), x86-64 | **64 GB** entry tier (36–40 GB firmware carve-out) · **128 GB** full tier (64 GB carve-out) | Structured output supported; image requests refused with HTTP 400 |
 
-The Linux AMD node has its own setup guide, including the firmware graphics memory setting it needs: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
+See [Apple silicon Mac](../nodes/mac.md) for the Mac node guide and benchmarks, and [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md) for the Linux AMD setup guide (including the firmware graphics memory setting it needs).
 
 ## Memory tiers and 32 GiB refusal
 
-<span class="new-0910">New in 0.9.10</span> Every node platform uses the same memory tiers for the default 27B model:
+<span class="new-0910">New in 0.9.10</span> Every node platform uses the same 64 GB entry and 128 GB full memory tiers for the default 27B model:
 
 - **128 GB (full node):** runs the model with headroom for parallel conversations at the default 196,608-token context (up to 262,144 maximum).
 - **64 GB (entry node):** runs the same model at the same single-conversation speed, with fewer conversations at once.
-- **32 GiB and below (client only):** the default model's weights (21.9 GB) plus one session and the system reserve require more than 32 GiB. On a 32 GiB machine, [the fit check](will-it-run.md) reports **Client only**, and starting `ragon-serve` directly exits (code 3) with a plain-words message naming the machine's memory, the system reserve kept free, and the GiB the model needs.
+- **32 GiB and below (client only in `fit.sh`):** the default model's weights (21.9 GB) plus a full session and the system reserve require more than 32 GiB, so [the fit check](will-it-run.md) reports **Client only** below 64 GB on every platform. On Linux and Windows, starting `ragon-serve` directly on a 32 GiB host exits (code 3) with a plain-words message naming the machine's memory, the system reserve kept free, and the GiB the model needs. On an Apple M5 Mac below **36 GB**, `install.sh --role node` and `ragon server` are not refused: they start with a clear small-memory warning (expect one short conversation at a time, and requests refused while other apps use memory), refusing only if macOS does not report a memory size or even one short session cannot fit in available memory ([Apple silicon Mac](../nodes/mac.md)).
 
 ## Connect to a node as a client
 
