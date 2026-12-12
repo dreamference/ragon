@@ -190,6 +190,16 @@ def docker_build(
 
 # ------------------------------------------------------------------ the model attempt
 
+# Kills everything in the task container except pid 1 (the init: `docker run --init`) and the
+# `sleep infinity` that keeps the container alive. A plain `kill -9 -1` also kills that sleep, tini
+# then exits and the container is gone before the verifier can run. PROCFS and KILL are only
+# overridden by the test.
+KILL_AGENT_SCRIPT = (
+    "for p in $(ls ${PROCFS:-/proc} | grep -E '^[0-9]+$'); do "
+    '[ "$p" -gt 1 ] && [ "$p" != "$$" ] && ! grep -qa infinity ${PROCFS:-/proc}/$p/cmdline 2>/dev/null '
+    "&& ${KILL:-kill -9} $p 2>/dev/null; done; true"
+)
+
 DEFAULT_CAP = 1800  # seconds a model attempt may run per task
 MODEL_PORT = 8000
 SCRATCH = "/ragon-scratch"
@@ -301,9 +311,8 @@ class RagonAgent:
                 outcome = "ok" if done.returncode == 0 else f"exit {done.returncode}"
             except subprocess.TimeoutExpired:
                 outcome = "timeout"
-        # Whatever the agent left running must not touch the repository while it is graded: kill
-        # every process in the container but its init (kill -1 never signals pid 1).
-        run(["docker", "exec", box.name, "sh", "-c", "kill -9 -1"], 60)
+        # Whatever the agent left running must not touch the repository while it is graded.
+        run(["docker", "exec", box.name, "sh", "-c", KILL_AGENT_SCRIPT], 60)
         return {"agent_outcome": outcome, "agent_seconds": round(time.monotonic() - started)}
 
 
