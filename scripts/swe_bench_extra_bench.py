@@ -200,6 +200,18 @@ KILL_AGENT_SCRIPT = (
     "&& ${KILL:-kill -9} $p 2>/dev/null; done; true"
 )
 
+# DeepSWE grades `git diff <base> HEAD`, so edits the agent had not committed when the cap cut it
+# off were lost (2026-12-12: 87 of 99 tasks edited, 4 committed). This commits a dirty tree on the
+# agent's behalf before the task's collect command; the row keeps the committed-only size apart.
+# REPO is only overridden by the test.
+SNAPSHOT_SCRIPT = (
+    'cd "${REPO:-/app}" && git config --global --add safe.directory "$(pwd)" && '
+    "rm -f .git/index.lock && "
+    'if [ -n "$(git status --porcelain)" ]; then git add -A && '
+    "git -c user.name=bench -c user.email=bench@localhost commit -q --no-verify "
+    '-m "bench: work left uncommitted at the end of the attempt" && echo snapshot; fi'
+)
+
 DEFAULT_CAP = 1800  # seconds a model attempt may run per task
 MODEL_PORT = 8000
 SCRATCH = "/ragon-scratch"
@@ -297,8 +309,9 @@ class RagonAgent:
             "docker", "exec", "-w", workdir, box.name, f"{self.mount}/bin/ragon", "exec",
             "-c", "features.memories=false", "--json", "-o", f"{SCRATCH}/last.txt",
             "--dangerously-bypass-approvals-and-sandbox", "-C", workdir,
-            "-c", f"model_auto_compact_token_limit={self.context}", prompt,
+            "-c", f"model_auto_compact_token_limit={self.context}", "--", prompt,
         ]  # fmt: skip
+        # "--": an instruction that starts with "- " is otherwise read as an option (exit 2).
         with log.open("ab") as sink:
             try:
                 done = subprocess.run(
@@ -438,6 +451,14 @@ def rewritten_dockerfile(source: Path, base: str, destination: Path) -> Path:
     return destination
 
 
+def collect_patch(box: Container, collect: list[str], patch_file: Path) -> int:
+    """Runs the task's collect commands and copies model.patch out; returns its size (0 if none)."""
+    for command in collect:
+        box.exec(command, 300)
+    fetched = run(["docker", "cp", f"{box.name}:/logs/artifacts/model.patch", str(patch_file)], 120)
+    return patch_file.stat().st_size if fetched.returncode == 0 else 0
+
+
 def deepswe_validate(
     task_dir: Path, attempts: list[str], agent: RagonAgent | None
 ) -> dict[str, Any]:
@@ -465,7 +486,11 @@ def deepswe_validate(
     collect = [
         str(item.get("command", "")) for item in config.get("verifier", {}).get("collect", [])
     ]
-    agent_timeout = min(float(config.get("agent", {}).get("timeout_sec", 1800)), 1800)
+    # The task's own budget (10800 s upstream), bounded by --cap; a fixed 1800 here made --cap 3600 a no-op.
+    agent_timeout = min(
+        float(config.get("agent", {}).get("timeout_sec", DEFAULT_CAP)),
+        max(DEFAULT_CAP, agent.cap if agent else 0),
+    )
     verifier_timeout = float(config.get("verifier", {}).get("timeout_sec", 1800))
     cpus, memory_mb = float(env.get("cpus", 2)), int(env.get("memory_mb", 8192))
     rewards: dict[str, float | None] = {}
@@ -483,30 +508,40 @@ def deepswe_validate(
                 tag, network=network, cpus=cpus, memory_mb=memory_mb, run_args=args
             ) as agent_box:
                 agent_step(agent_box, attempt, task_dir, "/app", agent, agent_timeout, row)
-                for command in collect:
-                    agent_box.exec(command, 300)
-                fetched = run(
-                    [
-                        "docker",
-                        "cp",
-                        f"{agent_box.name}:/logs/artifacts/model.patch",
-                        str(patch_file),
-                    ],
-                    120,
-                )
-                row[f"{attempt}_patch_bytes"] = (
-                    patch_file.stat().st_size if fetched.returncode == 0 else 0
-                )
+                size = collect_patch(agent_box, collect, patch_file)
+                if modelled:
+                    row[f"{attempt}_committed_patch_bytes"] = size
+                    snap = agent_box.exec(SNAPSHOT_SCRIPT, 300)
+                    row[f"{attempt}_snapshot"] = (
+                        f"exit {snap.returncode}"
+                        if snap.returncode
+                        else ("committed" if "snapshot" in snap.stdout else "clean")
+                    )
+                    if row[f"{attempt}_snapshot"] == "committed":
+                        size = collect_patch(agent_box, collect, patch_file)
+                row[f"{attempt}_patch_bytes"] = size
             with Container(vtag, network="none", cpus=cpus, memory_mb=memory_mb) as grader_box:
                 grader_box.exec("mkdir -p /logs/verifier /logs/artifacts", 60)
                 if patch_file.exists():
                     grader_box.put(patch_file, "/logs/artifacts")
                 graded = grader_box.exec("bash /tests/test.sh", verifier_timeout)
                 rewards[attempt] = reward_of(grader_box)
-                if rewards[attempt] is None or (
-                    attempt == "reference" and (rewards[attempt] or 0.0) < 1
+                if (
+                    modelled
+                    or rewards[attempt] is None
+                    or (attempt == "reference" and (rewards[attempt] or 0.0) < 1)
                 ):
                     row[f"{attempt}_tail"] = tail(graded.stdout + graded.stderr)
+                if modelled and agent:
+                    # Kept beside the transcript, so a zero reward can be read back.
+                    (agent.scratch_root / f"{name}.grade.txt").write_text(
+                        graded.stdout
+                        + graded.stderr
+                        + "\n"
+                        + grader_box.read("/logs/verifier/reward.json")
+                    )
+                    if patch_file.exists():
+                        shutil.copy(patch_file, agent.scratch_root / f"{name}.patch")
             shutil.rmtree(patch_file.parent, ignore_errors=True)
         except RuntimeError as err:
             return {**row, "status": "run_failed", "why": str(err)}
