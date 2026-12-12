@@ -1,186 +1,846 @@
 {
   "series": [
     {
-      "chip": "M5 Pro",
-      "machine": "Apple M5 Pro, 64 GB unified memory",
-      "measured_date": "6 December 2026",
-      "final": false,
-      "note": "measured 6 December 2026; final figures come with the release",
-      "splash_version": "1.7.4",
-      "splash_model": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M",
-      "systems": [
-        "Ragon 0.9.10 (Metal, Q4 default)",
-        "Splash 1.7.4 (default)"
+      "id": "mac-m5-max",
+      "chip": "M5 Max",
+      "release": "0.9.10",
+      "draft": false,
+      "candidate_sha": "dfa377f5",
+      "column": "ON",
+      "rival": "Splash 1.7.4",
+      "method": "Median of 3 repetitions; greedy rows send temperature 0.",
+      "columns": [
+        "ragon-serve",
+        "Splash (default)",
+        "Splash (matched)"
       ],
       "rows": [
         {
-          "row": "S3",
-          "label": "Read a 2K-token prompt",
-          "unit": "tok/s",
-          "mode": "greedy",
-          "values": [
-            460.6,
-            685.9
-          ],
-          "comparison": "slower by 33 %"
-        },
-        {
-          "row": "S4",
-          "label": "First token after a 2K prompt",
+          "label": "S1 Load",
           "unit": "s",
           "mode": "greedy",
+          "build": "dfa377f5",
           "values": [
-            4.477,
-            3.0
+            20.4,
+            8.92,
+            6.99
           ],
-          "comparison": "slower by 33 %"
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
         },
         {
-          "row": "S6",
-          "label": "Read a 100K-token prompt",
+          "label": "S2 First start",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            20.4,
+            8.91,
+            6.99
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S3 Read a 2K-token prompt",
           "unit": "tok/s",
           "mode": "greedy",
+          "build": "dfa377f5",
           "values": [
-            null,
-            null
+            1027.0,
+            1278.0,
+            1287.0
           ],
-          "comparison": "in final testing"
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
         },
         {
-          "row": "S8",
-          "label": "Write a short answer",
+          "label": "S4 First token after a 2K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            2.0,
+            1.61,
+            1.6
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S5 Read a 32K-token prompt",
           "unit": "tok/s",
           "mode": "greedy",
+          "build": "dfa377f5",
           "values": [
-            63.9,
-            88.9
+            1064.0,
+            1144.0,
+            1119.0
           ],
-          "comparison": "slower by 28 %"
+          "verdicts": [
+            "LOSS",
+            "LEVEL"
+          ]
         },
         {
-          "row": "S8s",
-          "label": "Write a short answer, sampled (server default temperature)",
+          "label": "S5t First token after a 32K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            30.4,
+            28.3,
+            28.9
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S6 Read a 100K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            813.0,
+            884.0,
+            814.0
+          ],
+          "verdicts": [
+            "LOSS",
+            "LEVEL"
+          ]
+        },
+        {
+          "label": "S6t First token after a 100K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            123.0,
+            113.0,
+            123.0
+          ],
+          "verdicts": [
+            "LOSS",
+            "LEVEL"
+          ]
+        },
+        {
+          "label": "S7 Write after a 2K prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            84.5,
+            170.0,
+            127.0
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S8 Write a short answer",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            131.0,
+            159.0,
+            150.0
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S8s Write a short answer, sampled (server default temperature)",
           "unit": "tok/s",
           "mode": "sampled",
+          "build": null,
           "values": [
+            null,
             null,
             null
           ],
-          "comparison": "in final testing"
+          "verdicts": [
+            "pending",
+            "pending"
+          ]
         },
         {
-          "row": "S13",
-          "label": "Four short streams, total write",
+          "label": "S9a Write after a 32K prompt",
           "unit": "tok/s",
           "mode": "greedy",
+          "build": "dfa377f5",
           "values": [
-            null,
-            205.9
+            128.0,
+            102.0,
+            126.0
           ],
-          "comparison": "in final testing"
+          "verdicts": [
+            "WIN",
+            "LEVEL"
+          ]
         },
         {
-          "row": "S13t",
-          "label": "Four short streams, first token",
+          "label": "S9b Write after a 100K prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            143.0,
+            219.0,
+            166.0
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S10 32K replay, first token",
           "unit": "s",
           "mode": "greedy",
+          "build": "dfa377f5",
           "values": [
-            0.691,
-            0.662
+            0.077,
+            0.073,
+            0.08
           ],
-          "comparison": "level (-4 %)"
+          "verdicts": [
+            "LOSS",
+            "LEVEL"
+          ]
+        },
+        {
+          "label": "S11a Second turn 32K, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            0.122,
+            0.159,
+            0.618
+          ],
+          "verdicts": [
+            "WIN",
+            "WIN"
+          ]
+        },
+        {
+          "label": "S11b Second turn 100K, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            0.12,
+            0.197,
+            0.242
+          ],
+          "verdicts": [
+            "WIN",
+            "WIN"
+          ]
+        },
+        {
+          "label": "S12 Four 4K streams, total write",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            59.4,
+            74.1,
+            80.3
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S13 Four short streams, total write",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            116.0,
+            374.0,
+            348.0
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S13t Four short streams, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            0.407,
+            0.419,
+            0.413
+          ],
+          "verdicts": [
+            "LEVEL",
+            "LEVEL"
+          ]
+        },
+        {
+          "label": "S14 Four 4K streams, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            9.02,
+            12.0,
+            12.7
+          ],
+          "verdicts": [
+            "WIN",
+            "WIN"
+          ]
+        },
+        {
+          "label": "S15a Wired idle",
+          "unit": "GiB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            57.4,
+            21.4,
+            24.5
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S15b Footprint after 100K",
+          "unit": "GB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            53.0,
+            33.3,
+            51.4
+          ],
+          "verdicts": [
+            "LOSS",
+            "LEVEL"
+          ]
+        },
+        {
+          "label": "S15c Wired peak, 100K second turn",
+          "unit": "GiB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            64.4,
+            53.3,
+            90.5
+          ],
+          "verdicts": [
+            "LOSS",
+            "WIN"
+          ]
+        },
+        {
+          "label": "S16 Footprint idle",
+          "unit": "GB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            51.0,
+            20.4,
+            23.5
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S17 Footprint after 32K",
+          "unit": "GB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            52.0,
+            24.3,
+            31.4
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S18 Wired peak at 32K",
+          "unit": "GiB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            59.0,
+            25.5,
+            33.5
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S19 Wired peak at 100K",
+          "unit": "GiB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            62.4,
+            35.3,
+            53.2
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
         }
       ]
     },
     {
-      "chip": "M5 Max",
-      "machine": "Apple M5 Max, 128 GB unified memory",
-      "measured_date": "6 December 2026",
-      "final": false,
-      "note": "measured 6 December 2026; final figures come with the release",
-      "splash_version": "1.7.4",
-      "splash_model": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M",
-      "systems": [
-        "Ragon 0.9.10 (Metal, Q4 default)",
-        "Splash 1.7.4 (default)"
+      "id": "mac-m5-pro",
+      "chip": "M5 Pro",
+      "release": "0.9.10",
+      "draft": false,
+      "candidate_sha": "dfa377f5",
+      "column": "ON",
+      "rival": "Splash 1.7.4",
+      "method": "Median of 3 repetitions; greedy rows send temperature 0.",
+      "columns": [
+        "ragon-serve",
+        "Splash (default)",
+        "Splash (matched)"
       ],
       "rows": [
         {
-          "row": "S3",
-          "label": "Read a 2K-token prompt",
-          "unit": "tok/s",
-          "mode": "greedy",
-          "values": [
-            803.2,
-            1280.0
-          ],
-          "comparison": "slower by 37 %"
-        },
-        {
-          "row": "S4",
-          "label": "First token after a 2K prompt",
+          "label": "S1 Load",
           "unit": "s",
           "mode": "greedy",
+          "build": "f797cfb5",
           "values": [
-            2.568,
-            1.6
+            null,
+            11.0,
+            11.6
           ],
-          "comparison": "slower by 38 %"
+          "verdicts": [
+            "pending",
+            "pending"
+          ]
         },
         {
-          "row": "S6",
-          "label": "Read a 100K-token prompt",
+          "label": "S2 First start",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            null,
+            13.0,
+            13.5
+          ],
+          "verdicts": [
+            "pending",
+            "pending"
+          ]
+        },
+        {
+          "label": "S3 Read a 2K-token prompt",
           "unit": "tok/s",
           "mode": "greedy",
+          "build": "dfa377f5",
           "values": [
-            676.8,
-            885.0
+            489.2,
+            775,
+            655
           ],
-          "comparison": "slower by 24 %"
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
         },
         {
-          "row": "S8",
-          "label": "Write a short answer",
+          "label": "S4 First token after a 2K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            4.209,
+            2.66,
+            3.15
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S5 Read a 32K-token prompt",
           "unit": "tok/s",
           "mode": "greedy",
+          "build": "dfa377f5",
           "values": [
-            103.1,
-            153.5
+            451.7,
+            651,
+            610
           ],
-          "comparison": "slower by 33 %"
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
         },
         {
-          "row": "S8s",
-          "label": "Write a short answer, sampled (server default temperature)",
+          "label": "S5t First token after a 32K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            71.648,
+            49.7,
+            53.1
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S6 Read a 100K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            340.0,
+            489,
+            436
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S6t First token after a 100K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            294.131,
+            205,
+            229
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S7 Write after a 2K prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            43.08,
+            58.3,
+            70.5
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S8 Write a short answer",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            71.15,
+            89.1,
+            78.6
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S8s Write a short answer, sampled (server default temperature)",
           "unit": "tok/s",
           "mode": "sampled",
+          "build": null,
           "values": [
             null,
+            89.2,
             null
           ],
-          "comparison": "in final testing"
+          "verdicts": [
+            "pending",
+            "pending"
+          ]
         },
         {
-          "row": "S13",
-          "label": "Four short streams, total write",
+          "label": "S9a Write after a 32K prompt",
           "unit": "tok/s",
           "mode": "greedy",
+          "build": "dfa377f5",
           "values": [
-            60.5,
-            365.0
+            70.56,
+            78.6,
+            64.8
           ],
-          "comparison": "slower by 83 %"
+          "verdicts": [
+            "LOSS",
+            "WIN"
+          ]
         },
         {
-          "row": "S13t",
-          "label": "Four short streams, first token",
+          "label": "S9b Write after a 100K prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            74.55,
+            119,
+            90.7
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S10 32K replay, first token",
           "unit": "s",
           "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            0.003,
+            0.113,
+            0.125
+          ],
+          "verdicts": [
+            "WIN",
+            "WIN"
+          ]
+        },
+        {
+          "label": "S11a Second turn 32K, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            0.183,
+            0.197,
+            0.209
+          ],
+          "verdicts": [
+            "WIN",
+            "WIN"
+          ]
+        },
+        {
+          "label": "S11b Second turn 100K, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            0.231,
+            0.299,
+            0.324
+          ],
+          "verdicts": [
+            "WIN",
+            "WIN"
+          ]
+        },
+        {
+          "label": "S12 Four 4K streams, total write",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            31.39,
+            40.6,
+            39.2
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S13 Four short streams, total write",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            63.72,
+            198,
+            176
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S13t Four short streams, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            0.78,
+            0.791,
+            0.694
+          ],
+          "verdicts": [
+            "LEVEL",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S14 Four 4K streams, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            17.596,
+            20.2,
+            21.6
+          ],
+          "verdicts": [
+            "WIN",
+            "WIN"
+          ]
+        },
+        {
+          "label": "S15a Wired idle",
+          "unit": "GiB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            40.22,
+            21.1,
+            24.2
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S15b Footprint after 100K",
+          "unit": "GB",
+          "mode": "greedy",
+          "build": "f797cfb5",
           "values": [
             null,
-            0.46
+            33.4,
+            50.4
           ],
-          "comparison": "in final testing"
+          "verdicts": [
+            "pending",
+            "pending"
+          ]
+        },
+        {
+          "label": "S15c Wired peak, 100K second turn",
+          "unit": "GiB",
+          "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            38.26,
+            52.2,
+            52.3
+          ],
+          "verdicts": [
+            "WIN",
+            "WIN"
+          ]
+        },
+        {
+          "label": "S16 Footprint idle",
+          "unit": "GB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            35.0,
+            20.4,
+            23.6
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S17 Footprint after 32K",
+          "unit": "GB",
+          "mode": "greedy",
+          "build": "f797cfb5",
+          "values": [
+            null,
+            24.4,
+            31.4
+          ],
+          "verdicts": [
+            "pending",
+            "pending"
+          ]
+        },
+        {
+          "label": "S18 Wired peak at 32K",
+          "unit": "GiB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            41.05,
+            25.1,
+            33.1
+          ],
+          "verdicts": [
+            "LOSS",
+            "LOSS"
+          ]
+        },
+        {
+          "label": "S19 Wired peak at 100K",
+          "unit": "GiB",
+          "mode": "greedy",
+          "build": "dfa377f5",
+          "values": [
+            41.05,
+            35.0,
+            52.2
+          ],
+          "verdicts": [
+            "LOSS",
+            "WIN"
+          ]
         }
       ]
     }
