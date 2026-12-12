@@ -1,0 +1,48 @@
+{
+ "box": "m5-max-128gb",
+ "chip": "Apple M5 Max, 128 GB",
+ "candidate_sha": "dfa377f5",
+ "splash_version": "1.7.4",
+ "splash_model": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M (default); radixark NVFP4 through symlinks (matched)",
+ "draft": false,
+ "column": "OFF spot (dfa377f5)",
+ "notes": "M5 Max 128 GB, ragon-serve dfa377f5 no switches; 4 sessions, Neural Engine split on; spot rows S3 S8 S6t, 3 reps; 12-10 15:27Z-15:37Z; Splash cells from the 12-08 OFF file",
+ "rows": [
+  {
+   "row": "S3",
+   "label": "Read a 2K-token prompt",
+   "unit": "tok/s",
+   "ours": 1035.1,
+   "splash_default": 1278.0,
+   "splash_matched": 1287.0,
+   "verdict_default": "LOSS",
+   "verdict_matched": "LOSS",
+   "mode": "greedy",
+   "reps": 3
+  },
+  {
+   "row": "S6t",
+   "label": "First token after a 100K prompt",
+   "unit": "s",
+   "ours": 122.925,
+   "splash_default": 113.0,
+   "splash_matched": 123.0,
+   "verdict_default": "LOSS",
+   "verdict_matched": "LEVEL",
+   "mode": "greedy",
+   "reps": 3
+  },
+  {
+   "row": "S8",
+   "label": "Write a short answer",
+   "unit": "tok/s",
+   "ours": 131.58,
+   "splash_default": 159.0,
+   "splash_matched": 150.0,
+   "verdict_default": "LOSS",
+   "verdict_matched": "LOSS",
+   "mode": "greedy",
+   "reps": 3
+  }
+ ]
+}
