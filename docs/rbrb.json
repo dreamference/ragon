@@ -96,7 +96,7 @@
       "other_generated_tokens": 52784468,
       "rbrb_share": 0.0001,
       "ragon_tasks": {"attempted": 0, "landed": 0},
-      "commits": {"ragon": 0, "all": 899},
+      "commits": {"ragon": 0, "all": 900},
       "notes": "Running week so far (provisional): generated tokens only, replaced by the final value when the week is closed.",
       "method_version": 0,
       "provisional": true,
@@ -139,7 +139,7 @@
       "ragon_reverted": 0,
       "ragon_commits": 0,
       "other_reverted": 0,
-      "other_commits": 899,
+      "other_commits": 900,
       "rework": null,
       "provisional": true,
       "band": "undecided"
