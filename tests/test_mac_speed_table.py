@@ -1,4 +1,4 @@
-"""Tests for ``scripts/mac_speed_table.py`` and the generated Apple silicon speed tables."""
+"""Tests for ``scripts/mac_speed_table.py`` and the generated Apple silicon row-25 speed tables."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any, Final
 import pytest
 
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
-FIXTURES: Final[list[Path]] = sorted((ROOT / "tests/fixtures/mac_speed").glob("*.json"))
+FIXTURES: Final[Path] = ROOT / "tests/fixtures/mac_speed"
 
 
 @pytest.fixture(scope="module")
@@ -27,72 +27,111 @@ def mod() -> ModuleType:
     return module
 
 
-def test_generator_reproduces_committed_tables(mod: ModuleType) -> None:
-    """Committed Markdown tables and ``docs/speed-mac.json`` match the fixtures."""
-    assert FIXTURES
-    assert mod.main([str(path) for path in FIXTURES] + ["--check"]) == 0
+def test_generator_reproduces_committed_pages(mod: ModuleType) -> None:
+    """Committed Markdown tables and ``docs/speed-mac.json`` match both directory and file-list inputs."""
+    json_files = [str(path) for path in sorted(FIXTURES.glob("*.json"))]
+    assert json_files
+    assert mod.main(["--check", *json_files]) == 0
+    assert mod.main([str(FIXTURES), "--check"]) == 0
 
 
-def test_prerelease_tables_carry_dated_label_and_no_draft_tokens(mod: ModuleType) -> None:
-    """Pre-release fixtures label the date, mark pending cells, and omit DRAFT/{{TBD."""
-    files = [mod.load(path) for path in FIXTURES]
-    block: str = mod.build_markdown(files)
-    assert "measured 6 december 2026; final figures come with the release" in block.lower()
-    assert "in final testing" in block
-    assert "greedy (temperature 0)" in block
+def test_verdicts_match_the_json_verdicts_of_the_max_file(mod: ModuleType) -> None:
+    """The 5 % ``LEVEL`` rule reproduces the verdicts recorded in the M5 Max row-25 fixture."""
+    data = json.loads((FIXTURES / "m5-max-128gb.json").read_text(encoding="utf-8"))
+    for r in data["rows"]:
+        got = mod.verdict(r["ours"], r["splash_default"], r["unit"])
+        assert got == r["verdict_default"], (r["row"], got)
+
+
+def test_ship_column_is_one_constant(mod: ModuleType) -> None:
+    """``OFF`` selects the OFF M5 Max fixtures while M5 Pro rows remain identical across columns."""
+    on = {c["chip"]: c for c in mod.collect(FIXTURES, "ON")}
+    off = {c["chip"]: c for c in mod.collect(FIXTURES, "OFF")}
+    assert on["M5 Max"]["candidate_sha"] == "dfa377f5"
+    assert off["M5 Max"]["candidate_sha"] == "dfa377f5"
+    assert off["M5 Max"]["column"].startswith("OFF")
+    assert on["M5 Pro"]["rows"] == off["M5 Pro"]["rows"]
+    assert mod.SHIP_COLUMN in mod.COLUMN_SOURCES
+
+
+def test_pro_rows_from_the_other_build_are_marked(mod: ModuleType) -> None:
+    """Fallback ``f797cfb5`` rows on M5 Pro carry the dagger mark in the rendered table."""
+    pro = next(c for c in mod.collect(FIXTURES) if c["chip"] == "M5 Pro")
+    block: str = mod.chip_table(pro)
+    assert pro["candidate_sha"] == "dfa377f5"
+    assert "f797cfb5" in block and mod.DAGGER in block
+    rows = {r["row"]: r for r in pro["rows"]}
+    assert rows["S3"]["build"] == "dfa377f5" and rows["S13"]["build"] == "f797cfb5"
+
+
+def test_losses_are_stated_plainly(mod: ModuleType) -> None:
+    """Losses against Splash are stated without ``DRAFT``, naming no other product or work row."""
+    max_chip = next(c for c in mod.collect(FIXTURES) if c["chip"] == "M5 Max")
+    block: str = mod.chip_table(max_chip)
+    assert (
+        "**Losses against Splash default:**" in block
+        and "S13 Four short streams, total write (-69 %)" in block
+    )
+    # Splash is the one sourced rival on this page (tests/test_public_text_other_products.py).
+    assert "llama" not in block.lower()
+    assert "row 25" not in block and "row 45" not in block and "SLOT" not in block
     assert "DRAFT" not in block
-    assert "{{TBD" not in block
 
 
-def test_final_data_drops_prerelease_note_and_names_slower_rows(mod: ModuleType) -> None:
-    """Finalized fixture data omits the pre-release caveat and reports slower rows."""
-    sample: dict[str, Any] = {
-        "machine": "Apple M5 Max, 128 GB unified memory",
+def test_draft_cells_are_marked(mod: ModuleType) -> None:
+    """Draft fixture inputs add the ``DRAFT`` notice and prefix every rendered table cell."""
+    data: dict[str, Any] = {
+        "box": "m5-max-sample",
         "chip": "M5 Max",
-        "measured_date": "20 December 2026",
-        "final": True,
+        "candidate_sha": "abc12345",
         "splash_version": "1.7.4",
-        "splash_model": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M",
+        "draft": True,
         "rows": [
             {
                 "row": "S3",
-                "label": "Read a 2K-token prompt",
+                "label": "read",
                 "unit": "tok/s",
-                "ours": 80.0,
-                "splash_default": 100.0,
+                "ours": 80,
+                "splash_default": 100,
                 "mode": "greedy",
-            },
-            {
-                "row": "S4",
-                "label": "First token after a 2K prompt",
-                "unit": "s",
-                "ours": 1.0,
-                "splash_default": 2.0,
-                "mode": "greedy",
-            },
+            }
         ],
     }
-    block: str = mod.build_markdown([sample])
-    assert "final figures come with the release" not in block.lower()
-    assert "DRAFT" not in block
-    assert "slower by 20 %" in block
-    assert "faster by 100 %" in block
-    assert "Where Ragon is slower than Splash today: S3." in block
+    merged = mod.merge_chip([data], [data])
+    block: str = mod.build_markdown([merged])
+    assert "**DRAFT.**" in block
+    assert all(ln.count("DRAFT") >= 3 for ln in block.splitlines() if ln.startswith("| S3"))
 
 
-def test_speed_json_shape(mod: ModuleType) -> None:
-    """``docs/speed-mac.json`` holds both M5 Pro and M5 Max series with dated metadata."""
-    built = mod.build_speed([mod.load(path) for path in FIXTURES])
-    assert {entry["chip"] for entry in built["series"]} == {"M5 Pro", "M5 Max"}
+def test_speed_json_shape() -> None:
+    """``docs/speed-mac.json`` holds finalized M5 Max and M5 Pro series."""
     on_disk = json.loads((ROOT / "docs/speed-mac.json").read_text(encoding="utf-8"))
-    assert on_disk == built
-    assert all(
-        entry["note"] == "measured 6 December 2026; final figures come with the release"
-        for entry in on_disk["series"]
-    )
+    assert {s["chip"] for s in on_disk["series"]} == {"M5 Max", "M5 Pro"}
+    assert not any(s["draft"] for s in on_disk["series"])
 
 
-def test_no_preview_label_on_mac_page() -> None:
-    """The Apple silicon Mac node page ships with full support and never calls itself a preview."""
-    text = (ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8").lower()
-    assert "preview" not in text
+def test_structured_output_and_pressure_gate_facts_are_stated() -> None:
+    """The Mac node page and 0.9.10 release notes state the structured-output and pressure-gate facts."""
+    mac_page = (ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8")
+    notes = (ROOT / "specs/DREAMFERENCE_RELEASE_0.9.10.md").read_text(encoding="utf-8")
+    assert "tructured output is off by default on the Mac" in mac_page
+    assert "tructured output is off by default on the Mac" in notes
+    assert "64 GB entry-tier" in mac_page and "dfa377f5" in mac_page
+    assert "64 GB entry-tier" in notes and "dfa377f5" in notes
+    assert "in final testing" not in mac_page.lower()
+
+
+def test_owner_rulings_preserved_on_mac_page() -> None:
+    """All landed owner-ruling sections remain intact on ``docs/nodes/mac.md``."""
+    mac_page = (ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8")
+    assert "Macs below 36 GB" in mac_page
+    assert "fit.sh | sh" in mac_page
+    assert "install.sh | bash -s -- --role node" in mac_page
+    assert "ad hoc signed in 0.9.10, not notarised by Apple" in mac_page
+    assert "## What a Mac node does not do in 0.9.10" in mac_page
+
+
+def test_no_preview_label_on_mac_pages() -> None:
+    """The Apple silicon Mac node page and 0.9.10 release notes never call the Mac node a preview."""
+    for rel in ("docs/nodes/mac.md", "specs/DREAMFERENCE_RELEASE_0.9.10.md"):
+        assert "preview" not in (ROOT / rel).read_text(encoding="utf-8").lower()
