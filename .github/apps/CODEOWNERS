@@ -244,6 +244,7 @@
 /scripts/turn_end_compaction_*                  @dreamference/benchmarks
 /scripts/fanout_scan*                           @dreamference/benchmarks
 /docs/dev/swe-bench/                            @dreamference/benchmarks
+/docs/dev/swe-bench-second-benchmarks.md        @dreamference/benchmarks
 
 # Nodes & Remote Access
 /dreamference/node/                             @dreamference/nodes
