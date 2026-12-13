@@ -183,6 +183,9 @@ jobs:
       # secrets are in the release environment; unsigned as before while they are not
       # (docs/dev/macos-signing.md).
       sign: true
+    # The Mac engine's read token, a repository secret: workflow_call passes none unless named.
+    secrets:
+      RAGON_ENGINE_READ_TOKEN: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
 
   release:
     needs: [validate, build]

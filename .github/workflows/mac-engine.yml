@@ -33,6 +33,12 @@ on:
         description: "Sign and notarise with the Developer ID when the release environment has the Apple secrets"
         type: boolean
         default: false
+    # A called workflow sees a repository secret only when its caller passes it; an environment secret
+    # of `release` reaches the job through `environment:` below and wins over a passed one.
+    secrets:
+      RAGON_ENGINE_READ_TOKEN:
+        description: "Read token for dreamference/ragon-engine (private)"
+        required: false
 
 permissions:
   contents: read
