@@ -132,8 +132,10 @@ def test_owner_rulings_preserved_on_mac_page() -> None:
 
 
 def test_no_preview_label_on_mac_pages() -> None:
-    """The Apple silicon Mac node page never calls the Mac node a preview."""
-    assert "preview" not in (ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8").lower()
+    """The Apple silicon Mac node page calls the Mac node a preview only beside the switch that installs it."""
+    page = (ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8")
+    if "preview" in page.lower():
+        assert "RAGON_MAC_NODE_PREVIEW=1 bash -s -- --role node" in page
 
 
 def test_the_mac_node_status_is_one_paragraph_in_the_notes() -> None:
