@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -43,7 +44,7 @@ THRESHOLDS = {
     "M7_SOAK_HOURS": "8",
     "M7_THERMAL_MINUTES": "60",
     "G20_MCNEMAR_ALPHA": "0.05",
-    "G1_HEALTH_LIMIT_S": '""',
+    "G1_HEALTH_LIMIT_S": "180",
     "G7_TURN_LIMIT_S": '""',
     "G16_RESTART_LIMIT_S": "180",
 }
@@ -292,16 +293,34 @@ def test_client_tier_dry_run_skips_missing_engine_with_diagnostic(tmp_path: Path
     assert _ran(tmp_path) == "", "a dry run ran a command"
 
 
+# Where the gate's /v1/models finds nothing: connection refused at once, no model server port.
+NO_ENGINE = "http://127.0.0.1:9"
+
+
+def _boottime(seconds_ago: int, usec: int = 436584) -> str:
+    """MacOS's kern.boottime line for a boot `seconds_ago` seconds back (usec as on the gate box)."""
+    sec = int(time.time()) - seconds_ago
+    stamp = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(sec))
+    return f"{{ sec = {sec}, usec = {usec} }} {stamp}"
+
+
 def _mac_stand_ins(
-    tmp_path: Path, memsize: str, console: str, *, arm64: str = "1"
+    tmp_path: Path,
+    memsize: str,
+    console: str,
+    *,
+    arm64: str = "1",
+    boottime: str | None = None,
 ) -> dict[str, str]:
     """Stand-in macOS probes: a Darwin uname, sysctl, launchctl, fdesetup and stat."""
+    boot_line = _boottime(1000) if boottime is None else boottime
     stubs = tmp_path / "stubs"
     stubs.mkdir(exist_ok=True)
     bodies = {
         "UNAME": "echo Darwin",
         "SYSCTL": (
-            f'case "$2" in hw.optional.arm64) echo {arm64};; hw.memsize) echo {memsize};; esac'
+            f'case "$2" in hw.optional.arm64) echo {arm64};; hw.memsize) echo {memsize};; '
+            f"kern.boottime) echo '{boot_line}';; esac"
         ),
         "LAUNCHCTL": "exit 0",
         "FDESETUP": "echo FileVault is On.",
@@ -316,39 +335,101 @@ def _mac_stand_ins(
     return env
 
 
-def test_real_run_g1_reports_hardware_in_gb_before_the_unset_limit(tmp_path: Path) -> None:
-    """An 8 GB host fails G1 on memory, in GB, ahead of the unset-limit reason."""
+def test_real_run_g1_reports_hardware_in_gb_before_the_health_reason(tmp_path: Path) -> None:
+    """An 8 GB host fails G1 on memory, in GB, ahead of the health reason."""
     env = _mac_stand_ins(tmp_path, "8589934592", "root")
-    code, rows, _ = _gate(tmp_path, "--stage", "preview", env_extra=env)
+    code, rows, _ = _gate(tmp_path, "--stage", "preview", "--engine-url", NO_ENGINE, env_extra=env)
     assert code == 1
     status, detail = rows["G1"]
     assert status == "fail"
     assert "memory=8GB<128GB" in detail
     assert "8589934592" not in detail
-    assert detail.index("memory=8GB<128GB") < detail.index("limit not set")
+    assert detail.index("memory=8GB<128GB") < detail.index("no-health-within-180s")
 
 
-def test_real_run_g1_reports_decimal_gb_and_arch_before_the_unset_limit(tmp_path: Path) -> None:
-    """Non-arm64 and fractional-GiB memory both appear ahead of the unset-limit reason."""
+def test_real_run_g1_reports_decimal_gb_and_arch_before_the_health_reason(tmp_path: Path) -> None:
+    """Non-arm64 and fractional-GiB memory both appear ahead of the health reason."""
     env = _mac_stand_ins(tmp_path, "1610612736", "root", arm64="0")
-    code, rows, _ = _gate(tmp_path, "--stage", "preview", env_extra=env)
+    code, rows, _ = _gate(tmp_path, "--stage", "preview", "--engine-url", NO_ENGINE, env_extra=env)
     assert code == 1
     status, detail = rows["G1"]
     assert status == "fail"
     assert "not-apple-silicon" in detail
     assert "memory=1.5GB<128GB" in detail
-    assert detail.index("not-apple-silicon") < detail.index("limit not set")
-    assert detail.index("memory=1.5GB<128GB") < detail.index("limit not set")
+    assert detail.index("not-apple-silicon") < detail.index("no-health")
+    assert detail.index("memory=1.5GB<128GB") < detail.index("no-health")
 
 
-def test_real_run_g1_on_a_clean_host_still_needs_the_limit(tmp_path: Path) -> None:
-    """A 128 GB, nobody-logged-in host fails G1 only because the limit is unset."""
-    env = _mac_stand_ins(tmp_path, "137438953472", "root")
-    _, rows, _ = _gate(tmp_path, "--stage", "preview", env_extra=env)
+def test_real_run_g1_passes_a_clean_host_healthy_soon_after_boot(
+    tmp_path: Path, stand_in: str
+) -> None:
+    """Booted 46 s ago and answering: G1 passes and names the seconds since boot, not the usec.
+
+    The gate box's real kern.boottime carries usec = 436584; an unanchored parse read that as the
+    boot time (1970-01-06) and failed a good restart (2026-12-13).
+    """
+    env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
+    _, rows, _ = _gate(tmp_path, "--stage", "preview", "--engine-url", stand_in, env_extra=env)
+    status, detail = rows["G1"]
+    assert status == "pass", detail
+    seconds = int(re.search(r"healthy (\d+)s after boot", detail).group(1))  # type: ignore[union-attr]
+    assert 46 <= seconds < 60
+
+
+def test_real_run_g1_fails_when_the_boot_time_cannot_be_read(tmp_path: Path, stand_in: str) -> None:
+    """No "{ sec = N," line: G1 fails with the reason instead of reading a wrong number."""
+    env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime="usec = 436584")
+    _, rows, _ = _gate(tmp_path, "--stage", "preview", "--engine-url", stand_in, env_extra=env)
     status, detail = rows["G1"]
     assert status == "fail"
-    assert "limit not set in the spec" in detail
+    assert "boot-time-unreadable" in detail
+
+
+def test_real_run_g1_fails_a_node_not_healthy_within_the_limit(tmp_path: Path) -> None:
+    """Booted 1,000 s ago and nothing answers: G1 fails on the 180 s limit."""
+    env = _mac_stand_ins(tmp_path, "137438953472", "root")
+    _, rows, _ = _gate(tmp_path, "--stage", "preview", "--engine-url", NO_ENGINE, env_extra=env)
+    status, detail = rows["G1"]
+    assert status == "fail"
+    assert "no-health-within-180s" in detail
     assert "memory=" not in detail
+
+
+def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(tmp_path: Path, stand_in: str) -> None:
+    """G16 kills the engine, waits for it to be gone, and passes only once another pid serves."""
+    spawn = ["sh", "-c", "sleep 300 > /dev/null 2>&1 & echo $!"]  # reparented, so reaped on kill
+    old = subprocess.run(spawn, capture_output=True, text=True, check=True).stdout.strip()
+    new = subprocess.run(spawn, capture_output=True, text=True, check=True).stdout.strip()
+    try:
+        calls = tmp_path / "pid-calls"
+        pid_cmd = tmp_path / "engine_pid"
+        pid_cmd.write_text(
+            f'#!/bin/sh\necho x >> "{calls}"\n'
+            f'if [ "$(wc -l < "{calls}")" -le 1 ]; then echo {old}; else echo {new}; fi\n'
+        )
+        pid_cmd.chmod(0o755)
+        evidence = tmp_path / "evidence"
+        evidence.mkdir()
+        (evidence / "G16.env").write_text("power_cut_back=1\nfilevault=Off\n")
+        env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
+        env["ENGINE_PID_CMD"] = str(pid_cmd)
+        _, rows, _ = _gate(
+            tmp_path,
+            "--stage",
+            "preview",
+            "--engine-url",
+            stand_in,
+            "--evidence",
+            str(evidence),
+            env_extra=env,
+        )
+        status, detail = rows["G16"]
+        assert status == "pass", detail
+        assert f"pid={old}->{new}" in detail
+        assert subprocess.run(["kill", "-0", old], capture_output=True).returncode != 0
+    finally:
+        for pid in (old, new):
+            subprocess.run(["kill", "-9", pid], capture_output=True)
 
 
 def test_a_failing_client_fails_the_run(tmp_path: Path, stand_in: str) -> None:
