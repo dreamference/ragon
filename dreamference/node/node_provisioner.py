@@ -465,7 +465,9 @@ class NodeProvisioner:
             )
             install = (
                 f"printf '%s\\n' {checksums} "
-                f"| (cd {remote_path} && sha256sum --check --quiet >&2) && {install}"
+                # `-c` and a filtered report, not GNU's `--check --quiet`: macOS's sha256sum has neither.
+                f"| (cd {remote_path} && out=$(sha256sum -c - 2>&1) "
+                f"|| {{ printf '%s\\n' \"$out\" | grep -v ': OK$' >&2; false; }}) && {install}"
             )
         installed = session.run(install, timeout=60 * 60)
         if installed.returncode != 0:
