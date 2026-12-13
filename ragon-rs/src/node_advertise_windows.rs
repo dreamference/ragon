@@ -9,9 +9,11 @@
 //! choose it: a second responder on the same machine sees the record, with the right TXT, and
 //! sees it go. The TXT builder is the macOS module's, so the keys cannot drift.
 //!
-//! Firewall: TCP 8000 (the model server) and UDP 5353, Private and Domain profiles only; on a
-//! Public network nothing is advertised ([`should_advertise`](crate::node_advertise_macos::should_advertise)).
-//! `install.ps1` creates the rules; [`firewall_rules`] is the one list both read.
+//! Firewall: TCP 8000 (the model server) and UDP 5353, Private and Domain profiles only, made by
+//! `ragon server install --advertise` (the supervisor's src/firewall.rs, whose constants
+//! [`firewall_rules`] reads). On a network marked Public nothing is advertised and the
+//! supervisor's log says why ([`public_reason`], from the connected networks' categories as
+//! `Get-NetConnectionProfile` reports them: specs/DREAMFERENCE_WINDOWS_NODE.md §7).
 //!
 //! The service type is `_ragon-node._tcp`, the only one any release has sent: no earlier GB10
 //! build advertised another name, but a record from one without the `proto`, `state` or `main`
@@ -36,11 +38,46 @@ pub struct FirewallRule {
 
 /// The rules the node needs: the model server and mDNS, never on a Public network.
 pub fn firewall_rules() -> [FirewallRule; 2] {
-    const PROFILES: &[&str] = &["Private", "Domain"];
+    use ragon_supervisor::firewall::{MDNS_PORT, PROFILES};
     [
-        FirewallRule { protocol: "TCP", port: 8000, profiles: PROFILES },
-        FirewallRule { protocol: "UDP", port: 5353, profiles: PROFILES },
+        FirewallRule { protocol: "TCP", port: ragon_supervisor::cli::DEFAULT_PORT, profiles: PROFILES },
+        FirewallRule { protocol: "UDP", port: MDNS_PORT, profiles: PROFILES },
     ]
+}
+
+/// Why the node advertises nothing on these networks, or None when it may: `categories` are the
+/// connected networks' `NetworkCategory` values (`Public`, `Private`, `DomainAuthenticated`). Any
+/// Public one stops it (the responder would announce on every interface, that one too), and so
+/// does none at all (nothing is known about where an announcement would go).
+pub fn public_reason(categories: &[String]) -> Option<String> {
+    let public = categories.iter().any(|c| c.trim().eq_ignore_ascii_case("public"));
+    if categories.iter().all(|c| c.trim().is_empty()) {
+        return Some("no connected network was found, so nothing is advertised".into());
+    }
+    public.then(|| {
+        "a connected network is marked Public, so the node advertises nothing and its firewall rules \
+         (Private and Domain only) keep it closed; mark the network Private in Settings > Network & \
+         internet if it is your own"
+            .into()
+    })
+}
+
+/// The connected networks' categories, as `Get-NetConnectionProfile` reports them.
+#[cfg(windows)]
+pub fn network_categories() -> Result<Vec<String>, String> {
+    let out = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-NetConnectionProfile | ForEach-Object { [string]$_.NetworkCategory }",
+        ])
+        .output()
+        .map_err(|e| format!("powershell: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("Get-NetConnectionProfile: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
 }
 
 fn properties(records: &[(String, String)]) -> HashMap<String, String> {
@@ -149,6 +186,16 @@ mod tests {
         for rule in rules {
             assert_eq!(rule.profiles, ["Private", "Domain"]);
         }
+    }
+
+    #[test]
+    fn a_public_network_or_none_stops_the_advertisement() {
+        let cats = |list: &[&str]| list.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(public_reason(&cats(&["Private"])), None);
+        assert_eq!(public_reason(&cats(&["DomainAuthenticated", "Private"])), None);
+        assert!(public_reason(&cats(&["Public"])).unwrap().contains("marked Public"));
+        assert!(public_reason(&cats(&["Private", "Public"])).is_some());
+        assert!(public_reason(&cats(&[])).unwrap().contains("no connected network"));
     }
 
     #[test]

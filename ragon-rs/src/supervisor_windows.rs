@@ -3,7 +3,11 @@
 //! crate (ragon-rs/supervisor): its platform-neutral core (supervisor/src/core.rs) is shared with
 //! the Mac node; the service and the Job Object are its Windows parts. This module only hands the
 //! arguments after `server` to it, and the sender's job operations (`job-submit`, `job-list`, ...)
-//! to the node's job store (node_job_windows.rs).
+//! to the node's job store (node_job_windows.rs). For `server run --advertise <node id>` (what the
+//! installed service runs) it adds the node's hooks: the mDNS registration
+//! (src/node_advertise_windows.rs) follows the supervisor's state, and is withdrawn while a
+//! connected network is marked Public (read again every minute), with the reason in the state
+//! directory's `supervisor.log`.
 //!
 //! macOS goes through src/supervisor_macos.rs (same crate). On Linux the model server is
 //! `ragon-admin server start` (the Python node tooling), so `ragon server` says so and exits 2.
@@ -20,13 +24,161 @@ pub fn run_cli(args: &[String]) -> i32 {
         if node_job_windows::is_job_operation(args) {
             return node_job_windows::run_cli(args);
         }
-        ragon_supervisor::cli::run(args)
+        match ragon_supervisor::cli::parse(args) {
+            Ok(opts) if opts.command == "run" => match opts.advertise.clone() {
+                Some(node_id) => ragon_supervisor::cli::run_with_owned(
+                    args,
+                    Box::new(win::WinNode::new(node_id, opts.port, opts.state_dir.clone())),
+                ),
+                None => ragon_supervisor::cli::run(args),
+            },
+            _ => ragon_supervisor::cli::run(args),
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = args;
         eprintln!("`ragon server` is the Windows and Mac node's supervisor; on this platform the model server is `ragon-admin server start`.");
         2
+    }
+}
+
+/// The node's mDNS host name: the computer's name, lower case, letters, digits and hyphens only.
+pub fn mdns_host_name(computer_name: &str) -> String {
+    let name: String = computer_name
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let name = name.trim_matches('-');
+    if name.is_empty() { "ragon-node".to_string() } else { name.to_string() }
+}
+
+/// What the node advertises for the supervisor's reported state, given why it may not (a Public
+/// network, see [`crate::node_advertise_windows::public_reason`]): the Mac's rule
+/// (`supervisor_macos::advertisement`) without a web UI or an overlay name, and with `main=1`: the
+/// Windows engine serves the coding model and nothing else, and a client uses a node it was not
+/// pointed at only when its record says so (`node.rs`, `serving`; `ragon node list` marks the
+/// others "not a coding model"), as the Python advertiser decides from the model matrix.
+pub fn advertisement(
+    node_id: &str,
+    port: u16,
+    reported: &str,
+    admitting: bool,
+    blocked: Option<&str>,
+) -> Option<crate::node_advertise_macos::Advertisement> {
+    if blocked.is_some() {
+        return None;
+    }
+    crate::supervisor_macos::advertisement(
+        Some(node_id),
+        crate::update::RAGON_VERSION.unwrap_or(""),
+        port,
+        false,
+        None,
+        reported,
+        admitting,
+    )
+    .map(|ad| crate::node_advertise_macos::Advertisement { main: true, ..ad })
+}
+
+#[cfg(windows)]
+mod win {
+    use crate::node_advertise_macos::Advertisement;
+    use crate::node_advertise_windows::{network_categories, public_reason, Registration};
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    /// The Windows node's hooks for `server run --advertise`.
+    pub struct WinNode {
+        node_id: String,
+        port: u16,
+        log: PathBuf,
+        host_name: String,
+        advertised: Option<Advertisement>,
+        registration: Option<Registration>,
+        said: Option<String>,
+    }
+
+    impl WinNode {
+        pub fn new(node_id: String, port: u16, state_dir: PathBuf) -> Self {
+            let host_name = super::mdns_host_name(&std::env::var("COMPUTERNAME").unwrap_or_default());
+            let log = state_dir.join(ragon_supervisor::cli::SUPERVISOR_LOG);
+            WinNode { node_id, port, log, host_name, advertised: None, registration: None, said: None }
+        }
+
+        /// A line in the state directory's supervisor.log: the service's own stderr goes nowhere.
+        fn note(&self, line: &str) {
+            eprintln!("server run: {line}");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.log) {
+                let _ = writeln!(f, "server run: {line}");
+            }
+        }
+    }
+
+    impl ragon_supervisor::cli::NodeHooks for WinNode {
+        // The network's category can change under a healthy engine (marked Private in Settings, or
+        // the PC joins another network): read again every minute.
+        fn recheck(&self) -> Option<std::time::Duration> {
+            Some(std::time::Duration::from_secs(60))
+        }
+
+        fn on_state(&mut self, state: &str, admitting: bool) {
+            let blocked = match network_categories() {
+                Ok(categories) => public_reason(&categories),
+                Err(e) => Some(format!("the network's category could not be read ({e}), so nothing is advertised")),
+            };
+            if blocked != self.said {
+                if let Some(why) = &blocked {
+                    self.note(&format!("advertisement: {why}"));
+                } else if self.said.is_some() {
+                    self.note("advertisement: the networks are Private or Domain again");
+                }
+                self.said = blocked.clone();
+            }
+            let ad = super::advertisement(&self.node_id, self.port, state, admitting, blocked.as_deref());
+            if ad == self.advertised {
+                return;
+            }
+            if let Some(old) = self.registration.take() {
+                old.stop();
+            }
+            self.registration = match ad.as_ref().map(|ad| Registration::start(ad, &self.host_name, "")) {
+                Some(Ok(reg)) => {
+                    self.note(&format!("advertisement: {} as {} ({})", self.node_id, self.host_name, state));
+                    Some(reg)
+                }
+                Some(Err(e)) => {
+                    self.note(&format!("advertisement: mdns: {e}"));
+                    None
+                }
+                None => None,
+            };
+            self.advertised = ad;
+        }
+    }
+}
+
+#[cfg(test)]
+mod neutral_tests {
+    #[test]
+    fn the_host_name_is_a_plain_dns_label() {
+        assert_eq!(super::mdns_host_name("OFFICE_PC 3"), "office-pc-3");
+        assert_eq!(super::mdns_host_name(""), "ragon-node");
+        assert_eq!(super::mdns_host_name("--"), "ragon-node");
+    }
+
+    #[test]
+    fn nothing_is_advertised_on_a_public_network_or_once_stopped() {
+        let ad = super::advertisement("id-1", 8000, "healthy", true, None).unwrap();
+        assert_eq!((ad.node_id.as_str(), ad.port, ad.state.as_str(), ad.web_port), ("id-1", 8000, "ready", None));
+        // A coding model: without main=1 no client picks the node unless told to.
+        assert!(ad.main);
+        assert!(crate::node_advertise_macos::txt_records(&ad).contains(&("main".to_string(), "1".to_string())));
+        assert_eq!(super::advertisement("id-1", 8000, "starting", true, None).unwrap().state, "loading");
+        assert!(super::advertisement("id-1", 8000, "healthy", true, Some("public")).is_none());
+        // The supervisor's last call: stopped, admitting nothing, so the record goes (a goodbye).
+        assert!(super::advertisement("id-1", 8000, "stopped", false, None).is_none());
     }
 }
 

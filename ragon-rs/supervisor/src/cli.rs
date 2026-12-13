@@ -45,7 +45,7 @@ pub const STALE_AFTER_S: u64 = 15;
 
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
-[--launchd daemon|agent] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)";
+[--advertise NODE_ID] [--launchd daemon|agent] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -62,6 +62,9 @@ pub struct Options {
     pub jobs_dir: Option<PathBuf>,
     /// macOS `install`: `daemon` (MN4 a) or `agent` (MN4 b); `None` follows `MN4_DAEMON`.
     pub launchd: Option<String>,
+    /// The node id to advertise on the LAN while `run` supervises (the launcher's hooks register
+    /// it); on Windows `install` with it also makes the node's firewall rules (src/firewall.rs).
+    pub advertise: Option<String>,
     pub engine: Vec<String>,
 }
 
@@ -100,6 +103,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         service: false,
         jobs_dir: None,
         launchd: None,
+        advertise: None,
         engine: Vec::new(),
     };
     while let Some(arg) = it.next() {
@@ -122,6 +126,13 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             "--service" => opts.service = true,
             "--jobs-dir" => opts.jobs_dir = Some(PathBuf::from(value("--jobs-dir")?)),
             "--launchd" => opts.launchd = Some(value("--launchd")?),
+            "--advertise" => {
+                let id = value("--advertise")?;
+                if id.trim().is_empty() || id.starts_with('-') {
+                    return Err(format!("--advertise needs the node id\n{USAGE}"));
+                }
+                opts.advertise = Some(id.trim().to_string());
+            }
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown option {other:?}\n{USAGE}")),
         }
@@ -152,6 +163,13 @@ pub trait NodeHooks {
     /// The reported state (`healthy`, `battery`, `starting`, `waiting`, `refused`, `stopped`) and
     /// whether new sessions are admitted; called once per change, and with `stopped` at the end.
     fn on_state(&mut self, _state: &str, _admitting: bool) {}
+    /// How often [`NodeHooks::on_state`] is called again with an unchanged state, for hooks whose
+    /// answer depends on more than the state: the Windows node re-reads the network's category,
+    /// so a network marked Private while the engine stays healthy is advertised on without a
+    /// restart. `None`: only on a change.
+    fn recheck(&self) -> Option<Duration> {
+        None
+    }
     /// Whether to run the tool-call canary ([`crate::canary`]) after each start of the engine: in a
     /// thread, never gating it; the verdict is logged (`server run: canary: ...`).
     fn canary(&self) -> bool {
@@ -168,7 +186,22 @@ pub fn run(args: &[String]) -> i32 {
     run_with(args, &mut NoHooks)
 }
 
-/// [`run`] with the launcher's hooks (used by `run` only; the other commands ignore them).
+/// [`run_with`] for hooks the Windows service thread can own: `run --service` hands them to the
+/// service body (which must own what it uses); every other command borrows them as [`run_with`]
+/// does. The launcher's Windows node passes its advertisement this way (src/supervisor_windows.rs).
+pub fn run_with_owned(args: &[String], mut hooks: Box<dyn NodeHooks + Send>) -> i32 {
+    #[cfg(windows)]
+    if let Ok(opts) = parse(args)
+        && opts.command == "run"
+        && opts.service
+    {
+        return run_service(&opts, hooks);
+    }
+    run_with(args, hooks.as_mut())
+}
+
+/// [`run`] with the launcher's hooks (used by `run` only; the other commands ignore them; `run
+/// --service` runs without them: use [`run_with_owned`] for hooks the service should have).
 pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some("job") {
         return crate::job_cli::run(&args[1..]);
@@ -211,24 +244,33 @@ pub fn run_args(opts: &Options, service: bool) -> Vec<String> {
     if let Some(dir) = &opts.jobs_dir {
         args.extend(["--jobs-dir".into(), dir.display().to_string()]);
     }
+    if let Some(id) = &opts.advertise {
+        args.extend(["--advertise".into(), id.clone()]);
+    }
     args.push("--".into());
     args.extend(opts.engine.iter().cloned());
     args
+}
+
+/// `run --service`: the service body owns `hooks` and supervises with them.
+#[cfg(windows)]
+fn run_service(opts: &Options, mut hooks: Box<dyn NodeHooks + Send>) -> i32 {
+    let owned = opts.clone();
+    let body = Box::new(move |stop: Arc<AtomicBool>| supervise_with(&owned, &stop, hooks.as_mut()));
+    match crate::windows_service::run_as_service(&opts.name, body) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("server run --service: not started by the service manager: {e}");
+            1
+        }
+    }
 }
 
 fn run_command(opts: &Options, hooks: &mut dyn NodeHooks) -> i32 {
     if opts.service {
         #[cfg(windows)]
         {
-            let owned = opts.clone();
-            let body = Box::new(move |stop: Arc<AtomicBool>| supervise(&owned, &stop));
-            return match crate::windows_service::run_as_service(&opts.name, body) {
-                Ok(code) => code,
-                Err(e) => {
-                    eprintln!("server run --service: not started by the service manager: {e}");
-                    1
-                }
-            };
+            return run_service(opts, Box::new(NoHooks));
         }
         #[cfg(not(windows))]
         {
@@ -304,6 +346,11 @@ impl core::Probe for Alive {
     }
 }
 
+/// Whether the hooks hear the reported state now: on a change, and again every `recheck`.
+fn on_state_due(changed: bool, recheck: Option<Duration>, since_told: Duration) -> bool {
+    changed || recheck.is_some_and(|every| since_told >= every)
+}
+
 fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
     if let Err(e) = std::fs::create_dir_all(&opts.state_dir) {
         eprintln!("server run: cannot create {}: {e}", opts.state_dir.display());
@@ -338,6 +385,7 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
         }
     }
     let mut reported = (String::new(), true);
+    let mut told_at = Instant::now();
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
     loop {
@@ -383,9 +431,10 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
             crate::macos_power::reported_state(snap.state.as_str(), battery.as_ref()).to_string(),
             battery.is_none_or(|b| b.admitting),
         );
-        if now_reported != reported {
+        if on_state_due(now_reported != reported, hooks.recheck(), told_at.elapsed()) {
             reported = now_reported;
             hooks.on_state(&reported.0, reported.1);
+            told_at = Instant::now();
         }
         write_status(opts, &url, &snap, Some(me), battery.as_ref());
         let due = Instant::now() + wait;
@@ -743,17 +792,25 @@ fn install(opts: &Options) -> i32 {
         words.extend(run_args(opts, true));
         let command_line = windows_command_line(&words);
         let account = opts.account.clone().unwrap_or_else(|| format!(r"NT SERVICE\{}", opts.name));
-        match crate::windows_service::install(&opts.name, &account, &command_line, &opts.state_dir) {
-            Ok(()) => {
-                println!("installed service {} as {account}", opts.name);
-                println!("command line: {command_line}");
-                0
-            }
-            Err(e) => {
-                eprintln!("server install: {e}");
-                1
-            }
+        if let Err(e) = crate::windows_service::install(&opts.name, &account, &command_line, &opts.state_dir) {
+            eprintln!("server install: {e}");
+            return 1;
         }
+        println!("installed service {} as {account}", opts.name);
+        println!("command line: {command_line}");
+        // An advertising node is reached from the LAN: the model server's port and mDNS, for
+        // their own programs, on Private and Domain networks only (WINDOWS_NODE §7).
+        if opts.advertise.is_some() {
+            let engine = opts.engine.first().map(String::as_str).unwrap_or_default();
+            if let Err(e) = crate::firewall::apply(&opts.name, &exe.display().to_string(), engine, opts.port) {
+                eprintln!("server install: {e}; the service is removed again");
+                let _ = crate::windows_service::uninstall(&opts.name);
+                return 1;
+            }
+            println!("firewall: {} (UDP 5353, ragon) and {} (TCP {}, the engine), Private and Domain only",
+                crate::firewall::mdns_rule_name(&opts.name), crate::firewall::tcp_rule_name(&opts.name), opts.port);
+        }
+        0
     }
     #[cfg(target_os = "macos")]
     {
@@ -770,10 +827,16 @@ fn install(opts: &Options) -> i32 {
 fn uninstall(opts: &Options) -> i32 {
     #[cfg(windows)]
     {
+        // The rules go whether or not the service is still there (an earlier uninstall that
+        // stopped half-way, or a hand-made removal of the service).
+        let rules = crate::firewall::remove(&opts.name);
+        if let Err(e) = &rules {
+            eprintln!("server uninstall: {e}");
+        }
         match crate::windows_service::uninstall(&opts.name) {
             Ok(()) => {
-                println!("removed service {}", opts.name);
-                0
+                println!("removed service {} and its firewall rules", opts.name);
+                if rules.is_ok() { 0 } else { 1 }
             }
             Err(e) => {
                 eprintln!("server uninstall: {e}");
@@ -1101,6 +1164,41 @@ mod tests {
         assert_eq!(again.port, 9);
         assert_eq!(again.start_timeout_s, Some(20));
         assert_eq!(again.engine, o.engine);
+        assert_eq!(again.advertise, None);
+    }
+
+    #[test]
+    fn the_node_id_to_advertise_reaches_the_service_command_line() {
+        // install.ps1 passes `--advertise <node id>` when the usage names it; the installed
+        // service's `run` must carry it, or nothing advertises the node.
+        let o = parse(&args(&["install", "--port", "8000", "--advertise", " 7c1e-id ", "--", "e"])).unwrap();
+        assert_eq!(o.advertise.as_deref(), Some("7c1e-id"));
+        let line = run_args(&o, true);
+        let again = parse(&line[1..]).unwrap();
+        assert_eq!((again.command.as_str(), again.service), ("run", true));
+        assert_eq!(again.advertise.as_deref(), Some("7c1e-id"));
+        assert!(USAGE.contains("--advertise"), "install.ps1 reads the usage for --advertise");
+        for bad in [vec!["run", "--advertise"], vec!["run", "--advertise", "", "--", "e"], vec!["run", "--advertise", "--port", "--", "e"]] {
+            assert!(parse(&args(&bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_hooks_hear_an_unchanged_state_again_only_when_they_ask() {
+        let minute = Some(Duration::from_secs(60));
+        assert!(on_state_due(true, None, Duration::ZERO));
+        assert!(!on_state_due(false, None, Duration::from_secs(3600)));
+        assert!(!on_state_due(false, minute, Duration::from_secs(59)));
+        assert!(on_state_due(false, minute, Duration::from_secs(60)));
+        assert_eq!(NoHooks.recheck(), None);
+    }
+
+    #[test]
+    fn the_firewall_rules_follow_the_port_and_name_their_programs() {
+        let s = crate::firewall::install_script("ragon-node", r"C:\R\bin\ragon.exe", r"C:\R\engine\ragon-serve.exe", 8123);
+        assert!(s.contains(r"-Protocol TCP -LocalPort 8123 -Program 'C:\R\engine\ragon-serve.exe' -Profile Private,Domain"));
+        assert!(s.contains(r"-Protocol UDP -LocalPort 5353 -Program 'C:\R\bin\ragon.exe' -Profile Private,Domain"));
+        assert!(!s.contains("Public") && !s.contains("Ragon-mDNS-"));
     }
 
     #[test]
