@@ -71,7 +71,9 @@ pub fn advertised_state(reported: &str) -> &'static str {
 }
 
 /// What the node advertises for a reported state, or None when it advertises nothing: no node id
-/// (not a node), or admission closed (MN6: no new sessions below the charge threshold).
+/// (not a node), or admission closed (MN6: no new sessions below the charge threshold). The node
+/// serves the coding model, so the record says `main=1`: without it a client that sees another
+/// node lists this one as "not a coding model" and never picks it (`node.rs` `serving`).
 pub fn advertisement(
     node_id: Option<&str>,
     version: &str,
@@ -92,6 +94,7 @@ pub fn advertisement(
         web_port: web.then_some(WEB_PORT),
         state: advertised_state(reported).to_string(),
         remote,
+        main: true,
         ..Default::default()
     })
 }
@@ -201,7 +204,7 @@ mod tests {
             |id: Option<&str>, admitting| super::advertisement(id, "0.9.9", 8000, true, None, "healthy", admitting);
         let open = ad(Some("node-a\n"), true).unwrap();
         assert_eq!((open.node_id.as_str(), open.port, open.web_port), ("node-a", 8000, Some(3100)));
-        assert_eq!((open.state.as_str(), open.main, open.forge), ("ready", false, None));
+        assert_eq!((open.state.as_str(), open.main, open.forge), ("ready", true, None));
         assert_eq!(ad(Some("node-a"), false), None, "admission closed: the node is withdrawn");
         assert_eq!(ad(None, true), None);
         assert_eq!(ad(Some(" \n"), true), None);
