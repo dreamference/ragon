@@ -132,6 +132,28 @@ def test_owner_rulings_preserved_on_mac_page() -> None:
 
 
 def test_no_preview_label_on_mac_pages() -> None:
-    """The Apple silicon Mac node page and 0.9.10 release notes never call the Mac node a preview."""
-    for rel in ("docs/nodes/mac.md", "specs/DREAMFERENCE_RELEASE_0.9.10.md"):
-        assert "preview" not in (ROOT / rel).read_text(encoding="utf-8").lower()
+    """The Apple silicon Mac node page never calls the Mac node a preview."""
+    assert "preview" not in (ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8").lower()
+
+
+def test_the_mac_node_status_is_one_paragraph_in_the_notes() -> None:
+    """The 0.9.10 notes state the Mac node's status in one paragraph, so the tag day swaps one paragraph.
+
+    The preview paragraph names its switch and says the node is not reachable from the local
+    network; no other line of the notes calls the Mac node a preview or says other computers find it.
+    """
+    notes = (ROOT / "specs/DREAMFERENCE_RELEASE_0.9.10.md").read_text(encoding="utf-8")
+    mac = [line for line in notes.splitlines() if line.startswith("- **Apple silicon Mac node")]
+    assert len(mac) == 1
+    if "preview" in mac[0].lower():
+        assert "RAGON_MAC_NODE_PREVIEW=1" in mac[0]
+        assert "not reachable from the local network" in mac[0]
+        assert "not advertised" in mac[0]
+    rest = notes.replace(mac[0], "").lower()
+    assert "preview" not in rest
+    for claim in (
+        "find this node",
+        "a mac or windows node serves",
+        "install with `--no-advertise`",
+    ):
+        assert claim not in rest
