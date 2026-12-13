@@ -66,6 +66,6 @@ ragon exec "say hi"          # does the model answer?
 ```
 
 !!! note "32 GiB start refusal (<strong class=\"new-0910\">New in 0.9.10</strong>)"
-    Starting `ragon-serve` on a machine with 32 GiB of memory exits immediately with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs. Use a 32 GiB machine as a client connected to a 64 GB+ node.
+    Starting `ragon-serve` on a Linux or Windows machine with 32 GiB of memory exits immediately with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs. Use a 32 GiB machine as a client connected to a 64 GB+ node. A Mac below 36 GB is not refused: it starts one small session with a warning ([Apple silicon Mac](mac.md#a-mac-with-32-gib-starts-small-with-a-warning)).
 
 For problems with the agent itself, see the terminal agent's [Troubleshooting](../terminal/troubleshooting.md).
