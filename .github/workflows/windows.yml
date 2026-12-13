@@ -492,6 +492,95 @@ jobs:
           if (-not (Test-Path (Join-Path $dir "node-id"))) { throw "the node id file is not there" }
           Remove-Item -Recurse -Force $dir
 
+  # The Windows node's engine, ragon-engine-<version>-windows-gfx1151.zip: install.ps1 and
+  # `ragon node update` take it from the release's signed SHA256SUMS. The release ships the build
+  # that was measured and signed off, not a new one: ragon-serve.exe and the 15 DLLs it was proven
+  # with, staged on the self-hosted box in the directory .github/release-engine-windows.json names,
+  # each with its pinned SHA-256. This job refuses any other file there, packs them with
+  # scripts/package_windows_engine.ps1 (which walks the import closure again and starts the
+  # executable with PATH cut to System32, so a missing DLL fails here and not on a node), checks
+  # the zip holds exactly the pinned files, and uploads it with its .sha256sums. Only a release
+  # build on the self-hosted runner runs it: building the engine needs HIP and vcpkg on the runner.
+  engine:
+    name: Node engine - windows-gfx1151
+    if: ${{ inputs.version != '' && inputs.windows_x64_runner != 'github' && vars.WINDOWS_X64_RUNNER != '' }}
+    runs-on: ${{ fromJSON(vars.WINDOWS_X64_RUNNER || '"windows-latest"') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github/release-engine-windows.json
+            scripts/package_windows_engine.ps1
+          sparse-checkout-cone-mode: false
+      - name: Package the signed-off engine
+        shell: pwsh
+        env:
+          RAGON_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pin = Get-Content -Raw .github/release-engine-windows.json | ConvertFrom-Json
+          # A dry run's version is 0.9.10-dev.<run>: the pin names the release it was signed off for.
+          $base = $env:RAGON_VERSION -replace '-.*$', ''
+          if ($pin.version -ne $base) {
+            Write-Output "::error::.github/release-engine-windows.json pins the engine of $($pin.version), not $base"
+            exit 1
+          }
+          $want = @{}
+          foreach ($p in $pin.files.PSObject.Properties) { $want[$p.Name.ToLowerInvariant()] = $p.Value.ToLowerInvariant() }
+          $in = $pin.input_dir
+          if (-not (Test-Path -LiteralPath $in -PathType Container)) {
+            Write-Output "::error::the engine is not staged on this runner: $in"
+            exit 1
+          }
+          # The staged files: exactly the pinned ones, each with its pinned SHA-256.
+          $staged = @(Get-ChildItem -LiteralPath $in -File)
+          foreach ($f in $staged) {
+            $key = $f.Name.ToLowerInvariant()
+            if (-not $want.ContainsKey($key)) { Write-Output "::error::$in holds $($f.Name), which the pin does not name"; exit 1 }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLowerInvariant()
+            if ($hash -ne $want[$key]) { Write-Output "::error::$($f.Name) is $hash, the pin is $($want[$key])"; exit 1 }
+          }
+          if ($staged.Count -ne $want.Count) { Write-Output "::error::$in holds $($staged.Count) files, the pin names $($want.Count)"; exit 1 }
+          $work = Join-Path $env:RUNNER_TEMP 'ragon-engine'
+          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+          & ./scripts/package_windows_engine.ps1 -BuildDir $in -Version $env:RAGON_VERSION `
+            -Commit $pin.engine_commit -OutDir $work -RuntimeDirs @() -VerifyArgs '--help' -VerifyExit 2
+          $name = "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip"
+          $zipPath = Join-Path $work $name
+          # The zip: every pinned file with its pinned SHA-256, and the manifest, nothing else.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $seen = 0
+            foreach ($entry in $zip.Entries) {
+              if ($entry.FullName -eq 'ENGINE-MANIFEST.txt') { continue }
+              $key = $entry.FullName.ToLowerInvariant()
+              if (-not $want.ContainsKey($key)) { Write-Output "::error::the zip holds $($entry.FullName), which the pin does not name"; exit 1 }
+              $stream = $entry.Open()
+              try {
+                $sha = [Security.Cryptography.SHA256]::Create()
+                $hash = ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) -join ''
+              } finally { $stream.Dispose() }
+              if ($hash -ne $want[$key]) { Write-Output "::error::$($entry.FullName) in the zip is $hash, the pin is $($want[$key])"; exit 1 }
+              $seen++
+            }
+          } finally { $zip.Dispose() }
+          if ($seen -ne $want.Count) { Write-Output "::error::the zip holds $seen of the $($want.Count) pinned files"; exit 1 }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -LiteralPath $zipPath -Destination (Join-Path (Resolve-Path dist) $name)
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+          # Checked again by the release job before SHA256SUMS is signed; LF, as sha256sum reads it.
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path dist) 'ragon-engine-windows-gfx1151.sha256sums'), "$zipHash  $name`n")
+          # The manifest names the version, so only the release itself can repeat the proven zip.
+          $same = if ($zipHash -eq $pin.proven_zip_sha256) { 'the proven zip' } else { "not byte-equal to the proven zip $($pin.proven_zip_sha256) (version or compressor); the files in it are the pinned ones" }
+          Write-Output "$name sha256 $zipHash, $seen files (engine $($pin.engine_commit)): $same"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ragon-engine-windows-gfx1151
+          path: dist/*
+          if-no-files-found: error
+
   # The desktop app for Windows (DESKTOP_PARITY Phase 3 item 12; WINDOWS_ARM §11, superseded by
   # Electron): desktop/electron packaged natively on each runner with this run's ragon.exe and
   # codex-code-mode-host.exe inside, its tests and typecheck first, then the same hidden audit

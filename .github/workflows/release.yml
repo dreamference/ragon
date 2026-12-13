@@ -311,6 +311,8 @@ jobs:
           fi
           flags=()
           [[ "${{ inputs.allow_fewer_assets }}" == "true" ]] && flags+=(--allow-fewer)
+          # The node engines are new in 0.9.10, so the previous release does not name them.
+          flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip" --require "ragon-engine-macos-arm64-${VERSION}.tar.gz")
           python3 source/scripts/release_asset_check.py --version "$VERSION" --previous-version "${prev#v}" \
             --previous-assets previous-assets.txt --files artifacts --extra SHA256SUMS SHA256SUMS.sig "${flags[@]}"
       - name: Attest build provenance

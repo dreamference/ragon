@@ -1,0 +1,24 @@
+{
+  "version": "0.9.10",
+  "engine_commit": "7014eb5d68c24d7551055a6594c162b21624be55",
+  "input_dir": "C:\\ragon-release\\engine-7014eb5d68c2",
+  "proven_zip_sha256": "e4295380d8811b42aa20268103d9c8abc92dc6842f060235139bd796472f57d8",
+  "files": {
+    "amd_comgr.dll": "213db0bedaa07027ce136ba1797299a2b0cfa2c6bb33584ce3861be8be067937",
+    "amdhip64_7.dll": "546fb3d6e2d2194a9526fb94ec2fd3aa5b92a48a7595f04efece80162047ef69",
+    "hiprtc-builtins0715.dll": "97a4707260342e6563423a0d586e18744f7ce0de06b8634dc6dde29eceadd196",
+    "hiprtc0715.dll": "19b67aa86ba371c49b2def5e5c863346e81c1b6d67caab125cf10a8c405e0043",
+    "icudt79.dll": "8ead0f0bac66b4e761a4a2caf926279288768808b65cf7406aa244723c180ba7",
+    "icuuc79.dll": "d9313c5eb8f25feaab05c2cf760ec4b92779b46508947f02d3ec1bd30179d18d",
+    "jpeg62.dll": "3543e900a3b955d4d2889e6088878563f7054e03935cbc264386bd5c65203668",
+    "libpng16.dll": "f3e7c6ae21efd55a7180b3dedb6a72f8a3158d5f8545cc0b05ab15d006eacbc6",
+    "libwebpdecoder.dll": "54ae84ca9fb38fc6fc8c4d144ddfa0acd4392030dbaa37a4c9fa73de7728936d",
+    "libz.dll": "3acf5e8396367aa5740e81005d77ccd03be17561b240ef1d0ac8f565c8fd02d0",
+    "MSVCP140.dll": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9",
+    "pcre2-8.dll": "8c81045b42c70a44c92da18ab694d3cc40c2193a8748af65b9718e459d883bb3",
+    "ragon-serve.exe": "9d0c9e5434b96bfae67c0de71e659a8ad06001d0103ead449f0bb260a0ae4a6e",
+    "rocm_kpack.dll": "97b59ca4e7b5edfcda72d66c5b6643f557168b3c60091cf5c6fe9bb226597bf1",
+    "VCRUNTIME140.dll": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066",
+    "VCRUNTIME140_1.dll": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
+  }
+}

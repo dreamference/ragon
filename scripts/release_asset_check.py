@@ -84,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--files", required=True, type=Path)
     parser.add_argument("--extra", nargs="*", default=[])
     parser.add_argument("--allow-fewer", action="store_true")
+    # Names the release must carry although the previous one did not (a new platform's asset).
+    parser.add_argument("--require", action="append", default=[])
     args = parser.parse_args(argv)
     previous = args.previous_assets.read_text(encoding="utf-8").split("\n")
     names = [p.name for p in args.files.rglob("*") if p.is_file()]
@@ -91,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     missing = missing_assets(
         [n.strip() for n in previous], names, args.previous_version, args.version
     )
+    missing = sorted(set(missing) | {r for r in args.require if r not in names})
     if not missing:
         print(
             f"All {len([n for n in previous if n.strip()])} asset names of the previous release are present."
