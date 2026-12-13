@@ -93,8 +93,8 @@ Each row has a default; the work proceeds on it until the owner answers (owner r
 | Lifecycle | `ragon-admin server start`, systemd | `ragon server start/stop/status`; a supervisor as a LaunchDaemon (§4.2) | To build |
 | Model registry | Python `MATRIX` | The JSON export decided for Windows, with Metal recipes per memory size | To build |
 | Host safety | `check_host_safety`, PSI watchdog | GPU working-set cap, memory-pressure level, swap and compressor, `SIGKILL` of the engine (§4.3) | Designed here |
-| Identity | `~/.config/dreamference/node-id` | `/Library/Application Support/Ragon/node-id`, owned by the role account | To build |
-| Advertisement | Avahi file, `_ragon-node._tcp` | Registered with mDNSResponder (`DNSServiceRegister`), same TXT keys (§4.4) | Browse works today, advertise never |
+| Identity | `~/.config/dreamference/node-id` | `/Library/Application Support/Ragon/.config/dreamference/node-id` (the daemon's `HOME` is the node home), owned by the role account, written once by `install.sh` | Built (0.9.10) |
+| Advertisement | Avahi file, `_ragon-node._tcp` | Registered with mDNSResponder (`DNSServiceRegister`), same TXT keys (§4.4), once the node id exists | Built (0.9.10) |
 | Pairing | `NodePairing` over SSH | Same protocol, macOS's OpenSSH (Remote Login) | To verify |
 | Jobs | Forced command, systemd user unit, memory cap, time limit, bubblewrap | Same forced command; supervisor-enforced memory cap and time limit; Seatbelt sandbox (§4.5) | To build |
 | Model sync | `tar` over SSH | The same stream; plus the converted weights between Macs (§6) | To build |
@@ -154,7 +154,7 @@ The node registers `_ragon-node._tcp` with the system's mDNSResponder through `D
 
 **Why not the `mdns-sd` responder:** the client's browse already uses `mdns-sd` on Linux, macOS and Windows (`ragon-rs/src/node.rs`), and stays. Advertising is different: a second responder beside mDNSResponder on UDP 5353 duplicates answers and conflicts on names. The system's responder also handles sleep proxy and interface changes.
 
-**The firewall.** macOS's application firewall allows a signed binary's incoming connections by rule (`socketfilterfw --add`, `--unblockapp`), set once at install for `ragon-serve`, `ragon` (web on 3100) and the forge; an unsigned binary would prompt (MN7). On a network the user marks as public, the node advertises nothing and says why, as on Windows.
+**The firewall.** macOS's application firewall allows a signed binary's incoming connections by rule (`socketfilterfw --add`, `--unblockapp`), set once at install for `ragon-serve`, `ragon` (web on 3100) and the forge; an unsigned binary would prompt (MN7). Until the binaries are signed the installer adds no rule: with the firewall on it says to allow `ragon-serve` (it is off on both gate boxes). On a network the user marks as public, the node advertises nothing and says why, as on Windows.
 
 **Local Network privacy (MN10) [?].** macOS 15 asks the user before a process reaches devices on the LAN. Whether that applies to a launchd daemon running as a role account, and to the client's browse from Terminal, is the third probe, run on the same development box as §4.2's two.
 
@@ -234,7 +234,7 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 
 ## 7. Security assumptions
 
-- **The LAN is trusted**, as for GB10 nodes; on a network marked public the node advertises nothing.
+- **The LAN is trusted**, as for GB10 nodes. The model server listens on the LAN as there and on Windows: the engine on every interface, the supervisor probing it on loopback (`ragon-rs/src/mac_engine.rs`, `listen_host`). Model requests need no credential before 1.0, as on the other nodes ([AUTH](./DREAMFERENCE_AUTH.md) §10: a request with no credential is served and counted until 1.0); pairing and jobs go through SSH with the forced command (§4.5). On a network marked public the node advertises nothing.
 - **The forced-command user is not an administrator**, and neither is the role account. Neither has a password.
 - **Jobs are contained** by the supervisor's memory cap and time limit and a Seatbelt profile; they get no GPU access, so a job cannot starve or crash the engine's device.
 - **Integrity.** Engine binaries, `.metallib` files and the converted weights' hash are pinned and installed where users cannot write; Gatekeeper and notarization add a second check.
@@ -250,7 +250,7 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 | # | Check | Pass |
 |---|---|---|
 | G1 | Fresh macOS, `install.sh --role node`, then a restart with nobody logged in | Daemon up; health ok within the limit (FileVault per MN3, recorded) |
-| G2 | A Linux, a Windows and a macOS client on the LAN, no configuration | All find the node over mDNS |
+| G2 | A Linux, a Windows and a macOS client on the LAN, no configuration | All find the node over mDNS and reach its model over the LAN |
 | G3 | Pair from a client and from a GB10 | Pairing succeeds; a wrong key is refused |
 | G4 | Decode, agentlong | The Metal spec's M3 target; speculative equals non-speculative; two runs byte-identical |
 | G5 | Prefill | The Metal spec's M4 target |
