@@ -29,6 +29,13 @@ HOST_VARIABLE: Final[str] = "RAGON_ASKPASS_HOST"
 # The longest host name accepted on the socket.
 MAX_REQUEST: Final[int] = 512
 
+# macOS has no SO_PEERCRED: its peer credentials are `struct xucred` (cr_version, cr_uid, cr_ngroups,
+# cr_groups[16]) at level SOL_LOCAL (0), option LOCAL_PEERCRED (1), from <sys/un.h> and <sys/ucred.h>.
+DARWIN_PLATFORM: Final[str] = "darwin"
+DARWIN_SOL_LOCAL: Final[int] = 0
+DARWIN_LOCAL_PEERCRED: Final[int] = 1
+DARWIN_XUCRED_SIZE: Final[int] = 76
+
 
 class FleetAskpass:
     """Serves held passwords to `ssh` through `SSH_ASKPASS`, for one run."""
@@ -116,14 +123,36 @@ class FleetAskpass:
 
     @classmethod
     def _same_user(cls, connection: socket.socket) -> bool:
+        return cls._peer_uid(connection) == os.getuid()
+
+    @classmethod
+    def _peer_uid(cls, connection: socket.socket) -> int | None:
+        """The uid of the process at the other end of the socket, or None when it cannot be read.
+
+        Args:
+            connection: An accepted Unix socket connection.
+
+        Returns:
+            int | None: The peer's uid (Linux `SO_PEERCRED`, macOS `LOCAL_PEERCRED`); None on
+            another platform or a failed read, which refuses the peer.
+        """
+        peercred = getattr(socket, "SO_PEERCRED", None)
         try:
-            credentials = connection.getsockopt(
-                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
-            )
-        except OSError:
-            return False
-        _, uid, _ = struct.unpack("3i", credentials)
-        return uid == os.getuid()
+            if peercred is not None:
+                credentials = connection.getsockopt(
+                    socket.SOL_SOCKET, peercred, struct.calcsize("3i")
+                )
+                _, uid, _ = struct.unpack("3i", credentials)
+                return int(uid)
+            if sys.platform == DARWIN_PLATFORM:
+                credentials = connection.getsockopt(
+                    DARWIN_SOL_LOCAL, DARWIN_LOCAL_PEERCRED, DARWIN_XUCRED_SIZE
+                )
+                _, uid = struct.unpack_from("2I", credentials)
+                return int(uid)
+        except (OSError, struct.error):
+            return None
+        return None
 
     @classmethod
     def ask(cls) -> int:
