@@ -79,3 +79,14 @@ def test_the_packager_fails_on_a_missing_dll_and_a_loader_error():
     assert "DLLs found neither in the build" in text
     assert "with PATH reduced to System32" in text
     assert "ENGINE-MANIFEST.txt" in text
+
+
+def test_a_release_must_match_the_pinned_version_and_a_dry_run_is_let_through():
+    # release-dry-run.yml builds setup.py's X.Y.Z-dev.<run>, never the release's number.
+    text = script()
+    dev = text.index("-match '-dev\\.'")
+    mismatch = text.index("pins the engine of $($pin.version), not $base")
+    assert dev < mismatch
+    assert "} elseif ($pin.version -ne $base) {" in text
+    dry_run = (ROOT / ".github" / "workflows" / "release-dry-run.yml").read_text()
+    assert 'echo "version=$base-dev.$GITHUB_RUN_NUMBER"' in dry_run
