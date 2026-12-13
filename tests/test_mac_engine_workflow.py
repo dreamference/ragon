@@ -57,6 +57,19 @@ def test_the_engine_is_the_pinned_submodule_commit_fetched_with_a_read_token():
     assert "::warning::" in token["run"] and "build=false" in token["run"]
 
 
+def test_the_read_token_is_passed_on_every_workflow_call_hop():
+    # A called workflow sees a repository secret only when its caller names it: without these the
+    # release fails "not set" with the secret in place.
+    passed = {"RAGON_ENGINE_READ_TOKEN": "${{ secrets.RAGON_ENGINE_READ_TOKEN }}"}
+    for called in ("mac-engine.yml", "release-build.yml"):
+        declared = load(called)[True]["workflow_call"]["secrets"]["RAGON_ENGINE_READ_TOKEN"]
+        assert declared["required"] is False
+    assert load("release-build.yml")["jobs"]["mac-engine"]["secrets"] == passed
+    assert load("release.yml")["jobs"]["build"]["secrets"] == passed
+    # The dry run stays secret-free (test_release_dry_run.py): it warns and builds no tarball.
+    assert "secrets" not in load("release-dry-run.yml")["jobs"]["build"]
+
+
 def test_the_build_is_metal_ninja_and_the_tarball_script_then_signing_and_notary():
     names = [str(s.get("name", s.get("uses", ""))) for s in steps()]
     assert names.index("Apple signing") < names.index("Import the Developer ID")
