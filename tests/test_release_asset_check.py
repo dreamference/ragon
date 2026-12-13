@@ -165,3 +165,18 @@ def test_the_rename_step_names_a_tilde_deb_as_the_host_publishes_it(tmp_path):
     )
     names = sorted(p.name for p in (tmp_path / "artifacts").rglob("*") if p.is_file())
     assert names == ["ragon_0.9.9.rc.1_arm64.deb", "wheel.whl"]
+
+
+def test_a_required_name_the_previous_release_lacked_fails_until_present(check, tmp_path, capsys):
+    zip_name = "ragon-engine-0.9.3-windows-gfx1151.zip"
+    args = [*_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl"]), "--require", zip_name]
+    assert check.main(args) == 1
+    assert zip_name in capsys.readouterr().out
+    (tmp_path / "art" / zip_name).write_text("x")
+    assert check.main(args) == 0
+
+
+def test_the_release_requires_both_node_engines():
+    text = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    assert '--require "ragon-engine-${VERSION}-windows-gfx1151.zip"' in text
+    assert '--require "ragon-engine-macos-arm64-${VERSION}.tar.gz"' in text
