@@ -520,9 +520,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $pin = Get-Content -Raw .github/release-engine-windows.json | ConvertFrom-Json
-          # A dry run's version is 0.9.10-dev.<run>: the pin names the release it was signed off for.
+          # The pin names the release it was signed off for; a release or release candidate (0.9.10,
+          # 0.9.10-rc.2) must match it. A dry run carries setup.py's X.Y.Z-dev.<run>, not the
+          # release's number, so it packages the pinned engine under its own version and says so.
           $base = $env:RAGON_VERSION -replace '-.*$', ''
-          if ($pin.version -ne $base) {
+          if ($env:RAGON_VERSION -match '-dev\.') {
+            Write-Output "::notice::dry run $($env:RAGON_VERSION): packaging the engine pinned for $($pin.version)"
+          } elseif ($pin.version -ne $base) {
             Write-Output "::error::.github/release-engine-windows.json pins the engine of $($pin.version), not $base"
             exit 1
           }
