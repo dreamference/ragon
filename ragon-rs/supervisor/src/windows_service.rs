@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
+    CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, ERROR_SERVICE_DOES_NOT_EXIST,
     ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_SPECIFIC_ERROR, HANDLE, LocalFree, NO_ERROR,
 };
 use windows_sys::Win32::Security::Authorization::{
@@ -147,18 +147,47 @@ pub fn start(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn stop_handle(service: &Sc, timeout: Duration) -> io::Result<()> {
-    // SAFETY: valid handle; the status buffer is ours.
-    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
-    if unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } == 0 {
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() == Some(ERROR_SERVICE_NOT_ACTIVE as i32) {
-            return Ok(());
-        }
-        return Err(io::Error::new(e.kind(), format!("ControlService(stop): {e}")));
+/// What a stop does next, after the service manager refused the stop control with `refusal`
+/// (a raw OS error) while the service was in `state`: a service that is already stopping (its
+/// handler accepts no control while it is: error 1061, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, as after
+/// a `server stop` that gave up waiting) or still starting is waited for, not reported as a
+/// failure; a stopped one is done.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterRefusal {
+    Done,
+    Wait,
+    Fail,
+}
+
+fn after_refusal(refusal: Option<i32>, state: &str) -> AfterRefusal {
+    if refusal == Some(ERROR_SERVICE_NOT_ACTIVE as i32) || state == "stopped" {
+        return AfterRefusal::Done;
     }
+    if refusal == Some(ERROR_SERVICE_CANNOT_ACCEPT_CTRL as i32) && matches!(state, "stop_pending" | "start_pending") {
+        return AfterRefusal::Wait;
+    }
+    AfterRefusal::Fail
+}
+
+fn stop_handle(service: &Sc, timeout: Duration) -> io::Result<()> {
     let until = Instant::now() + timeout;
+    let mut sent = false;
     while Instant::now() < until {
+        if !sent {
+            // SAFETY: valid handle; the status buffer is ours.
+            let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+            if unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } != 0 {
+                sent = true;
+            } else {
+                let e = io::Error::last_os_error();
+                match after_refusal(e.raw_os_error(), query_handle(service)?.state) {
+                    AfterRefusal::Done => return Ok(()),
+                    // A starting service takes the stop once it runs; a stopping one needs none.
+                    AfterRefusal::Wait => sent = query_handle(service)?.state == "stop_pending",
+                    AfterRefusal::Fail => return Err(io::Error::new(e.kind(), format!("ControlService(stop): {e}"))),
+                }
+            }
+        }
         if query_handle(service)?.state == "stopped" {
             return Ok(());
         }
@@ -323,13 +352,18 @@ pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path) 
     Ok(())
 }
 
-/// Stops the service if it runs and deletes it. Not installed is not an error.
+/// How long `uninstall` waits for the service to stop: the supervisor stops the engine first,
+/// and a model server releasing a large model can take longer than `server stop`'s 30 s.
+const UNINSTALL_STOP_S: u64 = 120;
+
+/// Stops the service if it runs (or waits for a stop already under way) and deletes it. Not
+/// installed is not an error.
 pub fn uninstall(name: &str) -> io::Result<()> {
     let Some(service) = open(name, DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS)? else {
         return Ok(());
     };
     if query_handle(&service)?.state != "stopped" {
-        stop_handle(&service, Duration::from_secs(30))?;
+        stop_handle(&service, Duration::from_secs(UNINSTALL_STOP_S))?;
     }
     // SAFETY: valid handle with DELETE access.
     if unsafe { DeleteService(service.0) } == 0 {
@@ -416,4 +450,21 @@ pub fn run_as_service(name: &str, body: Body) -> io::Result<i32> {
         return Err(last_error("StartServiceCtrlDispatcher"));
     }
     Ok(EXIT.load(Ordering::SeqCst))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_refused_while_the_service_is_stopping_or_starting_is_waited_for() {
+        let busy = Some(ERROR_SERVICE_CANNOT_ACCEPT_CTRL as i32);
+        assert_eq!(after_refusal(busy, "stop_pending"), AfterRefusal::Wait);
+        assert_eq!(after_refusal(busy, "start_pending"), AfterRefusal::Wait);
+        assert_eq!(after_refusal(busy, "stopped"), AfterRefusal::Done);
+        assert_eq!(after_refusal(Some(ERROR_SERVICE_NOT_ACTIVE as i32), "running"), AfterRefusal::Done);
+        // Access denied is a failure, whatever the state.
+        assert_eq!(after_refusal(Some(5), "running"), AfterRefusal::Fail);
+        assert_eq!(after_refusal(busy, "running"), AfterRefusal::Fail);
+    }
 }
