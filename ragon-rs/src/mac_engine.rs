@@ -44,6 +44,21 @@ pub const PROJ_ENV: &str = "RAGON_METAL_PROJ";
 /// process name stay the engine's.
 const ENV_PROGRAM: &str = "/usr/bin/env";
 
+/// Where the engine listens when the supervisor probes it on loopback: every interface, so clients
+/// on the LAN reach the node (specs/DREAMFERENCE_MAC_NODE.md §7: the LAN is trusted, as for GB10 and
+/// Windows nodes, whose model servers listen on the LAN; install.ps1 gives its engine `--host
+/// 0.0.0.0` while the supervisor probes 127.0.0.1). The supervisor keeps probing loopback.
+pub const LAN_HOST: &str = "0.0.0.0";
+
+/// The engine's listen address for the supervisor's probe host: a loopback probe means "this
+/// machine", so the engine listens on [`LAN_HOST`]; any other address is where it listens.
+pub fn listen_host(probe_host: &str) -> &str {
+    match probe_host {
+        "127.0.0.1" | "localhost" | "::1" => LAN_HOST,
+        other => other,
+    }
+}
+
 /// The commands whose engine this module fills in when none is given after `--`.
 const NEEDS_ENGINE: [&str; 3] = ["run", "install", "start"];
 
@@ -151,7 +166,7 @@ pub fn with_engine(
     let memory_gb = memory_gb().ok_or("could not read the machine's memory (sysctl hw.memsize)")?;
     let proj = proj.unwrap_or(DEFAULT_PROJ);
     let engine =
-        engine_command(&opts.state_dir, &opts.host, opts.port, memory_gb, proj, &MetalRecipes::bundled(), exists)?;
+        engine_command(&opts.state_dir, listen_host(&opts.host), opts.port, memory_gb, proj, &MetalRecipes::bundled(), exists)?;
     let mut out = args.to_vec();
     out.push("--".to_string());
     out.extend(engine);
@@ -259,6 +274,24 @@ mod tests {
             assert_eq!(opts.engine[..3], ["/usr/bin/env", "RAGON_METAL_PROJ=q4", "/n/engine/bin/ragon-serve"]);
             assert_eq!(value(&opts.engine, "--max-context"), Some("262144"));
         }
+    }
+
+    #[test]
+    fn the_engine_listens_on_the_lan_while_the_supervisor_probes_loopback() {
+        // The supervisor's default host (127.0.0.1) and an explicit loopback one.
+        for given in [&[][..], &["--host", "127.0.0.1"][..], &["--host", "localhost"][..]] {
+            let mut args = s(&["install", "--state-dir", "/n"]);
+            args.extend(s(given));
+            let out = with_engine(&args, || Some(128), None, |_| false, present(&NODE)).unwrap();
+            let opts = ragon_supervisor::cli::parse(&out).unwrap();
+            assert_eq!(opts.host, if given.is_empty() { "127.0.0.1" } else { given[1] }, "{given:?}");
+            assert_eq!(value(&opts.engine, "--host"), Some("0.0.0.0"), "{given:?}");
+        }
+        // A named address is where the engine listens.
+        let args = s(&["run", "--state-dir", "/n", "--host", "node.example"]);
+        let out = with_engine(&args, || Some(128), None, |_| false, present(&NODE)).unwrap();
+        assert_eq!(value(&ragon_supervisor::cli::parse(&out).unwrap().engine, "--host"), Some("node.example"));
+        assert_eq!(listen_host("::1"), LAN_HOST);
     }
 
     #[test]

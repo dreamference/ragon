@@ -556,3 +556,38 @@ def test_twin_holds_the_g7_turn_limit_the_gate_holds(tmp_path: Path) -> None:
         rows[seconds] = (done.returncode, done.stdout.split("\t")[:3])
     assert rows["120"] == (0, ["G7", "pass", "completed in 120s"])
     assert rows["601"] == (1, ["G7", "fail", "turn took 601s, limit 600s"])
+
+
+def test_twin_g2_needs_the_node_found_and_its_model_reached(tmp_path: Path) -> None:
+    """G2 passes only when the browse lists the node with its model, read over the LAN."""
+    lists = {
+        "reached": '{"thisMachine":"client","nodes":[{"name":"other","model":null},'
+        '{"name":"gate-box","id":"x","model":"RadixArk/Qwen3.8-27B-NVFP4","state":"ready"}]}',
+        "unreached": '{"thisMachine":"client","nodes":[{"name":"gate-box","id":"x","model":null}]}',
+        "absent": '{"thisMachine":"client","nodes":[]}',
+    }
+    rows = {}
+    for case, listing in lists.items():
+        env = _env(tmp_path)
+        ragon = tmp_path / "stubs" / "ragon"
+        ragon.write_text(f"#!/bin/sh\necho '{listing}'\n")
+        env["RAGON"] = str(ragon)
+        done = subprocess.run(
+            ["bash", str(TWIN), "--node", "gate-box", "--checks", "G2"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        rows[case] = done.stdout.split("\t")[:3]
+    assert rows["reached"] == [
+        "G2",
+        "pass",
+        "found gate-box over mDNS; its model answered over the LAN",
+    ]
+    assert (
+        rows["unreached"][:2] == ["G2", "fail"]
+        and "did not answer over the LAN" in rows["unreached"][2]
+    )
+    assert rows["absent"] == ["G2", "fail", "gate-box not in ragon node list --json"]
