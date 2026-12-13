@@ -913,12 +913,16 @@ pub enum Request {
     Forget,
     /// `ragon node remote …` (remote_join.rs).
     Remote(Vec<String>),
+    /// `ragon node authorize | unauthorize <tag> | id | serve-job --key <tag>` (the node's half of a
+    /// pairing and its forced command) and `pair <user@host> [port]`.
+    Pairing(Vec<String>),
     Usage,
 }
 
 impl Request {
     pub fn from_args(args: &[String]) -> Request {
-        match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        match words.as_slice() {
             [] | ["list"] => Request::List,
             ["list", "--json"] => Request::ListJson,
             ["use", name] => Request::Use(name.to_string()),
@@ -927,19 +931,39 @@ impl Request {
             ["peers", "--json"] => Request::Peers { json: true },
             ["forget"] => Request::Forget,
             ["remote", ..] => Request::Remote(args[1..].to_vec()),
+            // Pairing and serving jobs through the forced command are the Windows node's own (Rust,
+            // no Python); a Linux node does the same through `ragon-admin node`.
+            _ if cfg!(windows) && is_pairing_words(&words) => Request::Pairing(args.to_vec()),
             _ => Request::Usage,
         }
     }
 }
 
+/// Whether `args` (after `node`) are one of the pairing commands: `authorize`, `unauthorize <tag>`,
+/// `pair <user@host> [port]`, `id` and the forced command's `serve-job ...`.
+pub fn is_pairing_words(args: &[&str]) -> bool {
+    matches!(args, ["authorize"] | ["unauthorize", _] | ["pair", _] | ["pair", _, _] | ["id"] | ["serve-job", ..])
+}
+
 /// Runs `ragon node …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
+    if let Request::Pairing(rest) = Request::from_args(args) {
+        return match rest.as_slice() {
+            [cmd, target] if cmd == "pair" => crate::node_pairing::run_pair(target, 22),
+            [cmd, target, port] if cmd == "pair" => match port.parse() {
+                Ok(port) => crate::node_pairing::run_pair(target, port),
+                Err(_) => 2,
+            },
+            _ => crate::node_pairing::run_node_side(&rest),
+        };
+    }
     let Some(path) = locator::node_file() else {
         eprintln!("ragon node: could not resolve CODEX_HOME");
         return 1;
     };
     match Request::from_args(args) {
         Request::Remote(rest) => crate::remote_join::run_cli(&rest).await,
+        Request::Pairing(_) => unreachable!("handled above"),
         Request::Usage => {
             println!("{USAGE}");
             2
@@ -2216,6 +2240,12 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["use", "spark-2"])), Request::Use("spark-2".into()));
         assert_eq!(Request::from_args(&args(&["forget"])), Request::Forget);
         assert_eq!(Request::from_args(&args(&["use"])), Request::Usage);
+        for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"], &["pair", "u@h"], &["pair", "u@h", "22"], &["serve-job", "--key", "0123456789abcdef"]] {
+            assert!(is_pairing_words(words), "{words:?}");
+            let expected = if cfg!(windows) { Request::Pairing(args(words)) } else { Request::Usage };
+            assert_eq!(Request::from_args(&args(words)), expected, "{words:?}");
+        }
+        assert!(!is_pairing_words(&["pair"]) && !is_pairing_words(&["list"]));
         assert_eq!(Request::from_args(&args(&["enable"])), Request::Usage);
     }
 
