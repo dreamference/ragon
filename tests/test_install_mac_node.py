@@ -159,7 +159,6 @@ def prepare(home, **env):
         (bin_dir / name).write_text(f"#!/bin/bash\n{script.strip()}\n")
         (bin_dir / name).chmod(0o755)
     return {
-        "RAGON_MAC_NODE_PREVIEW": "1",
         "RAGON_MAC_STATE": str(Path(home) / "mac/state-root"),
         "RAGON_MAC_PREFIX": str(Path(home) / "mac/lib"),
         **env,
@@ -234,16 +233,14 @@ def test_a_dry_run_on_an_m5_checks_prints_every_step_and_changes_nothing(tmp_pat
     assert not (tmp_path / "mac").exists()
 
 
-def test_a_dry_run_needs_no_preview_flag_and_a_real_install_does(tmp_path, release_server):
-    server = release_server(mac_release())
-    env = prepare(tmp_path)
-    env.pop("RAGON_MAC_NODE_PREVIEW")
-    result = run_install(
-        tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64", env_extra=env
-    )
-    assert result.returncode == 1
-    assert "preview" in result.stderr and "Nothing was installed." in result.stderr
-    assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
+def test_a_mac_node_installs_without_a_preview_variable(tmp_path, release_server):
+    """The node gate G1 passed (2026-12-13): `--role node` on a Mac installs with no opt-in variable."""
+    assert "RAGON_MAC_NODE_PREVIEW" not in prepare(tmp_path)
+    assert "RAGON_MAC_NODE_PREVIEW" not in INSTALL_SH.read_text()
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "preview" not in (result.stdout + result.stderr).lower()
+    assert (tmp_path / "mac/lib/engine/bin/ragon-serve").is_file()
 
 
 @pytest.mark.parametrize(
