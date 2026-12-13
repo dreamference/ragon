@@ -321,6 +321,9 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
     artifacts.mkdir()
     wheel = artifacts / "ragon-9.9.9.whl"
     wheel.touch()
+    # The node engines the release always requires (--require in release.yml).
+    (artifacts / "ragon-engine-9.9.9-windows-gfx1151.zip").touch()
+    (artifacts / "ragon-engine-macos-arm64-9.9.9.tar.gz").touch()
     gh = tmp_path / "gh"
     gh.write_text(
         '#!/bin/sh\nif [ "$2" = list ]; then echo v9.9.8; else '
