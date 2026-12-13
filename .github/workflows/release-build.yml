@@ -76,6 +76,11 @@ on:
         description: "Sign and notarise the macOS builds with the Developer ID when the release environment has the Apple secrets"
         type: boolean
         default: false
+    # Passed on to mac-engine.yml; a called workflow sees a repository secret only when passed.
+    secrets:
+      RAGON_ENGINE_READ_TOKEN:
+        description: "Read token for dreamference/ragon-engine (private)"
+        required: false
     outputs:
       mac_signed:
         description: "true when mac-preview signed, notarised and stapled the dmgs"
@@ -457,6 +462,8 @@ jobs:
       macos_runner: ${{ inputs.macos_runner }}
       engine_ref: ${{ inputs.engine_ref }}
       sign: ${{ inputs.sign }}
+    secrets:
+      RAGON_ENGINE_READ_TOKEN: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
 
   # The Mac desktop app: the Electron app with the macOS ragon of `ragon-clients` inside, one dmg per
   # architecture, named Ragon-<version>-<arch>-preview.dmg. Signed with the Developer ID,
