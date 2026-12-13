@@ -41,13 +41,17 @@ M5_MEMORY_GROWTH_GB_MAX=1             # Metal spec §7 M5: memory growth over a 
 M7_SOAK_HOURS=8                       # Metal spec §7 M7 / G19: no restart in 8 hours
 M7_THERMAL_MINUTES=60                 # Metal spec §7 M7 / G19: drift and thermal state over 60 minutes
 G20_MCNEMAR_ALPHA=0.05                # G20/M7 "no significant loss": the SWE-bench report's 95% convention
-# Limits the spec has not set yet. Empty: a real run fails the check until the spec sets them.
+# Limits measured on the gate box (spec §8, Limits set so far). An empty one fails a real run.
 # G1 "health ok within the limit", from kern.boottime to /v1/models answering. Measured on the gate
 # box's first real install and restart (the M5 Max 128 GB gate box, 2026-12-13, engine dfa377f5):
 # processes up 5 s after boot, model loaded in 34.7 s from a cold page cache, healthy at most 46 s
 # after boot. Allowed: about four times that, room for the engine's own 120 s memory-wait bound.
 G1_HEALTH_LIMIT_S=180
-G7_TURN_LIMIT_S=""                    # G7 "within the limit set after M3"
+# G7 "a long turn, tools, within the limit": one `ragon exec` Work turn from a Linux client through
+# the node (2026-12-13, engine dfa377f5, the M5 Max gate box): a three-module package, fourteen
+# unittest cases, a failing run fixed, 120 s; a short four-tool turn took 45 s. Allowed: five
+# times the long turn. The client twin carries the same value. Spec §8.
+G7_TURN_LIMIT_S=600
 # G16 "restart within the limit": kill -9 of the engine to /v1/models answering again. Measured
 # 21-32 s start to healthy (4 starts, the M5 Max gate box, 12-08, 5 s of it the engine's memory
 # wait); allowed: the engine's own memory-wait bound (120 s; about 60 s needed on an M2 Ultra),

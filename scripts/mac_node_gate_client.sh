@@ -12,7 +12,7 @@
 # Exit: 0 no check failed; 1 a check failed; 2 usage.
 set -u
 
-G7_TURN_LIMIT_S=""   # G7 "within the limit set after M3": not set yet; the node script fails G7 until it is
+G7_TURN_LIMIT_S=600  # G7: the same limit as scripts/mac_node_gate.sh (spec §8, Limits set so far)
 
 RAGON="${RAGON:-ragon}"
 RAGON_ADMIN="${RAGON_ADMIN:-ragon-admin}"
