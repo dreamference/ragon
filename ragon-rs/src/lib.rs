@@ -1121,7 +1121,7 @@ pub fn configured_vllm_host() -> Option<String> {
     if let Ok(host) = std::env::var("DREAMFERENCE_VLLM_HOST")
         && !host.is_empty()
     {
-        return Some(host);
+        return Some(host_as_url(&host));
     }
     let read = |path: PathBuf| std::fs::read_to_string(&path).ok().map(|text| (path, text));
     let chosen = config_file().and_then(read);
@@ -1140,7 +1140,43 @@ pub fn configured_vllm_host() -> Option<String> {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| eprintln!("{notice}"));
     }
-    host
+    host.map(|host| host_as_url(&host))
+}
+
+/// A configured host is a URL (`http://<node>:8000`); one without a scheme is read as `ragon node
+/// use <address>` reads an address: `http://`, and the node's model port unless it names one
+/// (`<address>:<port>`, `[<v6>]:<port>`). Before, `DREAMFERENCE_VLLM_HOST=<address>` made the
+/// launcher ask for `<address>/v1/models`, a relative URL, and wait out its whole limit.
+pub fn host_as_url(host: &str) -> String {
+    let name = host.trim().trim_end_matches('/');
+    if name.is_empty() || name.contains("://") {
+        return host.to_string();
+    }
+    let (address, port) = if let Some(bracketed) = name.strip_prefix('[') {
+        match bracketed.split_once(']') {
+            Some((address, "")) => (address, None),
+            Some((address, after)) => match after.strip_prefix(':') {
+                Some(port) => (address, Some(port)),
+                None => return host.to_string(),
+            },
+            None => return host.to_string(),
+        }
+    } else {
+        match name.rsplit_once(':') {
+            // `host:port`, but not a bare IPv6 address, whose colons are not a port separator.
+            Some((address, port)) if !address.contains(':') => (address, Some(port)),
+            _ => (name, None),
+        }
+    };
+    let port = match port.map(str::parse::<u16>) {
+        None => ragon_node_locator::DEFAULT_MODEL_PORT,
+        Some(Ok(port)) => port,
+        Some(Err(_)) => return host.to_string(),
+    };
+    if address.is_empty() || address.contains(['/', ' ', '@']) {
+        return host.to_string();
+    }
+    ragon_node_locator::Node { address: address.to_string(), model_port: port, ..Default::default() }.model_url()
 }
 
 /// The keys of `dreamference.toml` that choose a host, port, URL or other network address: a
@@ -1977,6 +2013,24 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    #[test]
+    fn a_host_without_a_scheme_is_read_as_an_address_on_the_model_port() {
+        // The rel10-win-node-lan failure: DREAMFERENCE_VLLM_HOST=<address> asked for
+        // `<address>/v1/models`, a relative URL, and waited 600 s.
+        assert_eq!(host_as_url("192.0.2.7"), "http://192.0.2.7:8000");
+        assert_eq!(host_as_url(" 192.0.2.7/ "), "http://192.0.2.7:8000");
+        assert_eq!(host_as_url("node.example:9000"), "http://node.example:9000");
+        assert_eq!(host_as_url("winnode"), "http://winnode:8000");
+        assert_eq!(host_as_url("[2001:db8::7]"), "http://[2001:db8::7]:8000");
+        assert_eq!(host_as_url("[2001:db8::7]:9000"), "http://[2001:db8::7]:9000");
+        assert_eq!(host_as_url("2001:db8::7"), "http://[2001:db8::7]:8000");
+        // A URL is used as given; what is neither is left for the caller to report.
+        assert_eq!(host_as_url("http://192.0.2.7:8000"), "http://192.0.2.7:8000");
+        assert_eq!(host_as_url("https://gate.example:18443/"), "https://gate.example:18443/");
+        assert_eq!(host_as_url("node.example:port"), "node.example:port");
+        assert_eq!(host_as_url(""), "");
     }
 
     #[test]
