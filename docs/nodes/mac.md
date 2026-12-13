@@ -26,7 +26,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
 ```
 
-The install checks the Mac first: an Apple M5 or later, the macOS version, the memory, FileVault and Remote Login. Below 36 GB it prints the same warning as `ragon server` (expect one short conversation at a time) and goes on; only a Mac that does not report its memory size is refused. Then it asks for your password once, for everything outside your home folder:
+The install checks the Mac first: the chip (0.9.10 supports the Apple M5 Max and M5 Pro only; an M1 to M4 is refused and stays a client), the macOS version, the memory, FileVault and Remote Login. Below 36 GB it prints the same warning as `ragon server` (expect one short conversation at a time) and goes on; only a Mac that does not report its memory size is refused. Then it asks for your password once, for everything outside your home folder:
 
 - the engine, checked against the release's signed checksums and unpacked root-owned under `/usr/local/lib/ragon`. The engine package is ad hoc signed in 0.9.10, not notarised by Apple;
 - a hidden role account, `_ragon`, with no password and no shell, and its folder `/Library/Application Support/Ragon/node`;
@@ -170,9 +170,9 @@ The machine-readable rows are in [`speed-mac.json`](../speed-mac.json). To run t
 
 ## Troubleshooting {#troubleshooting}
 
-### `ragon-serve` refuses to start on a 32 GiB Mac
+### A Mac with 32 GiB starts small, with a warning
 
-The 27B model and its KV cache do not fit alongside macOS in 32 GiB. `ragon-serve` exits with status `3` and one plain sentence naming the installed memory, the host reserve and the memory the model needs. Use the Mac as a client connected to a 64 GB+ node ([Installation](../get-started/installation.md#install-macos)).
+A Mac below 36 GB is not refused: the installer and `ragon server` print the small-memory warning, and `ragon-serve` starts one session at a context that fits alongside macOS (expect one short conversation at a time, and requests answered `503` while other apps use memory). It exits with status `3` and one plain sentence only when even that does not fit, for example while other apps hold the memory for the whole start wait, or when you ask for more sessions or context than the memory holds. For everyday use, use such a Mac as a client connected to a 64 GB+ node ([Installation](../get-started/installation.md#install-macos)).
 
 ### An image request fails with an HTTP 400 error
 
