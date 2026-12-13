@@ -32,13 +32,21 @@ The install checks the Mac first: an Apple M5 or later, the macOS version, the m
 - a hidden role account, `_ragon`, with no password and no shell, and its folder `/Library/Application Support/Ragon/node`;
 - the model, about 22 GB, downloaded into that folder; a stopped download resumes when you run the install again (`--no-model` leaves it out);
 - the node service: the LaunchDaemon `ai.dreamference.ragon-node`, run as `_ragon` and started at every boot, so the node comes back by itself after a restart. With FileVault on, it waits until someone unlocks the disk.
+- the node's id, written once in `/Library/Application Support/Ragon/.config/dreamference/node-id` and kept when you install again, so the node announces itself on your local network; `--no-advertise` leaves it out and the node unannounced.
+
+## On your local network
+
+Once the node runs, the model listens on port 8000 on your local network, not only on the Mac itself, and the node announces itself there with Bonjour: `ragon` on your other computers finds it with no setup, or you name it as `http://<mac-name>.local:8000`. The node keeps checking its own model on the Mac itself.
+
+!!! warning "Use a Mac node on a trusted network only"
+    In 0.9.10 nothing stands in front of the model on a Mac node. Unlike a DGX Spark node it has no model gate: it does not check a sign-in or an API key, does not use HTTPS and does not count requests per user. It does not act on a network marked public either, so the port stays open there too. Run it only on a home or office network you trust. On any other network, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`) or turn the macOS firewall on with incoming connections blocked, and install with `--no-advertise` so other computers are not told the node is there.
 
 ## What works in 0.9.10
 
 - **Native Metal serving (`ragon-serve`)**: runs directly on the Mac's GPU through Metal with speculative decoding and the sparse drafter head — no container runtime or virtual machine.
 - **Q4 projections by default**: 4-bit quantized projections are the Mac default (`131 tok/s` short writing on M5 Max on build `dfa377f5`; `103.1 tok/s` vs `77.7 tok/s` with FP8 projections in the projection comparison, with paired quality parity at `28/39` vs `26/39`). Set `RAGON_METAL_PROJ=fp8` in the server environment to run FP8 projections instead.
 - **Neural Engine on by default**: Apple's Neural Engine assists long-prompt prefill alongside the GPU (paired quality check `28/39`), with Neural Engine slices compiled at model load (`65.00 s` first token on a 32K prompt on M5 Pro vs `79.28 s` before load-time slice compilation). Set `RAGON_METAL_ANE=0` to run on the GPU alone.
-- **Same node services**: the terminal agent (`ragon`), the web UI (`ragon web`), the desktop app, local accounts, `ragon server start|stop|status` and node discovery work like on any Ragon node (there is no egress audit on a Mac in 0.9.10, see below). Other computers connect the same way: [Using a DGX Spark from another computer](connect.md).
+- **Same node services**: the terminal agent (`ragon`), the web UI (`ragon web`), the desktop app, `ragon server start|stop|status` and node discovery work like on any Ragon node (there is no egress audit on a Mac in 0.9.10, see below). Other computers connect the same way: [Using a DGX Spark from another computer](connect.md).
 - **Image input**: arrives in **0.9.11**. In 0.9.10 a Mac node answers any request containing an image with a clear HTTP 400 refusal (`"images are not supported on the Metal backend"`); text requests are unaffected.
 - **Serving pressure gates and default session sizing**: the 64 GB entry-tier and 128 GB full-tier serving pressure gates passed on build `dfa377f5` (`503 host_memory_low` with `Retry-After: 5` below the host memory floor, zero swap growth above the ballast-only control, and clean recovery once pressure clears). At the bare default start, an M5 Pro with 64 GB runs two 131K-token sessions (keeping 16 GiB free and leaving the Neural Engine split off so both sessions fit), while an M5 Max with 128 GB runs four sessions with the Neural Engine split on.
 - **Structured JSON output**: structured output is off by default on the Mac in 0.9.10; speed is the same with it on (measured equal within noise), and the speed tables below were measured with it on.
@@ -48,7 +56,10 @@ The install checks the Mac first: an Apple M5 or later, the macOS version, the m
 - **No image input.** A request with an image attachment is refused (`HTTP 400`); send text and code only, or use a DGX Spark node for images. Image input on a Mac node arrives in **0.9.11**.
 - **No egress audit.** `ragon audit egress` cannot check a Mac node: the audit exists for Linux (strace) and Windows only, and the installer skips it and says so. A Mac node therefore has no machine-checked proof that it opens no outside connection. A macOS audit is planned for **0.9.11**.
 
-Both are recorded as "not in 0.9.10 scope" by the Mac node's acceptance gate, not as passed checks.
+- **No model gate.** The node does not check sign-ins or API keys and does not use HTTPS: use it on a trusted network only (see [On your local network](#on-your-local-network)).
+- **Model serving only.** Jobs, pairing, model sync, Night Shift, search, voice and the forge do not run on a Mac node in 0.9.10; other computers use its model.
+
+The first two are recorded as "not in 0.9.10 scope" by the Mac node's acceptance gate, not as passed checks.
 
 ## Where it is slower today
 
