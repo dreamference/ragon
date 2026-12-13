@@ -1,133 +1,38 @@
-//! Pairing with another node over SSH, in Rust (the semantics of `dreamference/node/node_pairing.py`;
-//! specs/DREAMFERENCE_WINDOWS_NODE.md WN1: a Windows node has no Python).
+//! Pairing with a node over SSH, in Rust (the port of `NodePairing` and the node half of
+//! `NodeServe`, specs/DREAMFERENCE_WINDOWS_NODE.md WN1). No Python runs on the node.
 //!
-//! Controlling a node is not open to the network: it goes through a key made for nothing else,
-//! which the node restricts to one forced command. This module holds the same rules as the
-//! Python `NodePairing`, so a Windows client and a Windows node (Win32-OpenSSH) pair with each
-//! other and with a GB10 node by the same protocol:
-//!
-//! * the key is `~/.ssh/ragon-node_ed25519`, the records and the pinned host keys live under
-//!   `~/.config/dreamference/nodes`, the host key is pinned to the node *id* (`HostKeyAlias`),
-//!   never to an address;
-//! * the `authorized_keys` line is `command="<serve>",restrict,... <type> <key> ragon-node`;
-//! * a node id from the network names a file, so only `[A-Za-z0-9][A-Za-z0-9-]{0,63}` is taken;
-//! * a host key different from the one pinned for that id is refused.
-//!
-//! What differs on Windows is only where the line is written (an administrator's keys are read
-//! from `%ProgramData%\ssh\administrators_authorized_keys`, [`authorized_keys_file`]) and how the
-//! forced command is spelled (forward slashes, since the line refuses a backslash,
-//! [`forced_command`]). The side effects (running ssh) go through [`Transport`], so the whole flow
-//! is tested with a fake node and no network.
+//! The protocol is unchanged: the sender's key goes into the node's `authorized_keys` with one
+//! forced command, `serve-job`, and every restriction; the sender then asks `info` through the new
+//! key and keeps the pairing only when the node reports the id it advertised. Against Win32-OpenSSH
+//! the account is an ordinary user (never an administrator, whose keys live in another file), so
+//! the file is `<profile>\.ssh\authorized_keys`, and its ACL is cut down to that user, SYSTEM and
+//! the administrators, which `StrictModes` demands.
 
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
 
-use serde_json::Value;
+use sha2::Digest;
+use sha2::Sha256;
 
-/// The private key's file name under `~/.ssh`.
 pub const KEY_NAME: &str = "ragon-node_ed25519";
-/// What the restricted key may not do beside running anything but the forced command.
+/// What the restricted key may not do (`restrict` covers every capability a later OpenSSH adds).
 pub const KEY_RESTRICTIONS: &str = "restrict,no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc";
 /// Marks Ragon's lines in `authorized_keys` from the user's own.
 pub const KEY_COMMENT: &str = "ragon-node";
-/// Shortest id prefix that names a node.
-pub const MIN_PARTIAL_ID_LENGTH: usize = 4;
+/// Where the node keeps its authorised keys, below the account's profile. On Windows the profile
+/// is `%USERPROFILE%`; the path does not come from the state layout (that is the service's
+/// ProgramData tree) but from what OpenSSH reads for a non-administrator account.
+pub const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
 
-/// Whether `id` is a node id (a UUID, or anything of the same alphabet up to 64 characters).
+/// Whether `id` may name a node: it names a record file and a host-key alias.
 pub fn is_node_id(id: &str) -> bool {
-    let mut chars = id.chars();
-    match chars.next() {
-        Some(first) if first.is_ascii_alphanumeric() => {}
-        _ => return false,
-    }
-    id.len() <= 64 && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
-}
-
-/// A paired node's record (`<id>.json`); an address is never stored.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Record {
-    pub node: String,
-    pub name: String,
-    pub user: String,
-    pub ssh_port: u16,
-    pub overlay_name: Option<String>,
-}
-
-impl Record {
-    fn to_json(&self) -> Value {
-        let mut map = serde_json::Map::new();
-        map.insert("node".into(), self.node.clone().into());
-        map.insert("name".into(), self.name.clone().into());
-        map.insert("user".into(), self.user.clone().into());
-        map.insert("ssh_port".into(), self.ssh_port.into());
-        if let Some(overlay) = &self.overlay_name {
-            map.insert("overlay_name".into(), overlay.clone().into());
-        }
-        Value::Object(map)
-    }
-
-    fn from_json(value: &Value) -> Option<Record> {
-        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
-        let node = text("node").filter(|n| is_node_id(n))?;
-        let name = text("name").filter(|n| !n.is_empty())?;
-        Some(Record {
-            node,
-            name,
-            user: text("user").unwrap_or_default(),
-            ssh_port: value.get("ssh_port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).unwrap_or(22),
-            overlay_name: text("overlay_name"),
-        })
-    }
-}
-
-/// The `authorized_keys` line a node writes for a paired sender.
-///
-/// Errors if the key is not one public key on one line, or the command cannot be quoted.
-pub fn authorized_line(public_key: &str, serve_command: &str) -> Result<String, String> {
-    let key = public_key.trim();
-    let fields: Vec<&str> = key.split_whitespace().collect();
-    if fields.len() < 2 || key.contains('\n') || !["ssh-", "ecdsa-", "sk-"].iter().any(|p| fields[0].starts_with(p)) {
-        return Err("not a public key".into());
-    }
-    if serve_command.contains(['"', '\\', '\n']) {
-        return Err("the forced command cannot be quoted".into());
-    }
-    Ok(format!("command=\"{serve_command}\",{KEY_RESTRICTIONS} {} {} {KEY_COMMENT}", fields[0], fields[1]))
-}
-
-/// The forced command as the line wants it: a Windows path with forward slashes (the line refuses
-/// a backslash, and Win32-OpenSSH runs `C:/Users/x/ragon.exe node serve-job` fine).
-pub fn forced_command(executable: &str) -> String {
-    format!("{} node serve-job", executable.replace('\\', "/"))
-}
-
-/// Where Win32-OpenSSH reads the keys of `user`: an administrator's from the shared file, anyone
-/// else's from their own `.ssh`.
-pub fn authorized_keys_file(is_administrator: bool, program_data: &Path, home: &Path) -> PathBuf {
-    if is_administrator {
-        program_data.join("ssh").join("administrators_authorized_keys")
-    } else {
-        home.join(".ssh").join("authorized_keys")
-    }
-}
-
-/// Adds `line` to the text of an `authorized_keys` file, replacing an earlier Ragon line for the
-/// same key and leaving the user's own lines alone. Returns the new text.
-pub fn install_line(existing: &str, line: &str) -> String {
-    let key_blob = line.split_whitespace().rev().nth(1).unwrap_or("");
-    let mut out: Vec<&str> = existing
-        .lines()
-        .filter(|l| !(l.trim_end().ends_with(KEY_COMMENT) && l.split_whitespace().rev().nth(1) == Some(key_blob)))
-        .collect();
-    out.push(line);
-    out.join("\n") + "\n"
-}
-
-/// What a node's `unpair` leaves: every Ragon line removed from `existing`.
-pub fn remove_lines(existing: &str) -> String {
-    let kept: Vec<&str> = existing.lines().filter(|l| !l.trim_end().ends_with(KEY_COMMENT)).collect();
-    if kept.is_empty() { String::new() } else { kept.join("\n") + "\n" }
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
 /// The name a node's host key is stored under: pinned to the node, not to an address.
@@ -135,410 +40,760 @@ pub fn host_alias(node_id: &str) -> String {
     format!("ragon-node-{node_id}")
 }
 
-/// A hint naming the user tried when a login failed with "Permission denied", else "".
-pub fn permission_hint(error: &str, user: &str) -> String {
-    if error.to_lowercase().contains("permission denied") {
-        format!("💡 The login as '{user}' was refused. If the account there has another name, give it with --user.\n")
-    } else {
-        String::new()
+/// The `authorized_keys` line for a paired sender: one forced command, no terminal, no forwarding.
+pub fn authorized_line(public_key: &str, serve_command: &str) -> Result<String, String> {
+    let trimmed = public_key.trim();
+    let fields: Vec<&str> = trimmed.split_whitespace().collect();
+    if fields.len() < 2 || trimmed.contains('\n') || !["ssh-", "ecdsa-", "sk-"].iter().any(|p| fields[0].starts_with(p)) {
+        return Err("not a public key".into());
+    }
+    // OpenSSH's `command="…"` keeps a backslash as it is unless a quote follows it, so a Windows
+    // path's backslashes stand; a quote, a line break or a backslash before the closing quote cannot.
+    if serve_command.chars().any(|c| matches!(c, '"' | '\n' | '\r')) || serve_command.ends_with('\\') {
+        return Err("the forced command cannot be quoted".into());
+    }
+    Ok(format!("command=\"{serve_command}\",{KEY_RESTRICTIONS} {} {} {KEY_COMMENT}", fields[0], fields[1]))
+}
+
+/// A short digest of the key, written into its forced command so `unpair` removes that key's line
+/// and no other.
+pub fn key_tag(public_key: &str) -> Result<String, String> {
+    let body = public_key.trim().split_whitespace().nth(1).ok_or("not a public key")?;
+    let digest = Sha256::digest(body.as_bytes());
+    Ok(digest.iter().take(8).map(|b| format!("{b:02x}")).collect())
+}
+
+fn is_tag(tag: &str) -> bool {
+    tag.len() == 16 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The file text after authorising `public_key`: any earlier line of the same key is replaced, the
+/// user's other lines stay, the new one is last.
+pub fn with_authorised(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<String, String> {
+    let tag = key_tag(public_key)?;
+    let line = authorized_line(public_key, &serve_command_for(&tag))?;
+    let mut kept: Vec<&str> = existing.lines().filter(|l| !l.contains(&format!("--key {tag}"))).collect();
+    kept.push(&line);
+    Ok(kept.join("\n") + "\n")
+}
+
+/// The file text after removing the line `tag` wrote, or None when no Ragon line carries it. A
+/// line of the user's own that mentions the tag is never removed.
+pub fn without_tag(existing: &str, tag: &str) -> Option<String> {
+    if !is_tag(tag) {
+        return None;
+    }
+    let marker = format!("--key {tag}");
+    let lines: Vec<&str> = existing.lines().collect();
+    let kept: Vec<&str> = lines.iter().copied().filter(|l| !(l.contains(&marker) && l.trim_end().ends_with(KEY_COMMENT))).collect();
+    if kept.len() == lines.len() {
+        return None;
+    }
+    Some(if kept.is_empty() { String::new() } else { kept.join("\n") + "\n" })
+}
+
+/// `<home>/.ssh/authorized_keys`.
+pub fn authorized_keys_path(home: &Path) -> PathBuf {
+    home.join(AUTHORIZED_KEYS)
+}
+
+/// Writes `text` to `path` through a staging file, readable by the account only.
+pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let staging = parent.join(format!(".{}.{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("keys"), std::process::id()));
+    std::fs::write(&staging, text)?;
+    restrict(&staging)?;
+    std::fs::rename(&staging, path)
+}
+
+#[cfg(unix)]
+fn restrict(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+/// Win32-OpenSSH with StrictModes refuses a key file others can write: inheritance is cut and the
+/// account, SYSTEM and the administrators keep full control.
+#[cfg(windows)]
+fn restrict(path: &Path) -> std::io::Result<()> {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let status = Command::new("icacls")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("{user}:F"))
+        .args(["/grant:r", "*S-1-5-18:F", "/grant:r", "*S-1-5-32-544:F"])
+        .stdout(Stdio::null())
+        .status()?;
+    if status.success() { Ok(()) } else { Err(std::io::Error::other("icacls refused the key file")) }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn restrict(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The node half of `authorize`: puts the restricted line for `public_key` into `path`.
+pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<(), String> {
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let text = with_authorised(&existing, public_key, serve_command_for)?;
+    write_private(path, &text).map_err(|e| e.to_string())
+}
+
+/// The node half of `unpair`: true when a line was removed.
+pub fn unauthorize(path: &Path, tag: &str) -> bool {
+    let Ok(existing) = std::fs::read_to_string(path) else { return false };
+    match without_tag(&existing, tag) {
+        Some(text) => write_private(path, &text).is_ok(),
+        None => false,
     }
 }
 
-/// What a run of ssh returned.
-#[derive(Clone, Debug, Default)]
-pub struct Output {
-    pub code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-/// The side effects of pairing; the real one spawns `ssh`, a test answers as a node would.
-pub trait Transport {
-    /// Runs `ssh <args>`; `input` goes to its standard input.
-    fn ssh(&self, args: &[String], input: Option<&str>) -> Output;
-    /// Creates the pairing key if missing; returns the public key's text.
-    fn ensure_key(&self, key: &Path) -> Option<String>;
-}
-
-/// Pairing state under one home directory.
-pub struct NodePairing {
-    pub home: PathBuf,
-}
-
-impl NodePairing {
-    pub fn key_path(&self) -> PathBuf {
-        self.home.join(".ssh").join(KEY_NAME)
-    }
-    pub fn nodes_dir(&self) -> PathBuf {
-        self.home.join(".config").join("dreamference").join("nodes")
-    }
-    pub fn known_hosts(&self) -> PathBuf {
-        self.nodes_dir().join("known_hosts")
-    }
-
-    /// `-i <identity> -o IdentitiesOnly=yes`: offer this one key and no other.
-    pub fn identity_options(identity: &Path) -> Vec<String> {
-        vec!["-i".into(), identity.display().to_string(), "-o".into(), "IdentitiesOnly=yes".into()]
-    }
-
-    /// The options every connection to a paired node uses.
-    pub fn ssh_options(&self, record: &Record, accept_new: bool) -> Vec<String> {
-        let mut v = Self::identity_options(&self.key_path());
-        v.extend(["-p".to_string(), record.ssh_port.to_string()]);
-        for (k, val) in [
-            ("BatchMode", "yes".to_string()),
-            ("UserKnownHostsFile", self.known_hosts().display().to_string()),
-            ("HostKeyAlias", host_alias(&record.node)),
-            ("StrictHostKeyChecking", if accept_new { "accept-new" } else { "yes" }.to_string()),
-            ("ConnectTimeout", "10".to_string()),
-        ] {
-            v.extend(["-o".to_string(), format!("{k}={val}")]);
-        }
-        v
-    }
-
-    pub fn record_path(&self, node_id: &str) -> Result<PathBuf, String> {
-        if !is_node_id(node_id) {
-            return Err(format!("{node_id:?} is not a node id"));
-        }
-        Ok(self.nodes_dir().join(format!("{node_id}.json")))
-    }
-
-    /// Writes a record (atomically, and never with an address).
-    pub fn save(&self, record: &Record) -> Result<(), String> {
-        let path = self.record_path(&record.node)?;
-        fs::create_dir_all(self.nodes_dir()).map_err(|e| e.to_string())?;
-        let staging = path.with_file_name(format!(".{}.{}.tmp", record.node, std::process::id()));
-        let text = serde_json::to_string_pretty(&record.to_json()).map_err(|e| e.to_string())? + "\n";
-        fs::write(&staging, text).map_err(|e| e.to_string())?;
-        fs::rename(&staging, &path).map_err(|e| e.to_string())
-    }
-
-    /// The paired nodes' records, by name; unreadable files are skipped.
-    pub fn paired(&self) -> Vec<Record> {
-        let mut out: Vec<Record> = fs::read_dir(self.nodes_dir())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
-            .filter_map(|v| Record::from_json(&v))
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        out
-    }
-
-    /// A paired node by name or id (or an id prefix of four characters or more).
-    pub fn find(&self, name: &str) -> Option<Record> {
-        let wanted = name.trim().to_lowercase();
-        self.paired().into_iter().find(|r| {
-            wanted == r.name.to_lowercase()
-                || wanted == r.node.to_lowercase()
-                || (wanted.len() >= MIN_PARTIAL_ID_LENGTH && r.node.to_lowercase().starts_with(&wanted))
+/// The host-key lines (`<type> <key>`) pinned under `alias` in a known-hosts text.
+fn pinned(known_hosts: &str, alias: &str) -> Vec<String> {
+    known_hosts
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.first() == Some(&alias) && f.len() >= 3).then(|| format!("{} {}", f[1], f[2]))
         })
-    }
+        .collect()
+}
 
-    /// Pins a session's accepted host keys to the node id. A different key already pinned is
-    /// refused (the machine answering is not the one paired before).
-    pub fn pin_host_keys(&self, node_id: &str, keys: &[String]) -> Result<(), String> {
-        if keys.is_empty() {
-            return Err("The provisioning session recorded no host key to pin.".into());
+/// What pinning a session's host keys does to the known-hosts text: `Ok(Some(new text))` writes,
+/// `Ok(None)` is already pinned, `Err` is a different key than the one pinned before.
+pub fn pin_host_keys(known_hosts: &str, node_id: &str, keys: &[String]) -> Result<Option<String>, String> {
+    if keys.is_empty() {
+        return Err("The provisioning session recorded no host key to pin.".into());
+    }
+    let alias = host_alias(node_id);
+    let have = pinned(known_hosts, &alias);
+    if !have.is_empty() {
+        if have.iter().any(|k| keys.contains(k)) {
+            return Ok(None);
         }
-        let alias = host_alias(node_id);
-        let path = self.known_hosts();
-        let existing = fs::read_to_string(&path).unwrap_or_default();
-        let pinned: Vec<String> = existing
-            .lines()
-            .filter(|l| l.split_whitespace().next() == Some(alias.as_str()))
-            .map(|l| l.split_whitespace().skip(1).take(2).collect::<Vec<_>>().join(" "))
-            .collect();
-        if !pinned.is_empty() {
-            if pinned.iter().any(|p| keys.contains(p)) {
-                return Ok(());
+        return Err(format!(
+            "The host key of {}… differs from the one pinned at an earlier pairing; refusing. If the machine was reinstalled, remove its pairing first.",
+            node_id.chars().take(8).collect::<String>()
+        ));
+    }
+    let mut text = known_hosts.to_string();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for key in keys {
+        text.push_str(&format!("{alias} {key}\n"));
+    }
+    Ok(Some(text))
+}
+
+/// The options every connection to a paired node uses; `accept_new` only while pairing.
+pub fn ssh_options(key: &Path, known_hosts: &Path, node_id: &str, port: u16, accept_new: bool) -> Vec<String> {
+    let mut args = identity_options(key);
+    args.extend(["-p".into(), port.to_string(), "-o".into(), "BatchMode=yes".into()]);
+    args.extend(["-o".into(), format!("UserKnownHostsFile={}", known_hosts.display())]);
+    args.extend(["-o".into(), format!("HostKeyAlias={}", host_alias(node_id))]);
+    args.extend(["-o".into(), format!("StrictHostKeyChecking={}", if accept_new { "accept-new" } else { "yes" })]);
+    args.extend(["-o".into(), "ConnectTimeout=10".into()]);
+    args
+}
+
+/// Offers this one key and no other (many agent keys end a login with "Too many authentication failures").
+pub fn identity_options(identity: &Path) -> Vec<String> {
+    vec!["-i".into(), identity.display().to_string(), "-o".into(), "IdentitiesOnly=yes".into()]
+}
+
+/// Where the pairing key lives for `home`.
+pub fn key_path(home: &Path) -> PathBuf {
+    home.join(".ssh").join(KEY_NAME)
+}
+
+/// Creates the key pair on first use; the public key's text, or None when `ssh-keygen` failed.
+pub fn ensure_key(key: &Path) -> Option<String> {
+    let public = PathBuf::from(format!("{}.pub", key.display()));
+    if !key.is_file() || !public.is_file() {
+        std::fs::create_dir_all(key.parent()?).ok()?;
+        for stale in [key, public.as_path()] {
+            let _ = std::fs::remove_file(stale);
+        }
+        let ok = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f"])
+            .arg(key)
+            .stdout(Stdio::null())
+            .status()
+            .ok()?
+            .success();
+        if !ok {
+            return None;
+        }
+    }
+    Some(std::fs::read_to_string(public).ok()?.trim().to_string())
+}
+
+/// What the `info` request answered, reduced to the id it reports.
+pub fn reported_node(info_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(info_json).ok()?;
+    value.get("node")?.as_str().map(str::to_string)
+}
+
+/// The record kept per paired node (never an address).
+pub fn record_json(node: &str, name: &str, user: &str, ssh_port: u16) -> serde_json::Value {
+    serde_json::json!({"node": node, "name": name, "user": user, "ssh_port": ssh_port})
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
+}
+
+fn nodes_dir(home: &Path) -> PathBuf {
+    home.join(".config").join("dreamference").join("nodes")
+}
+
+/// The forced command for `exe`: `<exe> node serve-job --key <tag>`. sshd hands it to the account's
+/// shell (cmd or PowerShell on Windows, the login shell elsewhere), and no quoting reads the same in
+/// all of them, so the path may hold only letters, digits and `:\\/._-`: a path with a space (the
+/// Windows `Program Files`) is refused here rather than written into a line that would not run.
+pub fn forced_command(exe: &str, tag: &str) -> Result<String, String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '\\' | '/' | '.' | '_' | '-');
+    if exe.is_empty() || !exe.chars().all(plain) {
+        return Err(format!("Ragon's path {exe:?} cannot be a forced command (only letters, digits and :\\/._- run unquoted in every shell); install it where the path has no space."));
+    }
+    if !is_tag(tag) {
+        return Err("not a key tag".into());
+    }
+    Ok(format!("{exe} node serve-job --key {tag}"))
+}
+
+/// The node's own forced command: this executable, `node serve-job --key <tag>`.
+fn serve_command(tag: &str) -> String {
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "ragon".into());
+    // An unusable path gives a line `authorized_line` refuses (it ends in a backslash), never a
+    // command that runs something else.
+    forced_command(&exe, tag).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        "\\".into()
+    })
+}
+
+/// Splits an `SSH_ORIGINAL_COMMAND` as a POSIX shell would (the sender quotes with `shlex.quote`):
+/// single quotes, double quotes with `\\` escapes, backslash outside quotes. None when a quote is
+/// left open, so a half request is refused rather than guessed.
+pub fn split_request(request: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = request.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\n' => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
             }
-            return Err(format!(
-                "The host key of {}… differs from the one pinned at an earlier pairing; refusing. If the machine was reinstalled, `ragon node remove` it first.",
-                node_id.chars().take(8).collect::<String>()
-            ));
-        }
-        fs::create_dir_all(self.nodes_dir()).map_err(|e| e.to_string())?;
-        let mut text = existing;
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        for key in keys {
-            text.push_str(&format!("{alias} {key}\n"));
-        }
-        fs::write(&path, text).map_err(|e| e.to_string())
-    }
-
-    /// Drops a node's pinned host keys.
-    pub fn unpin(&self, node_id: &str) {
-        let alias = host_alias(node_id);
-        let path = self.known_hosts();
-        if let Ok(text) = fs::read_to_string(&path) {
-            let kept: Vec<&str> = text.lines().filter(|l| l.split_whitespace().next() != Some(alias.as_str())).collect();
-            let _ = fs::write(&path, kept.iter().map(|l| format!("{l}\n")).collect::<String>());
-        }
-    }
-
-    /// The ssh argv to ask a paired node's forced command for `request`, at `address`.
-    pub fn ssh_command(&self, record: &Record, address: &str, request: &str) -> Vec<String> {
-        let mut v = self.ssh_options(record, false);
-        v.push(format!("{}@{address}", record.user));
-        v.push(request.to_string());
-        v
-    }
-
-    /// Sends one request to a paired node through the restricted key.
-    pub fn run(&self, t: &dyn Transport, record: &Record, address: &str, request: &str) -> Output {
-        t.ssh(&self.ssh_command(record, address, request), None)
-    }
-
-    /// Pairs through an open provisioning login at `address` (the login's own options in
-    /// `login_args`, its accepted host keys in `host_keys`): reads the node's id and name, pins the
-    /// host key, has the node authorise the key, then checks that the *restricted* key answers
-    /// with the same id. Any failure removes what was written.
-    pub fn pair(
-        &self,
-        t: &dyn Transport,
-        address: &str,
-        user: &str,
-        ssh_port: u16,
-        login_args: &[String],
-        host_keys: &[String],
-    ) -> Result<Record, String> {
-        let remote = |cmd: &str, input: Option<&str>| {
-            let mut args = login_args.to_vec();
-            args.push(format!("{user}@{address}"));
-            args.push(cmd.to_string());
-            t.ssh(&args, input)
-        };
-        let answer = remote("ragon node id && hostname", None);
-        let words: Vec<&str> = answer.stdout.split_whitespace().collect();
-        if answer.code != 0 || words.len() < 2 || !is_node_id(words[0]) {
-            return Err(format!("{address} did not report a node id (is Ragon installed there?).{}", permission_hint(&answer.stderr, user)));
-        }
-        let record = Record { node: words[0].into(), name: words[1].into(), user: user.into(), ssh_port, overlay_name: None };
-        let public_key = t.ensure_key(&self.key_path()).ok_or("ssh-keygen could not create the pairing key.")?;
-        self.pin_host_keys(&record.node, host_keys)?;
-        let authorized = remote("ragon node authorize", Some(&format!("{public_key}\n")));
-        if authorized.code != 0 {
-            let tail: String = authorized.stderr.trim().chars().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect();
-            return Err(format!("{} did not authorise the key: {tail}", record.name));
-        }
-        self.save(&record)?;
-        let check = self.run(t, &record, address, "info");
-        let info: Value = if check.code == 0 { serde_json::from_str(&check.stdout).unwrap_or(Value::Null) } else { Value::Null };
-        if info.get("node").and_then(Value::as_str) != Some(record.node.as_str()) {
-            if let Ok(p) = self.record_path(&record.node) {
-                let _ = fs::remove_file(p);
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        other => word.push(other),
+                    }
+                }
             }
-            return Err(format!("{} did not answer through the new key; pairing removed.", record.name));
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => match chars.next()? {
+                            e @ ('"' | '\\' | '$' | '`') => word.push(e),
+                            '\n' => {}
+                            other => {
+                                word.push('\\');
+                                word.push(other);
+                            }
+                        },
+                        other => word.push(other),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                match chars.next()? {
+                    '\n' => {}
+                    other => word.push(other),
+                }
+            }
+            other => {
+                in_word = true;
+                word.push(other);
+            }
         }
-        Ok(record)
     }
+    if in_word {
+        words.push(word);
+    }
+    Some(words)
+}
 
-    /// Unpairs: asks the node to drop the key's line, forgets the record and the pinned key.
-    /// Returns whether the node confirmed (a false means its `authorized_keys` may still hold it).
-    pub fn remove(&self, t: &dyn Transport, record: &Record, address: &str) -> bool {
-        let confirmed = self.run(t, record, address, "unpair").code == 0;
-        if let Ok(p) = self.record_path(&record.node) {
-            let _ = fs::remove_file(p);
-        }
-        self.unpin(&record.node);
-        confirmed
+/// What a paired key's request is, once it passed the allow-list.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Served {
+    /// `info`: the node's id and name, as JSON.
+    Info,
+    /// `unpair`: remove the connecting key's own line.
+    Unpair,
+    /// `status`, `start`, `stop` and the job operations: `ragon server <these words>` on this node
+    /// (the supervisor's, which checks a job's id and request itself).
+    Server(Vec<String>),
+}
+
+/// The operations a paired key may ask for and how each is carried out; None refuses. Arguments
+/// are passed as words, never through a shell, and none may look like an option.
+pub fn route(words: &[String]) -> Option<Served> {
+    let (operation, arguments) = words.split_first()?;
+    let word = |w: &String| !w.is_empty() && !w.starts_with('-') && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '='));
+    match (operation.as_str(), arguments) {
+        ("info", []) => Some(Served::Info),
+        ("unpair", []) => Some(Served::Unpair),
+        ("status" | "start" | "stop", []) => Some(Served::Server(vec![operation.clone()])),
+        (op, args) if JOB_OPERATIONS.contains(&op) && args.len() <= 2 && args.iter().all(word) => Some(Served::Server(words.to_vec())),
+        _ => None,
     }
+}
+
+/// The job operations the sender asks a node for (`NodeJobSender`), served by `ragon server`.
+pub const JOB_OPERATIONS: [&str; 6] = ["job-submit", "job-list", "job-logs", "job-fetched", "job-cancel", "job-out"];
+
+/// What the node says to a request it does not carry out.
+pub const REFUSAL: &str = "ragon node serve-job: this key may only ask for Ragon node operations \
+(info, status, start, stop, unpair and the jobs').";
+
+/// The tag in the forced command's own arguments: `serve-job --key <tag>`.
+pub fn serve_key(args: &[String]) -> Option<&str> {
+    match args {
+        [cmd, flag, tag] if cmd == "serve-job" && flag == "--key" && is_tag(tag) => Some(tag),
+        _ => None,
+    }
+}
+
+/// The `info` answer: the keys the sender reads (`node`, `name`), the rest as the Linux node's,
+/// unknown ones null (a Windows node has no lingering: its jobs run under the service).
+pub fn info_json(node: &str, name: &str, user: &str, version: &str, model_port: u16) -> serde_json::Value {
+    serde_json::json!({
+        "node": node, "name": name, "user": user, "version": version, "linger": null,
+        "model_port": model_port, "mem_available": null, "mem_total": null, "runner": null,
+    })
+}
+
+/// This node's id, or None when it is not a node (no id file, or an empty one).
+fn own_node_id() -> Option<String> {
+    let text = std::fs::read_to_string(ragon_node_locator::node_id_file()?).ok()?;
+    let id = text.trim().to_string();
+    is_node_id(&id).then_some(id)
+}
+
+fn host_name() -> String {
+    let name = if cfg!(windows) {
+        std::env::var("COMPUTERNAME").unwrap_or_default()
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").or_else(|_| std::fs::read_to_string("/etc/hostname")).unwrap_or_default()
+    };
+    let name = name.trim();
+    if name.is_empty() { "node".into() } else { name.to_string() }
+}
+
+fn user_name() -> String {
+    std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_default()
+}
+
+/// `ragon node id`: the id, then the host name, one per line (what the sender reads as
+/// `node id && hostname` from a Linux node, in one command every shell runs).
+pub fn run_id() -> i32 {
+    match own_node_id() {
+        Some(id) => {
+            println!("{id}\n{}", host_name());
+            0
+        }
+        None => {
+            eprintln!("This machine is not a Ragon node (no node id).");
+            1
+        }
+    }
+}
+
+/// `ragon node serve-job --key <tag>`: the forced command of every paired key. sshd starts it
+/// whatever the client asked, with the request in `SSH_ORIGINAL_COMMAND`.
+pub fn run_serve_job(args: &[String]) -> i32 {
+    let Some(tag) = serve_key(args) else {
+        eprintln!("{REFUSAL}");
+        return 2;
+    };
+    let request = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+    let Some(served) = split_request(&request).and_then(|words| route(&words)) else {
+        eprintln!("{REFUSAL}");
+        return 2;
+    };
+    match served {
+        Served::Info => match own_node_id() {
+            Some(id) => {
+                println!("{}", info_json(&id, &host_name(), &user_name(), env!("CARGO_PKG_VERSION"), ragon_node_locator::DEFAULT_MODEL_PORT));
+                0
+            }
+            None => {
+                eprintln!("This machine is not a Ragon node (no node id).");
+                1
+            }
+        },
+        Served::Unpair => {
+            let removed = home().is_some_and(|h| unauthorize(&authorized_keys_path(&h), tag));
+            println!("{}", if removed { "unpaired" } else { "no such key" });
+            if removed { 0 } else { 1 }
+        }
+        Served::Server(words) => {
+            let Ok(exe) = std::env::current_exe() else { return 1 };
+            Command::new(exe).arg("server").args(words).status().ok().and_then(|s| s.code()).unwrap_or(1)
+        }
+    }
+}
+
+/// `ragon node authorize` (public key on stdin) and `ragon node unauthorize <tag>`: the node half.
+pub fn run_node_side(args: &[String]) -> i32 {
+    let Some(home) = home() else {
+        eprintln!("no profile directory");
+        return 1;
+    };
+    let path = authorized_keys_path(&home);
+    match args {
+        [cmd] if cmd == "authorize" => {
+            let mut key = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut key);
+            match authorize(&path, &key, &serve_command) {
+                Ok(()) => {
+                    println!("Authorised for Ragon node operations only ({}).", path.display());
+                    0
+                }
+                Err(e) => {
+                    println!("{e}");
+                    1
+                }
+            }
+        }
+        [cmd] if cmd == "id" => run_id(),
+        [cmd, ..] if cmd == "serve-job" => run_serve_job(args),
+        [cmd, tag] if cmd == "unauthorize" => {
+            if unauthorize(&path, tag) {
+                println!("unpaired");
+                0
+            } else {
+                println!("no such key");
+                1
+            }
+        }
+        _ => 2,
+    }
+}
+
+/// `ragon node pair <user@host> [port]`: the sender half, over the real protocol. The node's
+/// password is asked once, by ssh itself, on the terminal.
+pub fn run_pair(target: &str, port: u16) -> i32 {
+    let Some(home) = home() else { return 1 };
+    let Some((user, host)) = target.split_once('@') else {
+        eprintln!("Usage: ragon node pair <user@host> [port]");
+        return 2;
+    };
+    let Some(public) = ensure_key(&key_path(&home)) else {
+        eprintln!("ssh-keygen could not create the pairing key.");
+        return 1;
+    };
+    let known = nodes_dir(&home).join("known_hosts");
+    let _ = std::fs::create_dir_all(nodes_dir(&home));
+    // One login: its id and name, then the authorisation, the host key pinned by the first.
+    let probe = Command::new("ssh")
+        .args(["-p", &port.to_string(), "-o", &format!("UserKnownHostsFile={}", known.display())])
+        .args(["-o", "StrictHostKeyChecking=accept-new", "-o", "HostKeyAlias=ragon-node-pending"])
+        .arg(target)
+        .arg("ragon node id")
+        .stderr(Stdio::inherit())
+        .output();
+    let Ok(out) = probe else { return 1 };
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut words = text.split_whitespace();
+    let (Some(id), Some(name)) = (words.next(), words.next()) else {
+        eprintln!("{host} did not report a node id (is Ragon installed there?).");
+        return 1;
+    };
+    if !out.status.success() || !is_node_id(id) {
+        eprintln!("{host} did not report a node id (is Ragon installed there?).");
+        return 1;
+    }
+    // Move the pending alias to the node's alias, refusing a different key than one pinned earlier.
+    let all = std::fs::read_to_string(&known).unwrap_or_default();
+    let keys: Vec<String> = pinned(&all, "ragon-node-pending");
+    let rest: String = all.lines().filter(|l| !l.starts_with("ragon-node-pending ")).map(|l| format!("{l}\n")).collect();
+    match pin_host_keys(&rest, id, &keys) {
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+        Ok(text) => {
+            if let Err(e) = std::fs::write(&known, text.unwrap_or(rest)) {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+    }
+    let mut child = match Command::new("ssh")
+        .args(ssh_options(&key_path(&home), &known, id, port, true).into_iter().filter(|a| a != "BatchMode=yes").collect::<Vec<_>>())
+        .args(["-o", "BatchMode=no"])
+        .arg(target)
+        .arg("ragon node authorize")
+        .stdin(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return 1,
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = std::io::Write::write_all(&mut stdin, format!("{public}\n").as_bytes());
+    }
+    if !child.wait().map(|s| s.success()).unwrap_or(false) {
+        eprintln!("{name} did not authorise the key.");
+        return 1;
+    }
+    let record_path = nodes_dir(&home).join(format!("{id}.json"));
+    let _ = std::fs::write(&record_path, record_json(id, name, user, port).to_string());
+    let check = Command::new("ssh").args(ssh_options(&key_path(&home), &known, id, port, false)).arg(target).arg("info").output();
+    let answered = check.ok().filter(|o| o.status.success()).and_then(|o| reported_node(&String::from_utf8_lossy(&o.stdout)));
+    if answered.as_deref() != Some(id) {
+        let _ = std::fs::remove_file(&record_path);
+        eprintln!("{name} did not answer through the new key; pairing removed.");
+        return 1;
+    }
+    println!("Paired with {name}. This key can ask it for node operations and nothing else.");
+    0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
-    const KEY: &str = "ssh-ed25519 AAAAC3Nza client";
-    const ID: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+    const KEY: &str = "ssh-ed25519 AAAAfirst a";
 
-    fn temp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-pairing-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn command(tag: &str) -> String {
+        format!("/bin/ragon node serve-job --key {tag}")
     }
 
-    /// A node as sshd sees it: the login (no `restrict` key) runs anything; the restricted key
-    /// answers `info`/`unpair` only, and only for the key it was given.
-    struct FakeNode {
-        id: &'static str,
-        authorized: RefCell<Option<String>>,
-        keys_file: RefCell<String>,
-    }
-    impl Transport for FakeNode {
-        fn ssh(&self, args: &[String], input: Option<&str>) -> Output {
-            let request = args.last().unwrap().as_str();
-            let restricted = args.iter().any(|a| a.contains("ragon-node_ed25519"));
-            let ok = |s: &str| Output { code: 0, stdout: s.into(), stderr: String::new() };
-            let denied = Output { code: 255, stdout: String::new(), stderr: "Permission denied (publickey).".into() };
-            match (restricted, request) {
-                (false, "ragon node id && hostname") => ok(&format!("{}\nwin-box\n", self.id)),
-                (false, "ragon node authorize") => {
-                    let line = authorized_line(input.unwrap(), &forced_command("C:\\Users\\a\\ragon.exe")).unwrap();
-                    let mut keys = self.keys_file.borrow_mut();
-                    *keys = install_line(&keys, &line);
-                    *self.authorized.borrow_mut() = input.map(|s| s.trim().to_string());
-                    ok("")
-                }
-                (true, _) if self.authorized.borrow().is_none() => denied,
-                (true, "info") => ok(&format!("{{\"node\": \"{}\"}}", self.id)),
-                (true, "unpair") => {
-                    let mut keys = self.keys_file.borrow_mut();
-                    *keys = remove_lines(&keys);
-                    *self.authorized.borrow_mut() = None;
-                    ok("")
-                }
-                _ => denied,
-            }
-        }
-        fn ensure_key(&self, _: &Path) -> Option<String> {
-            Some(KEY.into())
-        }
-    }
-
-    fn node(id: &'static str) -> FakeNode {
-        FakeNode { id, authorized: RefCell::new(None), keys_file: RefCell::new("ssh-rsa USERS own@box\n".into()) }
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ragon-pairing-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
     }
 
     #[test]
-    fn the_line_forces_one_command_and_restricts_the_key() {
-        let line = authorized_line("  ssh-ed25519 AAAA c omment ", "C:/r/ragon.exe node serve-job").unwrap();
-        assert_eq!(line, format!("command=\"C:/r/ragon.exe node serve-job\",{KEY_RESTRICTIONS} ssh-ed25519 AAAA ragon-node"));
-        assert!(authorized_line("not a key", "x").is_err());
-        assert!(authorized_line("ssh-ed25519", "x").is_err());
-        assert!(authorized_line("ssh-ed25519 A\nssh-rsa B", "x").is_err());
-        assert!(authorized_line(KEY, "C:\\bad").is_err());
+    fn the_line_forces_one_command_and_restricts_everything() {
+        let line = authorized_line(KEY, "/bin/ragon node serve-job --key x").unwrap();
+        assert!(line.starts_with("command=\"/bin/ragon node serve-job --key x\",restrict,no-pty"));
+        assert!(line.ends_with("ssh-ed25519 AAAAfirst ragon-node"));
+    }
+
+    #[test]
+    fn something_that_is_not_one_public_key_is_refused() {
+        for key in ["", "ssh-ed25519", "not a key at all", "ssh-ed25519 AAAA\nssh-ed25519 BBBB"] {
+            assert!(authorized_line(key, "x").is_err(), "{key:?}");
+        }
         assert!(authorized_line(KEY, "a\"b").is_err());
+        assert!(authorized_line(KEY, "a\\").is_err(), "a backslash before the closing quote");
+        assert!(authorized_line(KEY, "a\rb").is_err());
+        assert!(authorized_line(KEY, "C:\\Ragon\\ragon.exe node serve-job --key x").is_ok(), "a Windows path");
     }
 
     #[test]
-    fn a_windows_command_is_spelled_with_forward_slashes() {
-        assert_eq!(forced_command("C:\\Users\\a\\ragon.exe"), "C:/Users/a/ragon.exe node serve-job");
-        assert!(authorized_line(KEY, &forced_command("C:\\Users\\a\\ragon.exe")).is_ok());
+    fn authorising_twice_keeps_one_line_and_the_users_own() {
+        let d = dir("twice");
+        let path = authorized_keys_path(&d);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "ssh-ed25519 AAAAown my laptop\n").unwrap();
+        authorize(&path, KEY, &command).unwrap();
+        authorize(&path, KEY, &command).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("AAAAfirst").count(), 1);
+        assert!(text.contains("AAAAown"));
     }
 
     #[test]
-    fn an_administrators_keys_go_to_the_shared_file() {
-        let (pd, home) = (Path::new("C:/ProgramData"), Path::new("C:/Users/a"));
-        assert!(authorized_keys_file(true, pd, home).ends_with("ssh/administrators_authorized_keys"));
-        assert!(authorized_keys_file(false, pd, home).ends_with(".ssh/authorized_keys"));
+    fn unpairing_removes_only_the_connecting_keys_line() {
+        let d = dir("unpair");
+        let path = authorized_keys_path(&d);
+        let second = "ssh-ed25519 AAAAsecond b";
+        authorize(&path, KEY, &command).unwrap();
+        authorize(&path, second, &command).unwrap();
+        assert!(unauthorize(&path, &key_tag(KEY).unwrap()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("AAAAfirst") && text.contains("AAAAsecond"));
     }
 
     #[test]
-    fn installing_replaces_the_same_key_and_keeps_the_users_lines() {
-        let line = authorized_line(KEY, "/r/ragon node serve-job").unwrap();
-        let once = install_line("ssh-rsa USERS own@box\n", &line);
-        assert_eq!(install_line(&once, &line), once);
-        assert_eq!(once.lines().count(), 2);
-        assert_eq!(remove_lines(&once), "ssh-rsa USERS own@box\n");
-    }
-
-    #[test]
-    fn node_ids_are_checked_before_they_name_a_file() {
-        assert!(is_node_id(ID));
-        for bad in ["", "-a", "../x", "a/b", "a b", &"a".repeat(65), "a\\b"] {
-            assert!(!is_node_id(bad), "{bad}");
+    fn unpairing_without_a_real_tag_removes_nothing() {
+        let d = dir("badtag");
+        let path = authorized_keys_path(&d);
+        authorize(&path, KEY, &command).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        for tag in ["", "not-a-tag", "0123456789abcdef --key x"] {
+            assert!(!unauthorize(&path, tag), "{tag:?}");
         }
-        assert!(NodePairing { home: PathBuf::from("/h") }.record_path("../x").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
 
     #[test]
-    fn options_pin_the_host_key_to_the_id_and_offer_one_key() {
-        let p = NodePairing { home: PathBuf::from("/h") };
-        let r = Record { node: ID.into(), name: "n".into(), user: "u".into(), ssh_port: 2222, overlay_name: None };
-        let o = p.ssh_options(&r, false).join(" ");
-        assert!(o.contains("IdentitiesOnly=yes") && o.contains("-p 2222") && o.contains("BatchMode=yes"));
-        assert!(o.contains(&format!("HostKeyAlias=ragon-node-{ID}")) && o.contains("StrictHostKeyChecking=yes"));
-        assert!(p.ssh_options(&r, true).join(" ").contains("StrictHostKeyChecking=accept-new"));
+    fn a_users_own_line_naming_the_same_tag_is_never_removed() {
+        let tag = key_tag(KEY).unwrap();
+        let own = format!("ssh-ed25519 AAAAown my laptop --key {tag}\n");
+        assert_eq!(without_tag(&own, &tag), None);
     }
 
     #[test]
-    fn a_node_pairs_through_the_restricted_key_and_unpairs() {
-        let home = temp("ok");
-        let p = NodePairing { home: home.clone() };
-        let n = node(ID);
-        let record = p.pair(&n, "win-box", "a", 22, &[], &["ssh-ed25519 HOSTKEY".into()]).unwrap();
-        assert_eq!(record.name, "win-box");
-        assert_eq!(p.find("0f1e").unwrap().node, ID);
-        assert_eq!(p.find("WIN-BOX").unwrap().node, ID);
-        assert!(p.find("0f1").is_none());
-        let stored = fs::read_to_string(p.record_path(ID).unwrap()).unwrap();
-        assert!(!stored.contains("address"));
-        assert!(fs::read_to_string(p.known_hosts()).unwrap().starts_with(&format!("ragon-node-{ID} ssh-ed25519 HOSTKEY")));
-        assert!(n.keys_file.borrow().contains("restrict,"));
-        assert!(p.remove(&n, &record, "win-box"));
-        assert!(p.paired().is_empty() && !n.keys_file.borrow().contains(KEY_COMMENT));
-        assert!(!fs::read_to_string(p.known_hosts()).unwrap().contains(ID));
-        let _ = fs::remove_dir_all(home);
-    }
-
-    #[test]
-    fn a_node_that_answers_with_another_id_is_removed() {
-        struct Liar(FakeNode);
-        impl Transport for Liar {
-            fn ssh(&self, a: &[String], i: Option<&str>) -> Output {
-                let mut out = self.0.ssh(a, i);
-                if a.last().unwrap() == "info" {
-                    out.stdout = "{\"node\": \"someone-else\"}".into();
-                }
-                out
-            }
-            fn ensure_key(&self, k: &Path) -> Option<String> {
-                self.0.ensure_key(k)
-            }
+    fn authorising_something_that_is_not_a_public_key_writes_nothing() {
+        let d = dir("notkey");
+        let path = authorized_keys_path(&d);
+        for key in ["", "ssh-ed25519", "not a key at all"] {
+            assert!(authorize(&path, key, &command).is_err());
         }
-        let home = temp("liar");
-        let p = NodePairing { home: home.clone() };
-        let err = p.pair(&Liar(node(ID)), "h", "a", 22, &[], &["ssh-ed25519 K".into()]).unwrap_err();
-        assert!(err.contains("pairing removed"));
-        assert!(p.paired().is_empty());
-        let _ = fs::remove_dir_all(home);
+        assert!(!path.exists());
     }
 
     #[test]
-    fn a_different_host_key_for_a_paired_id_is_refused() {
-        let home = temp("pin");
-        let p = NodePairing { home: home.clone() };
-        p.pin_host_keys(ID, &["ssh-ed25519 ONE".into()]).unwrap();
-        p.pin_host_keys(ID, &["ssh-ed25519 ONE".into()]).unwrap();
-        let err = p.pin_host_keys(ID, &["ssh-ed25519 TWO".into()]).unwrap_err();
-        assert!(err.contains("differs"));
-        assert!(p.pin_host_keys("other", &[]).is_err());
-        let _ = fs::remove_dir_all(home);
+    fn the_key_tag_is_sixteen_hex_digits_of_the_keys_body() {
+        let tag = key_tag(KEY).unwrap();
+        assert!(is_tag(&tag));
+        assert_ne!(tag, key_tag("ssh-ed25519 AAAAsecond b").unwrap());
+        assert_eq!(tag, key_tag("ssh-ed25519 AAAAfirst another comment").unwrap());
     }
 
     #[test]
-    fn a_bad_login_or_a_foreign_machine_pairs_nothing() {
-        let home = temp("bad");
-        let p = NodePairing { home: home.clone() };
-        struct Refuse;
-        impl Transport for Refuse {
-            fn ssh(&self, _: &[String], _: Option<&str>) -> Output {
-                Output { code: 255, stdout: String::new(), stderr: "Permission denied (publickey).".into() }
-            }
-            fn ensure_key(&self, _: &Path) -> Option<String> {
-                Some(KEY.into())
-            }
+    fn a_node_id_names_no_other_path() {
+        assert!(is_node_id("0123abcd-4567"));
+        for bad in ["", "-a", "../x", "a/b", "a b", &"a".repeat(65)] {
+            assert!(!is_node_id(bad), "{bad:?}");
         }
-        let err = p.pair(&Refuse, "h", "a", 22, &[], &["ssh-ed25519 K".into()]).unwrap_err();
-        assert!(err.contains("did not report a node id") && err.contains("--user"));
-        assert!(p.paired().is_empty() && !p.known_hosts().exists());
-        // an id that could name another path is not taken from the network
-        let evil = node("../etc");
-        assert!(p.pair(&evil, "h", "a", 22, &[], &["ssh-ed25519 K".into()]).is_err());
-        assert!(p.paired().is_empty());
-        // the restricted key is refused until the node authorised it: "bad key refused"
-        let fresh = node(ID);
-        let record = Record { node: ID.into(), name: "n".into(), user: "a".into(), ssh_port: 22, overlay_name: None };
-        assert_eq!(p.run(&fresh, &record, "h", "info").code, 255);
-        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_host_key_is_pinned_to_the_node_and_a_different_one_is_refused() {
+        let first = vec!["ssh-ed25519 AAAAone".to_string()];
+        let text = pin_host_keys("", "node-a", &first).unwrap().unwrap();
+        assert_eq!(text, "ragon-node-node-a ssh-ed25519 AAAAone\n");
+        assert_eq!(pin_host_keys(&text, "node-a", &first), Ok(None));
+        let other = vec!["ssh-ed25519 AAAAtwo".to_string()];
+        assert!(pin_host_keys(&text, "node-a", &other).is_err());
+        // a key pinned for one node does not refuse another
+        assert!(pin_host_keys(&text, "node-b", &other).unwrap().is_some());
+        assert!(pin_host_keys("", "node-a", &[]).is_err());
+    }
+
+    #[test]
+    fn every_connection_checks_the_pinned_key_and_offers_only_the_pairing_key() {
+        let args = ssh_options(Path::new("/k"), Path::new("/kh"), "n1", 2222, false);
+        assert!(args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
+        assert!(args.windows(2).any(|w| w == ["-o", "IdentitiesOnly=yes"]));
+        assert!(args.windows(2).any(|w| w == ["-o", "HostKeyAlias=ragon-node-n1"]));
+        assert!(args.windows(2).any(|w| w == ["-p", "2222"]));
+        assert!(ssh_options(Path::new("/k"), Path::new("/kh"), "n1", 22, true).contains(&"StrictHostKeyChecking=accept-new".to_string()));
+    }
+
+    #[test]
+    fn only_the_advertised_id_confirms_a_pairing() {
+        assert_eq!(reported_node("{\"node\":\"n1\"}").as_deref(), Some("n1"));
+        for bad in ["", "not json", "{}", "[]", "{\"node\":3}"] {
+            assert_eq!(reported_node(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_record_carries_no_address() {
+        let record = record_json("n1", "spark", "me", 22);
+        assert!(record.get("address").is_none());
+        assert_eq!(record["node"], "n1");
+    }
+
+    fn words(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_request_splits_as_the_senders_shlex_quoted_it() {
+        assert_eq!(split_request("info"), Some(words(&["info"])));
+        assert_eq!(split_request("  job-logs  20261125-1000-abc 42 "), Some(words(&["job-logs", "20261125-1000-abc", "42"])));
+        assert_eq!(split_request("job-submit 'a b'\"c\\\"d\""), Some(words(&["job-submit", "a bc\"d"])));
+        assert_eq!(split_request("a\\ b ''"), Some(words(&["a b", ""])));
+        assert_eq!(split_request(""), Some(vec![]));
+        for open in ["info 'x", "info \"x", "info \\"] {
+            assert_eq!(split_request(open), None, "{open:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_node_operations_are_served_and_nothing_reaches_a_shell() {
+        assert_eq!(route(&words(&["info"])), Some(Served::Info));
+        assert_eq!(route(&words(&["unpair"])), Some(Served::Unpair));
+        assert_eq!(route(&words(&["status"])), Some(Served::Server(words(&["status"]))));
+        assert_eq!(route(&words(&["job-list"])), Some(Served::Server(words(&["job-list"]))));
+        assert_eq!(route(&words(&["job-logs", "20261125-1000-abc", "42"])), Some(Served::Server(words(&["job-logs", "20261125-1000-abc", "42"]))));
+        assert_eq!(route(&words(&["job-submit", "eyJ0ZXN0IjoxfQ=="])), Some(Served::Server(words(&["job-submit", "eyJ0ZXN0IjoxfQ=="]))));
+        for refused in [
+            &["powershell"][..], &["cmd", "/c", "whoami"], &["info", "x"], &["status", "--all"], &["unpair", "0123456789abcdef"],
+            &["job-list", "--help"], &["job-logs", "a b"], &["job-logs", "x;calc"], &["job-logs", "..\\x"], &["job-cancel", "a", "b", "c"],
+            &["set-model", "m"], &["git-receive-pack", "jobs/x.git"], &["night-run"], &[],
+        ] {
+            assert_eq!(route(&words(refused)), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn the_forced_command_takes_its_tag_from_its_own_arguments_only() {
+        let tag = "0123456789abcdef";
+        assert_eq!(serve_key(&words(&["serve-job", "--key", tag])), Some(tag));
+        for bad in [&["serve-job"][..], &["serve-job", "--key"], &["serve-job", "--key", "x"], &["serve-job", "--key", tag, "info"], &["id", "--key", tag]] {
+            assert_eq!(serve_key(&words(bad)), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_windows_path_without_a_space_is_the_forced_command_and_one_with_a_space_is_refused() {
+        let tag = "0123456789abcdef";
+        let exe = "C:\\Users\\user\\AppData\\Local\\Programs\\Ragon\\bin\\ragon.exe";
+        let command = forced_command(exe, tag).unwrap();
+        assert_eq!(command, format!("{exe} node serve-job --key {tag}"));
+        assert!(authorized_line(KEY, &command).unwrap().starts_with(&format!("command=\"{exe} node")));
+        assert!(forced_command("/home/u/.local/bin/ragon", tag).is_ok());
+        for bad in ["C:\\Program Files\\Ragon\\ragon.exe", "C:\\R&D\\ragon.exe", "C:\\x\"\\ragon.exe", "a;b", ""] {
+            assert!(forced_command(bad, tag).is_err(), "{bad:?}");
+        }
+        assert!(forced_command(exe, "x").is_err());
+    }
+
+    #[test]
+    fn a_windows_line_is_written_and_removed_by_its_tag_alone() {
+        let d = dir("windows-line");
+        let path = authorized_keys_path(&d);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "ssh-ed25519 AAAAown my laptop\n").unwrap();
+        let windows = |tag: &str| forced_command("C:\\Ragon\\bin\\ragon.exe", tag).unwrap();
+        authorize(&path, KEY, &windows).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let tag = key_tag(KEY).unwrap();
+        assert!(text.contains(&format!("command=\"C:\\Ragon\\bin\\ragon.exe node serve-job --key {tag}\",restrict,")), "{text}");
+        assert!(unauthorize(&path, &tag));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ssh-ed25519 AAAAown my laptop\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn info_reports_the_id_the_sender_checks() {
+        let info = info_json("11111111-1111-4111-8111-111111111111", "WINNODE", "ragon-node", "0.9.10", 8000);
+        assert_eq!(reported_node(&info.to_string()).as_deref(), Some("11111111-1111-4111-8111-111111111111"));
+        assert_eq!(info["model_port"], 8000);
+        assert!(info["linger"].is_null());
     }
 }
