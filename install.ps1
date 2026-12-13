@@ -488,7 +488,8 @@ function Get-NodeId($Paths) {
 }
 
 # The placed ragon's server usage: --advertise (the node that advertises on the LAN also gets its
-# firewall rules from `server install`) and --jobs-dir (the service runs node jobs from that
+# firewall rules from `server install`: Ragon-Node-<service>-TCP for the engine's port and
+# Ragon-Node-<service>-mDNS for UDP 5353, program-scoped, Private and Domain only) and --jobs-dir (the service runs node jobs from that
 # queue; `ragon update` lists it before it moves the node on) are passed only when it names them.
 function Get-NodeServerUsage($Tools) {
     Invoke-NodeNative $Tools.Ragon @("server", "--help") | Out-Null
@@ -573,7 +574,8 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         $Engine = Join-Path $Paths.Engine "ragon-serve.exe"
         if (-not (Test-Path $Engine)) { throw "the engine zip has no ragon-serve.exe." }
         $Usage = Get-NodeServerUsage $Tools
-        # `server install` makes the firewall rules of an advertising node: UDP 5353 and the engine's port.
+        # `server install --advertise` makes the firewall rules of an advertising node (UDP 5353 and
+        # the engine's port, Private and Domain only: a network marked Public stays closed).
         $Advertise = @()
         if ($Usage -match "--advertise") { $Advertise = @("--advertise", (Get-NodeId $Paths)) }
         # The job runner starts only with --jobs-dir; the record keeps it for `ragon update`.
@@ -636,6 +638,12 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
+        # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
+        if (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue) {
+            try {
+                Get-NetFirewallRule -Name "Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-TCP" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+            } catch { }
+        }
     }
     $Removed += "service"
     if ($SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
