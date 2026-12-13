@@ -455,7 +455,7 @@ ENGINE_RAGON: Final[str] = "ragon"
 # library (-DRAGON_GRAMMAR=ON, scripts/build_ragon_serve_image.sh), so structured output (response_format,
 # tool_choice, parallel_tool_calls) is enforced by default; RAGON_STRUCTURED=0 in the container turns
 # it off. scripts/pin_ragon_serve_image.py rewrites this, the features and the image digest together.
-QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "46ab425967e755cc4b71a117a2e7e16b9ee16fbc"
+QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "7014eb5d68c24d7551055a6594c162b21624be55"
 
 # What the engine at that commit has that an asset or a launch may depend on, so the runtime asks
 # a list rather than git: "sparse-head" (the drafter's sparse head, read from a file beside the
@@ -555,13 +555,13 @@ QWEN38_DEFAULT_ENGINE: Final[str] = ENGINE_RAGON
 # ragon-serve's image (docker/ragon-serve/Dockerfile, built by scripts/build_ragon_serve_image.sh on an
 # aarch64 machine from QWEN38_RAGON_ENGINE_COMMIT), pinned by the digest GHCR gave the push (linux/arm64).
 QWEN38_RAGON_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve@sha256:f4391e2e189b24574e71a93db07bcefe1e96d9cce9f65adb00db8d933dc57dff"
+    "ghcr.io/dreamference/ragon-serve@sha256:1f2935ea4f12bdf90f3c96f14d2296feaf06dd2bf1bdfe60fe338e0855279ff3"
 )
 
 # HIP build for the Strix Halo's gfx1151 GPU (engine a394c2a94cba, integration/0.9.10), pinned by its
 # GHCR manifest digest.
 QWEN38_RAGON_HIP_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve-hip@sha256:964ae34bfbcfc56e9ea7e39f682f3228b65f7759c8e1962d5dd40c3162c5e667"
+    "ghcr.io/dreamference/ragon-serve-hip@sha256:a3af90dfa25608c703c60ceb18140eec186117f7923bb6ebaebfb40d348ef55b"
 )
 UNPINNED_DIGEST: Final[str] = "sha256:" + "0" * 64
 
