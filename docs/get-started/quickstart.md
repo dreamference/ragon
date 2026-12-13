@@ -1,6 +1,6 @@
 # Quick start
 
-Pick the path that matches what you have. 0.9.10 is coming in December 2026; until it is tagged, the release installer installs 0.9.9.2 (DGX Spark nodes, plus Linux, macOS and Windows clients).
+Pick the path that matches what you have. 0.9.10 was released in December 2026, and the release installer installs it (DGX Spark and Linux on AMD Ryzen AI Max nodes, plus Linux, macOS and Windows clients; the Apple silicon Mac and Windows 11 nodes come in 0.9.10.1).
 
 <div class="grid cards" markdown>
 

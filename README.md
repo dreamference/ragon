@@ -54,7 +54,7 @@ step. Then point Ragon at a project:
 cd ~/your-project && ragon    # that's it
 ```
 
-> **Release status:** 0.9.10 is coming in December 2026; until it is tagged, the installer installs 0.9.9.2.
+> **Release status:** 0.9.10 was released in December 2026 and the release installer installs it.
 
 Works today on the **NVIDIA DGX Spark** and compatible machines from Acer, ASUS, Dell, Gigabyte, HP, Lenovo
 and MSI. The script verifies every download against the release's signed `SHA256SUMS` and prints each `sudo`
@@ -71,7 +71,7 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 Other ways to install: the release page's dmg and Windows installer are unsigned previews that
 macOS and Windows stop the first time ([first-launch steps](https://ragon.dreamference.ai/docs/apps/desktop/install/#other-ways-to-install)).
 
-**More node platforms** (**New in 0.9.10** — 0.9.10 is coming in December 2026): Ragon 0.9.10 serves the model on **Linux on AMD Ryzen AI Max** (64 GB or more; [setup guide](https://ragon.dreamference.ai/docs/nodes/amd-linux/)); the **Apple silicon Mac node** (M5 Max and M5 Pro, 64 GB or more) and the **Windows 11 node on AMD Ryzen AI Max** (64 GB or more) come in 0.9.10.1, about a week after 0.9.10. Before installing, run the offline fit check ([Will it run on your machine?](https://ragon.dreamference.ai/docs/get-started/will-it-run/)).
+**More node platforms** (**New in 0.9.10** — released in December 2026): Ragon 0.9.10 serves the model on **Linux on AMD Ryzen AI Max** (64 GB or more; [setup guide](https://ragon.dreamference.ai/docs/nodes/amd-linux/)); the **Apple silicon Mac node** (M5 Max and M5 Pro, 64 GB or more) and the **Windows 11 node on AMD Ryzen AI Max** (64 GB or more) come in 0.9.10.1, about a week after 0.9.10. Before installing, run the offline fit check ([Will it run on your machine?](https://ragon.dreamference.ai/docs/get-started/will-it-run/)).
 
 Already using a coding agent? Paste this into it:
 
@@ -101,7 +101,7 @@ Machines with **32 GiB** of memory can run the client today; starting the model 
 
 ## What is new in 0.9.10
 
-0.9.10 is coming in December 2026. Every feature below that is not in 0.9.9.2 is marked **New in 0.9.10** across the documentation:
+0.9.10 was released in December 2026. Every feature below that is not in 0.9.9.2 is marked **New in 0.9.10** across the documentation:
 
 - **More node platforms** (**New in 0.9.10**): Linux on AMD Ryzen AI Max joins the NVIDIA DGX Spark (Apple silicon Mac, M5 Max and M5 Pro with Q4 projections by default, and Windows 11 on AMD Ryzen AI Max follow in 0.9.10.1, about a week later), with `fit.sh` / `fit.ps1` pre-install hardware checks and plain-words refusal on 32 GiB hosts.
 - **Engine advances** (**New in 0.9.10**): paged KV cache by default (up to 262,144 tokens; 196,608 per session in the default setup), global prefix sharing per adapter/scope, copy-on-write true fork, structured JSON schema output on DGX Spark, Windows and Linux on AMD (in final testing on Mac), single-session scratch trimming, and opt-in `--auto-prefix` (off by default in 0.9.10).
@@ -212,7 +212,7 @@ Ragon is developed and tested daily on the ASUS Ascent GX10; the others are cove
 
 ## FAQ
 
-**Is a DGX Spark needed?** In 0.9.9.2 (what the installer gives today), a DGX Spark or a compatible machine runs the model. **New in 0.9.10** (0.9.10 is coming in December 2026): Linux on AMD Ryzen AI Max (64 GB or more; [setup guide](https://ragon.dreamference.ai/docs/nodes/amd-linux/)) can also run the model as a node. An Apple silicon Mac (M5 Max or M5 Pro with 64 GB or more) or a Windows 11 PC with AMD Ryzen AI Max (64 GB or more) can run it as a node from 0.9.10.1, about a week later. Your other computers use any node as clients: Linux (Intel/AMD or Arm), macOS (Apple silicon or Intel), and Windows 11 PCs (x64 and Arm, unsigned preview with Smart App Control off).
+**Is a DGX Spark needed?** A DGX Spark or a compatible machine runs the model. **New in 0.9.10** (released in December 2026): Linux on AMD Ryzen AI Max (64 GB or more; [setup guide](https://ragon.dreamference.ai/docs/nodes/amd-linux/)) can also run the model as a node. An Apple silicon Mac (M5 Max or M5 Pro with 64 GB or more) or a Windows 11 PC with AMD Ryzen AI Max (64 GB or more) can run it as a node from 0.9.10.1, about a week after 0.9.10. Your other computers use any node as clients: Linux (Intel/AMD or Arm), macOS (Apple silicon or Intel), and Windows 11 PCs (x64 and Arm, unsigned preview with Smart App Control off).
 
 **Does `/airgapped on` work on a Mac?** Yes, enforced by macOS's own sandbox, with one difference:
 there the level is set when `ragon` starts (`ragon airgapped default on`, then restart), not
