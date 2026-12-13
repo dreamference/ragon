@@ -144,6 +144,21 @@ def test_a_missing_published_deb_is_still_reported(check):
     assert check.missing_assets(previous, new, "0.9.8.1", "0.9.9-rc.1") == ["a-0.9.9-rc.1.dmg"]
 
 
+def _bash_with_mapfile() -> str | None:
+    """A bash that has `mapfile` (bash 4 or later), as on the release job's Ubuntu runner, or None.
+
+    macOS's /bin/bash is 3.2, which has no `mapfile`; Homebrew's bash is tried before giving up.
+    """
+    for bash in ("bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"):
+        try:
+            done = subprocess.run([bash, "-c", "type mapfile"], capture_output=True, check=False)
+        except OSError:
+            continue
+        if done.returncode == 0:
+            return bash
+    return None
+
+
 def test_the_rename_step_names_a_tilde_deb_as_the_host_publishes_it(tmp_path):
     # Runs the release job's "Name the files as the host publishes them" step as GitHub runs it.
     step = next(
@@ -153,12 +168,17 @@ def test_the_rename_step_names_a_tilde_deb_as_the_host_publishes_it(tmp_path):
         ]["release"]["steps"]
         if s.get("name") == "Name the files as the host publishes them"
     )
+    bash = _bash_with_mapfile()
+    if bash is None:
+        pytest.skip(
+            "the step runs on the release job's Ubuntu runner; no bash 4 here for its mapfile (macOS has 3.2)"
+        )
     deb_dir = tmp_path / "artifacts" / "desktop-bundles"
     deb_dir.mkdir(parents=True)
     (deb_dir / "ragon_0.9.9~rc.1_arm64.deb").write_bytes(b"deb")
     (tmp_path / "artifacts" / "wheel.whl").write_bytes(b"whl")
     subprocess.run(
-        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        [bash, "-eo", "pipefail", "-c", step["run"]],
         cwd=tmp_path,
         check=True,
         capture_output=True,
