@@ -1,6 +1,6 @@
 # Windows on AMD Ryzen AI Max
 
-<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming in December 2026; until it is tagged, <code>install.ps1</code> installs the 0.9.9.2 Windows client. Windows 11 node serving on AMD Ryzen AI Max is in final testing for 0.9.10.</p>
+<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 was released in December 2026. Windows 11 node serving on AMD Ryzen AI Max ships in 0.9.10.</p>
 
 Ragon 0.9.10 can serve the default 27B model directly on Windows 11 x64 machines powered by an **AMD Ryzen AI Max+ 395** processor and its integrated **Radeon 8060S** graphics (`gfx1151`), without WSL2 or Docker.
 
@@ -23,7 +23,7 @@ powershell -ExecutionPolicy Bypass -File .\fit.ps1
 
 ## Install and service layout
 
-Once 0.9.10 is tagged, run the installer with `-Role node` in an **elevated PowerShell** window:
+Run the installer with `-Role node` in an **elevated PowerShell** window:
 
 ```powershell
 irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -OutFile install.ps1
