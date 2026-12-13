@@ -93,8 +93,8 @@ Each row has a default; the work proceeds on it until the owner answers (owner r
 | Lifecycle | `ragon-admin server start`, systemd | `ragon server start/stop/status`; a supervisor as a LaunchDaemon (§4.2) | To build |
 | Model registry | Python `MATRIX` | The JSON export decided for Windows, with Metal recipes per memory size | To build |
 | Host safety | `check_host_safety`, PSI watchdog | GPU working-set cap, memory-pressure level, swap and compressor, `SIGKILL` of the engine (§4.3) | Designed here |
-| Identity | `~/.config/dreamference/node-id` | `/Library/Application Support/Ragon/node-id`, owned by the role account | To build |
-| Advertisement | Avahi file, `_ragon-node._tcp` | Registered with mDNSResponder (`DNSServiceRegister`), same TXT keys (§4.4) | Browse works today, advertise never |
+| Identity | `~/.config/dreamference/node-id` | `/Library/Application Support/Ragon/.config/dreamference/node-id` (the daemon's `HOME` is the node home), owned by the role account, written once by `install.sh` | Built (0.9.10) |
+| Advertisement | Avahi file, `_ragon-node._tcp` | Registered with mDNSResponder (`DNSServiceRegister`), same TXT keys (§4.4), once the node id exists | Built (0.9.10) |
 | Pairing | `NodePairing` over SSH | Same protocol, macOS's OpenSSH (Remote Login) | To verify |
 | Jobs | Forced command, systemd user unit, memory cap, time limit, bubblewrap | Same forced command; supervisor-enforced memory cap and time limit; Seatbelt sandbox (§4.5) | To build |
 | Model sync | `tar` over SSH | The same stream; plus the converted weights between Macs (§6) | To build |
@@ -154,7 +154,7 @@ The node registers `_ragon-node._tcp` with the system's mDNSResponder through `D
 
 **Why not the `mdns-sd` responder:** the client's browse already uses `mdns-sd` on Linux, macOS and Windows (`ragon-rs/src/node.rs`), and stays. Advertising is different: a second responder beside mDNSResponder on UDP 5353 duplicates answers and conflicts on names. The system's responder also handles sleep proxy and interface changes.
 
-**The firewall.** macOS's application firewall allows a signed binary's incoming connections by rule (`socketfilterfw --add`, `--unblockapp`), set once at install for `ragon-serve`, `ragon` (web on 3100) and the forge; an unsigned binary would prompt (MN7). On a network the user marks as public, the node advertises nothing and says why, as on Windows.
+**The firewall.** macOS's application firewall allows a signed binary's incoming connections by rule (`socketfilterfw --add`, `--unblockapp`), set once at install for `ragon-serve`, `ragon` (web on 3100) and the forge; an unsigned binary would prompt (MN7). Until the binaries are signed the installer adds no rule: with the firewall on it says to allow `ragon-serve` (it is off on both gate boxes). On a network the user marks as public, the node advertises nothing and says why, as on Windows.
 
 **Local Network privacy (MN10) [?].** macOS 15 asks the user before a process reaches devices on the LAN. Whether that applies to a launchd daemon running as a role account, and to the client's browse from Terminal, is the third probe, run on the same development box as §4.2's two.
 
@@ -234,7 +234,7 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 
 ## 7. Security assumptions
 
-- **The LAN is trusted**, as for GB10 nodes; on a network marked public the node advertises nothing.
+- **The LAN is trusted**, as for GB10 nodes. The model server listens on the LAN as there and on Windows: the engine on every interface, the supervisor probing it on loopback (`ragon-rs/src/mac_engine.rs`, `listen_host`). Model requests need no credential before 1.0, as on the other nodes ([AUTH](./DREAMFERENCE_AUTH.md) §10: a request with no credential is served and counted until 1.0); pairing and jobs go through SSH with the forced command (§4.5). On a network marked public the node advertises nothing. Not wired in 0.9.10: the advertiser reads `DREAMFERENCE_NETWORK_PUBLIC` (`node_advertise_macos.rs`), which neither the installer nor the LaunchDaemon sets, and the engine's port stays open on every network either way; on an untrusted network install with `--no-advertise` and turn macOS's firewall on.
 - **The forced-command user is not an administrator**, and neither is the role account. Neither has a password.
 - **Jobs are contained** by the supervisor's memory cap and time limit and a Seatbelt profile; they get no GPU access, so a job cannot starve or crash the engine's device.
 - **Integrity.** Engine binaries, `.metallib` files and the converted weights' hash are pinned and installed where users cannot write; Gatekeeper and notarization add a second check.
@@ -250,12 +250,12 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 | # | Check | Pass |
 |---|---|---|
 | G1 | Fresh macOS, `install.sh --role node`, then a restart with nobody logged in | Daemon up; health ok within the limit (FileVault per MN3, recorded) |
-| G2 | A Linux, a Windows and a macOS client on the LAN, no configuration | All find the node over mDNS |
+| G2 | A Linux, a Windows and a macOS client on the LAN, no configuration | All find the node over mDNS and reach its model over the LAN |
 | G3 | Pair from a client and from a GB10 | Pairing succeeds; a wrong key is refused |
 | G4 | Decode, agentlong | The Metal spec's M3 target; speculative equals non-speculative; two runs byte-identical |
 | G5 | Prefill | The Metal spec's M4 target |
 | G6 | L3 against the GB10 | Metal spec §2 |
-| G7 | A Work session from a client, a long turn, tools | Completes within the limit set after M3 |
+| G7 | A Work session from a client, a long turn, tools | Completes within 600 s |
 | G8 | Images in, structured output, batches of two | The engine's server tests pass |
 | G9 | Job over the forced command: run, status, fetch, cancel, disconnect mid-run | Survives the disconnect; memory cap and time limit trip; no shell reachable; no GPU |
 | G10 | `sync-model` from a GB10 and from another Mac, over cable | Hash equal; served after restart |
@@ -270,7 +270,7 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 | G19 | 8-hour soak, 60-minute thermal | No restart; step-time drift and thermal state reported |
 | G20 | A SWE-bench night served by the Mac and run by a GB10 | No significant loss (McNemar), the Metal spec's M7 |
 
-**Limits set so far.** G16's restart: 180 s from the kill to `/v1/models` answering (measured 21 to 32 s start to healthy over four starts on the M5 Max gate box, 2026-12-08, of which 5 s was the engine's memory wait; the limit leaves room for the engine's own 120 s memory-wait bound, which an M2 Ultra needed about 60 s of, and launchd's 10 s restart throttle). G1's health limit: 180 s from boot to `/v1/models` answering (the first real install and restart on the gate box, 2026-12-13, engine `dfa377f5`: processes up 5 s after boot, the model loaded in 34.7 s from a cold page cache, healthy at most 46 s after boot; the limit leaves room for the engine's 120 s memory-wait bound). G16's restart counts only once the killed engine is gone and another process serves. G7's limit is set after a measured long client turn on a Mac node; until then a real run fails G7.
+**Limits set so far.** G16's restart: 180 s from the kill to `/v1/models` answering (measured 21 to 32 s start to healthy over four starts on the M5 Max gate box, 2026-12-08, of which 5 s was the engine's memory wait; the limit leaves room for the engine's own 120 s memory-wait bound, which an M2 Ultra needed about 60 s of, and launchd's 10 s restart throttle). G1's health limit: 180 s from boot to `/v1/models` answering (the first real install and restart on the gate box, 2026-12-13, engine `dfa377f5`: processes up 5 s after boot, the model loaded in 34.7 s from a cold page cache, healthy at most 46 s after boot; the limit leaves room for the engine's 120 s memory-wait bound). G16's restart counts only once the killed engine is gone and another process serves. G7's turn: 600 s for a long Work turn with tools from a client (measured 2026-12-13 on the gate box, engine `dfa377f5`, one `ragon exec` turn from a Linux client: a three-module package with fourteen unittest cases, one failing run fixed, 120 s; a short four-tool turn 45 s; the limit is five times the long turn, room for a slower client link and a longer task). The turn reached the node through an SSH tunnel to its loopback port: the Mac node's engine does not listen on the LAN yet, so G2 and G7 over the LAN wait for that fix.
 
 **Not in 0.9.10's scope** (owner ruling 2026-12-11; release notes 0.9.10, Known issues): G8, because the Metal engine refuses image attachments with an error (`HTTP 400`; the row's structured-output and batch-of-two parts go with it), and G17, because there is no macOS egress audit yet. The gate records both as `scope` with the reason and the release that brings them (0.9.11), never as a pass and never as a failure.
 

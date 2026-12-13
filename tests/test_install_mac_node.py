@@ -159,7 +159,6 @@ def prepare(home, **env):
         (bin_dir / name).write_text(f"#!/bin/bash\n{script.strip()}\n")
         (bin_dir / name).chmod(0o755)
     return {
-        "RAGON_MAC_NODE_PREVIEW": "1",
         "RAGON_MAC_STATE": str(Path(home) / "mac/state-root"),
         "RAGON_MAC_PREFIX": str(Path(home) / "mac/lib"),
         **env,
@@ -224,6 +223,8 @@ def test_a_dry_run_on_an_m5_checks_prints_every_step_and_changes_nothing(tmp_pat
         "Qwen3.8-27B-NVFP4",
         "sparse head",
         "no egress audit on a Mac yet",
+        ".config/dreamference/node-id",
+        "listens on port 8000 on the local network",
         "Nothing was changed.",
     ):
         assert step in out, step
@@ -232,16 +233,14 @@ def test_a_dry_run_on_an_m5_checks_prints_every_step_and_changes_nothing(tmp_pat
     assert not (tmp_path / "mac").exists()
 
 
-def test_a_dry_run_needs_no_preview_flag_and_a_real_install_does(tmp_path, release_server):
-    server = release_server(mac_release())
-    env = prepare(tmp_path)
-    env.pop("RAGON_MAC_NODE_PREVIEW")
-    result = run_install(
-        tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64", env_extra=env
-    )
-    assert result.returncode == 1
-    assert "preview" in result.stderr and "Nothing was installed." in result.stderr
-    assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
+def test_a_mac_node_installs_without_a_preview_variable(tmp_path, release_server):
+    """The node gate G1 passed (2026-12-13): `--role node` on a Mac installs with no opt-in variable."""
+    assert "RAGON_MAC_NODE_PREVIEW" not in prepare(tmp_path)
+    assert "RAGON_MAC_NODE_PREVIEW" not in INSTALL_SH.read_text()
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "preview" not in (result.stdout + result.stderr).lower()
+    assert (tmp_path / "mac/lib/engine/bin/ragon-serve").is_file()
 
 
 @pytest.mark.parametrize(
@@ -518,3 +517,50 @@ def test_the_model_goes_where_the_daemon_looks():
     engine = (REPO_ROOT / "ragon-rs/src/mac_engine.rs").read_text()
     assert 'pub const MODEL_DIR: &str = "model";' in engine
     assert 'pub const DRAFTER_DIR: &str = "drafter";' in engine
+
+
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release_server):
+    """The daemon's HOME is the node home; its supervisor advertises with the id found there."""
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 0, result.stdout + result.stderr
+    node_id = tmp_path / "mac/state-root/.config/dreamference/node-id"
+    first = node_id.read_text().strip()
+    assert UUID.match(first), first
+    assert f"advertised on the local network as node {first}" in result.stdout
+    assert re.search(
+        r"chown _ragon:_ragon .*/\.config/dreamference/node-id", logged(tmp_path, "sudo.log")
+    )
+    again = installed(tmp_path, release_server, "--no-model")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert node_id.read_text().strip() == first
+    # Where the daemon looks: NODE_HOME is its HOME, and the supervisor reads .config/dreamference/node-id.
+    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text()
+    home = re.search(r'pub const NODE_HOME: &str = "([^"]+)";', launchd).group(1)
+    root = re.search(
+        r'^MAC_STATE="\$\{RAGON_MAC_STATE:-([^}]+)\}"$', INSTALL_SH.read_text(), re.M
+    ).group(1)
+    assert home == root
+    supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text()
+    assert 'self.home.join(".config/dreamference/node-id")' in supervisor
+
+
+def test_no_advertise_writes_no_node_id(tmp_path, release_server):
+    result = installed(tmp_path, release_server, "--no-model", "--no-advertise")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / "mac/state-root/.config/dreamference/node-id").exists()
+    assert "--no-advertise (no node id" in result.stdout
+
+
+def test_an_enabled_firewall_is_named_and_left_alone(tmp_path, release_server):
+    tool = tmp_path / "socketfilterfw"
+    tool.write_text(
+        '#!/bin/bash\necho "$*" >> "$HOME/firewall.log"\necho "Firewall is enabled. (State = 1)"\n'
+    )
+    tool.chmod(0o755)
+    result = installed(tmp_path, release_server, "--no-model", RAGON_MAC_FIREWALL=str(tool))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "macOS's firewall is on; allow incoming connections for ragon-serve" in result.stdout
+    assert (tmp_path / "firewall.log").read_text().split() == ["--getglobalstate"]

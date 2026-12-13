@@ -814,11 +814,24 @@ def test_an_unknown_argument_is_refused_before_anything_is_downloaded(tmp_path, 
     assert server.requests == []
 
 
+def _an_m2_mac(home):
+    """A stand-in sysctl for an Apple M2 Ultra, which the Mac node checks refuse on any host."""
+    fake_bin = Path(home) / "fakebin"
+    fake_bin.mkdir(exist_ok=True)
+    (fake_bin / "sysctl").write_text(
+        "#!/bin/bash\n"
+        'case "$*" in *brand_string*) echo "Apple M2 Ultra";; *arm64*) echo 1;;'
+        " *memsize*) echo 137438953472;; *) exit 1;; esac\n"
+    )
+    (fake_bin / "sysctl").chmod(0o755)
+
+
 def test_role_both_is_the_node(tmp_path, release_server):
-    # A node is a client of itself too, so `both` is taken as the node.
+    # A node is a client of itself too, so `both` is taken as the node: the Mac node checks run.
+    _an_m2_mac(tmp_path)
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "both", uname_s="Darwin", uname_m="arm64")
-    assert result.returncode == 1 and "macOS" in result.stderr
+    assert result.returncode == 1 and "this Mac cannot be a Ragon node" in result.stderr
     assert server.requested_assets() == []
 
 
@@ -889,13 +902,16 @@ def test_a_laptop_that_is_not_a_gb10_gets_the_client_built_for_it(
     assert not (tmp_path / ".local/share/dreamference/venv").exists()
 
 
-def test_a_mac_is_not_installed_as_a_node_without_the_preview_flag(tmp_path, release_server):
-    # The Mac node is a preview until its gate passes (tests/test_install_mac_node.py has the rest):
-    # refused before anything is asked of the release.
+def test_a_mac_that_fails_the_node_checks_is_refused_before_the_release_is_asked(
+    tmp_path, release_server
+):
+    # No opt-in variable since the node gate G1 passed (tests/test_install_mac_node.py has the rest):
+    # the checks run first, and a refusal asks nothing of the release.
+    _an_m2_mac(tmp_path)
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1
-    assert "macOS" in result.stderr and "client" in result.stderr
+    assert "needs an Apple M5 or later" in result.stdout + result.stderr
     assert "Nothing was installed." in result.stderr
     assert server.requested_assets() == []
 

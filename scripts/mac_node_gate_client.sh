@@ -12,7 +12,7 @@
 # Exit: 0 no check failed; 1 a check failed; 2 usage.
 set -u
 
-G7_TURN_LIMIT_S=""   # G7 "within the limit set after M3": not set yet; the node script fails G7 until it is
+G7_TURN_LIMIT_S=600  # G7: the same limit as scripts/mac_node_gate.sh (spec §8, Limits set so far)
 
 RAGON="${RAGON:-ragon}"
 RAGON_ADMIN="${RAGON_ADMIN:-ragon-admin}"
@@ -80,12 +80,20 @@ flags() {
 }
 
 check_G2() {
-  # No configuration: the client's own browse finds the node over mDNS.
-  if [ "$dry_run" -eq 1 ]; then line G2 dry "would run: $RAGON node list --json, expect $node"; return; fi
-  if "$RAGON" node list --json 2>/dev/null | grep -q "\"$node\""; then
-    line G2 pass "found $node over mDNS"
-  else
+  # No configuration: the client's own browse finds the node over mDNS, and its model port answers
+  # over the LAN (`node list` fills `model` from the node's /v1/models at its advertised address;
+  # null when the node is advertised but its model server cannot be reached).
+  if [ "$dry_run" -eq 1 ]; then
+    line G2 dry "would run: $RAGON node list --json, expect $node with its model"; return
+  fi
+  local entry
+  entry="$("$RAGON" node list --json 2>/dev/null | tr '{' '\n' | grep "\"name\":\"$node\"" | head -n 1)"
+  if [ -z "$entry" ]; then
     line G2 fail "$node not in ragon node list --json"
+  elif printf '%s' "$entry" | grep -q '"model":"'; then
+    line G2 pass "found $node over mDNS; its model answered over the LAN"
+  else
+    line G2 fail "$node is advertised but its model server did not answer over the LAN"
   fi
 }
 

@@ -32,9 +32,8 @@
 #            server is not installed until its image is pinned, and it asks for /dev/kfd,
 #            /dev/dri/renderD* and the groups video and render. Every other machine gets the client.
 #
-# A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6) is a preview until it passes its gate (G1): it
-# is installed only with RAGON_MAC_NODE_PREVIEW=1, and `--role node --dry-run` runs its checks and
-# prints every step, changing nothing and asking for no password. The checks come first and every
+# A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6; its gate G1 passed on 2026-12-13): `--role node`
+# installs it, and `--role node --dry-run` runs its checks and prints every step, changing nothing and asking for no password. The checks come first and every
 # refusal ends "Nothing was installed.": an Apple M5 or later (an M1 or M2 is refused, as the
 # engine refuses it), macOS 26 or later (the engine's release floor), memory by the Metal
 # recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
@@ -324,6 +323,8 @@ MAC_PREFIX="${RAGON_MAC_PREFIX:-/usr/local/lib/ragon}"
 MAC_STATE="${RAGON_MAC_STATE:-/Library/Application Support/Ragon}"
 MAC_LABEL="ai.dreamference.ragon-node"
 MAC_ROLE_USER="_ragon"
+# The application firewall's tool (macOS); the tests point it elsewhere.
+MAC_FIREWALL="${RAGON_MAC_FIREWALL:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 MAC_MIN_CHIP=5          # Apple M5 or later; an M1 or M2 is refused, as the engine does
 MAC_MIN_MACOS=26        # the engine release's floor (the fit table's min_os)
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
@@ -437,7 +438,7 @@ mac_node_checks() {
 # What an install does, for --dry-run: every step, in order, and the one sudo for the middle ones.
 mac_plan() {
     say ""
-    say "📋 An install (RAGON_MAC_NODE_PREVIEW=1 bash install.sh --role node) would:"
+    say "📋 An install (bash install.sh --role node) would:"
     if [ "$APP" = 1 ]; then
         say "  1. install the client: ragon and its commands in $INSTALL_DIR/bin, the desktop app"
     else
@@ -455,7 +456,14 @@ mac_plan() {
     else
         say "  6. (--no-model: no model)"
     fi
-    say "  7. run \`ragon server install\`: the LaunchDaemon $MAC_LABEL, started at every boot as $MAC_ROLE_USER"
+    if [ "$ADVERTISE" = 1 ]; then
+        say "  7. write the node id in $MAC_STATE/.config/dreamference/node-id: the node is advertised"
+        say "     on the local network (Bonjour), so \`ragon\` on your other computers finds it"
+    else
+        say "  7. (--no-advertise: no node id, the node is not advertised)"
+    fi
+    say "  8. run \`ragon server install\`: the LaunchDaemon $MAC_LABEL, started at every boot as $MAC_ROLE_USER;"
+    say "     the model listens on port 8000 on the local network"
     say "  (no egress audit on a Mac yet: \`ragon audit egress\` is the Windows one, strace is Linux's)"
     say ""
     say "Nothing was changed."
@@ -471,6 +479,23 @@ free_id() {
         id=$((id + 1))
     done
     return 1
+}
+# mac_node_id: prints the node id, writing it first if there is none. The daemon's HOME is
+# $MAC_STATE (NODE_HOME in ragon-rs/supervisor/src/macos_launchd.rs), so the supervisor reads it
+# from $MAC_STATE/.config/dreamference/node-id and advertises the node with it (§4.4); without it
+# nothing is advertised. Written once: clients remember a node by its id.
+mac_node_id() {
+    local dir="$MAC_STATE/.config/dreamference" id
+    id="$($SUDO cat "$dir/node-id" 2>/dev/null < /dev/null | head -n 1 | tr -d '[:space:]')"
+    if [ -z "$id" ]; then
+        id="$({ uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
+        [ -n "$id" ] || return 1
+        mac_root install -d -m 0755 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/.config" "$dir" \
+            && $SUDO sh -c 'printf "%s\n" "$1" > "$2"' sh "$id" "$dir/node-id" >> "$LOG" 2>&1 < /dev/null \
+            && mac_root chown "$MAC_ROLE_USER:$MAC_ROLE_USER" "$dir/node-id" \
+            && mac_root chmod 0644 "$dir/node-id" || return 1
+    fi
+    printf '%s\n' "$id"
 }
 mac_account() {
     local id
@@ -568,12 +593,8 @@ MAC_NODE=0
 if [ "$DRY_RUN" = 1 ] && [ "$MAC_NODE" = 0 ]; then
     fail "--dry-run shows what a Mac node install would check and change (--role node on macOS); there is no plan to show for a $ROLE on this machine. Nothing was installed."
 fi
-# A Mac node is a preview until it passes its gate (G1: a restart with nobody logged in, the node up
-# by itself): refused unless asked for by name; --dry-run only looks. Every refusal is before any change.
+# A Mac node: the checks first; --dry-run only looks. Every refusal is before any change.
 if [ "$MAC_NODE" = 1 ]; then
-    if [ "$DRY_RUN" = 0 ] && [ "${RAGON_MAC_NODE_PREVIEW:-0}" != 1 ]; then
-        fail "macOS cannot be a Ragon node yet: the Mac node is a preview until it passes its gate. Install the client here (--role client, the default) and point it at your GB10; \`bash install.sh --role node --dry-run\` shows what a Mac node install would check and change. Nothing was installed."
-    fi
     mac_node_checks
     if [ -n "$MAC_REFUSALS" ]; then
         say ""
@@ -1511,6 +1532,29 @@ if [ "$MAC_NODE" = 1 ]; then
         fi
     else
         step off "model: --no-model"
+    fi
+
+    # Offered on the local network: the node id the daemon advertises with (Bonjour, _ragon-node._tcp).
+    # The engine listens on the LAN either way (the LAN is trusted, §7); --no-advertise only keeps
+    # it out of the clients' browse.
+    MAC_ID="$MAC_STATE/.config/dreamference/node-id"
+    if [ "$ADVERTISE" = 0 ]; then
+        if $SUDO test -s "$MAC_ID" < /dev/null 2>/dev/null; then
+            step off "advertisement: --no-advertise, but $MAC_ID from an earlier install still offers the node (\`sudo rm\` it to stop)"
+        else
+            step off "advertisement: --no-advertise (no node id, so clients do not find this node by themselves)"
+        fi
+    elif [ "${MAC_BROKEN#*account}" != "$MAC_BROKEN" ]; then
+        step failed "advertisement: no node id without the account $MAC_ROLE_USER; run this again"
+    elif node_id="$(mac_node_id)"; then
+        step done "advertised on the local network as node $node_id (\`ragon\` on your other computers finds it)"
+    else
+        step failed "advertisement: could not write the node id $MAC_ID, see $LOG"
+    fi
+    # An unsigned engine is refused incoming connections while the application firewall is on (MN7:
+    # signed at 1.0), so the installer adds no firewall rule before then and says what to allow.
+    if [ -x "$MAC_FIREWALL" ] && "$MAC_FIREWALL" --getglobalstate 2>/dev/null | grep -q 'State = [12]'; then
+        step off "firewall: macOS's firewall is on; allow incoming connections for ragon-serve when macOS asks, or in System Settings > Network > Firewall > Options, so clients reach the model on port 8000"
     fi
 
     # The daemon: the release's own ragon writes and loads its LaunchDaemon, as the role account.
