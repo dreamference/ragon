@@ -294,3 +294,43 @@ fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the
     assert!(!places.worktrees.join(format!("{ID}-a1")).exists());
     assert!(!places.queue.join("worktrees").exists());
 }
+
+/// JSON as Python's `json.dumps` writes it: every non-ASCII character as `\uXXXX`.
+fn ascii_json(value: &Value) -> String {
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_long_non_ascii_request_comes_on_standard_input() {
+    let (places, base) = node("stdin");
+    let text = format!("夜間作業: {}", "夜".repeat(MAX_TASK_CHARS - 6));
+    assert_eq!(text.chars().count(), MAX_TASK_CHARS);
+    let encoded = base64::engine::general_purpose::URL_SAFE.encode(ascii_json(&request(ID, &base, &text)));
+    // Past the 131072 bytes Linux allows one argument: the sender's ssh could not carry it.
+    assert!(encoded.len() > 131_072, "{}", encoded.len());
+    let submit = ["night-submit".to_string(), STDIN_ARGUMENT.to_string()];
+    let words = with_input(&submit, &mut std::io::Cursor::new(format!("{encoded}\n"))).expect("read");
+    let (code, reply) = ask(&places, &words[0], &words[1]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(import(&places), [format!("{ID}: queued")]);
+    let task = night::read_task(&places.queue.join("tasks").join(format!("{ID}.json"))).expect("record");
+    assert_eq!(night::text(&task, "task"), text);
+
+    // At most MAX_REQUEST_CHARS; other requests keep their words.
+    let flood = "e".repeat(MAX_REQUEST_CHARS + 1);
+    assert!(with_input(&submit, &mut std::io::Cursor::new(flood)).is_err());
+    let status = ["night-status".to_string(), ID.to_string()];
+    assert_eq!(with_input(&status, &mut std::io::empty()).expect("words"), status);
+    let empty = with_input(&submit, &mut std::io::empty()).expect("words");
+    assert_eq!(ask(&places, &empty[0], &empty[1]).0, 2);
+}

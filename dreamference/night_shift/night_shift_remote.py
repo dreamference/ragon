@@ -44,6 +44,19 @@ SSH_FAILED: Final[int] = 255
 OP_SUBMIT: Final[str] = "night-submit"
 OP_STATUS: Final[str] = "night-status"
 OP_CANCEL: Final[str] = "night-cancel"
+
+# `night-submit -`: the request comes on standard input. One argument of a Linux command holds at
+# most 131072 bytes (MAX_ARG_STRLEN), and the sender's own `ssh` could not start with a longer request
+# (it failed as "did not answer", and the task stayed queued). json.dumps writes each non-ASCII
+# character as six, so a 20,000-character task in Cyrillic or CJK makes a 160,000-character request.
+# A request longer than ARGUMENT_LIMIT goes on standard input; a node reads at most MAX_REQUEST_CHARS
+# there. ARGUMENT_LIMIT is deliberately far below the limit: only one Windows sshd was measured (it
+# carried 129,693 characters), and a short request keeps the argument every node reads.
+STDIN_ARGUMENT: Final[str] = "-"
+ARGUMENT_LIMIT: Final[int] = 30_000
+MAX_REQUEST_CHARS: Final[int] = 1_000_000
+# The word in an older node's refusal of `night-submit -`: it decoded the `-` as the request.
+OLD_NODE_WORD: Final[str] = "base64"
 RUNNING: Final[str] = "running"
 
 # The newline a printed line ends with: `print`'s default.
@@ -134,7 +147,7 @@ class NightShiftRemote:
                 continue
             request = cls.request_for(night_dir, task, slug)
             payload = base64.urlsafe_b64encode(json.dumps(request).encode()).decode()
-            answer = NodePairing.run(record, f"night-submit {payload}")
+            answer = cls.submit(record, payload)
             reply = cls.json_line(answer.stdout) or {}
             if answer.returncode == SSH_FAILED:
                 notes.append(
@@ -162,6 +175,32 @@ class NightShiftRemote:
                 notes.append(f"{task['id']} on {record['name']}: {reply['note']}")
             sent.append(dict(task, status="sent", **fields))
         return sent
+
+    @classmethod
+    def submit(cls, record: dict[str, Any], payload: str) -> subprocess.CompletedProcess:
+        """Sends one `night-submit`: the request as its argument while that is short, else on stdin.
+
+        A longer one goes on standard input (`night-submit -`). A node older than that reads only the
+        argument and refuses `-` as bad base64; it is then sent as the argument, as before.
+
+        Args:
+            record: The node's pairing record.
+            payload: The request, URL-safe base64 of its JSON.
+
+        Returns:
+            subprocess.CompletedProcess: The node's answer.
+        """
+        from dreamference.node.node_pairing import NodePairing
+
+        if len(OP_SUBMIT) + 1 + len(payload) <= ARGUMENT_LIMIT:
+            return NodePairing.run(record, f"{OP_SUBMIT} {payload}")
+        answer = NodePairing.run(record, f"{OP_SUBMIT} {STDIN_ARGUMENT}", input_text=payload)
+        reply = cls.json_line(answer.stdout) or {}
+        if answer.returncode not in (0, SSH_FAILED) and OLD_NODE_WORD in str(
+            reply.get("error", "")
+        ):
+            return NodePairing.run(record, f"{OP_SUBMIT} {payload}")
+        return answer
 
     @classmethod
     def request_for(cls, night_dir: Path, task: dict[str, Any], slug: str) -> dict[str, Any]:
@@ -327,7 +366,7 @@ class NightShiftRemote:
 
         Args:
             operation: `night-submit`, `night-status`, `night-cancel` or `night-fetched`.
-            arguments: Its arguments.
+            arguments: Its arguments; `night-submit -` reads the request from standard input.
 
         Returns:
             int: 0, 1 when there is no such task, 2 for a refused request.
@@ -336,8 +375,13 @@ class NightShiftRemote:
         from dreamference.node.node_serve import REFUSAL
 
         if operation == OP_SUBMIT and len(arguments) == 1:
+            encoded = arguments[0]
+            if encoded == STDIN_ARGUMENT:
+                encoded = sys.stdin.read(MAX_REQUEST_CHARS + 1).strip()
             try:
-                request = json.loads(base64.urlsafe_b64decode(arguments[0].encode()))
+                if len(encoded) > MAX_REQUEST_CHARS:
+                    raise ValueError(f"a request is at most {MAX_REQUEST_CHARS} characters")
+                request = json.loads(base64.urlsafe_b64decode(encoded.encode()))
                 reply = cls.accept(request)
             except (ValueError, TypeError, RecursionError) as error:
                 _say(json.dumps({"error": str(error)}))

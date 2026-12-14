@@ -19,6 +19,7 @@
 //! for jobs; whatever comes from there is checked again before it is used.
 
 use std::fs::OpenOptions;
+use std::io::Read as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -47,6 +48,12 @@ const DEFAULT_WINDOW: &str = "01:00-07:00";
 /// How often the service looks at the inbox, and how long it waits between two runs.
 const TICK: Duration = Duration::from_secs(5);
 const BETWEEN_RUNS: Duration = Duration::from_secs(60);
+
+/// `night-submit -`: the request comes on standard input (`STDIN_ARGUMENT`). A long or non-ASCII
+/// task's request can be past the 131072 bytes Linux allows one argument, where the sender's `ssh`
+/// cannot start; a node reads at most `MAX_REQUEST_CHARS` there.
+pub const STDIN_ARGUMENT: &str = "-";
+pub const MAX_REQUEST_CHARS: usize = 1_000_000;
 
 /// Why an air-gapped task is refused: as for jobs, the node cannot cut a network yet.
 pub const AIRGAP_REFUSAL: &str =
@@ -144,6 +151,24 @@ pub fn serve(places: &Places, operation: &str, args: &[String], now: DateTime<Lo
 }
 
 /// The request as the sender encodes it: JSON in URL-safe base64, padded or not.
+/// The request's words, with `night-submit -`'s request read from `input` in place of the `-`.
+pub fn with_input(words: &[String], input: &mut dyn std::io::Read) -> Result<Vec<String>, String> {
+    match words {
+        [operation, argument] if operation == "night-submit" && argument == STDIN_ARGUMENT => {
+            let mut text = String::new();
+            input
+                .take(MAX_REQUEST_CHARS as u64 + 1)
+                .read_to_string(&mut text)
+                .map_err(|_| "the request on standard input is not text".to_string())?;
+            if text.len() > MAX_REQUEST_CHARS {
+                return Err(format!("a request is at most {MAX_REQUEST_CHARS} characters"));
+            }
+            Ok(vec![operation.clone(), text.trim().to_string()])
+        }
+        _ => Ok(words.to_vec()),
+    }
+}
+
 fn decode(encoded: &str) -> Result<Value, String> {
     let engine = base64::engine::GeneralPurpose::new(
         &base64::alphabet::URL_SAFE,
