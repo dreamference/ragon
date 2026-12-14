@@ -160,6 +160,20 @@ function Get-NodeAclCommands($Paths, [string[]]$Sandbox, [string]$Service, [stri
     return $Commands
 }
 
+# The night queue's private folders (PRIVATE in ragon-rs/src/night_node.rs): a task's CODEX_HOME,
+# its logs and its report. The root's entries let the job account read the queue (it answers
+# night-status from tasks\); these three inherit nothing: SYSTEM, the Administrators and the service,
+# with full control so that the service can close one again (it does when it starts). Made and
+# closed here because taking the state folder over (/reset /T) opens kept ones again.
+function Get-NodeNightCommands($Paths, [string]$Service) {
+    $Commands = @()
+    foreach ($Name in @("homes", "logs", "reports")) {
+        $Commands += , @((Join-Path (Join-Path $Paths.State "night") $Name), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)(F)",
+            "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)", "/grant:r", "${Service}:(OI)(CI)(F)")
+    }
+    return $Commands
+}
+
 # A zip's entries must all land under the folder it is unpacked into.
 function Test-ZipEntriesSafe([string]$Zip, [string]$Destination) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -611,6 +625,10 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             # The id file is made by `ragon node id` later and inherits the root's entries; the
             # table's rows for it are applied only when it already exists.
             if (-not (Test-Path $Command[0])) { continue }
+            Invoke-NodeTool $Tools.Icacls $Command | Out-Null
+        }
+        foreach ($Command in (Get-NodeNightCommands $Paths $NodeServiceAccount)) {
+            New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
         if ($SshdConfig -and (Set-NodeSshdBlock $SshdConfig $NodeJobAccount $Tools.Sshd)) {
