@@ -644,6 +644,8 @@ jobs:
           if (Test-Path engine-pin) { Write-Output "::error::engine-pin could not be removed"; exit 1 }
           if ((Test-Path .git) -and (git config --get core.sparseCheckout) -eq 'true') { Write-Output "::error::$PWD is sparse"; exit 1 }
           Write-Output "engine-pin removed; work tree not sparse: $PWD"
+          # `git config --get` of an unset key leaves $LASTEXITCODE at 1, which pwsh would return.
+          exit 0
 
   # The desktop app for Windows (DESKTOP_PARITY Phase 3 item 12; WINDOWS_ARM §11, superseded by
   # Electron): desktop/electron packaged natively on each runner with this run's ragon.exe and
