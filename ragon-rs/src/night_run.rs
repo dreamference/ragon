@@ -30,6 +30,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -250,6 +252,9 @@ pub struct Outcome {
 /// Runs every runnable task (of `options.repo`, or of every repository) under `runner.lock`, and
 /// writes the morning report.
 pub fn run(dir: &Path, options: &Options) -> Outcome {
+    if options.remote.is_some() {
+        ANY_OWNER.store(true, Ordering::Relaxed);
+    }
     let lock = match runner_lock(dir) {
         Ok(Some(lock)) => lock,
         Ok(None) => return Outcome { lines: vec![HELD.to_string()], code: 1, report: None },
@@ -1377,17 +1382,26 @@ fn best_of_lines(best: &Value) -> Vec<String> {
     lines
 }
 
+/// Set for the whole process by a remote run (the Windows node's night runner, which runs nothing
+/// else): its repositories are the job account's (it pushed them) and the node's service works them,
+/// so git's ownership check is lifted there (`safe.directory=*`; safegit already keeps a repository's
+/// config from running anything). A local run keeps the check.
+static ANY_OWNER: AtomicBool = AtomicBool::new(false);
+
+fn owner_args() -> Vec<&'static str> {
+    if ANY_OWNER.load(Ordering::Relaxed) { vec!["-c", "safe.directory=*"] } else { Vec::new() }
+}
+
 /// `git` through `ragon_safegit`: the worktree's config and attributes cannot make it run the
-/// agent's programs, and no hook runs. `safe.directory=*`: a remote task's repository is the job
-/// account's (it pushed it), and the node's service works it; safegit already keeps its config from
-/// running anything.
+/// agent's programs, and no hook runs.
 fn git(cwd: &Path, args: &[&str]) -> Option<String> {
     git_checked(cwd, args).ok()
 }
 
 fn git_checked(cwd: &Path, args: &[&str]) -> Result<String, String> {
     // As the Python runner's NO_HOOKS: the hooks are the agent's to write, and none runs on the host.
-    let mut all = vec!["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "safe.directory=*"];
+    let mut all = vec!["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false"];
+    all.extend(owner_args());
     all.extend_from_slice(args);
     let output = ragon_safegit::output(cwd, &all).map_err(|error| error.to_string())?;
     if output.status.success() {
@@ -1398,7 +1412,7 @@ fn git_checked(cwd: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn git_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let mut all = vec!["-c", "safe.directory=*"];
+    let mut all = owner_args();
     all.extend_from_slice(args);
     let output = ragon_safegit::output(cwd, &all).ok()?;
     output.status.success().then_some(output.stdout)
