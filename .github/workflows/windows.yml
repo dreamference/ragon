@@ -65,6 +65,22 @@ jobs:
           - runner: ${{ (inputs.windows_x64_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.WINDOWS_X64_RUNNER) || '"windows-latest"' }}
             target: x86_64-pc-windows-msvc
     steps:
+      # The self-hosted runner reuses one work tree for every job of this repository, and
+      # actions/checkout does not undo a non-cone sparse checkout (core.sparseCheckout stays in
+      # .git/config), so a job after one would check out a few files only: cleared before checkout.
+      - name: Clear a sparse checkout left in the work tree
+        shell: pwsh
+        run: |
+          if ((Test-Path .git) -and ((git config --get core.sparseCheckout) -eq 'true' -or (Test-Path .git/info/sparse-checkout))) {
+            Write-Output "::notice::clearing a sparse checkout left in $PWD"
+            git sparse-checkout disable
+            git config --local --unset-all core.sparseCheckout
+            git config --local --unset-all core.sparseCheckoutCone
+            Remove-Item -Force -ErrorAction SilentlyContinue .git/info/sparse-checkout
+          }
+          if ((Test-Path .git) -and (git config --get core.sparseCheckout) -eq 'true') { Write-Output "::error::$PWD is still sparse"; exit 1 }
+          Write-Output "work tree not sparse: $PWD"
+          exit 0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
@@ -111,6 +127,22 @@ jobs:
     steps:
       - name: Long paths
         run: git config --global core.longpaths true
+      # The self-hosted runner reuses one work tree for every job of this repository, and
+      # actions/checkout does not undo a non-cone sparse checkout (core.sparseCheckout stays in
+      # .git/config), so a job after one would check out a few files only: cleared before checkout.
+      - name: Clear a sparse checkout left in the work tree
+        shell: pwsh
+        run: |
+          if ((Test-Path .git) -and ((git config --get core.sparseCheckout) -eq 'true' -or (Test-Path .git/info/sparse-checkout))) {
+            Write-Output "::notice::clearing a sparse checkout left in $PWD"
+            git sparse-checkout disable
+            git config --local --unset-all core.sparseCheckout
+            git config --local --unset-all core.sparseCheckoutCone
+            Remove-Item -Force -ErrorAction SilentlyContinue .git/info/sparse-checkout
+          }
+          if ((Test-Path .git) -and (git config --get core.sparseCheckout) -eq 'true') { Write-Output "::error::$PWD is still sparse"; exit 1 }
+          Write-Output "work tree not sparse: $PWD"
+          exit 0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Codex submodule
         run: git submodule update --init --depth 1 codex
@@ -507,14 +539,33 @@ jobs:
     runs-on: ${{ fromJSON(vars.WINDOWS_X64_RUNNER || '"windows-latest"') }}
     timeout-minutes: 15
     steps:
+      # The self-hosted runner reuses one work tree for every job of this repository, and
+      # actions/checkout does not undo a non-cone sparse checkout (core.sparseCheckout stays in
+      # .git/config), so a job after one would check out a few files only: cleared before checkout.
+      - name: Clear a sparse checkout left in the work tree
+        shell: pwsh
+        run: |
+          if ((Test-Path .git) -and ((git config --get core.sparseCheckout) -eq 'true' -or (Test-Path .git/info/sparse-checkout))) {
+            Write-Output "::notice::clearing a sparse checkout left in $PWD"
+            git sparse-checkout disable
+            git config --local --unset-all core.sparseCheckout
+            git config --local --unset-all core.sparseCheckoutCone
+            Remove-Item -Force -ErrorAction SilentlyContinue .git/info/sparse-checkout
+          }
+          if ((Test-Path .git) -and (git config --get core.sparseCheckout) -eq 'true') { Write-Output "::error::$PWD is still sparse"; exit 1 }
+          Write-Output "work tree not sparse: $PWD"
+          exit 0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        # Its own directory, never the work tree the runner's other jobs check out into.
         with:
+          path: engine-pin
           sparse-checkout: |
             .github/release-engine-windows.json
             scripts/package_windows_engine.ps1
           sparse-checkout-cone-mode: false
       - name: Package the signed-off engine
         shell: pwsh
+        working-directory: engine-pin
         env:
           RAGON_VERSION: ${{ inputs.version }}
         run: |
@@ -582,8 +633,17 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ragon-engine-windows-gfx1151
-          path: dist/*
+          path: engine-pin/dist/*
           if-no-files-found: error
+      # Whatever happened above: the sparse checkout goes, and the work tree is left as it was found.
+      - name: Remove the engine's sparse checkout
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue engine-pin
+          if (Test-Path engine-pin) { Write-Output "::error::engine-pin could not be removed"; exit 1 }
+          if ((Test-Path .git) -and (git config --get core.sparseCheckout) -eq 'true') { Write-Output "::error::$PWD is sparse"; exit 1 }
+          Write-Output "engine-pin removed; work tree not sparse: $PWD"
 
   # The desktop app for Windows (DESKTOP_PARITY Phase 3 item 12; WINDOWS_ARM §11, superseded by
   # Electron): desktop/electron packaged natively on each runner with this run's ragon.exe and
