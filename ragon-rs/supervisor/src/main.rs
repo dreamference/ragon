@@ -1,11 +1,24 @@
 //! `ragon-supervisor [server] <start|stop|status|run|install|uninstall> ...`: the supervisor without
 //! the launcher, for the drills and for nodes that do not install the launcher. The launcher runs
-//! the same code as `ragon server ...` on Windows.
+//! the same code as `ragon server ...` on Windows, the sender's operations (`job-*` and the two git
+//! services) included.
+
+use ragon_supervisor::job_cli;
+use ragon_supervisor::jobs::Store;
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("server") {
         args.remove(0);
+    }
+    if let Some((operation, rest)) = args.split_first()
+        && (operation.starts_with("job-") || job_cli::GIT_SERVICES.contains(&operation.as_str()))
+    {
+        let code = job_cli::serve(&Store::new(job_cli::default_jobs_dir()), operation, rest).unwrap_or_else(|| {
+            eprintln!("{}", job_cli::REFUSAL);
+            2
+        });
+        std::process::exit(code);
     }
     std::process::exit(ragon_supervisor::cli::run(&args));
 }

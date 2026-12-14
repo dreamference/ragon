@@ -364,3 +364,54 @@ fn the_senders_operations_reach_the_same_jobs() {
     assert_eq!(serve("job-logs", &[&id, "x"]), None);
     let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
 }
+
+/// `git` against the drill binary as the forced command runs it: the `ext::` transport starts
+/// `ragon-supervisor <service> <path>` with the pack on its stdin and stdout, as sshd does with
+/// `ragon server <service> <path>` on the node. The jobs folder is the default one, under
+/// `CODEX_HOME` (Linux) or `ProgramData` (Windows), both set to `root`.
+fn git_through_node(root: &Path, work: &Path, args: &[&str], path: &str) -> Output {
+    let program = SUPERVISOR.replace('%', "%%").replace(' ', "% ");
+    let remote = format!("ext::{program} %S {path}");
+    Command::new("git")
+        .args(["-c", "protocol.ext.allow=always"])
+        .args(args.iter().map(|a| if *a == "REMOTE" { remote.as_str() } else { a }))
+        .current_dir(work)
+        .env("CODEX_HOME", root)
+        .env("ProgramData", root)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_push_creates_the_job_repository_and_a_fetch_reads_it_back() {
+    let root = temp("git-service");
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q"]);
+    std::fs::write(work.join("README"), "demo\n").unwrap();
+    git(&work, &["add", "README"]);
+    git(&work, &["commit", "-q", "-m", "init"]);
+    let commit = git(&work, &["rev-parse", "HEAD"]);
+    let jobs = if cfg!(windows) { root.join("Ragon").join("jobs") } else { root.join("jobs") };
+    let repo = Store::new(&jobs).repo_path("demo-1a2b").unwrap();
+
+    let fetched = git_through_node(&root, &work, &["fetch", "-q", "REMOTE", "refs/jobs/x"], "jobs/demo-1a2b.git");
+    assert!(!fetched.status.success(), "a fetch does not create the repository");
+    assert!(!repo.exists());
+
+    let pushed = git_through_node(&root, &work, &["push", "-q", "REMOTE", &format!("{commit}:refs/jobs/x")], "/jobs/demo-1a2b.git");
+    assert!(pushed.status.success(), "push: {}", String::from_utf8_lossy(&pushed.stderr));
+    assert_eq!(git(&root, &["--git-dir", repo.to_str().unwrap(), "rev-parse", "refs/jobs/x"]), commit);
+
+    git(&root, &["--git-dir", repo.to_str().unwrap(), "update-ref", "refs/heads/job/x", &commit]);
+    let fetched = git_through_node(&root, &work, &["fetch", "-q", "REMOTE", "refs/heads/job/x:refs/heads/job/x"], "jobs/demo-1a2b.git");
+    assert!(fetched.status.success(), "fetch: {}", String::from_utf8_lossy(&fetched.stderr));
+    assert_eq!(git(&work, &["rev-parse", "job/x"]), commit);
+
+    for path in ["jobs/../x.git", "x.git", "jobs/a/b.git", "jobs/-x.git", "jobs/demo"] {
+        let refused = git_through_node(&root, &work, &["push", "-q", "REMOTE", &format!("{commit}:refs/jobs/y")], path);
+        assert!(!refused.status.success(), "{path} is refused");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("only a job repository"), "{path}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

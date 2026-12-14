@@ -14,9 +14,10 @@ use std::path::Path;
 use ragon_supervisor::job_cli;
 use ragon_supervisor::jobs::Store;
 
-/// Whether `ragon server <args>` is a job operation of the sender's.
+/// Whether `ragon server <args>` is a job operation of the sender's (a git service of a job
+/// repository included).
 pub fn is_job_operation(args: &[String]) -> bool {
-    args.first().is_some_and(|op| op.starts_with("job-"))
+    args.first().is_some_and(|op| op.starts_with("job-") || job_cli::GIT_SERVICES.contains(&op.as_str()))
 }
 
 /// Carries out a job operation on the jobs folder `jobs_dir`; refuses (exit 2) anything else.

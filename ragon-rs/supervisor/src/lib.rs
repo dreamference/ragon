@@ -6,7 +6,9 @@
 pub mod canary;
 pub mod cli;
 pub mod core;
+pub mod counters;
 pub mod firewall;
+pub mod host;
 pub mod job_cli;
 pub mod job_exec;
 pub mod job_runner;

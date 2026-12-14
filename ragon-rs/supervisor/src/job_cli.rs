@@ -295,7 +295,7 @@ pub fn spawn_runner_thread<'scope>(
 /// What the node says to an operation it does not carry out (the Linux node's `serve-job` refusal,
 /// for the job operations).
 pub const REFUSAL: &str = "ragon server: this key may only ask for Ragon node operations \
-(job-submit, job-list, job-logs, job-fetched, job-cancel).";
+(job-submit, job-list, job-logs, job-fetched, job-cancel, and git's push and fetch of jobs/<name>.git).";
 
 /// The keys `job-list` shows of each record, as the Linux node's `serve-job job-list`.
 const LISTED: [&str; 10] =
@@ -305,12 +305,14 @@ const LISTED: [&str; 10] =
 /// node's `ragon-admin node serve-job`), so the sender talks to a Windows node unchanged:
 /// `job-submit <request, JSON in URL-safe base64>` (then follows the output), `job-list` (one JSON
 /// line per job), `job-logs <id> [<offset>]`, `job-fetched <id>`, `job-cancel <id>` and
-/// `job-out <id>` (refused: this node keeps no `--out` folders yet). Returns None for anything
+/// `job-out <id>` (refused: this node keeps no `--out` folders yet), and `git-receive-pack` and
+/// `git-upload-pack` of `jobs/<name>.git` (the sender's push and fetch). Returns None for anything
 /// else, an unknown id included; the caller prints [`REFUSAL`] and exits 2.
 pub fn serve(store: &Store, operation: &str, args: &[String]) -> Option<i32> {
     match (operation, args) {
         ("job-submit", [encoded]) => return Some(serve_submit(store, encoded)),
         ("job-list", []) => return Some(serve_list(store)),
+        (service, [path]) if GIT_SERVICES.contains(&service) => return serve_git(store, service, path),
         _ => {}
     }
     let (id, rest) = args.split_first()?;
@@ -336,6 +338,54 @@ pub fn serve(store: &Store, operation: &str, args: &[String]) -> Option<i32> {
     }
 }
 
+/// The git services a sender's `git push` and `git fetch` ask for through the forced command
+/// (`NodeJobSender`: the job's commit; Night Shift: a task's base), as the Linux node serves them.
+pub const GIT_SERVICES: [&str; 2] = ["git-receive-pack", "git-upload-pack"];
+
+/// The repository name in the path a sender's git names, `jobs/<slug>.git` with or without a
+/// leading slash (an `ssh://` URL sends it with one); None for any other path.
+pub fn job_repo_slug(path: &str) -> Option<&str> {
+    let slug = path.strip_prefix('/').unwrap_or(path).strip_prefix("jobs/")?.strip_suffix(".git")?;
+    jobs::is_slug(slug).then_some(slug)
+}
+
+/// Runs git's own server side on a job repository of the store (the pattern gitolite uses): a
+/// push creates the bare repository the first time, a fetch needs it to exist. Any other path
+/// is refused, so a paired key reaches no other repository on this machine. git's stdin and
+/// stdout are this process's: they carry the pack, so nothing else may be printed on stdout.
+fn serve_git(store: &Store, service: &str, path: &str) -> Option<i32> {
+    let Some(repo) = job_repo_slug(path).and_then(|slug| store.repo_path(slug).ok()) else {
+        eprintln!("ragon server: only a job repository (jobs/<name>.git) can be pushed to or fetched from.");
+        return Some(2);
+    };
+    if !repo.is_dir() {
+        if service != "git-receive-pack" {
+            eprintln!("ragon server: no such job repository.");
+            return Some(2);
+        }
+        if let Some(parent) = repo.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("could not create {}: {e}", parent.display());
+            return Some(1);
+        }
+        let created = job_exec::git(&["init", "--quiet", "--bare", &repo.display().to_string()]);
+        if created.code != 0 {
+            eprintln!("could not create the job repository: {}", created.stderr.trim());
+            return Some(1);
+        }
+    }
+    // `git receive-pack`, not `git-receive-pack`: Git for Windows keeps the dashed programs off PATH.
+    let verb = service.trim_start_matches("git-");
+    match job_exec::git_command().arg(verb).arg(&repo).status() {
+        Ok(status) => Some(status.code().unwrap_or(1)),
+        Err(e) => {
+            eprintln!("ragon server: could not run git ({e}); a node that serves jobs needs Git for Windows on its PATH.");
+            Some(1)
+        }
+    }
+}
+
 fn serve_submit(store: &Store, encoded: &str) -> i32 {
     let request = base64_url_decode(encoded)
         .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "the request is not UTF-8".to_string()))
@@ -350,7 +400,7 @@ fn serve_submit(store: &Store, encoded: &str) -> i32 {
     };
     let id = jobs::id_of(&record).to_string();
     let field = |key: &str| record.get(key).and_then(Value::as_str).unwrap_or("").to_string();
-    let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "the node".into());
+    let host = crate::host::host_name().unwrap_or_else(|| "the node".into());
     let network = if field("airgapped") == "on" { "off" } else { "on" };
     println!(
         "🚀 Job {id} queued on {host} (memory {}, time {}, network {network}, lane {}).",
@@ -472,6 +522,23 @@ mod tests {
         assert_eq!(serve(&store, "set-model", &a(&["k"])), None);
         assert_eq!(serve(&store, "job-submit", &a(&["%%%"])), Some(2));
         assert_eq!(serve(&store, "job-submit", &a(&["e30"])), Some(2), "{{}} is no job");
+        // The git services: a path outside jobs/<name>.git, and a fetch of a missing repository,
+        // are refused before git runs; a second argument is no git request.
+        assert_eq!(serve(&store, "git-receive-pack", &a(&["jobs/../x.git"])), Some(2));
+        assert_eq!(serve(&store, "git-upload-pack", &a(&["jobs/missing.git"])), Some(2));
+        assert_eq!(serve(&store, "git-upload-pack", &a(&["jobs/x.git", "y"])), None);
+        assert_eq!(serve(&store, "git-upload-archive", &a(&["jobs/x.git"])), None);
+        assert!(!store.root.exists(), "a refused request creates nothing");
+    }
+
+    #[test]
+    fn job_repository_paths() {
+        assert_eq!(job_repo_slug("jobs/demo-1a2b.git"), Some("demo-1a2b"));
+        assert_eq!(job_repo_slug("/jobs/my.repo_x-0123456789ab.git"), Some("my.repo_x-0123456789ab"));
+        for path in ["jobs/.git", "jobs/../x.git", "jobs/a..b.git", "jobs/a/b.git", "jobs\\a.git", "jobs/-a.git",
+            "x.git", "jobs/a", "//jobs/a.git", "C:/jobs/a.git", "jobs/a b.git"] {
+            assert_eq!(job_repo_slug(path), None, "{path}");
+        }
     }
 
     #[test]

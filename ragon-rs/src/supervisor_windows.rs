@@ -102,7 +102,7 @@ mod win {
 
     impl WinNode {
         pub fn new(node_id: String, port: u16, state_dir: PathBuf) -> Self {
-            let host_name = super::mdns_host_name(&std::env::var("COMPUTERNAME").unwrap_or_default());
+            let host_name = super::mdns_host_name(&ragon_supervisor::host::host_name().unwrap_or_default());
             let log = state_dir.join(ragon_supervisor::cli::SUPERVISOR_LOG);
             WinNode { node_id, port, log, host_name, advertised: None, registration: None, said: None }
         }

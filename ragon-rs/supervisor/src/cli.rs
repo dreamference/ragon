@@ -798,12 +798,27 @@ fn install(opts: &Options) -> i32 {
         }
         println!("installed service {} as {account}", opts.name);
         println!("command line: {command_line}");
+        // The engine's memory check before a load reads the GPU Adapter Memory counter, which a
+        // virtual service account may not read: Performance Monitor Users grants that and nothing
+        // else (counters.rs). Another account (`--account`) is the administrator's to set up.
+        let virtual_account = account.eq_ignore_ascii_case(&format!(r"NT SERVICE\{}", opts.name));
+        if virtual_account {
+            if let Err(e) = crate::counters::grant(&opts.name) {
+                eprintln!("server install: {e}; the service is removed again");
+                let _ = crate::windows_service::uninstall(&opts.name);
+                return 1;
+            }
+            println!("performance counters: {account} is a member of Performance Monitor Users (the engine's memory check reads the GPU's)");
+        }
         // An advertising node is reached from the LAN: the model server's port and mDNS, for
         // their own programs, on Private and Domain networks only (WINDOWS_NODE §7).
         if opts.advertise.is_some() {
             let engine = opts.engine.first().map(String::as_str).unwrap_or_default();
             if let Err(e) = crate::firewall::apply(&opts.name, &exe.display().to_string(), engine, opts.port) {
                 eprintln!("server install: {e}; the service is removed again");
+                if virtual_account {
+                    let _ = crate::counters::revoke(&opts.name);
+                }
                 let _ = crate::windows_service::uninstall(&opts.name);
                 return 1;
             }
@@ -833,10 +848,15 @@ fn uninstall(opts: &Options) -> i32 {
         if let Err(e) = &rules {
             eprintln!("server uninstall: {e}");
         }
+        // The membership goes too, also when the service is already gone (its SID is computed).
+        let counters = crate::counters::revoke(&opts.name);
+        if let Err(e) = &counters {
+            eprintln!("server uninstall: {e}");
+        }
         match crate::windows_service::uninstall(&opts.name) {
             Ok(()) => {
-                println!("removed service {} and its firewall rules", opts.name);
-                if rules.is_ok() { 0 } else { 1 }
+                println!("removed service {}, its firewall rules and its Performance Monitor Users membership", opts.name);
+                if rules.is_ok() && counters.is_ok() { 0 } else { 1 }
             }
             Err(e) => {
                 eprintln!("server uninstall: {e}");

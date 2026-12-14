@@ -112,18 +112,22 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// Runs git with the node's own settings only: no hooks, no prompt, the job repository trusted
+/// git with the node's own settings only: no hooks, no prompt, the job repository trusted
 /// explicitly (another account pushes to it, so its owner is not this account).
-pub fn git(args: &[&str]) -> Output {
+pub fn git_command() -> Command {
     let hooks = if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" };
-    let result = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .args(["-c", hooks, "-c", "safe.directory=*", "-c", "core.fsmonitor=false"])
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .stdin(Stdio::null())
-        .output();
+        .env_remove("GIT_WORK_TREE");
+    command
+}
+
+/// Runs git as [`git_command`] sets it up and collects its output.
+pub fn git(args: &[&str]) -> Output {
+    let result = git_command().args(args).stdin(Stdio::null()).output();
     match result {
         Ok(out) => Output {
             code: out.status.code().unwrap_or(-1),
