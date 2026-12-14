@@ -118,6 +118,8 @@ def test_every_job_on_the_reused_box_work_tree_clears_a_sparse_checkout_before_i
             run = steps[names.index(CLEAR)]["run"]
             assert "git config --local --unset-all core.sparseCheckout" in run
             assert "exit 1" in run
+            # pwsh returns $LASTEXITCODE: `git config --get` of an unset key would fail the step.
+            assert run.rstrip().endswith("exit 0"), f"{name}:{key}"
 
 
 def test_the_engine_checkout_stays_out_of_the_shared_work_tree_and_is_removed():
@@ -129,3 +131,4 @@ def test_the_engine_checkout_stays_out_of_the_shared_work_tree_and_is_removed():
     last = job()["steps"][-1]
     assert last["if"] == "${{ always() }}"
     assert "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue engine-pin" in last["run"]
+    assert last["run"].rstrip().endswith("exit 0")
