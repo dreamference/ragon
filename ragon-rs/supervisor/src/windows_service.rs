@@ -202,8 +202,9 @@ pub fn stop(name: &str, timeout: Duration) -> io::Result<()> {
     stop_handle(&service, timeout)
 }
 
-/// The SID string (`S-1-5-21-...`) of the user running this process.
-fn current_user_sid() -> io::Result<String> {
+/// The SID string (`S-1-5-21-...`) of the user running this process: its token's, not `USERNAME`,
+/// which a service, a cleared environment or a domain account with a local namesake gets wrong.
+pub fn current_user_sid() -> io::Result<String> {
     // SAFETY: token handle closed below; the buffer is sized by the first call; the string from
     // ConvertSidToStringSidW is freed with LocalFree.
     unsafe {

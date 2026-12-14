@@ -114,14 +114,16 @@ fn restrict(path: &Path) -> std::io::Result<()> {
 }
 
 /// Win32-OpenSSH with StrictModes refuses a key file others can write: inheritance is cut and the
-/// account, SYSTEM and the administrators keep full control.
+/// account, SYSTEM and the administrators keep full control. The account is named by its token's
+/// SID, never by `USERNAME`: a wrong or empty name (a service, a cleared environment) would cut a
+/// non-administrator off the file it is about to rename into place.
 #[cfg(windows)]
 fn restrict(path: &Path) -> std::io::Result<()> {
-    let user = std::env::var("USERNAME").unwrap_or_default();
+    let sid = ragon_supervisor::windows_service::current_user_sid()?;
     let status = Command::new("icacls")
         .arg(path)
         .args(["/inheritance:r", "/grant:r"])
-        .arg(format!("{user}:F"))
+        .arg(format!("*{sid}:F"))
         .args(["/grant:r", "*S-1-5-18:F", "/grant:r", "*S-1-5-32-544:F"])
         .stdout(Stdio::null())
         .status()?;
