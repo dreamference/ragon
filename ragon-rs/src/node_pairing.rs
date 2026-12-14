@@ -474,6 +474,13 @@ fn serve_night(words: &[String]) -> i32 {
     #[cfg(windows)]
     {
         let places = crate::night_node::Places::node();
+        let words = match crate::night_node::with_input(words, &mut std::io::stdin()) {
+            Ok(words) => words,
+            Err(error) => {
+                println!("{}", serde_json::json!({ "error": error }));
+                return 2;
+            }
+        };
         match crate::night_node::serve(&places, &words[0], &words[1..], chrono::Local::now()) {
             Some((code, reply)) => {
                 println!("{reply}");
