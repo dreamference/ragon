@@ -3032,6 +3032,8 @@ def two_nodes(setup, fake_host, monkeypatch):
     def serve(cls, record, request, capture=True, input_text=None):
         requests.append(request)
         out, err = io.StringIO(), io.StringIO()
+        # What ssh would carry: the request's words, and the text on its standard input.
+        monkeypatch.setattr(sys, "stdin", io.StringIO(input_text or ""))
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = NodeServe.serve(request)
         return subprocess.CompletedProcess([], code, out.getvalue(), err.getvalue())
@@ -3125,6 +3127,90 @@ def test_a_task_for_another_node_is_worked_there_and_its_branch_comes_back(two_n
         and asked[-1] == "night-fetched"
         and set(asked[1:-1]) == {"night-status"}
     )
+
+
+def test_a_long_non_ascii_task_reaches_the_node_on_standard_input(two_nodes):
+    """A 20,000-character non-ASCII task reaches the node on standard input.
+
+    As an argument it would be a 160,000-character request, past the 131072 bytes Linux allows one
+    argument: the sender's own ssh could not start.
+    """
+    from dreamference.night_shift import NightShiftRemote
+    from dreamference.night_shift.night_shift_remote import ARGUMENT_LIMIT, MAX_TASK_CHARS
+
+    text = "夜間作業: " + "夜" * (MAX_TASK_CHARS - 6)
+    assert len(text) == MAX_TASK_CHARS
+    task = queue(two_nodes["night"], two_nodes["repo"], task_text=text, task_id="20151001-0100-e00")
+    short = queue(two_nodes["night"], two_nodes["repo"], task_id="20151001-0100-e01")
+    for each in (task, short):
+        path = two_nodes["night"] / "tasks" / f"{each['id']}.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")))
+    notes: list[str] = []
+    pending = [NightShiftQueue.read(two_nodes["night"], each["id"]) for each in (task, short)]
+    sent = NightShiftRemote.hand_off(two_nodes["night"], pending, notes)
+    assert [each["id"] for each in sent] == [task["id"], short["id"]], notes
+    submits = [request for request in two_nodes["requests"] if request.startswith("night-submit")]
+    # The long one on standard input, the short one in the argument as before; every line fits.
+    assert submits[0] == "night-submit -"
+    assert submits[1].startswith("night-submit ey") and len(submits[1]) <= ARGUMENT_LIMIT
+    there = NightShiftQueue.read(NightShiftQueue.night_dir(), task["id"])
+    assert there["remote"] and there["task"] == text
+
+
+def test_a_node_that_reads_only_the_argument_gets_the_request_there(monkeypatch):
+    """A node from before standard input gets the request in the argument.
+
+    It refuses `night-submit -` as bad base64; the sender then sends the argument, as it always did.
+    A real refusal is not sent twice.
+    """
+    import base64
+
+    from dreamference.night_shift import NightShiftRemote
+    from dreamference.node import NodePairing
+
+    asked = []
+    # What a node from before answers: its serve decoded the `-` as the request.
+    try:
+        base64.urlsafe_b64decode(b"-")
+    except ValueError as error:
+        old_node = json.dumps({"error": str(error)})
+
+    def run(cls, record, request, capture=True, input_text=None):
+        asked.append((request[:14], input_text is not None))
+        if request == "night-submit -":
+            return subprocess.CompletedProcess([], 2, old_node + "\n", "")
+        return subprocess.CompletedProcess([], 0, '{"status": "queued"}\n', "")
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    payload = "e" * 40_000
+    assert NightShiftRemote.submit({"name": "spark-2"}, payload).returncode == 0
+    assert asked == [("night-submit -", True), ("night-submit e", False)]
+
+    asked.clear()
+    refused = '{"error": "this node cannot cut a task\'s network yet"}'
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        classmethod(
+            lambda cls, record, request, capture=True, input_text=None: (
+                asked.append(request[:14]) or subprocess.CompletedProcess([], 1, refused + "\n", "")
+            )
+        ),
+    )
+    assert NightShiftRemote.submit({"name": "spark-2"}, payload).returncode == 1
+    assert asked == ["night-submit -"]
+
+
+def test_the_node_reads_a_request_on_standard_input_up_to_its_cap(two_nodes, monkeypatch):
+    import io
+
+    from dreamference.night_shift import NightShiftRemote
+    from dreamference.night_shift.night_shift_remote import MAX_REQUEST_CHARS
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("e" * (MAX_REQUEST_CHARS + 10)))
+    assert NightShiftRemote.serve("night-submit", ["-"]) == 2
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert NightShiftRemote.serve("night-submit", ["-"]) == 2
 
 
 def test_a_dropped_task_is_dropped_on_the_node_too(two_nodes, monkeypatch):
