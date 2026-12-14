@@ -1022,6 +1022,11 @@ try {
                 elseif (Get-Service sshd -ErrorAction SilentlyContinue) { Restart-Service sshd }
             }
         }
+        # -NoPath leaves the machine PATH alone too. A client pairs by logging in as the job account
+        # and running a plain `ragon` (it has no profile, so only the machine PATH reaches it): say so.
+        if ($NoPath) {
+            $NodeHooks.AddPath = { param($Dir) Say "  PATH: unchanged (-NoPath). Pairing from a client runs ``ragon`` as the job account: add $Dir to the machine PATH before pairing." }
+        }
         $Elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         if (-not $Elevated) { Fail "the node role needs an elevated PowerShell (Run as administrator); over SSH there is no UAC, so start the shell elevated. Nothing was changed." }
         if ($Uninstall) {
