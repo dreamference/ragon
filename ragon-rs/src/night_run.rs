@@ -17,6 +17,11 @@
 //! Left to the Python runner: tasks for another node (`on`), resumed sessions and kept worktrees,
 //! refine, the commit inside the sandbox with the repository's hooks (here the commit runs with no
 //! hook, through `ragon_safegit`), and the window and the scheduling of parallel tasks.
+//!
+//! Tasks from other machines (`remote`) are worked by the Windows node's `ragon night node`
+//! (night_node.rs), with [`Remote`] set: only those tasks, each attempt's worktree in a folder the
+//! sandbox may write, its `ragon exec` in the unelevated sandbox (the node's service has no elevated
+//! one) with a `CODEX_HOME` of its own under the queue, and the commit made as the sender's author.
 
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -94,6 +99,19 @@ pub struct Options {
     pub task_memory: u64,
     /// The judge; None when no model server answers, and the tie-break decides.
     pub judge: Option<Box<Judge>>,
+    /// Set for a run of the tasks other machines handed over (`ragon night node`); None works this
+    /// user's own tasks.
+    pub remote: Option<Remote>,
+}
+
+/// How a run of tasks from other machines differs from a run of the user's own.
+#[derive(Debug, Clone)]
+pub struct Remote {
+    /// Where each attempt's worktree goes: a folder the task's sandbox may write (the queue itself,
+    /// with each task's `CODEX_HOME`, is out of its reach).
+    pub worktrees: PathBuf,
+    /// The model server each `ragon exec` uses (`DREAMFERENCE_VLLM_HOST`): the node's own.
+    pub host: String,
 }
 
 impl Options {
@@ -107,6 +125,7 @@ impl Options {
             test_timeout: DEFAULT_TEST_TIMEOUT,
             task_memory: DEFAULT_TASK_MEMORY,
             judge: None,
+            remote: None,
         }
     }
 }
@@ -237,7 +256,7 @@ pub fn run(dir: &Path, options: &Options) -> Outcome {
         Err(error) => return Outcome { lines: vec![format!("Night Shift: {error}")], code: 1, report: None },
     };
     let started = chrono::Local::now();
-    let tasks = runnable(dir, options.repo.as_deref());
+    let tasks = runnable(dir, options.repo.as_deref(), options.remote.as_ref());
     if tasks.is_empty() {
         release(lock);
         return Outcome { lines: vec!["Nothing queued.".to_string()], code: 0, report: None };
@@ -285,8 +304,9 @@ fn runner_lock(dir: &Path) -> Result<Option<File>, String> {
 }
 
 /// The tasks this run can work, oldest first: runnable, here (no `on`), with no session to resume
-/// and no kept worktree, which the Python runner resumes.
-fn runnable(dir: &Path, repo: Option<&Path>) -> Vec<Value> {
+/// and no kept worktree, which the Python runner resumes; with `remote`, only the tasks other
+/// machines handed over, and without it never one of those.
+pub fn runnable(dir: &Path, repo: Option<&Path>, remote: Option<&Remote>) -> Vec<Value> {
     let Ok(entries) = std::fs::read_dir(dir.join("tasks")) else {
         return Vec::new();
     };
@@ -298,8 +318,9 @@ fn runnable(dir: &Path, repo: Option<&Path>) -> Vec<Value> {
         .filter_map(|path| night::read_task(&path))
         .filter(|task| RUNNABLE.contains(&task["status"].as_str().unwrap_or_default()))
         .filter(|task| repo.as_deref().is_none_or(|repo| task["repo"].as_str() == Some(repo)))
-        .filter(|task| ["on", "session", "remote"].iter().all(|key| !truthy(&task[*key])))
-        .filter(|task| !dir.join("worktrees").join(night::text(task, "id")).exists())
+        .filter(|task| ["on", "session"].iter().all(|key| !truthy(&task[*key])))
+        .filter(|task| truthy(&task["remote"]) == remote.is_some())
+        .filter(|task| !worktrees(dir, remote).join(night::text(task, "id")).exists())
         .collect();
     // A rank set on the Admin page puts a task ahead of the unranked ones (the Python runner's rule).
     tasks.sort_by_key(|task| {
@@ -307,6 +328,17 @@ fn runnable(dir: &Path, repo: Option<&Path>) -> Vec<Value> {
         (rank.is_none(), rank.unwrap_or(0), night::text(task, "id"))
     });
     tasks
+}
+
+/// Where the attempts' worktrees go.
+fn worktrees(dir: &Path, remote: Option<&Remote>) -> PathBuf {
+    remote.map_or_else(|| dir.join("worktrees"), |remote| remote.worktrees.clone())
+}
+
+/// A task's own `CODEX_HOME` on the node, `homes/<id>` beside the queue: its `ragon exec` sessions
+/// (the nudges resume them) and nothing of the service's.
+pub fn task_home(dir: &Path, id: &str) -> PathBuf {
+    dir.join("homes").join(id)
 }
 
 fn truthy(value: &Value) -> bool {
@@ -360,7 +392,7 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
         .filter(|n| *n >= 1)
         .unwrap_or(options.best_of);
     let _ = std::fs::create_dir_all(dir.join("logs"));
-    let _ = std::fs::create_dir_all(dir.join("worktrees"));
+    let _ = std::fs::create_dir_all(worktrees(dir, options.remote.as_ref()));
     let mut attempts = Vec::new();
     for k in 1..=n {
         if cancel_requested(dir, &id) {
@@ -387,7 +419,7 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
     for attempt in attempts.iter().filter(|a| a.k != chosen.k) {
         discard(task, attempt);
     }
-    match commit(task, chosen) {
+    match commit(task, chosen, options.remote.is_some()) {
         Ok(branch) => {
             let repo = PathBuf::from(night::text(task, "repo"));
             let range = format!("{}..{branch}", night::text(task, "base"));
@@ -454,7 +486,7 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
     let repo = PathBuf::from(night::text(task, "repo"));
     let base = night::text(task, "base");
     let tag = format!("{id}-a{k}");
-    let worktree = dir.join("worktrees").join(&tag);
+    let worktree = worktrees(dir, options.remote.as_ref()).join(&tag);
     let branch = format!("night/{tag}");
     let logs = dir.join("logs");
     let started = Instant::now();
@@ -494,7 +526,8 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
         .replace("{test_line}", &test_line)
         .replace("{task}", &night::text(task, "task"));
     let deadline = started + options.task_timeout;
-    let mut end = exec(options, &worktree, &last, &attempt.log, &prompt, None, deadline);
+    let env = remote_env(dir, &id, options);
+    let mut end = exec(options, &env, &worktree, &last, &attempt.log, &prompt, None, deadline);
     let mut session = thread_id(&attempt.log);
     while end == End::Exited(0)
         && attempt.nudges < options.nudges
@@ -503,7 +536,7 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
         && let Some(thread) = session.clone()
     {
         attempt.nudges += 1;
-        end = exec(options, &worktree, &last, &attempt.log, NUDGE, Some(&thread), deadline);
+        end = exec(options, &env, &worktree, &last, &attempt.log, NUDGE, Some(&thread), deadline);
         session = thread_id(&attempt.log).or(session);
     }
     attempt.last_message = read(&last);
@@ -530,7 +563,7 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
     let _ = git(&worktree, &["add", "-A"]);
     if !attempt.test_command.is_empty() {
         let test_log = logs.join(format!("{tag}.test.log"));
-        let (result, tail) = run_tests(options, &worktree, &attempt.test_command, &test_log, session.as_deref());
+        let (result, tail) = run_tests(options, &env, &worktree, &attempt.test_command, &test_log, session.as_deref());
         attempt.test_result = Some(result);
         attempt.test_tail = tail;
         attempt.test_log = Some(test_log);
@@ -554,11 +587,37 @@ enum End {
     Spawn(String),
 }
 
+/// The environment of a remote task's `ragon exec` and tests: its own `CODEX_HOME` and the node's
+/// model server. Empty for the user's own tasks.
+fn remote_env(dir: &Path, id: &str, options: &Options) -> Vec<(&'static str, String)> {
+    let Some(remote) = &options.remote else { return Vec::new() };
+    let home = task_home(dir, id);
+    let _ = std::fs::create_dir_all(&home);
+    vec![("CODEX_HOME", home.to_string_lossy().into_owned()), ("DREAMFERENCE_VLLM_HOST", remote.host.clone())]
+}
+
+/// The sandbox a remote task's commands get: the unelevated one, which a service account can set
+/// up (the elevated one needs an administrator's first run).
+const UNELEVATED: [&str; 2] = ["-c", "windows.sandbox=\"unelevated\""];
+
 /// One `ragon exec` (or its resume, for a nudge) in the worktree, its events appended to `log`.
-fn exec(options: &Options, worktree: &Path, last: &Path, log: &Path, prompt: &str, resume: Option<&str>, deadline: Instant) -> End {
+#[allow(clippy::too_many_arguments)]
+fn exec(
+    options: &Options,
+    env: &[(&str, String)],
+    worktree: &Path,
+    last: &Path,
+    log: &Path,
+    prompt: &str,
+    resume: Option<&str>,
+    deadline: Instant,
+) -> End {
     let mut command = Command::new(&options.ragon);
+    command.arg("exec");
+    if options.remote.is_some() {
+        command.args(UNELEVATED);
+    }
     command
-        .arg("exec")
         // Unattended: no memories in, none out (memories.rs).
         .args(["-c", "features.memories=false"])
         .arg("--json")
@@ -571,7 +630,7 @@ fn exec(options: &Options, worktree: &Path, last: &Path, log: &Path, prompt: &st
         Some(thread) => command.args(["resume", thread, prompt]),
         None => command.arg(prompt),
     };
-    command.current_dir(worktree);
+    command.current_dir(worktree).envs(env.iter().map(|(key, value)| (*key, value)));
     let Ok(out) = OpenOptions::new().create(true).append(true).open(log) else {
         return End::Spawn(format!("could not open {}", log.display()));
     };
@@ -608,8 +667,11 @@ fn capped_run(mut command: Command, memory: u64, deadline: Instant) -> End {
 
 /// The task's tests in the worktree, in `ragon sandbox` (the agent wrote the code they run).
 /// Returns the result word and the output's last lines.
-fn run_tests(options: &Options, worktree: &Path, test: &str, log: &Path, session: Option<&str>) -> (String, String) {
+fn run_tests(options: &Options, env: &[(&str, String)], worktree: &Path, test: &str, log: &Path, session: Option<&str>) -> (String, String) {
     let mut command = Command::new(&options.ragon);
+    if options.remote.is_some() {
+        command.args(UNELEVATED);
+    }
     command.args([
         "sandbox",
         "-c",
@@ -629,7 +691,7 @@ fn run_tests(options: &Options, worktree: &Path, test: &str, log: &Path, session
         // The sandbox helper resolves the air-gap level again by itself from this (patch 0019).
         command.env("CODEX_THREAD_ID", session);
     }
-    command.current_dir(worktree).stdin(Stdio::null());
+    command.current_dir(worktree).envs(env.iter().map(|(key, value)| (*key, value))).stdin(Stdio::null());
     let Ok(out) = File::create(log) else {
         return ("untested".to_string(), String::new());
     };
@@ -884,7 +946,7 @@ fn ratings(answer: &str) -> Option<(f64, f64)> {
 
 /// The judge on the model server at `host`, its answers appended to `logs/<id>.judge.jsonl`'s
 /// sibling `logs/judge.jsonl`; None when the server names no model.
-fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
+pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
     let host = host.trim_end_matches('/').to_string();
     let model = on_runtime({
         let host = host.clone();
@@ -937,11 +999,22 @@ fn on_runtime<T: Send + 'static>(future: impl std::future::Future<Output = Optio
 }
 
 /// Commits the chosen attempt in its worktree as `night: <first line>`, removes the worktree and
-/// renames its branch `night/<id>`. Returns the branch.
-fn commit(task: &Value, attempt: &Attempt) -> Result<String, String> {
+/// renames its branch `night/<id>`. Returns the branch. A remote task is committed as the author
+/// its sender named (`NightShiftRemote.accept` records it): the node's service has no identity.
+fn commit(task: &Value, attempt: &Attempt, remote: bool) -> Result<String, String> {
     let repo = PathBuf::from(night::text(task, "repo"));
     let first: String = night::text(task, "task").trim().lines().next().unwrap_or("task").chars().take(72).collect();
-    git_checked(&attempt.worktree, &["commit", "-q", "--no-verify", "-m", &format!("night: {first}")])?;
+    let message = format!("night: {first}");
+    let mut args = Vec::new();
+    let (name, email);
+    if remote {
+        let author = &task["author"];
+        name = format!("user.name={}", author["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Ragon Night Shift"));
+        email = format!("user.email={}", author["email"].as_str().filter(|s| !s.is_empty()).unwrap_or("ragon-night@localhost"));
+        args.extend(["-c", name.as_str(), "-c", email.as_str()]);
+    }
+    args.extend(["commit", "-q", "--no-verify", "-m", message.as_str()]);
+    git_checked(&attempt.worktree, &args)?;
     let branch = format!("night/{}", night::text(task, "id"));
     let worktree = attempt.worktree.to_string_lossy().into_owned();
     let _ = git(&repo, &["worktree", "remove", "--force", &worktree]);
@@ -1305,14 +1378,16 @@ fn best_of_lines(best: &Value) -> Vec<String> {
 }
 
 /// `git` through `ragon_safegit`: the worktree's config and attributes cannot make it run the
-/// agent's programs, and no hook runs.
+/// agent's programs, and no hook runs. `safe.directory=*`: a remote task's repository is the job
+/// account's (it pushed it), and the node's service works it; safegit already keeps its config from
+/// running anything.
 fn git(cwd: &Path, args: &[&str]) -> Option<String> {
     git_checked(cwd, args).ok()
 }
 
 fn git_checked(cwd: &Path, args: &[&str]) -> Result<String, String> {
     // As the Python runner's NO_HOOKS: the hooks are the agent's to write, and none runs on the host.
-    let mut all = vec!["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false"];
+    let mut all = vec!["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "safe.directory=*"];
     all.extend_from_slice(args);
     let output = ragon_safegit::output(cwd, &all).map_err(|error| error.to_string())?;
     if output.status.success() {
@@ -1323,7 +1398,9 @@ fn git_checked(cwd: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn git_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = ragon_safegit::output(cwd, args).ok()?;
+    let mut all = vec!["-c", "safe.directory=*"];
+    all.extend_from_slice(args);
+    let output = ragon_safegit::output(cwd, &all).ok()?;
     output.status.success().then_some(output.stdout)
 }
 

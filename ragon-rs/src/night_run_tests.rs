@@ -249,6 +249,6 @@ fn runnable_puts_ranked_tasks_first_in_rank_order() {
         }
         std::fs::write(tasks.join(format!("{id}.json")), task.to_string()).unwrap_or_default();
     }
-    let ids: Vec<String> = runnable(&dir, None).iter().map(|task| night::text(task, "id")).collect();
+    let ids: Vec<String> = runnable(&dir, None, None).iter().map(|task| night::text(task, "id")).collect();
     assert_eq!(ids, ["c", "b", "a", "d"]);
 }

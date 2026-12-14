@@ -1,0 +1,569 @@
+//! Night Shift tasks from other machines on the Windows node (specs/DREAMFERENCE_RAGON_NODE.md
+//! §13.3-§13.7, specs/DREAMFERENCE_WINDOWS_NODE.md G11): the node half of `/night add --on <node>`,
+//! which the Linux node does in Python (`NightShiftRemote.serve`, `accept`, `cancel`, `prune`).
+//!
+//! The sender is unchanged: it pushes the task's base to `jobs/<slug>.git` over the pairing, asks
+//! `night-submit <request>`, then `night-status`, `night-cancel` and `night-fetched <id>`, and fetches
+//! `night/<id>` from the same repository. Here two accounts share the work:
+//!
+//! - The forced command (`ragon node serve-job`, the job account) answers those requests. It never
+//!   writes the queue: it checks a request, drops it in `jobs\night-inbox` and answers from the queue,
+//!   which it may only read.
+//! - The service (`ragon night node`, a process the supervisor holds beside the engine) imports the
+//!   drops, checking each again, and inside the node's window works the queue with `ragon night run`'s
+//!   runner (night_run.rs) in its remote mode.
+//!
+//! Why the split: the queue (`%ProgramData%\Ragon\night`) holds each task's `CODEX_HOME`, which the
+//! unsandboxed `ragon exec` reads, so nothing a task's sandboxed commands can write may reach it. The
+//! jobs folder (repositories, the inbox, the attempts' worktrees) is the sandbox's to write, as it is
+//! for jobs; whatever comes from there is checked again before it is used.
+
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
+
+use base64::Engine as _;
+use chrono::DateTime;
+use chrono::Local;
+use chrono::NaiveTime;
+use serde_json::Value;
+use serde_json::json;
+
+use crate::night;
+use crate::night_run;
+
+/// The longest task text a node takes (`MAX_TASK_CHARS`).
+pub const MAX_TASK_CHARS: usize = 20_000;
+/// How long a finished task stays after the sender fetched it, and when it never did.
+const KEEP_AFTER_FETCH: chrono::TimeDelta = chrono::TimeDelta::days(1);
+const KEEP_UNFETCHED: chrono::TimeDelta = chrono::TimeDelta::days(14);
+/// The statuses after which a task is worked no more (`FINAL_STATUSES`).
+const FINAL: [&str; 5] = ["done", "no-change", "stalled", "failed", "cancelled"];
+/// The window when the node's config names none: `ragon-admin night enable`'s default.
+const DEFAULT_WINDOW: &str = "01:00-07:00";
+/// How often the service looks at the inbox, and how long it waits between two runs.
+const TICK: Duration = Duration::from_secs(5);
+const BETWEEN_RUNS: Duration = Duration::from_secs(60);
+
+/// Why an air-gapped task is refused: as for jobs, the node cannot cut a network yet.
+pub const AIRGAP_REFUSAL: &str =
+    "this node cannot cut a task's network yet, so it does not take air-gapped Night Shift tasks";
+const NO_SUCH_TASK: &str = "no such task from another node";
+
+/// The folders the two halves share.
+#[derive(Debug, Clone)]
+pub struct Places {
+    /// The queue (`tasks/`, `logs/`, `reports/`, `homes/`, `runner.lock`): the service writes it,
+    /// the job account reads it.
+    pub queue: PathBuf,
+    /// The job account's requests for the service: `<id>.submit.json`, `<id>.cancel`, `<id>.fetched`.
+    pub inbox: PathBuf,
+    /// The attempts' worktrees, which the task's sandbox writes.
+    pub worktrees: PathBuf,
+    /// The job store: its `repos/<slug>.git` are what the senders push to.
+    pub jobs: PathBuf,
+    /// The node's config file (`[night] window`).
+    pub config: PathBuf,
+}
+
+impl Places {
+    /// The places beside a job store, `<state>\jobs`: the queue in `<state>\night`, the config in
+    /// `<state>\config.toml`.
+    pub fn for_jobs(jobs: &Path) -> Places {
+        let state = jobs.parent().map_or_else(|| jobs.to_path_buf(), Path::to_path_buf);
+        Places {
+            queue: state.join("night"),
+            inbox: jobs.join("night-inbox"),
+            worktrees: jobs.join("night-worktrees"),
+            jobs: jobs.to_path_buf(),
+            config: state.join("config.toml"),
+        }
+    }
+
+    /// This node's: beside `%ProgramData%\Ragon\jobs`.
+    pub fn node() -> Places {
+        Places::for_jobs(&ragon_supervisor::job_cli::default_jobs_dir())
+    }
+
+    fn task_path(&self, id: &str) -> PathBuf {
+        self.queue.join("tasks").join(format!("{id}.json"))
+    }
+
+    fn drop_path(&self, id: &str, kind: &str) -> PathBuf {
+        self.inbox.join(format!("{id}.{kind}"))
+    }
+
+    /// A task from another machine in the queue.
+    fn remote_task(&self, id: &str) -> Option<Value> {
+        night::read_task(&self.task_path(id)).filter(|task| task["remote"].is_object())
+    }
+}
+
+// -- the forced command ------------------------------------------------------------------------
+
+/// Answers `night-submit <request>`, `night-status <id>`, `night-cancel <id>` or `night-fetched <id>`
+/// as the Linux node does: the exit code and the one JSON line the sender reads (0; 1 for an unknown
+/// task; 2 and `{"error": ...}` for a refused one). None for anything else: the caller refuses it.
+pub fn serve(places: &Places, operation: &str, args: &[String], now: DateTime<Local>) -> Option<(i32, Value)> {
+    let [argument] = args else { return None };
+    if operation == "night-submit" {
+        return Some(match decode(argument).and_then(|request| submit(places, &request, now)) {
+            Ok(reply) => (0, reply),
+            Err(error) => (2, json!({ "error": error })),
+        });
+    }
+    if !matches!(operation, "night-status" | "night-cancel" | "night-fetched") {
+        return None;
+    }
+    let id = argument.as_str();
+    if !ragon_supervisor::jobs::is_job_id(id) {
+        return Some((1, json!({ "error": NO_SUCH_TASK })));
+    }
+    // A task not imported yet is queued, as far as the sender is concerned.
+    let task = places.remote_task(id).or_else(|| {
+        places.drop_path(id, "submit.json").exists().then(|| json!({"status": "queued", "result": null, "attempts": 0}))
+    });
+    let Some(task) = task else {
+        return Some((1, json!({ "error": NO_SUCH_TASK })));
+    };
+    let status = night::text(&task, "status");
+    match operation {
+        "night-status" => Some((0, json!({"status": task["status"], "result": task["result"], "attempts": task["attempts"]}))),
+        "night-cancel" => Some(match put_drop(places, id, "cancel") {
+            Ok(()) => (0, json!({ "status": cancelled(&status) })),
+            Err(error) => (2, json!({ "error": error })),
+        }),
+        _ => Some(match put_drop(places, id, "fetched") {
+            Ok(()) => (0, json!({ "status": status })),
+            Err(error) => (2, json!({ "error": error })),
+        }),
+    }
+}
+
+/// The request as the sender encodes it: JSON in URL-safe base64, padded or not.
+fn decode(encoded: &str) -> Result<Value, String> {
+    let engine = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::URL_SAFE,
+        base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    );
+    let bytes = engine.decode(encoded.trim()).map_err(|_| "the request is not base64".to_string())?;
+    serde_json::from_slice(&bytes).map_err(|_| "the request is not JSON".to_string())
+}
+
+fn submit(places: &Places, request: &Value, now: DateTime<Local>) -> Result<Value, String> {
+    let record = check(places, request)?;
+    let id = night::text(&record, "id");
+    if let Some(existing) = places.remote_task(&id) {
+        return held(&existing, &record);
+    }
+    std::fs::create_dir_all(&places.inbox).map_err(|error| format!("the node could not queue it: {error}"))?;
+    let path = places.drop_path(&id, "submit.json");
+    match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut file) => {
+            file.write_all(request.to_string().as_bytes()).map_err(|error| format!("the node could not queue it: {error}"))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let pending = night::read_task(&path).and_then(|request| check(places, &request).ok());
+            return match pending {
+                Some(pending) => held(&json!({"status": "queued", "base": pending["base"], "task": pending["task"], "remote": pending["remote"]}), &record),
+                None => Err(format!("a task {id} already exists on this node; queue it again for a new id")),
+            };
+        }
+        Err(error) => return Err(format!("the node could not queue it: {error}")),
+    }
+    Ok(json!({ "status": "queued", "note": window_note(places, now.time()) }))
+}
+
+/// The same task sent again after its answer was lost (ssh 255) is answered; another one under the
+/// same id is refused (`NightShiftRemote._held`).
+fn held(existing: &Value, new: &Value) -> Result<Value, String> {
+    let key = |task: &Value| (night::text(task, "base"), night::text(task, "task"), night::text(&task["remote"], "sender"));
+    if key(existing) != key(new) {
+        return Err(format!("a task {} already exists on this node; queue it again for a new id", night::text(new, "id")));
+    }
+    let status = existing["status"].as_str().filter(|s| !s.is_empty()).unwrap_or("queued");
+    Ok(json!({ "status": status, "note": "this node already holds it" }))
+}
+
+fn put_drop(places: &Places, id: &str, kind: &str) -> Result<(), String> {
+    std::fs::create_dir_all(&places.inbox)
+        .and_then(|()| std::fs::write(places.drop_path(id, kind), b""))
+        .map_err(|error| format!("the node could not take the request: {error}"))
+}
+
+/// What a cancel leaves a task as (`NightShiftRemote.cancel`).
+fn cancelled(status: &str) -> String {
+    match status {
+        "queued" | "interrupted" => "cancelled".into(),
+        "running" => "cancel-requested".into(),
+        other => other.into(),
+    }
+}
+
+/// Checks a request from another machine and builds its queue record (`NightShiftRemote.accept`):
+/// the id, the job repository it names, a base commit that was pushed there, the task text, the
+/// test command, and an air-gap level this node can honour.
+pub fn check(places: &Places, request: &Value) -> Result<Value, String> {
+    if !request.is_object() {
+        return Err("a task is a JSON object".into());
+    }
+    let id = night::text(request, "id");
+    if !ragon_supervisor::jobs::is_job_id(&id) {
+        return Err("not a task id".into());
+    }
+    let repo = ragon_supervisor::jobs::Store::new(&places.jobs).repo_path(&night::text(request, "repo"))?;
+    let base = night::text(request, "base");
+    if base.len() != 40 || !base.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("a task names its base commit as a full hash".into());
+    }
+    let text = request["task"].as_str().unwrap_or_default();
+    if text.trim().is_empty() || text.chars().count() > MAX_TASK_CHARS {
+        return Err(format!("a task is text of at most {MAX_TASK_CHARS} characters"));
+    }
+    let test = &request["test"];
+    if !(test.is_null() || test.is_string()) {
+        return Err("the test command is a string".into());
+    }
+    if request["airgapped"].as_str().is_some_and(|level| level != "off") {
+        return Err(AIRGAP_REFUSAL.into());
+    }
+    let known = ragon_supervisor::job_exec::git_command()
+        .arg("-C")
+        .arg(&repo)
+        .args(["cat-file", "-e", &format!("{base}^{{commit}}")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !known {
+        return Err("the base commit was not pushed to this node before the task was sent".into());
+    }
+    let clip = |value: &Value, limit: usize| value.as_str().unwrap_or_default().chars().take(limit).collect::<String>();
+    let author = &request["author"];
+    let name = Some(clip(&author["name"], 100)).filter(|s| !s.is_empty()).unwrap_or_else(|| "Ragon Night Shift".into());
+    let email = Some(clip(&author["email"], 200)).filter(|s| !s.is_empty()).unwrap_or_else(|| "ragon-night@localhost".into());
+    let test = test.as_str().filter(|s| !s.is_empty());
+    Ok(json!({
+        "id": id,
+        "repo": repo.to_string_lossy(),
+        "base": base,
+        "branch": format!("night/{id}"),
+        "task": text,
+        "test": test,
+        "model_at_add": null,
+        "status": "queued",
+        "history": [{"at": stamp(Local::now()), "status": "queued", "note": format!("from {}", Some(clip(&request["sender_name"], 80)).filter(|s| !s.is_empty()).unwrap_or_else(|| "?".into()))}],
+        "attempts": 0,
+        "nudges": 0,
+        "session": null,
+        "result": null,
+        "airgapped": "off",
+        "author": {"name": name, "email": email},
+        "remote": {"sender": clip(&request["sender"], 100), "sender_name": clip(&request["sender_name"], 100)},
+    }))
+}
+
+fn stamp(at: DateTime<Local>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+}
+
+// -- the window --------------------------------------------------------------------------------
+
+/// The node's window: `[night] window` in its config file, or the default.
+pub fn window(places: &Places) -> (NaiveTime, NaiveTime, String) {
+    let configured = std::fs::read_to_string(&places.config)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|doc| doc.get("night")?.get("window")?.as_str().map(str::to_string))
+        .and_then(|text| parse_window(&text).map(|(start, end)| (start, end, text.trim().to_string())));
+    configured.unwrap_or_else(|| {
+        let (start, end) = parse_window(DEFAULT_WINDOW).unwrap_or_default();
+        (start, end, DEFAULT_WINDOW.to_string())
+    })
+}
+
+/// `HH:MM-HH:MM`.
+pub fn parse_window(text: &str) -> Option<(NaiveTime, NaiveTime)> {
+    let (start, end) = text.trim().split_once('-')?;
+    let time = |t: &str| NaiveTime::parse_from_str(t.trim(), "%H:%M").ok();
+    Some((time(start)?, time(end)?))
+}
+
+/// Whether `now` falls in the window, which may cross midnight.
+pub fn inside(now: NaiveTime, start: NaiveTime, end: NaiveTime) -> bool {
+    if start <= end { start <= now && now < end } else { now >= start || now < end }
+}
+
+fn window_note(places: &Places, now: NaiveTime) -> String {
+    let (start, end, text) = window(places);
+    if inside(now, start, end) {
+        format!("this node's night run starts it within a minute (its window is {text})")
+    } else {
+        format!("outside this node's window ({text}); the task is worked in its next night run")
+    }
+}
+
+// -- the service -------------------------------------------------------------------------------
+
+/// Brings the job account's requests into the queue, each checked again: a submit becomes a queued
+/// task (or a failed one that says why, which the sender then reads), a cancel and a fetched change
+/// the task. Returns a line per request, for the log.
+pub fn import(places: &Places) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(&places.inbox) else { return Vec::new() };
+    let mut drops: Vec<(String, u8, PathBuf)> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_string();
+            let (id, kind) = name.split_once('.')?;
+            let order = match kind {
+                "submit.json" => 0,
+                "cancel" => 1,
+                "fetched" => 2,
+                _ => 3,
+            };
+            Some((id.to_string(), order, path))
+        })
+        .collect();
+    drops.sort();
+    let _ = std::fs::create_dir_all(places.queue.join("tasks"));
+    let mut lines = Vec::new();
+    for (id, order, path) in drops {
+        if !ragon_supervisor::jobs::is_job_id(&id) || order == 3 {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let line = match order {
+            0 => import_submit(places, &id, &path),
+            1 => update(places, &id, |task| {
+                let before = night::text(task, "status");
+                let after = cancelled(&before);
+                if after != before {
+                    night::set_status(task, &after, Some("dropped by the sender"));
+                }
+                format!("{id}: {after} at the sender's request")
+            }),
+            _ => update(places, &id, |task| {
+                if task["fetched"].is_null() {
+                    task["fetched"] = json!(stamp(Local::now()));
+                }
+                format!("{id}: fetched by the sender")
+            }),
+        };
+        let _ = std::fs::remove_file(&path);
+        lines.extend(line);
+    }
+    lines
+}
+
+fn import_submit(places: &Places, id: &str, path: &Path) -> Option<String> {
+    if places.task_path(id).exists() {
+        return None;
+    }
+    let request = night::read_task(path).unwrap_or(Value::Null);
+    let (record, line) = match check(places, &request) {
+        Ok(record) if night::text(&record, "id") == id => (record, format!("{id}: queued")),
+        outcome => {
+            let reason = outcome.err().unwrap_or_else(|| "the request names another id".into());
+            let note = format!("this node refused the task: {reason}");
+            let record = json!({
+                "id": id,
+                "status": "failed",
+                "history": [{"at": stamp(Local::now()), "status": "failed", "note": note}],
+                "attempts": 0,
+                "result": {"last_message": note},
+                "remote": {"sender": "", "sender_name": ""},
+            });
+            (record, format!("{id}: refused ({reason})"))
+        }
+    };
+    create(&places.task_path(id), &record).ok().map(|()| line)
+}
+
+/// Writes a new task's record, never over an existing one.
+fn create(path: &Path, record: &Value) -> std::io::Result<()> {
+    let staging = path.with_file_name(format!(".{}.{}.tmp", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    std::fs::write(&staging, serde_json::to_string_pretty(record).unwrap_or_default() + "\n")?;
+    let linked = std::fs::hard_link(&staging, path);
+    let _ = std::fs::remove_file(&staging);
+    linked
+}
+
+fn update(places: &Places, id: &str, change: impl FnOnce(&mut Value) -> String) -> Option<String> {
+    places.remote_task(id)?;
+    night::update_task(&places.queue, id, |task| Ok(change(task))).ok()
+}
+
+/// Tasks a stopped service left running: interrupted, so the next run works them again (a
+/// cancel-requested one is cancelled). Called before the first run, when nothing runs.
+pub fn recover(places: &Places) -> Vec<String> {
+    let mut lines = Vec::new();
+    for task in remote_tasks(places) {
+        let id = night::text(&task, "id");
+        let (status, note) = match night::text(&task, "status").as_str() {
+            "running" => ("interrupted", "the node's night run stopped while it ran"),
+            "cancel-requested" => ("cancelled", "dropped by the sender"),
+            _ => continue,
+        };
+        lines.extend(update(places, &id, |task| {
+            night::set_status(task, status, Some(note));
+            format!("{id}: {status} ({note})")
+        }));
+    }
+    lines
+}
+
+fn remote_tasks(places: &Places) -> Vec<Value> {
+    let Ok(entries) = std::fs::read_dir(places.queue.join("tasks")) else { return Vec::new() };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|path| night::read_task(&path))
+        .filter(|task| task["remote"].is_object())
+        .collect()
+}
+
+/// Removes finished tasks past their keep (`NightShiftRemote.prune`): the record, its logs, its
+/// `CODEX_HOME`, the branch and the pushed ref. Returns the ids removed.
+pub fn prune(places: &Places, now: DateTime<Local>) -> Vec<String> {
+    let mut removed = Vec::new();
+    for task in remote_tasks(places) {
+        if !FINAL.contains(&night::text(&task, "status").as_str()) {
+            continue;
+        }
+        let fetched = task["fetched"].as_str();
+        let last = task["history"].as_array().and_then(|h| h.last()).map(|entry| night::text(entry, "at"));
+        let Some(from) = fetched.map(str::to_string).or(last).and_then(|at| DateTime::parse_from_rfc3339(&at).ok()) else {
+            continue;
+        };
+        if from + if fetched.is_some() { KEEP_AFTER_FETCH } else { KEEP_UNFETCHED } > now {
+            continue;
+        }
+        let id = night::text(&task, "id");
+        let repo = PathBuf::from(night::text(&task, "repo"));
+        if repo.is_dir() {
+            for reference in [format!("refs/heads/night/{id}"), format!("refs/night/{id}")] {
+                let _ = ragon_supervisor::job_exec::git_command()
+                    .arg("-C")
+                    .arg(&repo)
+                    .args(["update-ref", "-d", &reference])
+                    .output();
+            }
+        }
+        let tasks = places.queue.join("tasks");
+        let _ = std::fs::remove_file(tasks.join(format!("{id}.json")));
+        let _ = std::fs::remove_file(tasks.join(format!("{id}.lock")));
+        if let Ok(entries) = std::fs::read_dir(places.queue.join("logs")) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with(&format!("{id}.")) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(night_run::task_home(&places.queue, &id));
+        removed.push(id);
+    }
+    removed
+}
+
+/// Whether a run is due: tasks to work, inside the window.
+pub fn due(places: &Places, now: NaiveTime) -> bool {
+    let (start, end, _) = window(places);
+    inside(now, start, end) && !night_run::runnable(&places.queue, None, Some(&remote(places, ""))).is_empty()
+}
+
+fn remote(places: &Places, host: &str) -> night_run::Remote {
+    night_run::Remote { worktrees: places.worktrees.clone(), host: host.to_string() }
+}
+
+/// One run of the queue's runnable tasks, with the node's model server as the judge; nothing when
+/// the model server does not answer (the run waits for it rather than fail every attempt).
+pub fn run_once(places: &Places, ragon: &Path, host: &str) -> Vec<String> {
+    let mut options = night_run::Options::new(ragon.to_path_buf());
+    options.remote = Some(remote(places, host));
+    options.judge = night_run::server_judge(host, &places.queue.join("logs"));
+    if options.judge.is_none() {
+        return vec![format!("the model server at {host} does not answer; the tasks wait for it")];
+    }
+    night_run::run(&places.queue, &options).lines
+}
+
+const USAGE: &str = "Usage: ragon night node --host <model server URL> [--jobs-dir D] [--once]";
+
+/// `ragon night node`: the Windows node's service half, held by `ragon server run` beside the
+/// engine. Imports the job account's requests every few seconds, and works the queue inside the
+/// window. Returns only on a usage error or with `--once`.
+pub fn run_cli(args: &[String]) -> i32 {
+    let mut host = None;
+    let mut jobs = None;
+    let mut once = false;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--host" => host = rest.next().cloned(),
+            "--jobs-dir" => jobs = rest.next().map(PathBuf::from),
+            "--once" => once = true,
+            _ => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let Some(host) = host else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    let Ok(ragon) = std::env::current_exe() else {
+        eprintln!("night node: could not find this program's path");
+        return 1;
+    };
+    let places = jobs.map_or_else(Places::node, |jobs| Places::for_jobs(&jobs));
+    let say = |line: &str| eprintln!("night node: {line}");
+    for line in recover(&places) {
+        say(&line);
+    }
+    let (_, _, text) = window(&places);
+    say(&format!("queue {}, window {text}, model server {host}", places.queue.display()));
+    let mut running: Option<std::thread::JoinHandle<Vec<String>>> = None;
+    let mut next_run = Instant::now();
+    let mut next_prune = Instant::now();
+    loop {
+        for line in import(&places) {
+            say(&line);
+        }
+        if running.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+            for line in running.take().and_then(|run| run.join().ok()).unwrap_or_default() {
+                say(&line);
+            }
+            next_run = Instant::now() + BETWEEN_RUNS;
+            if once {
+                return 0;
+            }
+        }
+        if running.is_none() && Instant::now() >= next_prune {
+            for id in prune(&places, Local::now()) {
+                say(&format!("{id}: removed (past its keep)"));
+            }
+            next_prune = Instant::now() + Duration::from_secs(3600);
+        }
+        if running.is_none() && Instant::now() >= next_run {
+            if due(&places, Local::now().time()) {
+                let (places, ragon, host) = (places.clone(), ragon.clone(), host.clone());
+                running = Some(std::thread::spawn(move || run_once(&places, &ragon, &host)));
+            } else if once {
+                return 0;
+            } else {
+                next_run = Instant::now() + BETWEEN_RUNS;
+            }
+        }
+        std::thread::sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+#[path = "night_node_tests.rs"]
+mod tests;

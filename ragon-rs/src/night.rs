@@ -277,6 +277,10 @@ pub fn command(args: &str, cwd: &Path) -> Vec<String> {
 
 /// Runs `ragon night …` from a shell, for scripts and cron. Returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
+    // The Windows node's service half: its own queue, not this user's (night_node.rs).
+    if args.first().is_some_and(|verb| verb == "node") {
+        return crate::night_node::run_cli(&args[1..]);
+    }
     let Some(dir) = night_dir() else {
         eprintln!("Night Shift: could not resolve CODEX_HOME");
         return 1;

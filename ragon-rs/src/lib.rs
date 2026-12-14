@@ -77,6 +77,7 @@ pub mod loop_guard;
 pub mod mask;
 pub mod monitor;
 pub mod night;
+pub mod night_node;
 pub mod night_run;
 pub mod no_new_privs;
 mod destination;

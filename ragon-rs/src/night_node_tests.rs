@@ -1,0 +1,296 @@
+//! The Windows node's half of Night Shift hand-overs, as the sender (`NightShiftRemote.hand_off`,
+//! `collect`, `_bring_back`) uses it: against a job store with a pushed repository, and a fake
+//! `ragon` for the run.
+
+use super::*;
+use std::process::Command;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ragon-night-node-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_default();
+    dir
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+const SLUG: &str = "demo-1a2b3c4d5e";
+
+/// A node's state folder with its job store, and a sender's repository whose one commit was pushed
+/// to `jobs/repos/<SLUG>.git` (as `git push` through the forced command leaves it). Returns the
+/// places and the base commit.
+fn node(name: &str) -> (Places, String) {
+    let root = scratch(name);
+    let jobs = root.join("state").join("jobs");
+    let sender = root.join("sender");
+    std::fs::create_dir_all(&sender).unwrap_or_default();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@t"],
+        &["config", "user.name", "t"],
+        &["commit", "-q", "--allow-empty", "-m", "base"],
+    ] {
+        git(&sender, args);
+    }
+    let base = git(&sender, &["rev-parse", "HEAD"]);
+    let bare = jobs.join("repos").join(format!("{SLUG}.git"));
+    std::fs::create_dir_all(&bare).unwrap_or_default();
+    git(&bare, &["init", "-q", "--bare"]);
+    git(&sender, &["push", "-q", &bare.to_string_lossy(), &format!("HEAD:refs/night/x")]);
+    (Places::for_jobs(&jobs), base)
+}
+
+fn request(id: &str, base: &str, task: &str) -> Value {
+    json!({
+        "id": id, "repo": SLUG, "base": base, "task": task, "test": null, "airgapped": "off",
+        "author": {"name": "Sender", "email": "sender@example.invalid"},
+        "sender": "node-id-of-the-sender", "sender_name": "sender-box",
+    })
+}
+
+fn encoded(request: &Value) -> String {
+    base64::engine::general_purpose::URL_SAFE.encode(request.to_string())
+}
+
+fn ask(places: &Places, op: &str, arg: &str) -> (i32, Value) {
+    serve(places, op, &[arg.to_string()], Local::now()).expect("served")
+}
+
+const ID: &str = "20261214-0900-abc";
+
+#[test]
+fn a_submit_is_dropped_for_the_service_and_imported_as_the_linux_node_records_it() {
+    let (places, base) = node("submit");
+    let (code, reply) = ask(&places, "night-submit", &encoded(&request(ID, &base, "Add a line to hello.txt")));
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["status"], "queued");
+    assert!(night::text(&reply, "note").contains("window"), "{reply}");
+    // The job account wrote only the inbox.
+    assert!(places.inbox.join(format!("{ID}.submit.json")).exists());
+    assert!(!places.queue.join("tasks").join(format!("{ID}.json")).exists());
+    assert_eq!(ask(&places, "night-status", ID), (0, json!({"status": "queued", "result": null, "attempts": 0})));
+
+    assert_eq!(import(&places), [format!("{ID}: queued")]);
+    assert!(!places.inbox.join(format!("{ID}.submit.json")).exists());
+    let task = night::read_task(&places.queue.join("tasks").join(format!("{ID}.json"))).expect("record");
+    assert_eq!(task["status"], "queued");
+    assert_eq!(task["branch"], format!("night/{ID}"));
+    assert_eq!(task["base"], base.as_str());
+    assert_eq!(PathBuf::from(night::text(&task, "repo")), places.jobs.join("repos").join(format!("{SLUG}.git")));
+    assert_eq!(task["remote"], json!({"sender": "node-id-of-the-sender", "sender_name": "sender-box"}));
+    assert_eq!(task["author"], json!({"name": "Sender", "email": "sender@example.invalid"}));
+    assert_eq!(task["airgapped"], "off");
+    assert_eq!(task["history"][0]["note"], "from sender-box");
+
+    // The same task sent again (its answer was lost) is answered; another one under its id is not.
+    let (code, reply) = ask(&places, "night-submit", &encoded(&request(ID, &base, "Add a line to hello.txt")));
+    assert_eq!((code, night::text(&reply, "note")), (0, "this node already holds it".to_string()));
+    let (code, reply) = ask(&places, "night-submit", &encoded(&request(ID, &base, "Something else")));
+    assert_eq!(code, 2);
+    assert!(night::text(&reply, "error").contains("already exists on this node"), "{reply}");
+}
+
+#[test]
+fn bad_requests_are_refused_with_the_reason_the_sender_records() {
+    let (places, base) = node("refused");
+    let refused = |request: Value| {
+        let (code, reply) = ask(&places, "night-submit", &encoded(&request));
+        assert_eq!(code, 2, "{reply}");
+        night::text(&reply, "error")
+    };
+    let mut air = request(ID, &base, "t");
+    air["airgapped"] = json!("on");
+    assert_eq!(refused(air), AIRGAP_REFUSAL);
+    assert_eq!(refused(request(ID, &"0".repeat(40), "t")), "the base commit was not pushed to this node before the task was sent");
+    assert_eq!(refused(request(ID, "abc", "t")), "a task names its base commit as a full hash");
+    assert_eq!(refused(request("x", &base, "t")), "not a task id");
+    assert!(refused(request(ID, &base, &"x".repeat(MAX_TASK_CHARS + 1))).contains("at most"));
+    assert!(refused(request(ID, &base, "  ")).contains("at most"));
+    let mut elsewhere = request(ID, &base, "t");
+    elsewhere["repo"] = json!("../../outside");
+    assert!(refused(elsewhere).contains("not a repository name"));
+    let mut test = request(ID, &base, "t");
+    test["test"] = json!(["not", "text"]);
+    assert_eq!(refused(test), "the test command is a string");
+    assert_eq!(ask(&places, "night-submit", "%%%").0, 2);
+    assert_eq!(ask(&places, "night-submit", &base64::engine::general_purpose::URL_SAFE.encode("[1]")).1["error"], "a task is a JSON object");
+    // Nothing reached the inbox.
+    assert!(std::fs::read_dir(&places.inbox).map_or(true, |mut entries| entries.next().is_none()));
+    // An unknown task, a malformed id, and what is not a night request at all.
+    assert_eq!(ask(&places, "night-status", ID), (1, json!({"error": "no such task from another node"})));
+    assert_eq!(ask(&places, "night-cancel", "../x").0, 1);
+    assert_eq!(serve(&places, "night-run", &[ID.to_string()], Local::now()), None);
+    assert_eq!(serve(&places, "night-status", &[], Local::now()), None);
+}
+
+#[test]
+fn a_drop_the_service_refuses_on_import_becomes_a_failed_task_that_says_why() {
+    let (places, base) = node("tampered");
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).0, 0);
+    // Something rewrote the drop between the answer and the import.
+    let path = places.inbox.join(format!("{ID}.submit.json"));
+    std::fs::write(&path, request(ID, &"1".repeat(40), "t").to_string()).unwrap_or_default();
+    std::fs::write(places.inbox.join("junk.txt"), "x").unwrap_or_default();
+    let lines = import(&places);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("refused"), "{lines:?}");
+    assert!(!places.inbox.join("junk.txt").exists());
+    let (code, status) = ask(&places, "night-status", ID);
+    assert_eq!((code, night::text(&status, "status")), (0, "failed".to_string()));
+    assert!(night::text(&status["result"], "last_message").starts_with("this node refused the task: the base commit"));
+    // The runner never picks it up.
+    assert!(night_run::runnable(&places.queue, None, Some(&remote(&places, ""))).is_empty());
+}
+
+#[test]
+fn cancel_fetched_recover_and_prune() {
+    let (places, base) = node("cancel");
+    let second = "20261214-0901-def";
+    for id in [ID, second] {
+        assert_eq!(ask(&places, "night-submit", &encoded(&request(id, &base, "t"))).0, 0);
+    }
+    // Cancelled before the service imported it.
+    assert_eq!(ask(&places, "night-cancel", ID), (0, json!({"status": "cancelled"})));
+    import(&places);
+    assert_eq!(ask(&places, "night-status", ID).1["status"], "cancelled");
+    // A running task is asked to stop; a service that stopped under it leaves it to the next run.
+    let set = |id: &str, status: &str| {
+        night::update_task(&places.queue, id, |task| {
+            night::set_status(task, status, None);
+            Ok(())
+        })
+        .expect("update");
+    };
+    set(second, "running");
+    assert_eq!(ask(&places, "night-cancel", second), (0, json!({"status": "cancel-requested"})));
+    import(&places);
+    assert_eq!(ask(&places, "night-status", second).1["status"], "cancel-requested");
+    set(second, "running");
+    assert_eq!(recover(&places).len(), 1);
+    assert_eq!(ask(&places, "night-status", second).1["status"], "interrupted");
+    assert_eq!(night_run::runnable(&places.queue, None, Some(&remote(&places, ""))).len(), 1);
+    // The user's own runner never takes a task from another machine.
+    assert!(night_run::runnable(&places.queue, None, None).is_empty());
+
+    // Fetched, then kept a day.
+    set(second, "done");
+    let repo = places.jobs.join("repos").join(format!("{SLUG}.git"));
+    git(&repo, &["update-ref", &format!("refs/heads/night/{second}"), &base]);
+    assert_eq!(ask(&places, "night-fetched", second), (0, json!({"status": "done"})));
+    import(&places);
+    let fetched = night::read_task(&places.queue.join("tasks").join(format!("{second}.json"))).expect("record");
+    assert!(fetched["fetched"].is_string());
+    assert!(prune(&places, Local::now()).is_empty());
+    let later = Local::now() + chrono::TimeDelta::days(2);
+    let mut removed = prune(&places, later);
+    removed.sort();
+    // The cancelled one was never fetched: it stays its fourteen days.
+    assert_eq!(removed, [second]);
+    assert!(git(&repo, &["for-each-ref", &format!("refs/heads/night/{second}")]).is_empty());
+    assert_eq!(ask(&places, "night-status", second).0, 1);
+    assert_eq!(prune(&places, Local::now() + chrono::TimeDelta::days(15)), [ID]);
+}
+
+#[test]
+fn the_window_comes_from_the_nodes_config_and_may_cross_midnight() {
+    let (places, base) = node("window");
+    let at = |text: &str| NaiveTime::parse_from_str(text, "%H:%M").unwrap_or_default();
+    let (start, end, text) = window(&places);
+    assert_eq!(text, "01:00-07:00");
+    assert!(inside(at("01:00"), start, end) && inside(at("06:59"), start, end));
+    assert!(!inside(at("07:00"), start, end) && !inside(at("12:00"), start, end));
+    let (start, end) = parse_window("22:00-06:00").unwrap_or_default();
+    assert!(inside(at("23:30"), start, end) && inside(at("05:00"), start, end) && !inside(at("12:00"), start, end));
+    assert_eq!(parse_window("soon"), None);
+
+    std::fs::write(&places.config, "[night]\nwindow = \"09:00-17:00\"\n").unwrap_or_default();
+    assert_eq!(window(&places).2, "09:00-17:00");
+    assert!(!due(&places, at("10:00")), "nothing queued");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    import(&places);
+    assert!(due(&places, at("10:00")));
+    assert!(!due(&places, at("18:00")));
+    assert!(night::text(&serve(&places, "night-status", &[ID.into()], Local::now()).expect("served").1, "status") == "queued");
+}
+
+/// A fake `ragon` that records its arguments and `CODEX_HOME`, writes hello.txt on `exec`, and runs
+/// `sandbox -- cmd` (after any `-c`).
+#[cfg(unix)]
+fn fake_ragon(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fake = root.join("ragon");
+    let script = r#"#!/bin/sh
+root='ROOT'
+echo "$* | home=$CODEX_HOME | host=$DREAMFERENCE_VLLM_HOST" >> "$root/calls"
+while [ "$1" = -c ]; do shift 2; done
+if [ "$1" = sandbox ]; then
+  while [ "$1" != "--" ]; do shift; done
+  shift
+  exec "$@"
+fi
+last=''; wt=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) last=$2; shift 2 ;;
+    -C) wt=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo '{"type":"thread.started","thread_id":"thread-1"}'
+echo "from the node" > "$wt/hello.txt"
+printf 'Changed hello.txt.' > "$last"
+echo '{"type":"turn.completed"}'
+"#
+    .replace("ROOT", &root.to_string_lossy());
+    std::fs::write(&fake, script).unwrap_or_default();
+    let _ = std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755));
+    fake
+}
+
+#[cfg(unix)]
+#[test]
+fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the_sender_fetches() {
+    let (places, base) = node("run");
+    let mut sent = request(ID, &base, "Add a line to hello.txt");
+    sent["test"] = json!("test -f hello.txt");
+    assert_eq!(ask(&places, "night-submit", &encoded(&sent)).0, 0);
+    import(&places);
+    let root = places.jobs.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+    let fake = fake_ragon(&root);
+    let mut options = night_run::Options::new(fake);
+    options.best_of = 1;
+    options.task_timeout = Duration::from_secs(60);
+    options.test_timeout = Duration::from_secs(60);
+    options.remote = Some(remote(&places, "http://127.0.0.1:8000"));
+    let outcome = night_run::run(&places.queue, &options);
+    assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+
+    // What the sender's collect reads, and the branch its fetch asks for.
+    let (code, status) = ask(&places, "night-status", ID);
+    assert_eq!((code, night::text(&status, "status")), (0, "done".to_string()), "{status}");
+    assert_eq!(status["result"]["branch"], format!("night/{ID}"));
+    assert_eq!(status["attempts"], 1);
+    let repo = places.jobs.join("repos").join(format!("{SLUG}.git"));
+    let tip = git(&repo, &["rev-parse", &format!("refs/heads/night/{ID}")]);
+    assert_eq!(git(&repo, &["rev-parse", &format!("{tip}^")]), base);
+    assert_eq!(git(&repo, &["log", "-1", "--format=%an <%ae>|%s", &tip]), "Sender <sender@example.invalid>|night: Add a line to hello.txt");
+    assert_eq!(git(&repo, &["show", &format!("{tip}:hello.txt")]), "from the node");
+
+    // The attempt ran in the sandbox's folder, unelevated, with the task's own home and the node's server.
+    let calls = std::fs::read_to_string(root.join("calls")).unwrap_or_default();
+    let home = night_run::task_home(&places.queue, ID);
+    let exec = calls.lines().find(|line| line.starts_with("exec")).unwrap_or_default();
+    assert!(exec.starts_with("exec -c windows.sandbox=\"unelevated\" -c features.memories=false"), "{exec}");
+    assert!(exec.contains(&format!("-C {}", places.worktrees.join(format!("{ID}-a1")).display())), "{exec}");
+    // The prompt spans lines: the environment closes the record.
+    assert!(calls.contains(&format!("home={} | host=http://127.0.0.1:8000", home.display())), "{calls}");
+    let test = calls.lines().find(|line| line.contains(" sandbox -c sandbox_mode")).unwrap_or_default();
+    assert!(test.starts_with("-c windows.sandbox=\"unelevated\" sandbox"), "{calls}");
+    assert!(home.is_dir());
+    // The worktree is gone, and nothing was written in the queue's own worktrees folder.
+    assert!(!places.worktrees.join(format!("{ID}-a1")).exists());
+    assert!(!places.queue.join("worktrees").exists());
+}
