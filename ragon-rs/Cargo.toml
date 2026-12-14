@@ -131,6 +131,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # MoveFileExW: Night Shift puts a new task file in place without replacing (src/night.rs place_new).
+    "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
     "Win32_System_Registry",
     "Win32_System_StationsAndDesktops",
