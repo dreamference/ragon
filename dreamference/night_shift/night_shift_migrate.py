@@ -58,6 +58,11 @@ SCHEDULER_STALE_MS: Final[int] = 60_000
 SCHEDULER_WAIT_S: Final[float] = 1.5
 SCHEDULER_POLL_S: Final[float] = 0.05
 RETRY_BUFFER_S: Final[int] = 60
+# `/proc/locks` comes a page at a time; a lock taken or dropped elsewhere between two pages shifts
+# the list, so an entry at a page boundary can be missing from one read (a held lock was missed in
+# 271 of 20,000 reads while five processes took and dropped locks). A lock is held if any of these
+# reads shows it; all of them missing it at once was never seen.
+PROC_LOCKS_READS: Final[int] = 5
 DISABLED_TIMER_STATES: Final[frozenset[str]] = frozenset(
     {"disabled", "masked", "masked-runtime", "static", "indirect"}
 )
@@ -85,16 +90,27 @@ class NightShiftMigrate:
 
     @classmethod
     def lock_held(cls, lock_path: Path) -> bool:
-        """Checks `/proc/locks` for an active flock on `lock_path` without taking the lock."""
+        """Checks `/proc/locks` for an active flock on `lock_path` without taking the lock.
+
+        One read can miss a held lock while other processes lock and unlock (see
+        `PROC_LOCKS_READS`), so a miss is read again before it counts.
+        """
         try:
             st = lock_path.stat()
-            locks_text = Path("/proc/locks").read_text(encoding="utf-8")
         except OSError:
             return False
         key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}".lower()
-        return any(
-            any(field.lower() == key for field in line.split()) for line in locks_text.splitlines()
-        )
+        for _ in range(PROC_LOCKS_READS):
+            try:
+                locks_text = Path("/proc/locks").read_text(encoding="utf-8")
+            except OSError:
+                return False
+            if any(
+                any(field.lower() == key for field in line.split())
+                for line in locks_text.splitlines()
+            ):
+                return True
+        return False
 
     @classmethod
     def _state_has_fresh_tick(cls, state_path: Path) -> bool:
