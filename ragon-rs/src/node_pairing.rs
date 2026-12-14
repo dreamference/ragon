@@ -346,16 +346,17 @@ pub enum Served {
     /// `status`, `start`, `stop` and the job operations: `ragon server <these words>` on this node
     /// (the supervisor's, which checks a job's id and request itself).
     Server(Vec<String>),
-    /// A Night Shift hand-over (`night-submit`, `night-status`, `night-cancel`, `night-fetched`):
-    /// answered with [`NIGHT_REFUSAL`] as the JSON error the sender reads, so its task fails with
-    /// that reason instead of waiting for a node that will never work it.
-    Night,
+    /// A Night Shift hand-over (`night-submit`, `night-status`, `night-cancel`, `night-fetched`,
+    /// with its one argument): served by night_node.rs on a Windows node; elsewhere answered with
+    /// [`NIGHT_REFUSAL`] as the JSON error the sender reads, so its task fails with that reason
+    /// instead of waiting for a node that will never work it.
+    Night(Vec<String>),
 }
 
-/// Why a Windows node takes no Night Shift task from another machine: its runner (`ragon night
-/// run`) works only the node's own queue, and nothing schedules it.
-pub const NIGHT_REFUSAL: &str = "Night Shift does not take tasks from other machines on a Windows node in this version; \
-run the task on a Linux node, or here with `ragon night add` and `ragon night run`.";
+/// Why a node other than a Linux or Windows one (the Mac node) takes no Night Shift task from
+/// another machine: nothing there works them.
+pub const NIGHT_REFUSAL: &str = "Night Shift does not take tasks from other machines on this node in this version; \
+run the task on a Linux or Windows node, or here with `ragon night add` and `ragon night run`.";
 
 /// The operations a paired key may ask for and how each is carried out; None refuses. Arguments
 /// are passed as words, never through a shell, and none may look like an option.
@@ -366,7 +367,7 @@ pub fn route(words: &[String]) -> Option<Served> {
         ("info", []) => Some(Served::Info),
         ("unpair", []) => Some(Served::Unpair),
         ("status" | "start" | "stop", []) => Some(Served::Server(vec![operation.clone()])),
-        ("night-submit" | "night-status" | "night-cancel" | "night-fetched", [_]) => Some(Served::Night),
+        ("night-submit" | "night-status" | "night-cancel" | "night-fetched", [_]) => Some(Served::Night(words.to_vec())),
         (op, args) if JOB_OPERATIONS.contains(&op) && args.len() <= 2 && args.iter().all(word) => Some(Served::Server(words.to_vec())),
         // `git push` and `git fetch` of a job repository (the job's commit, a Night Shift task's
         // base, the result branch): git names it as `'/jobs/<name>.git'`; the supervisor checks
@@ -460,14 +461,35 @@ pub fn run_serve_job(args: &[String]) -> i32 {
             println!("{}", if removed { "unpaired" } else { "no such key" });
             if removed { 0 } else { 1 }
         }
-        Served::Night => {
-            println!("{}", serde_json::json!({ "error": NIGHT_REFUSAL }));
-            2
-        }
+        Served::Night(words) => serve_night(&words),
         Served::Server(words) => {
             let Ok(exe) = std::env::current_exe() else { return 1 };
             Command::new(exe).arg("server").args(words).status().ok().and_then(|s| s.code()).unwrap_or(1)
         }
+    }
+}
+
+/// A Night Shift request: the one JSON line the sender reads, and the exit code.
+fn serve_night(words: &[String]) -> i32 {
+    #[cfg(windows)]
+    {
+        let places = crate::night_node::Places::node();
+        match crate::night_node::serve(&places, &words[0], &words[1..], chrono::Local::now()) {
+            Some((code, reply)) => {
+                println!("{reply}");
+                code
+            }
+            None => {
+                eprintln!("{REFUSAL}");
+                2
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = words;
+        println!("{}", serde_json::json!({ "error": NIGHT_REFUSAL }));
+        2
     }
 }
 
@@ -764,8 +786,8 @@ mod tests {
         ] {
             assert_eq!(route(&words(refused)), None, "{refused:?}");
         }
-        assert_eq!(route(&words(&["night-submit", "eyJpZCI6MX0="])), Some(Served::Night));
-        assert_eq!(route(&words(&["night-status", "20261125-1000-abc"])), Some(Served::Night));
+        assert_eq!(route(&words(&["night-submit", "eyJpZCI6MX0="])), Some(Served::Night(words(&["night-submit", "eyJpZCI6MX0="]))));
+        assert_eq!(route(&words(&["night-status", "20261125-1000-abc"])), Some(Served::Night(words(&["night-status", "20261125-1000-abc"]))));
         assert_eq!(route(&words(&["night-submit"])), None);
         // git's own request, as sshd hands it over: the path quoted, with a leading slash from an ssh:// URL.
         for request in ["git-receive-pack '/jobs/demo-1a2b.git'", "git-upload-pack 'jobs/demo-1a2b.git'"] {

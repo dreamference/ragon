@@ -28,7 +28,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             Ok(opts) if opts.command == "run" => match opts.advertise.clone() {
                 Some(node_id) => ragon_supervisor::cli::run_with_owned(
                     args,
-                    Box::new(win::WinNode::new(node_id, opts.port, opts.state_dir.clone())),
+                    Box::new(win::WinNode::new(node_id, opts.port, opts.state_dir.clone(), opts.jobs_dir.clone())),
                 ),
                 None => ragon_supervisor::cli::run(args),
             },
@@ -52,6 +52,26 @@ pub fn mdns_host_name(computer_name: &str) -> String {
         .collect();
     let name = name.trim_matches('-');
     if name.is_empty() { "ragon-node".to_string() } else { name.to_string() }
+}
+
+/// The process the node holds beside the engine for Night Shift tasks from other machines
+/// (night_node.rs): `<ragon> night node --host <the engine on loopback> --jobs-dir <jobs>`, its log
+/// `night.log` in the state directory. None without a job store: a node that takes no jobs takes no
+/// tasks either.
+pub fn night_sidecar(ragon: &std::path::Path, port: u16, jobs_dir: Option<&std::path::Path>) -> Option<(String, Vec<String>)> {
+    let jobs = jobs_dir?;
+    Some((
+        "night".to_string(),
+        vec![
+            ragon.display().to_string(),
+            "night".into(),
+            "node".into(),
+            "--host".into(),
+            format!("http://127.0.0.1:{port}"),
+            "--jobs-dir".into(),
+            jobs.display().to_string(),
+        ],
+    ))
 }
 
 /// What the node advertises for the supervisor's reported state, given why it may not (a Public
@@ -94,6 +114,7 @@ mod win {
         node_id: String,
         port: u16,
         log: PathBuf,
+        jobs_dir: Option<PathBuf>,
         host_name: String,
         advertised: Option<Advertisement>,
         registration: Option<Registration>,
@@ -101,10 +122,10 @@ mod win {
     }
 
     impl WinNode {
-        pub fn new(node_id: String, port: u16, state_dir: PathBuf) -> Self {
+        pub fn new(node_id: String, port: u16, state_dir: PathBuf, jobs_dir: Option<PathBuf>) -> Self {
             let host_name = super::mdns_host_name(&ragon_supervisor::host::host_name().unwrap_or_default());
             let log = state_dir.join(ragon_supervisor::cli::SUPERVISOR_LOG);
-            WinNode { node_id, port, log, host_name, advertised: None, registration: None, said: None }
+            WinNode { node_id, port, log, jobs_dir, host_name, advertised: None, registration: None, said: None }
         }
 
         /// A line in the state directory's supervisor.log: the service's own stderr goes nowhere.
@@ -117,6 +138,12 @@ mod win {
     }
 
     impl ragon_supervisor::cli::NodeHooks for WinNode {
+        // Night Shift tasks from other machines, worked by the service (night_node.rs).
+        fn sidecars(&self) -> Vec<(String, Vec<String>)> {
+            let Ok(exe) = std::env::current_exe() else { return Vec::new() };
+            super::night_sidecar(&exe, self.port, self.jobs_dir.as_deref()).into_iter().collect()
+        }
+
         // The network's category can change under a healthy engine (marked Private in Settings, or
         // the PC joins another network): read again every minute.
         fn recheck(&self) -> Option<std::time::Duration> {
@@ -184,6 +211,14 @@ mod neutral_tests {
 
 #[cfg(all(test, not(windows)))]
 mod tests {
+    #[test]
+    fn the_night_sidecar_works_the_job_stores_queue_against_the_engine_on_loopback() {
+        let (name, argv) = super::night_sidecar(std::path::Path::new("ragon.exe"), 8000, Some(std::path::Path::new("jobs"))).unwrap();
+        assert_eq!(name, "night");
+        assert_eq!(argv, ["ragon.exe", "night", "node", "--host", "http://127.0.0.1:8000", "--jobs-dir", "jobs"]);
+        assert_eq!(super::night_sidecar(std::path::Path::new("ragon.exe"), 8000, None), None);
+    }
+
     #[test]
     fn elsewhere_it_points_at_the_node_tooling() {
         assert_eq!(super::run_cli(&["status".to_string()]), 2);
