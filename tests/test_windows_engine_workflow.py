@@ -29,6 +29,10 @@ def script() -> str:
     ]
 
 
+def step(uses: str, steps: list[dict] | None = None) -> dict:
+    return next(s for s in (steps or job()["steps"]) if s.get("uses", "").startswith(uses))
+
+
 def test_only_a_release_build_on_the_self_hosted_runner_packs_the_engine():
     condition = job()["if"]
     assert "inputs.version != ''" in condition
@@ -38,7 +42,7 @@ def test_only_a_release_build_on_the_self_hosted_runner_packs_the_engine():
 
 def test_the_zip_is_named_as_install_ps1_and_node_update_expect():
     assert "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip" in script()
-    upload = job()["steps"][-1]
+    upload = step("actions/upload-artifact@")
     assert upload["uses"].startswith("actions/upload-artifact@")
     assert upload["with"]["if-no-files-found"] == "error"
 
@@ -48,7 +52,7 @@ def test_the_packager_runs_on_the_staged_files_alone_and_starts_the_exe():
     assert "./scripts/package_windows_engine.ps1 -BuildDir $in" in text
     assert "-RuntimeDirs @()" in text
     assert "-VerifyArgs '--help' -VerifyExit 2" in text
-    checkout = job()["steps"][0]["with"]["sparse-checkout"]
+    checkout = step("actions/checkout@")["with"]["sparse-checkout"]
     assert "scripts/package_windows_engine.ps1" in checkout
     assert ".github/release-engine-windows.json" in checkout
 
@@ -90,3 +94,38 @@ def test_a_release_must_match_the_pinned_version_and_a_dry_run_is_let_through():
     assert "} elseif ($pin.version -ne $base) {" in text
     dry_run = (ROOT / ".github" / "workflows" / "release-dry-run.yml").read_text()
     assert 'echo "version=$base-dev.$GITHUB_RUN_NUMBER"' in dry_run
+
+
+BOX_JOBS = {
+    "windows.yml": ("tools", "ragon", "engine"),
+    "windows-qa.yml": ("python", "launcher", "desktop"),
+}
+CLEAR = "Clear a sparse checkout left in the work tree"
+
+
+def test_every_job_on_the_reused_box_work_tree_clears_a_sparse_checkout_before_its_own():
+    # actions/checkout leaves core.sparseCheckout set after a non-cone sparse checkout, and the
+    # self-hosted runner reuses one work tree for every job: the next job saw .github and scripts only.
+    for name, jobs in BOX_JOBS.items():
+        data = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+        for key in jobs:
+            steps = data["jobs"][key]["steps"]
+            names = [s.get("name") for s in steps]
+            first_checkout = next(
+                i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/checkout@")
+            )
+            assert CLEAR in names[:first_checkout], f"{name}:{key}"
+            run = steps[names.index(CLEAR)]["run"]
+            assert "git config --local --unset-all core.sparseCheckout" in run
+            assert "exit 1" in run
+
+
+def test_the_engine_checkout_stays_out_of_the_shared_work_tree_and_is_removed():
+    checkout = step("actions/checkout@")
+    assert checkout["with"]["path"] == "engine-pin"
+    package = next(s for s in job()["steps"] if s.get("name") == "Package the signed-off engine")
+    assert package["working-directory"] == "engine-pin"
+    assert step("actions/upload-artifact@")["with"]["path"] == "engine-pin/dist/*"
+    last = job()["steps"][-1]
+    assert last["if"] == "${{ always() }}"
+    assert "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue engine-pin" in last["run"]
