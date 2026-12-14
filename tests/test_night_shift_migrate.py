@@ -16,6 +16,7 @@ Covers `specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §§4.8, 4.9, 6.1, 6.3, 8, and 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tomllib
 from collections.abc import Iterator
@@ -37,7 +38,11 @@ from dreamference.night_shift import (
     NightShiftScheduler,
     NightShiftSettings,
 )
-from dreamference.night_shift.night_shift_migrate import PENDING_CUTOVER, UPDATE_MIGRATION_DONE
+from dreamference.night_shift.night_shift_migrate import (
+    PENDING_CUTOVER,
+    PROC_LOCKS_READS,
+    UPDATE_MIGRATION_DONE,
+)
 from dreamference.night_shift.night_shift_scheduler import UNIT, WINDOW_MARKER
 from tests.test_automation_vectors import _parse_and_eval_vector
 
@@ -1120,3 +1125,30 @@ def test_night_runner_writes_per_task_run_records_linked_to_task_ids(
         )["status"]
         == "ACTIVE"
     )
+
+
+def test_a_held_lock_missing_from_one_read_of_proc_locks_still_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # /proc/locks comes a page at a time: while other processes lock and unlock, one read can skip
+    # a held lock (under -n 6 the stand-in scheduler then looked "not ready" now and then).
+    lock = tmp_path / ".scheduler.lock"
+    lock.write_text("", encoding="utf-8")
+    st = lock.stat()
+    held = f"1: FLOCK  ADVISORY  WRITE 4242 {os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino} 0 EOF\n"
+    other = "2: FLOCK  ADVISORY  WRITE 4243 00:00:1 0 EOF\n"
+    reads: list[str] = []
+    read_text = Path.read_text
+
+    def fake_read_text(path: Path, *args: Any, **kwargs: Any) -> str:
+        if str(path) == "/proc/locks":
+            return reads.pop(0)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+    reads[:] = [other, other + held]
+    assert NightShiftMigrate.lock_held(lock)
+    assert not reads
+    reads[:] = [other] * PROC_LOCKS_READS
+    assert not NightShiftMigrate.lock_held(lock)
+    assert not reads
