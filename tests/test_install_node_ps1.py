@@ -100,3 +100,11 @@ def test_the_engine_asset_is_named_the_same_in_the_script_and_the_updater() -> N
 def test_windows_yml_runs_the_node_installer_tests() -> None:
     workflow = (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
     assert r"tests\windows\install-node.tests.ps1" in workflow
+
+
+def test_the_fallback_uninstall_revokes_the_counters_grant_as_the_supervisor_does() -> None:
+    counters = (ROOT / "ragon-rs" / "supervisor" / "src" / "counters.rs").read_text(encoding="utf-8")
+    for text in (INSTALL, counters):
+        assert "S-1-5-32-558" in text
+        assert "S-1-5-80-" in text and "ToUpperInvariant()" in text and "ToUInt32($" in text
+    assert "& $Hooks.RevokeCounters $NodeServiceName" in INSTALL

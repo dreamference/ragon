@@ -63,6 +63,7 @@ try {
         AddPath = { param($Dir) [void]$Calls.Add("addpath $Dir") }.GetNewClosure()
         RemovePath = { param($Dir) [void]$Calls.Add("removepath $Dir") }.GetNewClosure()
         RestartSshd = { [void]$Calls.Add("restartsshd") }.GetNewClosure()
+        RevokeCounters = { param($Service) [void]$Calls.Add("revokecounters $Service") }.GetNewClosure()
         # Everything is owned by Administrators, except paths matching a pattern in $Foreign.
         # Every folder has the node's closed access list, except paths matching a pattern in $Loose
         # (inherited, Authenticated Users modify: what a folder made by hand under C:\ gets).
@@ -400,6 +401,16 @@ try {
     Throws "a failing server install is reported with its exit code" { Install-RagonNode $P4 "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "failed \(5\)"
     Check "and leaves nothing" (Test-Path $P4.Root) $false
     Remove-Item Env:\FAKE_RAGON_EXIT
+    # --- the fallback uninstall (ragon's own fails) takes the counters membership out too ---
+    $P6 = New-Prefix "fallback"
+    Install-RagonNode $P6 "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
+    Reset-Log
+    $env:FAKE_RAGON_EXIT = "5"
+    Uninstall-RagonNode $P6 $Tools $Hooks "" $true | Out-Null
+    Remove-Item Env:\FAKE_RAGON_EXIT
+    Check "the fallback uninstall revokes the service's Performance Monitor Users membership" ($Calls -contains "revokecounters ragon-node") $true
+    Reset-Log
+    Check "the service SID is the one Windows computes" (Get-NodeServiceSid "ragon-node") "S-1-5-80-3518135819-602812445-1188497144-4013863811-1379065690"
     $env:FAKE_ICACLS_EXIT = "5"
     $P5 = New-Prefix "failacl"
     Throws "a failing icacls is reported" { Install-RagonNode $P5 "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "icacls"
