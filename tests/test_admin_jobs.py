@@ -224,6 +224,10 @@ def test_failed_job_directory_chmod_preserves_setup_error(monkeypatch, cleanup_f
 
     assert caught.value is setup_error
     assert len(list(store.iterdir())) == int(cleanup_fails)
+    # The directory this case leaves was made under umask 777: give it its mode back, or pytest
+    # cannot remove the test's temporary home and warns "Directory not empty" in later runs.
+    for left in store.iterdir():
+        left.chmod(0o700)
 
 
 def test_secrets_never_reach_the_record_but_reach_the_function(manager):
