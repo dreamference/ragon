@@ -334,3 +334,116 @@ fn a_long_non_ascii_request_comes_on_standard_input() {
     let empty = with_input(&submit, &mut std::io::empty()).expect("words");
     assert_eq!(ask(&places, &empty[0], &empty[1]).0, 2);
 }
+
+#[test]
+fn the_private_folders_are_made_and_closed_by_sid_to_three_accounts() {
+    let root = scratch("private");
+    let queue = root.join("night");
+    close_private(&queue, true).expect("close");
+    for name in PRIVATE {
+        assert!(queue.join(name).is_dir(), "{name}");
+    }
+    close_private(&queue, false).expect("again");
+    let args = close_args(Path::new("Q"), "S-1-5-80-1");
+    assert_eq!(
+        args,
+        [
+            "Q",
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)(F)",
+            "/grant:r",
+            "*S-1-5-32-544:(OI)(CI)(F)",
+            "/grant:r",
+            "*S-1-5-80-1:(OI)(CI)(F)",
+            "/Q"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A path's access list as `icacls /save` writes it (SDDL, UTF-16): whether it is protected, and
+/// each entry's SID, with Windows' abbreviations spelled out. Independent of the system's language.
+#[cfg(windows)]
+fn access(path: &Path) -> (bool, Vec<String>) {
+    let save = std::env::temp_dir().join(format!("ragon-night-acl-{}.txt", std::process::id()));
+    let out = Command::new("icacls").arg(path).arg("/save").arg(&save).arg("/Q").output().expect("icacls");
+    assert!(out.status.success(), "icacls /save {}: {}", path.display(), String::from_utf8_lossy(&out.stdout));
+    let bytes = std::fs::read(&save).expect("saved");
+    let _ = std::fs::remove_file(&save);
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let text = String::from_utf16_lossy(&units);
+    let sddl = text.lines().find(|line| line.contains("D:")).expect("an SDDL line").trim().to_string();
+    let dacl = &sddl[sddl.find("D:").expect("D:") + 2..];
+    let flags = &dacl[..dacl.find('(').unwrap_or(dacl.len())];
+    let me = ragon_supervisor::windows_service::current_user_sid().expect("sid");
+    let sids = dacl
+        .split('(')
+        .skip(1)
+        .filter_map(|ace| ace.trim_end_matches(')').split(';').nth(5).map(str::to_string))
+        .map(|sid| match sid.as_str() {
+            "SY" => "S-1-5-18".to_string(),
+            "BA" => "S-1-5-32-544".to_string(),
+            "BU" => "S-1-5-32-545".to_string(),
+            "AU" => "S-1-5-11".to_string(),
+            "WD" => "S-1-1-0".to_string(),
+            "LA" if me.ends_with("-500") => me.clone(),
+            _ => sid,
+        })
+        .collect();
+    (flags.contains('P'), sids)
+}
+
+/// The cut on the real file system: the queue grants Users (the job account's group, standing in
+/// for its inherited read) to everything in it; after `close_private` the private folders and what
+/// was in them already hold SYSTEM, Administrators and this process's account alone, so the job
+/// account is denied, while this account (the service's stand-in) still reads and writes there and
+/// `tasks\` keeps the job account's read. The real job account's denial is the box proof's.
+#[cfg(windows)]
+#[test]
+fn on_windows_the_private_folders_stop_inheriting_the_job_accounts_read() {
+    let root = scratch("private-acl");
+    let queue = root.join("night");
+    std::fs::create_dir_all(queue.join("homes").join("t1")).expect("homes");
+    std::fs::create_dir_all(queue.join("tasks")).expect("tasks");
+    std::fs::write(queue.join("homes").join("t1").join("session.jsonl"), "secret").expect("session");
+    let out = Command::new("icacls").arg(&queue).args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)", "/Q"]).output().expect("icacls");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let users = "S-1-5-32-545".to_string();
+    let before = access(&queue.join("homes").join("t1").join("session.jsonl"));
+    assert!(before.1.contains(&users), "the stand-in did not reach the task's files: {before:?}");
+
+    close_private(&queue, true).expect("close");
+    let me = ragon_supervisor::windows_service::current_user_sid().expect("sid");
+    let mut three = vec!["S-1-5-18".to_string(), "S-1-5-32-544".to_string(), me.clone()];
+    three.sort();
+    let held_by = |path: &Path| {
+        let (protected, mut sids) = access(path);
+        sids.sort();
+        sids.dedup();
+        (protected, sids)
+    };
+    for name in PRIVATE {
+        assert_eq!(held_by(&queue.join(name)), (true, three.clone()), "{name}");
+    }
+    for old in [queue.join("homes").join("t1"), queue.join("homes").join("t1").join("session.jsonl")] {
+        assert_eq!(held_by(&old).1, three, "{}", old.display());
+    }
+    assert!(access(&queue.join("tasks")).1.contains(&users), "tasks\\ lost the job account's read");
+
+    // The service's account still reads and writes, also in a folder made after the cut.
+    let new = queue.join("homes").join("t2").join("config.toml");
+    std::fs::create_dir_all(new.parent().expect("parent")).expect("t2");
+    std::fs::write(&new, "x").expect("write after the cut");
+    assert_eq!(std::fs::read_to_string(&new).expect("read after the cut"), "x");
+    assert_eq!(std::fs::read_to_string(queue.join("homes").join("t1").join("session.jsonl")).expect("read"), "secret");
+    assert_eq!(held_by(&new).1, three);
+
+    // A second cut changes nothing, and a folder made since is closed when it is made.
+    close_private(&queue, true).expect("again");
+    assert_eq!(held_by(&queue.join("homes")), (true, three.clone()));
+    std::fs::remove_dir_all(queue.join("reports")).expect("remove reports");
+    close_private(&queue, false).expect("remade");
+    assert_eq!(held_by(&queue.join("reports")), (true, three));
+    let _ = std::fs::remove_dir_all(&root);
+}

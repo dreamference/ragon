@@ -17,6 +17,11 @@
 //! unsandboxed `ragon exec` reads, so nothing a task's sandboxed commands can write may reach it. The
 //! jobs folder (repositories, the inbox, the attempts' worktrees) is the sandbox's to write, as it is
 //! for jobs; whatever comes from there is checked again before it is used.
+//!
+//! The job account reads the queue's `tasks\` (for `night-status`), and nothing else in it: a task's
+//! `homes\<id>` (its `CODEX_HOME`, with the session's transcript), its logs and its report are the
+//! service's alone (`PRIVATE`, closed by `close_private`), so a paired client's job, which runs as
+//! the job account, cannot read another task's files.
 
 use std::fs::OpenOptions;
 use std::io::Read as _;
@@ -60,11 +65,63 @@ pub const AIRGAP_REFUSAL: &str =
     "this node cannot cut a task's network yet, so it does not take air-gapped Night Shift tasks";
 const NO_SUCH_TASK: &str = "no such task from another node";
 
+/// The queue's folders that hold one task's own files: its `CODEX_HOME`, its logs (the judge's, the
+/// attempts' diffs) and its report. On Windows they inherit nothing from the queue, which the job
+/// account may read: SYSTEM, Administrators and the service's account alone have them.
+pub const PRIVATE: [&str; 3] = ["homes", "logs", "reports"];
+
+/// Makes the queue's `PRIVATE` folders and, on Windows, closes them (`close_args`): each stops
+/// inheriting, and what is in it follows. `all` closes every one; otherwise only those made now,
+/// as a closed folder stays closed. Elsewhere it only makes them (the queue is the user's own).
+/// An error names the folder; the caller then runs no task rather than open a task's files.
+pub fn close_private(queue: &Path, all: bool) -> Result<(), String> {
+    for name in PRIVATE {
+        let dir = queue.join(name);
+        let made = !dir.is_dir();
+        std::fs::create_dir_all(&dir).map_err(|error| format!("could not make {}: {error}", dir.display()))?;
+        if all || made {
+            close(&dir).map_err(|error| format!("could not close {} to other accounts: {error}", dir.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The icacls arguments that close `dir`: no inherited entries, full control for SYSTEM,
+/// Administrators and the account `owner_sid` (the service's: it must be able to close the folder
+/// again), inherited by everything in it. By SID, never by a name a locale or a domain changes.
+pub fn close_args(dir: &Path, owner_sid: &str) -> Vec<String> {
+    let mut args = vec![dir.to_string_lossy().into_owned(), "/inheritance:r".to_string()];
+    for sid in ["S-1-5-18", "S-1-5-32-544", owner_sid] {
+        args.push("/grant:r".to_string());
+        args.push(format!("*{sid}:(OI)(CI)(F)"));
+    }
+    args.push("/Q".to_string());
+    args
+}
+
+#[cfg(windows)]
+fn close(dir: &Path) -> std::io::Result<()> {
+    let me = ragon_supervisor::windows_service::current_user_sid()?;
+    let icacls = std::env::var_os("SystemRoot")
+        .map_or_else(|| PathBuf::from("icacls"), |root| PathBuf::from(root).join("System32").join("icacls.exe"));
+    let out = std::process::Command::new(icacls).args(close_args(dir, &me)).output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("icacls: {}", String::from_utf8_lossy(&out.stdout).trim())))
+    }
+}
+
+#[cfg(not(windows))]
+fn close(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// The folders the two halves share.
 #[derive(Debug, Clone)]
 pub struct Places {
     /// The queue (`tasks/`, `logs/`, `reports/`, `homes/`, `runner.lock`): the service writes it,
-    /// the job account reads it.
+    /// the job account reads its `tasks/` (the other folders are `PRIVATE`).
     pub queue: PathBuf,
     /// The job account's requests for the service: `<id>.submit.json`, `<id>.cancel`, `<id>.fetched`.
     pub inbox: PathBuf,
@@ -546,6 +603,14 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
     let places = jobs.map_or_else(Places::node, |jobs| Places::for_jobs(&jobs));
     let say = |line: &str| eprintln!("night node: {line}");
+    let close_or_say = |all: bool| match close_private(&places.queue, all) {
+        Ok(()) => true,
+        Err(error) => {
+            say(&format!("{error}; no task runs until it is closed"));
+            false
+        }
+    };
+    let mut closed = close_or_say(true);
     for line in recover(&places) {
         say(&line);
     }
@@ -575,8 +640,17 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
         if running.is_none() && Instant::now() >= next_run {
             if due(&places, Local::now().time()) {
-                let (places, ragon, host) = (places.clone(), ragon.clone(), host.clone());
-                running = Some(std::thread::spawn(move || run_once(&places, &ragon, &host)));
+                // Again before each run: a folder made since is closed, and one that could not be
+                // closed is tried again (an administrator may have fixed its owner meanwhile).
+                closed = close_or_say(!closed);
+                if closed {
+                    let (places, ragon, host) = (places.clone(), ragon.clone(), host.clone());
+                    running = Some(std::thread::spawn(move || run_once(&places, &ragon, &host)));
+                } else if once {
+                    return 1;
+                } else {
+                    next_run = Instant::now() + BETWEEN_RUNS;
+                }
             } else if once {
                 return 0;
             } else {
