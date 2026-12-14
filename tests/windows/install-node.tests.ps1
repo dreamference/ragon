@@ -119,6 +119,10 @@ try {
     Check "node id is a file: no inheritance flags, sandbox may read" ($Acl[2] -join " ") ("$($Paths.NodeId) /inheritance:r /grant:r *S-1-5-18:(F) /grant:r *S-1-5-32-544:(F) /grant:r NT SERVICE\ragon-node:(M) /grant:r RagonJob:(R) /grant:r CodexSandboxOffline:(R) /grant:r CodexSandboxOnline:(R)")
     Check "jobs: the job and both sandbox accounts modify" (($Acl[4] -join " ") -match "RagonJob:\(OI\)\(CI\)\(M\).*CodexSandboxOffline:\(OI\)\(CI\)\(M\).*CodexSandboxOnline:\(OI\)\(CI\)\(M\)") $true
     Check "models: the sandbox accounts never appear" (($Acl[1] -join " ") -match "Sandbox") $false
+    $Night = Get-NodeNightCommands $Paths 'NT SERVICE\ragon-node'
+    Check "three night folders closed" $Night.Count 3
+    Check "a task's homes: SYSTEM, Administrators and the service alone, not inherited" ($Night[0] -join " ") ("$(Join-Path $Paths.State 'night\homes') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r NT SERVICE\ragon-node:(OI)(CI)(F)")
+    Check "logs and reports likewise, never the job account" ((($Night[1] + $Night[2]) -join " ") -match "RagonJob|Sandbox") $false
 
     # --- the host check ---
     Check "elevated Windows 11 x64 has no problem" (Test-NodeHost 26100 "x86_64" $true).Count 0
@@ -190,7 +194,8 @@ try {
     Check "the junction gives the job account a space-free ragon.exe" (Test-Path (Join-Path $P.LinkBin "ragon.exe")) $true
     Check "and its path is on the machine PATH" ($Calls -contains "addpath $($P.LinkBin)") $true
     Check "sshd was restarted for the block" ($Calls -contains "restartsshd") $true
-    Check "icacls took over the link folder and the state folder (owner, reset, ACL) and set the five state items" (@($Lines | Where-Object { $_ -like "icacls*" }).Count) 11
+    Check "icacls took over the link folder and the state folder (owner, reset, ACL), set the five state items and closed the three night folders" (@($Lines | Where-Object { $_ -like "icacls*" }).Count) 14
+    Check "the night folders are made before they are closed" (@("homes", "logs", "reports" | Where-Object { Test-Path (Join-Path $P.State "night\$_") }).Count) 3
     Check "the state folder's owner is set before anything is written in it" (@($Lines | Where-Object { $_ -like "icacls*" })[0]) "icacls $($P.State) /setowner *S-1-5-32-544 /T /Q "
     Check "and its ACL is reset, then closed" ((@($Lines | Where-Object { $_ -like "icacls*" })[1..2]) -join "|") "icacls $($P.State) /reset /T /Q |icacls $($P.State) /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) "
     Check "the service was started" (@($Lines | Where-Object { $_ -eq "sc start ragon-node " }).Count -ge 1) $true
