@@ -453,8 +453,8 @@ fn add(
     lines
 }
 
-/// Writes a new task file under a fresh id, `<stamp>-<3 hex>`. The file is staged and then hard
-/// linked into place, which fails rather than overwriting if the id is taken.
+/// Writes a new task file under a fresh id, `<stamp>-<3 hex>`. The file is staged and then put
+/// in place by `place_new`, which fails rather than overwriting if the id is taken.
 fn create_task(dir: &Path, stamp: &str, record_for: impl Fn(&str) -> Value) -> std::io::Result<String> {
     let tasks = dir.join("tasks");
     std::fs::create_dir_all(&tasks)?;
@@ -466,15 +466,39 @@ fn create_task(dir: &Path, stamp: &str, record_for: impl Fn(&str) -> Value) -> s
         }
         let staging = tasks.join(format!(".{id}.{}.tmp", std::process::id()));
         std::fs::write(&staging, pretty(&record_for(&id)))?;
-        let linked = std::fs::hard_link(&staging, &path);
-        let _ = std::fs::remove_file(&staging);
-        match linked {
+        match place_new(&staging, &path) {
             Ok(()) => return Ok(id),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
     }
     Err(std::io::Error::other("no free task id"))
+}
+
+/// Moves a staged file to `path` unless a file is there already (`AlreadyExists`), and removes
+/// the staging name either way. Unix links it into place and unlinks the staging name. Windows
+/// must not: with real-time scanning on, a staging link deleted while the scanner still holds the
+/// new file blocks replacing `path` for up to about 1.4 s, longer than `write_atomically` retries:
+/// on a Windows node 24 of 4,000 updates made right after an add were lost. It moves the file
+/// without replacing instead (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`), which leaves no
+/// second name: 0 of 4,000 there.
+pub(crate) fn place_new(staging: &Path, path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let placed = {
+        use std::os::windows::ffi::OsStrExt as _;
+        let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let (from, to) = (wide(staging), wide(path));
+        // SAFETY: both are NUL-terminated wide strings that outlive the call; flags 0 = no replace.
+        if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    };
+    #[cfg(not(windows))]
+    let placed = std::fs::hard_link(staging, path);
+    let _ = std::fs::remove_file(staging);
+    placed
 }
 
 fn list(dir: &Path, repo: &Path) -> Vec<String> {
@@ -1186,7 +1210,8 @@ mod tests {
         assert_eq!(run(&dir, Request::Apply(id.clone()), &repo), vec![format!("{id} is queued: it has no branch to apply.")]);
         // What the runner leaves after a task: a commit on night/<id>, the record's result naming it.
         let git_in = |args: &[&str]| {
-            let _ = Command::new("git").arg("-C").arg(&repo).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output();
+            let output = Command::new("git").arg("-C").arg(&repo).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output();
+            assert!(output.as_ref().is_ok_and(|output| output.status.success()), "git {args:?}: {output:?}");
         };
         let branch = format!("night/{id}");
         git_in(&["checkout", "-q", "-b", &branch]);
@@ -1194,11 +1219,13 @@ mod tests {
         git_in(&["add", "-A"]);
         git_in(&["commit", "-q", "-m", "night: it"]);
         git_in(&["checkout", "-q", "-"]);
-        let _ = update_task(&dir, &id, |task| {
+        // Right after the add: on Windows this rename was refused for up to 1.4 s (see place_new).
+        let noted = update_task(&dir, &id, |task| {
             task["status"] = json!("done");
             task["result"] = json!({"branch": branch});
             Ok(())
         });
+        assert_eq!(noted, Ok(()));
         assert!(!repo.join("auth.py").exists());
         let lines = run(&dir, Request::Apply(id.clone()), &repo);
         assert!(lines[0].starts_with(&format!("Applied {branch} to")), "{lines:?}");
@@ -1550,6 +1577,63 @@ mod tests {
         let error = write_atomically_with(&target, b"x", |_, _| Err(std::io::Error::from(std::io::ErrorKind::NotFound)));
         assert_eq!(error.unwrap_err().kind(), std::io::ErrorKind::NotFound);
         assert!(!dir.join(format!(".task.json.{}.tmp", std::process::id())).exists());
+    }
+
+    #[test]
+    fn a_new_task_file_is_put_in_place_never_over_another() {
+        let (_repo, dir) = repo("place-new");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (staging, path) = (dir.join(".t.tmp"), dir.join("t.json"));
+        std::fs::write(&staging, "first").unwrap();
+        place_new(&staging, &path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        assert!(!staging.exists());
+        // The id is taken: refused, the first record kept, the staging file gone all the same.
+        std::fs::write(&staging, "second").unwrap();
+        assert_eq!(place_new(&staging, &path).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        assert!(!staging.exists());
+        // A task is changed right after it is added, as a drop or the node's runner does.
+        let id = create_task(&dir, "20150101-0100", |id| json!({"id": id, "status": "queued"})).unwrap();
+        let changed = update_task(&dir, &id, |task| {
+            task["status"] = json!("running");
+            Ok(())
+        });
+        assert_eq!(changed, Ok(()));
+        let names: Vec<String> = std::fs::read_dir(dir.join("tasks")).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|name| !name.ends_with(".tmp")), "{names:?}");
+    }
+
+    /// The timing behind place_new, on the real functions: 8 threads each add a task and change it
+    /// at once, 500 times. Run by hand on Windows with real-time scanning on (the old link-and-delete
+    /// lost about 6 in 1,000 there): `--ignored night::tests::a_task_changed_right_after_its_add`.
+    #[test]
+    #[ignore = "a timing measurement, about a minute on Windows"]
+    fn a_task_changed_right_after_its_add_is_never_lost() {
+        let (_repo, dir) = repo("add-then-change");
+        let failures: Vec<String> = (0..8)
+            .map(|thread| {
+                let dir = dir.join(format!("t{thread}"));
+                std::thread::spawn(move || {
+                    let mut failures = Vec::new();
+                    for round in 0..500 {
+                        let id = create_task(&dir, &format!("20150101-{round:04}"), |id| json!({"id": id, "status": "queued"})).unwrap();
+                        let changed = update_task(&dir, &id, |task| {
+                            task["status"] = json!("done");
+                            Ok(())
+                        });
+                        if let Err(error) = changed {
+                            failures.push(error);
+                        }
+                    }
+                    failures
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_default())
+            .collect();
+        assert!(failures.is_empty(), "{} of 4000 lost: {:?}", failures.len(), failures.first());
     }
 
     #[test]

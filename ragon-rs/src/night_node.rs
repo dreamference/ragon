@@ -412,9 +412,7 @@ fn import_submit(places: &Places, id: &str, path: &Path) -> Option<String> {
 fn create(path: &Path, record: &Value) -> std::io::Result<()> {
     let staging = path.with_file_name(format!(".{}.{}.tmp", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
     std::fs::write(&staging, serde_json::to_string_pretty(record).unwrap_or_default() + "\n")?;
-    let linked = std::fs::hard_link(&staging, path);
-    let _ = std::fs::remove_file(&staging);
-    linked
+    night::place_new(&staging, path)
 }
 
 fn update(places: &Places, id: &str, change: impl FnOnce(&mut Value) -> String) -> Option<String> {
