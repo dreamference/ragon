@@ -103,7 +103,9 @@ def test_windows_yml_runs_the_node_installer_tests() -> None:
 
 
 def test_the_fallback_uninstall_revokes_the_counters_grant_as_the_supervisor_does() -> None:
-    counters = (ROOT / "ragon-rs" / "supervisor" / "src" / "counters.rs").read_text(encoding="utf-8")
+    counters = (ROOT / "ragon-rs" / "supervisor" / "src" / "counters.rs").read_text(
+        encoding="utf-8"
+    )
     for text in (INSTALL, counters):
         assert "S-1-5-32-558" in text
         assert "S-1-5-80-" in text and "ToUpperInvariant()" in text and "ToUInt32($" in text
@@ -113,5 +115,7 @@ def test_the_fallback_uninstall_revokes_the_counters_grant_as_the_supervisor_doe
 def test_no_path_leaves_the_machine_path_alone_for_the_node_too() -> None:
     hooks = INSTALL.index("$NodeHooks = @{")
     override = INSTALL.index("if ($NoPath) {", hooks)
-    assert INSTALL.index("$NodeHooks.AddPath = {", override) < INSTALL.index("Install-RagonNode $NodePaths", override)
+    assert INSTALL.index("$NodeHooks.AddPath = {", override) < INSTALL.index(
+        "Install-RagonNode $NodePaths", override
+    )
     assert "add $Dir to the machine PATH before pairing" in INSTALL
