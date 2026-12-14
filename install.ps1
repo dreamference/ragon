@@ -99,6 +99,23 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
     }
 }
 
+# The supervisor's `server install` makes the service's account (NT SERVICE\<service>) a member of
+# Performance Monitor Users (S-1-5-32-558), so the engine's memory check can read the GPU Adapter
+# Memory counter; `server uninstall` takes it out. This is the fallback's copy (ragon-rs/supervisor/
+# src/counters.rs): the member by the service SID (S-1-5-80- and the SHA-1 of the upper-cased name),
+# which is found also after the service is deleted; "not a member" is no error.
+function Get-NodeServiceSid([string]$Service) {
+    $Hash = [Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::Unicode.GetBytes($Service.ToUpperInvariant()))
+    return "S-1-5-80-" + ((0..4 | ForEach-Object { [BitConverter]::ToUInt32($Hash, 4 * $_) }) -join "-")
+}
+
+function Remove-NodeCounterGrant([string]$Service) {
+    try {
+        $Name = (New-Object Security.Principal.SecurityIdentifier "S-1-5-32-558").Translate([Security.Principal.NTAccount]).Value.Split("\")[1]
+        ([ADSI]("WinNT://./$Name,group")).Remove("WinNT://" + (Get-NodeServiceSid $Service))
+    } catch { }
+}
+
 # The state directory's table (ragon_node_locator::state::table): one row per (item, who, access).
 # Who: SYSTEM, ADMINS, SERVICE, JOB, SANDBOX. Kept in step by the test that compares it to the
 # Rust source and by the CI step that applies and checks the Rust table.
@@ -506,7 +523,7 @@ function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [
 }
 
 # Installs the node. $Tools: Ragon (the placed ragon.exe), Sc, Icacls, Sshd (paths of executables).
-# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid (scriptblocks).
+# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters (scriptblocks).
 # Called only after every download has been checked. $ClientBinaries are the unpacked executables
 # to place next to ragon.exe; $Expect holds the SHA-256 each was checked with (Binaries, by file
 # name) and the engine zip's (Engine): both are checked again once copied where users cannot write.
@@ -644,6 +661,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
                 Get-NetFirewallRule -Name "Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-TCP" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
             } catch { }
         }
+        & $Hooks.RevokeCounters $NodeServiceName
     }
     $Removed += "service"
     if ($SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
@@ -998,6 +1016,7 @@ try {
             # sshd reads its configuration at start. Restarting it from an ssh session ends that session,
             # so over ssh the script says so instead.
             OwnerSid = { param($Path) (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value }
+            RevokeCounters = { param($Service) Remove-NodeCounterGrant $Service }
             RestartSshd = {
                 if ($env:SSH_CONNECTION) { Say "  sshd: restart it (Restart-Service sshd) from a console for the new block to apply; this session is an ssh login." }
                 elseif (Get-Service sshd -ErrorAction SilentlyContinue) { Restart-Service sshd }
