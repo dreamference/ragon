@@ -97,15 +97,21 @@ fn switched_off(value: Option<&str>) -> bool {
 
 /// The server to declare for this session, or None when the session does not get the tool.
 pub fn offered(air_gapped: bool, host_is_local: bool) -> Option<Server> {
-    if air_gapped || !host_is_local || !ragon_apps::is_node() {
+    if air_gapped || !host_is_local {
         return None;
     }
     if switched_off(std::env::var(ENV_SWITCH).ok().as_deref()) {
         return None;
     }
     if cfg!(windows) {
+        if !ragon_node_locator::is_node() {
+            return None;
+        }
         let program_data = std::env::var_os("ProgramData").map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
         return native_for(&std::env::current_exe().ok()?, &program_data);
+    }
+    if !ragon_apps::is_node() {
+        return None;
     }
     let admin = admin_for(&ragon_node_locator::home_dir()?)?;
     Some(Server { command: admin, args: vec!["images".into(), "mcp".into()] })
@@ -272,6 +278,48 @@ mod tests {
         let out = with_server(other, Some(&admin("/x/ragon-admin")));
         assert_eq!(out.len(), 4 + 6);
         assert_eq!(out.last().map(|a| a.to_string_lossy().into_owned()).as_deref(), Some("exec"));
+    }
+
+    #[test]
+    fn offered_uses_the_installed_platform_node_marker() {
+        use std::{fs, process::Command};
+
+        // An isolated child can exercise offered() without changing other tests' environment.
+        const CHILD: &str = "RAGON_TEST_IMAGE_REGISTRATION";
+        if std::env::var_os(CHILD).is_some() {
+            let home = ragon_node_locator::home_dir().unwrap();
+            let marker = ragon_node_locator::node_id_file().unwrap();
+            assert!(offered(false, true).is_none());
+            fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            fs::write(&marker, "test-node").unwrap();
+            let server = offered(false, true).expect("the installed node offers image search");
+            if cfg!(windows) {
+                assert!(!home.join(".config/dreamference/node-id").exists());
+                assert_eq!(server.command, std::env::current_exe().unwrap().with_file_name("ragon-image-search.exe"));
+            } else {
+                assert_eq!(server.command, home.join(ADMIN_LINK));
+            }
+            return;
+        }
+
+        let root = scratch_home("installed");
+        let home = root.join("home");
+        let data = root.join("pd");
+        fs::create_dir_all(data.join("Ragon/node")).unwrap();
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::create_dir_all(home.join(".config/dreamference/image-search")).unwrap();
+        fs::write(home.join(ADMIN_LINK), "").unwrap();
+        fs::write(home.join(SECRET_FILE), "test").unwrap();
+        fs::write(root.join("ragon-image-search.exe"), "").unwrap();
+        let executable = root.join("registration-test.exe");
+        let source = std::env::current_exe().unwrap();
+        fs::hard_link(&source, &executable).or_else(|_| fs::copy(&source, &executable).map(|_| ())).unwrap();
+        let status = Command::new(executable)
+            .args(["--exact", "images::tests::offered_uses_the_installed_platform_node_marker"])
+            .env(CHILD, "1").env("HOME", home).env("ProgramData", data).env_remove(ENV_SWITCH)
+            .status().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(status.success());
     }
 
     #[test]
