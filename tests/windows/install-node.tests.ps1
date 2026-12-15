@@ -378,6 +378,34 @@ try {
     Check "and nothing is left either" (Test-Path $PH.Root) $false
     Reset-Log
 
+    # --- the sidecar archive (bar W13): checked again, then unpacked by ragon sidecars ---
+    $Sidecars = Join-Path $Temp "ragon-sidecars-0.9.11-windows-x86_64.zip"
+    Copy-Item -Force -Path $Zip -Destination $Sidecars
+    $WithSidecars = (Expect $Zip) + @{ Sidecars = (Get-Sha $Sidecars); SidecarZip = $Sidecars }
+    $PS2 = New-Prefix "sidecars"
+    Reset-Log
+    Check "a node with the sidecar archive installs" (Install-RagonNode $PS2 "v0.9.11" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 $WithSidecars) $true
+    $Lines = @(Read-Log | Where-Object { $_ -like "ragon sidecars*" })
+    $Inside = Join-Path $PS2.Root "sidecars.zip"
+    Check "ragon sidecars stages it from the program folder into current and the model store, then applies and commits the models" ($Lines -join "|") ("ragon sidecars stage --archive $Inside --tree $($PS2.Current) --models $($PS2.Models) |ragon sidecars apply-models --models $($PS2.Models) |ragon sidecars commit-models --models $($PS2.Models) ")
+    Check "the copy in the program folder is removed" (Test-Path $Inside) $false
+    $Order = (Read-Log) -join "|"
+    Check "the stage comes before the service is made" (($Order.IndexOf("ragon sidecars stage") -ge 0) -and ($Order.IndexOf("ragon sidecars stage") -lt $Order.IndexOf("ragon server install --name"))) $true
+    Uninstall-RagonNode $PS2 $Tools $Hooks "" $true | Out-Null
+    $PS3 = New-Prefix "sidecars-bad"
+    $BadSidecars = (Expect $Zip) + @{ Sidecars = "00"; SidecarZip = $Sidecars }
+    Throws "a sidecar archive that changed after its check is refused" { Install-RagonNode $PS3 "v0.9.11" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 $BadSidecars } "sidecar archive changed"
+    Check "and nothing is left" (Test-Path $PS3.Root) $false
+    $ApplyFails = Join-Path $Temp "ragon-apply-fails.cmd"
+    Set-Content -Path $ApplyFails -Encoding ASCII -Value @("@echo off", "echo ragon %* >> `"%RAGON_FAKE_LOG%`"", "if `"%2`"==`"apply-models`" exit /b 4", "exit /b 0")
+    $ToolsApplyFails = $Tools.Clone(); $ToolsApplyFails.Ragon = $ApplyFails
+    $PS4 = New-Prefix "sidecars-apply"
+    Reset-Log
+    Throws "models that cannot be put in place fail the install" { Install-RagonNode $PS4 "v0.9.11" $Binaries $Zip $ToolsApplyFails $Hooks @() @() "" 8000 1 $WithSidecars } "failed \(4\)"
+    Check "and the models are put back first" (@(Read-Log | Where-Object { $_ -like "ragon sidecars rollback-models*" }).Count) 1
+    Check "and the program folder is gone" (Test-Path $PS4.Root) $false
+    Reset-Log
+
     # --- removing a tree does not follow a junction out of it ---
     $PR = New-Prefix "junction"
     Install-RagonNode $PR "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
