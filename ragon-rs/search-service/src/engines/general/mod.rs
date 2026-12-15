@@ -8,6 +8,9 @@ mod google;
 mod keyed;
 mod open;
 
+#[cfg(test)]
+mod refusal_replay;
+
 pub fn engines() -> Vec<Box<dyn Engine>> {
     let mut engines = open::engines();
     engines.extend(keyed::engines());
