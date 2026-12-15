@@ -3,8 +3,8 @@
 # /usr/local/lib/ragon (specs/DREAMFERENCE_MAC_NODE.md §6; scripts/mac_engine_tarball.py).
 #
 # Called by release-build.yml (`build_mac_engine`). The engine source is the ragon-engine commit this
-# repository pins as its submodule (or `engine_ref`), fetched with a read token because the
-# repository is private. Built on the macOS runner (the MACOS_RUNNER variable's, else macos-15) with
+# repository pins as its submodule (or `engine_ref`), fetched without a token: the repository is
+# public. Built on the macOS runner (the MACOS_RUNNER variable's, else macos-15) with
 # Ninja and Homebrew's ICU, PCRE2 and nlohmann-json.
 #
 # Signing follows the clients (docs/dev/macos-signing.md): when a release asks for it (`sign`) and
@@ -33,12 +33,6 @@ on:
         description: "Sign and notarise with the Developer ID when the release environment has the Apple secrets"
         type: boolean
         default: false
-    # A called workflow sees a repository secret only when its caller passes it; an environment secret
-    # of `release` reaches the job through `environment:` below and wins over a passed one.
-    secrets:
-      RAGON_ENGINE_READ_TOKEN:
-        description: "Read token for dreamference/ragon-engine (private)"
-        required: false
 
 permissions:
   contents: read
@@ -53,41 +47,25 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      # The engine repository is private: without its read token a dry run says so and builds no
-      # tarball; a release (sign) refuses, since install.sh would find nothing to install.
-      - name: Engine read token
+      # The engine commit: `engine_ref`, else the commit this repository pins as its submodule.
+      - name: Engine commit
         id: engine
         env:
-          ENGINE_TOKEN: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
-          SIGN: ${{ inputs.sign }}
           ENGINE_REF: ${{ inputs.engine_ref }}
         run: |
-          if [[ -z "$ENGINE_TOKEN" ]]; then
-            if [[ "$SIGN" == "true" ]]; then
-              echo "::error::The RAGON_ENGINE_READ_TOKEN secret is not set: a release cannot build the Mac engine."
-              exit 1
-            fi
-            echo "::warning::RAGON_ENGINE_READ_TOKEN is not set: the Mac engine tarball is not built."
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           ref="$ENGINE_REF"
           if [[ -z "$ref" ]]; then
             ref="$(git ls-tree HEAD ragon-engine | awk '{print $3}')"
           fi
           [[ -n "$ref" ]] || { echo "::error::no ragon-engine commit is pinned"; exit 1; }
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "build=true" >> "$GITHUB_OUTPUT"
       - name: Check out the engine
-        if: ${{ steps.engine.outputs.build == 'true' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: dreamference/ragon-engine
           ref: ${{ steps.engine.outputs.ref }}
-          token: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
           path: engine-src
       - name: Build tools
-        if: ${{ steps.engine.outputs.build == 'true' }}
         run: |
           brew install --quiet ninja
           for formula in cmake pkg-config nlohmann-json pcre2 icu4c; do
@@ -97,7 +75,6 @@ jobs:
       # set. Before the build, so the tarball's files are signed as they are packed.
       - name: Apple signing
         id: apple
-        if: ${{ steps.engine.outputs.build == 'true' }}
         env:
           SIGN: ${{ inputs.sign }}
           APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
@@ -118,7 +95,6 @@ jobs:
       # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
       # writes its SHA256SUMS line beside it.
       - name: Build and pack the engine
-        if: ${{ steps.engine.outputs.build == 'true' }}
         env:
           CMAKE_GENERATOR: Ninja
           INPUT_VERSION: ${{ inputs.version }}
@@ -148,7 +124,6 @@ jobs:
           rm -rf "$staging" "$staging.zip"
       # Only the tarball: SHA256SUMS lists it with every other release file.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ steps.engine.outputs.build == 'true' }}
         with:
           name: ragon-engine-macos-arm64
           path: dist/ragon-engine-macos-arm64-*.tar.gz
