@@ -4,7 +4,7 @@
 # lives, NetBird's combined server run as a native process instead of the `dreamference-remote`
 # container, and the reverse tunnel run as a supervised process instead of a systemd user unit.
 # The supervisor starts those processes from their descriptors (supervisor/sidecars/netbird*.json).
-# Standard library only, like the supervisor, so `cargo test` in a copy of this folder needs no
+# Standard library only (and the supervisor's own JSON reader), like the supervisor, so `cargo test` in a copy of this folder needs no
 # Codex workspace and the tests run on Linux.
 [package]
 name = "ragon-remote-node"
@@ -16,3 +16,6 @@ publish = false
 [lib]
 name = "ragon_remote_node"
 path = "src/lib.rs"
+
+[dependencies]
+ragon-supervisor = { path = "../supervisor" }

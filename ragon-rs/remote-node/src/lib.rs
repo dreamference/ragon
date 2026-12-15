@@ -12,6 +12,8 @@
 //!   process on loopback (`netbird-server`): its configuration and its command line.
 //! - [`tunnel`]: the reverse tunnel to the box (`ssh -N -R`) as a native process
 //!   (`netbird-tunnel`), on Windows' own OpenSSH client.
+//! - [`peer`] and [`watch`]: the node's own peer as the `netbird` sidecar reports it, with the
+//!   overlay address in its status detail (the Matrix bridge needs it).
 //!
 //! What stays as it is: NetBird itself (0.80.0, unpatched, scripts/build_netbird_server.sh), the
 //! box (a Linux machine, deployed over SSH as today), the enrolment protocol (already in Rust on
@@ -22,4 +24,6 @@
 
 pub mod control_plane;
 pub mod paths;
+pub mod peer;
 pub mod tunnel;
+pub mod watch;
