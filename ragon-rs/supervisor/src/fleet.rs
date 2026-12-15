@@ -111,7 +111,7 @@ struct Gate {
     inner: Box<dyn Engine + Send>,
     ports: Vec<(u16, Bind)>,
     check: PortCheck,
-    setting: Vec<String>,
+    remedy: Vec<String>,
     refusal: Option<String>,
     last_pid: Option<u32>,
     /// Starts handed to the process (a start refused for a taken port is not one).
@@ -120,7 +120,7 @@ struct Gate {
 
 impl Engine for Gate {
     fn start(&mut self) -> std::io::Result<u32> {
-        for ((port, bind), setting) in self.ports.iter().zip(&self.setting) {
+        for ((port, bind), remedy) in self.ports.iter().zip(&self.remedy) {
             let Some(owner) = (self.check)(*port, *bind) else { continue };
             // Our own instance that is still going away is not "another program".
             if owner.pid.is_some() && owner.pid == self.last_pid {
@@ -128,7 +128,7 @@ impl Engine for Gate {
             }
             let program = owner.program.as_deref().unwrap_or("another program");
             let pid = owner.pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
-            let message = format!("port {port} is taken by {program}{pid}; set {setting} to another port");
+            let message = format!("port {port} is taken by {program}{pid}; {remedy}");
             self.refusal = Some(message.clone());
             return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, message));
         }
@@ -237,7 +237,7 @@ impl Fleet {
                 let gate = Gate {
                     inner: engine,
                     ports: plan.ports.iter().map(|p| (p.port, p.bind)).collect(),
-                    setting: plan.ports.iter().map(|p| plan.port_setting(&p.name)).collect(),
+                    remedy: plan.ports.iter().map(|p| plan.port_remedy(&p.name)).collect(),
                     check: check.clone(),
                     refusal: None,
                     last_pid: None,

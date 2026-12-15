@@ -697,7 +697,13 @@ pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String,
         handed
             .iter()
             .filter_map(|(name, argv)| {
-                let mut plan = Descriptor::process(name, argv).and_then(|d| d.plan(policy, settings, tier, &handed_folders).ok())?;
+                let mut plan = match Descriptor::process(name, argv)?.plan(policy, settings, tier, &handed_folders) {
+                    Ok(plan) => plan,
+                    Err(e) => {
+                        say(&format!("sidecar not started: {name}: {e}"));
+                        return None;
+                    }
+                };
                 plan.log_path = state_dir.join(format!("{name}.log"));
                 Some(plan)
             })
@@ -1111,6 +1117,9 @@ mod tests {
         let kept = Settings::parse(r#"{"forge": {"ports": {"ssh": 2222, "http": 3300}}}"#, "s").unwrap();
         let plan = descriptor.plan(&policy, &kept, Tier::Large, &folders).unwrap();
         assert_eq!(plan.ports.iter().map(|p| p.port).collect::<Vec<_>>(), [3300, 2222]);
+        // A refusal over the fixed port says to free it, never to move it.
+        assert!(plan.port_remedy("ssh").starts_with("free it: forge's ssh port cannot move"));
+        assert_eq!(plan.port_remedy("http"), "set sidecars.json: \"forge\".ports.\"http\" to another port");
     }
 
     #[test]

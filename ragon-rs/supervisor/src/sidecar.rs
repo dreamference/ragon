@@ -277,6 +277,17 @@ impl Plan {
     pub fn port_setting(&self, name: &str) -> String {
         format!("{SETTINGS_FILE}: \"{}\".ports.\"{name}\"", self.id)
     }
+
+    /// What a refusal over port `name` tells the user to do: move it in the settings, or, for a
+    /// port that cannot move ([`FIXED_PORT_KEYS`]), free it.
+    pub fn port_remedy(&self, name: &str) -> String {
+        let fixed = self.ports.iter().any(|p| p.name == name && p.advertise.as_deref().is_some_and(|k| FIXED_PORT_KEYS.contains(&k)));
+        if fixed {
+            format!("free it: {}'s {name} port cannot move, as the node record carries no port for it", self.id)
+        } else {
+            format!("set {} to another port", self.port_setting(name))
+        }
+    }
 }
 
 fn field<'a>(v: &'a Value, key: &str, what: &str) -> Result<&'a Value, String> {
@@ -673,9 +684,9 @@ pub fn load_with(
                     plan.ports.iter().find(|r| p.ports.iter().any(|q| q.port == r.port)).map(|r| (p.id.clone(), r.clone()))
                 }) {
                     loaded.refused.push(format!(
-                        "{what}: port {} is also {other}'s; set {} to another port",
+                        "{what}: port {} is also {other}'s; {}",
                         mine.port,
-                        plan.port_setting(&mine.name)
+                        plan.port_remedy(&mine.name)
                     ));
                 } else {
                     loaded.plans.push(plan);
