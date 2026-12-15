@@ -21,8 +21,11 @@ ZIG_VERSION="0.15.1"
 goos="${1:?goos (windows, linux, darwin)}"
 goarch="${2:?goarch (amd64, arm64)}"
 out="${3:?output folder}"
-go_bin="${GO:-go}"
-zig_bin="${ZIG:-zig}"
+# Absolute paths: the build runs from inside the clone.
+go_bin="$(command -v "${GO:-go}")" || { echo "no go: set GO" >&2; exit 2; }
+zig_bin="$(command -v "${ZIG:-zig}")" || { echo "no zig: set ZIG" >&2; exit 2; }
+go_bin="$(realpath "$go_bin")"
+zig_bin="$(realpath "$zig_bin")"
 
 case "$goos/$goarch" in
   windows/amd64) target="x86_64-windows-gnu"; suffix=".exe" ;;
@@ -49,9 +52,8 @@ have_commit="$(git -C "$work/netbird" rev-parse HEAD)"
 [ "$have_commit" = "$NETBIRD_COMMIT" ] || { echo "tag $NETBIRD_TAG is $have_commit, pinned $NETBIRD_COMMIT" >&2; exit 3; }
 
 # zig needs `cc -target …` as one command; cgo takes CC as a program, so wrap it.
-zig_abs="$(command -v "$zig_bin")"
-printf '#!/bin/sh\nexec "%s" cc -target %s "$@"\n' "$zig_abs" "$target" > "$work/cc"
-printf '#!/bin/sh\nexec "%s" c++ -target %s "$@"\n' "$zig_abs" "$target" > "$work/cxx"
+printf '#!/bin/sh\nexec "%s" cc -target %s "$@"\n' "$zig_bin" "$target" > "$work/cc"
+printf '#!/bin/sh\nexec "%s" c++ -target %s "$@"\n' "$zig_bin" "$target" > "$work/cxx"
 chmod +x "$work/cc" "$work/cxx"
 
 binary="$out/netbird-server-$goos-$goarch$suffix"

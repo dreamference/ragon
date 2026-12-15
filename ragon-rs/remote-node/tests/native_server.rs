@@ -4,8 +4,9 @@
 //! token through `/api/setup` (spec §2 "The management token").
 //!
 //! It needs the server binary for this machine (`NETBIRD_SERVER_BIN`), `openssl` and `curl`, so it
-//! is skipped (with a line saying so) where they are missing; on Windows the same proof is a box
-//! row (scratch/reports/rel11-win3-proofs.md).
+//! is ignored by default and fails, rather than passing, when run without them:
+//! `NETBIRD_SERVER_BIN=<scripts/build_netbird_server.sh output> cargo test -- --include-ignored`.
+//! On Windows the same proof is a box row.
 
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -90,15 +91,11 @@ fn have(tool: &str) -> bool {
 }
 
 #[test]
+#[ignore = "needs NETBIRD_SERVER_BIN (scripts/build_netbird_server.sh), openssl and curl"]
 fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
-    let Some(binary) = std::env::var_os("NETBIRD_SERVER_BIN").map(PathBuf::from) else {
-        eprintln!("skipped: NETBIRD_SERVER_BIN is not set (scripts/build_netbird_server.sh builds it)");
-        return;
-    };
-    if !have("openssl") || !have("curl") {
-        eprintln!("skipped: openssl or curl is missing");
-        return;
-    }
+    let binary = PathBuf::from(std::env::var_os("NETBIRD_SERVER_BIN").expect("NETBIRD_SERVER_BIN names the server built by scripts/build_netbird_server.sh"));
+    assert!(binary.is_file(), "{} is not a file", binary.display());
+    assert!(have("openssl") && have("curl"), "openssl and curl are needed");
     let home = std::env::temp_dir().join(format!("ragon-remote-node-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let dirs = RemoteDirs::unix(&home);
@@ -117,7 +114,8 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
 
     let mut config = ServerConfig::new(NAME, NAME, "relay-secret-for-the-test", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
-    config.listen_port = free_port();
+    // The spec's port (33073): any other makes the server open its legacy listener there.
+    assert!(TcpListener::bind(("0.0.0.0", config.listen_port)).is_ok(), "port {} is taken on this machine", config.listen_port);
     config.health_port = free_port();
     config.metrics_port = free_port();
     std::fs::write(dirs.server_config(), render_config(&config, &dirs).unwrap()).unwrap();
@@ -133,6 +131,7 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
         .stderr(log)
         .spawn()
         .unwrap();
+    let pid = child.id();
     let _server = Killed(child);
 
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -147,6 +146,27 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
         std::thread::sleep(Duration::from_millis(500));
     };
     assert!(instance.contains("\"setup_required\":true"), "{instance}");
+
+    // The server's sockets, TCP and UDP, are exactly: management and the metrics on every address
+    // (NetBird keeps only their ports), the health endpoint on loopback, and nothing else: no
+    // legacy gRPC listener, no STUN (the module note in control_plane.rs).
+    let sockets = String::from_utf8_lossy(&run("ss", &["-Hlntup"]).stdout).into_owned();
+    let mut mine: Vec<(String, String)> = sockets
+        .lines()
+        .filter(|l| l.contains(&format!("pid={pid},")))
+        .map(|l| {
+            let words: Vec<&str> = l.split_whitespace().collect();
+            (words[0].to_string(), words.get(4).unwrap_or(&"").to_string())
+        })
+        .collect();
+    mine.sort();
+    let mut expected = vec![
+        ("tcp".to_string(), format!("*:{}", config.listen_port)),
+        ("tcp".to_string(), format!("*:{}", config.metrics_port)),
+        ("tcp".to_string(), format!("127.0.0.1:{}", config.health_port)),
+    ];
+    expected.sort();
+    assert_eq!(mine, expected, "{sockets}");
 
     let mut api = Curl { cacert: &dirs.server_certificate(), port: config.listen_port, scratch: &home };
     assert_eq!(management::setup_required(&mut api), Some(true));

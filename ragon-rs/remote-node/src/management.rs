@@ -4,7 +4,7 @@
 //!
 //! The requests and the rules are here; the HTTPS itself is the caller's ([`Transport`]): the
 //! launcher's TLS client on a node, `curl` in the integration test. Either one reaches the control
-//! plane on loopback (127.0.0.1:33443) under the box's name, with the certificate checked against
+//! plane on loopback (127.0.0.1:33073, control_plane.rs) under the box's name, with the certificate checked against
 //! the node's CA or the system store (spec §15), and sends the token as `Authorization: Token …`.
 
 use ragon_supervisor::json::{self, Value};

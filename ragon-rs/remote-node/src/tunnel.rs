@@ -5,7 +5,8 @@
 //! (descriptor `netbird-tunnel.json`) and restarts it under its crash-loop rule. That command runs
 //! the same `ssh` with the same options: the tunnel's own key and known-hosts file, no SSH
 //! configuration, the box by its DNS name on port 22, and the one loopback forward its account may
-//! hold. On Windows the client is the system's own OpenSSH (`System32\OpenSSH\ssh.exe`), which
+//! hold; on the node's side it lands on the native control plane's port (33073, see
+//! control_plane.rs). On Windows the client is the system's own OpenSSH (`System32\OpenSSH\ssh.exe`), which
 //! takes `-F none` for "no configuration" where Linux passes `/dev/null`.
 
 use std::path::{Path, PathBuf};
@@ -70,7 +71,7 @@ mod tests {
              -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
              -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes \
              -o UserKnownHostsFile=/home/n/.config/dreamference/remote/known_hosts \
-             -R 127.0.0.1:8443:127.0.0.1:33443 ragon-tunnel@remote.example.org"
+             -R 127.0.0.1:8443:127.0.0.1:33073 ragon-tunnel@remote.example.org"
         );
     }
 

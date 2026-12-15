@@ -5,7 +5,11 @@
 //! §2, §3) runs NetBird's combined server in a container, the reverse tunnel in a systemd user unit
 //! and keeps its state in `~/.config/dreamference/remote`. A Windows node has none of those. This
 //! crate is the portable replacement, and the native supervisor starts its processes from their
-//! descriptors:
+//! descriptors (`sidecars/netbird-server.json`, `netbird-tunnel.json`, `netbird.json`, schema 1 of
+//! ragon-rs/supervisor/src/sidecar.rs). They stay in this crate's folder, not the supervisor's,
+//! until the supervisor can leave a sidecar off until `remote setup` turns it on: the supervisor
+//! starts every descriptor in its folder, and nothing of remote access may run on a node whose
+//! owner never set it up (spec §0.6).
 //!
 //! - [`paths`]: where the remote state and the control plane's files live on each platform.
 //! - [`control_plane`]: NetBird's combined server (management, signal and private DNS) as a native

@@ -3,7 +3,8 @@
 # the portable port of the Linux primary's orchestration in dreamference/remote/: where the state
 # lives, NetBird's combined server run as a native process instead of the `dreamference-remote`
 # container, and the reverse tunnel run as a supervised process instead of a systemd user unit.
-# The supervisor starts those processes from their descriptors (supervisor/sidecars/netbird*.json).
+# The supervisor starts those processes from their descriptors (sidecars/netbird*.json here; they
+# move to supervisor/sidecars/ once the supervisor leaves a sidecar off until it is set up).
 # Standard library only (and the supervisor's own JSON reader), like the supervisor, so `cargo test` in a copy of this folder needs no
 # Codex workspace and the tests run on Linux.
 [package]

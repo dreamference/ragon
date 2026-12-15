@@ -2,22 +2,25 @@
 //!
 //! On the Linux primary it is the container `dreamference-remote` on an internal network, reached
 //! through a loopback proxy on 127.0.0.1:33443 (dreamference/remote/remote_control_plane.py). Here
-//! the same unpatched server (0.80.0, scripts/build_netbird_server.sh) listens on 127.0.0.1:33443
-//! itself, so no proxy is needed, and its other listeners are on loopback too where the server
-//! lets them be. Everything else is the Linux configuration: TLS served by the server from the
-//! files in its folder, the box's relay and STUN named so the embedded ones stay off, the identity
-//! provider configured and never used, the store's key fixed, no anonymous metrics and no
-//! GeoLite download.
+//! the same unpatched server (0.80.0, scripts/build_netbird_server.sh) runs as a process, under the
+//! engine's account, with the Linux configuration: TLS served by the server from the files in its
+//! folder, the box's relay and STUN named so the embedded ones stay off, the identity provider
+//! configured and never used, the store's key fixed, no anonymous metrics and no GeoLite download.
 //!
-//! "No route out" (spec §14): the container's network is internal on Linux. On Windows the
-//! supervisor's firewall code gives `netbird-server.exe` an outbound block rule (asked of
-//! rel11-w-shared); loopback is exempt from Windows Firewall, so the tunnel and the node still
-//! reach it.
+//! What the container hid, measured on the native build (tests/native_server.rs):
+//! - Management and signal listen on EVERY address at the port of `listenAddress`: the server
+//!   keeps only the port (management/internals/server `tls.Listen("tcp", ":<port>")`). The same
+//!   holds for the metrics (`:<metricsPort>`). Only the health endpoint honours its host.
+//! - Unless management's own port is 33073, the server opens a second, legacy gRPC listener on
+//!   `:33073` for old clients, and the combined server has no switch to turn it off. So the native
+//!   control plane listens on 33073 itself ([`CONTROL_PLANE_PORT`]), and that listener is never made.
 //!
-//! One listener cannot be moved to loopback: the server's Prometheus metrics, which listen on every
-//! address at `metricsPort` (shared/metrics `NewServer` formats `:<port>`). It serves counters and
-//! no key. On Windows no inbound rule names the server, so the firewall's default refuses that port
-//! from the LAN; the box proof checks it (scratch/reports/rel11-win3-proofs.md).
+//! So off loopback the node holds two ports of the server: management (TLS, every request
+//! authenticated) and the metrics (counters, no key). On Windows the supervisor's firewall code
+//! gives `netbird-server.exe` an inbound BLOCK rule on every profile (a block rule wins over any
+//! allow rule, and loopback is exempt from Windows Firewall, so the tunnel and the node still reach
+//! it) and an outbound block ("no route out", spec §14); both asked of rel11-w-shared. The box
+//! proof checks that nothing of it answers from the LAN (scratch/reports/rel11-win3-proofs.md).
 
 use std::path::{Path, PathBuf};
 
@@ -26,11 +29,13 @@ use crate::paths::RemoteDirs;
 /// NetBird's version, the same as the Linux primary's image and the clients' archives
 /// (ragon-rs/src/remote_join.rs `NETBIRD_VERSION`).
 pub const NETBIRD_VERSION: &str = "0.80.0";
-/// Management and signal, TLS, on loopback: the tunnel's one target (spec §2).
-pub const CONTROL_PLANE_PORT: u16 = 33443;
-/// The server's own health endpoint (`GET /health`), on loopback.
+/// Management and signal, TLS: the tunnel's one target (spec §2). The Linux container's loopback
+/// port is 33443; natively it is 33073, NetBird's legacy port, so the server opens no second
+/// listener there (the module's note).
+pub const CONTROL_PLANE_PORT: u16 = 33073;
+/// The server's own health endpoint (`GET /health`), on loopback (it honours its host).
 pub const HEALTH_PORT: u16 = 33446;
-/// The server's metrics port (every address; see the module's note).
+/// The server's metrics port (every address, the module's note).
 pub const METRICS_PORT: u16 = 33447;
 /// On the box: the public port, the relay's and STUN's (spec §2).
 pub const BOX_PUBLIC_PORT: u16 = 443;
@@ -192,9 +197,9 @@ mod tests {
     }
 
     #[test]
-    fn the_server_listens_on_loopback_only_where_it_can() {
+    fn the_server_listens_on_the_legacy_port_and_asks_for_loopback_where_it_can() {
         let text = render_config(&ServerConfig::new("remote.example.org", "relay.example.org", "s3cret", "a2V5"), &dirs()).unwrap();
-        assert!(text.contains("  listenAddress: \"127.0.0.1:33443\"\n"));
+        assert!(text.contains("  listenAddress: \"127.0.0.1:33073\"\n"));
         assert!(text.contains("  healthcheckAddress: \"127.0.0.1:33446\"\n"));
         assert!(text.contains("  metricsPort: 33447\n"));
         assert!(!text.contains(":443\"\n  exposed"), "no listener on every address at 443");
