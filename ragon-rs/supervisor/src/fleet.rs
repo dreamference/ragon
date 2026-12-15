@@ -17,14 +17,17 @@
 //!   highest rank first, once memory has stayed above [`UNSHED_ABOVE_BYTES`] for [`UNSHED_HOLD`].
 //! - **On demand (Q30):** a sidecar whose tier starts it on demand waits for a start request; its
 //!   exit with [`sidecar::EXIT_IDLE`] is an idle stop, not a failure.
+//! - **GPU (W10):** a sidecar with a `gpu` reserve is granted it at each start while the reserves
+//!   of the running ones fit the policy's `gpu_budget_mb`, and placed off the GPU otherwise
+//!   (`{gpu_device}` = `cpu`, `RAGON_SIDECAR_GPU=denied`); its exit or stop gives the reserve back.
 //! - **Status (Q32):** one line per sidecar, `<Label> (<id>): <state>[, detail]`, the Linux node's
 //!   form, and the Admin page's card fields.
 //!
 //! No I/O of its own: processes, probes, the port check and the memory readers come in as traits
 //! or functions and the clock as an argument, so every rule is tested on every platform.
 
-use std::collections::VecDeque;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -83,6 +86,9 @@ impl Engine for Box<dyn Engine + Send> {
     fn ask_to_end(&mut self) {
         (**self).ask_to_end()
     }
+    fn place(&mut self, gpu: bool) {
+        (**self).place(gpu)
+    }
 }
 
 impl Probe for Box<dyn Probe + Send> {
@@ -109,7 +115,30 @@ pub enum Hold {
     Shed(String),
 }
 
-/// The engine wrapper that checks the ports before each start.
+/// The GPU memory the running sidecars' reserves hold, against the policy's `gpu_budget_mb`.
+#[derive(Debug, Default)]
+pub struct GpuLedger {
+    budget_mb: u64,
+    held: BTreeMap<String, u64>,
+}
+
+impl GpuLedger {
+    /// Grants ID's reserve when it fits beside the others' (its own earlier grant given back first).
+    fn grant(&mut self, id: &str, mb: u64) -> bool {
+        self.held.remove(id);
+        let fits = self.held.values().sum::<u64>() + mb <= self.budget_mb;
+        if fits {
+            self.held.insert(id.to_string(), mb);
+        }
+        fits
+    }
+
+    fn release(&mut self, id: &str) {
+        self.held.remove(id);
+    }
+}
+
+/// The engine wrapper that checks the ports, and places a GPU reserve, before each start.
 struct Gate {
     inner: Box<dyn Engine + Send>,
     ports: Vec<(u16, Bind)>,
@@ -119,6 +148,22 @@ struct Gate {
     last_pid: Option<u32>,
     /// Starts handed to the process (a start refused for a taken port is not one).
     attempts: u64,
+    id: String,
+    /// The plan's `gpu` reserve, MiB.
+    reserve_mb: Option<u64>,
+    /// The fleet's ledger, when the policy has a GPU budget (without one every reserve is granted).
+    gpu: Option<Arc<Mutex<GpuLedger>>>,
+    /// Whether the running start holds its reserve (`None`: no reserve, or not running).
+    placed: Option<bool>,
+}
+
+impl Gate {
+    fn give_back(&mut self) {
+        if let Some(ledger) = &self.gpu {
+            ledger.lock().unwrap_or_else(|e| e.into_inner()).release(&self.id);
+        }
+        self.placed = None;
+    }
 }
 
 impl Engine for Gate {
@@ -136,15 +181,35 @@ impl Engine for Gate {
             return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, message));
         }
         self.attempts += 1;
-        let pid = self.inner.start()?;
+        if let Some(mb) = self.reserve_mb {
+            let granted = match &self.gpu {
+                Some(ledger) => ledger.lock().unwrap_or_else(|e| e.into_inner()).grant(&self.id, mb),
+                None => true,
+            };
+            self.placed = Some(granted);
+            self.inner.place(granted);
+        }
+        let pid = match self.inner.start() {
+            Ok(pid) => pid,
+            Err(e) => {
+                self.give_back();
+                return Err(e);
+            }
+        };
         self.last_pid = Some(pid);
         Ok(pid)
     }
     fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
-        self.inner.try_wait()
+        let exited = self.inner.try_wait();
+        if matches!(exited, Ok(Some(_))) {
+            self.give_back();
+        }
+        exited
     }
     fn kill(&mut self) -> std::io::Result<()> {
-        self.inner.kill()
+        let killed = self.inner.kill();
+        self.give_back();
+        killed
     }
     fn ask_to_end(&mut self) {
         self.inner.ask_to_end()
@@ -248,6 +313,10 @@ impl Fleet {
                     refusal: None,
                     last_pid: None,
                     attempts: 0,
+                    id: plan.id.clone(),
+                    reserve_mb: plan.vram_reserve_mb,
+                    gpu: None,
+                    placed: None,
                 };
                 // A sidecar has no "do not restart me" exit (the engine's 3): every exit but an on-demand
                 // idle 0 is a failure, under backoff and the five-in-ten-minutes rule.
@@ -313,6 +382,18 @@ impl Fleet {
     pub fn with_memory(mut self, memory_of: MemoryOf, available: Box<dyn FnMut() -> Option<u64> + Send>) -> Fleet {
         self.memory_of = Some(memory_of);
         self.available = Some(available);
+        self
+    }
+
+    /// Grants the sidecars' GPU reserves against BUDGET_MB (the policy's `gpu_budget_mb` for the
+    /// node's tier); `None` grants every one.
+    pub fn with_gpu_budget(mut self, budget_mb: Option<u64>) -> Fleet {
+        if let Some(budget_mb) = budget_mb {
+            let ledger = Arc::new(Mutex::new(GpuLedger { budget_mb, held: BTreeMap::new() }));
+            for m in &mut self.members {
+                m.sup.engine().gpu = Some(ledger.clone());
+            }
+        }
         self
     }
 
@@ -686,6 +767,14 @@ fn card(m: &Member, now: Instant, airgapped: bool) -> Value {
             }),
         ),
         ("memoryBytes".into(), m.memory.filter(|_| running).map(num).unwrap_or(Value::Null)),
+        (
+            "gpu".into(),
+            match m.sup.engine_ref().placed.filter(|_| running) {
+                Some(true) => Value::str("granted"),
+                Some(false) => Value::str("denied"),
+                None => Value::Null,
+            },
+        ),
         ("airgapped".into(), Value::Bool(airgapped && m.plan.network == Network::Outbound)),
         ("reason".into(), Value::opt_str(reason)),
         ("line".into(), Value::str(status_line(m, now, airgapped))),
@@ -697,7 +786,6 @@ mod tests {
     use super::*;
     use crate::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
     use std::path::PathBuf;
-    use std::sync::Mutex;
 
     /// A process whose behaviour the test sets: `exit` makes the running one exit with a code.
     #[derive(Clone, Default)]
@@ -1026,7 +1114,7 @@ mod tests {
             "L-searxng (searxng): running, port 8888, 412 MiB of 1.0 GiB, air-gapped: answers 'air-gapped'"
         );
         let card = f.state(now).to_json();
-        assert!(card.starts_with(r#"[{"id": "searxng", "label": "L-searxng", "state": "running", "running": true, "enabled": true, "pid": 1001, "port": 8888, "ports": {"http": 8888}, "bind": "loopback", "memoryBytes": 432013312, "airgapped": true, "reason": null, "line": "L-searxng (searxng): running"#), "{card}");
+        assert!(card.starts_with(r#"[{"id": "searxng", "label": "L-searxng", "state": "running", "running": true, "enabled": true, "pid": 1001, "port": 8888, "ports": {"http": 8888}, "bind": "loopback", "memoryBytes": 432013312, "gpu": null, "airgapped": true, "reason": null, "line": "L-searxng (searxng): running"#), "{card}");
     }
 
     #[test]
@@ -1062,5 +1150,16 @@ mod tests {
         f.tick(now);
         assert_eq!((search.0.lock().unwrap().starts, images.0.lock().unwrap().starts), (2, 1));
         assert!(f.member("searxng").unwrap().failures.is_empty(), "no failure");
+    }
+
+    #[test]
+    fn the_gpu_ledger_grants_what_fits_and_takes_back_what_ended() {
+        let mut ledger = GpuLedger { budget_mb: 2048, held: BTreeMap::new() };
+        assert!(ledger.grant("voice", 1280));
+        assert!(!ledger.grant("images", 1024), "1280 + 1024 is over 2048");
+        assert!(ledger.grant("voice", 1280), "its own earlier grant is given back first");
+        ledger.release("voice");
+        assert!(ledger.grant("images", 1024) && ledger.grant("other", 1024));
+        assert!(!ledger.grant("voice", 1));
     }
 }

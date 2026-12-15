@@ -32,7 +32,9 @@
 //! the settings), `{addr:NAME}` (`127.0.0.1:<port>`, or `0.0.0.0:<port>` for a `lan` port),
 //! `{data_dir}` (also `{data}`: the sidecar's own data folder, `ProgramData\Ragon\<id>`),
 //! `{log_dir}` (also `{logs}`), `{state_dir}` (the supervisor's state folder), `{models}`, `{install}`
-//! (the folder the supervisor runs from). A relative `program` (also accepted as `binary`) is taken
+//! (the folder the supervisor runs from), and `{gpu_device}` (only with a `gpu` reserve: `auto` when the
+//! fleet grants the reserve at that start, `cpu` when the policy's `gpu_budget_mb` has no room left; the
+//! child also gets `RAGON_SIDECAR_GPU=granted|denied`). A relative `program` (also accepted as `binary`) is taken
 //! from `{install}`. The interface page (I1, I2) is the same text for the pieces.
 //!
 //! Pure: parsing, checking and expanding only, so the tests run on every platform.
@@ -103,6 +105,9 @@ pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 pub enum Network {
     Local,
     Outbound,
+    /// Local, and held to it: the elevated install adds a firewall rule that blocks every outbound
+    /// connection of its program (the remote-access control plane, which must reach nothing).
+    Confined,
 }
 
 /// A piece's descriptor, as read from its file.
@@ -131,6 +136,16 @@ pub enum StartMode {
     /// On a start request (`ragon server sidecar start <id>`, sent by the feature that needs it);
     /// it may exit with [`EXIT_IDLE`] when idle (Q30: voice and images on a 64 GB node).
     OnDemand,
+}
+
+impl StartMode {
+    /// The word in `policy.json`, and what the child gets as `RAGON_SIDECAR_START_MODE`.
+    pub fn key(self) -> &'static str {
+        match self {
+            StartMode::Always => "always",
+            StartMode::OnDemand => "on_demand",
+        }
+    }
 }
 
 /// The node's memory tier, from its physical memory (Q29, Q30).
@@ -167,6 +182,9 @@ pub struct Rule {
     pub shed_rank: u32,
     pub start_small: StartMode,
     pub start_large: StartMode,
+    /// On unless the settings switch it off; a policy `"enabled": false` (remote access, the Matrix
+    /// homeserver) waits for the feature's setup to switch it on in the settings.
+    pub enabled: bool,
 }
 
 impl Rule {
@@ -184,6 +202,10 @@ impl Rule {
 pub struct Policy {
     pub budget_small_mb: u64,
     pub budget_large_mb: u64,
+    /// GPU memory the sidecars' `gpu` reserves may hold at once, per tier (`gpu_budget_mb`); `None`
+    /// grants every reserve.
+    pub gpu_small_mb: Option<u64>,
+    pub gpu_large_mb: Option<u64>,
     pub rules: BTreeMap<String, Rule>,
     pub default: Rule,
 }
@@ -197,6 +219,13 @@ impl Policy {
         match tier {
             Tier::Small => self.budget_small_mb,
             Tier::Large => self.budget_large_mb,
+        }
+    }
+
+    pub fn gpu_budget_mb(&self, tier: Tier) -> Option<u64> {
+        match tier {
+            Tier::Small => self.gpu_small_mb,
+            Tier::Large => self.gpu_large_mb,
         }
     }
 }
@@ -399,7 +428,8 @@ impl Descriptor {
         let network = match v.get("network").and_then(Value::as_str).unwrap_or("local") {
             "local" => Network::Local,
             "outbound" => Network::Outbound,
-            other => return Err(format!("{what}: network {other:?} is neither local nor outbound")),
+            "confined" => Network::Confined,
+            other => return Err(format!("{what}: network {other:?} is not local, outbound or confined")),
         };
         let health_timeout = match v.get("health") {
             Some(h) => opt_u64(h, "timeout_s", what)?.map(Duration::from_secs).unwrap_or(HEALTH_TIMEOUT),
@@ -430,7 +460,7 @@ impl Descriptor {
         };
         // Every placeholder must name something, so a typo fails at load and not at the first start.
         for text in d.args.iter().chain(d.env.iter().map(|(_, v)| v)) {
-            check_placeholders(text, &d.ports).map_err(|e| format!("{what}: {e}"))?;
+            check_placeholders(text, &d.ports, d.vram_reserve_mb.is_some()).map_err(|e| format!("{what}: {e}"))?;
         }
         Ok(d)
     }
@@ -468,7 +498,7 @@ impl Descriptor {
             stop_grace: self.stop_grace,
             network: self.network,
             vram_reserve_mb: self.vram_reserve_mb,
-            enabled: choice.enabled.unwrap_or(true),
+            enabled: choice.enabled.unwrap_or(rule.enabled),
             start: rule.start(tier),
             share_bytes: choice.share_mb.unwrap_or(rule.share_mb) << 20,
             shed_rank: rule.shed_rank,
@@ -510,12 +540,13 @@ fn placeholders(text: &str) -> Vec<&str> {
     out
 }
 
-fn check_placeholders(text: &str, ports: &[PortSpec]) -> Result<(), String> {
+fn check_placeholders(text: &str, ports: &[PortSpec], gpu: bool) -> Result<(), String> {
     for name in placeholders(text) {
         let ok = match name.split_once(':') {
             Some(("port" | "addr", port)) => ports.iter().any(|p| p.name == port),
             Some(_) => false,
             None if name == "port" => !ports.is_empty(),
+            None if name == GPU_DEVICE => gpu,
             None => matches!(name, "data" | "data_dir" | "models" | "logs" | "log_dir" | "state_dir" | "install"),
         };
         if !ok {
@@ -523,6 +554,14 @@ fn check_placeholders(text: &str, ports: &[PortSpec]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The placeholder resolved at each start, not at load: where the fleet placed the sidecar.
+pub const GPU_DEVICE: &str = "gpu_device";
+
+/// `{gpu_device}` in TEXT for a start the fleet granted the GPU reserve (`auto`) or denied it (`cpu`).
+pub fn place_gpu(text: &str, granted: bool) -> String {
+    text.replace(&format!("{{{GPU_DEVICE}}}"), if granted { "auto" } else { "cpu" })
 }
 
 fn expand(text: &str, ports: &[PortSpec], id: &str, folders: &Folders) -> String {
@@ -573,6 +612,11 @@ fn rule(v: &Value, base: Option<&Rule>, what: &str) -> Result<Rule, String> {
         shed_rank: u32::try_from(need(opt_u64(v, "shed_rank", what)?, "shed_rank")?).map_err(|_| format!("{what}: shed_rank too large"))?,
         start_small: small.or(base.map(|b| b.start_small)).unwrap_or(StartMode::Always),
         start_large: large.or(base.map(|b| b.start_large)).unwrap_or(StartMode::Always),
+        enabled: match v.get("enabled") {
+            None | Some(Value::Null) => base.is_none_or(|b| b.enabled),
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(format!("{what}: enabled is not true or false")),
+        },
     })
 }
 
@@ -592,13 +636,22 @@ impl Policy {
         let policy = Policy {
             budget_small_mb: opt_u64(budget, Tier::Small.key(), what)?.ok_or_else(|| format!("{what}: no budget for 64"))?,
             budget_large_mb: opt_u64(budget, Tier::Large.key(), what)?.ok_or_else(|| format!("{what}: no budget for 128"))?,
+            gpu_small_mb: match v.get("gpu_budget_mb") {
+                Some(g) => Some(opt_u64(g, Tier::Small.key(), what)?.ok_or_else(|| format!("{what}: no gpu budget for 64"))?),
+                None => None,
+            },
+            gpu_large_mb: match v.get("gpu_budget_mb") {
+                Some(g) => Some(opt_u64(g, Tier::Large.key(), what)?.ok_or_else(|| format!("{what}: no gpu budget for 128"))?),
+                None => None,
+            },
             rules,
             default,
         };
         for tier in [Tier::Small, Tier::Large] {
-            let always: u64 = policy.rules.values().filter(|r| r.start(tier) == StartMode::Always).map(|r| r.share_mb).sum();
-            let largest_on_demand =
-                policy.rules.values().filter(|r| r.start(tier) == StartMode::OnDemand).map(|r| r.share_mb).max().unwrap_or(0);
+            // Sidecars that are off until their feature's setup switches them on are not promised.
+            let on = || policy.rules.values().filter(|r| r.enabled);
+            let always: u64 = on().filter(|r| r.start(tier) == StartMode::Always).map(|r| r.share_mb).sum();
+            let largest_on_demand = on().filter(|r| r.start(tier) == StartMode::OnDemand).map(|r| r.share_mb).max().unwrap_or(0);
             if always + largest_on_demand > policy.budget_mb(tier) {
                 return Err(format!(
                     "{what}: on the {} GB tier the shares ({} MB always + {} MB on demand) exceed the budget of {} MB",
@@ -649,6 +702,8 @@ impl Settings {
 pub struct Loaded {
     pub plans: Vec<Plan>,
     pub refused: Vec<String>,
+    /// The policy's `gpu_budget_mb` for the node's tier (the fleet's GPU ledger; `None`: no limit).
+    pub gpu_budget_mb: Option<u64>,
 }
 
 /// Reads the descriptors' folder (every `*.json` but `policy.json`, in name order) and the
@@ -681,7 +736,7 @@ pub fn load_with(
         .filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().is_some_and(|n| n != POLICY_FILE))
         .collect();
     names.sort();
-    let mut loaded = Loaded::default();
+    let mut loaded = Loaded { gpu_budget_mb: policy.gpu_budget_mb(tier), ..Loaded::default() };
     for path in names {
         let what = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let plan = read(&path)
@@ -990,5 +1045,50 @@ mod tests {
         let loaded = load(&dir, &settings, Tier::Large, &folders()).unwrap();
         assert!(loaded.refused[0].contains("port 8888 is also searxng's"), "{:?}", loaded.refused);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gpu_device_needs_a_reserve_and_is_placed_at_each_start_not_at_load() {
+        let with_device = SEARCH.replace("\"--data\", \"{data}\"", "\"--device\", \"{gpu_device}\"");
+        let err = Descriptor::parse(&with_device, "voice.json").unwrap_err();
+        assert!(err.contains("placeholder {gpu_device}"), "{err}");
+        let reserved = with_device.replace("\"network\": \"outbound\"", "\"network\": \"local\", \"gpu\": {\"vram_reserve_mb\": 1280}");
+        let plan = Descriptor::parse(&reserved, "voice.json")
+            .unwrap()
+            .plan(&Policy::parse(POLICY, "p").unwrap(), &Settings::default(), Tier::Large, &folders())
+            .unwrap();
+        assert_eq!(plan.args[3..], ["--device", "{gpu_device}"]);
+        assert_eq!(plan.vram_reserve_mb, Some(1280));
+        assert_eq!((place_gpu(&plan.args[4], true).as_str(), place_gpu(&plan.args[4], false).as_str()), ("auto", "cpu"));
+    }
+
+    #[test]
+    fn a_policy_entry_can_be_off_by_default_and_counts_only_when_switched_on() {
+        let text = r#"{"budget_mb": {"64": 1024, "128": 1024}, "gpu_budget_mb": {"64": 2048, "128": 4096},
+            "default": {"share_mb": 512, "shed_rank": 5},
+            "sidecars": {"searxng": {"share_mb": 1024, "shed_rank": 4},
+                         "homeserver": {"share_mb": 1024, "shed_rank": 5, "enabled": false}}}"#;
+        let policy = Policy::parse(text, "p").unwrap();
+        assert_eq!((policy.gpu_budget_mb(Tier::Small), policy.gpu_budget_mb(Tier::Large)), (Some(2048), Some(4096)));
+        assert!(Policy::parse(&text.replace("\"enabled\": false", "\"enabled\": true"), "p").unwrap_err().contains("exceed the budget"));
+        assert!(Policy::parse(&text.replace("false", "\"no\""), "p").unwrap_err().contains("enabled is not true or false"));
+        assert!(Policy::parse(POLICY, "p").unwrap().gpu_budget_mb(Tier::Large).is_none(), "no gpu_budget_mb: no limit");
+        let d = Descriptor::parse(&SEARCH.replace("searxng", "homeserver").replace("\"outbound\"", "\"confined\""), "homeserver.json").unwrap();
+        assert_eq!(d.network, Network::Confined);
+        let off = d.plan(&policy, &Settings::default(), Tier::Large, &folders()).unwrap();
+        assert!(!off.enabled, "off until the settings switch it on");
+        let on = d.plan(&policy, &Settings::parse(r#"{"homeserver": {"enabled": true}}"#, "s").unwrap(), Tier::Large, &folders()).unwrap();
+        assert!(on.enabled);
+        assert!(Descriptor::parse(&SEARCH.replace("\"outbound\"", "\"everywhere\""), "x").unwrap_err().contains("not local, outbound or confined"));
+    }
+
+    #[test]
+    fn the_shipped_policy_keeps_the_new_sidecars_off_and_budgets_the_gpu() {
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy.json").unwrap();
+        for id in ["matrix-homeserver", "netbird", "netbird-server", "netbird-tunnel"] {
+            assert!(!policy.rule(id).enabled, "{id}");
+        }
+        assert!(policy.rule("voice").enabled && policy.default.enabled);
+        assert_eq!((policy.gpu_budget_mb(Tier::Small), policy.gpu_budget_mb(Tier::Large)), (Some(2048), Some(4096)));
     }
 }

@@ -943,8 +943,7 @@ fn install(opts: &Options) -> i32 {
             match rules.and_then(|rules| crate::firewall::apply_sidecars(&opts.name, &rules).map(|()| rules)) {
                 Ok(rules) => {
                     for r in &rules {
-                        println!("firewall: {} (TCP {}, {}), Private and Domain only",
-                            crate::firewall::sidecar_rule_name(&opts.name, &r.id, &r.port_name), r.port, r.program);
+                        println!("{}", r.describe(&opts.name));
                     }
                 }
                 // The node runs without them: its sidecars stay on loopback-only reach.
