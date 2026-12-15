@@ -11,6 +11,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { FAILED as DESKTOP_FAILED } from "../../../desktop/electron/src/api";
 import type { PromptSource, WorkspaceSandbox } from "../../../desktop/shared/policy";
+import { automationsEnabledByRequirements, requirementsFiles } from "../../../desktop/electron/src/ask";
 import { EditorPrompts, FAILED, POLICY, PolicyFilter, TEXT, isRefusal, promptToCompose, type FromPanel } from "./policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
@@ -137,6 +138,28 @@ describe("the extension's policy", () => {
       expect(offered()).toBe(false);
       fs.writeFileSync(path.join(home, "requirements.toml"), "[features]\nin_app_local_automation = true\n");
       expect(offered()).toBe(true);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the machine-wide requirements file on Windows (%ProgramData%\\OpenAI\\Codex), not only the user's", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-win-"));
+    try {
+      const programData = path.join(home, "ProgramData");
+      fs.mkdirSync(path.join(programData, "OpenAI", "Codex"), { recursive: true });
+      const askRoot = path.join(home, "user", "ask");
+      fs.mkdirSync(askRoot, { recursive: true });
+      const start = { id: 1, method: "thread/start", params: { cwd: "/work/repo", windowTools: ["automation_update"] } };
+      const offered = (): boolean => {
+        const prompts = new EditorPrompts({ prompt: null, airgapped: false, askRoot, automationsEnabled: () => automationsEnabledByRequirements(path.dirname(askRoot), "win32", { ProgramData: programData }) });
+        const params = sent(new PolicyFilter().fromPanel(start, prompts)).params as Record<string, unknown>;
+        return JSON.stringify(params.dynamicTools ?? []).includes("automation_update");
+      };
+      expect(requirementsFiles("", "win32", { ProgramData: "D:\\PD" }).at(-1)).toMatch(/PD.OpenAI.Codex.requirements\.toml$/);
+      expect(offered()).toBe(true);
+      fs.writeFileSync(path.join(programData, "OpenAI", "Codex", "requirements.toml"), "[features]\nin_app_local_automation = false\n");
+      expect(offered()).toBe(false);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
