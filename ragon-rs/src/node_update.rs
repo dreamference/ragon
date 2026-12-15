@@ -115,7 +115,8 @@ pub fn installed() -> Option<NodeInstall> {
     parse_record(&std::fs::read_to_string(root.join(RECORD)).ok()?, &root)
 }
 
-/// Rewrites the record's tag line.
+/// Rewrites the record's tag line: the new text goes to `<record>.new` and replaces the record in
+/// one rename, so a failed write leaves the old record whole.
 pub fn write_tag(install: &NodeInstall, tag: &str) -> anyhow::Result<()> {
     let path = install.root.join(RECORD);
     let text = std::fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
@@ -123,7 +124,9 @@ pub fn write_tag(install: &NodeInstall, tag: &str) -> anyhow::Result<()> {
         .lines()
         .map(|line| if line.starts_with("tag=") { format!("tag={tag}") } else { line.to_string() })
         .collect();
-    std::fs::write(&path, lines.join("\r\n") + "\r\n").with_context(|| format!("could not write {}", path.display()))
+    let new = install.root.join(format!("{RECORD}.new"));
+    std::fs::write(&new, lines.join("\r\n") + "\r\n").with_context(|| format!("could not write {}", new.display()))?;
+    std::fs::rename(&new, &path).with_context(|| format!("could not replace {}", path.display()))
 }
 
 /// What an update needs of the machine.
@@ -240,9 +243,12 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         let _ = host.rename(&previous, &current);
         return Err(restart(format!("could not put the new version in place: {e}")));
     }
-    match host.models_in().and_then(|()| host.start_healthy()) {
+    // The record's new tag is part of the step that can be undone: a record that cannot be written
+    // rolls the tree and the models back, so the record never names a version that is not in place
+    // and the model journal is never left pending.
+    let record = |()| write_tag(install, new_tag).context("the install record could not take the new version");
+    match host.models_in().and_then(|()| host.start_healthy()).and_then(record) {
         Ok(()) => {
-            write_tag(install, new_tag)?;
             if let Err(e) = host.models_done() {
                 eprintln!("⚠️  the replaced sidecar models could not be removed: {e}");
             }
@@ -459,6 +465,17 @@ pub fn sidecar_plan(install: &NodeInstall, tag: &str, carried: bool, listed: boo
             Ok(false)
         }
     }
+}
+
+/// A node already on `tag` whose tree describes no sidecars while the release carries its sidecar
+/// archive: the state the updater from before the sidecars leaves (it staged the client and the
+/// engine and recorded the tag). `ragon update` then updates the node to the same tag, which adds
+/// the signed archive through the same checks and swap. A descriptor folder that cannot be read
+/// counts as lacking them, so the update runs and reports the error.
+pub fn lacks_release_sidecars(install: &NodeInstall, tag: &str, carried: bool) -> bool {
+    carried
+        && install.tag.trim_start_matches('v') == tag.trim_start_matches('v')
+        && described_sidecars(&install.current().join("bin")).map_or(true, |(ids, _)| ids.is_empty())
 }
 
 /// Checks the sidecar archive (its bytes at `zip`) against the signed sums and unpacks it: programs
@@ -783,6 +800,47 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_cannot_take_the_new_tag_rolls_the_healthy_update_back() {
+        // Review rv3: the new tree and models answered, then the record could not be written. The
+        // tree, the models and the record all stay on the old version; no model journal is left.
+        let install = node("record-fails");
+        std::fs::create_dir_all(install.models().join("whisper")).unwrap();
+        std::fs::write(install.models().join("whisper/ggml-small.bin"), b"model v1").unwrap();
+        let zip = sidecar_archive(&install.root, b"model v2");
+        let asset = sidecar_asset("v0.9.11");
+        let sums = format!("{}  {asset}\n", ragon_node_package::sha256_file(&zip).unwrap());
+        stage_sidecars(&install, &zip, &asset, sums.as_bytes()).unwrap();
+        // A folder where the new record is written: the write fails for real.
+        std::fs::create_dir_all(install.root.join(format!("{RECORD}.new"))).unwrap();
+        let mut host = host(&install, 0, &[]);
+        host.real_models = true;
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
+        assert!(reason.contains("the install record could not take the new version"), "{reason}");
+        assert!(restarted);
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "start new", "stop", "start old"]);
+        assert_eq!(*host.model_calls.borrow(), vec!["in", "back"]);
+        assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
+        assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v1");
+        assert!(!ragon_node_package::models::pending(&install.models()), "no model journal is left pending");
+        let record = std::fs::read_to_string(install.root.join(RECORD)).unwrap();
+        assert!(record.starts_with("tag=v0.9.9\r\n"), "{record}");
+        // The next update finds a clean store and stages again.
+        std::fs::remove_dir_all(install.root.join(format!("{RECORD}.new"))).unwrap();
+        std::fs::create_dir_all(install.staging().join("bin")).unwrap();
+        stage_sidecars(&install, &zip, &asset, sums.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn a_written_record_replaces_the_tag_and_keeps_the_rest() {
+        let install = node("record-ok");
+        write_tag(&install, "v0.9.11").unwrap();
+        let record = std::fs::read_to_string(install.root.join(RECORD)).unwrap();
+        assert_eq!(record, "tag=v0.9.11\r\nservice=ragon-node\r\ncreated=user:RagonJob\r\nport=8000\r\nstate=C:\\x\r\n");
+        assert!(!install.root.join(format!("{RECORD}.new")).exists());
+    }
+
+    #[test]
     fn the_model_store_is_beside_the_state_folder() {
         let install = node("store");
         assert_eq!(install.models(), install.root.join("models"));
@@ -1033,6 +1091,40 @@ mod tests {
         let error = result.unwrap_err().to_string();
         assert!(error.contains("does not match its checksum in SHA256SUMS"), "{error}");
         assert_eq!(asked, vec![engine_asset("v0.9.11")]);
+        unchanged(&install);
+    }
+
+    /// The node the updater from before the sidecars leaves: tree and record on v0.9.11, no sidecars.
+    fn node_left_by_the_old_updater(name: &str) -> NodeInstall {
+        let mut install = running_node(name);
+        write_tag(&install, "v0.9.11").unwrap();
+        install.tag = "v0.9.11".into();
+        install
+    }
+
+    #[test]
+    fn a_node_left_on_the_release_without_its_sidecars_is_due_for_them() {
+        // Review rv3: the gate `ragon update` uses before it reads the release's manifest.
+        let legacy = node_left_by_the_old_updater("adopt-gate");
+        assert!(lacks_release_sidecars(&legacy, "v0.9.11", true));
+        assert!(!lacks_release_sidecars(&legacy, "v0.9.11", false), "the release carries none");
+        assert!(!lacks_release_sidecars(&legacy, "v0.9.12", true), "another tag is an ordinary update");
+        let described = legacy.current().join("bin/sidecars");
+        std::fs::create_dir_all(&described).unwrap();
+        std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        assert!(!lacks_release_sidecars(&legacy, "v0.9.11", true), "it has them");
+    }
+
+    #[test]
+    fn updating_that_node_to_its_own_tag_takes_the_signed_sidecar_archive() {
+        // The engine zip and the sidecar archive are both fetched (the engine's bytes are checked
+        // and then fail to unpack here, before the swap).
+        let install = node_left_by_the_old_updater("adopt-update");
+        let engine = engine_asset("v0.9.11");
+        let sums = format!("{}  {engine}\nbb  {}\n", crate::update::hex_sha256(b"zip bytes"), sidecar_asset("v0.9.11"));
+        let (result, asked) = run_update(&install, &[&engine, &sidecar_asset("v0.9.11")], &sums);
+        assert!(result.is_err());
+        assert_eq!(asked, vec![engine, sidecar_asset("v0.9.11")]);
         unchanged(&install);
     }
 
