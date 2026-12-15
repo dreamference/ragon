@@ -39,12 +39,17 @@ Written for Windows PowerShell 5.1, which every Windows 11 machine has, as well 
 and kept to ASCII so 5.1 reads it the same whatever the code page
 (specs/DREAMFERENCE_RAGON_WINDOWS_ARM.md section 16.4).
 
+-Source <folder> installs offline from a folder that holds the release's assets under their own
+names (SHA256SUMS and SHA256SUMS.sig among them), checked exactly as a download is; -Version names
+the release when the folder does not (a node's engine zip carries it).
+
 RAGON_RELEASE_REPO names another repository (a fork), RAGON_RELEASE_API another API root (a
 test's stand-in server), RAGON_INSTALL_DIR another install folder. GH_TOKEN or GITHUB_TOKEN, when
 set, raises GitHub's rate limit and reads a private fork.
 #>
 param(
     [string]$Version = "",
+    [string]$Source = "",
     [switch]$NoPath,
     [switch]$NoSandbox,
     [switch]$NoApp,
@@ -536,6 +541,28 @@ function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [
     Set-Content -Path $Paths.Record -Encoding ASCII -Value $Lines
 }
 
+# The release's sidecar archive (bar W13), copied where users cannot write and checked again there,
+# then unpacked by the ragon.exe just placed (`ragon sidecars`, ragon-rs/node-package): programs and
+# descriptors into current\bin, notices into current\notices, models into the model store. The
+# archive checks every file against its own manifest; models a failed step put in place go back.
+function Invoke-NodeSidecars($Paths, $Tools, $Expect) {
+    $Zip = Join-Path $Paths.Root "sidecars.zip"
+    Copy-Item -Force -Path $Expect.SidecarZip -Destination $Zip
+    try {
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash.ToLower() -ne $Expect.Sidecars) {
+            throw "the sidecar archive changed after it was checked; nothing was installed."
+        }
+        Invoke-NodeTool $Tools.Ragon @("sidecars", "stage", "--archive", $Zip, "--tree", $Paths.Current, "--models", $Paths.Models) | Out-Null
+        try {
+            Invoke-NodeTool $Tools.Ragon @("sidecars", "apply-models", "--models", $Paths.Models) | Out-Null
+        } catch {
+            Invoke-NodeNative $Tools.Ragon @("sidecars", "rollback-models", "--models", $Paths.Models) | Out-Null
+            throw
+        }
+        Invoke-NodeTool $Tools.Ragon @("sidecars", "commit-models", "--models", $Paths.Models) | Out-Null
+    } finally { Remove-Item -Force -LiteralPath $Zip -ErrorAction SilentlyContinue }
+}
+
 # Installs the node. $Tools: Ragon (the placed ragon.exe), Sc, Icacls, Sshd (paths of executables).
 # $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters (scriptblocks).
 # Called only after every download has been checked. $ClientBinaries are the unpacked executables
@@ -597,6 +624,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             }
             Expand-NodeZip $Zip $Paths.Engine
         } finally { Remove-Item -Force -LiteralPath $Zip -ErrorAction SilentlyContinue }
+        if ($Expect.SidecarZip) { Invoke-NodeSidecars $Paths $Tools $Expect }
         if (-not (& $Hooks.UserExists $NodeJobAccount)) {
             & $Hooks.NewUser $NodeJobAccount
             $Created += "user:$NodeJobAccount"
@@ -869,6 +897,19 @@ function Read-Sums([string]$Path) {
     return $Table
 }
 
+# An offline release (-Source): the folder's files stand for the release's assets, by name. Its tag
+# is -Version, or the version in the node's engine zip name; the signature check below still decides.
+function Get-SourceRelease([string]$Folder, [string]$Wanted) {
+    if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { Fail "-Source $Folder is not a folder; nothing was installed." }
+    $Files = @(Get-ChildItem -LiteralPath $Folder -File)
+    $Tag = if ($Wanted) { "v" + $Wanted.TrimStart("v") } else {
+        $Found = @($Files | ForEach-Object { if ($_.Name -match '^ragon-engine-(.+)-windows-gfx1151\.zip$') { $Matches[1] } } | Select-Object -Unique)
+        if ($Found.Count -ne 1) { Fail "-Source $Folder does not say which release it holds; pass -Version. Nothing was installed." }
+        "v" + $Found[0]
+    }
+    return [PSCustomObject]@{ tag_name = $Tag; assets = @($Files | ForEach-Object { [PSCustomObject]@{ name = $_.Name; url = $_.FullName } }) }
+}
+
 # -- download and check everything before installing anything ---------------------------------
 
 $Work = Join-Path ([IO.Path]::GetTempPath()) ("ragon-install-" + [Guid]::NewGuid().ToString("N"))
@@ -878,6 +919,11 @@ $DownloadHeaders = @{ "Accept" = "application/octet-stream"; "User-Agent" = "rag
 # tampered with, or an old repository name taken over, would otherwise collect it (as in install.sh).
 function Get-Asset([string]$Name, [switch]$Quiet) {
     $Path = Join-Path $Work $Name
+    if ($Source) {
+        if (-not $Quiet) { Say "  copying $Name" }
+        Copy-Item -Force -LiteralPath $Assets[$Name] -Destination $Path
+        return $Path
+    }
     if (-not $Quiet) { Say "  downloading $Name" }
     $Sent = $DownloadHeaders.Clone()
     if ($Token -and $Assets[$Name].StartsWith("$Api/", [StringComparison]::Ordinal)) {
@@ -904,6 +950,9 @@ try {
         $Token = if ($env:GH_TOKEN) { $env:GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { "" }
         if ($Token) { $Headers["Authorization"] = "Bearer $Token" }
 
+        if ($Source) {
+            $Release = Get-SourceRelease $Source $Version
+        } else {
         $ReleaseUrl = if ($Version) { "$Api/repos/$Repo/releases/tags/v$($Version.TrimStart('v'))" } else { "$Api/repos/$Repo/releases/latest" }
         try {
             $Release = Invoke-RestMethod -Uri $ReleaseUrl -Headers $Headers -UseBasicParsing
@@ -914,9 +963,12 @@ try {
             }
             Fail "could not read $ReleaseUrl ($($_.Exception.Message)). Drafts and pre-releases are not offered; a private fork needs GH_TOKEN."
         }
+        }
         $Tag = $Release.tag_name
         $Assets = @{}
         foreach ($Asset in $Release.assets) { $Assets[$Asset.name] = $Asset.url }
+        # Offline, every release must be signed: a folder's tag is only a file name.
+        if ($Source -and -not $Assets.ContainsKey("SHA256SUMS.sig")) { Fail "$Source has no SHA256SUMS.sig; an offline install needs the release's signed checksums. Nothing was installed." }
 
         New-Item -ItemType Directory -Path $Work | Out-Null
 
@@ -1122,6 +1174,21 @@ try {
         # Kept past the clean-up of $Work below: the node is placed after the sandbox step.
         $NodeEngineZip = Join-Path ([IO.Path]::GetTempPath()) ("ragon-engine-" + [Guid]::NewGuid().ToString("N") + ".zip")
         Move-Item -Force -Path $ZipFile -Destination $NodeEngineZip
+        # The sidecars' signed archive (bar W13), beside the engine zip: every sidecar program and the
+        # voice and image models. A release without one installs a node without sidecars.
+        $SidecarName = "ragon-sidecars-$($Tag.TrimStart('v'))-windows-x86_64.zip"
+        if ($Assets.ContainsKey($SidecarName)) {
+            if (-not $Signed.ContainsKey($SidecarName)) { Fail "SHA256SUMS has no checksum for $SidecarName; nothing was installed." }
+            $SidecarFile = Get-Asset $SidecarName
+            if ((Get-FileHash -Algorithm SHA256 -Path $SidecarFile).Hash.ToLower() -ne $Signed[$SidecarName]) {
+                Fail "$SidecarName does not match its checksum in SHA256SUMS; nothing was installed."
+            }
+            $NodeExpect.Sidecars = $Signed[$SidecarName]
+            $NodeExpect.SidecarZip = Join-Path ([IO.Path]::GetTempPath()) ("ragon-sidecars-" + [Guid]::NewGuid().ToString("N") + ".zip")
+            Move-Item -Force -Path $SidecarFile -Destination $NodeExpect.SidecarZip
+        } else {
+            Say "  release $Tag carries no $SidecarName; the node is installed without sidecars"
+        }
     }
 
     # The desktop app: the release's installer for this PC (windows.yml names it
@@ -1405,6 +1472,7 @@ if ($Role -eq "node") {
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso
     } finally {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
+        if ($NodeExpect.SidecarZip) { Remove-Item -Force -Path $NodeExpect.SidecarZip -ErrorAction SilentlyContinue }
     }
     if ($Healthy) { Say "The ragon-node service is running and healthy." }
     else { Say "The ragon-node service is installed but not healthy yet: ragon server status --name ragon-node" }
