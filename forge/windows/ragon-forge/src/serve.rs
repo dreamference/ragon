@@ -111,7 +111,7 @@ pub fn repositories(port: u16, token: &str) -> Option<Vec<serde_json::Value>> {
 
 /// The anonymity hook into every repository (as `ragon-admin forge` does at start and on its tick).
 pub fn install_hooks(paths: &Paths, port: u16) -> Result<usize, String> {
-    let token = read_secret(paths, "admin-token").ok_or("no forge-admin token yet")?;
+    let token = read_secret(paths, "admin-token")?.ok_or("no forge-admin token yet")?;
     let repos = repositories(port, &token).ok_or("the forge did not list its repositories")?;
     anonymity::install_all(paths, &repos).map_err(|e| e.to_string())
 }

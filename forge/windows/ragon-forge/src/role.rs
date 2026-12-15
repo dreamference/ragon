@@ -51,11 +51,25 @@ pub fn parse_found(text: &str) -> Result<Vec<Advertised>, String> {
         .collect()
 }
 
-/// The role kept in `state.json`, if any.
-pub fn kept(state: &Path) -> Option<String> {
-    let value: Value = serde_json::from_str(&std::fs::read_to_string(state).ok()?).ok()?;
-    let role = value.get("role")?.as_str()?;
-    [ROLE_RECORD, ROLE_MIRROR].contains(&role).then(|| role.to_string())
+/// The role kept in `state.json`; None only when there is no file (a node never set up). A file
+/// that is there but does not read, is not JSON or holds no known role is an error: deciding again
+/// would write over a kept `mirror` and make a second forge of record.
+pub fn kept(state: &Path) -> std::io::Result<Option<String>> {
+    let text = match std::fs::read_to_string(state) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(std::io::Error::new(e.kind(), format!("{} does not read: {e}", state.display()))),
+    };
+    let role = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.get("role").and_then(Value::as_str).map(str::to_string))
+        .filter(|r| r == ROLE_RECORD || r == ROLE_MIRROR);
+    role.map(Some).ok_or_else(|| {
+        std::io::Error::other(format!(
+            "{} holds no record or mirror role; it is kept as it is (fix or remove it to decide again)",
+            state.display()
+        ))
+    })
 }
 
 /// Decides the role once (kept in `state`), from what the browse found. Without a browse
@@ -64,7 +78,7 @@ pub fn kept(state: &Path) -> Option<String> {
 /// record beside one that already runs, and pushes would split between them. An empty browse
 /// (`Some(&[])`) is an answer, as on Linux: no forge of record, so this node becomes it.
 pub fn decide(state: &Path, mine: &str, found: Option<&[Advertised]>) -> std::io::Result<String> {
-    if let Some(role) = kept(state) {
+    if let Some(role) = kept(state)? {
         return Ok(role);
     }
     let Some(found) = found else {
@@ -118,6 +132,17 @@ mod tests {
             r#"["a"]"#,
         ] {
             assert!(super::parse_found(bad).is_err(), "{bad:?} must not read as a browse");
+        }
+    }
+
+    #[test]
+    fn a_state_file_that_does_not_read_is_never_decided_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.json");
+        for bad in [&b"{\"role\": \"mir"[..], b"{}", b"{\"role\": \"recrod\"}", b"\xff\xfe"] {
+            std::fs::write(&state, bad).unwrap();
+            assert!(super::decide(&state, "me", Some(&[][..])).is_err(), "{bad:?}");
+            assert_eq!(std::fs::read(&state).unwrap(), bad, "the file stays as it was");
         }
     }
 

@@ -83,6 +83,11 @@ fn a_backup_without_the_sealing_keys_keeps_the_set_that_has_them() {
     std::fs::write(from.join("custom/conf/app.ini"), SEALED).unwrap();
     std::os::unix::fs::symlink(paths.repositories(), from.join("repos")).unwrap();
 
+    // A per-repository scope override, a backup input that exists only in the secrets folder.
+    let override_json = r#"{"default_scope": "off", "repositories": {"forge-admin/p1": {"scope": "full"}}}"#;
+    std::fs::create_dir_all(paths.secrets()).unwrap();
+    std::fs::write(paths.secrets().join("repositories.json"), override_json).unwrap();
+
     let first = forge(&root, &install, &["backup", "--node-id", "n"]);
     assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
     let good = sets(&paths);
@@ -105,8 +110,26 @@ fn a_backup_without_the_sealing_keys_keeps_the_set_that_has_them() {
     let check = forge(&root, &install, &["restore", "--check"]);
     assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
 
-    // A later night: the keys are back, but a blob the branch reaches is gone from the repository.
+    // A night where the override is there but does not read: the backup fails, the set that has
+    // it stays (a run as root reads it anyway, so that part is skipped there).
     std::fs::write(from.join("custom/conf/app.ini"), SEALED).unwrap();
+    let held = paths.secrets().join("repositories.json");
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&held).is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let night = forge(&root, &install, &["backup", "--node-id", "n"]);
+        let err = String::from_utf8_lossy(&night.stderr);
+        assert_eq!(night.status.code(), Some(3), "{err}");
+        assert!(err.contains("repositories.json") && err.contains("does not read"), "{err}");
+        assert_eq!(sets(&paths), good, "the set with the override stays");
+    }
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(paths.dumps().join(&good[0]).join("secrets.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept["repositories.json"], override_json, "the kept set carries the override");
+
+    // A later night: the keys are back, but a blob the branch reaches is gone from the repository.
     let blob = Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "main:a.txt"]).output().unwrap();
     let blob = String::from_utf8_lossy(&blob.stdout).trim().to_string();
     let loose = repo.join("objects").join(&blob[..2]).join(&blob[2..]);

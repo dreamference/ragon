@@ -118,8 +118,16 @@ pub fn generated_password(stdout: &str) -> Option<String> {
     (end > 0).then(|| rest[..end].to_string())
 }
 
-pub fn read_secret(paths: &Paths, name: &str) -> Option<String> {
-    std::fs::read_to_string(paths.secrets().join(name)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+/// A secret file's value; None when the file is absent or empty. A file that is there but does
+/// not read is an error, never "absent": a backup would leave it out and prune the set that has
+/// it, and the account setup would make a new one over it.
+pub fn read_secret(paths: &Paths, name: &str) -> Result<Option<String>, String> {
+    let path = paths.secrets().join(name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text.trim().to_string()).filter(|s| !s.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{} is there but does not read: {e}", path.display())),
+    }
 }
 
 pub fn write_secret(paths: &Paths, name: &str, value: &str) -> std::io::Result<()> {
@@ -130,8 +138,8 @@ pub fn write_secret(paths: &Paths, name: &str, value: &str) -> std::io::Result<(
 /// interrupted run, as on Linux. Returns the owner's password when this call made it (shown once).
 pub fn ensure_accounts(forgejo: &Forgejo) -> Result<Option<String>, String> {
     let paths = &forgejo.paths;
-    if read_secret(paths, "admin-token").is_none() {
-        if read_secret(paths, "admin-password").is_none() {
+    if read_secret(paths, "admin-token")?.is_none() {
+        if read_secret(paths, "admin-password")?.is_none() {
             if let Some(password) = forgejo.create_user(ADMIN, true) {
                 write_secret(paths, "admin-password", &password).map_err(|e| e.to_string())?;
             }
@@ -141,7 +149,7 @@ pub fn ensure_accounts(forgejo: &Forgejo) -> Result<Option<String>, String> {
             .ok_or_else(|| format!("could not create the forge's `{ADMIN}` account or its access token"))?;
         write_secret(paths, "admin-token", &token).map_err(|e| e.to_string())?;
     }
-    if read_secret(paths, "owner-password").is_some() {
+    if read_secret(paths, "owner-password")?.is_some() {
         return Ok(None);
     }
     let password =
