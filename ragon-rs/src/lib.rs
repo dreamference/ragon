@@ -97,7 +97,7 @@ pub mod refine;
 pub mod release_signature;
 pub mod remote_join;
 pub mod sandbox_share;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod signal;
 pub mod threads;
 pub mod skills;
@@ -634,11 +634,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "signal"
     {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         std::process::exit(signal::run_cli(&user_args[index + 1..]).await);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
-            eprintln!("`ragon signal` runs on the Linux node only: the bridge is a system unit there.");
+            eprintln!("`ragon signal` runs on Linux and Windows nodes only: the bridge is a system unit or a node sidecar there.");
             std::process::exit(2);
         }
     }
