@@ -3,12 +3,16 @@ use crate::{Engine, EngineCtx, EngineError};
 use reqwest::RequestBuilder;
 use serde::de::DeserializeOwned;
 
+mod definitions;
+mod google;
 mod keyed;
 mod open;
 
 pub fn engines() -> Vec<Box<dyn Engine>> {
     let mut engines = open::engines();
     engines.extend(keyed::engines());
+    engines.push(Box::new(google::Google));
+    engines.push(Box::new(definitions::Definitions));
     engines
 }
 
