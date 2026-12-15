@@ -59,8 +59,7 @@ fn serve(port: Option<u16>, home: Option<PathBuf>) -> Result<(), String> {
         Store::open(&config.data_dir).map_err(|e| format!("cannot open the store {}: {e}", config.data_dir.display()))?,
     );
     let (embedder, detail) = embedder(&config);
-    let ranker = (!config.vision_url.is_empty() && !config.vision_model.is_empty())
-        .then(|| VisionRanker { base_url: config.vision_url.clone(), model: config.vision_model.clone() });
+    let ranker = VisionRanker::from_config(&config);
     let listener = http::bind(config.port).map_err(|e| format!("cannot listen on 127.0.0.1:{}: {e}", config.port))?;
     let gc_store = store.clone();
     std::thread::spawn(move || {
