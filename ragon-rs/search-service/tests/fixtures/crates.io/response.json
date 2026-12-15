@@ -1,0 +1,8 @@
+{
+  "crates": [
+    {
+      "name": "serde_json",
+      "description": "A JSON serialization file format"
+    }
+  ]
+}

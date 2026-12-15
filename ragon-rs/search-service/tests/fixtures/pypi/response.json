@@ -1,0 +1,7 @@
+{
+  "info": {
+    "name": "packaging",
+    "project_url": "https://pypi.org/project/packaging/",
+    "summary": "Core utilities for Python packages"
+  }
+}

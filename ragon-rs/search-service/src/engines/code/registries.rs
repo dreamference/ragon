@@ -1,5 +1,189 @@
 use super::*;
 
+enum Registry {
+    Crates,
+    Npm,
+    PyPi,
+}
+
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
-    Vec::new()
+    vec![
+        boxed(Registry::Crates),
+        boxed(Registry::Npm),
+        boxed(Registry::PyPi),
+    ]
+}
+
+// PyPI's JSON API addresses a project by its distribution name (PEP 508).
+fn project_name(query: &str) -> bool {
+    let bytes = query.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(b))
+}
+
+impl Provider for Registry {
+    fn id(&self) -> &'static str {
+        match self {
+            Self::Crates => "crates.io",
+            Self::Npm => "npm",
+            Self::PyPi => "pypi",
+        }
+    }
+    fn missing_is_empty(&self) -> bool {
+        matches!(self, Self::PyPi)
+    }
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
+        let query = q.q.trim();
+        let request = match self {
+            Self::Crates => ctx.get("https://crates.io/api/v1/crates").query(&[
+                ("q", query),
+                ("per_page", "10"),
+                ("page", &page(q).to_string()),
+            ]),
+            Self::Npm => ctx.get("https://registry.npmjs.org/-/v1/search").query(&[
+                ("text", query),
+                ("size", "10"),
+                ("from", &((u64::from(page(q)) - 1) * 10).to_string()),
+            ]),
+            Self::PyPi if page(q) == 1 && project_name(query) => {
+                ctx.get(&format!("https://pypi.org/pypi/{query}/json"))
+            }
+            Self::PyPi => return Ok(None),
+        };
+        Ok(Some(request))
+    }
+    fn parse(&self, body: &str) -> Result<Vec<Hit>, EngineError> {
+        let response = json(body)?;
+        Ok(match self {
+            Self::Crates => rows(&response, "crates")?
+                .iter()
+                .filter_map(|row| {
+                    let name = field(row, "name");
+                    if !project_name(name) {
+                        return None;
+                    }
+                    Hit::new(
+                        &format!("https://crates.io/crates/{name}"),
+                        "crates.io",
+                        name,
+                        field(row, "description"),
+                    )
+                })
+                .collect(),
+            Self::Npm => rows(&response, "objects")?
+                .iter()
+                .filter_map(|row| {
+                    let pkg = &row["package"];
+                    Hit::new(
+                        field(&pkg["links"], "npm"),
+                        "www.npmjs.com",
+                        field(pkg, "name"),
+                        field(pkg, "description"),
+                    )
+                })
+                .collect(),
+            Self::PyPi => {
+                let info = response
+                    .get("info")
+                    .filter(|info| info.is_object())
+                    .ok_or_else(|| EngineError::Parse("missing project metadata".into()))?;
+                Hit::new(
+                    field(info, "project_url"),
+                    "pypi.org",
+                    field(info, "name"),
+                    field(info, "summary"),
+                )
+                .into_iter()
+                .collect()
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn registry_requests_use_offsets_and_exact_names() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        let query = test_query("@scope/pkg & tags", 3);
+        let npm = Registry::Npm
+            .request(&query, &ctx)
+            .unwrap()
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(
+            npm.url()
+                .query_pairs()
+                .any(|(k, v)| k == "from" && v == "20")
+        );
+        assert!(
+            npm.url()
+                .query_pairs()
+                .any(|(k, v)| k == "text" && v == query.q)
+        );
+        assert!(
+            Registry::PyPi
+                .request(&test_query("a/b", 1), &ctx)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            Registry::PyPi
+                .request(&test_query("pip", 2), &ctx)
+                .unwrap()
+                .is_none()
+        );
+        let exact = Registry::PyPi
+            .request(&test_query("pip", 1), &ctx)
+            .unwrap()
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(exact.url().as_str(), "https://pypi.org/pypi/pip/json");
+    }
+    #[test]
+    fn registry_metadata_points_to_the_project() {
+        for (engine, body, title, url) in [
+            (
+                Registry::Crates,
+                fixture!("crates.io/response.json"),
+                "serde_json",
+                "https://crates.io/crates/serde_json",
+            ),
+            (
+                Registry::Npm,
+                fixture!("npm/response.json"),
+                "typescript",
+                "https://www.npmjs.com/package/typescript",
+            ),
+            (
+                Registry::PyPi,
+                fixture!("pypi/response.json"),
+                "packaging",
+                "https://pypi.org/project/packaging/",
+            ),
+        ] {
+            let hits = engine.parse(body).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].title, title);
+            assert_eq!(hits[0].url, url);
+            assert!(!hits[0].content.is_empty());
+        }
+    }
+    #[test]
+    fn pypi_accepts_only_distribution_names_and_stops_on_a_challenge() {
+        for invalid in ["", "..", "some package", "/simple", "x?y", "%2e"] {
+            assert!(!project_name(invalid));
+        }
+        assert!(project_name("a_b.c-2"));
+        assert!(matches!(
+            reject_challenge(fixture!("pypi/challenge.html")),
+            Err(EngineError::Refused { .. })
+        ));
+    }
 }
