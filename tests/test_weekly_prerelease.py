@@ -54,10 +54,11 @@ def _run_step(step, cwd, **env):
 
 
 class FakeGitHub:
-    """Answers the script's git ls-remote with ``refs`` and records every other command."""
+    """Answers git ls-remote with ``refs`` and GitHub's compare with ``status``; records every call."""
 
-    def __init__(self, refs: dict[str, str]):
+    def __init__(self, refs: dict[str, str], status: str = "behind"):
         self.refs = refs
+        self.status = status
         self.calls: list[list[str]] = []
 
     def __call__(self, args):
@@ -65,6 +66,8 @@ class FakeGitHub:
         self.calls.append(args)
         if args[:2] == ["git", "ls-remote"]:
             return "".join(f"{sha}\t{ref}\n" for ref, sha in self.refs.items())
+        if args[:2] == ["gh", "api"] and "/compare/" in args[2]:
+            return self.status + "\n"
         return ""
 
 
@@ -102,8 +105,8 @@ def test_the_version_never_collides_with_a_patch_release_or_a_candidate():
     assert str(beta) == "0.9.11b1" and str(Version("0.9.11-pre.1")) == str(Version("0.9.11-rc.1"))
 
 
-def test_a_head_already_released_is_not_released_again(weekly, tmp_path, capsys):
-    github = FakeGitHub({"refs/heads/next/0.9.11": HEAD, "refs/tags/v0.9.11-beta.1": HEAD})
+def test_a_commit_already_released_is_not_released_again(weekly, tmp_path, capsys):
+    github = FakeGitHub({"refs/tags/v0.9.11-beta.1": HEAD})
     argv = ["--quality", str(_verdict(tmp_path)), "--quality-sha", HEAD, "--go"]
     assert weekly.main(argv, github) == 0
     assert "released as v0.9.11-beta.1" in capsys.readouterr().out
@@ -114,32 +117,42 @@ def test_a_head_already_released_is_not_released_again(weekly, tmp_path, capsys)
     ("passed", "sha", "why"),
     [
         (False, HEAD, "did not pass"),
-        (True, OLD, "not on the head"),
-        (True, HEAD[:7], "too short"),
-        (True, "", "too short"),
+        (True, HEAD[:12], "not a full commit id"),
+        (True, "", "not a full commit id"),
     ],
 )
-def test_the_quality_check_must_pass_on_the_head_itself(weekly, tmp_path, capsys, passed, sha, why):
-    github = FakeGitHub({"refs/heads/next/0.9.11": HEAD, "refs/tags/v0.9.11-beta.1": OLD})
+def test_the_quality_check_must_pass_on_a_full_commit(weekly, tmp_path, capsys, passed, sha, why):
+    github = FakeGitHub({"refs/tags/v0.9.11-beta.1": OLD})
     argv = ["--quality", str(_verdict(tmp_path, passed)), "--quality-sha", sha, "--go"]
     assert weekly.main(argv, github) == 1
     assert why in capsys.readouterr().out
-    assert [call[:2] for call in github.calls] == [["git", "ls-remote"]]
+    assert github.calls == []
 
 
-def test_the_plan_changes_nothing_and_go_creates_the_branch_then_dispatches(
-    weekly, tmp_path, capsys
-):
-    refs = {"refs/heads/next/0.9.11": HEAD, "refs/tags/v0.9.11-beta.1": OLD}
-    argv = ["--quality", str(_verdict(tmp_path)), "--quality-sha", HEAD[:12]]
+@pytest.mark.parametrize(
+    ("status", "ok"), [("identical", True), ("behind", True), ("ahead", False), ("diverged", False)]
+)
+def test_the_checked_commit_must_be_on_the_next_branch(weekly, tmp_path, capsys, status, ok):
+    github = FakeGitHub({"refs/tags/v0.9.11-beta.1": OLD}, status)
+    argv = ["--quality", str(_verdict(tmp_path)), "--quality-sha", HEAD]
+    assert weekly.main(argv, github) == (0 if ok else 1)
+    compare = github.calls[1]
+    assert compare[:3] == ["gh", "api", f"repos/dreamference/ragon/compare/next/0.9.11...{HEAD}"]
+    assert ("PLAN" in capsys.readouterr().out) is ok
+
+
+def test_the_plan_changes_nothing_and_go_branches_the_checked_commit(weekly, tmp_path, capsys):
+    # The night's commit, although the branch has moved on since (status "behind").
+    refs = {"refs/tags/v0.9.11-beta.1": OLD}
+    argv = ["--quality", str(_verdict(tmp_path)), "--quality-sha", HEAD.upper()]
     plan = FakeGitHub(refs)
     assert weekly.main(argv, plan) == 0
     assert "PLAN v0.9.11-beta.2" in capsys.readouterr().out
-    assert len(plan.calls) == 1
+    assert len(plan.calls) == 2
 
     github = FakeGitHub(refs)
     assert weekly.main([*argv, "--go"], github) == 0
-    create, dispatch = github.calls[1:]
+    create, dispatch = github.calls[2:]
     assert create[:4] == ["gh", "api", "--method", "POST"]
     assert "ref=refs/heads/release/0.9.11-beta.2" in create and f"sha={HEAD}" in create
     assert dispatch[:4] == ["gh", "workflow", "run", "release.yml"]
