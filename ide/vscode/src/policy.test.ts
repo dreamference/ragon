@@ -24,6 +24,7 @@ interface Case {
   pending?: string[];
   pendingAfter?: string[];
   airgapped?: "off" | "on";
+  automations?: "off" | "on";
   repoCheckouts?: Record<string, boolean>;
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
@@ -78,6 +79,7 @@ describe("the extension's policy", () => {
       newScratchFolder: () => `SCRATCH/${++made}`,
       scratchFolderOf: (thread) => (thread.startsWith("ask-") || thread.startsWith("chat-") ? `ASK/${thread}` : null),
       airgappedOn: () => testCase.airgapped === "on",
+      automationsEnabled: () => (testCase.automations ?? "on") === "on",
       repoCheckout: (cwd) => testCase.repoCheckouts?.[cwd] ?? null,
       repoThreadCwd: (thread) => testCase.repoThreads?.[thread] ?? null,
       repoThreadFullAccess: (thread) => (testCase.repoFullAccess ?? []).includes(thread),
@@ -87,6 +89,7 @@ describe("the extension's policy", () => {
     };
     for (testCase of vectors.cases) {
       expect(["off", "on"], testCase.name).toContain(testCase.airgapped ?? "off");
+      expect(["off", "on"], testCase.name).toContain(testCase.automations ?? "on");
       const filter = waitingOn(testCase.pending ?? []);
       const answer = filter.fromPanel(testCase.message, stub);
       if (testCase.accept) {
