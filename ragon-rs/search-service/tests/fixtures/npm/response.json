@@ -1,0 +1,13 @@
+{
+  "objects": [
+    {
+      "package": {
+        "name": "typescript",
+        "description": "TypeScript is a language for application scale JavaScript development",
+        "links": {
+          "npm": "https://www.npmjs.com/package/typescript"
+        }
+      }
+    }
+  ]
+}
