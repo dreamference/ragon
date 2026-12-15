@@ -73,6 +73,11 @@ pub struct PortSpec {
     pub advertise: Option<String>,
 }
 
+/// Advertised keys whose port the record does not carry, so clients look for it at the fixed port
+/// (the forge's SSH, 2222 on every node, as the Linux forge's `SSH_PORT`): a setting that moves one
+/// is refused, never published wrong.
+pub const FIXED_PORT_KEYS: &[&str] = &["forge-ssh"];
+
 /// How the supervisor tells that a sidecar is up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Health {
@@ -415,6 +420,12 @@ impl Descriptor {
         let mut ports = self.ports.clone();
         for (name, port) in &choice.ports {
             match ports.iter_mut().find(|p| &p.name == name) {
+                Some(p) if p.port != *port && p.advertise.as_deref().is_some_and(|k| FIXED_PORT_KEYS.contains(&k)) => {
+                    return Err(format!(
+                        "{SETTINGS_FILE}: \"{}\".ports.\"{name}\" cannot move from {}: clients find it there, as the node record carries no port for it; remove the setting",
+                        self.id, p.port
+                    ));
+                }
                 Some(p) => p.port = *port,
                 None => return Err(format!("{SETTINGS_FILE}: {} has no port {name:?}", self.id)),
             }
@@ -622,6 +633,19 @@ pub struct Loaded {
 /// settings file, and makes the plans. Two descriptors with one id, or two sidecars on one port,
 /// refuse the later one by name.
 pub fn load(dir: &Path, settings_path: &Path, tier: Tier, folders: &Folders) -> Result<Loaded, String> {
+    load_with(dir, settings_path, tier, folders, |_, _| Vec::new())
+}
+
+/// [`load`], and the plans `extra` makes from the same policy and settings (the processes the
+/// launcher hands over, Night Shift among them; an id a descriptor already has is dropped), so the
+/// budget is checked on the complete list the fleet runs.
+pub fn load_with(
+    dir: &Path,
+    settings_path: &Path,
+    tier: Tier,
+    folders: &Folders,
+    extra: impl FnOnce(&Policy, &Settings) -> Vec<Plan>,
+) -> Result<Loaded, String> {
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     let policy = Policy::parse(&read(&dir.join(POLICY_FILE))?, POLICY_FILE)?;
     let settings = match std::fs::read_to_string(settings_path) {
@@ -658,6 +682,11 @@ pub fn load(dir: &Path, settings_path: &Path, tier: Tier, folders: &Folders) -> 
                 }
             }
             Err(e) => loaded.refused.push(e),
+        }
+    }
+    for plan in extra(&policy, &settings) {
+        if !loaded.plans.iter().any(|p| p.id == plan.id) {
+            loaded.plans.push(plan);
         }
     }
     fit_budget(&mut loaded, &policy, &settings, tier);
@@ -867,6 +896,35 @@ mod tests {
         assert_eq!(loaded.plans.len(), 12, "{:?}", loaded.refused);
         assert_eq!(loaded.refused.len(), 1);
         assert!(loaded.refused[0].starts_with("searxng: not started"), "{:?}", loaded.refused);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_handed_over_plan_counts_in_the_budget_with_the_effective_settings() {
+        let dir = std::env::temp_dir().join(format!("sidecar-budget-night-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(POLICY_FILE), POLICY).unwrap();
+        std::fs::write(dir.join("a-search.json"), SEARCH).unwrap();
+        let settings = std::env::temp_dir().join(format!("sidecar-budget-night-settings-{}.json", std::process::id()));
+        // Search's raise fits alone (6144 - 512 = 5632) but not with the night's default 512.
+        std::fs::write(&settings, r#"{"searxng": {"share_mb": 5700}}"#).unwrap();
+        let night = |policy: &Policy, settings: &Settings| {
+            let d = Descriptor::process("night", &["ragon".to_string(), "night".to_string()]).unwrap();
+            vec![d.plan(policy, settings, Tier::Small, &folders()).unwrap()]
+        };
+        let alone = load(&dir, &settings, Tier::Small, &folders()).unwrap();
+        assert_eq!((alone.plans[0].share_bytes, alone.refused.len()), (5700 << 20, 0));
+        let loaded = load_with(&dir, &settings, Tier::Small, &folders(), night).unwrap();
+        assert_eq!(loaded.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["searxng", "night"]);
+        assert_eq!(loaded.plans[0].share_bytes, 1024 << 20, "{:?}", loaded.refused);
+        assert!(shares_at_once(&loaded.plans) <= 6144 << 20);
+        assert!(loaded.refused[0].contains("share_mb of searxng not taken"), "{:?}", loaded.refused);
+        // The settings reach the handed plan too: its own share_mb is counted.
+        std::fs::write(&settings, r#"{"night": {"share_mb": 6000}}"#).unwrap();
+        let loaded = load_with(&dir, &settings, Tier::Small, &folders(), night).unwrap();
+        assert_eq!(loaded.plans.iter().find(|p| p.id == "night").unwrap().share_bytes, 512 << 20, "{:?}", loaded.refused);
+        let _ = std::fs::remove_file(&settings);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
