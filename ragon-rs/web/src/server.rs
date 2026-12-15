@@ -135,8 +135,9 @@ pub struct Server {
     /// The folder of the node's CA, set by `serve` when it serves TLS: `/ragon/v1/ca.pem` answers
     /// from it (a Windows node has no gate on port 8000 that would, node_tls.rs).
     node_ca_dir: std::sync::OnceLock<PathBuf>,
-    /// Set by `serve` under a node's supervisor: a sidecar that is down is asked for (node_sidecars.rs).
-    supervised: std::sync::atomic::AtomicBool,
+    /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
+    /// the sidecars' ports and states at each request (node_sidecars.rs).
+    node_dir: std::sync::OnceLock<PathBuf>,
 }
 
 impl Config {
@@ -195,14 +196,24 @@ impl Server {
             admin: crate::admin::Admin::new(),
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
-            supervised: std::sync::atomic::AtomicBool::new(false),
+            node_dir: std::sync::OnceLock::new(),
             config,
         }))
     }
 
-    /// Marks this server as a sidecar of a node's supervisor, which starts on-demand sidecars.
-    pub fn set_supervised(&self) {
-        self.supervised.store(true, Ordering::SeqCst);
+    /// Marks this server as a sidecar of the supervisor whose folder is `node_dir`: the sidecars'
+    /// ports and states are then read from its state file at each request.
+    pub fn set_supervised(&self, node_dir: PathBuf) {
+        let _ = self.node_dir.set(node_dir);
+    }
+
+    /// The forge's base URL now: on a supervised node from the supervisor's state file (empty when
+    /// the node has none), else the configured one.
+    pub fn forge_url(&self) -> Option<String> {
+        match self.node_dir.get() {
+            Some(dir) => Some(crate::node_sidecars::forge_url(dir)),
+            None => self.config.forge_url.clone(),
+        }
     }
 
     /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
@@ -825,7 +836,7 @@ async fn forge_proxy(State(server): State<Arc<Server>>, request: Request) -> Res
     if !git && !crate::forge::may_sign_in(&server.config.state_dir, server.owner_session(request.headers()), request.headers()) {
         return crate::forge::watch_only();
     }
-    server.forge.handle(server.config.forge_url.as_deref(), server.config.user_config.as_deref(), request).await
+    server.forge.handle(server.forge_url().as_deref(), server.config.user_config.as_deref(), request).await
 }
 
 async fn not_found() -> Response {
@@ -951,15 +962,21 @@ async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Resp
     if audio.is_empty() {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "the recording is empty" }));
     }
-    let mut result = sidecars::transcribe(&server.config.speech_addr, &audio, &media).await;
-    // On a supervised node voice may start on demand (a 64 GB node): ask for it once, then retry.
-    if matches!(result, Err(sidecars::SpeechError::Unavailable))
-        && server.supervised.load(Ordering::SeqCst)
-        && crate::node_sidecars::start_and_wait(&server.config.launch.ragon, "voice", &server.config.speech_addr, crate::node_sidecars::START_WAIT).await
-    {
-        result = sidecars::transcribe(&server.config.speech_addr, &audio, &media).await;
-    }
-    match result {
+    // On a supervised node voice is where the supervisor's state says, once it says running; it may
+    // start on demand (a 64 GB node). The recording stays here until then.
+    let speech_addr = match server.node_dir.get() {
+        Some(dir) => match crate::node_sidecars::running_addr(&server.config.launch.ragon, dir, "voice", crate::node_sidecars::START_WAIT).await {
+            Some(addr) => addr,
+            None => {
+                return json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({ "error": "Speech-to-text is not running on this node: `ragon server status` says why." }),
+                );
+            }
+        },
+        None => server.config.speech_addr.clone(),
+    };
+    match sidecars::transcribe(&speech_addr, &audio, &media).await {
         Ok(text) => json_response(StatusCode::OK, json!({ "text": text })),
         Err(sidecars::SpeechError::Unavailable) => json_response(
             StatusCode::SERVICE_UNAVAILABLE,

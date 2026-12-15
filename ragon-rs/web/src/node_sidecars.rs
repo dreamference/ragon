@@ -3,11 +3,13 @@
 //!
 //! On a Linux node `ragon web` reaches its sidecars on fixed loopback ports (sidecars.rs, forge.rs).
 //! On a node whose supervisor holds them, the supervisor passes `RAGON_NODE_DIR` to every sidecar
-//! and writes `<node dir>\node\sidecars-state.json` (I2: id, state, port, ports, ...); this server reads that file
-//! and nothing else, so a port changed in the settings is followed, and it serves the same routes as
-//! on Linux: `/api/transcribe` to `voice`, `/forge/` to `forge`, image files from `image-search`'s
-//! store. A sidecar that starts on demand (voice and images on a 64 GB node) is started with
-//! `ragon server sidecar start <id>` and waited for until its port answers.
+//! and writes `<node dir>\node\sidecars-state.json` (I2: id, state, port, ports, ...). This server
+//! reads that file at each request, never a copy taken at startup, so a port changed in the settings
+//! is followed, and it serves the same routes as on Linux: `/api/transcribe` to `voice`, `/forge/` to
+//! `forge`, image files from `image-search`'s store. A sidecar is ready when the supervisor says
+//! `running` (its health check passed), not when its port accepts: a port another program holds
+//! accepts too. One that starts on demand (voice and images on a 64 GB node) is asked for with
+//! `ragon server sidecar start <id>`, and nothing is sent to it until the state file says running.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -19,8 +21,10 @@ use serde_json::Value;
 pub const NODE_DIR_VAR: &str = "RAGON_NODE_DIR";
 /// The supervisor's state file, under the node dir (I2: its state folder `node`).
 pub const STATE_FILE: &str = "node/sidecars-state.json";
-/// How long an on-demand sidecar may take to answer after its start request.
+/// How long an on-demand sidecar may take to run after its start request.
 pub const START_WAIT: Duration = Duration::from_secs(90);
+/// How often the state file is read while a start is awaited.
+const POLL: Duration = Duration::from_millis(250);
 
 /// One sidecar as the supervisor reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +32,18 @@ pub struct Sidecar {
     pub id: String,
     pub port: u16,
     pub state: String,
+}
+
+impl Sidecar {
+    /// Whether the supervisor reports it up (I2's `state`: `running` or `stopped`).
+    pub fn running(&self) -> bool {
+        self.state == "running"
+    }
+
+    /// `127.0.0.1:<port>`.
+    pub fn addr(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
 }
 
 /// The node dir this server was started under, when a supervisor started it.
@@ -59,29 +75,22 @@ pub fn read(node_dir: &Path) -> Vec<Sidecar> {
     }
 }
 
-/// `127.0.0.1:<port>` of sidecar `id`, whatever its state: its port is known while it is stopped.
-pub fn addr(sidecars: &[Sidecar], id: &str) -> Option<String> {
-    sidecars.iter().find(|sidecar| sidecar.id == id).map(|sidecar| format!("127.0.0.1:{}", sidecar.port))
+/// Sidecar `id` as the supervisor reports it now.
+pub fn find(node_dir: &Path, id: &str) -> Option<Sidecar> {
+    read(node_dir).into_iter().find(|sidecar| sidecar.id == id)
 }
 
-/// What `serve` configures on a supervised node: the speech service's address, the forge's URL and
-/// the image store, from the state file, each falling back to the Linux default when the file does
-/// not name it.
-pub struct Routes {
-    pub speech_addr: String,
-    pub forge_url: Option<String>,
-    pub images_dir: Option<PathBuf>,
+/// The image service's store on a supervised node: I2's data folder `<node dir>\image-search\`,
+/// whose `images` folder is its Linux store's last folder. A fixed path, whether or not it runs.
+pub fn images_dir(node_dir: &Path) -> PathBuf {
+    node_dir.join("image-search").join("images")
 }
 
-pub fn routes(node_dir: &Path) -> Routes {
-    let sidecars = read(node_dir);
-    Routes {
-        speech_addr: addr(&sidecars, "voice").unwrap_or_else(|| crate::sidecars::SPEECH_ADDR.to_string()),
-        forge_url: addr(&sidecars, "forge").map(|addr| format!("http://{addr}")),
-        // I2: a sidecar's data lives in `<node dir>\<id>\`; the image service keeps its files in
-        // `images` there, as its Linux store's last folder.
-        images_dir: sidecars.iter().any(|sidecar| sidecar.id == "image-search").then(|| node_dir.join("image-search").join("images")),
-    }
+/// The forge's base URL on a supervised node, from the state file now. Empty when the node has
+/// no forge: forge.rs then refuses, and nothing goes to the Linux default port, which another
+/// program may hold here.
+pub fn forge_url(node_dir: &Path) -> String {
+    find(node_dir, "forge").map(|sidecar| format!("http://{}", sidecar.addr())).unwrap_or_default()
 }
 
 /// The command that asks the supervisor to start an on-demand sidecar (rel11-w-shared's D1).
@@ -89,8 +98,14 @@ pub fn start_command(ragon: &Path, id: &str) -> (PathBuf, Vec<String>) {
     (ragon.to_path_buf(), vec!["server".into(), "sidecar".into(), "start".into(), id.to_string()])
 }
 
-/// Asks for sidecar `id` and waits until `addr` accepts a connection, at most `wait`.
-pub async fn start_and_wait(ragon: &Path, id: &str, addr: &str, wait: Duration) -> bool {
+/// The address of sidecar `id` once the supervisor reports it running: at once when it already
+/// is; otherwise after asking for it and reading the state file until it says running, at most
+/// `wait`, and at the port the state names then. None when the request is refused or it does not
+/// run in time: the caller sends nothing.
+pub async fn running_addr(ragon: &Path, node_dir: &Path, id: &str, wait: Duration) -> Option<String> {
+    if let Some(sidecar) = find(node_dir, id).filter(Sidecar::running) {
+        return Some(sidecar.addr());
+    }
     let (program, args) = start_command(ragon, id);
     let asked = tokio::process::Command::new(program)
         .args(args)
@@ -101,16 +116,18 @@ pub async fn start_and_wait(ragon: &Path, id: &str, addr: &str, wait: Duration) 
         .await
         .is_ok_and(|status| status.success());
     if !asked {
-        return false;
+        return None;
     }
     let deadline = tokio::time::Instant::now() + wait;
-    while tokio::time::Instant::now() < deadline {
-        if tokio::net::TcpStream::connect(addr).await.is_ok() {
-            return true;
+    loop {
+        if let Some(sidecar) = find(node_dir, id).filter(Sidecar::running) {
+            return Some(sidecar.addr());
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(POLL).await;
     }
-    false
 }
 
 #[cfg(test)]
@@ -145,19 +162,16 @@ mod tests {
     }
 
     #[test]
-    fn the_routes_follow_the_state_file_and_fall_back_to_the_linux_ports() {
+    fn the_routes_follow_the_state_file_at_each_read() {
         let dir = scratch("routes");
-        let plain = routes(&dir);
-        assert_eq!((plain.speech_addr.as_str(), plain.forge_url, plain.images_dir), (crate::sidecars::SPEECH_ADDR, None, None));
-        std::fs::write(
-            dir.join(STATE_FILE),
-            r#"[{"id":"voice","port":8111,"state":"stopped"},{"id":"forge","port":3210,"state":"running"},{"id":"image-search","port":8768,"state":"running"}]"#,
-        )
-        .unwrap();
-        let moved = routes(&dir);
-        assert_eq!(moved.speech_addr, "127.0.0.1:8111", "a stopped on-demand sidecar still has its port");
-        assert_eq!(moved.forge_url.as_deref(), Some("http://127.0.0.1:3210"));
-        assert_eq!(moved.images_dir, Some(dir.join("image-search").join("images")));
+        assert_eq!(forge_url(&dir), "", "no state: no forge");
+        assert_eq!(images_dir(&dir), dir.join("image-search").join("images"));
+        let file = dir.join(STATE_FILE);
+        std::fs::write(&file, r#"[{"id":"forge","port":3210,"state":"running"},{"id":"image-search","port":8768,"state":"running"}]"#).unwrap();
+        assert_eq!(forge_url(&dir), "http://127.0.0.1:3210");
+        // A port moved in the settings is followed at the next read, without a restart.
+        std::fs::write(&file, r#"[{"id":"forge","port":3211,"state":"running"}]"#).unwrap();
+        assert_eq!(forge_url(&dir), "http://127.0.0.1:3211");
     }
 
     #[test]
@@ -170,25 +184,55 @@ mod tests {
         assert_eq!(node_dir_from(Some("C:/ProgramData/Ragon".into())), Some(PathBuf::from("C:/ProgramData/Ragon")));
     }
 
+    /// A fake `ragon` that exits with `code` and, when `then` is given, writes it as the state file.
+    #[cfg(unix)]
+    fn fake_ragon(dir: &Path, code: i32, then: Option<&str>) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = dir.join(format!("ragon-{code}-{}", then.map_or(0, str::len)));
+        let write = then.map(|state| format!("printf '%s' '{state}' > '{}'\n", dir.join(STATE_FILE).display())).unwrap_or_default();
+        std::fs::write(&fake, format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\necho \"$@\" >> '{}'\n{write}exit {code}\n", dir.join("asked").display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A script just written can fail to start (ETXTBSY) while another test thread forks with
+        // its file still open: run it until it starts, so the test's own call is never that one.
+        for _ in 0..100 {
+            match std::process::Command::new(&fake).arg("--probe").status() {
+                Err(err) if err.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(20)),
+                _ => break,
+            }
+        }
+        fake
+    }
+
     #[tokio::test]
-    async fn a_start_that_the_supervisor_refuses_or_that_never_answers_is_no_start() {
+    async fn a_running_sidecar_is_used_without_asking() {
+        let dir = scratch("running");
+        std::fs::write(dir.join(STATE_FILE), r#"[{"id":"voice","port":8111,"state":"running"}]"#).unwrap();
+        // No program at all: nothing is asked.
+        assert_eq!(running_addr(&dir.join("no-ragon"), &dir, "voice", Duration::from_secs(1)).await.as_deref(), Some("127.0.0.1:8111"));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_sidecar_is_used_only_once_the_supervisor_says_running() {
         let dir = scratch("start");
+        let file = dir.join(STATE_FILE);
+        std::fs::write(&file, r#"[{"id":"voice","port":8111,"state":"stopped"}]"#).unwrap();
         // A program that does not exist: the request fails at once.
-        assert!(!start_and_wait(&dir.join("no-ragon"), "voice", "127.0.0.1:9", Duration::from_secs(1)).await);
+        assert_eq!(running_addr(&dir.join("no-ragon"), &dir, "voice", Duration::from_secs(1)).await, None);
         #[cfg(unix)]
         {
-            // A supervisor that accepts, and a port that answers: started.
-            let fake = dir.join("ragon");
-            std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap().to_string();
-            assert!(start_and_wait(&fake, "voice", &addr, Duration::from_secs(5)).await);
-            drop(listener);
-            // Accepted but nothing listens within the wait (the discard port, which no test
-            // binds, rather than a freed ephemeral port another test may take): no start.
-            assert!(!start_and_wait(&fake, "voice", "127.0.0.1:9", Duration::from_millis(700)).await);
+            // Its port accepts (another program holds it), the supervisor takes the request, but
+            // the state stays stopped (the port is taken): never ready, nothing is sent.
+            let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = squatter.local_addr().unwrap().port();
+            std::fs::write(&file, format!(r#"[{{"id":"voice","port":{port},"state":"stopped","reason":"port taken"}}]"#)).unwrap();
+            let accepts = fake_ragon(&dir, 0, None);
+            assert_eq!(running_addr(&accepts, &dir, "voice", Duration::from_millis(700)).await, None);
+            assert_eq!(std::fs::read_to_string(dir.join("asked")).unwrap(), "server sidecar start voice\n");
+            // The supervisor refuses: none.
+            assert_eq!(running_addr(&fake_ragon(&dir, 1, None), &dir, "voice", Duration::from_secs(1)).await, None);
+            // It runs, at the port the state names then (moved by the settings): that address.
+            let starts = fake_ragon(&dir, 0, Some(r#"[{"id":"voice","port":8112,"state":"running"}]"#));
+            assert_eq!(running_addr(&starts, &dir, "voice", Duration::from_secs(5)).await.as_deref(), Some("127.0.0.1:8112"));
         }
     }
 }

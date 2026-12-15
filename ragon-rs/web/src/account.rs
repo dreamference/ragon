@@ -78,6 +78,9 @@ fn failure(status: StatusCode, message: &str) -> Response {
 
 /// Passes `/oauth/token`, `/oauth/revoke` and `/ragon/v1/*` to the accounts service.
 pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
+    if server.config.accounts_url.as_deref() == Some(crate::web_login::ACCOUNTS_OFF) {
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "authentication server unreachable");
+    }
     let Some(authority) = upstream(server.config.accounts_url.as_deref()) else {
         return failure(StatusCode::SERVICE_UNAVAILABLE, "The accounts service address is not a plain http URL.");
     };
