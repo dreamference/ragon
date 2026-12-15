@@ -123,12 +123,15 @@ def test_no_path_leaves_the_machine_path_alone_for_the_node_too() -> None:
 
 def test_the_node_web_home_is_closed_before_its_advert_is_written() -> None:
     """The web home holds the node's keys: closed like the night folders, then written."""
-    web = re.search(r"function Get-NodeWebCommands\(.*?\n}\n", INSTALL, re.S)
+    web = re.search(r"function Get-NodeWebCommand\(.*?\n}\n", INSTALL, re.S)
     assert web is not None
     body = web.group(0)
     assert '"/inheritance:r"' in body and "S-1-5-18:(OI)(CI)(F)" in body and "S-1-5-32-544:(OI)(CI)(F)" in body
     assert "RagonJob" not in body and "Sandbox" not in body
-    closed = INSTALL.index("foreach ($Command in (Get-NodeWebCommands $Paths $NodeServiceAccount))")
+    # One command, assigned (a foreach over it would run icacls once per argument).
+    assert "foreach ($Command in (Get-NodeWebCommand" not in INSTALL
+    assert "$Command = Get-NodeWebCommand $Paths $Service" in INSTALL
+    closed = INSTALL.index("Close-NodeWebHome $Paths $Tools $NodeServiceAccount")
     assert closed < INSTALL.index("Set-NodeWeb $Paths $Web | Out-Null") < INSTALL.index('Invoke-NodeNative $Tools.Sc @("start", $NodeServiceName)')
 
 
