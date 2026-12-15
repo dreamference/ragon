@@ -320,27 +320,35 @@ pub fn write_primary(dir: &Path, gate: &str, node: &str, ca_pem: Option<&[u8]>) 
 
 /// The node's service key: `RAGON_API_KEY`, else `~/.config/dreamference/service-key`.
 pub fn service_key(home: &Path) -> Option<String> {
-    service_key_in(home, home)
-}
-
-/// The node's service key, searching the bridge's folder, its parent node folder (`ProgramData\Ragon`),
-/// and the user's home folder.
-pub fn service_key_in(dir: &Path, home: &Path) -> Option<String> {
     if let Ok(key) = std::env::var("RAGON_API_KEY") {
         let key = key.trim().to_string();
         if !key.is_empty() {
             return Some(key);
         }
     }
-    let mut candidates = vec![
-        dir.join("secrets/service-key"),
-        dir.join("service-key"),
-    ];
-    if let Some(parent) = dir.parent() {
-        candidates.push(parent.join("secrets/service-key"));
-        candidates.push(parent.join("service-key"));
+    let raw = std::fs::read_to_string(home.join(".config/dreamference/service-key")).ok()?;
+    let key = raw.trim().to_string();
+    (!key.is_empty()).then_some(key)
+}
+
+/// The node's service key for an explicitly supervised sidecar: checks `RAGON_API_KEY`, then the
+/// explicit `node_roots` (`<node_dir>/secrets/service-key`, `<node_dir>/service-key`) and the
+/// sidecar's own private `dir`, before falling back to `home/.config/dreamference/service-key`.
+/// Never inspects `dir.parent()` or `home.parent()`.
+pub fn supervised_service_key(dir: &Path, node_roots: &[PathBuf], home: &Path) -> Option<String> {
+    if let Ok(key) = std::env::var("RAGON_API_KEY") {
+        let key = key.trim().to_string();
+        if !key.is_empty() {
+            return Some(key);
+        }
     }
-    candidates.push(home.join("secrets/service-key"));
+    let mut candidates = Vec::new();
+    for root in node_roots {
+        candidates.push(root.join("secrets/service-key"));
+        candidates.push(root.join("service-key"));
+    }
+    candidates.push(dir.join("secrets/service-key"));
+    candidates.push(dir.join("service-key"));
     candidates.push(home.join(".config/dreamference/service-key"));
     for path in candidates {
         if let Ok(raw) = std::fs::read_to_string(path) {
@@ -356,10 +364,19 @@ pub fn service_key_in(dir: &Path, home: &Path) -> Option<String> {
 impl Primary {
     /// Reads `primary.json` and the service key; `None` while the machine was never paired from.
     pub fn load(dir: &Path, home: &Path) -> Option<Primary> {
+        Self::load_with_key(dir, service_key(home).unwrap_or_default())
+    }
+
+    /// Reads `primary.json` and the service key for an explicitly supervised bridge sidecar.
+    pub fn load_supervised(dir: &Path, node_roots: &[PathBuf], home: &Path) -> Option<Primary> {
+        Self::load_with_key(dir, supervised_service_key(dir, node_roots, home).unwrap_or_default())
+    }
+
+    fn load_with_key(dir: &Path, service_key: String) -> Option<Primary> {
         let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("primary.json")).ok()?).ok()?;
         let gate = value.get("gate")?.as_str()?.trim_end_matches('/').to_string();
         let node = value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string();
-        Some(Primary { gate, node, service_key: service_key_in(dir, home).unwrap_or_default(), ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok() })
+        Some(Primary { gate, node, service_key, ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok() })
     }
 
     fn client(&self) -> Result<reqwest::Client, Refused> {
@@ -460,6 +477,35 @@ impl Primary {
 /// [`Refused`], or `Unreachable` when the binding could not be saved.
 pub async fn pair(dir: &Path, home: &Path, kind: &str, code: &str, identity: &str, chat: &str) -> Result<(Redeemed, String), Refused> {
     let primary = Primary::load(dir, home).ok_or(Refused::Unreachable)?;
+    redeem_and_store(dir, &primary, kind, code, identity, chat).await
+}
+
+/// [`pair`] for an explicitly supervised bridge sidecar, resolving the machine service key from
+/// `node_roots` (`<node_dir>/secrets/service-key`) before `home/.config/dreamference/service-key`.
+///
+/// # Errors
+/// [`Refused`], or `Unreachable` when the binding could not be saved.
+pub async fn pair_supervised(
+    dir: &Path,
+    node_roots: &[PathBuf],
+    home: &Path,
+    kind: &str,
+    code: &str,
+    identity: &str,
+    chat: &str,
+) -> Result<(Redeemed, String), Refused> {
+    let primary = Primary::load_supervised(dir, node_roots, home).ok_or(Refused::Unreachable)?;
+    redeem_and_store(dir, &primary, kind, code, identity, chat).await
+}
+
+async fn redeem_and_store(
+    dir: &Path,
+    primary: &Primary,
+    kind: &str,
+    code: &str,
+    identity: &str,
+    chat: &str,
+) -> Result<(Redeemed, String), Refused> {
     let redeemed = primary.redeem(code, kind, identity).await?;
     let mut bindings = Bindings::load(dir);
     bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
@@ -531,5 +577,84 @@ mod tests {
     fn the_instruction_names_the_command_and_the_confirmation_the_account() {
         assert!(instruction("matrix").contains("ragon pair matrix"));
         assert_eq!(whoami("ada", "dgx-1"), "Paired to ada on dgx-1");
+    }
+
+    #[tokio::test]
+    async fn service_key_ignores_unrelated_parent_files_and_scopes_node_secrets_to_supervised_calls() {
+        let scratch = dir();
+        let users_root = scratch.join("users");
+        let home = users_root.join("ada");
+        let chat_dir = home.join(".ragon/chat");
+        let program_data = scratch.join("ProgramData");
+        let node_dir = program_data.join("Ragon");
+        let bridge_dir = node_dir.join("bridge-telegram");
+        std::fs::create_dir_all(&chat_dir).unwrap();
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+
+        // Decoy keys in parent and sibling folders must never override `~/.config/dreamference/service-key`.
+        std::fs::create_dir_all(users_root.join("secrets")).unwrap();
+        std::fs::write(users_root.join("service-key"), "sk-wrong-users-parent\n").unwrap();
+        std::fs::write(users_root.join("secrets/service-key"), "sk-wrong-users-secret\n").unwrap();
+        std::fs::write(home.join("service-key"), "sk-wrong-home-root\n").unwrap();
+        std::fs::create_dir_all(home.join("secrets")).unwrap();
+        std::fs::write(home.join("secrets/service-key"), "sk-wrong-home-secrets\n").unwrap();
+        std::fs::write(home.join(".ragon/service-key"), "sk-wrong-ragon-parent\n").unwrap();
+        std::fs::write(program_data.join("service-key"), "sk-wrong-pd-parent\n").unwrap();
+        std::fs::write(home.join(".config/dreamference/service-key"), "sk-user-valid\n").unwrap();
+
+        assert_eq!(service_key(&home).as_deref(), Some("sk-user-valid"));
+        write_primary(&chat_dir, "http://127.0.0.1:9", "node-a", None).unwrap();
+        assert_eq!(Primary::load(&chat_dir, &home).unwrap().service_key, "sk-user-valid");
+
+        // Machine secret in `ProgramData\Ragon\secrets\service-key` is used only by supervised calls,
+        // while ordinary `service_key` and `Primary::load` keep the user's configured precedence.
+        std::fs::create_dir_all(node_dir.join("secrets")).unwrap();
+        std::fs::write(node_dir.join("secrets/service-key"), "sk-node-machine\n").unwrap();
+        assert_eq!(service_key(&home).as_deref(), Some("sk-user-valid"));
+        assert_eq!(Primary::load(&chat_dir, &home).unwrap().service_key, "sk-user-valid");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gate = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen_auth = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let auth_for_srv = seen_auth.clone();
+        let srv = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/ragon/v1/bindings/redeem",
+                axum::routing::post(move |headers: axum::http::HeaderMap| {
+                    let seen = auth_for_srv.clone();
+                    async move {
+                        let auth = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        seen.lock().unwrap().push(auth);
+                        axum::Json(json!({ "username": "ada", "key": "sk-bound-tg" }))
+                    }
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        write_primary(&bridge_dir, &gate, "win-node", None).unwrap();
+        let (redeemed, line) = pair_supervised(
+            &bridge_dir,
+            std::slice::from_ref(&node_dir),
+            &home,
+            "telegram",
+            "BCD234",
+            "777",
+            "telegram:777",
+        )
+        .await
+        .unwrap();
+        assert_eq!(redeemed.username, "ada");
+        assert_eq!(line, "Paired to ada on win-node");
+        assert_eq!(*seen_auth.lock().unwrap(), vec!["Bearer sk-node-machine".to_string()]);
+        assert_eq!(Bindings::load(&bridge_dir).for_chat("telegram:777").unwrap().key, "sk-bound-tg");
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }
