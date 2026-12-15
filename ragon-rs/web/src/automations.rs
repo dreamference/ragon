@@ -1241,12 +1241,12 @@ fn validate_bridge_create_body(body: &[u8]) -> Result<(), ApiResponse> {
     if map.get("kind").is_some_and(|k| k.as_str() != Some("cron")) {
         return Err(api_error(403, "a phone creates scheduled (cron) automations only"));
     }
-    // AU-1: the placement is asked, never defaulted. A phone's answer is `node` and only that (it
-    // cannot choose where an unattended run goes); any other sidecar field stays forbidden.
+    // AU-1: the placement is asked, never defaulted. The phone sends the owner's answer, `node` or
+    // `computer`, and nothing else in the sidecar (it cannot name a machine or any other setting).
     match map.get("sidecar") {
-        None => Err(api_error(400, "say where the automation runs: sidecar {\"placement\":\"node\"}")),
-        Some(sidecar) if *sidecar == json!({ "placement": "node" }) => Ok(()),
-        Some(_) => Err(api_error(403, "a phone may only place an automation on the node")),
+        None => Err(api_error(400, "say where the automation runs: sidecar {\"placement\":\"node\"} or {\"placement\":\"computer\"}")),
+        Some(sidecar) if *sidecar == json!({ "placement": "node" }) || *sidecar == json!({ "placement": "computer" }) => Ok(()),
+        Some(_) => Err(api_error(403, "a phone may only answer the placement: node or computer")),
     }
 }
 
@@ -1835,7 +1835,7 @@ mod phone_write_tests {
     }
 
     #[test]
-    fn a_phone_create_must_carry_the_explicit_node_placement_and_nothing_else_in_the_sidecar() {
+    fn a_phone_create_must_carry_the_owners_node_or_computer_answer_and_nothing_else_in_the_sidecar() {
         let owner = yes("7", "7");
         let body = |sidecar: Option<Value>| {
             let mut body = json!({ "kind": "cron", "name": "n", "prompt": "p", "status": "ACTIVE", "rrule": "FREQ=DAILY", "cwds": [] });
@@ -1847,7 +1847,8 @@ mod phone_write_tests {
         // AU-1: no silent default: a create that does not answer the placement question is refused.
         assert_eq!(allowed(&owner, "POST", "/api/automations", body(None)), Err(400));
         assert_eq!(allowed(&owner, "POST", "/api/automations", body(Some(json!({ "placement": "node" })))), Ok(()));
-        for sidecar in [json!({ "placement": "computer" }), json!({ "placement": "node", "node": "m" }), json!({ "node": "m" }), json!("node")] {
+        assert_eq!(allowed(&owner, "POST", "/api/automations", body(Some(json!({ "placement": "computer" })))), Ok(()));
+        for sidecar in [json!({ "placement": "cloud" }), json!({ "placement": "node", "node": "m" }), json!({ "node": "m" }), json!("node")] {
             assert_eq!(allowed(&owner, "POST", "/api/automations", body(Some(sidecar.clone()))), Err(403), "{sidecar}");
         }
     }

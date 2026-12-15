@@ -1549,7 +1549,7 @@ async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
 #[tokio::test]
 async fn a_phone_create_or_delete_is_asked_first_and_sent_with_the_yes_only_after_it() {
     let mut rig = rig("auto-writes", default_script(), false, |_| {});
-    rig.inbound.send(text(CHAT, "/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app")).unwrap();
+    rig.inbound.send(text(CHAT, "/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | node | /w/app")).unwrap();
     let (id, options, question) = loop {
         if let Outbound::Approval { id, options, text, .. } = next(&mut rig.telegram).await {
             break (id, options, text);
@@ -1583,6 +1583,29 @@ async fn a_phone_create_or_delete_is_asked_first_and_sent_with_the_yes_only_afte
     assert_eq!(rig.log.params("web_request").len(), 1, "a NO sends nothing");
 }
 
+#[tokio::test]
+async fn a_phone_create_asks_where_it_runs_and_sends_the_owners_answer() {
+    let mut rig = rig("auto-placement", default_script(), false, |_| {});
+    // No default: a create that names no placement is answered with the question and asks nothing.
+    rig.inbound.send(text(CHAT, "/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build")).unwrap();
+    let asked = notice_containing(&mut rig.telegram, "your own computer").await;
+    assert!(asked.contains("node") && asked.contains("computer"), "{asked}");
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    // The owner answers `computer`: the question says so and the wire carries it.
+    rig.inbound.send(text(CHAT, "/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | computer | /w/app")).unwrap();
+    let (id, question) = loop {
+        if let Outbound::Approval { id, text, .. } = next(&mut rig.telegram).await {
+            break (id, text);
+        }
+    };
+    assert!(question.contains("Runs on: your own computer"), "{question}");
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Created Morning.").await, "Created Morning.");
+    let sent = rig.log.params("web_request");
+    assert_eq!(sent[0]["body"]["sidecar"], json!({ "placement": "computer" }));
+}
+
 async fn tool_call(rig: &mut Rig, id: i64, arguments: Value) {
     rig.events.send(json!({ "id": id, "method": "item/tool/call", "params": { "threadId": "th1", "tool": "automation_update", "arguments": arguments } })).unwrap();
 }
@@ -1595,7 +1618,7 @@ async fn a_phone_thread_is_offered_the_automation_tool_and_its_writes_wait_for_t
     assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat", "windowTools": ["automation_update"] }));
 
     // A create is asked first, in full; nothing is sent and the model is not answered yet.
-    tool_call(&mut rig, 71, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "cwds": ["/w/app"] })).await;
+    tool_call(&mut rig, 71, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "placement": "node", "cwds": ["/w/app"] })).await;
     let (id, question) = loop {
         if let Outbound::Approval { id, text, .. } = next(&mut rig.telegram).await {
             break (id, text);

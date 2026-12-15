@@ -942,13 +942,19 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         call_router(&primary, phone_create("sk-ragon-bk1", true, phone_body("phone-yes"))).await;
     assert_eq!(created, StatusCode::CREATED, "{made}");
     assert_eq!(made["automation"]["sidecar"]["placement"], "node", "{made}");
+    // The owner's other answer, `computer`, is stored as given.
+    let mut on_computer = phone_body("phone-computer");
+    on_computer["sidecar"] = json!({ "placement": "computer" });
+    let (created, _, made) = call_router(&primary, phone_create("sk-ragon-bk1", true, on_computer)).await;
+    assert_eq!(created, StatusCode::CREATED, "{made}");
+    assert_eq!(made["automation"]["sidecar"]["placement"], "computer", "{made}");
     // A confirmed create that does not answer the placement question is refused, not defaulted.
     assert_eq!(
         call_router(&primary, phone_create("sk-ragon-bk1", true, unplaced("phone-unplaced"))).await.0,
         StatusCode::BAD_REQUEST
     );
     // Any other sidecar (another placement, an extra field) is refused, YES or not.
-    for sidecar in [json!({ "placement": "computer" }), json!({ "placement": "node", "node": "other" })] {
+    for sidecar in [json!({ "placement": "cloud" }), json!({ "placement": "node", "node": "other" })] {
         let mut with_sidecar = phone_body("phone-sidecar");
         with_sidecar["sidecar"] = sidecar;
         assert_eq!(
@@ -979,7 +985,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         .as_array()
         .map(|a| a.iter().filter_map(|v| v["id"].as_str().map(String::from)).collect())
         .unwrap_or_default();
-    assert!(ids.contains(&"phone-yes".to_string()), "{listed}");
+    assert!(ids.contains(&"phone-yes".to_string()) && ids.contains(&"phone-computer".to_string()), "{listed}");
     for refused in ["phone-no", "phone-unplaced", "phone-sidecar", "phone-unbound", "owner-bare"] {
         assert!(!ids.contains(&refused.to_string()), "{refused} was stored: {listed}");
     }
@@ -988,6 +994,15 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         call_router(
             &primary,
             authed_req("DELETE", "/api/automations/phone-yes", &ctl_cookie, None)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req("DELETE", "/api/automations/phone-computer", &ctl_cookie, None)
         )
         .await
         .0,

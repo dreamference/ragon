@@ -164,7 +164,7 @@ pub const HELP: &str = "Ragon, from your phone. Each conversation is an Ask thre
 /use <n> — continue thread n from /threads\n\
 /status — what Ragon is doing\n\
 /night add <task> — queue a task for Night Shift tonight, with this thread's last exchange; /night status — the queue\n\
-/auto list — scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>], /auto edit <id> name|schedule|prompt|dir <text>, /auto delete <id> (each asks YES/NO first)\n\
+/auto list — scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> | node or computer [| <dir>], /auto edit <id> name|schedule|prompt|dir <text>, /auto delete <id> (each asks YES/NO first)\n\
 /push — push this chat's repository branch to the forge, after you confirm\n\
 /merge — merge its branch into the default branch, after you confirm\n\
 /whoami — the account this chat is paired to; /sessions — chats paired to it\n\
@@ -411,7 +411,10 @@ pub fn night_status_text(value: &Value) -> String {
 }
 
 /// Help line when `/auto` is given without a valid subcommand (AUTOMATIONS §3.3).
-pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>]; /auto edit <id> name|schedule|prompt|dir <text>; /auto delete <id>.";
+/// The question a create must answer before it is confirmed (AU-1: asked, never defaulted).
+pub const AUTO_PLACEMENT_ASK: &str = "Where should it run: on the node, or on your own computer (only while that is awake)? Send it again with node or computer.";
+
+pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> | node or computer [| <dir>]; /auto edit <id> name|schedule|prompt|dir <text>; /auto delete <id>.";
 /// Longest prompt a phone may write: the whole text is shown in the question the owner answers.
 pub const AUTO_PHONE_PROMPT_CHARS: usize = 1_500;
 /// Cap on an automation report's text (AUTOMATIONS §4.7).
@@ -426,7 +429,7 @@ pub enum AutoOp {
     Resume(String),
     Run(String),
     /// Create, edit and delete (AUTOMATIONS §3.3): the bridge asks YES/NO before it sends any.
-    Add { name: String, rrule: String, prompt: String, dir: Option<String> },
+    Add { name: String, rrule: String, prompt: String, placement: String, dir: Option<String> },
     Edit { id: String, field: String, value: String },
     Delete(String),
 }
@@ -474,9 +477,9 @@ pub fn parse_auto_op(rest: &str) -> Result<AutoOp, &'static str> {
     }
 }
 
-/// `<name> | <RRULE> | <prompt> [| <dir>]`.
+/// `<name> | <RRULE> | <prompt> | node or computer [| <dir>]`: the placement is asked, never defaulted (AU-1).
 fn parse_auto_add(rest: &str) -> Result<AutoOp, &'static str> {
-    let parts: Vec<&str> = rest.splitn(4, '|').map(str::trim).collect();
+    let parts: Vec<&str> = rest.splitn(5, '|').map(str::trim).collect();
     let [name, rrule, prompt, ..] = parts.as_slice() else { return Err(AUTO_USAGE) };
     if name.is_empty() || name.chars().count() > 80 || prompt.is_empty() || !rrule.to_ascii_uppercase().contains("FREQ=") {
         return Err(AUTO_USAGE);
@@ -484,8 +487,12 @@ fn parse_auto_add(rest: &str) -> Result<AutoOp, &'static str> {
     if prompt.chars().count() > AUTO_PHONE_PROMPT_CHARS {
         return Err("That prompt is too long for the phone; create it in Work.");
     }
-    let dir = parts.get(3).copied().filter(|d| !d.is_empty()).map(str::to_string);
-    Ok(AutoOp::Add { name: (*name).to_string(), rrule: (*rrule).to_string(), prompt: (*prompt).to_string(), dir })
+    let placement = match parts.get(3).map(|p| p.to_ascii_lowercase()).as_deref() {
+        Some(word @ ("node" | "computer")) => word.to_string(),
+        _ => return Err(AUTO_PLACEMENT_ASK),
+    };
+    let dir = parts.get(4).copied().filter(|d| !d.is_empty()).map(str::to_string);
+    Ok(AutoOp::Add { name: (*name).to_string(), rrule: (*rrule).to_string(), prompt: (*prompt).to_string(), placement, dir })
 }
 
 /// The dynamic tool a phone thread is offered (AUTOMATIONS §5): the name `ragon web`'s policy
@@ -514,7 +521,7 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
     let mode = object.get("mode").and_then(Value::as_str).ok_or_else(|| "mode must be view, create, update or delete.".to_string())?;
     let allowed: &[&str] = match mode {
         "view" | "delete" => &["mode", "id"],
-        "create" => &["mode", "kind", "name", "rrule", "prompt", "cwds"],
+        "create" => &["mode", "kind", "name", "rrule", "prompt", "placement", "cwds"],
         "update" => &["mode", "id", "name", "rrule", "prompt", "status", "cwds"],
         _ => return Err("mode must be view, create, update or delete.".to_string()),
     };
@@ -571,6 +578,10 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
                 name: name(text("name")?.unwrap_or_default())?,
                 rrule: rrule(text("rrule")?.unwrap_or_default())?,
                 prompt: prompt(text("prompt")?.unwrap_or_default())?,
+                placement: match text("placement")?.map(str::to_ascii_lowercase).as_deref() {
+                    Some(word @ ("node" | "computer")) => word.to_string(),
+                    _ => return Err(AUTO_PLACEMENT_ASK.to_string()),
+                },
                 dir: cwds()?,
             }))
         }
@@ -612,10 +623,10 @@ pub fn tool_result(success: bool, text: &str) -> Value {
 /// prompt, never a cut preview (AUTOMATIONS §5). `None` for the ops that need no question.
 pub fn auto_write_request(op: &AutoOp) -> Option<(&'static str, String, Option<Value>, String)> {
     match op {
-        AutoOp::Add { name, rrule, prompt, dir } => {
+        AutoOp::Add { name, rrule, prompt, placement, dir } => {
             let cwds: Vec<&str> = dir.iter().map(String::as_str).collect();
-            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nRuns on: the node\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"));
-            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds, "sidecar": { "placement": "node" } })), text))
+            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nRuns on: {}\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"), if placement == "computer" { "your own computer (only while it is awake)" } else { "the node" });
+            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds, "sidecar": { "placement": placement } })), text))
         }
         AutoOp::Edit { id, field, value } => {
             let body = if field == "cwds" { json!({ "cwds": [value] }) } else { json!({ field.as_str(): value }) };
@@ -3524,9 +3535,10 @@ mod tests {
         assert_eq!(parse_auto_op("delete"), Err(AUTO_USAGE));
         assert_eq!(parse_auto_op("remove daily-1"), Err(AUTO_USAGE));
         assert_eq!(
-            parse_auto_op("add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app"),
-            Ok(AutoOp::Add { name: "Morning".into(), rrule: "FREQ=DAILY;BYHOUR=9".into(), prompt: "check the build".into(), dir: Some("/w/app".into()) })
+            parse_auto_op("add Morning | FREQ=DAILY;BYHOUR=9 | check the build | node | /w/app"),
+            Ok(AutoOp::Add { name: "Morning".into(), rrule: "FREQ=DAILY;BYHOUR=9".into(), prompt: "check the build".into(), placement: "node".into(), dir: Some("/w/app".into()) })
         );
+        assert_eq!(parse_auto_op("add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app"), Err(AUTO_PLACEMENT_ASK));
         assert_eq!(parse_auto_op("add Morning | daily | x"), Err(AUTO_USAGE));
         assert_eq!(parse_auto_op("add Morning | FREQ=DAILY"), Err(AUTO_USAGE));
         assert_eq!(
@@ -3536,7 +3548,7 @@ mod tests {
         assert_eq!(parse_auto_op("edit daily-1 model gpt"), Err(AUTO_USAGE));
         assert_eq!(parse_auto_op("edit daily-1 prompt"), Err(AUTO_USAGE));
         assert_eq!(parse_auto_op("edit ../x name y"), Err("Invalid automation id."));
-        let (method, path, body, text) = auto_write_request(&parse_auto_op("add Morning | FREQ=DAILY | check | /w/app").unwrap()).unwrap();
+        let (method, path, body, text) = auto_write_request(&parse_auto_op("add Morning | FREQ=DAILY | check | node | /w/app").unwrap()).unwrap();
         assert_eq!((method, path.as_str()), ("POST", "/api/automations"));
         let body = body.unwrap();
         assert_eq!(body["kind"], "cron");

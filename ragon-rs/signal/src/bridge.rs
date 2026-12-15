@@ -65,7 +65,10 @@ pub fn night_status_text(value: &Value) -> String {
 }
 
 /// Help line when `/auto` is given without a valid subcommand (AUTOMATIONS §3.3).
-pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>]; /auto edit <id> name|schedule|prompt|dir <text>; /auto delete <id>.";
+/// The question a create must answer before it is confirmed (AU-1: asked, never defaulted).
+pub const AUTO_PLACEMENT_ASK: &str = "Where should it run: on the node, or on your own computer (only while that is awake)? Send it again with node or computer.";
+
+pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> | node or computer [| <dir>]; /auto edit <id> name|schedule|prompt|dir <text>; /auto delete <id>.";
 /// Longest prompt a phone may write: the whole text is shown in the question the owner answers.
 pub const AUTO_PHONE_PROMPT_CHARS: usize = 1_500;
 /// Cap on an automation report's text (AUTOMATIONS §4.7).
@@ -80,7 +83,7 @@ pub enum AutoOp {
     Resume(String),
     Run(String),
     /// Create, edit and delete (AUTOMATIONS §3.3): the bridge asks YES/NO before it sends any.
-    Add { name: String, rrule: String, prompt: String, dir: Option<String> },
+    Add { name: String, rrule: String, prompt: String, placement: String, dir: Option<String> },
     Edit { id: String, field: String, value: String },
     Delete(String),
 }
@@ -128,9 +131,9 @@ pub fn parse_auto_op(rest: &str) -> Result<AutoOp, &'static str> {
     }
 }
 
-/// `<name> | <RRULE> | <prompt> [| <dir>]`.
+/// `<name> | <RRULE> | <prompt> | node or computer [| <dir>]`: the placement is asked, never defaulted (AU-1).
 fn parse_auto_add(rest: &str) -> Result<AutoOp, &'static str> {
-    let parts: Vec<&str> = rest.splitn(4, '|').map(str::trim).collect();
+    let parts: Vec<&str> = rest.splitn(5, '|').map(str::trim).collect();
     let [name, rrule, prompt, ..] = parts.as_slice() else { return Err(AUTO_USAGE) };
     if name.is_empty() || name.chars().count() > 80 || prompt.is_empty() || !rrule.to_ascii_uppercase().contains("FREQ=") {
         return Err(AUTO_USAGE);
@@ -138,8 +141,12 @@ fn parse_auto_add(rest: &str) -> Result<AutoOp, &'static str> {
     if prompt.chars().count() > AUTO_PHONE_PROMPT_CHARS {
         return Err("That prompt is too long for the phone; create it in Work.");
     }
-    let dir = parts.get(3).copied().filter(|d| !d.is_empty()).map(str::to_string);
-    Ok(AutoOp::Add { name: (*name).to_string(), rrule: (*rrule).to_string(), prompt: (*prompt).to_string(), dir })
+    let placement = match parts.get(3).map(|p| p.to_ascii_lowercase()).as_deref() {
+        Some(word @ ("node" | "computer")) => word.to_string(),
+        _ => return Err(AUTO_PLACEMENT_ASK),
+    };
+    let dir = parts.get(4).copied().filter(|d| !d.is_empty()).map(str::to_string);
+    Ok(AutoOp::Add { name: (*name).to_string(), rrule: (*rrule).to_string(), prompt: (*prompt).to_string(), placement, dir })
 }
 
 /// The dynamic tool a phone thread is offered (AUTOMATIONS §5): the name `ragon web`'s policy
@@ -168,7 +175,7 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
     let mode = object.get("mode").and_then(Value::as_str).ok_or_else(|| "mode must be view, create, update or delete.".to_string())?;
     let allowed: &[&str] = match mode {
         "view" | "delete" => &["mode", "id"],
-        "create" => &["mode", "kind", "name", "rrule", "prompt", "cwds"],
+        "create" => &["mode", "kind", "name", "rrule", "prompt", "placement", "cwds"],
         "update" => &["mode", "id", "name", "rrule", "prompt", "status", "cwds"],
         _ => return Err("mode must be view, create, update or delete.".to_string()),
     };
@@ -225,6 +232,10 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
                 name: name(text("name")?.unwrap_or_default())?,
                 rrule: rrule(text("rrule")?.unwrap_or_default())?,
                 prompt: prompt(text("prompt")?.unwrap_or_default())?,
+                placement: match text("placement")?.map(str::to_ascii_lowercase).as_deref() {
+                    Some(word @ ("node" | "computer")) => word.to_string(),
+                    _ => return Err(AUTO_PLACEMENT_ASK.to_string()),
+                },
                 dir: cwds()?,
             }))
         }
@@ -266,10 +277,10 @@ pub fn tool_result(success: bool, text: &str) -> Value {
 /// prompt, never a cut preview (AUTOMATIONS §5). `None` for the ops that need no question.
 pub fn auto_write_request(op: &AutoOp) -> Option<(&'static str, String, Option<Value>, String)> {
     match op {
-        AutoOp::Add { name, rrule, prompt, dir } => {
+        AutoOp::Add { name, rrule, prompt, placement, dir } => {
             let cwds: Vec<&str> = dir.iter().map(String::as_str).collect();
-            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nRuns on: the node\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"));
-            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds, "sidecar": { "placement": "node" } })), text))
+            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nRuns on: {}\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"), if placement == "computer" { "your own computer (only while it is awake)" } else { "the node" });
+            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds, "sidecar": { "placement": placement } })), text))
         }
         AutoOp::Edit { id, field, value } => {
             let body = if field == "cwds" { json!({ "cwds": [value] }) } else { json!({ field.as_str(): value }) };
@@ -2713,15 +2724,30 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_create_without_a_placement_is_asked_where_it_runs_and_the_answer_is_sent() {
+        let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), tool: AUTOMATION_TOOL.to_string(), arguments };
+        let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
+        let mut b = connected();
+        let none = b.on_message(msg("/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build", 1), 10);
+        assert_eq!(notices(&none), vec![AUTO_PLACEMENT_ASK], "{none:?}");
+        let tool = b.on_agent(call(8, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build" })), 20);
+        assert!(refused(&tool, 8), "{tool:?}");
+        let asked = b.on_message(msg("/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | computer", 2), 30);
+        assert!(notices(&asked).join("\n").contains("Runs on: your own computer"), "{asked:?}");
+        let yes = b.on_message(msg("YES", 3), 31);
+        assert!(yes.iter().any(|a| matches!(a, Action::AutoWrite { body: Some(body), .. } if body["sidecar"] == json!({ "placement": "computer" }))), "{yes:?}");
+    }
+
+    #[test]
     fn a_phone_write_is_asked_first_and_sent_only_on_yes() {
         let mut b = connected();
-        let asked = b.on_message(msg("/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app", 1), 10);
+        let asked = b.on_message(msg("/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | node | /w/app", 1), 10);
         assert!(!asked.iter().any(|a| matches!(a, Action::AutoWrite { .. } | Action::Auto(_))), "{asked:?}");
         let text = notices(&asked).join("\n");
         assert!(text.contains("Morning") && text.contains("FREQ=DAILY;BYHOUR=9") && text.contains("check the build") && text.contains("YES"), "{text}");
         let yes = b.on_message(msg("YES", 2), 11);
         assert!(yes.iter().any(|a| matches!(a, Action::AutoWrite { method: "POST", path, body: Some(body), .. }
-            if path == "/api/automations" && body["cwds"] == json!(["/w/app"]) && body["kind"] == "cron" && body.get("model").is_none())), "{yes:?}");
+            if path == "/api/automations" && body["cwds"] == json!(["/w/app"]) && body["kind"] == "cron" && body.get("model").is_none() && body["sidecar"] == json!({ "placement": "node" }))), "{yes:?}");
 
         b.on_message(msg("/auto delete daily-1", 3), 12);
         let no = b.on_message(msg("NO", 4), 13);
@@ -2745,7 +2771,7 @@ mod tests {
         let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), tool: AUTOMATION_TOOL.to_string(), arguments };
         let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
         let mut b = connected();
-        let asked = b.on_agent(call(7, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "cwds": ["/w/app"] })), 10);
+        let asked = b.on_agent(call(7, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "placement": "node", "cwds": ["/w/app"] })), 10);
         assert!(!asked.iter().any(|a| matches!(a, Action::AutoWrite { .. } | Action::AnswerApproval { .. })), "nothing is sent or answered before the owner: {asked:?}");
         let text = notices(&asked).join("\n");
         assert!(text.contains("Morning") && text.contains("check the build") && text.contains("/w/app") && text.contains("YES"), "{text}");
