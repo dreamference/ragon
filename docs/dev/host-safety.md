@@ -49,6 +49,10 @@ What the incident shows:
 
 Other memory-safety rules elsewhere: `server start` stops the code index's scopes before its pre-flight ([code-index.md](code-index.md)), the context engine's indexing is bounded because it runs beside a resident model server ([context-engine.md](context-engine.md)), and the diffusion sidecar starts before vLLM when it is switched on ([diffusion.md](diffusion.md)).
 
+### The Windows node's memory watchdog
+
+Windows has no PSI and no OOM killer: short of memory it pages and trims working sets, and the desktop stalls. The node's supervisor (`ragon-rs/supervisor/src/host_watch.rs`) runs a thread beside the engine that reads `GlobalMemoryStatusEx` every 0.5 s; available physical memory under 8 GiB for 3 s while the engine runs (RAGON_WINDOWS_ARM §9.3) terminates the engine's Job Object with exit code `0x4D57`, which kills the engine and what it started and nothing else. The supervisor restarts it with its usual backoff, but every start is held (`last_error: start: memory: …`) until 10 GiB are available again. Without the thread the engine is not started. The spec's DXGI-budget trigger is not read: the engine sizes its KV pool from that budget and refuses a start that does not fit (gate row G15's "KV past budget" case), and the pool does not grow while it serves.
+
 ## Wi-Fi power saving, the node's own step
 
 `HostSafetySetup.steps()` ends with one step that is neither the model's nor the sandbox's: Wi-Fi power saving, which loses the multicast mDNS clients find a node by (`WifiPowerSave`, `vllm_server/wifi_power_save.py`; why and how measured: [node.md](node.md#advertising-a-node)). `host check` prints the two commands, `host setup` runs them as root like every other step (`nmcli connection modify <connection> 802-11-wireless.powersave 2`, then `iw dev <if> set power_save off` when the radio still says `on`), and `check_host_safety()` does not look at it: it gates model loads, which Wi-Fi does not endanger. `NodePrepare` runs it too (the one NetworkManager change it makes; it refuses any other `nmcli` command), and filters out only the sandbox step, which it checks itself.
