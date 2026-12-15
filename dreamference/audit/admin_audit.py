@@ -15,7 +15,6 @@ The line format is the contract with the other writers (the web crate's admin ro
 
 import contextlib
 import csv
-import fcntl
 import json
 import os
 import re
@@ -254,6 +253,8 @@ class AdminAudit:
             while True:
                 fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
                 handle = os.fdopen(fd, "a+", encoding="utf-8")
+                import fcntl  # POSIX only; imported here so the module also loads on Windows
+
                 fcntl.flock(handle, fcntl.LOCK_EX)
                 try:
                     live = self.path.stat().st_ino == os.fstat(fd).st_ino
