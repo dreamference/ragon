@@ -25,6 +25,11 @@ use crate::relay::next_internal_id;
 /// The accounts service on loopback (`ports.py` ACCOUNTS_PORT).
 pub const ACCOUNTS_ADDR: &str = "127.0.0.1:18100";
 
+/// The accounts address (and Account page URL) of a server whose sign-in back end is off: a
+/// Windows node whose pinned forwarder could not start. Every call fails at once, before any
+/// connection, so a password or token is never sent to whatever else holds the accounts port.
+pub const ACCOUNTS_OFF: &str = "";
+
 /// The OAuth client id of the browser page.
 pub const CLIENT_ID: &str = "ragon-web";
 
@@ -134,6 +139,9 @@ pub fn form_encode(fields: &[(&str, &str)]) -> String {
 
 /// One HTTP request to the service at `addr`; the status and the JSON body (Null when empty).
 pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<(u16, Value), String> {
+    if addr == ACCOUNTS_OFF {
+        return Err("the accounts service is not reachable".to_string());
+    }
     let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
         Ok(Ok(stream)) => stream,
         _ => return Err("the accounts service is not reachable".to_string()),

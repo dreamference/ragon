@@ -1878,8 +1878,7 @@ fn require_control_caller(server: &Server, headers: &HeaderMap) -> Result<String
 
 fn forge_base_url(server: &Server) -> String {
     server
-        .config
-        .forge_url
+        .forge_url()
         .as_deref()
         .unwrap_or(DEFAULT_FORGE_URL)
         .trim_end_matches('/')
