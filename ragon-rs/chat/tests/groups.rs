@@ -253,7 +253,7 @@ async fn a_group_turn_asks_nobody_and_declines_what_the_agent_requests() {
 async fn a_group_turn_answers_an_automation_tool_call_in_the_tool_shape() {
     // The landed tool-reply schema is { success, contentItems }; a command-style decision would not
     // satisfy the agent's dynamic-tool call.
-    let mut rig = rig("approval", false);
+    let mut rig = rig("toolcall", false);
     rig.allow(&["42"]);
     rig.say("42", true, "schedule a daily report").await;
     rig.hub
