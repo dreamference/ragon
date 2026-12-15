@@ -1,0 +1,838 @@
+//! A model copied to the Windows node (`model-receive <key> <bytes>`, the request of the sender's
+//! `ragon-admin node sync-model <node> <key>`, DREAMFERENCE_WINDOWS_NODE §4.1 "Model sync").
+//!
+//! The sender streams the Hugging Face cache folders of the model, its drafter and its engine
+//! assets as one tar (`models--<owner>--<name>/{blobs,snapshots}`). The Windows node keeps no hub
+//! cache: each repository becomes one flat folder `models\<name>` holding the files of the
+//! revision the model registry names, which is what `-EngineArgs` points the engine at.
+//!
+//! Two halves, two accounts:
+//!
+//! - [`receive`] runs in the forced command (the job account). It accepts only the cache folders
+//!   of the registry's repositories and only their cache shape (a blob is a regular file named by
+//!   its hash, a snapshot entry a link to a blob of the same folder), refuses every other entry,
+//!   name and type, never writes more than the sender declared, hashes every blob as it lands and
+//!   writes the files under `jobs\model-inbox\<id>` with a manifest. Nothing it receives is
+//!   extracted by path: blobs go to numbered files, links only into the manifest.
+//! - [`prepare`] and [`swap`] run in the service. `prepare` copies each file into
+//!   `models\<name>.incoming-<id>` and hashes it again on the way (the staging folder is under
+//!   `jobs\`, where other accounts may write), while the engine keeps serving; `swap` puts the
+//!   folders in place while the engine is stopped. The forced command waits for the result and
+//!   answers the sender as the Linux node does: exit 0 and one JSON line, 1 on a failed copy,
+//!   2 on a refusal.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use sha1::Digest;
+
+/// The folder under the jobs folder where copies wait for the service.
+pub const INBOX: &str = "model-inbox";
+/// The manifest a finished copy leaves for the service.
+pub const MANIFEST: &str = "manifest.tsv";
+/// Written last by the receiver: the copy is complete and may be adopted.
+pub const READY: &str = "ready";
+/// Written by the service: the adoption's outcome, one JSON object.
+pub const RESULT: &str = "result.json";
+/// The staged blobs, numbered.
+pub const FILES: &str = "files";
+/// The record of what a flat model folder holds, written into it.
+pub const RECORD: &str = ".ragon-model.tsv";
+/// The manifest's first line.
+const MANIFEST_HEAD: &str = "ragon-model-inbox 1";
+/// Free space kept beyond the copy (the Linux receiver's DISK_MARGIN).
+pub const DISK_MARGIN: u64 = 10 << 30;
+const BLOBS: &str = "blobs";
+const SNAPSHOTS: &str = "snapshots";
+const CHUNK: usize = 1 << 20;
+
+/// One repository the node accepts, at the revision its flat folder holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    pub repo: String,
+    pub revision: String,
+}
+
+impl Wanted {
+    /// Its folder in the sender's hub cache: `models--<owner>--<name>`.
+    pub fn cache_folder(&self) -> String {
+        format!("models--{}", self.repo.replace('/', "--"))
+    }
+
+    /// Its folder on the Windows node: the repository's name (`RadixArk/Qwen3.8-27B-NVFP4` ->
+    /// `Qwen3.8-27B-NVFP4`).
+    pub fn flat_folder(&self) -> String {
+        self.repo.rsplit('/').next().unwrap_or_default().to_string()
+    }
+}
+
+/// Whether one component of a received name may become a file or folder name on Windows: printable
+/// ASCII without the characters Windows refuses or reads as a separator, a drive or a stream, not
+/// `.` or `..`, not ending in a dot or a space (Windows drops them, so two names would meet), and
+/// not a device name (`CON`, `NUL`, `COM1`, ... with any extension).
+pub fn safe_component(part: &str) -> bool {
+    if part.is_empty() || part.len() > 200 || part == "." || part == ".." || part.ends_with('.') || part.ends_with(' ') {
+        return false;
+    }
+    if !part.chars().all(|c| (c.is_ascii_graphic() || c == ' ') && !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')) {
+        return false;
+    }
+    let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    !device
+}
+
+/// The hash a blob's name promises: a 64-hex name is the SHA-256 of a large (LFS) file, a 40-hex
+/// name the git blob SHA-1 of a small one. Any other name is no blob of a hub cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Sha256,
+    GitSha1,
+}
+
+pub fn blob_kind(name: &str) -> Option<Kind> {
+    let hex = name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    match name.len() {
+        64 if hex => Some(Kind::Sha256),
+        40 if hex => Some(Kind::GitSha1),
+        _ => None,
+    }
+}
+
+enum Hasher {
+    Sha256(sha2::Sha256),
+    GitSha1(sha1::Sha1),
+}
+
+impl Hasher {
+    fn new(kind: Kind, size: u64) -> Self {
+        match kind {
+            Kind::Sha256 => Hasher::Sha256(sha2::Sha256::new()),
+            Kind::GitSha1 => {
+                let mut h = sha1::Sha1::new();
+                h.update(format!("blob {size}\0").as_bytes());
+                Hasher::GitSha1(h)
+            }
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Hasher::Sha256(h) => h.update(bytes),
+            Hasher::GitSha1(h) => h.update(bytes),
+        }
+    }
+
+    fn hex(self) -> String {
+        let bytes: Vec<u8> = match self {
+            Hasher::Sha256(h) => h.finalize().to_vec(),
+            Hasher::GitSha1(h) => h.finalize().to_vec(),
+        };
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+/// Copies exactly `size` bytes from `from` to `to`, hashing them as `kind` promises; the error says
+/// what was wrong (short, or not the hash `expected`).
+fn copy_checked(from: &mut dyn Read, to: &mut dyn Write, size: u64, kind: Kind, expected: &str, what: &str) -> Result<(), String> {
+    let mut hasher = Hasher::new(kind, size);
+    let mut buf = vec![0u8; CHUNK];
+    let mut left = size;
+    while left > 0 {
+        let want = (left as usize).min(CHUNK);
+        let n = from.read(&mut buf[..want]).map_err(|e| format!("the copy was cut short ({e})"))?;
+        if n == 0 {
+            return Err(format!("the copy was cut short in {what}"));
+        }
+        hasher.update(&buf[..n]);
+        to.write_all(&buf[..n]).map_err(|e| format!("cannot write {what}: {e}"))?;
+        left -= n as u64;
+    }
+    if hasher.hex() != expected {
+        return Err(format!("{what} does not match its checksum"));
+    }
+    Ok(())
+}
+
+/// One file of a flat folder: where it goes, which staged file holds it, the hash it must have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The flat folder (`Wanted::flat_folder`).
+    pub folder: String,
+    /// Its path in the folder, `/`-separated, every component `safe_component`.
+    pub path: String,
+    /// The staged file's name under `files\`.
+    pub file: String,
+    /// The blob's name: the hash the content must have.
+    pub hash: String,
+    pub size: u64,
+}
+
+/// What a copy staged: the folders (flat name, repository, revision) and their files.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Manifest {
+    pub folders: Vec<(String, String, String)>,
+    pub entries: Vec<Entry>,
+}
+
+impl Manifest {
+    pub fn render(&self) -> String {
+        let mut text = format!("{MANIFEST_HEAD}\n");
+        for (flat, repo, revision) in &self.folders {
+            text.push_str(&format!("F\t{flat}\t{repo}\t{revision}\n"));
+        }
+        for e in &self.entries {
+            text.push_str(&format!("E\t{}\t{}\t{}\t{}\t{}\n", e.folder, e.path, e.file, e.hash, e.size));
+        }
+        text
+    }
+
+    /// Reads a manifest back and checks every name again: the staging folder is not the
+    /// service's own, so nothing in it is trusted.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut lines = text.lines();
+        if lines.next() != Some(MANIFEST_HEAD) {
+            return Err("the staged copy has no manifest of this version".into());
+        }
+        let mut m = Manifest::default();
+        for line in lines {
+            let fields: Vec<&str> = line.split('\t').collect();
+            match fields.as_slice() {
+                ["F", flat, repo, revision] if safe_component(flat) && !repo.is_empty() && safe_component(revision) => {
+                    m.folders.push((flat.to_string(), repo.to_string(), revision.to_string()));
+                }
+                ["E", folder, path, file, hash, size] => {
+                    let size = size.parse().map_err(|_| "a manifest line with a malformed size".to_string())?;
+                    if !m.folders.iter().any(|(f, _, _)| f == folder)
+                        || !path.split('/').all(safe_component)
+                        || !safe_component(file)
+                        || blob_kind(hash).is_none()
+                    {
+                        return Err(format!("the manifest names {folder}/{path}, which is not a file of the copy"));
+                    }
+                    m.entries.push(Entry { folder: folder.to_string(), path: path.to_string(), file: file.to_string(), hash: hash.to_string(), size });
+                }
+                _ => return Err("a malformed manifest line".into()),
+            }
+        }
+        check_paths(&m.entries)?;
+        Ok(m)
+    }
+}
+
+/// Refuses two files whose paths meet on a case-insensitive file system, and a file that is also
+/// another one's folder.
+fn check_paths(entries: &[Entry]) -> Result<(), String> {
+    let mut files = BTreeSet::new();
+    for e in entries {
+        if !files.insert(format!("{}/{}", e.folder, e.path).to_ascii_lowercase()) {
+            return Err(format!("the copy names {}/{} twice (Windows does not tell case apart)", e.folder, e.path));
+        }
+    }
+    for e in entries {
+        let full = format!("{}/{}", e.folder, e.path).to_ascii_lowercase();
+        let mut at = 0;
+        while let Some(i) = full[at..].find('/') {
+            at += i;
+            if at > e.folder.len() && files.contains(&full[..at]) {
+                return Err(format!("{} is both a file and a folder in the copy", &full[..at]));
+            }
+            at += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Receives a copy: reads the tar stream `input`, stages the blobs of the `wanted` folders under
+/// `staging` (`files\` and the manifest), and returns the manifest. Refuses the whole copy at the
+/// first entry outside the cache shape, past the `declared` bytes or not matching its hash.
+/// `READY` is not written here: the caller writes it once the manifest is on disk.
+pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u64) -> Result<Manifest, String> {
+    let mut flats = BTreeSet::new();
+    for w in wanted {
+        if !safe_component(&w.flat_folder()) || !safe_component(&w.revision) || !flats.insert(w.flat_folder().to_ascii_lowercase()) {
+            return Err(format!("this node cannot hold {} at {} as a folder of its own", w.repo, w.revision));
+        }
+    }
+    let by_cache: BTreeMap<String, &Wanted> = wanted.iter().map(|w| (w.cache_folder(), w)).collect();
+    let files_dir = staging.join(FILES);
+    fs::create_dir_all(&files_dir).map_err(|e| format!("cannot create the staging folder: {e}"))?;
+    // (cache folder, blob) -> (staged file, size); links: (cache folder, revision, path, blob).
+    let mut blobs: BTreeMap<(String, String), (String, u64)> = BTreeMap::new();
+    let mut links: Vec<(String, String, String, String)> = Vec::new();
+    let mut carried = 0u64;
+    let mut archive = tar::Archive::new(input);
+    let entries = archive.entries().map_err(|e| format!("the copy was cut short or malformed ({e})"))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|e| format!("the copy was cut short or malformed ({e})"))?;
+        let name = String::from_utf8(entry.path_bytes().into_owned()).map_err(|_| "the copy carried a name that is not UTF-8".to_string())?;
+        let refused = || format!("the copy carried {name}, which is not a folder of this model");
+        let trimmed = name.strip_suffix('/').unwrap_or(&name);
+        let parts: Vec<&str> = trimmed.split('/').collect();
+        if !parts.iter().all(|p| safe_component(p)) || !by_cache.contains_key(parts[0]) {
+            return Err(refused());
+        }
+        let kind = entry.header().entry_type();
+        match (&parts[1..], kind) {
+            ([], tar::EntryType::Directory) => {}
+            ([BLOBS], tar::EntryType::Directory) => {}
+            ([SNAPSHOTS, ..], tar::EntryType::Directory) => {}
+            ([BLOBS, blob], tar::EntryType::Regular | tar::EntryType::Continuous) => {
+                let Some(hash_kind) = blob_kind(blob) else { return Err(refused()) };
+                let size = entry.header().size().map_err(|e| format!("the copy was malformed ({e})"))?;
+                carried = carried.saturating_add(size);
+                if carried > declared {
+                    return Err(format!("the copy carried more than the {declared} bytes it declared"));
+                }
+                let key = (parts[0].to_string(), blob.to_string());
+                if blobs.contains_key(&key) {
+                    return Err(format!("the copy carried {name} twice"));
+                }
+                let file = format!("b{}", blobs.len() + 1);
+                let mut out = File::create_new(files_dir.join(&file)).map_err(|e| format!("cannot stage {name}: {e}"))?;
+                copy_checked(&mut entry, &mut out, size, hash_kind, blob, &name)?;
+                out.sync_all().map_err(|e| format!("cannot stage {name}: {e}"))?;
+                blobs.insert(key, (file, size));
+            }
+            ([SNAPSHOTS, revision, rest @ ..], tar::EntryType::Symlink) if !rest.is_empty() => {
+                // `snapshots/<revision>/<path> -> ../../blobs/<hash>`, one `..` per level below `snapshots`.
+                let target = entry
+                    .link_name_bytes()
+                    .and_then(|t| String::from_utf8(t.into_owned()).ok())
+                    .ok_or_else(refused)?;
+                let up = rest.len() + 1;
+                let target_parts: Vec<&str> = target.split('/').collect();
+                let shaped = target_parts.len() == up + 2
+                    && target_parts[..up].iter().all(|p| *p == "..")
+                    && target_parts[up] == BLOBS
+                    && blob_kind(target_parts[up + 1]).is_some();
+                if !shaped {
+                    return Err(refused());
+                }
+                links.push((parts[0].to_string(), revision.to_string(), rest.join("/"), target_parts[up + 1].to_string()));
+            }
+            _ => return Err(refused()),
+        }
+    }
+    let mut manifest = Manifest::default();
+    let mut used = BTreeSet::new();
+    for w in wanted {
+        let cache = w.cache_folder();
+        let mine: Vec<_> = links.iter().filter(|(c, r, _, _)| *c == cache && *r == w.revision).collect();
+        if mine.is_empty() {
+            return Err(format!("the copy has no {cache} at {}", w.revision));
+        }
+        manifest.folders.push((w.flat_folder(), w.repo.clone(), w.revision.clone()));
+        for (_, _, path, blob) in mine {
+            let Some((file, size)) = blobs.get(&(cache.clone(), blob.clone())) else {
+                return Err(format!("{cache}/snapshots/{}/{path} points at a blob the copy does not carry", w.revision));
+            };
+            used.insert(file.clone());
+            manifest.entries.push(Entry { folder: w.flat_folder(), path: path.clone(), file: file.clone(), hash: blob.clone(), size: *size });
+        }
+    }
+    check_paths(&manifest.entries)?;
+    // Blobs of other revisions (the sender sends a folder no recipe pins whole) are not kept.
+    for (file, _) in blobs.values() {
+        if !used.contains(file) {
+            let _ = fs::remove_file(files_dir.join(file));
+        }
+    }
+    fs::write(staging.join(MANIFEST), manifest.render()).map_err(|e| format!("cannot write the manifest: {e}"))?;
+    Ok(manifest)
+}
+
+/// The bytes a copy needs free where it is staged: the staged files and the service's copy of
+/// them into `models\`, plus the margin.
+pub fn space_needed(declared: u64) -> u64 {
+    declared.saturating_mul(2).saturating_add(DISK_MARGIN)
+}
+
+/// A copy the service has put beside the model folders, ready to swap in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// (the incoming folder, the folder it becomes).
+    pub moves: Vec<(PathBuf, PathBuf)>,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+/// Copies a staged copy into `models\<name>.incoming-<tag>`, hashing every file again as it is
+/// written, and writes each folder's record. The engine keeps serving meanwhile.
+pub fn prepare(staging: &Path, models: &Path, tag: &str) -> Result<Prepared, String> {
+    let text = fs::read_to_string(staging.join(MANIFEST)).map_err(|e| format!("cannot read the manifest: {e}"))?;
+    let manifest = Manifest::parse(&text)?;
+    fs::create_dir_all(models).map_err(|e| format!("cannot create {}: {e}", models.display()))?;
+    let mut prepared = Prepared { moves: Vec::new(), files: 0, bytes: 0 };
+    let result = (|| {
+        for (flat, repo, revision) in &manifest.folders {
+            let incoming = models.join(format!("{flat}.incoming-{tag}"));
+            let _ = fs::remove_dir_all(&incoming);
+            fs::create_dir(&incoming).map_err(|e| format!("cannot create {}: {e}", incoming.display()))?;
+            prepared.moves.push((incoming.clone(), models.join(flat)));
+            let mut record = format!("{repo}\t{revision}\n");
+            for e in manifest.entries.iter().filter(|e| &e.folder == flat) {
+                let to = e.path.split('/').fold(incoming.clone(), |p, part| p.join(part));
+                if let Some(parent) = to.parent() {
+                    fs::create_dir_all(parent).map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+                }
+                let mut from = File::open(staging.join(FILES).join(&e.file)).map_err(|err| format!("cannot read the staged {}/{}: {err}", e.folder, e.path))?;
+                let mut out = File::create_new(&to).map_err(|err| format!("cannot write {}: {err}", to.display()))?;
+                let kind = blob_kind(&e.hash).ok_or("a manifest hash of no known kind")?;
+                copy_checked(&mut from, &mut out, e.size, kind, &e.hash, &format!("{}/{}", e.folder, e.path))?;
+                // A staged file longer than the manifest says was altered after it was received.
+                if from.read(&mut [0u8; 1]).map_err(|err| err.to_string())? != 0 {
+                    return Err(format!("{}/{} does not match its checksum", e.folder, e.path));
+                }
+                out.sync_all().map_err(|err| format!("cannot write {}: {err}", to.display()))?;
+                record.push_str(&format!("{}\t{}\t{}\n", e.path, e.hash, e.size));
+                prepared.files += 1;
+                prepared.bytes += e.size;
+            }
+            fs::write(incoming.join(RECORD), record).map_err(|e| format!("cannot write the folder's record: {e}"))?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for (incoming, _) in &prepared.moves {
+            let _ = fs::remove_dir_all(incoming);
+        }
+        return Err(e);
+    }
+    Ok(prepared)
+}
+
+/// Puts prepared folders in place: each old folder aside, the incoming one in its place, the old
+/// one removed. Called with the engine stopped (Windows does not rename a folder with an open file
+/// in it); a rename that still fails is retried for `patience`, then everything is put back.
+pub fn swap(prepared: &Prepared, tag: &str, patience: std::time::Duration) -> Result<(), String> {
+    let rename = |from: &Path, to: &Path| -> io::Result<()> {
+        let until = std::time::Instant::now() + patience;
+        loop {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) if std::time::Instant::now() >= until => return Err(e),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            }
+        }
+    };
+    let mut done: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = Vec::new();
+    for (incoming, target) in &prepared.moves {
+        let old = target.with_file_name(format!("{}.old-{tag}", target.file_name().unwrap_or_default().to_string_lossy()));
+        let aside = if target.exists() {
+            if let Err(e) = rename(target, &old) {
+                undo(&done);
+                return Err(format!("cannot move {} aside: {e}", target.display()));
+            }
+            Some(old)
+        } else {
+            None
+        };
+        if let Err(e) = rename(incoming, target) {
+            if let Some(old) = &aside {
+                let _ = fs::rename(old, target);
+            }
+            undo(&done);
+            return Err(format!("cannot put {} in place: {e}", target.display()));
+        }
+        done.push((incoming.clone(), target.clone(), aside));
+    }
+    for (_, _, old) in &done {
+        if let Some(old) = old {
+            let _ = fs::remove_dir_all(old);
+        }
+    }
+    Ok(())
+}
+
+fn undo(done: &[(PathBuf, PathBuf, Option<PathBuf>)]) {
+    for (incoming, target, old) in done.iter().rev() {
+        let _ = fs::rename(target, incoming);
+        if let Some(old) = old {
+            let _ = fs::rename(old, target);
+        }
+    }
+}
+
+/// The copies waiting in the inbox: folders with `READY` and no `RESULT`, oldest first.
+pub fn pending(jobs_dir: &Path) -> Vec<PathBuf> {
+    let Ok(read) = fs::read_dir(jobs_dir.join(INBOX)) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = read
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join(READY).is_file() && !p.join(RESULT).exists())
+        .collect();
+    found.sort();
+    found
+}
+
+/// The service's answer for one copy, as the JSON line the forced command prints.
+pub fn result_json(model: &str, outcome: &Result<Prepared, String>) -> String {
+    let quote = |s: &str| crate::json::Value::str(s).to_json();
+    match outcome {
+        Ok(p) => format!(
+            "{{\"model\":{},\"added\":{},\"bytes\":{},\"folders\":[{}]}}",
+            quote(model),
+            p.files,
+            p.bytes,
+            p.moves.iter().map(|(_, t)| quote(&t.file_name().unwrap_or_default().to_string_lossy())).collect::<Vec<_>>().join(",")
+        ),
+        Err(e) => format!("{{\"model\":{},\"error\":{}}}", quote(model), quote(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("ragon-model-inbox-{tag}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        let mut h = Hasher::new(Kind::Sha256, bytes.len() as u64);
+        h.update(bytes);
+        h.hex()
+    }
+
+    fn git_sha1(bytes: &[u8]) -> String {
+        let mut h = Hasher::new(Kind::GitSha1, bytes.len() as u64);
+        h.update(bytes);
+        h.hex()
+    }
+
+    fn wanted() -> Vec<Wanted> {
+        vec![
+            Wanted { repo: "Org/Model-A".into(), revision: "0123456789abcdef0123456789abcdef01234567".into() },
+            Wanted { repo: "dreamference/head".into(), revision: "models-2026-11-01".into() },
+        ]
+    }
+
+    /// A tar of a hub cache: (path, bytes) regular files and (path, target) links.
+    struct Tar(tar::Builder<Vec<u8>>);
+
+    impl Tar {
+        fn new() -> Self {
+            let mut b = tar::Builder::new(Vec::new());
+            b.mode(tar::HeaderMode::Deterministic);
+            Tar(b)
+        }
+        fn file(mut self, path: &str, bytes: &[u8]) -> Self {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(bytes.len() as u64);
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_mode(0o644);
+            self.0.append_data(&mut h, path, bytes).unwrap();
+            self
+        }
+        fn link(mut self, path: &str, target: &str) -> Self {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Symlink);
+            h.set_size(0);
+            h.set_mode(0o777);
+            self.0.append_link(&mut h, path, target).unwrap();
+            self
+        }
+        /// A regular file or folder whose name goes into the header as it is: the builder
+        /// refuses `..` and absolute names, which a hostile sender writes anyway.
+        fn raw(mut self, path: &str, bytes: &[u8], kind: tar::EntryType) -> Self {
+            let mut h = tar::Header::new_old();
+            h.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+            h.set_size(bytes.len() as u64);
+            h.set_entry_type(kind);
+            h.set_mode(0o644);
+            h.set_cksum();
+            self.0.append(&h, bytes).unwrap();
+            self
+        }
+        fn dir(mut self, path: &str) -> Self {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Directory);
+            h.set_size(0);
+            h.set_mode(0o755);
+            self.0.append_data(&mut h, path, &[][..]).unwrap();
+            self
+        }
+        fn bytes(self) -> Vec<u8> {
+            self.0.into_inner().unwrap()
+        }
+    }
+
+    const WEIGHTS: &[u8] = b"weights of model A, long enough to be a file";
+    const CONFIG: &[u8] = b"{\"model\": \"a\"}";
+    const HEAD: &[u8] = b"the sparse head";
+    const OLD_HEAD: &[u8] = b"an older sparse head";
+
+    /// The stream the Linux sender makes for the two folders: the pinned one's snapshot then its
+    /// blobs, and the unpinned one whole, with a second, older snapshot.
+    fn cache_stream() -> Vec<u8> {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let a = "models--Org--Model-A";
+        let h = "models--dreamference--head";
+        Tar::new()
+            .dir(&format!("{a}/snapshots/{rev}"))
+            .link(&format!("{a}/snapshots/{rev}/model.safetensors"), &format!("../../blobs/{}", sha256(WEIGHTS)))
+            .link(&format!("{a}/snapshots/{rev}/config.json"), &format!("../../blobs/{}", git_sha1(CONFIG)))
+            .link(&format!("{a}/snapshots/{rev}/sub/dir/config.json"), &format!("../../../../blobs/{}", git_sha1(CONFIG)))
+            .file(&format!("{a}/blobs/{}", sha256(WEIGHTS)), WEIGHTS)
+            .file(&format!("{a}/blobs/{}", git_sha1(CONFIG)), CONFIG)
+            .dir(h)
+            .dir(&format!("{h}/blobs"))
+            .file(&format!("{h}/blobs/{}", sha256(HEAD)), HEAD)
+            .file(&format!("{h}/blobs/{}", sha256(OLD_HEAD)), OLD_HEAD)
+            .link(&format!("{h}/snapshots/models-2026-11-01/model.safetensors"), &format!("../../blobs/{}", sha256(HEAD)))
+            .link(&format!("{h}/snapshots/models-2026-10-27/model.safetensors"), &format!("../../blobs/{}", sha256(OLD_HEAD)))
+            .bytes()
+    }
+
+    fn total() -> u64 {
+        (WEIGHTS.len() + CONFIG.len() + HEAD.len() + OLD_HEAD.len()) as u64
+    }
+
+    #[test]
+    fn names_windows_cannot_hold_are_refused() {
+        for good in ["model.safetensors", "config.json", "a b", "x-1_2.3", "COM10", "console"] {
+            assert!(safe_component(good), "{good}");
+        }
+        for bad in ["", ".", "..", "a.", "a ", "a\\b", "c:", "a:stream", "x*", "CON", "con.txt", "Nul", "COM1", "lpt9.log", "a\u{7f}", "é", "a\tb", "AUX .json"] {
+            assert!(!safe_component(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn blob_names_promise_their_hash() {
+        assert_eq!(blob_kind(&sha256(b"x")), Some(Kind::Sha256));
+        assert_eq!(blob_kind(&git_sha1(b"x")), Some(Kind::GitSha1));
+        assert_eq!(blob_kind("README"), None);
+        assert_eq!(blob_kind(&sha256(b"x").to_uppercase()), None);
+        // git's own hash of the empty blob.
+        assert_eq!(git_sha1(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+    }
+
+    #[test]
+    fn a_cache_copy_becomes_flat_folders_of_the_named_revisions() {
+        let dir = temp("flat");
+        let staging = dir.join("jobs").join(INBOX).join("1");
+        let manifest = receive(&cache_stream()[..], &staging, &wanted(), total()).unwrap();
+        assert_eq!(manifest.folders.len(), 2);
+        let mut paths: Vec<String> = manifest.entries.iter().map(|e| format!("{}/{}", e.folder, e.path)).collect();
+        paths.sort();
+        assert_eq!(paths, ["Model-A/config.json", "Model-A/model.safetensors", "Model-A/sub/dir/config.json", "head/model.safetensors"]);
+        // The older snapshot's blob was not kept.
+        assert_eq!(fs::read_dir(staging.join(FILES)).unwrap().count(), 3);
+        let models = dir.join("models");
+        let prepared = prepare(&staging, &models, "t1").unwrap();
+        assert_eq!((prepared.files, prepared.bytes), (4, (WEIGHTS.len() + 2 * CONFIG.len() + HEAD.len()) as u64));
+        swap(&prepared, "t1", std::time::Duration::ZERO).unwrap();
+        assert_eq!(fs::read(models.join("Model-A").join("model.safetensors")).unwrap(), WEIGHTS);
+        assert_eq!(fs::read(models.join("Model-A").join("sub").join("dir").join("config.json")).unwrap(), CONFIG);
+        assert_eq!(fs::read(models.join("head").join("model.safetensors")).unwrap(), HEAD);
+        let record = fs::read_to_string(models.join("head").join(RECORD)).unwrap();
+        assert!(record.starts_with("dreamference/head\tmodels-2026-11-01\n"), "{record}");
+        assert!(record.contains(&sha256(HEAD)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_copy_replaces_the_folder_and_leaves_nothing_beside_it() {
+        let dir = temp("again");
+        let models = dir.join("models");
+        for tag in ["1", "2"] {
+            let staging = dir.join("jobs").join(INBOX).join(tag);
+            receive(&cache_stream()[..], &staging, &wanted(), total()).unwrap();
+            let prepared = prepare(&staging, &models, tag).unwrap();
+            swap(&prepared, tag, std::time::Duration::ZERO).unwrap();
+        }
+        let mut names: Vec<String> = fs::read_dir(&models).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["Model-A", "head"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn long_names_arrive_whole() {
+        // GNU tar writes names past 100 bytes as a long-name entry before the header.
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let deep = format!("models--Org--Model-A/snapshots/{rev}/{}/model-00001-of-00004.safetensors", "nested-folder-name".repeat(4));
+        assert!(deep.len() > 100);
+        let up = "../".repeat(deep.split('/').count() - 2);
+        let stream = Tar::new()
+            .file(&format!("models--Org--Model-A/blobs/{}", sha256(WEIGHTS)), WEIGHTS)
+            .link(&deep, &format!("{up}blobs/{}", sha256(WEIGHTS)))
+            .bytes();
+        let dir = temp("long");
+        let one = vec![wanted()[0].clone()];
+        let m = receive(&stream[..], &dir.join("s"), &one, WEIGHTS.len() as u64).unwrap();
+        assert!(m.entries[0].path.ends_with("model-00001-of-00004.safetensors"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn refusal(stream: Vec<u8>, declared: u64) -> String {
+        let dir = temp("refuse");
+        let r = receive(&stream[..], &dir.join("s"), &wanted(), declared).unwrap_err();
+        let _ = fs::remove_dir_all(&dir);
+        r
+    }
+
+    #[test]
+    fn everything_outside_the_cache_shape_is_refused() {
+        let a = "models--Org--Model-A";
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let w = sha256(WEIGHTS);
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("another folder", Tar::new().file(&format!("models--Evil--X/blobs/{w}"), WEIGHTS).bytes()),
+            ("a parent step", Tar::new().raw(&format!("{a}/../x/blobs/{w}"), WEIGHTS, tar::EntryType::Regular).bytes()),
+            ("an absolute name", Tar::new().raw("/etc", b"", tar::EntryType::Directory).bytes()),
+            ("an absolute name in the folder", Tar::new().raw(&format!("/{a}/blobs/{w}"), WEIGHTS, tar::EntryType::Regular).bytes()),
+            ("a drive letter", Tar::new().raw("C:", b"", tar::EntryType::Directory).bytes()),
+            ("a backslash", Tar::new().file(&format!("{a}\\blobs\\{w}"), WEIGHTS).bytes()),
+            ("a device name", Tar::new().file(&format!("{a}/blobs/NUL"), WEIGHTS).bytes()),
+            ("a blob not named by a hash", Tar::new().file(&format!("{a}/blobs/readme"), WEIGHTS).bytes()),
+            ("a blob below blobs", Tar::new().file(&format!("{a}/blobs/x/{w}"), WEIGHTS).bytes()),
+            ("a file in a snapshot", Tar::new().file(&format!("{a}/snapshots/{rev}/model.safetensors"), WEIGHTS).bytes()),
+            ("a file at the top", Tar::new().file(&format!("{a}/{w}"), WEIGHTS).bytes()),
+            ("a link out of the folder", Tar::new().link(&format!("{a}/snapshots/{rev}/m"), "../../../models--Evil--X/blobs/x").bytes()),
+            ("a link to a non-blob", Tar::new().link(&format!("{a}/snapshots/{rev}/m"), "../../blobs/readme").bytes()),
+            ("a link with the wrong depth", Tar::new().link(&format!("{a}/snapshots/{rev}/d/m"), &format!("../../blobs/{w}")).bytes()),
+            ("an absolute link", Tar::new().link(&format!("{a}/snapshots/{rev}/m"), &format!("/blobs/{w}")).bytes()),
+            ("a link in blobs", Tar::new().link(&format!("{a}/blobs/{w}"), &format!("../blobs/{w}")).bytes()),
+        ];
+        for (what, stream) in cases {
+            let r = refusal(stream, 1 << 20);
+            assert!(r.contains("not a folder of this model") || r.contains("malformed"), "{what}: {r}");
+        }
+        // A hard link, a fifo: no other entry type is taken.
+        for kind in [tar::EntryType::Link, tar::EntryType::Fifo, tar::EntryType::Char] {
+            let mut b = tar::Builder::new(Vec::new());
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(kind);
+            h.set_size(0);
+            b.append_link(&mut h, format!("{a}/blobs/{w}"), format!("{a}/blobs/{w}")).unwrap();
+            let r = refusal(b.into_inner().unwrap(), 1 << 20);
+            assert!(r.contains("not a folder of this model"), "{kind:?}: {r}");
+        }
+    }
+
+    #[test]
+    fn a_copy_is_refused_past_its_declared_size_a_wrong_hash_or_a_missing_revision() {
+        assert!(refusal(cache_stream(), total() - 1).contains("more than the"));
+        let a = "models--Org--Model-A";
+        let lying = Tar::new().file(&format!("{a}/blobs/{}", sha256(b"other")), WEIGHTS).bytes();
+        assert!(refusal(lying, 1 << 20).contains("does not match its checksum"));
+        let lying_small = Tar::new().file(&format!("{a}/blobs/{}", git_sha1(b"other")), CONFIG).bytes();
+        assert!(refusal(lying_small, 1 << 20).contains("does not match its checksum"));
+        // Only the head's older revision: the folder the registry names is missing.
+        let h = "models--dreamference--head";
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let only_old = Tar::new()
+            .file(&format!("{a}/blobs/{}", sha256(WEIGHTS)), WEIGHTS)
+            .link(&format!("{a}/snapshots/{rev}/model.safetensors"), &format!("../../blobs/{}", sha256(WEIGHTS)))
+            .file(&format!("{h}/blobs/{}", sha256(OLD_HEAD)), OLD_HEAD)
+            .link(&format!("{h}/snapshots/models-2026-10-27/model.safetensors"), &format!("../../blobs/{}", sha256(OLD_HEAD)))
+            .bytes();
+        assert!(refusal(only_old, 1 << 20).contains("has no models--dreamference--head at models-2026-11-01"));
+        // A link to a blob that never came.
+        let dangling = Tar::new()
+            .link(&format!("{a}/snapshots/{rev}/model.safetensors"), &format!("../../blobs/{}", sha256(WEIGHTS)))
+            .bytes();
+        let one = vec![wanted()[0].clone()];
+        let dir = temp("dangling");
+        assert!(receive(&dangling[..], &dir.join("s"), &one, 1 << 20).unwrap_err().contains("does not carry"));
+        // Cut short in the middle of a blob.
+        let mut cut = cache_stream();
+        cut.truncate(2048);
+        assert!(receive(&cut[..], &dir.join("t"), &wanted(), total()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_that_meet_on_windows_are_refused() {
+        let a = "models--Org--Model-A";
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let w = sha256(WEIGHTS);
+        let one = vec![wanted()[0].clone()];
+        let dir = temp("case");
+        let twice = Tar::new()
+            .file(&format!("{a}/blobs/{w}"), WEIGHTS)
+            .link(&format!("{a}/snapshots/{rev}/Model.safetensors"), &format!("../../blobs/{w}"))
+            .link(&format!("{a}/snapshots/{rev}/model.safetensors"), &format!("../../blobs/{w}"))
+            .bytes();
+        assert!(receive(&twice[..], &dir.join("s"), &one, 1 << 20).unwrap_err().contains("twice"));
+        let file_and_folder = Tar::new()
+            .file(&format!("{a}/blobs/{w}"), WEIGHTS)
+            .link(&format!("{a}/snapshots/{rev}/x"), &format!("../../blobs/{w}"))
+            .link(&format!("{a}/snapshots/{rev}/X/y"), &format!("../../../blobs/{w}"))
+            .bytes();
+        assert!(receive(&file_and_folder[..], &dir.join("t"), &one, 1 << 20).unwrap_err().contains("both a file and a folder"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_staged_file_altered_after_it_arrived_is_not_adopted() {
+        let dir = temp("altered");
+        let staging = dir.join("s");
+        let manifest = receive(&cache_stream()[..], &staging, &wanted(), total()).unwrap();
+        let weights = manifest.entries.iter().find(|e| e.path == "model.safetensors" && e.folder == "Model-A").unwrap();
+        let path = staging.join(FILES).join(&weights.file);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        let models = dir.join("models");
+        assert!(prepare(&staging, &models, "x").unwrap_err().contains("does not match its checksum"));
+        // Appended to: the same bytes first, then more.
+        bytes[0] ^= 1;
+        bytes.extend_from_slice(b"more");
+        fs::write(&path, &bytes).unwrap();
+        assert!(prepare(&staging, &models, "y").unwrap_err().contains("does not match its checksum"));
+        assert_eq!(fs::read_dir(&models).unwrap().count(), 0, "nothing incoming is left behind");
+        // A manifest edited to name a path outside the folder.
+        let text = fs::read_to_string(staging.join(MANIFEST)).unwrap().replacen("\tmodel.safetensors\t", "\t../x\t", 1);
+        assert!(Manifest::parse(&text).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_swap_that_cannot_finish_puts_the_old_folders_back() {
+        let dir = temp("undo");
+        let models = dir.join("models");
+        fs::create_dir_all(models.join("Model-A")).unwrap();
+        fs::write(models.join("Model-A").join("old"), b"old").unwrap();
+        let staging = dir.join("s");
+        receive(&cache_stream()[..], &staging, &wanted(), total()).unwrap();
+        let mut prepared = prepare(&staging, &models, "u").unwrap();
+        // The second folder's incoming copy vanished: its rename fails.
+        fs::remove_dir_all(&prepared.moves[1].0).unwrap();
+        prepared.moves[1].0 = models.join("gone");
+        assert!(swap(&prepared, "u", std::time::Duration::ZERO).is_err());
+        assert_eq!(fs::read(models.join("Model-A").join("old")).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_inbox_lists_ready_copies_without_a_result() {
+        let dir = temp("inbox");
+        let inbox = dir.join(INBOX);
+        for (name, ready, result) in [("a", true, false), ("b", true, true), ("c", false, false)] {
+            fs::create_dir_all(inbox.join(name)).unwrap();
+            if ready {
+                fs::write(inbox.join(name).join(READY), "").unwrap();
+            }
+            if result {
+                fs::write(inbox.join(name).join(RESULT), "{}").unwrap();
+            }
+        }
+        assert_eq!(pending(&dir), vec![inbox.join("a")]);
+        let ok = Prepared { moves: vec![(PathBuf::from("x.incoming"), PathBuf::from("Model-A"))], files: 3, bytes: 9 };
+        assert_eq!(result_json("k", &Ok(ok)), "{\"model\":\"k\",\"added\":3,\"bytes\":9,\"folders\":[\"Model-A\"]}");
+        assert_eq!(result_json("k", &Err("no \"room\"".into())), "{\"model\":\"k\",\"error\":\"no \\\"room\\\"\"}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
