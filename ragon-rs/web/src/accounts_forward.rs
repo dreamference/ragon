@@ -47,8 +47,12 @@ pub struct Upstream {
 pub const FORWARDED_EXACT: &[&str] = &["/codex/device", "/.well-known/openid-configuration", "/ragon/v1/users", "/ragon/v1/nodes", "/ragon/v1/setup"];
 pub const FORWARDED_PREFIXES: &[&str] = &["/oauth", "/api/accounts/deviceauth", "/ragon/v1/users", "/ragon/v1/bindings", "/ragon/v1/nodes"];
 /// The request headers passed on (`FORWARD_HEADERS`), plus the body's framing.
-pub const FORWARD_HEADERS: &[&str] =
-    &["authorization", "api-key", "content-type", "accept", "chatgpt-account-id", "openai-organization", "content-length", "transfer-encoding"];
+/// The request headers passed on. The body's framing is not among them: the forwarder reads one
+/// body of `Content-Length` bytes itself (`body_length`) and states that length afresh.
+pub const FORWARD_HEADERS: &[&str] = &["authorization", "api-key", "content-type", "accept", "chatgpt-account-id", "openai-organization"];
+
+/// The largest body the Linux accounts service reads (`accounts_service.py` MAX_BODY).
+pub const MAX_BODY: usize = 64 * 1024;
 
 pub fn forwarded(path: &str) -> bool {
     let route = path.split('?').next().unwrap_or(path);
@@ -115,8 +119,8 @@ pub fn tls_config(ca_pem: &str) -> Result<Arc<rustls::ClientConfig>, String> {
 }
 
 /// The request line's method and path, and the head rewritten for the primary: its own `Host`,
-/// `Connection: close`, and of the client's headers only [`FORWARD_HEADERS`]. None for a head that
-/// is not HTTP/1.x in origin form.
+/// `Connection: close`, and of the client's headers only [`FORWARD_HEADERS`], open for the caller to
+/// add `Content-Length` and the blank line. None for a head that is not HTTP/1.x in origin form.
 pub fn rewrite_head(head: &str, host: &str, port: u16) -> Option<(String, String, String)> {
     let mut lines = head.split("\r\n");
     let request = lines.next()?;
@@ -134,8 +138,58 @@ pub fn rewrite_head(head: &str, host: &str, port: u16) -> Option<(String, String
             out.push_str("\r\n");
         }
     }
-    out.push_str("\r\n");
     Some((method.to_string(), path.to_string(), out))
+}
+
+/// The Linux accounts service's §10 error answer (`AccountsOauth.api_error`), whole.
+fn api_error(status: u16, reason: &str, code: &str, message: &str) -> String {
+    let body = serde_json::json!({ "error": { "message": message, "type": "invalid_request_error", "param": null, "code": code } }).to_string();
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// The length of the one body a request head announces, judged as the Linux accounts service
+/// judges it (`AccountsService.answer`): chunked (or any transfer coding) is refused with 411, a
+/// Content-Length that is not a number (or two that differ) with 400, one above 64 KiB with 413;
+/// none is an empty body. The error is the whole answer to send back.
+pub fn body_length(head: &str) -> Result<usize, String> {
+    let mut length: Option<&str> = None;
+    for line in head.split("\r\n").skip(1) {
+        let Some((name, value)) = line.split_once(':') else { continue };
+        let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+        if name == "transfer-encoding" {
+            return Err(api_error(411, "Length Required", "length_required", "Send a Content-Length."));
+        }
+        if name == "content-length" {
+            if length.is_some_and(|seen| seen != value) {
+                return Err(api_error(400, "Bad Request", "invalid_request", "Bad Content-Length."));
+            }
+            length = Some(value);
+        }
+    }
+    let Some(value) = length.filter(|value| !value.is_empty()) else { return Ok(0) };
+    match value.parse::<i64>() {
+        Ok(n) if n < 0 || n as u64 > MAX_BODY as u64 => Err(api_error(413, "Payload Too Large", "body_too_large", "The body is too large.")),
+        Ok(n) => Ok(n as usize),
+        Err(_) => Err(api_error(400, "Bad Request", "invalid_request", "Bad Content-Length.")),
+    }
+}
+
+/// Reads the rest of a body of `length` bytes after `early` (what came with the head); bytes past
+/// it (a second, pipelined request) are dropped. None when the client stops short.
+async fn read_body<R: tokio::io::AsyncRead + Unpin>(stream: &mut R, mut early: Vec<u8>, length: usize) -> Option<Vec<u8>> {
+    early.truncate(length);
+    let mut chunk = [0u8; 4096];
+    while early.len() < length {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        early.extend_from_slice(&chunk[..n.min(length - early.len())]);
+    }
+    Some(early)
 }
 
 fn answer(status: u16, reason: &str, message: &str) -> String {
@@ -178,8 +232,8 @@ async fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 
 /// One connection: a single request forwarded, the primary's answer copied back, then closed.
 async fn forward(mut client: TcpStream, upstream: Arc<Upstream>, tls: Arc<rustls::ClientConfig>) {
-    let Some((head, early)) = read_head(&mut client).await else { return };
-    let Some((_, path, head)) = rewrite_head(&head, &upstream.host, upstream.port) else {
+    let Some((received, early)) = read_head(&mut client).await else { return };
+    let Some((_, path, head)) = rewrite_head(&received, &upstream.host, upstream.port) else {
         let _ = client.write_all(answer(400, "Bad Request", "bad request").as_bytes()).await;
         return;
     };
@@ -187,6 +241,19 @@ async fn forward(mut client: TcpStream, upstream: Arc<Upstream>, tls: Arc<rustls
         let _ = client.write_all(answer(404, "Not Found", "not an authentication route").as_bytes()).await;
         return;
     }
+    // One request, bounded, read whole here: the primary gets exactly one body of a stated length.
+    let length = match body_length(&received) {
+        Ok(length) => length,
+        Err(refusal) => {
+            let _ = client.write_all(refusal.as_bytes()).await;
+            return;
+        }
+    };
+    let Ok(Some(body)) = tokio::time::timeout(EXCHANGE_TIMEOUT, read_body(&mut client, early, length)).await else {
+        let _ = client.write_all(answer(400, "Bad Request", "the request did not arrive whole").as_bytes()).await;
+        return;
+    };
+    let head = format!("{head}Content-Length: {length}\r\n\r\n");
     let connected = tokio::time::timeout(CONNECT_TIMEOUT, async {
         let tcp = TcpStream::connect((upstream.host.as_str(), upstream.port)).await.map_err(|err| err.to_string())?;
         let name = rustls::pki_types::ServerName::try_from(upstream.host.clone()).map_err(|err| err.to_string())?;
@@ -202,21 +269,12 @@ async fn forward(mut client: TcpStream, upstream: Arc<Upstream>, tls: Arc<rustls
     };
     let exchange = async {
         primary.write_all(head.as_bytes()).await?;
-        primary.write_all(&early).await?;
-        let (mut from_client, mut to_client) = client.split();
-        let (mut from_primary, mut to_primary) = tokio::io::split(primary);
-        // The request's body (any framing) goes on as it comes; the answer comes back until the
-        // primary closes, which `Connection: close` makes it do after one answer.
-        let upload = async {
-            let _ = tokio::io::copy(&mut from_client, &mut to_primary).await;
-            let _ = to_primary.flush().await;
-        };
-        let download = tokio::io::copy(&mut from_primary, &mut to_client);
-        tokio::select! {
-            result = download => { result?; }
-            _ = async { upload.await; std::future::pending::<()>().await } => {}
-        }
-        to_client.shutdown().await
+        primary.write_all(&body).await?;
+        primary.flush().await?;
+        // The answer comes back until the primary closes, which `Connection: close` makes it do
+        // after one answer. Nothing more of the client's goes on.
+        tokio::io::copy(&mut primary, &mut client).await?;
+        client.shutdown().await
     };
     let _ = tokio::time::timeout(EXCHANGE_TIMEOUT, exchange).await;
 }
@@ -276,9 +334,9 @@ mod tests {
 
     #[test]
     fn the_primary_url_is_https_with_a_plain_name() {
-        assert_eq!(parse_primary_url("https://spark-a.local:8000"), Some(("spark-a.local".into(), 8000)));
-        assert_eq!(parse_primary_url("https://Spark-A.local/"), Some(("spark-a.local".into(), 8000)));
-        assert_eq!(parse_primary_url("http://spark-a.local:8000"), None, "never plain HTTP");
+        assert_eq!(parse_primary_url("https://primary-a.test:8000"), Some(("primary-a.test".into(), 8000)));
+        assert_eq!(parse_primary_url("https://Primary-A.test/"), Some(("primary-a.test".into(), 8000)));
+        assert_eq!(parse_primary_url("http://primary-a.test:8000"), None, "never plain HTTP");
         assert_eq!(parse_primary_url("https://a b:8000"), None);
         assert_eq!(parse_primary_url("https://evil@host:8000"), None);
         assert_eq!(parse_primary_url("https://host:99999"), None);
@@ -295,28 +353,63 @@ mod tests {
         assert!(upstream(&home, &codex).unwrap_err().contains("no primary"));
         std::fs::write(advert.join("node-advertise.json"), r#"{"advertise":true,"primary":"node-p1"}"#).unwrap();
         assert!(upstream(&home, &codex).unwrap_err().contains("address"));
-        std::fs::write(advert.join("node-advertise.json"), r#"{"primary":"node-p1","primary_url":"https://spark.local:8000"}"#).unwrap();
+        std::fs::write(advert.join("node-advertise.json"), r#"{"primary":"node-p1","primary_url":"https://primary.test:8000"}"#).unwrap();
         assert!(upstream(&home, &codex).unwrap_err().contains("not pinned"));
         std::fs::create_dir_all(codex.join("nodes/node-p1")).unwrap();
         std::fs::write(codex.join("nodes/node-p1/ca.pem"), "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n").unwrap();
         let up = upstream(&home, &codex).unwrap();
-        assert_eq!((up.node_id.as_str(), up.host.as_str(), up.port), ("node-p1", "spark.local", 8000));
+        assert_eq!((up.node_id.as_str(), up.host.as_str(), up.port), ("node-p1", "primary.test", 8000));
         // A pinned id that could climb out of the pin folder is refused.
-        std::fs::write(advert.join("node-advertise.json"), r#"{"primary":"../x","primary_url":"https://spark.local:8000"}"#).unwrap();
+        std::fs::write(advert.join("node-advertise.json"), r#"{"primary":"../x","primary_url":"https://primary.test:8000"}"#).unwrap();
         assert!(upstream(&home, &codex).is_err());
     }
 
     #[test]
     fn the_head_goes_on_with_the_primarys_host_and_one_answer() {
-        let head = "POST /oauth/token HTTP/1.1\r\nHost: 127.0.0.1:18100\r\nConnection: keep-alive\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\nX-Forwarded-For: 10.0.0.9\r\nCookie: s=1\r\nAuthorization: Bearer t";
-        let (method, path, out) = rewrite_head(head, "spark.local", 8000).unwrap();
+        let head = "POST /oauth/token HTTP/1.1\r\nHost: 127.0.0.1:18100\r\nConnection: keep-alive\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\nX-Forwarded-For: 192.0.2.9\r\nCookie: s=1\r\nAuthorization: Bearer t";
+        let (method, path, out) = rewrite_head(head, "primary.test", 8000).unwrap();
         assert_eq!((method.as_str(), path.as_str()), ("POST", "/oauth/token"));
-        assert!(out.starts_with("POST /oauth/token HTTP/1.1\r\nHost: spark.local:8000\r\nConnection: close\r\n"), "{out}");
-        assert!(out.contains("Content-Length: 12\r\n") && out.contains("Authorization: Bearer t\r\n"));
-        assert!(!out.contains("127.0.0.1:18100") && !out.contains("keep-alive") && !out.contains("10.0.0.9") && !out.contains("Cookie"));
-        assert!(out.ends_with("\r\n\r\n"));
+        assert!(out.starts_with("POST /oauth/token HTTP/1.1\r\nHost: primary.test:8000\r\nConnection: close\r\n"), "{out}");
+        assert!(out.contains("Authorization: Bearer t\r\n"));
+        assert!(!out.contains("127.0.0.1:18100") && !out.contains("keep-alive") && !out.contains("192.0.2.9") && !out.contains("Cookie"));
+        assert!(!out.contains("Content-Length"), "the forwarder states the length itself");
+        assert!(out.ends_with("Authorization: Bearer t\r\n") && !out.ends_with("\r\n\r\n"));
         assert_eq!(rewrite_head("GET http://x/ HTTP/1.1", "h", 1), None, "absolute form is no route");
         assert_eq!(rewrite_head("GET / SPDY/3", "h", 1), None);
+    }
+
+    #[test]
+    fn the_body_is_framed_as_the_linux_accounts_service_frames_it() {
+        let head = |extra: &str| format!("POST /oauth/token HTTP/1.1\r\nHost: x{extra}");
+        assert_eq!(body_length(&head("")), Ok(0), "no length: an empty body");
+        assert_eq!(body_length(&head("\r\nContent-Length: 12")), Ok(12));
+        assert_eq!(body_length(&head("\r\ncontent-length:  65536 ")), Ok(MAX_BODY), "64 KiB is allowed");
+        let refused = |extra: &str| body_length(&head(extra)).unwrap_err();
+        let chunked = refused("\r\nTransfer-Encoding: chunked");
+        assert!(chunked.starts_with("HTTP/1.1 411 ") && chunked.contains(r#""code":"length_required""#) && chunked.contains("Send a Content-Length."), "{chunked}");
+        assert!(refused("\r\nContent-Length: 12\r\nTransfer-Encoding: gzip").starts_with("HTTP/1.1 411 "), "no transfer coding at all");
+        let big = refused("\r\nContent-Length: 65537");
+        assert!(big.starts_with("HTTP/1.1 413 ") && big.contains(r#""code":"body_too_large""#) && big.contains("The body is too large."), "{big}");
+        assert!(refused("\r\nContent-Length: -1").starts_with("HTTP/1.1 413 "), "as Python: a negative length is too large");
+        let bad = refused("\r\nContent-Length: twelve");
+        assert!(bad.starts_with("HTTP/1.1 400 ") && bad.contains("Bad Content-Length."), "{bad}");
+        assert!(refused("\r\nContent-Length: 12\r\nContent-Length: 13").starts_with("HTTP/1.1 400 "), "two lengths that differ");
+        assert_eq!(body_length(&head("\r\nContent-Length: 12\r\nContent-Length: 12")), Ok(12));
+    }
+
+    #[tokio::test]
+    async fn exactly_one_body_is_read_and_nothing_after_it() {
+        // Part came with the head; the rest follows; a pipelined second request is not taken.
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        writer.write_all(b"=passwordGET /oauth/token HTTP/1.1\r\n\r\n").await.unwrap();
+        let body = read_body(&mut reader, b"grant_type".to_vec(), 19).await.unwrap();
+        assert_eq!(body, b"grant_type=password");
+        // A head that came with more than its body: cut to the stated length.
+        assert_eq!(read_body(&mut reader, b"abcdef".to_vec(), 3).await.unwrap(), b"abc");
+        // A client that stops short: no body.
+        let (writer, mut reader) = tokio::io::duplex(64);
+        drop(writer);
+        assert_eq!(read_body(&mut reader, b"ab".to_vec(), 5).await, None);
     }
 
     #[test]
@@ -344,10 +437,13 @@ mod tests {
         let server_config = crate::tls::load(&dir.join("primary")).unwrap().unwrap();
         let primary = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let primary_port = primary.local_addr().unwrap().port();
+        let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = reached.clone();
         tokio::spawn(async move {
             let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
             loop {
                 let (tcp, _) = primary.accept().await.unwrap();
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else { return };
@@ -378,6 +474,23 @@ mod tests {
         let pinned = start(&crate::node_tls::ca_pem(&dir.join("primary")).unwrap()).await;
         let (status, body) = crate::web_login::call(&pinned, "POST", "/oauth/token", &[], Some(("application/x-www-form-urlencoded", "grant_type=password"))).await.unwrap();
         assert_eq!((status, body["access_token"].as_str()), (200, Some("jwt")), "{body}");
+        assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Framing the Linux service refuses is refused here, and never reaches the primary.
+        let raw = |request: String| {
+            let pinned = pinned.clone();
+            async move {
+                let mut stream = TcpStream::connect(&pinned).await.unwrap();
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut reply = String::new();
+                let _ = stream.read_to_string(&mut reply).await;
+                reply
+            }
+        };
+        let chunked = raw("POST /oauth/token HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n".into()).await;
+        assert!(chunked.starts_with("HTTP/1.1 411 "), "{chunked}");
+        let big = raw(format!("POST /oauth/token HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1)).await;
+        assert!(big.starts_with("HTTP/1.1 413 "), "{big}");
+        assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 1, "neither reached the primary");
         let (status, _) = crate::web_login::call(&pinned, "GET", "/v1/models", &[], None).await.unwrap();
         assert_eq!(status, 404, "not an authentication route");
         let wrong = start(&crate::node_tls::ca_pem(&dir.join("other")).unwrap()).await;
