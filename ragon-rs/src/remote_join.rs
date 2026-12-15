@@ -761,7 +761,8 @@ pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
     let run = |argv: &[&str]| argv.iter().map(|arg| arg.to_string()).collect::<Vec<String>>();
     if os == "windows" {
         let target = windows_client_path();
-        let folder = Path::new(&target).parent().map(|p| p.display().to_string()).unwrap_or_default();
+        // By the last separator, not `Path::parent`, so the plan is the same on every platform.
+        let folder = target.rfind(['\\', '/']).map(|end| target[..end].to_string()).unwrap_or_default();
         return vec![
             run(&["cmd", "/C", "if", "not", "exist", &folder, "mkdir", &folder]),
             wintun_command(&wintun, &target),
