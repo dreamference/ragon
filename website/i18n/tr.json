@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — kendi donanımında öncü yapay zekâ",
- "meta.description": "Claude ve OpenAI ile tam uyumlu. Ragon, kendi DGX Spark'ınızda ve (0.9.10'da yeni) Apple silicon Mac'ler ile AMD Ryzen AI Max'li Windows 11 veya Linux üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.",
+ "meta.description": "Claude ve OpenAI ile tam uyumlu. Ragon, kendi DGX Spark'ınızda ve (0.9.10'da yeni) Apple silicon Mac'ler ile AMD Ryzen AI Max'li Linux (Windows 11 için 0.9.10.1'den itibaren) üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.",
  "meta.og_title": "Ragon — kendi donanımında öncü yapay zekâ. Claude ve OpenAI ile tam uyumlu.",
- "meta.og_description": "Claude ve OpenAI ile tam uyumlu. Ragon, kendi DGX Spark'ınızda ve (0.9.10'da yeni) Apple silicon Mac'ler ile AMD Ryzen AI Max'li Windows 11 veya Linux üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.",
+ "meta.og_description": "Claude ve OpenAI ile tam uyumlu. Ragon, kendi DGX Spark'ınızda ve (0.9.10'da yeni) Apple silicon Mac'ler ile AMD Ryzen AI Max'li Linux (Windows 11 için 0.9.10.1'den itibaren) üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.",
  "ui.language": "Dil",
  "ui.theme": "Tema",
  "ui.theme_system": "Sistem",

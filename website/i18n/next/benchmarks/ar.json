@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "Linux على AMD Ryzen AI Max (Strix Halo) · جديد في 0.9.10",
   "benchmarks.linux_amd.speed_note": "جديد في 0.9.10: سرعة 45.8 tok/s في التوليد، و450 tok/s لقراءة 32K، وتحميل دافئ 1.95 ثانية وذاكرة خمول 24.1 GiB عند 32K على ذاكرة 128 GB ونظام Ubuntu 24.04 (قيس في 6 ديسمبر 2026).",
   "benchmarks.linux_amd.tasks_note": "اختبارات المهام البرمجية والفحص الحي الكامل للعقدة قيد الاختبار النهائي.",
-  "benchmarks.row.windows": "Windows 11 على AMD Ryzen AI Max (Strix Halo) · جديد في 0.9.10",
+  "benchmarks.row.windows": "Windows 11 على AMD Ryzen AI Max (Strix Halo) · المحرّك جديد في 0.9.10، والعقدة في 0.9.10.1",
   "benchmarks.windows.speed_note": "جديد في 0.9.10: سرعة 41.9 tok/s لمسار واحد (37.9 tok/s لكتابة 400 رمز، و58.4 tok/s عبر مسارين 2)، و507 tok/s لقراءة 32K، وتحميل دافئ 5.63 ثانية وذاكرة خمول 24.74 GiB عند 32K على ذاكرة 128 GB (قيس في 6 ديسمبر 2026).",
   "benchmarks.windows.tasks_note": "أسرع بمقدار 1.6 إلى 2.0 مرة في القراءة والكتابة من مشغّل محلي عام على الجهاز نفسه؛ اختبار التحمل الليلي ومراجعة الذاكرة قيد الاختبار النهائي.",
   "benchmarks.row.mac": "Apple silicon Mac (M5 Max وM5 Pro) · جديد في 0.9.10",

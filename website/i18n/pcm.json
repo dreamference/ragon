@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — Frontier AI for machine wey you own",
- "meta.description": "E dey fully compatible with Claude and OpenAI. Ragon na coding agent, chat helper and desktop app wey dey run for your own DGX Spark, plus (New for 0.9.10) for Apple silicon Mac dem and Windows 11 abi Linux with AMD Ryzen AI Max. Nothing dey go cloud: no cloud account, no bill per token and no tracking.",
+ "meta.description": "E dey fully compatible with Claude and OpenAI. Ragon na coding agent, chat helper and desktop app wey dey run for your own DGX Spark, plus (New for 0.9.10) for Apple silicon Mac dem and Linux with AMD Ryzen AI Max (Windows 11 from 0.9.10.1). Nothing dey go cloud: no cloud account, no bill per token and no tracking.",
  "meta.og_title": "Ragon — Frontier AI for machine wey you own. E dey fully compatible with Claude and OpenAI.",
- "meta.og_description": "E dey fully compatible with Claude and OpenAI. Ragon na coding agent, chat helper and desktop app wey dey run for your own DGX Spark, plus (New for 0.9.10) for Apple silicon Mac dem and Windows 11 abi Linux with AMD Ryzen AI Max. Nothing dey go cloud: no cloud account, no bill per token and no tracking.",
+ "meta.og_description": "E dey fully compatible with Claude and OpenAI. Ragon na coding agent, chat helper and desktop app wey dey run for your own DGX Spark, plus (New for 0.9.10) for Apple silicon Mac dem and Linux with AMD Ryzen AI Max (Windows 11 from 0.9.10.1). Nothing dey go cloud: no cloud account, no bill per token and no tracking.",
  "ui.language": "Language",
  "ui.theme": "Theme",
  "ui.theme_system": "System",

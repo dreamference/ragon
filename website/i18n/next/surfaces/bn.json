@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "ফোনের চ্যাট: একটি প্রশ্ন ও যন্ত্র থেকে আসা একটি অবস্থার লাইন",
   "surfaces.phone.status": "আপনার রিপোজিটরির টেস্ট চালানো হচ্ছে",
   "surfaces.remote.title": "অন্য কম্পিউটার",
-  "surfaces.remote.body": "Linux, macOS ও Windows 11 চালিত আপনার অন্য কম্পিউটারগুলো লোকাল নেটওয়ার্কে আপনার DGX Spark-এর মডেল, অথবা (0.9.10-এ নতুন) Apple silicon Mac বা AMD Ryzen AI Max নোড ব্যবহার করতে পারে।",
+  "surfaces.remote.body": "Linux, macOS ও Windows 11 চালিত আপনার অন্য কম্পিউটারগুলো লোকাল নেটওয়ার্কে আপনার DGX Spark-এর মডেল, অথবা (0.9.10-এ নতুন) Apple silicon Mac বা AMD Ryzen AI Max-সহ Linux নোড ব্যবহার করতে পারে।",
   "surfaces.remote.alt": "একটি লাইন দিয়ে DGX Spark-এর সঙ্গে যুক্ত একটি ল্যাপটপ",
   "surfaces.remote.client": "ল্যাপটপ",
   "surfaces.remote.server": "DGX Spark",

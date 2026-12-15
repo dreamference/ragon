@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "AMD Ryzen AI Max (Strix Halo) üzerinde Linux · 0.9.10'da yeni",
   "benchmarks.linux_amd.speed_note": "0.9.10'da yeni: 128 GB Ubuntu 24.04 üzerinde 45.8 tok/s çözme, 450 tok/s 32K okuma, 1.95 sn sıcak yükleme ve 32K'da 24.1 GiB boşta bellek (6 Aralık 2026 ölçümü).",
   "benchmarks.linux_amd.tasks_note": "Kodlama görevi çalışmaları ve tam canlı düğüm kontrolü son test aşamasındadır.",
-  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) üzerinde Windows 11 · 0.9.10'da yeni",
+  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) üzerinde Windows 11 · motor 0.9.10'da yeni, düğüm 0.9.10.1'de",
   "benchmarks.windows.speed_note": "0.9.10'da yeni: 128 GB üzerinde 41.9 tok/s tek akış çözme (400-jeton yazma 37.9 tok/s, 2 akışta 58.4 tok/s), 507 tok/s 32K okuma, 5.63 sn sıcak yükleme ve 32K'da 24.74 GiB boşta bellek (6 Aralık 2026 ölçümü).",
   "benchmarks.windows.tasks_note": "Aynı makinedeki genel bir yerel çalıştırıcının 1.6 ila 2.0 katı okuma ve yazma hızı; gecelik dayanıklılık ve bellek son kontrolü son test aşamasında.",
   "benchmarks.row.mac": "Apple silicon Mac (M5 Max ve M5 Pro) · 0.9.10'da yeni",

@@ -1,3 +1,3 @@
 {
-  "hero-machines.caption": "Läuft auf DGX Spark sowie (Neu in 0.9.10) auf Apple-Silicon-Macs und unter Windows 11 oder Linux mit AMD Ryzen AI Max. Verbindung von Mac, Windows oder Linux."
+  "hero-machines.caption": "Läuft auf DGX Spark sowie (Neu in 0.9.10) auf Apple-Silicon-Macs und unter Linux mit AMD Ryzen AI Max; Windows-11-Nodes kommen in 0.9.10.1. Verbindung von Mac, Windows oder Linux."
 }

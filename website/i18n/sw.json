@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — AI ya kisasa zaidi kwenye vifaa unavyomiliki",
- "meta.description": "Inaoana kikamilifu na Claude na OpenAI. Ragon ni wakala wa usimbaji, msaidizi wa gumzo na programu ya mezani inayoendeshwa kwenye DGX Spark yako na (Mpya katika 0.9.10) kwenye Mac za Apple silicon na Windows 11 au Linux zenye AMD Ryzen AI Max. Hakuna kinachokwenda kwenye wingu: hakuna akaunti ya wingu, malipo ya tokeni wala ufuatiliaji.",
+ "meta.description": "Inaoana kikamilifu na Claude na OpenAI. Ragon ni wakala wa usimbaji, msaidizi wa gumzo na programu ya mezani inayoendeshwa kwenye DGX Spark yako na (Mpya katika 0.9.10) kwenye Mac za Apple silicon na Linux zenye AMD Ryzen AI Max (Windows 11 kuanzia 0.9.10.1). Hakuna kinachokwenda kwenye wingu: hakuna akaunti ya wingu, malipo ya tokeni wala ufuatiliaji.",
  "meta.og_title": "Ragon — AI ya kisasa zaidi kwenye vifaa unavyomiliki. Inaoana kikamilifu na Claude na OpenAI.",
- "meta.og_description": "Inaoana kikamilifu na Claude na OpenAI. Ragon ni wakala wa usimbaji, msaidizi wa gumzo na programu ya mezani inayoendeshwa kwenye DGX Spark yako na (Mpya katika 0.9.10) kwenye Mac za Apple silicon na Windows 11 au Linux zenye AMD Ryzen AI Max. Hakuna kinachokwenda kwenye wingu: hakuna akaunti ya wingu, malipo ya tokeni wala ufuatiliaji.",
+ "meta.og_description": "Inaoana kikamilifu na Claude na OpenAI. Ragon ni wakala wa usimbaji, msaidizi wa gumzo na programu ya mezani inayoendeshwa kwenye DGX Spark yako na (Mpya katika 0.9.10) kwenye Mac za Apple silicon na Linux zenye AMD Ryzen AI Max (Windows 11 kuanzia 0.9.10.1). Hakuna kinachokwenda kwenye wingu: hakuna akaunti ya wingu, malipo ya tokeni wala ufuatiliaji.",
  "ui.language": "Lugha",
  "ui.theme": "Mandhari",
  "ui.theme_system": "Mfumo",

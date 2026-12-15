@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "AMD Ryzen AI Max (Strix Halo) పై Linux · 0.9.10లో కొత్తది",
   "benchmarks.linux_amd.speed_note": "0.9.10లో కొత్తది: 128 GB Ubuntu 24.04 పై 45.8 tok/s డికోడ్, 450 tok/s 32K రీడ్, 1.95 s వార్మ్ లోడ్, 32K వద్ద 24.1 GiB ఐడిల్ మెమరీ (6 డిసెంబర్ 2026 కొలత).",
   "benchmarks.linux_amd.tasks_note": "కోడింగ్ పనుల పరుగులు మరియు పూర్తి లైవ్ నోడ్ తనిఖీ తుది పరీక్షలో ఉన్నాయి.",
-  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) పై Windows 11 · 0.9.10లో కొత్తది",
+  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) పై Windows 11 · ఇంజిన్ 0.9.10లో కొత్తది, నోడ్ 0.9.10.1లో",
   "benchmarks.windows.speed_note": "0.9.10లో కొత్తది: 128 GB పై 41.9 tok/s ఏక-స్ట్రీమ్ డికోడ్ (400-టోకెన్ రైట్ 37.9 tok/s, 2 స్ట్రీమ్‌లలో 58.4 tok/s), 507 tok/s 32K రీడ్, 5.63 s వార్మ్ లోడ్, 32K వద్ద 24.74 GiB ఐడిల్ మెమరీ (6 డిసెంబర్ 2026 కొలత).",
   "benchmarks.windows.tasks_note": "అదే మెషీన్‌పై సాధారణ లోకల్ రన్నర్ కంటే 1.6–2.0 రెట్లు రీడ్/రైట్ వేగం; రాత్రి సోక్ మరియు మెమరీ పునఃతనిఖీ తుది పరీక్షలో.",
   "benchmarks.row.mac": "Apple silicon Mac (M5 Max మరియు M5 Pro) · 0.9.10లో కొత్తది",

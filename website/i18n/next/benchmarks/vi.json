@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "Linux trên AMD Ryzen AI Max (Strix Halo) · Mới trong 0.9.10",
   "benchmarks.linux_amd.speed_note": "Mới trong 0.9.10: giải mã 45.8 tok/s, đọc 32K đạt 450 tok/s, nạp ấm 1.95 s và bộ nhớ nghỉ 24.1 GiB ở 32K trên Ubuntu 24.04 128 GB (đo ngày 6 tháng 12 năm 2026).",
   "benchmarks.linux_amd.tasks_note": "Các lượt chạy bài toán lập trình và kiểm tra nút trực tiếp toàn diện đang trong giai đoạn thử nghiệm cuối.",
-  "benchmarks.row.windows": "Windows 11 trên AMD Ryzen AI Max (Strix Halo) · Mới trong 0.9.10",
+  "benchmarks.row.windows": "Windows 11 trên AMD Ryzen AI Max (Strix Halo) · động cơ Mới trong 0.9.10, nút trong 0.9.10.1",
   "benchmarks.windows.speed_note": "Mới trong 0.9.10: giải mã đơn luồng 41.9 tok/s (ghi 400 token đạt 37.9 tok/s, 2 luồng đạt 58.4 tok/s), đọc 32K đạt 507 tok/s, nạp ấm 5.63 s và bộ nhớ nghỉ 24.74 GiB ở 32K trên 128 GB (đo ngày 6 tháng 12 năm 2026).",
   "benchmarks.windows.tasks_note": "Tốc độ đọc và ghi gấp 1.6 đến 2.0 lần trình chạy cục bộ phổ thông trên cùng máy; thử nghiệm qua đêm và kiểm tra lại bộ nhớ đang ở giai đoạn cuối.",
   "benchmarks.row.mac": "Mac dùng Apple silicon (M5 Max và M5 Pro) · Mới trong 0.9.10",

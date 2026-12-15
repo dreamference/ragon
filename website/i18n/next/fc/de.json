@@ -18,7 +18,7 @@
   "fc.not_measured": "noch nicht gemessen",
   "fc.os.any": "Windows oder Linux",
   "fc.compare.apple_m5_max": "Neu in 0.9.10: Mit standardmäßig aktiven Q4-Projektionen erreicht das Schreiben kurzer Antworten 103.1 tok/s (gemessen am 6. Dezember 2026; Tempo-Optimierungen im Abschlusstest). Keine Bildeingabe in 0.9.10 (folgt in 0.9.11).",
-  "fc.compare.amd_windows": "Neu in 0.9.10: Liest und schreibt 1.6- bis 2.0-mal so schnell wie ein allgemeiner lokaler Runner auf demselben Rechner; Warmstart 5.63 s und Ruhespeicher bei 32K 24.74 GiB (gemessen am 6. Dezember 2026; Dauertest im Abschlusstest).",
+  "fc.compare.amd_windows": "Neu in 0.9.10 (die Engine; der Windows-Node kommt in 0.9.10.1): Liest und schreibt 1.6- bis 2.0-mal so schnell wie ein allgemeiner lokaler Runner auf demselben Rechner; Warmstart 5.63 s und Ruhespeicher bei 32K 24.74 GiB (gemessen am 6. Dezember 2026; Dauertest im Abschlusstest).",
   "fc.reason.full": "Dieser Rechner ({chip}, {memory}, {os}) führt Ragon als vollständigen Knoten aus.",
   "fc.reason.entry": "Dieser Rechner ({chip}, {memory}, {os}) führt Ragon als Einstiegsknoten aus: gleiche Geschwindigkeit pro Gespräch wie beim 128-GB-Modell, bei weniger gleichzeitigen Gesprächen.",
   "fc.reason.client_memory": "{memory} reichen nicht aus, um das Modell samt Arbeitsraum im Speicher zu halten; dieser Rechner kann Ragon als Client eines Knotens nutzen.",
@@ -27,7 +27,7 @@
   "fc.reason.client_os": "Die Mac-Engine benötigt macOS {min_os} oder neuer; dieser Mac hat macOS {os_version}. Nach einem Update führt er Ragon als Knoten aus.",
   "fc.reason.client_chip": "Der Modellserver von Ragon läuft noch nicht auf diesem Chip; dieser Rechner kann Ragon als Client eines Knotens nutzen.",
   "fc.reason.client_chip_generation": "Ragon wurde auf dieser Chipgeneration ({chip}) noch nicht geprüft; vorerst kann das Gerät Ragon als Client eines Knotens nutzen.",
-  "fc.next.install_node": "Installieren Sie den Knoten per install.sh --role node (oder install.ps1 unter Windows).",
+  "fc.next.install_node": "Installieren Sie den Knoten per install.sh --role node (der Windows-Knoten, install.ps1 -Role node, kommt in 0.9.10.1).",
   "fc.next.install_client": "Installieren Sie den Client per install.sh (oder install.ps1 unter Windows) und verbinden Sie ihn mit einem Knoten im Netzwerk.",
   "fc.next.free_disk": "Geben Sie vor der Knoteninstallation noch rund {disk_short_gb} GB Speicherplatz frei.",
   "fc.full": "Dieser Rechner ({chip}, {memory}, {os}) führt Ragon als vollständigen Knoten aus.",
@@ -38,7 +38,7 @@
   "fc.client_os": "Die Mac-Engine benötigt macOS {min_os} oder neuer; dieser Mac hat macOS {os_version}. Nach einem Update führt er Ragon als Knoten aus.",
   "fc.client_chip": "Der Modellserver von Ragon läuft noch nicht auf diesem Chip; dieser Rechner kann Ragon als Client eines Knotens nutzen.",
   "fc.client_chip_generation": "Ragon wurde auf dieser Chipgeneration ({chip}) noch nicht geprüft; vorerst kann das Gerät Ragon als Client eines Knotens nutzen.",
-  "fc.next_node": "Installieren Sie den Knoten per install.sh --role node (oder install.ps1 unter Windows).",
+  "fc.next_node": "Installieren Sie den Knoten per install.sh --role node (der Windows-Knoten, install.ps1 -Role node, kommt in 0.9.10.1).",
   "fc.next_client": "Installieren Sie den Client per install.sh (oder install.ps1 unter Windows) und verbinden Sie ihn mit einem Knoten im Netzwerk.",
   "fc.next_free_disk": "Geben Sie vor der Knoteninstallation noch rund {disk_short_gb} GB Speicherplatz frei."
 }

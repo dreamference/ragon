@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — IA de vanguardia en tu propio hardware",
- "meta.description": "Totalmente compatible con Claude y OpenAI. Ragon es un agente de programación, asistente de chat y aplicación de escritorio que funciona en tu propio DGX Spark y (Novedad en 0.9.10) en Mac con Apple silicon y en Windows 11 o Linux con AMD Ryzen AI Max. Nada sale a la nube: sin cuenta en la nube, sin cobro por token y sin rastreo.",
+ "meta.description": "Totalmente compatible con Claude y OpenAI. Ragon es un agente de programación, asistente de chat y aplicación de escritorio que funciona en tu propio DGX Spark y (Novedad en 0.9.10) en Mac con Apple silicon y en Linux con AMD Ryzen AI Max (Windows 11 desde 0.9.10.1). Nada sale a la nube: sin cuenta en la nube, sin cobro por token y sin rastreo.",
  "meta.og_title": "Ragon — IA de vanguardia en tu propio hardware. Totalmente compatible con Claude y OpenAI.",
- "meta.og_description": "Totalmente compatible con Claude y OpenAI. Ragon es un agente de programación, asistente de chat y aplicación de escritorio que funciona en tu propio DGX Spark y (Novedad en 0.9.10) en Mac con Apple silicon y en Windows 11 o Linux con AMD Ryzen AI Max. Nada sale a la nube: sin cuenta en la nube, sin cobro por token y sin rastreo.",
+ "meta.og_description": "Totalmente compatible con Claude y OpenAI. Ragon es un agente de programación, asistente de chat y aplicación de escritorio que funciona en tu propio DGX Spark y (Novedad en 0.9.10) en Mac con Apple silicon y en Linux con AMD Ryzen AI Max (Windows 11 desde 0.9.10.1). Nada sale a la nube: sin cuenta en la nube, sin cobro por token y sin rastreo.",
  "ui.language": "Idioma",
  "ui.theme": "Tema",
  "ui.theme_system": "Sistema",

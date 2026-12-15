@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — آپ کے اپنے ہارڈویئر پر جدید ترین AI",
- "meta.description": "Claude اور OpenAI کے ساتھ مکمل طور پر ہم آہنگ۔ Ragon ایک کوڈنگ ایجنٹ، چیٹ معاون اور ڈیسک ٹاپ ایپ ہے جو آپ کے اپنے DGX Spark اور (0.9.10 میں نیا) Apple silicon Mac اور AMD Ryzen AI Max والے Windows 11 یا Linux پر چلتی ہے۔ کلاؤڈ پر کچھ نہیں جاتا: نہ کلاؤڈ اکاؤنٹ، نہ فی ٹوکن بل اور نہ ٹریکنگ۔",
+ "meta.description": "Claude اور OpenAI کے ساتھ مکمل طور پر ہم آہنگ۔ Ragon ایک کوڈنگ ایجنٹ، چیٹ معاون اور ڈیسک ٹاپ ایپ ہے جو آپ کے اپنے DGX Spark اور (0.9.10 میں نیا) Apple silicon Mac اور AMD Ryzen AI Max والے Linux (Windows 11 0.9.10.1 سے) پر چلتی ہے۔ کلاؤڈ پر کچھ نہیں جاتا: نہ کلاؤڈ اکاؤنٹ، نہ فی ٹوکن بل اور نہ ٹریکنگ۔",
  "meta.og_title": "Ragon — آپ کے اپنے ہارڈویئر پر جدید ترین AI۔ Claude اور OpenAI کے ساتھ مکمل طور پر ہم آہنگ۔",
- "meta.og_description": "Claude اور OpenAI کے ساتھ مکمل طور پر ہم آہنگ۔ Ragon ایک کوڈنگ ایجنٹ، چیٹ معاون اور ڈیسک ٹاپ ایپ ہے جو آپ کے اپنے DGX Spark اور (0.9.10 میں نیا) Apple silicon Mac اور AMD Ryzen AI Max والے Windows 11 یا Linux پر چلتی ہے۔ کلاؤڈ پر کچھ نہیں جاتا: نہ کلاؤڈ اکاؤنٹ، نہ فی ٹوکن بل اور نہ ٹریکنگ۔",
+ "meta.og_description": "Claude اور OpenAI کے ساتھ مکمل طور پر ہم آہنگ۔ Ragon ایک کوڈنگ ایجنٹ، چیٹ معاون اور ڈیسک ٹاپ ایپ ہے جو آپ کے اپنے DGX Spark اور (0.9.10 میں نیا) Apple silicon Mac اور AMD Ryzen AI Max والے Linux (Windows 11 0.9.10.1 سے) پر چلتی ہے۔ کلاؤڈ پر کچھ نہیں جاتا: نہ کلاؤڈ اکاؤنٹ، نہ فی ٹوکن بل اور نہ ٹریکنگ۔",
  "ui.language": "زبان",
  "ui.theme": "تھیم",
  "ui.theme_system": "سسٹم",

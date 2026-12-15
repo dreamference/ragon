@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "AMD Ryzen AI Max (Strix Halo) پر Linux · 0.9.10 میں نیا",
   "benchmarks.linux_amd.speed_note": "0.9.10 میں نیا: 128 GB Ubuntu 24.04 پر 45.8 tok/s ڈیکوڈ، 450 tok/s 32K پڑھائی، 1.95 سیکنڈ گرم لوڈ اور 32K پر 24.1 GiB فالتو میموری (پیمائش 6 دسمبر 2026)۔",
   "benchmarks.linux_amd.tasks_note": "کوڈنگ کاموں کے رن اور مکمل لائیو نوڈ جانچ حتمی مرحلے میں ہیں۔",
-  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) پر Windows 11 · 0.9.10 میں نیا",
+  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) پر Windows 11 · انجن 0.9.10 میں نیا، نوڈ 0.9.10.1 میں",
   "benchmarks.windows.speed_note": "0.9.10 میں نیا: 128 GB پر 41.9 tok/s یک اسٹریم ڈیکوڈ (400 ٹوکن لکھائی 37.9 tok/s، 2 اسٹریمز پر 58.4 tok/s)، 507 tok/s 32K پڑھائی، 5.63 سیکنڈ گرم لوڈ اور 32K پر 24.74 GiB فالتو میموری (پیمائش 6 دسمبر 2026)۔",
   "benchmarks.windows.tasks_note": "اسی مشین پر عام مقامی رنر کے مقابلے میں 1.6 تا 2.0 گنا پڑھنے اور لکھنے کی رفتار؛ رات بھر کی جانچ اور میموری کا دوبارہ معائنہ حتمی جانچ میں۔",
   "benchmarks.row.mac": "Apple silicon Mac (M5 Max اور M5 Pro) · 0.9.10 میں نیا",

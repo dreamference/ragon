@@ -15,7 +15,7 @@
   "compare.ragon.cost": "Sem cobrança por token; o custo é a máquina e a sua energia.",
   "compare.ragon.offline": "Sim, funciona inteiramente na sua máquina.",
   "compare.ragon.open": "Sim, GNU Affero General Public License v3 ou posterior.",
-  "compare.ragon.platforms": "DGX Spark, mais (Novo na 0.9.10) Mac Apple silicon e Windows 11 ou Linux em AMD Ryzen AI Max; clientes em Linux, Mac e Windows 11.",
+  "compare.ragon.platforms": "DGX Spark, mais (Novo na 0.9.10) Mac Apple silicon e Linux em AMD Ryzen AI Max, e (0.9.10.1) Windows 11 em AMD Ryzen AI Max; clientes em Linux, Mac e Windows 11.",
   "compare.claude.where": "O aplicativo é executado localmente e envia dados pela rede ao modelo.",
   "compare.claude.leaves": "Todos os prompts e saídas do modelo, por TLS; métricas de uso e relatórios de erro são descritos na fonte.",
   "compare.claude.account": "Uma conta Pro, Max, Ultra, Team, Enterprise ou Console.",

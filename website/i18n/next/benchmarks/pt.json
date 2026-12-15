@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "Linux em AMD Ryzen AI Max (Strix Halo) · Novo na 0.9.10",
   "benchmarks.linux_amd.speed_note": "Novo na 0.9.10: descodificação a 45.8 tok/s, leitura de 32K a 450 tok/s, carregamento quente em 1.95 s e 24.1 GiB de memória em repouso a 32K em 128 GB Ubuntu 24.04 (medido a 6 de dezembro de 2026).",
   "benchmarks.linux_amd.tasks_note": "As execuções de tarefas de programação e a validação completa do nó em direto estão em testes finais.",
-  "benchmarks.row.windows": "Windows 11 em AMD Ryzen AI Max (Strix Halo) · Novo na 0.9.10",
+  "benchmarks.row.windows": "Windows 11 em AMD Ryzen AI Max (Strix Halo) · motor Novo na 0.9.10, nó na 0.9.10.1",
   "benchmarks.windows.speed_note": "Novo na 0.9.10: descodificação de 1 fluxo a 41.9 tok/s (escrita de 400 tokens a 37.9 tok/s, 58.4 tok/s em 2 fluxos), leitura de 32K a 507 tok/s, carregamento quente em 5.63 s e 24.74 GiB em repouso a 32K em 128 GB (medido a 6 de dezembro de 2026).",
   "benchmarks.windows.tasks_note": "1.6 a 2.0 vezes a velocidade de leitura e escrita de um executor local geral na mesma máquina; teste noturno e reverificação de memória em testes finais.",
   "benchmarks.row.mac": "Mac Apple silicon (M5 Max e M5 Pro) · Novo na 0.9.10",

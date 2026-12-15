@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "Obrolan ponsel: pertanyaan dan baris status dari mesin",
   "surfaces.phone.status": "Menjalankan tes di repositori Anda",
   "surfaces.remote.title": "Komputer lain",
-  "surfaces.remote.body": "Komputer Anda lainnya di Linux, macOS, dan Windows 11 dapat memakai model pada DGX Spark Anda, atau (Baru di 0.9.10) pada node Mac Apple silicon atau AMD Ryzen AI Max di jaringan lokal.",
+  "surfaces.remote.body": "Komputer Anda lainnya di Linux, macOS, dan Windows 11 dapat memakai model pada DGX Spark Anda, atau (Baru di 0.9.10) pada node Mac Apple silicon atau Linux AMD Ryzen AI Max di jaringan lokal.",
   "surfaces.remote.alt": "Laptop yang tersambung ke DGX Spark lewat satu garis",
   "surfaces.remote.client": "Komputer jinjing",
   "surfaces.remote.server": "DGX Spark",

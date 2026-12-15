@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "AMD Ryzen AI Max (Strix Halo)-এ Linux · 0.9.10-এ নতুন",
   "benchmarks.linux_amd.speed_note": "0.9.10-এ নতুন: 128 GB Ubuntu 24.04-এ 45.8 tok/s ডিকোড, 450 tok/s 32K প্রম্পট রিড, 1.95 সেকেন্ড ওয়ার্ম লোড ও 32K-তে 24.1 GiB আইডল মেমরি (পরিমাপ 6 ডিসেম্বর 2026)।",
   "benchmarks.linux_amd.tasks_note": "কোডিং কাজের রান এবং পূর্ণ লাইভ নোড যাচাই চূড়ান্ত পরীক্ষায় রয়েছে।",
-  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo)-এ Windows 11 · 0.9.10-এ নতুন",
+  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo)-এ Windows 11 · ইঞ্জিন 0.9.10-এ নতুন, নোড 0.9.10.1-এ",
   "benchmarks.windows.speed_note": "0.9.10-এ নতুন: 128 GB-তে 41.9 tok/s একক-স্ট্রিম ডিকোড (400-টোকেন লেখায় 37.9 tok/s, 2 স্ট্রিমে 58.4 tok/s), 507 tok/s 32K রিড, 5.63 সেকেন্ড ওয়ার্ম লোড ও 32K-তে 24.74 GiB আইডল মেমরি (পরিমাপ 6 ডিসেম্বর 2026)।",
   "benchmarks.windows.tasks_note": "একই মেশিনে সাধারণ লোকাল রানারের তুলনায় পড়া ও লেখায় 1.6 থেকে 2.0 গুণ গতি; রাত্রিকালীন সোক ও মেমরি পুনঃপরীক্ষা চূড়ান্ত পরীক্ষায়।",
   "benchmarks.row.mac": "Apple silicon Mac (M5 Max ও M5 Pro) · 0.9.10-এ নতুন",

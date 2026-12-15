@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — Frontier AI on hardware you own",
- "meta.description": "Fully compatible with Claude and OpenAI. Ragon is a coding agent, chat assistant and desktop app that runs on your own DGX Spark, and (New in 0.9.10) on Apple silicon Macs and Windows 11 or Linux with AMD Ryzen AI Max. Nothing goes to a cloud: no cloud account, no per-token bill and no tracking.",
+ "meta.description": "Fully compatible with Claude and OpenAI. Ragon is a coding agent, chat assistant and desktop app that runs on your own DGX Spark, and (New in 0.9.10) on Apple silicon Macs and Linux with AMD Ryzen AI Max (Windows 11 from 0.9.10.1). Nothing goes to a cloud: no cloud account, no per-token bill and no tracking.",
  "meta.og_title": "Ragon — Frontier AI on hardware you own. Fully compatible with Claude and OpenAI.",
- "meta.og_description": "Fully compatible with Claude and OpenAI. Ragon is a coding agent, chat assistant and desktop app that runs on your own DGX Spark, and (New in 0.9.10) on Apple silicon Macs and Windows 11 or Linux with AMD Ryzen AI Max. Nothing goes to a cloud: no cloud account, no per-token bill and no tracking.",
+ "meta.og_description": "Fully compatible with Claude and OpenAI. Ragon is a coding agent, chat assistant and desktop app that runs on your own DGX Spark, and (New in 0.9.10) on Apple silicon Macs and Linux with AMD Ryzen AI Max (Windows 11 from 0.9.10.1). Nothing goes to a cloud: no cloud account, no per-token bill and no tracking.",
  "ui.language": "Language",
  "ui.theme": "Theme",
  "ui.theme_system": "System",

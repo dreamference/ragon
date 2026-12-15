@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "AMD Ryzen AI Max (Strix Halo) 上的 Linux · 0.9.10 新增",
   "benchmarks.linux_amd.speed_note": "0.9.10 新增：128 GB Ubuntu 24.04 上解码 45.8 tok/s、32K 提示读取 450 tok/s、热加载 1.95 s、32K 空闲内存 24.1 GiB（2026 年 12 月 6 日实测）。",
   "benchmarks.linux_amd.tasks_note": "编程任务测试与完整实机节点验证正处于最终测试。",
-  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) 上的 Windows 11 · 0.9.10 新增",
+  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) 上的 Windows 11 · 引擎 0.9.10 新增，节点 0.9.10.1",
   "benchmarks.windows.speed_note": "0.9.10 新增：128 GB 上单流解码 41.9 tok/s（400 词元写入 37.9 tok/s，2 路流 58.4 tok/s）、32K 读取 507 tok/s、热加载 5.63 s、32K 空闲内存 24.74 GiB（2026 年 12 月 6 日实测）。",
   "benchmarks.windows.tasks_note": "读写速度为同机通用本地运行器的 1.6 至 2.0 倍；夜间耐久测试与内存复核正处于最终测试。",
   "benchmarks.row.mac": "Apple silicon Mac (M5 Max 与 M5 Pro) · 0.9.10 新增",

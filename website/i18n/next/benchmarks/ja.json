@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "AMD Ryzen AI Max (Strix Halo) 上の Linux · 0.9.10 の新機能",
   "benchmarks.linux_amd.speed_note": "0.9.10 の新機能：128 GB Ubuntu 24.04 でデコード 45.8 tok/s、32K 読込 450 tok/s、ウォームロード 1.95 s、32K 待機メモリ 24.1 GiB（2026 年 12 月 6 日計測）。",
   "benchmarks.linux_amd.tasks_note": "コーディングタスク計測と実機ノード全体確認は最終テスト中です。",
-  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) 上の Windows 11 · 0.9.10 の新機能",
+  "benchmarks.row.windows": "AMD Ryzen AI Max (Strix Halo) 上の Windows 11 · エンジンは 0.9.10 の新機能、ノードは 0.9.10.1",
   "benchmarks.windows.speed_note": "0.9.10 の新機能：128 GB で単一ストリーム 41.9 tok/s（400 トークン書込 37.9 tok/s、2 ストリーム 58.4 tok/s）、32K 読込 507 tok/s、ウォームロード 5.63 s、32K 待機メモリ 24.74 GiB（2026 年 12 月 6 日計測）。",
   "benchmarks.windows.tasks_note": "同一マシン上の一般的なローカル実行環境の 1.6〜2.0 倍の読込・書込速度。夜間耐久試験とメモリ再確認は最終テスト中です。",
   "benchmarks.row.mac": "Apple silicon Mac (M5 Max / M5 Pro) · 0.9.10 の新機能",

@@ -18,7 +18,7 @@
   "fc.not_measured": "ba a auna ba tukuna",
   "fc.os.any": "Windows ko Linux",
   "fc.compare.apple_m5_max": "Sabon a 0.9.10: tare da Q4 a kunne tun farko, rubutun gajerun amsoshi yana kaiwa 103.1 tok/s (an auna 6 Disamba 2026; inganta gudu yana cikin gwajin ƙarshe). Babu shigarwar hoto a 0.9.10 (zai zo a 0.9.11).",
-  "fc.compare.amd_windows": "Sabon a 0.9.10: yana karatu da rubutu sau 1.6 zuwa 2.0 fiye da manhajar gida ta gama-gari a kan na'ura ɗaya; ɗorawa mai ɗumi 5.63 s ne kuma ƙwaƙwalwar hutu a 32K ita ce 24.74 GiB (an auna 6 Disamba 2026; gwajin juriyar dare yana matakin ƙarshe).",
+  "fc.compare.amd_windows": "Sabon a 0.9.10 (injin; kumburin Windows zai zo a 0.9.10.1): yana karatu da rubutu sau 1.6 zuwa 2.0 fiye da manhajar gida ta gama-gari a kan na'ura ɗaya; ɗorawa mai ɗumi 5.63 s ne kuma ƙwaƙwalwar hutu a 32K ita ce 24.74 GiB (an auna 6 Disamba 2026; gwajin juriyar dare yana matakin ƙarshe).",
   "fc.reason.full": "Wannan na'ura ({chip}, {memory}, {os}) tana gudanar da Ragon a matsayin cikakken kumburi.",
   "fc.reason.entry": "Wannan na'ura ({chip}, {memory}, {os}) tana gudanar da Ragon a matsayin kumburin farko: gudu ɗaya a kowace tattaunawa kamar samfurin 128 GB, tare da ƙarancin tattaunawa a lokaci guda.",
   "fc.reason.client_memory": "{memory} bai isa ya ɗauki samfurin tare da sararin aiki ba; wannan na'ura za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
@@ -27,7 +27,7 @@
   "fc.reason.client_os": "Injin Mac yana buƙatar macOS {min_os} ko na gaba; wannan Mac yana da macOS {os_version}. Bayan sabuntawa zai gudanar da Ragon a matsayin kumburi.",
   "fc.reason.client_chip": "Sabar samfurin Ragon ba ta aiki a kan wannan guntu tukuna; wannan na'ura za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
   "fc.reason.client_chip_generation": "Ba a riga an gwada Ragon a kan wannan zuri'ar guntu ({chip}) ba; a halin yanzu za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
-  "fc.next.install_node": "Shigar da kumburin ta install.sh --role node (ko install.ps1 a kan Windows).",
+  "fc.next.install_node": "Shigar da kumburin ta install.sh --role node (kumburin Windows, install.ps1 -Role node, zai zo a 0.9.10.1).",
   "fc.next.install_client": "Shigar da abokin ciniki ta install.sh (ko install.ps1 a kan Windows) sannan ka haɗa zuwa kumburi a cibiyar sadarwarka.",
   "fc.next.free_disk": "Samar da kusan {disk_short_gb} GB na ƙarin sararin diski kafin shigar da kumburin.",
   "fc.full": "Wannan na'ura ({chip}, {memory}, {os}) tana gudanar da Ragon a matsayin cikakken kumburi.",
@@ -38,7 +38,7 @@
   "fc.client_os": "Injin Mac yana buƙatar macOS {min_os} ko na gaba; wannan Mac yana da macOS {os_version}. Bayan sabuntawa zai gudanar da Ragon a matsayin kumburi.",
   "fc.client_chip": "Sabar samfurin Ragon ba ta aiki a kan wannan guntu tukuna; wannan na'ura za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
   "fc.client_chip_generation": "Ba a riga an gwada Ragon a kan wannan zuri'ar guntu ({chip}) ba; a halin yanzu za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
-  "fc.next_node": "Shigar da kumburin ta install.sh --role node (ko install.ps1 a kan Windows).",
+  "fc.next_node": "Shigar da kumburin ta install.sh --role node (kumburin Windows, install.ps1 -Role node, zai zo a 0.9.10.1).",
   "fc.next_client": "Shigar da abokin ciniki ta install.sh (ko install.ps1 a kan Windows) sannan ka haɗa zuwa kumburi a cibiyar sadarwarka.",
   "fc.next_free_disk": "Samar da kusan {disk_short_gb} GB na ƙarin sararin diski kafin shigar da kumburin."
 }

@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "Phone chat: one question and one status line from di machine",
   "surfaces.phone.status": "Dey run di tests for your repository",
   "surfaces.remote.title": "Anoda computer",
-  "surfaces.remote.body": "Your oda computer dem for Linux, macOS and Windows 11 fit use di model wey dey your DGX Spark, abi (New for 0.9.10) for Apple silicon Mac abi AMD Ryzen AI Max node inside your local network.",
+  "surfaces.remote.body": "Your oda computer dem for Linux, macOS and Windows 11 fit use di model wey dey your DGX Spark, abi (New for 0.9.10) for Apple silicon Mac abi Linux AMD Ryzen AI Max node inside your local network.",
   "surfaces.remote.alt": "Laptop wey dey join DGX Spark with one line",
   "surfaces.remote.client": "Your laptop",
   "surfaces.remote.server": "DGX Spark",

@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon – Spitzen-KI auf deiner eigenen Hardware",
- "meta.description": "Voll kompatibel mit Claude und OpenAI. Ragon ist Programmieragent, Chat-Assistent und Desktop-App auf deinem eigenen DGX Spark sowie (Neu in 0.9.10) auf Apple-Silicon-Macs und unter Windows 11 oder Linux mit AMD Ryzen AI Max. Nichts geht in eine Cloud: kein Cloud-Konto, keine Token-Rechnung und kein Tracking.",
+ "meta.description": "Voll kompatibel mit Claude und OpenAI. Ragon ist Programmieragent, Chat-Assistent und Desktop-App auf deinem eigenen DGX Spark sowie (Neu in 0.9.10) auf Apple-Silicon-Macs und unter Linux mit AMD Ryzen AI Max (Windows 11 ab 0.9.10.1). Nichts geht in eine Cloud: kein Cloud-Konto, keine Token-Rechnung und kein Tracking.",
  "meta.og_title": "Ragon – Spitzen-KI auf deiner eigenen Hardware. Voll kompatibel mit Claude und OpenAI.",
- "meta.og_description": "Voll kompatibel mit Claude und OpenAI. Ragon ist Programmieragent, Chat-Assistent und Desktop-App auf deinem eigenen DGX Spark sowie (Neu in 0.9.10) auf Apple-Silicon-Macs und unter Windows 11 oder Linux mit AMD Ryzen AI Max. Nichts geht in eine Cloud: kein Cloud-Konto, keine Token-Rechnung und kein Tracking.",
+ "meta.og_description": "Voll kompatibel mit Claude und OpenAI. Ragon ist Programmieragent, Chat-Assistent und Desktop-App auf deinem eigenen DGX Spark sowie (Neu in 0.9.10) auf Apple-Silicon-Macs und unter Linux mit AMD Ryzen AI Max (Windows 11 ab 0.9.10.1). Nichts geht in eine Cloud: kein Cloud-Konto, keine Token-Rechnung und kein Tracking.",
  "ui.language": "Sprache",
  "ui.theme": "Design",
  "ui.theme_system": "System",

@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "फोन चॅट: एक प्रश्न आणि मशीनवरून स्थितीची ओळ",
   "surfaces.phone.status": "तुमच्या रिपॉझिटरीमध्ये चाचण्या चालवत आहे",
   "surfaces.remote.title": "दुसरा संगणक",
-  "surfaces.remote.body": "Linux, macOS आणि Windows 11 असलेले तुमचे इतर संगणक स्थानिक नेटवर्कवरील DGX Spark किंवा (0.9.10 मध्ये नवीन) Apple silicon Mac वा AMD Ryzen AI Max नोडचे मॉडेल वापरू शकतात.",
+  "surfaces.remote.body": "Linux, macOS आणि Windows 11 असलेले तुमचे इतर संगणक स्थानिक नेटवर्कवरील DGX Spark किंवा (0.9.10 मध्ये नवीन) Apple silicon Mac वा Linux वरील AMD Ryzen AI Max नोडचे मॉडेल वापरू शकतात.",
   "surfaces.remote.alt": "एका रेषेने DGX Spark ला जोडलेला लॅपटॉप",
   "surfaces.remote.client": "लॅपटॉप",
   "surfaces.remote.server": "DGX Spark",
