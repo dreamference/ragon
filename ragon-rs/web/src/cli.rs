@@ -115,7 +115,7 @@ pub fn advertised_web(home: &Path) -> bool {
 /// in specs/DREAMFERENCE_WINDOWS_NODE.md, gate G14), so it is not sent to a step it cannot run.
 pub fn lan_refusal(windows: bool) -> &'static str {
     if windows {
-        "--lan serves the web UI to the network, which a Windows node does not do yet; without --lan, `ragon web serve` serves it to this PC."
+        "--lan serves the web UI to the network, which a Windows node does not do yet."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
@@ -1051,7 +1051,7 @@ mod tests {
         assert!(lan_refusal(false).contains("ragon-admin node enable"));
         let windows = lan_refusal(true);
         assert!(!windows.contains("ragon-admin"), "{windows}");
-        assert!(windows.contains("Windows node") && windows.contains("ragon web serve"), "{windows}");
+        assert!(windows.contains("a Windows node does not do yet"), "{windows}");
     }
 
     #[test]
