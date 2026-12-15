@@ -77,6 +77,9 @@ pub trait Engine {
     /// Asks the running engine to end in order before a [`Engine::kill`] (a sidecar's
     /// `stop_grace_s`); the kill that follows waits for that. Nothing by default.
     fn ask_to_end(&mut self) {}
+    /// Where the next [`Engine::start`] runs: on the GPU (`true`, its reserve granted) or not. Called
+    /// before each start of an engine that declared a GPU reserve. Nothing by default.
+    fn place(&mut self, _gpu: bool) {}
 }
 
 /// One health check of the engine (`GET /v1/models` answering 200 in production).
@@ -175,6 +178,10 @@ impl<E: Engine, P: Probe> Supervisor<E, P> {
 
     pub fn engine(&mut self) -> &mut E {
         &mut self.engine
+    }
+
+    pub fn engine_ref(&self) -> &E {
+        &self.engine
     }
 
     /// Advances the state machine to `now` and returns how long the caller may sleep before the

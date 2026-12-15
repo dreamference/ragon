@@ -68,6 +68,24 @@ pub struct SidecarRule {
     pub port_name: String,
     pub program: String,
     pub port: u16,
+    /// A `confined` sidecar's rule instead: every outbound connection of `program` blocked, on every
+    /// profile and with no other condition (`port_name` is [`OUTBOUND`], `port` 0).
+    pub block_outbound: bool,
+}
+
+/// The rule-name part of a `confined` sidecar's outbound block.
+pub const OUTBOUND: &str = "outbound";
+
+impl SidecarRule {
+    /// The install's line for the rule.
+    pub fn describe(&self, service: &str) -> String {
+        let name = sidecar_rule_name(service, &self.id, &self.port_name);
+        if self.block_outbound {
+            format!("firewall: {name} (every outbound connection of {} blocked, all profiles)", self.program)
+        } else {
+            format!("firewall: {name} (TCP {}, {}), Private and Domain only", self.port, self.program)
+        }
+    }
 }
 
 /// `Ragon-Node-<service>-SC-<id>-<port name>`: all of a node's sidecar rules share the prefix
@@ -105,6 +123,16 @@ fn remove_sidecar_rules(service: &str) -> String {
 pub fn sidecar_script(service: &str, rules: &[SidecarRule]) -> String {
     let mut script = format!("$ErrorActionPreference = 'Stop'; {}", remove_sidecar_rules(service));
     for r in rules {
+        if r.block_outbound {
+            script.push_str(&format!(
+                "; New-NetFirewallRule -Name {n} -DisplayName {d} -Direction Outbound -Action Block -Program {p} \
+                 -Profile Any -ErrorAction Stop | Out-Null",
+                n = ps(&sidecar_rule_name(service, &r.id, &r.port_name)),
+                d = ps(&format!("Ragon node sidecar {} (no outbound connection, {service})", r.id)),
+                p = ps(&r.program),
+            ));
+            continue;
+        }
         script.push_str(&format!(
             "; New-NetFirewallRule -Name {n} -DisplayName {d} -Direction Inbound -Action Allow -Protocol TCP \
              -LocalPort {port} -Program {p} -Profile {profiles} -ErrorAction Stop | Out-Null",
@@ -185,7 +213,7 @@ mod tests {
 
     #[test]
     fn sidecar_rules_are_remade_per_program_and_port_on_private_and_domain_only() {
-        let rules = [SidecarRule { id: "web".into(), port_name: "https".into(), program: r"C:\R\ragon.exe".into(), port: 3100 }];
+        let rules = [SidecarRule { id: "web".into(), port_name: "https".into(), program: r"C:\R\ragon.exe".into(), port: 3100, block_outbound: false }];
         let s = sidecar_script("ragon-node", &rules);
         let remove = s.find("Remove-NetFirewallRule").unwrap();
         let add = s.find("New-NetFirewallRule -Name 'Ragon-Node-ragon-node-SC-web-https'").unwrap();
@@ -195,6 +223,27 @@ mod tests {
         // No sidecar on the LAN: the script only removes.
         assert!(!sidecar_script("ragon-node", &[]).contains("New-NetFirewallRule"));
         assert!(sidecar_script("a[b]", &[]).contains("StartsWith('Ragon-Node-a[b]-SC-',"));
+    }
+
+    /// A `confined` sidecar's rule blocks its program's every outbound connection, with no condition
+    /// that would narrow it (what remote access's confinement check requires), under the same prefix.
+    #[test]
+    fn a_confined_sidecar_gets_an_unnarrowed_outbound_block() {
+        let block = SidecarRule {
+            id: "netbird-server".into(),
+            port_name: OUTBOUND.into(),
+            program: r"C:\R\netbird-server.exe".into(),
+            port: 0,
+            block_outbound: true,
+        };
+        let s = sidecar_script("ragon-node", std::slice::from_ref(&block));
+        let rule = &s[s.find("New-NetFirewallRule -Name 'Ragon-Node-ragon-node-SC-netbird-server-outbound'").unwrap()..];
+        let rule = &rule[..rule.find(" | Out-Null").unwrap()];
+        assert!(rule.contains("-Direction Outbound -Action Block -Program 'C:\\R\\netbird-server.exe'") && rule.ends_with("-Profile Any -ErrorAction Stop"), "{rule}");
+        for narrowing in ["-Protocol", "Port", "Address", "-InterfaceType", "-InterfaceAlias", "-Service", "-Package", "-Authentication", "-Encryption"] {
+            assert!(!rule.contains(narrowing), "{narrowing} in {rule}");
+        }
+        assert!(block.describe("ragon-node").contains("every outbound connection of C:\\R\\netbird-server.exe blocked"));
     }
 
     // A service installed without --advertise has no rules; its uninstall must still succeed

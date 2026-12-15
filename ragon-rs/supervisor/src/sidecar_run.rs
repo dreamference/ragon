@@ -18,7 +18,7 @@ use crate::core::Probe;
 use crate::fleet::{Fleet, Made, PortCheck, PortOwner};
 use crate::probe::HttpProbe;
 use crate::process::ChildEngine;
-use crate::sidecar::{self, Bind, Descriptor, Folders, Health, Plan, Policy, Settings, Tier};
+use crate::sidecar::{self, Bind, Descriptor, Folders, Health, Network, Plan, Policy, Settings, Tier};
 
 /// The status lines, one per sidecar (`server status` prints them after the engine's).
 pub const STATUS_LINES: &str = "sidecars.txt";
@@ -56,12 +56,22 @@ struct SidecarProcess {
     grace: Duration,
     /// When the running process was asked to end, if it was.
     asked_at: Option<Instant>,
+    /// The plan's arguments as loaded: `{gpu_device}` is resolved from `gpu` at each start.
+    args: Vec<String>,
+    /// The fleet's placement for the next start (a plan with a GPU reserve): granted or not.
+    gpu: Option<bool>,
 }
 
 impl crate::core::Engine for SidecarProcess {
     fn start(&mut self) -> std::io::Result<u32> {
         let mut env = self.base_env.clone();
         env.push(("RAGON_AIRGAPPED".into(), if self.airgapped.load(Ordering::SeqCst) { "1" } else { "0" }.into()));
+        if let Some(granted) = self.gpu {
+            env.push(("RAGON_SIDECAR_GPU".into(), if granted { "granted" } else { "denied" }.into()));
+        }
+        // A plan without a GPU reserve has no `{gpu_device}` (refused at load).
+        let granted = self.gpu.unwrap_or(true);
+        self.child.args = self.args.iter().map(|a| crate::sidecar::place_gpu(a, granted)).collect();
         self.child.env = env;
         self.asked_at = None;
         let pid = self.child.start()?;
@@ -94,6 +104,9 @@ impl crate::core::Engine for SidecarProcess {
             self.asked_at = Some(Instant::now());
         }
     }
+    fn place(&mut self, gpu: bool) {
+        self.gpu = Some(gpu);
+    }
 }
 
 /// The variables every sidecar gets before its descriptor's own (interface page I2).
@@ -101,6 +114,8 @@ pub fn base_env(plan: &Plan) -> Vec<(String, String)> {
     let mut env = vec![
         ("RAGON_SIDECAR_ID".to_string(), plan.id.clone()),
         ("RAGON_NODE_DIR".to_string(), plan.node_dir.display().to_string()),
+        // On demand, the sidecar may end itself when idle (exit 0); always, it keeps running.
+        ("RAGON_SIDECAR_START_MODE".to_string(), plan.start.key().to_string()),
     ];
     env.extend(plan.env.iter().cloned());
     env
@@ -125,7 +140,16 @@ pub fn make(plan: &Plan, airgapped: &Arc<AtomicBool>) -> Made {
         Ok(mut child) => {
             child.capture = true;
             child.reap_tree = true;
-            let process = SidecarProcess { child, base_env: base_env(plan), airgapped: airgapped.clone(), log, grace: plan.stop_grace, asked_at: None };
+            let process = SidecarProcess {
+                child,
+                base_env: base_env(plan),
+                airgapped: airgapped.clone(),
+                log,
+                grace: plan.stop_grace,
+                asked_at: None,
+                args: plan.args.clone(),
+                gpu: None,
+            };
             (Box::new(process), probe)
         }
         Err(e) => (Box::new(Unstartable(format!("cannot prepare {}: {e}", plan.id))), probe),
@@ -689,18 +713,29 @@ pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Res
     Ok(made)
 }
 
-/// The firewall rules of the plans' `lan` ports (switched-off sidecars get none).
+/// The firewall rules of the plans: an inbound rule per `lan` port, and an outbound block for a
+/// `confined` sidecar's program (switched-off sidecars get none).
 pub fn firewall_rules(plans: &[Plan]) -> Vec<crate::firewall::SidecarRule> {
     plans
         .iter()
         .filter(|p| p.enabled)
         .flat_map(|p| {
-            p.ports.iter().filter(|q| q.bind == Bind::Lan).map(|q| crate::firewall::SidecarRule {
+            let program = p.program.display().to_string();
+            let inbound = p.ports.iter().filter(|q| q.bind == Bind::Lan).map(|q| crate::firewall::SidecarRule {
                 id: p.id.clone(),
                 port_name: q.name.clone(),
-                program: p.program.display().to_string(),
+                program: program.clone(),
                 port: q.port,
-            })
+                block_outbound: false,
+            });
+            let outbound = (p.network == Network::Confined).then(|| crate::firewall::SidecarRule {
+                id: p.id.clone(),
+                port_name: crate::firewall::OUTBOUND.to_string(),
+                program: program.clone(),
+                port: 0,
+                block_outbound: true,
+            });
+            inbound.chain(outbound).collect::<Vec<_>>()
         })
         .collect()
 }
@@ -734,21 +769,26 @@ pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String,
     let unbounded = || Policy {
         budget_small_mb: u64::MAX >> 21,
         budget_large_mb: u64::MAX >> 21,
+        gpu_small_mb: None,
+        gpu_large_mb: None,
         rules: Default::default(),
         default: sidecar::Rule {
             share_mb: 512,
             shed_rank: 5,
             start_small: sidecar::StartMode::Always,
             start_large: sidecar::StartMode::Always,
+            enabled: true,
         },
     };
     let mut plans = None;
+    let mut gpu_budget_mb = None;
     if let Some(dir) = self::sidecars_dir(sidecars_dir).as_deref() {
         match sidecar::load_with(dir, &settings_path, tier, &folders, handed_plans) {
             Ok(loaded) => {
                 for refused in &loaded.refused {
                     say(&format!("sidecar not started: {refused}"));
                 }
+                gpu_budget_mb = loaded.gpu_budget_mb;
                 plans = Some(loaded.plans);
             }
             Err(e) => say(&format!("no sidecars started: {e}")),
@@ -760,6 +800,7 @@ pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String,
     let flag = Arc::new(AtomicBool::new(false));
     Fleet::new(plans, |plan| make(plan, &flag), check)
         .with_airgap_flag(flag.clone())
+        .with_gpu_budget(gpu_budget_mb)
         .with_memory(Arc::new(memory_of), Box::new(available_memory))
         .with_detail(Arc::new(status_detail))
 }
@@ -920,7 +961,7 @@ fn firewall_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
             return 1;
         }
         for r in &rules {
-            println!("firewall: {} (TCP {}, {}), Private and Domain only", crate::firewall::sidecar_rule_name(name, &r.id, &r.port_name), r.port, r.program);
+            println!("{}", r.describe(name));
         }
         0
     }
@@ -1270,6 +1311,74 @@ mod tests {
         let night = fleet.member("night").unwrap();
         assert_eq!(night.plan.log_path, state.join("night.log"));
         assert_eq!(night.plan.health, Health::Process);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_confined_sidecar_gets_its_lan_rules_and_one_outbound_block() {
+        let text = r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined",
+            "ports": [{"name": "http", "port": 3180}, {"name": "enrol", "port": 3190, "bind": "lan"}]}"#;
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let on = Settings::parse(r#"{"netbird-server": {"enabled": true}}"#, "s").unwrap();
+        let descriptor = Descriptor::parse(text, "netbird-server").unwrap();
+        assert!(firewall_rules(&[descriptor.plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap()]).is_empty(), "off by default: no rules");
+        let rules = firewall_rules(&[descriptor.plan(&policy, &on, Tier::Large, &folders).unwrap()]);
+        let seen: Vec<_> = rules.iter().map(|r| (r.port_name.as_str(), r.port, r.block_outbound, r.program.replace('\\', "/"))).collect();
+        assert_eq!(
+            seen,
+            [("enrol", 3190, false, "/i/netbird-server.exe".to_string()), (crate::firewall::OUTBOUND, 0, true, "/i/netbird-server.exe".to_string())]
+        );
+        // An outbound sidecar (the tunnel, search) is not blocked.
+        let outbound = Descriptor::parse(&text.replace("confined", "outbound"), "x").unwrap().plan(&policy, &on, Tier::Large, &folders).unwrap();
+        assert!(firewall_rules(&[outbound]).iter().all(|r| !r.block_outbound));
+    }
+
+    /// The real start: `build` from a sidecars folder, two sidecars with a GPU reserve and room for
+    /// one; each child reports what it was handed (the GPU variable, the start mode and its
+    /// `{gpu_device}` argument), and the state file says which holds the GPU.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gpu_reserve_is_granted_while_it_fits_and_the_other_sidecar_starts_on_the_cpu() {
+        let dir = std::env::temp_dir().join(format!("sidecar-gpu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, sidecars) = (dir.join("node"), dir.join("sidecars"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&sidecars).unwrap();
+        std::fs::write(
+            sidecars.join(sidecar::POLICY_FILE),
+            r#"{"budget_mb": {"64": 8192, "128": 8192}, "gpu_budget_mb": {"64": 1280, "128": 1280},
+                "default": {"share_mb": 512, "shed_rank": 5}}"#,
+        )
+        .unwrap();
+        let seen = |id: &str| dir.join(format!("{id}.seen"));
+        for id in ["voice-a", "voice-b"] {
+            let script = format!("echo \"$RAGON_SIDECAR_GPU $RAGON_SIDECAR_START_MODE $1\" > {}.part && mv {0}.part {0}; exec sleep 30", seen(id).display());
+            let text = format!(
+                r#"{{"schema": 1, "id": "{id}", "program": "/bin/sh", "args": ["-c", {script:?}, "sh", "{{gpu_device}}"],
+                   "health": {{"kind": "process"}}, "gpu": {{"vram_reserve_mb": 1280}}, "stop_grace_s": 1}}"#
+            );
+            std::fs::write(sidecars.join(format!("{id}.json")), text).unwrap();
+        }
+        let mut fleet = build(&state, Some(&sidecars), Vec::new(), &|line| panic!("{line}"));
+        let mut now = Instant::now();
+        for _ in 0..50 {
+            fleet.tick(now);
+            if seen("voice-a").exists() && seen("voice-b").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            now += Duration::from_millis(100);
+        }
+        let mut told: Vec<String> = ["voice-a", "voice-b"].iter().map(|id| std::fs::read_to_string(seen(id)).unwrap().trim().to_string()).collect();
+        told.sort();
+        assert_eq!(told, ["denied always cpu", "granted always auto"]);
+        fleet.tick(now);
+        let mut last = String::new();
+        write_status(&state, &fleet, now, &mut last);
+        let cards: String = std::fs::read_to_string(state.join(STATE)).unwrap().chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(cards.contains("\"gpu\":\"granted\"") && cards.contains("\"gpu\":\"denied\""), "{cards}");
+        fleet.stop_all();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
