@@ -1,8 +1,8 @@
 //! Semantic Scholar Academic Graph API adapter (`https://api.semanticscholar.org/api-docs/graph`).
 
 use super::{
-    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, clean_doi, collapse_whitespace, page_offset,
-    send_checked, since_date_utc, valid_http_url,
+    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, classify_api_error_message, clean_doi,
+    collapse_whitespace, page_offset, send_checked, since_date_utc, valid_http_url,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
@@ -120,20 +120,20 @@ pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError
     let batch: SearchBatch = serde_json::from_slice(bytes)
         .map_err(|_| EngineError::Parse("invalid Semantic Scholar JSON".into()))?;
 
-    if batch.code.as_deref() == Some("429")
-        || batch.message.as_deref().is_some_and(|m| {
-            let lower = m.to_ascii_lowercase();
-            lower.contains("too many requests") || lower.contains("rate limit")
-        })
-    {
+    if matches!(batch.code.as_deref(), Some("429" | "403" | "401")) {
         return Err(EngineError::Refused { retry_after: None });
     }
-    if let Some(msg) = batch.message.filter(|_| batch.data.is_none()) {
-        return Err(EngineError::Parse(msg));
+    if let Some(msg) = batch.message.as_deref().filter(|_| batch.data.is_none()) {
+        return Err(classify_api_error_message(msg));
     }
+    let Some(papers) = batch.data else {
+        return Err(EngineError::Parse(
+            "missing Semantic Scholar data array".into(),
+        ));
+    };
 
     let mut out = Vec::new();
-    for paper in batch.data.unwrap_or_default() {
+    for paper in papers {
         let doi = paper
             .external_ids
             .as_ref()
@@ -149,10 +149,18 @@ pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError
                     .paper_id
                     .as_deref()
                     .map(str::trim)
-                    .filter(|id| !id.is_empty())
+                    .filter(|id| {
+                        !id.is_empty()
+                            && id
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    })
                     .map(|id| format!("https://www.semanticscholar.org/paper/{id}"))
             })
-            .or_else(|| doi.as_deref().map(|d| format!("https://doi.org/{d}")));
+            .or_else(|| {
+                doi.as_deref()
+                    .and_then(|d| valid_http_url(&format!("https://doi.org/{d}")))
+            });
         let Some(url) = url else {
             continue;
         };
@@ -216,8 +224,9 @@ mod tests {
         include_bytes!("../../../tests/fixtures/semantic-scholar/refused_429.json");
 
     // Official Semantic Scholar Academic Graph OpenAPI `/paper/search` response shape
-    // (`PaperRelevanceSearchBatch` / `BasePaper`), kept inline so `tests/fixtures/`
-    // holds only authentic wire-recorded provider responses.
+    // (`PaperRelevanceSearchBatch` / `BasePaper`) for offline parser schema verification.
+    // `tests/fixtures/semantic-scholar/refused_429.json` holds the authentic wire capture;
+    // live HTTP-200 capture is deferred to the authorized Dec 16 paced run (`rel11-win3-proofs.md`).
     const OPENAPI_DOC_SAMPLE: &[u8] = br#"{
       "total": 1420,
       "offset": 0,
@@ -300,6 +309,11 @@ mod tests {
             parse_response(REFUSED_429),
             Err(EngineError::Refused { retry_after: None })
         );
+        let bad_query = br#"{"message":"Query parameter limit must be <= 100"}"#;
+        assert!(matches!(
+            parse_response(bad_query),
+            Err(EngineError::Parse(msg)) if msg.contains("limit must be <= 100")
+        ));
     }
 
     #[test]

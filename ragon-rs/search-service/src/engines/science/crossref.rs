@@ -1,8 +1,8 @@
 //! Crossref REST Works API adapter (`https://www.crossref.org/documentation/retrieve-metadata/rest-api/`).
 
 use super::{
-    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, clean_doi, collapse_whitespace, page_offset,
-    send_checked, since_date_utc, valid_http_url, xml,
+    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, classify_api_error_message, clean_doi,
+    collapse_whitespace, page_offset, send_checked, since_date_utc, valid_http_url, xml,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
@@ -81,7 +81,8 @@ pub(super) fn build_request(
 
 #[derive(Deserialize)]
 struct CrossrefEnvelope {
-    message: CrossrefMessage,
+    status: Option<String>,
+    message: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -130,14 +131,30 @@ pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError
     let parsed: CrossrefEnvelope = serde_json::from_slice(bytes)
         .map_err(|_| EngineError::Parse("invalid Crossref JSON".into()))?;
 
+    if parsed
+        .status
+        .as_deref()
+        .is_some_and(|s| !s.eq_ignore_ascii_case("ok"))
+    {
+        let err_msg = extract_crossref_error(&parsed.message)
+            .unwrap_or_else(|| "Crossref API error".into());
+        return Err(classify_api_error_message(&err_msg));
+    }
+
+    let message: CrossrefMessage = serde_json::from_value(parsed.message)
+        .map_err(|_| EngineError::Parse("invalid Crossref works payload".into()))?;
+
     let mut out = Vec::new();
-    for item in parsed.message.items {
+    for item in message.items {
         let doi = item.doi.as_deref().and_then(clean_doi);
         let url = item
             .url
             .as_deref()
             .and_then(valid_http_url)
-            .or_else(|| doi.as_deref().map(|d| format!("https://doi.org/{d}")));
+            .or_else(|| {
+                doi.as_deref()
+                    .and_then(|d| valid_http_url(&format!("https://doi.org/{d}")))
+            });
         let Some(url) = url else {
             continue;
         };
@@ -182,6 +199,41 @@ pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError
     }
 
     Ok(out)
+}
+
+fn extract_crossref_error(message: &serde_json::Value) -> Option<String> {
+    if let Some(s) = message.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    if let Some(arr) = message.as_array() {
+        let parts: Vec<String> = arr
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        entry
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+            })
+            .collect();
+        return (!parts.is_empty()).then(|| parts.join("; "));
+    }
+    message
+        .get("message")
+        .or_else(|| message.get("error"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn fallback_citation_snippet(containers: &[String], publisher: Option<&str>) -> String {
@@ -315,5 +367,20 @@ mod tests {
                 .get("filter")
                 .is_some_and(|f| f.starts_with("from-pub-date:"))
         );
+    }
+
+    #[test]
+    fn classifies_crossref_http_200_error_envelopes() {
+        let refused = br#"{"status":"failed","message":[{"type":"rate-limit","message":"Rate limit exceeded"}]}"#;
+        assert_eq!(
+            parse_response(refused),
+            Err(EngineError::Refused { retry_after: None })
+        );
+
+        let bad_query = br#"{"status":"failed","message":[{"type":"unknown-parameter","message":"Filter specified is not valid"}]}"#;
+        assert!(matches!(
+            parse_response(bad_query),
+            Err(EngineError::Parse(msg)) if msg.contains("Filter specified is not valid")
+        ));
     }
 }

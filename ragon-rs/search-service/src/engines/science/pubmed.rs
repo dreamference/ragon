@@ -4,8 +4,9 @@
 //! pacer so both requests honor the I4 ten-second minimum interval for `pubmed`.
 
 use super::{
-    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, ProviderPacer, check_refusal_body, clean_doi,
-    collapse_whitespace, global_pacer, page_offset, since_date_utc, xml,
+    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, ProviderPacer, check_refusal_body,
+    classify_api_error_message, clean_doi, collapse_whitespace, global_pacer, page_offset,
+    since_date_utc, xml,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
@@ -161,11 +162,7 @@ pub(super) fn parse_esearch_ids(bytes: &[u8]) -> Result<Vec<String>, EngineError
         .error
         .or_else(|| parsed.esearchresult.as_ref().and_then(|r| r.error.clone()));
     if let Some(msg) = err_msg {
-        let lower = msg.to_ascii_lowercase();
-        if lower.contains("rate limit") || lower.contains("too many") {
-            return Err(EngineError::Refused { retry_after: None });
-        }
-        return Err(EngineError::Parse(msg));
+        return Err(classify_api_error_message(&msg));
     }
 
     let ids = parsed
@@ -186,6 +183,9 @@ pub(super) fn parse_efetch_xml(
     let body = std::str::from_utf8(bytes)
         .map_err(|_| EngineError::Parse("invalid UTF-8 in PubMed XML".into()))?;
     if !body.contains("<PubmedArticleSet") {
+        if let Some(err) = xml::first_text(body, "ERROR") {
+            return Err(classify_api_error_message(&err));
+        }
         return Err(EngineError::Parse(
             "missing <PubmedArticleSet> in PubMed response".into(),
         ));
@@ -201,6 +201,16 @@ pub(super) fn parse_efetch_xml(
             } else {
                 extras.push(item);
             }
+        }
+    }
+
+    if by_pmid.is_empty()
+        && extras.is_empty()
+        && let Some(err_block) = xml::blocks(body, "ErrorList").into_iter().next()
+    {
+        let err_msg = xml::strip_tags_and_decode(err_block);
+        if !err_msg.is_empty() {
+            return Err(classify_api_error_message(&err_msg));
         }
     }
 
@@ -441,6 +451,24 @@ mod tests {
             parse_esearch_ids(rate_limited),
             Err(EngineError::Refused { retry_after: None })
         );
+        let bad_query = br#"{"esearchresult":{"ERROR":"Invalid db name"}}"#;
+        assert!(matches!(
+            parse_esearch_ids(bad_query),
+            Err(EngineError::Parse(msg)) if msg.contains("Invalid db name")
+        ));
+
+        let efetch_rate_limited =
+            b"<?xml version=\"1.0\"?><eFetchResult><ERROR>API rate limit exceeded</ERROR></eFetchResult>";
+        assert_eq!(
+            parse_efetch_xml(efetch_rate_limited, &["36002485".into()]),
+            Err(EngineError::Refused { retry_after: None })
+        );
+        let efetch_bad_uid =
+            b"<?xml version=\"1.0\"?><eFetchResult><ERROR>Invalid uid 99999999999</ERROR></eFetchResult>";
+        assert!(matches!(
+            parse_efetch_xml(efetch_bad_uid, &["36002485".into()]),
+            Err(EngineError::Parse(msg)) if msg.contains("Invalid uid")
+        ));
     }
 
     #[test]

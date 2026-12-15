@@ -443,6 +443,35 @@ fn has_plain_refusal_marker(lower: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
+pub(super) fn classify_api_error_message(msg: &str) -> EngineError {
+    let lower = msg.to_ascii_lowercase();
+    if has_plain_refusal_marker(&lower)
+        || [
+            "rate limit",
+            "rate-limit",
+            "ratelimit",
+            "too many",
+            "quota exceeded",
+            "daily limit",
+            "overloaded",
+            "server busy",
+            "too busy",
+            "service unavailable",
+            "temporarily unavailable",
+            "forbidden",
+            "unauthorized",
+            "blocked",
+            "captcha",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        EngineError::Refused { retry_after: None }
+    } else {
+        EngineError::Parse(msg.to_string())
+    }
+}
+
 pub(super) fn collapse_whitespace(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for word in input.split_whitespace() {
@@ -575,7 +604,7 @@ mod tests {
               <entry>
                 <id>http://arxiv.org/abs/2401.00001v1</id>
                 <title>CAPTCHA: Benchmarking Automated Queries Under Rate Limit Exceeded Conditions</title>
-                <summary>Access denied and g-recaptcha robustness with cf-turnstile markers.</summary>
+                <summary>Access denied resilience under automated queries and too many requests workloads.</summary>
               </entry>
             </feed>"#;
         assert_eq!(
@@ -608,6 +637,14 @@ mod tests {
         assert_eq!(
             check_refusal_body(json_with_captcha_paper, ExpectedEnvelope::Json),
             Ok(())
+        );
+        assert_eq!(
+            classify_api_error_message("API rate limit exceeded; server busy"),
+            EngineError::Refused { retry_after: None }
+        );
+        assert_eq!(
+            classify_api_error_message("Unknown filter parameter"),
+            EngineError::Parse("Unknown filter parameter".into())
         );
     }
 

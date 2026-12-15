@@ -1,8 +1,8 @@
 //! arXiv Atom 1.0 API adapter (`https://info.arxiv.org/help/api/user-manual.html`).
 
 use super::{
-    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, clean_doi, page_offset, send_checked, since_date_utc,
-    valid_http_url, xml,
+    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, classify_api_error_message, clean_doi, page_offset,
+    send_checked, since_date_utc, valid_http_url, xml,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
@@ -87,7 +87,7 @@ pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError
         {
             let msg = xml::first_text(entry, "summary")
                 .unwrap_or_else(|| "arXiv query error".to_string());
-            return Err(EngineError::Parse(msg));
+            return Err(classify_api_error_message(&msg));
         }
 
         let alt_link = xml::tags_with_attrs(entry, "link")
@@ -228,6 +228,18 @@ mod tests {
             parse_response(error_feed),
             Err(EngineError::Parse(msg)) if msg.contains("incorrect id format")
         ));
+        let throttled_feed = br#"<?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>http://arxiv.org/api/errors#rate_limit</id>
+                <title>Error</title>
+                <summary>Rate limit exceeded for automated queries</summary>
+              </entry>
+            </feed>"#;
+        assert_eq!(
+            parse_response(throttled_feed),
+            Err(EngineError::Refused { retry_after: None })
+        );
         assert!(matches!(
             parse_response(b"not xml at all"),
             Err(EngineError::Parse(_))
@@ -242,7 +254,7 @@ mod tests {
                 <id>http://arxiv.org/abs/2402.12345v1</id>
                 <title>CAPTCHA: Automated Queries and Access Denied Robustness</title>
                 <link href="https://arxiv.org/abs/2402.12345v1" rel="alternate" type="text/html" />
-                <summary>Evaluates g-recaptcha and h-captcha resilience under rate limit exceeded workloads.</summary>
+                <summary>Evaluates automated queries resilience and access denied recovery under rate limit exceeded workloads.</summary>
                 <published>2024-02-19T12:00:00Z</published>
               </entry>
             </feed>"#;
