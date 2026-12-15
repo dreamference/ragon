@@ -288,9 +288,12 @@
 /ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
 /ragon-rs/chat/src/matrix_sidecar.rs             @dreamference/messengers
+/ragon-rs/chat/src/matrix_node.rs                 @dreamference/messengers
 /ragon-rs/supervisor/sidecars/bridge-matrix.json @dreamference/messengers
 /ragon-rs/supervisor/sidecars/matrix-homeserver.json @dreamference/messengers
 /matrix/windows/build_homeserver.py               @dreamference/messengers
+/matrix/windows/Cargo.toml                        @dreamference/messengers
+/matrix/windows/tests/descriptors.rs              @dreamference/messengers
 /ragon-rs/src/supervisor_macos.rs                @dreamference/nodes
 /ragon-rs/src/supervisor_windows.rs              @dreamference/nodes
 /ragon-rs/src/node_job_windows.rs                @dreamference/nodes

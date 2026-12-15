@@ -16,7 +16,7 @@ name = "ragon_chat"
 path = "src/lib.rs"
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 ragon-airgapped = { path = "../airgapped" }
 ragon-node-locator = { path = "../node-locator" }

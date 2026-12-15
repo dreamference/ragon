@@ -128,12 +128,15 @@ impl MatrixApi {
     /// Use the node CA for the stable Matrix name, but connect only to the current
     /// NetBird address supplied by the supervisor. Proxies and redirects must not
     /// carry the bot token off the overlay.
-    pub(crate) fn on_overlay(config: &MatrixConfig, address: std::net::IpAddr) -> Result<Self, MatrixError> {
+    pub(crate) fn on_overlay(config: &MatrixConfig, address: std::net::IpAddr, port: Option<u16>) -> Result<Self, MatrixError> {
         let invalid = || MatrixError {
             errcode: "M_UNTRUSTED".into(),
             error: "Matrix needs an HTTPS origin for its overlay DNS name and the node CA".into(),
         };
-        let url = reqwest::Url::parse(&config.homeserver).map_err(|_| invalid())?;
+        let mut url = reqwest::Url::parse(&config.homeserver).map_err(|_| invalid())?;
+        if let Some(port) = port {
+            url.set_port(Some(port)).map_err(|_| invalid())?;
+        }
         let name = url.domain().ok_or_else(invalid)?;
         if url.scheme() != "https" || name != config.server_name || url.path() != "/"
             || url.query().is_some() || url.fragment().is_some() || !url.username().is_empty()
@@ -143,7 +146,7 @@ impl MatrixApi {
         }
         let peer = std::net::SocketAddr::new(address, url.port_or_known_default().ok_or_else(invalid)?);
         let client = reqwest::Client::builder().no_proxy().resolve(name, peer);
-        Self::with_client(&config.homeserver, &config.access_token, Some(Path::new(&config.ca_file)), client)
+        Self::with_client(url.as_str(), &config.access_token, Some(Path::new(&config.ca_file)), client)
     }
 
     fn with_client(

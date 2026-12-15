@@ -17,6 +17,7 @@ pub(crate) struct MatrixSidecar {
     pub port: u16,
     pub data_dir: PathBuf,
     pub overlay: IpAddr,
+    client_port: Option<u16>,
 }
 
 impl MatrixSidecar {
@@ -39,10 +40,16 @@ impl MatrixSidecar {
         if !data_dir.is_absolute() {
             return Err("The Matrix data directory must be absolute");
         }
-        let overlay = overlay
-            .parse::<IpAddr>()
-            .map_err(|_| "NetBird has no usable address")?
-            .to_canonical();
+        let (overlay, client_port) = match overlay.parse::<std::net::SocketAddr>() {
+            Ok(addr) if addr.port() != 0 => (addr.ip(), Some(addr.port())),
+            _ => (
+                overlay
+                    .parse::<IpAddr>()
+                    .map_err(|_| "NetBird has no usable address")?,
+                None,
+            ),
+        };
+        let overlay = overlay.to_canonical();
         if overlay.is_unspecified()
             || overlay.is_loopback()
             || overlay.is_multicast()
@@ -54,6 +61,7 @@ impl MatrixSidecar {
             port,
             data_dir,
             overlay,
+            client_port,
         })
     }
 
@@ -64,7 +72,7 @@ impl MatrixSidecar {
         outbound: mpsc::UnboundedReceiver<Outbound>,
         accounts: bool,
     ) -> Result<Health, MatrixError> {
-        let api = MatrixApi::on_overlay(config, self.overlay)?;
+        let api = MatrixApi::on_overlay(config, self.overlay, self.client_port)?;
         let sync = matrix::start_client(
             api.clone(),
             config,
@@ -183,12 +191,12 @@ mod tests {
         let serving = tokio::spawn(axum::serve(server, app).into_future());
         let mut config = MatrixConfig {
             server_name: name.into(),
-            homeserver: format!("https://{name}:{port}"),
+            homeserver: format!("https://{name}:1"),
             ca_file: ca_file.to_string_lossy().into_owned(),
             ..MatrixConfig::default()
         };
         let address = Ipv4Addr::LOCALHOST.into();
-        let client = MatrixApi::on_overlay(&config, address).unwrap();
+        let client = MatrixApi::on_overlay(&config, address, Some(port)).unwrap();
         assert_eq!(
             client
                 .request(reqwest::Method::GET, route, None, Duration::from_secs(2))
@@ -197,7 +205,7 @@ mod tests {
             "fixture"
         );
         config.ca_file.clear();
-        assert!(MatrixApi::on_overlay(&config, address).is_err());
+        assert!(MatrixApi::on_overlay(&config, address, Some(port)).is_err());
         serving.abort();
     }
 }

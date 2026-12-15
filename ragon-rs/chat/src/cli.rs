@@ -209,6 +209,9 @@ pub fn user_airgapped(user_config: &Path) -> bool {
 /// Whether `args` has words after what its command takes: `ragon chat stop now` and
 /// `ragon chat telegram off --yes` (or `discord off --yes`) are refused, not run as `stop` and `off`.
 fn has_extra_words(args: &[String]) -> bool {
+    if crate::matrix_node::matches(args) {
+        return crate::matrix_node::Args::parse(args).is_err();
+    }
     if MatrixSidecar::matches(args) {
         return args.len() != 5;
     }
@@ -226,7 +229,7 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     if has_extra_words(args) {
         return false;
     }
-    MatrixSidecar::matches(args) || matches!(
+    crate::matrix_node::matches(args) || MatrixSidecar::matches(args) || matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
         (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
     )
@@ -272,6 +275,7 @@ pub async fn run_cli_with_browse(
     }
     let dir = environment.dir();
     match args.first().map(String::as_str) {
+        Some("serve") if crate::matrix_node::matches(args) => crate::matrix_node::run(args).await,
         Some("serve") if MatrixSidecar::matches(args) => match MatrixSidecar::parse(args) {
             Ok(sidecar) => serve(&environment, Some(sidecar)).await,
             Err(error) => {
@@ -337,6 +341,10 @@ pub async fn run_cli_with_browse(
 async fn serve(environment: &Environment, sidecar: Option<MatrixSidecar>) -> i32 {
     let dir = sidecar.as_ref().map_or_else(|| environment.dir(), |matrix| matrix.data_dir.clone());
     let matrix_config = MatrixConfig::load(&dir);
+    if sidecar.is_some() && matrix_config.is_none() && matches!(MatrixConfig::path(&dir).try_exists(), Ok(false)) {
+        eprintln!("Matrix bridge is not configured");
+        return crate::matrix_node::NOT_CONFIGURED;
+    }
     let (telegram_config, discord_config) = if sidecar.is_some() {
         (None, None)
     } else {

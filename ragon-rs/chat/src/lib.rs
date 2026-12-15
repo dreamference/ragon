@@ -17,6 +17,7 @@ pub mod discord_gateway;
 pub mod hub;
 pub mod limits;
 pub mod matrix;
+mod matrix_node;
 mod matrix_sidecar;
 pub mod render;
 pub mod repo_notice;

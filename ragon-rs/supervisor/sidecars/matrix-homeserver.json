@@ -2,12 +2,10 @@
   "schema": 1,
   "id": "matrix-homeserver",
   "label": "Matrix homeserver",
-  "program": "tuwunel.exe",
-  "args": [],
+  "program": "ragon.exe",
+  "args": ["chat", "serve", "--matrix-node", "homeserver", "{port:client}", "{data_dir}", "{state_dir}", "{install}/tuwunel.exe"],
   "env": {
     "NO_PROXY": "*",
-    "TUWUNEL_SERVER_NAME": "{overlay_name}",
-    "TUWUNEL_ADDRESS": "{overlay_addr}",
     "TUWUNEL_PORT": "{port:client}",
     "TUWUNEL_DATABASE_PATH": "{data_dir}/db",
     "TUWUNEL_DB_CACHE_CAPACITY_MB": "128.0",
@@ -24,9 +22,8 @@
     "TUWUNEL_IP_RANGE_DENYLIST": "[\"0.0.0.0/0\", \"::/0\"]",
     "TUWUNEL_ROCKSDB_LOG_STDERR": "true"
   },
-  "depends_on": ["netbird"],
-  "ports": [{"name": "client", "port": 8448, "bind": "overlay"}],
-  "health": {"kind": "tcp", "port": "client", "timeout_s": 2},
+  "ports": [{"name": "client", "port": 8448, "bind": "loopback"}],
+  "health": {"kind": "http", "port": "client", "path": "/healthz", "timeout_s": 2},
   "start_timeout_s": 120,
   "stop_grace_s": 60,
   "network": "local"
