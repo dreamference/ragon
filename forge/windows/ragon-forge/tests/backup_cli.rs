@@ -11,14 +11,15 @@ use ragon_forge_native::sqlite;
 
 const SEALED: &str = "[security]\nSECRET_KEY = sk-1\nINTERNAL_TOKEN = it-1\n[oauth2]\nJWT_SECRET = jwt-1\n[server]\nLFS_JWT_SECRET = lfs-1\n";
 
-/// `forgejo dump ... --file F` packs `<install>/dump-from` into F.
+/// `forgejo dump ... --file F` packs `<install>/dump-from` into F; its `repos` links to the live
+/// repositories, which go in as files (`-h`), as Forgejo's dump copies the repository tree.
 const FAKE_FORGEJO: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 while [ $# -gt 0 ]; do
   if [ "$1" = "--file" ]; then out=$2; fi
   shift
 done
-exec tar -czf "$out" -C "$here/dump-from" .
+exec tar -czhf "$out" -C "$here/dump-from" .
 "#;
 
 fn git(dir: &Path, args: &[&str]) {
@@ -80,9 +81,7 @@ fn a_backup_without_the_sealing_keys_keeps_the_set_that_has_them() {
     std::fs::set_permissions(install.join("forgejo"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(from.join("forgejo-db.sql"), "CREATE TABLE t (x INTEGER);\n").unwrap();
     std::fs::write(from.join("custom/conf/app.ini"), SEALED).unwrap();
-    let repos = from.join("repos/forge-admin");
-    std::fs::create_dir_all(&repos).unwrap();
-    git(dir.path(), &["clone", "-q", "--bare", work.to_str().unwrap(), repos.join("p1.git").to_str().unwrap()]);
+    std::os::unix::fs::symlink(paths.repositories(), from.join("repos")).unwrap();
 
     let first = forge(&root, &install, &["backup", "--node-id", "n"]);
     assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
@@ -105,4 +104,27 @@ fn a_backup_without_the_sealing_keys_keeps_the_set_that_has_them() {
     assert_eq!(sets(&paths), good, "the set with the keys stays, nothing half-made is left");
     let check = forge(&root, &install, &["restore", "--check"]);
     assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+
+    // A later night: the keys are back, but a blob the branch reaches is gone from the repository.
+    std::fs::write(from.join("custom/conf/app.ini"), SEALED).unwrap();
+    let blob = Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "main:a.txt"]).output().unwrap();
+    let blob = String::from_utf8_lossy(&blob.stdout).trim().to_string();
+    let loose = repo.join("objects").join(&blob[..2]).join(&blob[2..]);
+    std::fs::remove_file(&loose).expect("the blob is a loose object in the test's repository");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let third = forge(&root, &install, &["backup", "--node-id", "n"]);
+    let err = String::from_utf8_lossy(&third.stderr);
+    assert_eq!(third.status.code(), Some(3), "{err}");
+    assert!(err.contains("previous set is unchanged"), "{err}");
+    assert_eq!(sets(&paths), good, "the readable set stays");
+    // The kept set still gives the file back.
+    let out = dir.path().join("from-kept");
+    ragon_forge_native::backup::unpack(&paths.dumps().join(&good[0]), &out).unwrap();
+    let kept = out.join("git/repositories/forge-admin/p1.git");
+    let show = Command::new("git").arg("--git-dir").arg(&kept).args(["show", "main:a.txt"]).output().unwrap();
+    assert!(show.status.success(), "{}", String::from_utf8_lossy(&show.stderr));
+    assert_eq!(show.stdout, b"hi\n");
+    // And a set taken from the damaged repository would not pass the restore check either.
+    let damaged = ragon_forge_native::backup::repositories_sound(&paths.repositories(), Path::new("git"));
+    assert!(damaged.unwrap_err().contains("missing or damaged"));
 }

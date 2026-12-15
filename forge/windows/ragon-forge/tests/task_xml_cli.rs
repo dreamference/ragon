@@ -40,6 +40,22 @@ fn the_task_file_is_utf16_as_declared() {
     let to_stdout = run(&[]);
     assert!(to_stdout.status.success());
     assert_eq!(to_stdout.stdout, file, "stdout carries the same bytes");
+    // The check task's drill on December 16 runs on December 16 (one run), from the CLI's bytes.
+    let check = dir.path().join("check.xml");
+    let made = Command::new(env!("CARGO_BIN_EXE_ragon-forge"))
+        .args(["task-xml", "check", "--account", "NT SERVICE\\ragon-node", "--start", "2026-12-16T10:05:00"])
+        .arg("--out")
+        .arg(&check)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let text = decode(&std::fs::read(&check).unwrap());
+    parse(&text);
+    let doc = roxmltree::Document::parse(&text).unwrap();
+    let trigger = doc.descendants().find(|n| n.has_tag_name("Triggers")).unwrap();
+    let kinds: Vec<&str> = trigger.children().filter(|n| n.is_element()).map(|n| n.tag_name().name()).collect();
+    assert_eq!(kinds, ["TimeTrigger"], "{text}");
+    assert!(!text.contains("<Day>1</Day>"));
     // A UTF-8 reading of the bytes, what the earlier output was, is not the file.
     assert!(std::str::from_utf8(&file).map_or(true, |t| !t.starts_with("<?xml")));
 }
