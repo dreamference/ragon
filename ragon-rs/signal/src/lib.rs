@@ -20,7 +20,14 @@ pub mod migrate;
 pub mod release_signature;
 pub mod rpc;
 pub mod serve;
+mod sidecar;
+#[cfg(windows)]
+mod native_link;
 pub mod setup;
 pub mod state;
 pub mod timing;
 pub mod unit;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;

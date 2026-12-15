@@ -58,19 +58,19 @@ pub fn jre_archive(arch: &str) -> Option<(String, &'static str)> {
 
 /// Where the JRE is unpacked: the archive's own top folder under /opt/ragon.
 pub fn java_home() -> PathBuf {
-    PathBuf::from(OPT_DIR).join(format!("jdk-{JAVA_VERSION}-jre"))
+    PathBuf::from(format!("{OPT_DIR}/jdk-{JAVA_VERSION}-jre"))
 }
 
 pub fn signal_cli_home() -> PathBuf {
-    PathBuf::from(OPT_DIR).join(format!("signal-cli-{SIGNAL_CLI_VERSION}"))
+    PathBuf::from(format!("{OPT_DIR}/signal-cli-{SIGNAL_CLI_VERSION}"))
 }
 
 pub fn signal_cli_program() -> PathBuf {
-    signal_cli_home().join("bin").join("signal-cli")
+    PathBuf::from(format!("{}/bin/signal-cli", signal_cli_home().display()))
 }
 
 pub fn native_dir() -> PathBuf {
-    signal_cli_home().join("lib").join("native")
+    PathBuf::from(format!("{}/lib/native", signal_cli_home().display()))
 }
 
 /// The environment signal-cli runs with: the pinned Java 25, and on arm64 the library path of the
@@ -128,7 +128,7 @@ fn runtime_steps(bridge: &Path, work: &Path, arch: &str, java_present: bool, sig
         steps.push(Step::root("Make /opt/ragon for the pinned runtime", &["install", "-d", "-m", "0755", OPT_DIR]));
     }
     if !java_present && let Some((url, sha)) = jre_archive(arch) {
-        let jre = work.join("jre.tar.gz").to_string_lossy().into_owned();
+        let jre = format!("{}/jre.tar.gz", work.display());
         steps.push(Step::user(&format!("Download the Java runtime signal-cli needs (Temurin JRE {JAVA_VERSION})"), &["curl", "-fsSL", "-o", &jre, &url]));
         steps.push(Step::user("Check it against the pinned SHA-256", &["sh", "-c", &format!("echo '{sha}  {jre}' | sha256sum -c -")]));
         steps.push(Step::root("Unpack it under /opt/ragon", &["tar", "-xzf", &jre, "-C", OPT_DIR, "--no-same-owner"]));
@@ -136,8 +136,7 @@ fn runtime_steps(bridge: &Path, work: &Path, arch: &str, java_present: bool, sig
     if signal_cli_present {
         return steps;
     }
-    let tarball = work.join(format!("signal-cli-{SIGNAL_CLI_VERSION}.tar.gz"));
-    let tarball = tarball.to_string_lossy().into_owned();
+    let tarball = format!("{}/signal-cli-{SIGNAL_CLI_VERSION}.tar.gz", work.display());
     let signature = format!("{tarball}.asc");
     steps.push(Step::user("Download signal-cli", &["curl", "-fsSL", "-o", &tarball, &signal_cli_url()]));
     steps.push(Step::user("Check it against the pinned SHA-256", &["sh", "-c", &format!("echo '{SIGNAL_CLI_SHA256}  {tarball}' | sha256sum -c -")]));
@@ -148,12 +147,12 @@ fn runtime_steps(bridge: &Path, work: &Path, arch: &str, java_present: bool, sig
     ));
     steps.push(Step::root("Unpack it under /opt/ragon", &["tar", "-xzf", &tarball, "-C", OPT_DIR, "--no-same-owner"]));
     if arch == "aarch64" {
-        let lib = work.join("libsignal_jni.tar.gz").to_string_lossy().into_owned();
+        let lib = format!("{}/libsignal_jni.tar.gz", work.display());
         let native = native_dir().to_string_lossy().into_owned();
         steps.push(Step::user("Download libsignal's arm64 JNI library (signal-cli ships it for x86_64 only)", &["curl", "-fsSL", "-o", &lib, &libsignal_url()]));
         steps.push(Step::user("Check it against the pinned SHA-256", &["sh", "-c", &format!("echo '{LIBSIGNAL_AARCH64_SHA256}  {lib}' | sha256sum -c -")]));
         steps.push(Step::user("", &["tar", "-xzf", &lib, "-C", &work.to_string_lossy()]));
-        steps.push(Step::root("Put it beside signal-cli", &["install", "-D", "-m", "0644", &work.join("libsignal_jni.so").to_string_lossy(), &format!("{native}/libsignal_jni.so")]));
+        steps.push(Step::root("Put it beside signal-cli", &["install", "-D", "-m", "0644", &format!("{}/libsignal_jni.so", work.display()), &format!("{native}/libsignal_jni.so")]));
     }
     steps
 }

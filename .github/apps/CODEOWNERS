@@ -273,6 +273,11 @@
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers
+/ragon-rs/signal/src/native_link.rs              @dreamference/messengers
+/ragon-rs/signal/src/sidecar.rs                  @dreamference/messengers
+/ragon-rs/signal/windows/check_state.ps1         @dreamference/messengers
+/ragon-rs/signal/tests/support/mod.rs            @dreamference/messengers
+/ragon-rs/signal/tests/support/signal_cli.py     @dreamference/messengers
 /ragon-rs/src/chat.rs                            @dreamference/messengers
 /ragon-rs/src/signal.rs                          @dreamference/messengers
 /ragon-rs/src/threads.rs                         @dreamference/messengers
@@ -340,6 +345,7 @@
 /ragon-rs/supervisor/                            @dreamference/nodes
 /ragon-rs/supervisor/sidecars/voice.json        @dreamference/web
 /ragon-rs/image-search/                          @dreamference/web
+/ragon-rs/supervisor/sidecars/bridge-signal.json  @dreamference/messengers
 /ragon-rs/src/supervisor_macos.rs                @dreamference/nodes
 /ragon-rs/src/supervisor_windows.rs              @dreamference/nodes
 /ragon-rs/src/node_job_windows.rs                @dreamference/nodes

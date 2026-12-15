@@ -2,6 +2,8 @@
 //! asked and is the only program on PATH, so no real unit is ever touched. One test, alone in its
 //! binary, because it sets PATH for the whole process.
 
+#![cfg(unix)] // This test exercises the systemd user interface.
+
 use std::path::PathBuf;
 
 use ragon_signal::cli::Host;

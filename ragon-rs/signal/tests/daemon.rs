@@ -1,6 +1,8 @@
 //! The daemon end to end, with no Signal, no network beyond loopback and no real `ragon web`:
-//! signal-cli is a shell script that logs every request and delivers two messages (a stranger's,
+//! signal-cli is a local stand-in that logs every request and delivers two messages (a stranger's,
 //! then the owner's), and `ragon web` is a WebSocket server in this test that plays one Ask thread.
+
+mod support;
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -36,45 +38,6 @@ fn dedicated_messages() -> Vec<Value> {
         json!({"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"stranger","sourceDevice":1,"timestamp":1000,"dataMessage":{"message":"who are you?"}}}}),
         json!({"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"owner","sourceDevice":1,"timestamp":now_ms(),"dataMessage":{"message":"what is 2+2?"}}}}),
     ]
-}
-
-/// A stand-in for signal-cli: every request line goes to `log`; `listIdentities` trusts the owner;
-/// everything else answers with a timestamp. `messages` arrive after two seconds.
-fn fake_signal_cli(dir: &Path, log: &Path, messages: &[Value]) -> PathBuf {
-    fake_signal_cli_editing(dir, log, messages, true)
-}
-
-/// The same, refusing every edit when `edits` is false (as a signal-cli that cannot edit would).
-fn fake_signal_cli_editing(dir: &Path, log: &Path, messages: &[Value], edits: bool) -> PathBuf {
-    let path = dir.join("signal-cli");
-    let refuse = if edits { "" } else { r#"*'"editTimestamp"'*) echo "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-1,\"message\":\"no edits\"},\"id\":$id}" ;;"# };
-    let incoming = dir.join("incoming.jsonl");
-    std::fs::write(&incoming, messages.iter().map(|m| m.to_string() + "\n").collect::<String>()).unwrap();
-    let script = format!(
-        r#"#!/bin/sh
-LOG='{log}'
-(sleep 2; cat '{incoming}') &
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$LOG"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-  case "$line" in
-    {refuse}
-    *'"method":"listIdentities"'*) echo "{{\"jsonrpc\":\"2.0\",\"result\":[{{\"uuid\":\"owner\",\"fingerprint\":\"fp-owner\",\"trustLevel\":\"TRUSTED_VERIFIED\"}},{{\"uuid\":\"stranger\",\"fingerprint\":\"fp-s\",\"trustLevel\":\"TRUSTED_UNVERIFIED\"}}],\"id\":$id}}" ;;
-    *) echo "{{\"jsonrpc\":\"2.0\",\"result\":{{\"timestamp\":$id}},\"id\":$id}}" ;;
-  esac
-done
-"#,
-        log = log.display(),
-        incoming = incoming.display(),
-        refuse = refuse
-    );
-    std::fs::write(&path, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    path
 }
 
 fn event(payload: Value) -> Message {
@@ -294,7 +257,8 @@ async fn no_turn_starts_in_a_thread_at_airgapped_on() {
         binding: None,
         port,
         node: "test-node".to_string(),
-        signal_cli: fake_signal_cli(&dir.0, &log, &dedicated_messages()),
+        signal_cli: support::python(),
+        signal_cli_args: support::fixture(Some(&log), &dedicated_messages(), true),
         signal_cli_env: vec![],
         signal_cli_version: "0.14.9".to_string(),
         vision: false,
@@ -347,7 +311,8 @@ async fn the_owners_question_is_answered_through_ragon_web_and_a_strangers_is_no
         binding: None,
         port,
         node: "test-node".to_string(),
-        signal_cli: fake_signal_cli(&dir.0, &log, &dedicated_messages()),
+        signal_cli: support::python(),
+        signal_cli_args: support::fixture(Some(&log), &dedicated_messages(), true),
         signal_cli_env: vec![],
         signal_cli_version: "0.14.9".to_string(),
         vision: false,
@@ -430,7 +395,8 @@ async fn at_air_gap_on_the_owner_gets_nothing_not_even_a_receipt() {
         binding: None,
         port,
         node: "test-node".to_string(),
-        signal_cli: fake_signal_cli(&dir.0, &log, &dedicated_messages()),
+        signal_cli: support::python(),
+        signal_cli_args: support::fixture(Some(&log), &dedicated_messages(), true),
         signal_cli_env: vec![],
         signal_cli_version: "0.14.9".to_string(),
         vision: false,
@@ -494,7 +460,8 @@ async fn linked_to_the_owners_account_only_note_to_self_is_read_and_answered_the
         binding: None,
         port,
         node: "test-node".to_string(),
-        signal_cli: fake_signal_cli(&dir.0, &log, &messages),
+        signal_cli: support::python(),
+        signal_cli_args: support::fixture(Some(&log), &messages, true),
         signal_cli_env: vec![],
         signal_cli_version: "0.14.9".to_string(),
         vision: false,
@@ -581,7 +548,8 @@ async fn when_signal_cli_cannot_edit_the_answer_comes_whole() {
         binding: None,
         port,
         node: "test-node".to_string(),
-        signal_cli: fake_signal_cli_editing(&dir.0, &log, &messages, false),
+        signal_cli: support::python(),
+        signal_cli_args: support::fixture(Some(&log), &messages, false),
         signal_cli_env: vec![],
         signal_cli_version: "0.14.9".to_string(),
         vision: false,
@@ -627,7 +595,8 @@ async fn in_messages_delivery_the_answer_is_one_new_message_and_nothing_is_edite
         binding: None,
         port,
         node: "test-node".to_string(),
-        signal_cli: fake_signal_cli(&dir.0, &log, &messages),
+        signal_cli: support::python(),
+        signal_cli_args: support::fixture(Some(&log), &messages, true),
         signal_cli_env: vec![],
         signal_cli_version: "0.14.9".to_string(),
         vision: false,
@@ -682,7 +651,8 @@ async fn a_bound_bridge_answers_with_its_key_and_falls_back_to_the_cookie_when_i
             binding: None,
             port,
             node: "test-node".to_string(),
-            signal_cli: fake_signal_cli(&dir.0, &log, &dedicated_messages()),
+            signal_cli: support::python(),
+            signal_cli_args: support::fixture(Some(&log), &dedicated_messages(), true),
             signal_cli_env: vec![],
             signal_cli_version: "0.14.9".to_string(),
             vision: false,
@@ -762,7 +732,8 @@ async fn a_bound_bridge_hands_its_conversation_to_the_account_s_home_and_keeps_n
         binding: None,
         port,
         node: "test-node".to_string(),
-        signal_cli: fake_signal_cli(&dir.0, &log, &dedicated_messages()),
+        signal_cli: support::python(),
+        signal_cli_args: support::fixture(Some(&log), &dedicated_messages(), true),
         signal_cli_env: vec![],
         signal_cli_version: "0.14.9".to_string(),
         vision: false,
@@ -828,7 +799,8 @@ async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
         binding: None,
         port,
         node: "test-node".to_string(),
-        signal_cli: fake_signal_cli(&dir.0, &log, &messages),
+        signal_cli: support::python(),
+        signal_cli_args: support::fixture(Some(&log), &messages, true),
         signal_cli_env: vec![],
         signal_cli_version: "0.14.9".to_string(),
         vision: false,

@@ -206,6 +206,14 @@ fn conversation_writer(port: u16, credential: &str) -> tokio::sync::watch::Sende
 /// Runs until signal-cli exits or the process is stopped. An error makes systemd restart it,
 /// except [`Stop::Unlinked`].
 pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), Stop> {
+    serve_inner(state_dir, runtime_dir, None).await
+}
+
+pub(crate) async fn serve_inner(
+    state_dir: &Path,
+    runtime_dir: Option<&Path>,
+    readiness: Option<&tokio::sync::watch::Sender<crate::sidecar::Phase>>,
+) -> Result<(), Stop> {
     let config = Config::load(state_dir)?;
     // The account binding wins (AUTH §14.1); the device cookie stays as the fallback until the
     // migration has seen the binding answer and revoked the old device.
@@ -215,12 +223,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
     };
     let conversation = open_conversation(state_dir, config.port, &cookie).await?;
     let conversation_out = conversation_writer(config.port, &cookie);
-    let launch = Launch::json_rpc(
-        config.signal_cli.clone(),
-        &state_dir.join("signal-cli"),
-        &config.account,
-        config.signal_cli_env.clone(),
-    );
+    let launch = Launch::for_config(&config, state_dir);
     let (signal, mut messages) = SignalCli::spawn(&launch).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
     let mut gate = Gate::new(config.owner.clone());
     gate.binding = config.binding.clone();
@@ -268,7 +271,28 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
     eprintln!("ragon-signal {}: started ({} mode)", env!("CARGO_PKG_VERSION"), match daemon.config.mode { Mode::Dedicated => "dedicated", Mode::Linked { .. } => "linked" });
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut airgap = tokio::time::interval(AIRGAP_EVERY);
+    #[cfg(unix)]
     let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|err| Stop::Failed(err.to_string()))?;
+    #[cfg(windows)]
+    let mut stop = match tokio::signal::windows::ctrl_break() {
+        Ok(signal) => Some(signal),
+        // A service may have no console. Its supervisor then stops the process tree.
+        Err(err) if err.raw_os_error() == Some(6) => None,
+        Err(err) => return Err(Stop::Failed(err.to_string())),
+    };
+    #[cfg(unix)]
+    let stopping = stop.recv();
+    #[cfg(windows)]
+    let stopping = async {
+        match stop.as_mut() {
+            Some(signal) => signal.recv().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(stopping);
+    if let Some(readiness) = readiness {
+        readiness.send_replace(crate::sidecar::Phase::Running);
+    }
     loop {
         tokio::select! {
             message = messages.recv() => {
@@ -320,7 +344,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 }
             }
             _ = airgap.tick() => daemon.poll_airgap().await,
-            _ = stop.recv() => {
+            _ = &mut stopping => {
                 daemon.save_conversation();
                 daemon.flush_conversation().await;
                 daemon.write_status(false);
@@ -866,10 +890,14 @@ impl Daemon {
             }
             Action::SendFile { thread, name } => match agent::made_file(self.config.port, &self.cookie, &thread, &name).await {
                 Ok(bytes) => {
-                    let base = name.rsplit('/').next().unwrap_or(&name).to_string();
-                    let path = self.state_dir.join("outbox").join(&base);
+                    let base = name.rsplit(['/', '\\']).next().unwrap_or(&name);
+                    if !envelope::file_leaf(base) {
+                        self.send_text(&Styled::plain("This filename cannot be sent.")).await;
+                        return;
+                    }
+                    let path = self.state_dir.join("outbox").join(base);
                     if state::write_private(&path, &bytes).is_ok() {
-                        self.send_with(&Styled::plain(&base), &[path.to_string_lossy().into_owned()]).await;
+                        self.send_with(&Styled::plain(base), &[path.to_string_lossy().into_owned()]).await;
                     }
                     let _ = std::fs::remove_file(path);
                 }
@@ -1036,7 +1064,7 @@ impl Daemon {
     /// Deletes the downloaded attachments of a message the bridge does not act on.
     fn forget(&self, ids: &[String]) {
         for id in ids.iter().filter(|id| !self.held_attachments.contains(*id)) {
-            if !id.contains('/') && !id.starts_with('.') {
+            if envelope::file_leaf(id) && !id.starts_with('.') {
                 let _ = std::fs::remove_file(self.attachments_dir().join(id));
             }
         }
@@ -1136,7 +1164,6 @@ mod tests {
 
     #[tokio::test]
     async fn automation_reports_push_once_and_respect_airgap_and_setting() {
-        use std::os::unix::fs::PermissionsExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let dir = std::env::temp_dir().join(format!("ragon-signal-autorep-{}", std::process::id()));
@@ -1144,14 +1171,6 @@ mod tests {
         let state = dir.join("state");
         std::fs::create_dir_all(state.join("signal-cli")).unwrap();
         let log = dir.join("sent.log");
-        let cli = dir.join("fake-signal-cli");
-        let script = format!(
-            "#!/bin/sh\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n  [ -n \"$id\" ] && printf '{{\"jsonrpc\":\"2.0\",\"result\":{{}},\"id\":%s}}\\n' \"$id\"\ndone\n",
-            log.display()
-        );
-        std::fs::write(&cli, script).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -1186,7 +1205,8 @@ mod tests {
             binding: None,
             port,
             node: "test-node".to_string(),
-            signal_cli: cli.clone(),
+            signal_cli: crate::test_support::python(),
+            signal_cli_args: crate::test_support::fixture(Some(&log), &[], true),
             signal_cli_env: vec![],
             signal_cli_version: "0.14.9".to_string(),
             vision: false,
@@ -1194,7 +1214,7 @@ mod tests {
             user: None,
             delivery: crate::bridge::Delivery::Messages,
         };
-        let launch = Launch::json_rpc(cli, &state.join("signal-cli"), &config.account, vec![]);
+        let launch = Launch::for_config(&config, &state);
         let (signal, _rx) = SignalCli::spawn(&launch).unwrap();
         let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
         let mut bridge = Bridge::new(None, vec![], info);

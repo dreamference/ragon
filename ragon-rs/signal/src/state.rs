@@ -53,6 +53,8 @@ pub struct Config {
     pub node: String,
     /// signal-cli's launcher script, and the environment it needs (JAVA_HOME, library path).
     pub signal_cli: PathBuf,
+    /// Arguments before signal-cli options (the bundled JVM launcher uses these).
+    pub signal_cli_args: Vec<String>,
     pub signal_cli_env: Vec<(String, String)>,
     pub signal_cli_version: String,
     /// Whether the served model takes images (`ModelSpec.supports_vision`); without it images are
@@ -83,6 +85,7 @@ impl Config {
             "port": self.port,
             "node": self.node,
             "signalCli": self.signal_cli,
+            "signalCliArgs": self.signal_cli_args,
             "signalCliEnv": self.signal_cli_env.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
             "signalCliVersion": self.signal_cli_version,
             "vision": self.vision,
@@ -117,6 +120,12 @@ impl Config {
             port: value.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).unwrap_or(3100),
             node: text("node").unwrap_or_default(),
             signal_cli: PathBuf::from(text("signalCli").ok_or("bridge.json names no signal-cli")?),
+            signal_cli_args: match value.get("signalCliArgs") {
+                None => Vec::new(),
+                Some(args) => args.as_array().ok_or("invalid signalCliArgs")?.iter()
+                    .map(|arg| arg.as_str().map(str::to_owned).ok_or("invalid signalCliArgs"))
+                    .collect::<Result<_, _>>()?,
+            },
             signal_cli_env: value
                 .get("signalCliEnv")
                 .and_then(Value::as_array)
@@ -333,6 +342,7 @@ mod tests {
             port: 3100,
             node: "gx10".to_string(),
             signal_cli: PathBuf::from("/opt/ragon/signal-cli-0.14.9/bin/signal-cli"),
+            signal_cli_args: Vec::new(),
             signal_cli_env: vec![("JAVA_HOME".to_string(), "/opt/ragon/jdk-25.0.4.1+1-jre".to_string())],
             signal_cli_version: "0.14.9".to_string(),
             vision: true,
@@ -375,9 +385,11 @@ mod tests {
         // `setup --refresh` installs this binary.
         let mut old = sample().to_json();
         let object = old.as_object_mut().unwrap();
+        object.remove("signalCliArgs");
         object.remove("instance");
         object.remove("user");
         let config = Config::from_json(&old).unwrap();
+        assert!(config.signal_cli_args.is_empty());
         assert_eq!((config.instance, config.user), (None, None));
         assert_eq!(config.account, "+15550000");
     }

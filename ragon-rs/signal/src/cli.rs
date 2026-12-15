@@ -67,7 +67,7 @@ const BRIDGE_USAGE: &str = "       ragon-signal serve --state DIR [--runtime DIR
 
 /// The commands only the bridge's own account runs, through the `ragon-signal` binary.
 pub const BRIDGE_COMMANDS: &[&str] = &[
-    "serve", "init", "retool", "pair", "bind", "trust-owner", "account", "delivery-set", "account-bind", "account-unbind", "forget-cookie", "probe", "set-port", "credential",
+    "sidecar", "serve", "init", "retool", "pair", "bind", "trust-owner", "account", "delivery-set", "account-bind", "account-unbind", "forget-cookie", "probe", "set-port", "credential",
 ];
 
 /// How `run` was reached.
@@ -221,6 +221,7 @@ fn current_user() -> String {
 /// value and has none. Checked first, so a mistyped `remove --dry-runn` does not remove anything.
 fn unexpected_argument(command: &str, rest: &[String]) -> Option<String> {
     let (switches, valued): (&[&str], &[&str]) = match command {
+        "sidecar" => (&[], &["--state", "--port"]),
         "serve" => (&[], &["--state", "--runtime"]),
         "init" => (
             &["--linked", "--vision"],
@@ -266,7 +267,32 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
         eprintln!("{problem}\n{USAGE}");
         return 2;
     }
+    #[cfg(windows)]
+    if invocation.host.root == Path::new("/") && matches!(command, "account-bind" | "pair") {
+        let Some(dir) = flag(args, "--state") else {
+            eprintln!("provisioning needs the private bridge data directory in --state");
+            return 2;
+        };
+        if let Err(error) = crate::native_link::private_directory(Path::new(&dir)) {
+            eprintln!("{error}");
+            return 1;
+        }
+    }
+    #[cfg(windows)]
+    if invocation.host.root == Path::new("/") && !BRIDGE_COMMANDS.contains(&command) && command != "verify-signal-cli" {
+        return match crate::native_link::command(command, args.get(1..).unwrap_or_default()) {
+            Ok(()) => 0,
+            Err(error) => { eprintln!("{error}"); 1 }
+        };
+    }
     match args.first().map(String::as_str) {
+        Some("sidecar") => {
+            let (Some(state), Some(port)) = (flag(args, "--state"), flag(args, "--port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0)) else {
+                eprintln!("sidecar needs --state DIR and --port PORT");
+                return 2;
+            };
+            serve_exit(runtime().block_on(crate::sidecar::run(Path::new(&state), port)))
+        }
         Some("serve") => run_serve(&args[1..]),
         Some("init") => run_init(&args[1..]),
         Some("retool") => run_retool(&args[1..]),
@@ -361,14 +387,18 @@ fn bridge_binary(invocation: &Invocation) -> Result<PathBuf, i32> {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime")
 }
 
 fn run_serve(args: &[String]) -> i32 {
     let state = PathBuf::from(flag(args, "--state").unwrap_or_else(|| unit::STATE_DIR.to_string()));
     let runtime_dir = flag(args, "--runtime").map(PathBuf::from);
-    match runtime().block_on(serve::serve(&state, runtime_dir.as_deref())) {
+    serve_exit(runtime().block_on(serve::serve(&state, runtime_dir.as_deref())))
+}
+
+fn serve_exit(result: Result<(), serve::Stop>) -> i32 {
+    match result {
         Ok(()) => 0,
         Err(serve::Stop::Unlinked) => unit::UNLINKED_EXIT,
         Err(serve::Stop::Failed(err)) => {
@@ -406,6 +436,7 @@ fn run_init(args: &[String]) -> i32 {
         port: flag(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(3100),
         node: flag(args, "--node").unwrap_or_default(),
         signal_cli: PathBuf::from(program),
+        signal_cli_args: Vec::new(),
         signal_cli_env: env,
         signal_cli_version: flag(args, "--version").unwrap_or_default(),
         vision: has(args, "--vision"),
@@ -439,6 +470,7 @@ fn run_retool(args: &[String]) -> i32 {
     };
     config.signal_cli = PathBuf::from(program);
     config.signal_cli_version = version;
+    config.signal_cli_args.clear();
     config.signal_cli_env = env_pairs(args);
     match config.save(&state_dir) {
         Ok(()) => 0,
@@ -1256,16 +1288,17 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
 /// on the terminal). It runs on the terminal, so the password prompt is the user's; the binding comes
 /// back through a 0600 file in a 0700 folder of this user, removed at once.
 fn account_binding(number: &str) -> Result<Option<String>, ()> {
-    let dir = std::env::temp_dir().join(format!("ragon-signal-bind-{}-{}", std::process::id(), crate::serve::now_ms()));
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    if let Err(err) = builder.create(&dir) {
+    account_binding_with(Path::new("ragon"), number, &std::env::temp_dir())
+}
+
+pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) -> Result<Option<String>, ()> {
+    let dir = setup::work_dir(parent, "ragon-signal-bind");
+    if let Err(err) = setup::make_work_dir(&dir) {
         eprintln!("❌ {}: {err}", dir.display());
         return Err(());
     }
     let file = dir.join("binding.json");
-    let status = Command::new("ragon").args(["pair", "signal", "--identity", number, "--out"]).arg(&file).status();
+    let status = Command::new(program).args(["pair", "signal", "--identity", number, "--out"]).arg(&file).status();
     let text = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_dir_all(&dir);
     setup::binding_outcome(status.ok().and_then(|s| s.code()), text)
