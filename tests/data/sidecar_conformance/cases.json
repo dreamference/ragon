@@ -23,8 +23,16 @@
     "speech": {
       "port": 8100,
       "cases": [
-        {"name": "transcription", "method": "POST", "path": "/v1/audio/transcriptions", "multipart_audio": true,
-         "status": 200, "shape": {"text": "str"}}
+        {"name": "transcription", "method": "POST", "path": "/v1/audio/transcriptions", "multipart_audio": "wav", "web_media": "audio/wav",
+         "status": 200, "shape": {"text": "str"}, "word": "check"},
+        {"name": "browser recording", "method": "POST", "path": "/v1/audio/transcriptions", "multipart_audio": "webm", "web_media": "audio/webm;codecs=opus",
+         "status": 200, "shape": {"text": "str"}, "word": "check"},
+        {"name": "desktop dictionary", "method": "POST", "path": "/v1/audio/transcriptions", "multipart_audio": "wav",
+         "prompt": "Check", "status": 200, "shape": {"text": "str"}, "word": "check"},
+        {"name": "missing form", "method": "POST", "path": "/v1/audio/transcriptions", "body": {}, "web_media": "application/json", "web_status": 415, "web_error": "send the recording as audio/*",
+         "status": 422, "shape": {"detail": [{"loc": "list", "type": "str", "msg": "str"}]}, "missing_fields": ["file", "model"]},
+        {"name": "empty file", "method": "POST", "path": "/v1/audio/transcriptions", "multipart_audio": "empty", "web_media": "audio/wav", "web_status": 400, "web_error": "the recording is empty",
+         "status": 415, "shape": {"detail": "str"}, "detail": "Failed to decode audio. The provided file type is not supported."}
       ]
     },
     "forge": {

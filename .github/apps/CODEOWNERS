@@ -200,7 +200,6 @@
 /dreamference/chat/                             @dreamference/web
 /dreamference/chat/sidecar_http_server.py       @dreamference/web
 /dreamference/web_canvas.py                     @dreamference/web
-/dreamference/mcp_server/web_tools.py           @dreamference/web
 /ragon-rs/src/web.rs                             @dreamference/web
 /ragon-rs/src/images.rs                          @dreamference/web
 
@@ -449,3 +448,5 @@
 /tests/data/sidecar_conformance/check.wav       @dreamference/quality
 /tests/test_clean_browser_installer.py         @dreamference/quality
 /ragon-rs/supervisor/sidecars/search.json         @dreamference/web @dreamference/nodes
+/tests/data/sidecar_conformance/check.webm      @dreamference/quality
+/tests/speech_conformance.py                    @dreamference/quality

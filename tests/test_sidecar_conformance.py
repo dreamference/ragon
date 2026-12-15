@@ -50,8 +50,14 @@ def platform(request):
 @pytest.mark.parametrize(("sidecar", "case"), CASES, ids=[f"{n}-{c['name']}" for n, c in CASES])
 def test_c1_recorded_request_gets_the_recorded_shape(platform, sidecar, case):
     status, body = sc.request(platform.base(sidecar), case, platform.headers(case))
-    assert status == case["status"]
-    assert sc.shape_errors(body, case["shape"]) == []
+    sc.check_case(status, body, case)
+
+
+@pytest.mark.parametrize("text", ["", "unchecked", "unrelated speech"])
+def test_c1_transcription_requires_the_recorded_word(text):
+    case = DATA["sidecars"]["speech"]["cases"][0]
+    with pytest.raises(AssertionError, match="missing recorded word"):
+        sc.check_case(200, {"text": text}, case)
 
 
 def test_c1_the_shape_checker_catches_a_drifted_answer():
@@ -219,7 +225,7 @@ def test_speech_refuses_the_old_raw_placeholder(node):
         node.base("speech"),
         {"method": "POST", "path": "/v1/audio/transcriptions", "raw_body": "RIFF-conformance-clip"},
     )
-    assert status == 400
+    assert status == 422
 
 
 @pytest.mark.parametrize("status", [200, 403])
