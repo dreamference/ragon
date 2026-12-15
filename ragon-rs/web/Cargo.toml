@@ -55,5 +55,10 @@ libc = "0.2.182"
 # The fleet notices route reads the monitor's outbox through its read-only store API.
 ragon-node-monitor = { path = "../node-monitor" }
 
+[target.'cfg(windows)'.dependencies]
+# The node's name as its advertisement gives it (the DNS host name, not the 15-character NetBIOS
+# COMPUTERNAME), so the certificate and the Host check cover the name the LAN resolves.
+ragon-supervisor = { path = "../supervisor" }
+
 [dev-dependencies]
 tower = { version = "0.5", default-features = false, features = ["util"] }
