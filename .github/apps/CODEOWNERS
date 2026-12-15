@@ -179,6 +179,16 @@
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
+/ragon-rs/search-service/                        @dreamference/web
+/ragon-rs/search-service/src/engines/general/    @dreamference/web
+/ragon-rs/search-service/tests/fixtures/wikipedia/ @dreamference/web
+/ragon-rs/search-service/tests/fixtures/wikidata/ @dreamference/web
+/ragon-rs/search-service/tests/fixtures/mwmbl/    @dreamference/web
+/ragon-rs/search-service/tests/fixtures/duckduckgo-web/ @dreamference/web
+/ragon-rs/search-service/tests/fixtures/brave/    @dreamference/web
+/ragon-rs/search-service/tests/fixtures/yep/      @dreamference/web
+/ragon-rs/search-service/tests/fixtures/google-cse/ @dreamference/web
+/ragon-rs/search-service/tests/fixtures/ddg-definitions/ @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
