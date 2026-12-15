@@ -1,0 +1,16 @@
+{
+  "budget_mb": {"64": 6144, "128": 8192},
+  "default": {"share_mb": 256, "shed_rank": 5},
+  "sidecars": {
+    "image-search": {"share_mb": 1792, "shed_rank": 1, "start": {"64": "on_demand", "128": "always"}},
+    "voice": {"share_mb": 1792, "shed_rank": 2, "start": {"64": "on_demand", "128": "always"}},
+    "forge": {"share_mb": 1280, "shed_rank": 3},
+    "search": {"share_mb": 768, "shed_rank": 4},
+    "web": {"share_mb": 768, "shed_rank": 5},
+    "bridge-signal": {"share_mb": 256, "shed_rank": 5},
+    "bridge-telegram": {"share_mb": 256, "shed_rank": 5},
+    "bridge-matrix": {"share_mb": 256, "shed_rank": 5},
+    "netbird": {"share_mb": 256, "shed_rank": 5},
+    "night": {"share_mb": 256, "shed_rank": 5}
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "standin",
+  "label": "Stand-in",
+  "program": "ragon-standin-engine",
+  "args": ["--port", "{port:http}", "--pid-file", "{data}/pid"],
+  "env": {"RAGON_SIDECAR": "standin"},
+  "ports": [{"name": "http", "port": 18999, "bind": "loopback"}],
+  "health": {"kind": "http", "port": "http", "path": "/v1/models"},
+  "start_timeout_s": 20,
+  "stop_grace_s": 2,
+  "network": "local"
+}

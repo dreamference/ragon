@@ -14,6 +14,8 @@ pub struct ChildEngine {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub log_path: Option<PathBuf>,
+    /// Variables set for the process on top of the supervisor's own (a sidecar's descriptor).
+    pub env: Vec<(String, String)>,
     child: Option<Child>,
     #[cfg(windows)]
     job: crate::windows_job::Job,
@@ -27,6 +29,7 @@ impl ChildEngine {
             program,
             args,
             log_path,
+            env: Vec::new(),
             child: None,
             #[cfg(windows)]
             job: crate::windows_job::Job::new()?,
@@ -61,7 +64,7 @@ impl Engine for ChildEngine {
     fn start(&mut self) -> io::Result<u32> {
         let (out, err) = self.output()?;
         let mut command = Command::new(&self.program);
-        command.args(&self.args).stdin(Stdio::null()).stdout(out).stderr(err);
+        command.args(&self.args).envs(self.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(out).stderr(err);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
