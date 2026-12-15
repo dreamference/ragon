@@ -279,9 +279,10 @@ def _failure_pairs(case, body):
 def _usable_http_url(value: Any) -> bool:
     try:
         parts = urlsplit(value) if isinstance(value, str) else None
+        port = parts.port if parts else None  # ValueError for 'bad' and 65536
     except ValueError:
         return False
-    return bool(parts and parts.scheme in ("http", "https") and parts.hostname)
+    return bool(parts and parts.scheme in ("http", "https") and parts.hostname) and port != 0
 
 
 def _image_sources(case, body):
@@ -764,7 +765,17 @@ class LiveStoppedError(Exception):
 def _reaches_engines(case: dict[str, Any]) -> bool:
     """A live search: the metasearch GET, or the image service's POST that forwards queries."""
     path = case["path"].split("?")[0]
-    return path == "/search" and case["method"] in ("GET", "POST")
+    if path != "/search":
+        return False
+    if case["method"] == "GET":
+        return True
+    body = case.get("body") or {}
+    return case["method"] == "POST" and bool(body.get("queries")) and case.get("auth") != "invalid"
+
+
+def _image_post(case: dict[str, Any]) -> bool:
+    """The image service's POST /search that forwards queries to engines the runner cannot see."""
+    return case["method"] == "POST" and _reaches_engines(case)
 
 
 @contextlib.contextmanager
@@ -811,6 +822,7 @@ class SearchPacer:
         self.interval, self.clock, self.sleep, self.live = interval, clock, sleep, live
         self.state = state
         self._memory: dict[str, Any] = {}
+        self._held = False
 
     def _read(self) -> dict[str, Any]:
         if self.state is None:
@@ -826,8 +838,22 @@ class SearchPacer:
         else:
             self.state.write_text(json.dumps(data), encoding="utf-8")
 
+    @contextlib.contextmanager
+    def session(self, case: dict[str, Any]):
+        """One live request, from the check to the recorded answer, under one lock.
+
+        Another worker waits for the lock, then sees a refusal this request recorded.
+        """
+        with self._guard():
+            self._held = True
+            try:
+                self.before(case)
+                yield
+            finally:
+                self._held = False
+
     def _guard(self):
-        if self.state is None:
+        if self.state is None or self._held:
             return contextlib.nullcontext()
         return _file_lock(self.state.with_name(self.state.name + ".lock"))
 
@@ -839,6 +865,11 @@ class SearchPacer:
         """Checks permission, refusal and time before any transport; raises LiveStoppedError."""
         if not _reaches_engines(case):
             return
+        if self.live and _image_post(case):
+            raise LiveStoppedError(
+                "an image search on a running node reaches engines the runner cannot see: "
+                "its cases run on fixture upstreams only"
+            )
         if self.live and os.environ.get("RAGON_SIDECAR_LIVE_SEARCH_OK") != "1":
             raise LiveStoppedError("live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box")
         with self._guard():
@@ -875,9 +906,9 @@ LIVE_PACER = SearchPacer(
 
 def paced_request(pacer: SearchPacer, base: str, case: dict[str, Any], headers=None):
     """`request_full` for a live node: paced, and the run stops after a refusal."""
-    pacer.before(case)
-    status, body, got = request_full(base, case, headers)
-    pacer.after(case, body)
+    with pacer.session(case):
+        status, body, got = request_full(base, case, headers)
+        pacer.after(case, body)
     return status, body, got
 
 

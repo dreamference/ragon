@@ -212,11 +212,13 @@ def test_the_shared_pacer_is_the_one_both_runners_use():
 def test_the_image_post_is_gated_before_any_transport(tmp_path, monkeypatch):
     state = _refused_pacer(tmp_path, monkeypatch)
     post = {"method": "POST", "path": "/search", "body": {"queries": ["x"]}}
-    with pytest.raises(sc.LiveStoppedError, match="refusal"):
+    with pytest.raises(sc.LiveStoppedError, match="fixture upstreams"):
         sc.SearchPacer(state=state).before(post)
+    with pytest.raises(sc.LiveStoppedError, match="refusal"):
+        sc.SearchPacer(state=state).before(SEARCH["cases"][1])
     monkeypatch.delenv("RAGON_SIDECAR_LIVE_SEARCH_OK")
     with pytest.raises(sc.LiveStoppedError, match="LIVE_SEARCH_OK"):
-        sc.SearchPacer(state=tmp_path / "fresh.json").before(post)
+        sc.SearchPacer(state=tmp_path / "fresh.json").before(SEARCH["cases"][1])
     health = {"method": "GET", "path": "/health"}
     sc.SearchPacer(state=state).before(health)
 
@@ -234,3 +236,73 @@ def test_the_checker_flags_invalid_image_sources(src):
     assert sc.PROPERTIES["image_sources"]({}, {"results": [{"img_src": src}]})
     good = {"results": [{"img_src": "x"}, {"img_src": "https://example.test/a.jpg"}]}
     assert sc.PROPERTIES["image_sources"]({}, good) == []
+
+
+def test_a_refusal_recorded_during_a_request_stops_the_runner_waiting_behind_it(
+    tmp_path, monkeypatch
+):
+    """Two runners overlap: the second waits on the lock while the first's answer is recorded."""
+    import threading
+
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
+    state = tmp_path / "pacer.json"
+    case = SEARCH["cases"][1]
+    first_in, release, sent = threading.Event(), threading.Event(), []
+
+    def transport_one(*_):
+        first_in.set()
+        release.wait(5)
+        sent.append("first")
+        return 200, {"unresponsive_engines": [["brave", "Too many requests"]]}, {}
+
+    def transport_two(*_):
+        sent.append("second")
+        return 200, {"results": []}, {}
+
+    outcome = []
+
+    def second():
+        first_in.wait(5)
+        pacer = sc.SearchPacer(interval=0, sleep=lambda s: None, state=state)
+        try:
+            monkeypatch.setattr(sc, "request_full", transport_two)
+            sc.paced_request(pacer, "http://127.0.0.1:1", case)
+            outcome.append("dispatched")
+        except sc.LiveStoppedError:
+            outcome.append("stopped")
+
+    monkeypatch.setattr(sc, "request_full", transport_one)
+    one = sc.SearchPacer(interval=0, sleep=lambda s: None, state=state)
+    runner = threading.Thread(
+        target=lambda: sc.paced_request(one, "http://127.0.0.1:1", case), daemon=True
+    )
+    runner.start()
+    first_in.wait(5)
+    waiting = threading.Thread(target=second, daemon=True)
+    waiting.start()
+    release.set()
+    runner.join(5)
+    waiting.join(5)
+    assert outcome == ["stopped"]
+    assert sent == ["first"]
+
+
+def test_a_live_image_search_never_reaches_the_transport(monkeypatch):
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
+    post = {"method": "POST", "path": "/search", "body": {"queries": ["x"]}}
+    calls = []
+    monkeypatch.setattr(sc, "request_full", lambda *a: calls.append(a))
+    with pytest.raises(sc.LiveStoppedError, match="fixture upstreams"):
+        sc.paced_request(sc.SearchPacer(), "http://127.0.0.1:1", post)
+    assert calls == []
+    # the cases that stop at the door (bad token, no queries) never reach an engine
+    for body, auth in (({"queries": ["x"]}, "invalid"), ({"queries": []}, "authorized")):
+        gate = {"method": "POST", "path": "/search", "body": body, "auth": auth}
+        sc.SearchPacer().before(gate)
+
+
+@pytest.mark.parametrize(
+    "src", ["https://example.test:bad/image.jpg", "https://example.test:65536/image.jpg"]
+)
+def test_the_checker_flags_image_sources_with_an_unusable_port(src):
+    assert sc.PROPERTIES["image_sources"]({}, {"results": [{"img_src": src}]})
