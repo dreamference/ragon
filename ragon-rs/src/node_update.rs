@@ -151,6 +151,19 @@ pub trait NodeHost {
     fn models_done(&self) -> anyhow::Result<()> {
         Ok(())
     }
+    /// A tree was put in place: makes the firewall rules of the `lan` ports its sidecars describe
+    /// (the supervisor's `server sidecar firewall`). Its error is reported, not fatal.
+    fn sidecar_firewall(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// Runs the firewall hook, warning on failure: a sidecar without its LAN rule still serves the node
+/// itself, and `ragon server sidecar firewall` makes the rules again.
+fn firewall_or_warn(host: &dyn NodeHost) {
+    if let Err(e) = host.sidecar_firewall() {
+        eprintln!("⚠️  the sidecars' firewall rules were not made again ({e}); run `ragon server sidecar firewall` from an elevated shell");
+    }
 }
 
 /// The message for a failed `server job list`: a service from before node jobs does not know
@@ -240,6 +253,7 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         let _ = host.rename(&previous, &current);
         return Err(restart(format!("could not put the new version in place: {e}")));
     }
+    firewall_or_warn(host);
     match host.models_in().and_then(|()| host.start_healthy()) {
         Ok(()) => {
             write_tag(install, new_tag)?;
@@ -284,6 +298,7 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
                 Ok(()) => error,
                 Err(e) => error.context(format!("and the replaced sidecar models could not all be put back: {e}")),
             };
+            firewall_or_warn(host);
             let restarted = host.start_healthy().is_ok();
             Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
         }
@@ -357,6 +372,15 @@ impl NodeHost for CommandHost<'_> {
 
     fn models_done(&self) -> anyhow::Result<()> {
         ragon_node_package::models::commit(&self.install.models()).map_err(anyhow::Error::msg)
+    }
+
+    fn sidecar_firewall(&self) -> anyhow::Result<()> {
+        if described_sidecars(&self.install.current().join("bin"))?.0.is_empty() {
+            return Ok(());
+        }
+        let state = self.install.state_dir.display().to_string();
+        let output = self.server(&["sidecar", "firewall", "--name", &self.install.service, "--state-dir", &state])?;
+        if output.status.success() { Ok(()) } else { bail!("{}", String::from_utf8_lossy(&output.stderr).trim()) }
     }
 }
 
@@ -600,6 +624,10 @@ mod tests {
             }
             Ok(())
         }
+        fn sidecar_firewall(&self) -> anyhow::Result<()> {
+            self.model_calls.borrow_mut().push("firewall");
+            Ok(())
+        }
         fn models_done(&self) -> anyhow::Result<()> {
             self.model_calls.borrow_mut().push("done");
             if self.real_models {
@@ -716,7 +744,8 @@ mod tests {
         let mut host = host(&install, 0, failing);
         host.real_models = true;
         let outcome = swap(&install, &host, "v0.9.11").unwrap();
-        let expected: &[&str] = if failing.is_empty() { &["in", "done"] } else { &["in", "back"] };
+        // The rules are made for the tree in place: the new one, and the old one again on a rollback.
+        let expected: &[&str] = if failing.is_empty() { &["firewall", "in", "done"] } else { &["firewall", "in", "back", "firewall"] };
         assert_eq!(*host.model_calls.borrow(), expected);
         (install, outcome)
     }
@@ -747,7 +776,7 @@ mod tests {
         let outcome = swap(&install, &host, "v0.9.11").unwrap();
         assert_eq!(outcome, Outcome::RolledBack { reason: "a model is in use".into(), restarted: true });
         assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "stop", "start old"]);
-        assert_eq!(*host.model_calls.borrow(), vec!["in", "back"]);
+        assert_eq!(*host.model_calls.borrow(), vec!["firewall", "in", "back", "firewall"]);
         assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
     }
 
