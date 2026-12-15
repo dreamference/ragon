@@ -24,7 +24,7 @@ use std::process::Command;
 use serde_json::Value;
 use serde_json::json;
 
-const USAGE: &str = "Usage: /night [list [--all]] | /night add [--test \"<cmd>\"] [--on <node>] [--best-of N] <task> | /night retry <id> | /night show <id> | /night apply <id> [--attempt N] | /night drop <id> | /night report";
+const USAGE: &str = "Usage: /night [list [--all]] | /night add [--test \"<cmd>\"] [--on <node>] [--best-of N] <task> | /night retry <id> | /night show <id> | /night apply <id> [--attempt N] | /night drop <id> | /night send | /night report";
 
 /// Statuses after which a task is finished for the night: the startup line counts them.
 const FINISHED: &[&str] = &["done", "no-change", "stalled", "failed", "interrupted"];
@@ -51,6 +51,9 @@ pub enum Request {
     /// `apply <id> --attempt N`: one kept attempt's diff (`logs/<id>-aN.diff`), all or nothing.
     ApplyAttempt(String, u32),
     Drop(String),
+    /// Hands over what is queued for a node and collects what a node holds (a Windows client's
+    /// sender, night_send.rs).
+    Send,
     Report,
     Usage(String),
 }
@@ -68,6 +71,7 @@ impl Request {
             "" | "list" | "status" if rest.is_empty() => Request::List,
             "list" if rest == "--all" => Request::ListAll,
             "report" if rest.is_empty() => Request::Report,
+            "send" if rest.is_empty() => Request::Send,
             "apply" if rest.split_whitespace().count() == 3 => match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
                 [id, "--attempt", k] => match k.parse::<u32>() {
                     Ok(k) if k > 0 => Request::ApplyAttempt(id.to_string(), k),
@@ -270,7 +274,7 @@ pub fn command(args: &str, cwd: &Path) -> Vec<String> {
         return vec![refusal];
     }
     match night_dir() {
-        Some(dir) => run(&dir, Request::from_line(args), cwd),
+        Some(dir) => run_as_client(&dir, Request::from_line(args), cwd),
         None => vec!["Night Shift: could not resolve CODEX_HOME".to_string()],
     }
 }
@@ -295,7 +299,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         return 1;
     }
     let failed = matches!(request, Request::Usage(_));
-    for line in run(&dir, request, &cwd) {
+    for line in run_as_client(&dir, request, &cwd) {
         println!("{line}");
     }
     i32::from(failed) * 2
@@ -313,18 +317,23 @@ fn printable(line: &str) -> String {
 /// Why a task cannot be queued on this machine, if it cannot: the runner is `ragon-admin night
 /// run`, which exists only on a node, so on a client a queued task would wait for a night that
 /// never comes (specs/DREAMFERENCE_RAGON_NODE.md §10). Reading the queue is not refused. A task
-/// for `--on <node>` is refused too: the sender that hands it over is the same `ragon-admin night
-/// run` (§13.3), which a Windows client does not have yet, so the answer names the route that works.
+/// for `--on <node>` is let through on a Windows client, whose launcher hands it over itself
+/// (night_send.rs); elsewhere the sender is `ragon-admin night run` (§13.3) and the answer names it.
 pub fn client_refusal(request: &Request, is_node: bool) -> Option<String> {
+    client_refusal_for(request, is_node, cfg!(windows))
+}
+
+/// [`client_refusal`], with whether this launcher is the sender given (a Windows client).
+pub fn client_refusal_for(request: &Request, is_node: bool, sender: bool) -> Option<String> {
     if is_node {
         return None;
     }
     match request {
+        Request::Add { on: Some(_), .. } if sender => None,
         Request::Add { on: Some(node), .. } => Some(format!(
             "Handing a task to {node} needs Night Shift's sender, `ragon-admin night run`, which this machine \
-             does not have{}. Queue it with `ragon night add --on {node}` from a Linux or macOS client \
-             where ragon-admin is installed.",
-            if cfg!(windows) { ": a Windows client cannot hand tasks to a node yet" } else { "" }
+             does not have. Queue it with `ragon night add --on {node}` from a Linux or macOS client \
+             where ragon-admin is installed."
         )),
         Request::Add { .. } | Request::Retry(_) => Some(
             "Night Shift runs on a Ragon node, and this machine is a client: nothing here would run the task. \
@@ -337,9 +346,30 @@ pub fn client_refusal(request: &Request, is_node: bool) -> Option<String> {
 
 /// Whether this machine can run a night: it is a node, or the Python half that holds the runner
 /// is installed (a node that has not loaded a model since the split has no node id yet).
-fn runner_present() -> bool {
+pub(crate) fn runner_present() -> bool {
     ragon_node_locator::is_node()
         || ragon_node_locator::home_dir().is_some_and(|home| home.join(".local/bin/ragon-admin").exists())
+}
+
+/// [`run`], and on a Windows client the sender's part (night_send.rs): a task queued `--on <node>`
+/// is handed over at once, and `/night list` and `/night show` first ask the nodes about what they hold.
+fn run_as_client(dir: &Path, request: Request, cwd: &Path) -> Vec<String> {
+    if !crate::night_send::is_sender(runner_present()) {
+        return run(dir, request, cwd);
+    }
+    let repo = repo_root(cwd);
+    let mut before = Vec::new();
+    if let (Some(repo), Request::List | Request::Show(_)) = (&repo, &request) {
+        before = crate::night_send::refresh(dir, repo);
+    }
+    let for_a_node = matches!(&request, Request::Add { on: Some(_), .. });
+    let mut lines = run(dir, request, cwd);
+    let id = lines.first().and_then(|line| line.strip_prefix("Queued ")).and_then(|rest| rest.split_whitespace().next()).map(str::to_string);
+    if let (true, Some(repo), Some(id)) = (for_a_node, &repo, id) {
+        lines.extend(crate::night_send::after_add(dir, repo, &id));
+    }
+    before.extend(lines);
+    before.iter().map(|line| printable(line)).collect()
 }
 
 /// Does what `request` asks, in queue directory `dir`, for the repository containing `cwd`. Every
@@ -366,6 +396,7 @@ fn lines(dir: &Path, request: Request, cwd: &Path) -> Vec<String> {
         Request::ApplyAttempt(id, k) => apply_attempt(dir, &repo, cwd, &id, k),
         Request::Drop(id) => drop_task(dir, &repo, &id),
         Request::Report => report(dir, &repo),
+        Request::Send => crate::night_send::command_send(dir, &repo, runner_present()),
     }
 }
 
@@ -456,8 +487,8 @@ fn add(
     }
     if let Some(node) = &on {
         lines.push(format!(
-            "Runs on {node}: tonight's run here hands it over, {node}'s own runner works it with its own model, \
-             and the branch comes back here."
+            "Runs on {node}: {}{node}'s own runner works it with its own model, and the branch comes back here.",
+            if crate::night_send::is_sender(runner_present()) { "this machine hands it over at once, " } else { "tonight's run here hands it over, " }
         ));
     }
     if git(cwd, &["status", "--porcelain"]).is_some_and(|status| !status.is_empty()) {
@@ -1350,11 +1381,23 @@ mod tests {
     #[test]
     fn on_a_client_without_the_sender_a_task_for_a_node_names_the_route_that_works() {
         let add = Request::from_line("add --on win-node Fix the flaky test");
-        let text = client_refusal(&add, false).unwrap_or_default();
+        let text = client_refusal_for(&add, false, false).unwrap_or_default();
         assert!(text.contains("Handing a task to win-node needs Night Shift's sender"), "{text}");
         assert!(text.contains("ragon night add --on win-node"), "{text}");
         assert!(!text.contains("Queue it on the node"), "{text}");
-        assert_eq!(client_refusal(&add, true), None);
+        assert_eq!(client_refusal_for(&add, true, false), None);
+    }
+
+    #[test]
+    fn a_windows_client_hands_a_task_for_a_node_over_itself_and_still_refuses_the_rest() {
+        let for_a_node = Request::from_line("add --on win-node Fix the flaky test");
+        assert_eq!(client_refusal_for(&for_a_node, false, true), None);
+        let here = Request::from_line("add Fix the flaky test");
+        assert!(client_refusal_for(&here, false, true).is_some_and(|text| text.contains("runs on a Ragon node")));
+        assert!(client_refusal_for(&Request::Retry("x".into()), false, true).is_some());
+        assert_eq!(client_refusal_for(&Request::Send, false, true), None);
+        assert_eq!(Request::from_line("send"), Request::Send);
+        assert!(matches!(Request::from_line("send now"), Request::Usage(_)));
     }
 
     #[test]
