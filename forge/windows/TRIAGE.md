@@ -7,8 +7,8 @@ source with the native port patches. Use Go 1.26.10, cgo, and the upstream
 
 | Suite | Linux arm64 | Windows x64 |
 |---|---|---|
-| Upstream backend units | 5,606 passed, 14 skipped, 0 failed (includes subtests) | Native execution pending |
-| Upstream SQLite integration | Baseline in progress | Native execution pending |
+| Upstream backend units | 5,606 passed, 14 skipped, 0 failed (includes subtests) | 220 unit test binaries cross-compiled. Native execution pending |
+| Upstream SQLite integration | 5,579 passed, 27 skipped, 0 failed (includes subtests) | x64 SQLite integration executable cross-compiled. Native execution pending |
 
 ## Reproduce the suites
 
@@ -26,7 +26,11 @@ and LFS, Go, and a C compiler for the SQLite driver. In PowerShell, with
 .\forge\windows\tests\upstream-tests.ps1 -Suite SQLite -Source $src -Results $out -Forgejo $exe
 ```
 
-The unit runner takes the package set from the pin's `compute-go-test-packages` rule.
+The unit runner uses the pin's `compute-go-test-packages` rule and checks its
+selection against [the 220 Windows unit packages with tests](tests/upstream-unit-packages.txt).
+All 220 linked with `GOOS=windows GOARCH=amd64 CGO_ENABLED=1 go test -c`,
+Go 1.26.10, Zig 0.15.1 targeting `x86_64-windows-gnu`, and the build worker’s
+patches 0001 through 0005.
 The SQLite runner builds `forgejo.org/tests/integration` and runs it from the
 source root with the upstream SQLite template. Capture build diagnostics alongside
 the JSON event logs. Supply the absolute path to the shipped executable as
@@ -37,6 +41,9 @@ package build or setup failure separately when tests could not start.
 
 | Test or package | Windows only? | Cause | Fix owner | Verdict |
 |---|---|---|---|---|
+| `forgejo.org/modules/graceful/TestAbstractUnixSocket` | Linux-only in the upstream source, Linux passed | The test lives in `net_unix_linux_test.go` and exercises Linux abstract Unix sockets. | Upstream | Platform-specific coverage. Native Windows has no test binary for this package. |
+| `forgejo.org/modules/util/TestApplyUmask` | Windows build exclusion, Linux passed | The test asserts Unix permission bits and changes the Unix process umask. Port patch 0001 excludes it. | Build worker | Unix assertion is inapplicable. Verify the forge data ACL on Windows. |
+| `forgejo.org/cmd/Test_installSignals` | Windows build exclusion, Linux passed both signal cases | The runtime Windows skip follows a reference to `syscall.Kill` that cannot compile there. Port patch 0005 excludes this Unix signal test. | Build worker | Accept the exclusion for those signals. The native Ctrl-Break shutdown proof remains required. |
 
 ## Repository and backup drills
 

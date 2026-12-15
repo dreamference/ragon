@@ -22,14 +22,26 @@ try {
     $log = Join-Path $resultsDir "$Suite.jsonl"
     if (Test-Path $log) { throw "Choose a fresh result directory for $Suite" }
     if ($Suite -eq 'Unit') {
-        # Forgejo Makefile, compute-go-test-packages (v15.0.11).
-        $all = @(& go list ./...)
+        # Keep upstream's entire package selection (including packages without tests).
+        $all = @(& go list -f '{{.ImportPath}} {{if or .TestGoFiles .XTestGoFiles}}tests{{end}}' ./...)
         if ($LASTEXITCODE) { throw 'go list failed' }
-        $packages = @($all | Where-Object {
-            $_ -notmatch '^forgejo\.org/models/(gitea_migrations|forgejo_migrations_legacy|forgejo_migrations)(/|$)' -and
-            $_ -notin @('forgejo.org/tests', 'forgejo.org/tests/integration', 'forgejo.org/tests/integration/migration-test', 'forgejo.org/tests/e2e')
-        })
-        if ($packages.Count -eq 0) { throw 'No unit packages found' }
+        $packages = @()
+        $withTests = @()
+        foreach ($entry in $all) {
+            $name, $kind = $entry.Trim() -split ' ', 2
+            if ($name -match '^forgejo\.org/models/(gitea_migrations|forgejo_migrations_legacy|forgejo_migrations)(/|$)' -or
+                $name -in @('forgejo.org/tests', 'forgejo.org/tests/integration', 'forgejo.org/tests/integration/migration-test', 'forgejo.org/tests/e2e')) {
+                continue
+            }
+            $packages += $name
+            if ($kind -eq 'tests') { $withTests += $name }
+        }
+        $expected = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'upstream-unit-packages.txt')
+        $delta = @(Compare-Object $expected $withTests)
+        if ($delta.Count) {
+            $delta | Out-File (Join-Path $resultsDir 'Unit-package-differences.txt')
+            throw 'Test package inventory differs from the cross-compiled inventory'
+        }
         & go test -p 8 -count=1 -json -tags $tags @packages | Out-File -Encoding utf8 $log
     } else {
         if (-not $Forgejo) { throw 'Supply -Forgejo with the pinned patched forgejo.exe' }
