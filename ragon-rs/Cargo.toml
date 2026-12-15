@@ -94,6 +94,8 @@ toml_edit = { workspace = true }
 # process group (src/supervisor_macos.rs); both on the crate's shared neutral core. Built on every
 # target: src/mac_engine.rs reads the supervisor's options and its tests run everywhere.
 ragon-supervisor = { path = "supervisor" }
+# `ragon chat`: the messenger bridge, a client of `ragon web` (src/chat.rs).
+ragon-chat = { path = "chat" }
 
 # Build OpenSSL from source on glibc Linux, as upstream does only for musl, so building ragon needs
 # no libssl-dev. Cargo unifies features across the build, so enabling `vendored` here applies to the
@@ -104,8 +106,6 @@ openssl-sys = { workspace = true, features = ["vendored"] }
 # `/node` ignores Ctrl-C while its child has the terminal (src/node_command.rs).
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-# `ragon chat`: the messenger bridge, a client of `ragon web` (src/chat.rs). Unix only for now.
-ragon-chat = { path = "chat" }
 # `ragon sync`: the sync agent and its commands (src/sync.rs); the hub is a module of `ragon web`.
 # Unix only, for the same reason.
 ragon-sync = { path = "sync" }
@@ -133,6 +133,7 @@ windows-sys = { version = "0.52", features = [
     "Win32_Security_Authorization",
     # MoveFileExW: Night Shift puts a new task file in place without replacing (src/night.rs place_new).
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_JobObjects",
     "Win32_System_Registry",
     "Win32_System_StationsAndDesktops",

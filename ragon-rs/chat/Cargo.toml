@@ -29,5 +29,8 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console"] }
+
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }

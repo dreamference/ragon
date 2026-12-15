@@ -49,7 +49,6 @@ pub mod apps;
 pub mod audit;
 pub mod auth;
 pub mod automations;
-#[cfg(unix)]
 pub mod chat;
 pub mod code_index;
 pub mod compat;
@@ -597,13 +596,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "chat"
     {
-        #[cfg(unix)]
         std::process::exit(chat::run_cli(&user_args[index + 1..]).await);
-        #[cfg(not(unix))]
-        {
-            eprintln!("`ragon chat` is not available on Windows yet: it reaches the agent through `ragon web`.");
-            std::process::exit(2);
-        }
     }
     if let Some(index) = subcommand
         && user_args[index] == "desk"

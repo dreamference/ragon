@@ -45,14 +45,10 @@ const CARRY_OVER_DB_PREFIXES: &[&str] =
 /// Points Codex at `~/.ragon`, creating it and carrying over session history on first run.
 ///
 /// An explicit `CODEX_HOME` is respected, so tests and users can still choose a folder.
-pub fn use_ragon_home(_command: clap::Command) {
-    #[cfg(unix)]
-    use_ragon_home_for_argv(_command, std::env::args_os(), &crate::chat::browse_primary_name);
-    #[cfg(not(unix))]
-    configure_ragon_home();
+pub fn use_ragon_home(command: clap::Command) {
+    use_ragon_home_for_argv(command, std::env::args_os(), &crate::chat::browse_primary_name);
 }
 
-#[cfg(unix)]
 pub(crate) fn use_ragon_home_for_argv(
     command: clap::Command,
     argv: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,

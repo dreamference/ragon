@@ -954,11 +954,10 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     type Frames = mpsc::UnboundedReceiver<(Value, mpsc::UnboundedSender<Value>)>;
 
     async fn fake_app_server(socket: &std::path::Path) -> Frames {
-        ragon_web_server::app_server::prepare_socket_dir(socket).unwrap();
-        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        let listener = ragon_web_server::app_server::TestListener::bind(socket).unwrap();
         let (frames, received) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            while let Ok(stream) = listener.accept().await {
                 let frames = frames.clone();
                 tokio::spawn(async move {
                     let websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -1134,17 +1133,33 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     std::fs::create_dir_all(codex_denylist.parent().unwrap()).unwrap();
     std::fs::write(&codex_denylist, "SENTINEL_DENY\n").unwrap();
 
-    let fake_ragon = root_dir.join("ragon");
-    std::fs::write(
-        &fake_ragon,
-        "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\nexit 0\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake_ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let fake_ragon = {
+        #[cfg(windows)]
+        {
+            let p = root_dir.join("ragon.cmd");
+            std::fs::write(
+                &p,
+                "@echo off\r\nif \"%~1\"==\"prompt\" if \"%~2\"==\"show\" if \"%~4\"==\"--composed\" (\r\n  <nul set /p =\"COMPOSED:%~3\"\r\n  exit /b 0\r\n)\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            p
+        }
+        #[cfg(not(windows))]
+        {
+            let p = root_dir.join("ragon");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\nexit 0\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            p
+        }
+    };
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

@@ -508,14 +508,8 @@ fn discord_test_peer(text: &str) -> Option<discord::TestPeer> {
     Some(discord::TestPeer { bot, channel })
 }
 
-#[cfg(unix)]
 fn stdin_is_terminal() -> bool {
-    unsafe { libc::isatty(0) == 1 }
-}
-
-#[cfg(not(unix))]
-fn stdin_is_terminal() -> bool {
-    false
+    std::io::IsTerminal::is_terminal(&std::io::stdin())
 }
 
 /// A line from the terminal, with echo off when `secret`.
@@ -539,12 +533,38 @@ fn read_line(prompt: &str, secret: bool) -> Option<String> {
     } else {
         None
     };
+    #[cfg(windows)]
+    let saved = if secret {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        unsafe {
+            let handle = GetStdHandle(STD_INPUT_HANDLE);
+            let mut mode: u32 = 0;
+            if handle != 0 && handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &raw mut mode) != 0 {
+                let _ = SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT);
+                Some((handle, mode))
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
     #[cfg(unix)]
     if let Some(saved) = saved {
         unsafe {
             libc::tcsetattr(0, libc::TCSANOW, &saved);
+        }
+        println!();
+    }
+    #[cfg(windows)]
+    if let Some((handle, mode)) = saved {
+        unsafe {
+            let _ = windows_sys::Win32::System::Console::SetConsoleMode(handle, mode);
         }
         println!();
     }

@@ -561,7 +561,27 @@ fn with_echo_off<T>(body: impl FnOnce() -> T) -> T {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn with_echo_off<T>(body: impl FnOnce() -> T) -> T {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+    };
+    // SAFETY: Win32 console mode queries/restores on STD_INPUT_HANDLE when it is a console.
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        let mut old: u32 = 0;
+        if handle == 0 || handle == INVALID_HANDLE_VALUE || GetConsoleMode(handle, &raw mut old) == 0 {
+            return body();
+        }
+        let _ = SetConsoleMode(handle, old & !ENABLE_ECHO_INPUT);
+        let result = body();
+        let _ = SetConsoleMode(handle, old);
+        result
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn with_echo_off<T>(body: impl FnOnce() -> T) -> T {
     body()
 }
@@ -800,9 +820,7 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 ///
 /// # Errors
 /// The accounts server cannot be reached or FILE cannot be written.
-#[cfg(unix)]
 async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
-    use std::os::unix::fs::OpenOptionsExt;
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
         writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it)")?;
@@ -843,20 +861,17 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         }
     };
     let binding = json!({ "username": bound.username, "key": bound.key, "identity": identity }).to_string();
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out).with_context(|| format!("could not create {out}"))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&out).with_context(|| format!("could not create {out}"))?;
     file.write_all(binding.as_bytes())?;
     writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
     Ok(Outcome::done(0))
-}
-
-/// `ragon pair <chat kind>` on Windows: the messenger bridges are not built there yet.
-///
-/// # Errors
-/// Never; the signature matches the Unix build.
-#[cfg(not(unix))]
-pub async fn run_pair(_args: &[String], _gate: &str, _codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
-    writeln!(io.out, "`ragon pair` is not available on Windows yet: the messenger bridges run on Linux and macOS only.")?;
-    Ok(Outcome::done(2))
 }
 
 /// The `login` commands that prompt for a password.
@@ -888,7 +903,6 @@ pub fn no_accounts_pair_line(kind: &str) -> String {
 ///
 /// # Errors
 /// The accounts server cannot be reached or the chat folder cannot be written.
-#[cfg(unix)]
 pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
     if args.first().is_some_and(|kind| kind == SIGNAL_KIND) {
         return pair_signal(&args[1..], gate, codex_home, io).await;
