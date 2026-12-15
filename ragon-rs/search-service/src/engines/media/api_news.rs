@@ -78,8 +78,33 @@ impl BraveNews {
 
     fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
         let payload: BraveNewsResponse = decode_json(bytes, "brave.news")?;
-        if payload.error.is_some() {
-            return Err(EngineError::Parse("brave.news API error payload".into()));
+        if let Some(err) = payload.error.as_ref() {
+            let code = err
+                .code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown");
+            let upper = code.to_ascii_uppercase();
+            let is_refused = matches!(err.status, Some(401 | 402 | 403 | 429))
+                || matches!(
+                    upper.as_str(),
+                    "SUBSCRIPTION_TOKEN_INVALID"
+                        | "TOKEN_INVALID"
+                        | "UNAUTHORIZED"
+                        | "FORBIDDEN"
+                        | "RATE_LIMITED"
+                        | "QUOTA_LIMITED"
+                        | "PLAN_LIMIT_REACHED"
+                )
+                || upper.contains("RATE_LIMIT")
+                || upper.contains("QUOTA");
+            if is_refused {
+                return Err(EngineError::Refused { retry_after: None });
+            }
+            return Err(EngineError::Parse(format!(
+                "brave.news API error ({code})"
+            )));
         }
         let mut out = Vec::with_capacity(payload.results.len());
         for row in payload.results {
@@ -112,7 +137,13 @@ impl BraveNews {
 struct BraveNewsResponse {
     #[serde(default)]
     results: Vec<BraveNewsItem>,
-    error: Option<serde_json::Value>,
+    error: Option<BraveNewsApiError>,
+}
+
+#[derive(Deserialize)]
+struct BraveNewsApiError {
+    code: Option<String>,
+    status: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -266,7 +297,14 @@ impl ReutersNews {
     fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
         let payload: ReutersResponse = decode_json(bytes, "reuters")?;
         let Some(result) = payload.result else {
-            return Err(EngineError::Parse("missing reuters result object".into()));
+            if matches!(payload.status_code, Some(401 | 402 | 403 | 429)) {
+                return Err(EngineError::Refused { retry_after: None });
+            }
+            let detail = match payload.status_code {
+                Some(code) => format!("missing reuters result object (status {code})"),
+                None => "missing reuters result object".to_string(),
+            };
+            return Err(EngineError::Parse(detail));
         };
         let mut out = Vec::with_capacity(result.articles.len());
         for row in result.articles {
@@ -310,6 +348,8 @@ impl ReutersNews {
 
 #[derive(Deserialize)]
 struct ReutersResponse {
+    #[serde(rename = "statusCode")]
+    status_code: Option<u16>,
     result: Option<ReutersResult>,
 }
 
@@ -347,17 +387,17 @@ mod tests {
     use crate::engines::media::block_on_ready;
     use std::collections::BTreeMap;
 
-    const BRAVE_NEWS_OK: &[u8] =
-        include_bytes!("../../../tests/fixtures/brave.news/astronomy.json");
     const BRAVE_NEWS_ERR: &[u8] =
         include_bytes!("../../../tests/fixtures/brave.news/missing-key.json");
     const DDG_NEWS_REFUSED: &[u8] =
         include_bytes!("../../../tests/fixtures/duckduckgo-news/refused.txt");
-    const DDG_NEWS_OK: &[u8] =
-        include_bytes!("../../../tests/fixtures/duckduckgo-news/astronomy.json");
     const REUTERS_CHALLENGE: &[u8] =
         include_bytes!("../../../tests/fixtures/reuters/challenge.html");
-    const REUTERS_OK: &[u8] = include_bytes!("../../../tests/fixtures/reuters/space.json");
+
+    // Official/public API schema samples (live wire captures pending owner 12-16 credentials and Dec 16 clean-node check, I4/I9).
+    const BRAVE_NEWS_SCHEMA_SAMPLE: &[u8] = br#"{"type":"news","results":[{"type":"news_result","title":"Deep Space Observatory Maps Outer Ring Halo","url":"https://esa.int/Science_Exploration/Space_Science/Outer_Ring_Halo","description":"Infrared observations reveal fine dust transport across outer planetary rings.","age":"2 hours ago","page_age":"2026-12-15T12:30:00Z","meta_url":{"hostname":"esa.int"},"thumbnail":{"src":"https://imgs.search.brave.com/thumb/esa-ring-halo.jpg"}}]}"#;
+    const DDG_NEWS_SCHEMA_SAMPLE: &[u8] = br#"{"query":"astronomy","results":[{"date":1765800000,"excerpt":"Radio interferometer array completes wide-field survey of distant pulsars.","image":"https://tse2.mm.bing.net/th?id=ON.PulsarSurvey","source":"European Southern Observatory","title":"Wide-Field Radio Survey Catalogues New Millisecond Pulsars","url":"https://www.eso.org/public/news/eso2619/"}]}"#;
+    const REUTERS_SCHEMA_SAMPLE: &[u8] = br#"{"statusCode":200,"message":"OK","result":{"articles":[{"id":"RWSPACE20261215","canonical_url":"/science/orbital-telescope-captures-exoplanet-spectrum-2026-12-15/","title":"Orbital telescope captures high-resolution exoplanet spectrum","description":"Spectroscopic measurements detect water vapor and carbon dioxide bands in a temperate sub-Neptune atmosphere.","published_time":"2026-12-15T11:45:00Z","kicker":{"name":"Science"},"authors":[{"name":"Reuters Science Desk"}],"thumbnail":{"url":"https://cloudfront-us-east-2.images.arcpublishing.com/reuters/EXOPLANET.jpg"}}]}}"#;
 
     fn query(q: &str, pageno: u32) -> Query {
         Query {
@@ -376,9 +416,16 @@ mod tests {
             block_on_ready(BraveNews.search(&query("astronomy", 1), &empty_ctx)),
             Err(EngineError::Refused { retry_after: None })
         );
-        assert!(BraveNews::parse(BRAVE_NEWS_ERR).is_err());
+        match BraveNews::parse(BRAVE_NEWS_ERR) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("VALIDATION"), "got: {msg}"),
+            other => panic!("expected validation Parse error preserving code, got {other:?}"),
+        }
+        assert_eq!(
+            BraveNews::parse(br#"{"error":{"code":"QUOTA_LIMITED","status":429}}"#),
+            Err(EngineError::Refused { retry_after: None })
+        );
 
-        let hits = BraveNews::parse(BRAVE_NEWS_OK).unwrap();
+        let hits = BraveNews::parse(BRAVE_NEWS_SCHEMA_SAMPLE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "brave.news");
         assert_eq!(hits[0].category, Category::News);
@@ -408,7 +455,7 @@ mod tests {
             Err(EngineError::Refused { retry_after: None })
         );
 
-        let hits = DuckDuckGoNews::parse(DDG_NEWS_OK).unwrap();
+        let hits = DuckDuckGoNews::parse(DDG_NEWS_SCHEMA_SAMPLE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "duckduckgo news");
         assert_eq!(
@@ -428,7 +475,12 @@ mod tests {
             Err(EngineError::Refused { retry_after: None })
         );
 
-        let hits = ReutersNews::parse(REUTERS_OK).unwrap();
+        assert_eq!(
+            ReutersNews::parse(br#"{"statusCode":429,"message":"Too Many Requests"}"#),
+            Err(EngineError::Refused { retry_after: None })
+        );
+
+        let hits = ReutersNews::parse(REUTERS_SCHEMA_SAMPLE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "reuters");
         assert_eq!(
