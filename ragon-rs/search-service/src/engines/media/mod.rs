@@ -427,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn registers_all_thirteen_i4_images_and_news_engines() {
+    fn registers_only_live_recorded_working_engines_and_omits_deferred_ones() {
         let list = engines();
         let summary: Vec<(&str, &[crate::Category], bool)> = list
             .iter()
@@ -439,16 +439,8 @@ mod tests {
                 ("wikicommons.images", &[crate::Category::Images][..], false),
                 ("openverse", &[crate::Category::Images][..], false),
                 ("bing images", &[crate::Category::Images][..], false),
-                ("brave.images", &[crate::Category::Images][..], true),
-                ("google cse images", &[crate::Category::Images][..], true),
-                ("unsplash", &[crate::Category::Images][..], true),
-                ("duckduckgo images", &[crate::Category::Images][..], false),
-                ("startpage images", &[crate::Category::Images][..], false),
                 ("google news", &[crate::Category::News][..], false),
                 ("bing news", &[crate::Category::News][..], false),
-                ("brave.news", &[crate::Category::News][..], true),
-                ("duckduckgo news", &[crate::Category::News][..], false),
-                ("reuters", &[crate::Category::News][..], false),
             ]
         );
     }

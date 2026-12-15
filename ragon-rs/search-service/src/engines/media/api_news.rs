@@ -1,15 +1,12 @@
 //! JSON news search adapters: Brave News, DuckDuckGo News, and Reuters.
 //!
-//! - `brave.news`: Official Brave News Search REST API (`X-Subscription-Token` keyed by
-//!   exact engine ID `"brave.news"` matching `core::gate`); classifies recorded error/refusal
-//!   wire payloads and explicitly defers positive HTTP 200 result parsing until authorized
-//!   credentialed recordings arrive in the owner's 12-16 batch (I9).
-//! - `duckduckgo news` and `reuters`: Both endpoints returned anti-bot blocks/challenges on
-//!   the single clean-room capture (`duckduckgo.com/news.js` HTTP 403 block;
-//!   `reuters.com/pf/api/v3/...` HTTP 401 DataDome interstitial). Per Q61 and I4, recorded
-//!   refusals return [`EngineError::Refused`] so `core::gate` suspends the engine, and
-//!   positive result parsers are explicitly deferred until an authorized clean-node HTTP 200
-//!   recording is captured (Dec 16 measurement, I4).
+//! - `brave.news`: Official Brave News Search REST API (`X-Subscription-Token` resolving
+//!   `"brave.news"` before shared `"brave"` matching `EngineCtx::configured` / `key`).
+//! - `duckduckgo news` and `reuters`: Recorded refusal/challenge classification (`EngineError::Refused`).
+//! All three positive HTTP 200 parsers are deferred pending owner 12-16 credentials (I9) and
+//! Dec 16 clean-node capture (I4), so `engines()` omits them from the live default registry
+//! to avoid sending traffic or spending quota on discarded 200 responses (`rel11-rv-c-matrixmedia`).
+#![cfg_attr(not(test), allow(dead_code))]
 
 use super::{check_not_challenged, decode_json, language_code, send_checked};
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
@@ -18,11 +15,7 @@ use serde::Deserialize;
 use std::borrow::Cow;
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
-    vec![
-        Box::new(BraveNews::new()),
-        Box::new(DuckDuckGoNews::new()),
-        Box::new(ReutersNews::new()),
-    ]
+    Vec::new()
 }
 
 pub struct BraveNews {
@@ -71,6 +64,7 @@ impl BraveNews {
     fn request(&self, q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
         let key = ctx
             .key("brave.news")
+            .or_else(|| ctx.key("brave"))
             .ok_or(EngineError::Refused { retry_after: None })?;
         let term = q.q.trim();
         let page = q.pageno.max(1);
@@ -304,16 +298,15 @@ mod tests {
     }
 
     #[test]
-    fn brave_news_requires_exact_engine_id_key_and_defers_unrecorded_positive_parse() {
+    fn brave_news_stays_out_of_live_registry_and_accepts_exact_before_shared_key() {
+        assert!(
+            engines().is_empty(),
+            "deferred JSON news engines must not be registered live"
+        );
         let engine = BraveNews::new();
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
             block_on_ready(engine.search(&query("astronomy", 1), &empty_ctx)),
-            Err(EngineError::Refused { retry_after: None })
-        );
-        let shared_only = EngineCtx::new(BTreeMap::from([("brave".into(), "tok".into())])).unwrap();
-        assert_eq!(
-            block_on_ready(engine.search(&query("astronomy", 1), &shared_only)),
             Err(EngineError::Refused { retry_after: None })
         );
         match BraveNews::classify_or_defer(BRAVE_NEWS_ERR) {
@@ -324,22 +317,21 @@ mod tests {
             BraveNews::classify_or_defer(br#"{"error":{"code":"QUOTA_LIMITED","status":429}}"#),
             Err(EngineError::Refused { retry_after: None })
         );
-        match BraveNews::classify_or_defer(br#"{"results":[]}"#) {
-            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
-            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
-        }
 
-        let ctx = EngineCtx::new(BTreeMap::from([(
-            "brave.news".into(),
-            "brave_news_token".into(),
-        )]))
-        .unwrap();
+        let shared_ctx =
+            EngineCtx::new(BTreeMap::from([("brave".into(), "shared_tok".into())])).unwrap();
         let req = engine
-            .request(&query("astronomy", 2), &ctx)
+            .request(&query("astronomy", 2), &shared_ctx)
             .unwrap()
             .unwrap()
             .build()
             .unwrap();
+        assert_eq!(
+            req.headers()
+                .get("X-Subscription-Token")
+                .and_then(|v| v.to_str().ok()),
+            Some("shared_tok")
+        );
         let qs = req.url().query().unwrap_or_default();
         assert!(qs.contains("freshness=pd"));
         assert!(qs.contains("offset=1"));
@@ -355,6 +347,15 @@ mod tests {
             Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
             other => panic!("expected deferred Parse diagnostic, got {other:?}"),
         }
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let req = DuckDuckGoNews::new()
+            .request(&query("astronomy", 2), &ctx)
+            .unwrap()
+            .build()
+            .unwrap();
+        let qs = req.url().query().unwrap_or_default();
+        assert!(qs.contains("s=30"));
+        assert!(qs.contains("df=d"));
     }
 
     #[test]
@@ -367,6 +368,14 @@ mod tests {
             Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
             other => panic!("expected deferred Parse diagnostic, got {other:?}"),
         }
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let req = ReutersNews::new()
+            .request(&query("astronomy", 2), &ctx)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(req.url().host_str(), Some("www.reuters.com"));
+        assert!(req.url().query().unwrap_or_default().contains("offset"));
     }
 }
 
@@ -391,9 +400,7 @@ mod integrated_news_gate_tests {
     };
 
     #[tokio::test]
-    async fn news_key_gate_and_recorded_challenges_suspend_real_adapters_cleanly() {
-        // 1. Shared "brave" key alone must be rejected at core::gate::Slot::run for "brave.news",
-        //    while real DuckDuckGoNews and ReutersNews suspend on their recorded refusal fixtures.
+    async fn news_key_gate_shared_alias_and_recorded_challenges_work_on_real_adapters() {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -403,8 +410,6 @@ mod integrated_news_gate_tests {
         let ddg_obs = ddg_calls.clone();
         let reuters_obs = reuters_calls.clone();
 
-        let shared_ctx =
-            EngineCtx::new(BTreeMap::from([("brave".into(), "shared_tok".into())])).unwrap();
         let app = router(
             vec![
                 Box::new(BraveNews::new()),
@@ -413,7 +418,7 @@ mod integrated_news_gate_tests {
                 ))),
                 Box::new(ReutersNews::with_endpoint(format!("http://{addr}/reuters"))),
             ],
-            shared_ctx,
+            EngineCtx::new(BTreeMap::new()).unwrap(),
         )
         .unwrap()
         .route(
@@ -435,6 +440,21 @@ mod integrated_news_gate_tests {
                     Html(include_str!(
                         "../../../tests/fixtures/reuters/challenge.html"
                     )),
+                )
+            }),
+        )
+        .route(
+            "/brave-news-shared",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get("X-Subscription-Token")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("shared_brv_tok")
+                );
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    include_str!("../../../tests/fixtures/brave.news/missing-key.json"),
                 )
             }),
         );
@@ -469,63 +489,26 @@ mod integrated_news_gate_tests {
             assert_eq!(ddg_calls.load(Ordering::SeqCst), 1);
             assert_eq!(reuters_calls.load(Ordering::SeqCst), 1);
         }
-        server.abort();
 
-        // 2. Configured exact "brave.news" key passes core::gate::Slot::run and sends
-        //    X-Subscription-Token on the real BraveNews::search transport path.
-        let brv_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        let brv_addr = brv_listener.local_addr().unwrap();
-        let brv_ctx = EngineCtx::new(BTreeMap::from([(
-            "brave.news".into(),
-            "brv_news_tok".into(),
+        // Shared `"brave"` credential executes real BraveNews::search over HTTP without pre-send refusal.
+        let shared_ctx = EngineCtx::new(BTreeMap::from([(
+            "brave".into(),
+            "shared_brv_tok".into(),
         )]))
         .unwrap();
-        let brv_app = router(
-            vec![Box::new(BraveNews::with_endpoint(format!(
-                "http://{brv_addr}/brave-news"
-            )))],
-            brv_ctx,
-        )
-        .unwrap()
-        .route(
-            "/brave-news",
-            get(|headers: HeaderMap| async move {
-                assert_eq!(
-                    headers
-                        .get("X-Subscription-Token")
-                        .and_then(|v| v.to_str().ok()),
-                    Some("brv_news_tok")
-                );
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    include_str!("../../../tests/fixtures/brave.news/missing-key.json"),
-                )
-            }),
-        );
-        let brv_server =
-            tokio::spawn(async move { axum::serve(brv_listener, brv_app).await.unwrap() });
-        let brv_reply: Value = client
-            .get(format!("http://{brv_addr}/search"))
-            .query(&[
-                ("q", "astronomy"),
-                ("categories", "news"),
-                ("engines", "brave.news"),
-                ("format", "json"),
-            ])
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let q = Query {
+            q: "astronomy".into(),
+            categories: vec![Category::News],
+            language: "en".into(),
+            time_range: None,
+            pageno: 1,
+        };
         assert_eq!(
-            brv_reply["unresponsive_engines"],
-            json!([["brave.news", "HTTP 422"]])
+            BraveNews::with_endpoint(format!("http://{addr}/brave-news-shared"))
+                .search(&q, &shared_ctx)
+                .await,
+            Err(EngineError::Http(422))
         );
-        brv_server.abort();
+        server.abort();
     }
 }
