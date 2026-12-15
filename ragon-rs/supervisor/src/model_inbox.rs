@@ -10,7 +10,8 @@
 //!
 //! - [`receive`] runs in the forced command (the job account). It accepts only the cache folders
 //!   of the registry's repositories and only their cache shape (a blob is a regular file named by
-//!   its hash, a snapshot entry a link to a blob of the same folder), refuses every other entry,
+//!   its hash, a snapshot entry a link to a blob of the same folder or a file of its own, hashed as
+//!   it lands, a ref a commit id; `trees` and `.no_exist` are read past), refuses every other entry,
 //!   name and type, never writes more than the sender declared, hashes every blob as it lands and
 //!   writes the files under `jobs\model-inbox\<id>` with a manifest. Nothing it receives is
 //!   extracted by path: blobs go to numbered files, links only into the manifest.
@@ -46,6 +47,12 @@ const MANIFEST_HEAD: &str = "ragon-model-inbox 1";
 pub const DISK_MARGIN: u64 = 10 << 30;
 const BLOBS: &str = "blobs";
 const SNAPSHOTS: &str = "snapshots";
+const REFS: &str = "refs";
+/// Folders of a hub cache the node has no use for (listings and misses huggingface_hub keeps); a
+/// folder no recipe pins is sent whole, so they may come, and are read past.
+const SKIPPED: [&str; 2] = ["trees", ".no_exist"];
+/// A ref is a commit id: a file of a few bytes.
+const MAX_REF: u64 = 256;
 const CHUNK: usize = 1 << 20;
 
 /// One repository the node accepts, at the revision its flat folder holds.
@@ -138,6 +145,14 @@ impl Hasher {
 /// Copies exactly `size` bytes from `from` to `to`, hashing them as `kind` promises; the error says
 /// what was wrong (short, or not the hash `expected`).
 fn copy_checked(from: &mut dyn Read, to: &mut dyn Write, size: u64, kind: Kind, expected: &str, what: &str) -> Result<(), String> {
+    if copy_hashed(from, to, size, kind, what)? != expected {
+        return Err(format!("{what} does not match its checksum"));
+    }
+    Ok(())
+}
+
+/// Copies exactly `size` bytes from `from` to `to` and returns their hash as `kind`.
+fn copy_hashed(from: &mut dyn Read, to: &mut dyn Write, size: u64, kind: Kind, what: &str) -> Result<String, String> {
     let mut hasher = Hasher::new(kind, size);
     let mut buf = vec![0u8; CHUNK];
     let mut left = size;
@@ -151,10 +166,7 @@ fn copy_checked(from: &mut dyn Read, to: &mut dyn Write, size: u64, kind: Kind, 
         to.write_all(&buf[..n]).map_err(|e| format!("cannot write {what}: {e}"))?;
         left -= n as u64;
     }
-    if hasher.hex() != expected {
-        return Err(format!("{what} does not match its checksum"));
-    }
-    Ok(())
+    Ok(hasher.hex())
 }
 
 /// One file of a flat folder: where it goes, which staged file holds it, the hash it must have.
@@ -263,6 +275,12 @@ pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u6
     // (cache folder, blob) -> (staged file, size); links: (cache folder, revision, path, blob).
     let mut blobs: BTreeMap<(String, String), (String, u64)> = BTreeMap::new();
     let mut links: Vec<(String, String, String, String)> = Vec::new();
+    // Files kept in a snapshot itself (an asset placed beside the links, such as the drafter's
+    // `sparse-head/`): (cache folder, revision, path) -> (staged file, SHA-256, size).
+    let mut plain: BTreeMap<(String, String, String), (String, String, u64)> = BTreeMap::new();
+    // (cache folder, ref name) -> the commit it names.
+    let mut refs: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut staged = 0usize;
     let mut carried = 0u64;
     let mut archive = tar::Archive::new(input);
     let entries = archive.entries().map_err(|e| format!("the copy was cut short or malformed ({e})"))?;
@@ -279,7 +297,44 @@ pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u6
         match (&parts[1..], kind) {
             ([], tar::EntryType::Directory) => {}
             ([BLOBS], tar::EntryType::Directory) => {}
-            ([SNAPSHOTS, ..], tar::EntryType::Directory) => {}
+            ([SNAPSHOTS, ..] | [REFS, ..], tar::EntryType::Directory) => {}
+            ([skipped, ..], tar::EntryType::Directory | tar::EntryType::Regular | tar::EntryType::Continuous) if SKIPPED.contains(skipped) => {
+                let size = entry.header().size().map_err(|e| format!("the copy was malformed ({e})"))?;
+                carried = carried.saturating_add(size);
+                if carried > declared {
+                    return Err(format!("the copy carried more than the {declared} bytes it declared"));
+                }
+            }
+            ([REFS, rest @ ..], tar::EntryType::Regular | tar::EntryType::Continuous) if !rest.is_empty() => {
+                let size = entry.header().size().map_err(|e| format!("the copy was malformed ({e})"))?;
+                if size > MAX_REF {
+                    return Err(refused());
+                }
+                let mut text = String::new();
+                entry.read_to_string(&mut text).map_err(|_| refused())?;
+                let commit = text.trim();
+                if blob_kind(commit) != Some(Kind::GitSha1) {
+                    return Err(refused());
+                }
+                refs.insert((parts[0].to_string(), rest.join("/")), commit.to_string());
+            }
+            ([SNAPSHOTS, revision, rest @ ..], tar::EntryType::Regular | tar::EntryType::Continuous) if !rest.is_empty() => {
+                let size = entry.header().size().map_err(|e| format!("the copy was malformed ({e})"))?;
+                carried = carried.saturating_add(size);
+                if carried > declared {
+                    return Err(format!("the copy carried more than the {declared} bytes it declared"));
+                }
+                let key = (parts[0].to_string(), revision.to_string(), rest.join("/"));
+                if plain.contains_key(&key) {
+                    return Err(format!("the copy carried {name} twice"));
+                }
+                staged += 1;
+                let file = format!("p{staged}");
+                let mut out = File::create_new(files_dir.join(&file)).map_err(|e| format!("cannot stage {name}: {e}"))?;
+                let hash = copy_hashed(&mut entry, &mut out, size, Kind::Sha256, &name)?;
+                out.sync_all().map_err(|e| format!("cannot stage {name}: {e}"))?;
+                plain.insert(key, (file, hash, size));
+            }
             ([BLOBS, blob], tar::EntryType::Regular | tar::EntryType::Continuous) => {
                 let Some(hash_kind) = blob_kind(blob) else { return Err(refused()) };
                 let size = entry.header().size().map_err(|e| format!("the copy was malformed ({e})"))?;
@@ -321,22 +376,32 @@ pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u6
     let mut used = BTreeSet::new();
     for w in wanted {
         let cache = w.cache_folder();
-        let mine: Vec<_> = links.iter().filter(|(c, r, _, _)| *c == cache && *r == w.revision).collect();
-        if mine.is_empty() {
-            return Err(format!("the copy has no {cache} at {}", w.revision));
-        }
+        // The snapshot of the revision: named by it (a tag the sender's cache was filled under),
+        // or by the commit its ref names (huggingface_hub's own layout).
+        let has = |snapshot: &str| {
+            links.iter().any(|(c, r, _, _)| *c == cache && r == snapshot) || plain.keys().any(|(c, r, _)| *c == cache && r == snapshot)
+        };
+        let snapshot = match refs.get(&(cache.clone(), w.revision.clone())) {
+            _ if has(&w.revision) => w.revision.clone(),
+            Some(commit) if has(commit) => commit.clone(),
+            _ => return Err(format!("the copy has no {cache} at {}", w.revision)),
+        };
         manifest.folders.push((w.flat_folder(), w.repo.clone(), w.revision.clone()));
-        for (_, _, path, blob) in mine {
+        for (_, _, path, blob) in links.iter().filter(|(c, r, _, _)| *c == cache && *r == snapshot) {
             let Some((file, size)) = blobs.get(&(cache.clone(), blob.clone())) else {
-                return Err(format!("{cache}/snapshots/{}/{path} points at a blob the copy does not carry", w.revision));
+                return Err(format!("{cache}/snapshots/{snapshot}/{path} points at a blob the copy does not carry"));
             };
             used.insert(file.clone());
             manifest.entries.push(Entry { folder: w.flat_folder(), path: path.clone(), file: file.clone(), hash: blob.clone(), size: *size });
         }
+        for ((_, _, path), (file, hash, size)) in plain.iter().filter(|((c, r, _), _)| *c == cache && *r == snapshot) {
+            used.insert(file.clone());
+            manifest.entries.push(Entry { folder: w.flat_folder(), path: path.clone(), file: file.clone(), hash: hash.clone(), size: *size });
+        }
     }
     check_paths(&manifest.entries)?;
-    // Blobs of other revisions (the sender sends a folder no recipe pins whole) are not kept.
-    for (file, _) in blobs.values() {
+    // Files of other revisions (the sender sends a folder no recipe pins whole) are not kept.
+    for file in blobs.values().map(|(f, _)| f).chain(plain.values().map(|(f, _, _)| f)) {
         if !used.contains(file) {
             let _ = fs::remove_file(files_dir.join(file));
         }
@@ -859,6 +924,72 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The caches the Linux nodes hold (12-15): the drafter's pinned snapshot carries the sparse
+    /// head as a file of its own (`sparse-head/model.safetensors`, placed 11-10), a folder
+    /// huggingface_hub filled names its snapshot by the commit a ref points to, and `trees`
+    /// and `.no_exist` come along with a folder sent whole.
+    #[test]
+    fn the_shapes_real_caches_have_arrive_too() {
+        let commit = "89abcdef0123456789abcdef0123456789abcdef";
+        let a = "models--Org--Model-A";
+        let h = "models--dreamference--head";
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let stream = Tar::new()
+            .link(&format!("{a}/snapshots/{rev}/model.safetensors"), &format!("../../blobs/{}", sha256(WEIGHTS)))
+            .file(&format!("{a}/snapshots/{rev}/sparse-head/model.safetensors"), HEAD)
+            .file(&format!("{a}/blobs/{}", sha256(WEIGHTS)), WEIGHTS)
+            .dir(&format!("{h}/refs"))
+            .file(&format!("{h}/refs/models-2026-11-01"), format!("{commit}\n").as_bytes())
+            .file(&format!("{h}/trees/{commit}.json"), b"[]")
+            .dir(&format!("{h}/.no_exist/{commit}"))
+            .file(&format!("{h}/.no_exist/{commit}/tokenizer.json"), b"")
+            .file(&format!("{h}/blobs/{}", sha256(HEAD)), HEAD)
+            .link(&format!("{h}/snapshots/{commit}/model.safetensors"), &format!("../../blobs/{}", sha256(HEAD)))
+            .file(&format!("{h}/snapshots/models-2026-10-27/model.safetensors"), OLD_HEAD)
+            .bytes();
+        let declared = (WEIGHTS.len() + 2 * HEAD.len() + OLD_HEAD.len() + 2) as u64;
+        let dir = temp("real");
+        let staging = dir.join("s");
+        assert!(receive(&stream[..], &staging, &wanted(), declared - 1).unwrap_err().contains("more than the"));
+        let _ = fs::remove_dir_all(&staging);
+        let manifest = receive(&stream[..], &staging, &wanted(), declared).unwrap();
+        let mut paths: Vec<String> = manifest.entries.iter().map(|e| format!("{}/{}", e.folder, e.path)).collect();
+        paths.sort();
+        assert_eq!(paths, ["Model-A/model.safetensors", "Model-A/sparse-head/model.safetensors", "head/model.safetensors"]);
+        // The older snapshot's file was not kept.
+        assert_eq!(fs::read_dir(staging.join(FILES)).unwrap().count(), 3);
+        let models = dir.join("models");
+        let prepared = prepare(&staging, &models, "t").unwrap();
+        swap(&prepared, "t", std::time::Duration::ZERO).unwrap();
+        assert_eq!(fs::read(models.join("Model-A").join("sparse-head").join("model.safetensors")).unwrap(), HEAD);
+        assert_eq!(fs::read(models.join("head").join("model.safetensors")).unwrap(), HEAD);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A sender's real stream, saved to a file: `RAGON_MODEL_TAR=<file>`, `RAGON_MODEL_WANTED=
+    /// <repo>@<revision>,...`. Run by hand against a Linux node's cache before a box proof.
+    #[test]
+    #[ignore]
+    fn a_real_senders_stream_is_taken() {
+        let tar = PathBuf::from(std::env::var("RAGON_MODEL_TAR").expect("RAGON_MODEL_TAR"));
+        let wanted: Vec<Wanted> = std::env::var("RAGON_MODEL_WANTED")
+            .expect("RAGON_MODEL_WANTED")
+            .split(',')
+            .map(|w| {
+                let (repo, revision) = w.split_once('@').expect("repo@revision");
+                Wanted { repo: repo.into(), revision: revision.into() }
+            })
+            .collect();
+        let dir = temp("real-stream");
+        let manifest = receive(File::open(&tar).unwrap(), &dir.join("s"), &wanted, 1 << 44).unwrap();
+        for e in &manifest.entries {
+            println!("{}/{} {} {}", e.folder, e.path, e.size, e.hash);
+        }
+        let prepared = prepare(&dir.join("s"), &dir.join("models"), "t").unwrap();
+        println!("prepared {} files, {} bytes", prepared.files, prepared.bytes);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_second_copy_replaces_the_folder_and_leaves_nothing_beside_it() {
         let dir = temp("again");
@@ -915,7 +1046,11 @@ mod tests {
             ("a device name", Tar::new().file(&format!("{a}/blobs/NUL"), WEIGHTS).bytes()),
             ("a blob not named by a hash", Tar::new().file(&format!("{a}/blobs/readme"), WEIGHTS).bytes()),
             ("a blob below blobs", Tar::new().file(&format!("{a}/blobs/x/{w}"), WEIGHTS).bytes()),
-            ("a file in a snapshot", Tar::new().file(&format!("{a}/snapshots/{rev}/model.safetensors"), WEIGHTS).bytes()),
+            ("a file named as a snapshot", Tar::new().file(&format!("{a}/snapshots/{rev}"), WEIGHTS).bytes()),
+            ("a ref that is no commit", Tar::new().file(&format!("{a}/refs/main"), b"../../etc").bytes()),
+            ("a ref too long to be one", Tar::new().file(&format!("{a}/refs/main"), &[b'0'; 300]).bytes()),
+            ("a link in refs", Tar::new().link(&format!("{a}/refs/main"), &format!("../blobs/{w}")).bytes()),
+            ("a link in trees", Tar::new().link(&format!("{a}/trees/x"), &format!("../blobs/{w}")).bytes()),
             ("a file at the top", Tar::new().file(&format!("{a}/{w}"), WEIGHTS).bytes()),
             ("a link out of the folder", Tar::new().link(&format!("{a}/snapshots/{rev}/m"), "../../../models--Evil--X/blobs/x").bytes()),
             ("a link to a non-blob", Tar::new().link(&format!("{a}/snapshots/{rev}/m"), "../../blobs/readme").bytes()),
