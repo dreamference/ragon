@@ -79,6 +79,13 @@ def test_the_build_is_metal_ninja_and_the_tarball_script_then_signing_and_notary
     tools = step("Build tools")["run"]
     for formula in ("ninja", "cmake", "nlohmann-json", "pcre2", "icu4c"):
         assert formula in tools
+    # cmake/grammar.cmake stops the Metal configure without the XGrammar prebuilt.
+    assert (
+        names.index("Build tools")
+        < names.index("XGrammar")
+        < names.index("Build and pack the engine")
+    )
+    assert "engine-src/scripts/build_xgrammar.sh" in step("XGrammar")["run"]
 
 
 def test_only_the_tarball_is_uploaded_so_sha256sums_lists_it():
