@@ -205,6 +205,27 @@ export function servingProblem(cell: string, model: string, nodeVersion = ""): s
   return null;
 }
 
+/**
+ * Why a Nodes row's first cell does not name `node` as the node in use (null when it does). The cell
+ * is SettingsDialog's: the node's label, then ` · in use` on the row in use. The label must be `node`
+ * exactly: node-10 in use is not node-1, though its name contains it.
+ */
+export function inUseNodeProblem(cell: string, node: string): string | null {
+  if (!node) return "no node name was given (RAGON_GATE_NODE)";
+  const text = cell.replace(/\s+/g, " ").trim();
+  if (text === `${node} · in use`) return null;
+  if (!text.endsWith(" · in use")) return `the row "${text}" is not the node in use`;
+  return `the node in use is "${text.slice(0, -" · in use".length)}", not ${node}`;
+}
+
+/** The W19 row's node check on Settings › Connections: one row in use, labelled `node` exactly. */
+export async function nodesTableInUseProblem(page: Page, node: string): Promise<string | null> {
+  const rows = page.getByRole("table", { name: "Nodes" }).locator("tr.node.in-use");
+  const count = await rows.count();
+  if (count !== 1) return `${count} rows of the Nodes table are in use`;
+  return inUseNodeProblem(await rows.locator("td").first().innerText(), node);
+}
+
 export interface Assertion {
   name: string;
   ok: boolean;

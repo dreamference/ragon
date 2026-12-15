@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
 import { main, open } from "./backlog-session";
-import { servingProblem } from "./debug-port";
+import { inUseNodeProblem, servingProblem } from "./debug-port";
 
 test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
@@ -22,6 +22,10 @@ test("W19: the in-use row passes while its node serves the model, and fails once
     const inUse = table.locator("tr.node.in-use");
     await expect(inUse).toContainText("spark-1");
     expect(servingProblem(await inUse.locator("td.planned-note").innerText(), model, "0.9.1")).toBeNull();
+    // The label must be the node's name exactly: "spark" is in "spark-1" but is not that node.
+    const label = await inUse.locator("td").first().innerText();
+    expect(inUseNodeProblem(label, "spark-1")).toBeNull();
+    expect(inUseNodeProblem(label, "spark")).toBe('the node in use is "spark-1", not spark');
     // spark-2 answers with its version but serves no model: the same version must not pass.
     await table.locator("tr", { hasText: "spark-2" }).getByRole("button", { name: "Use" }).click();
     await expect(inUse).toContainText("spark-2");
