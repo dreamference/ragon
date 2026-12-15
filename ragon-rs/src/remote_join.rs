@@ -750,8 +750,11 @@ fn sudo_prefix() -> Vec<String> {
     vec!["sudo".to_string()]
 }
 
-/// The commands that install NetBird's client from a checked binary and start its service.
-/// On Windows the checked `wintun.dll` is staged beside the binary and goes in beside it too.
+/// The commands that put NetBird's checked client in place; its service is [`service_steps`]'s.
+/// On Windows the checked `wintun.dll`, staged beside the binary, goes in first and the client
+/// last: the client is what a later join finds ([`installed_client`]), so a step that fails leaves
+/// nothing a retry would take for an installation, and the retry runs every step again (the
+/// folder may already be there).
 pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
     let wintun = staged.with_file_name("wintun.dll");
     let staged = staged.display().to_string();
@@ -760,18 +763,56 @@ pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
         let target = windows_client_path();
         let folder = Path::new(&target).parent().map(|p| p.display().to_string()).unwrap_or_default();
         return vec![
-            run(&["cmd", "/C", "mkdir", &folder]),
-            run(&["cmd", "/C", "copy", "/Y", &staged, &target]),
+            run(&["cmd", "/C", "if", "not", "exist", &folder, "mkdir", &folder]),
             wintun_command(&wintun, &target),
-            run(&[&target, "service", "install"]),
-            run(&[&target, "service", "start"]),
+            run(&["cmd", "/C", "copy", "/Y", &staged, &target]),
         ];
     }
-    vec![
-        run(&["sudo", "install", "-m", "0755", &staged, "/usr/local/bin/netbird"]),
-        run(&["sudo", "/usr/local/bin/netbird", "service", "install"]),
-        run(&["sudo", "/usr/local/bin/netbird", "service", "start"]),
-    ]
+    vec![run(&["sudo", "install", "-m", "0755", &staged, "/usr/local/bin/netbird"])]
+}
+
+/// The steps that leave NetBird's service installed and running, from what
+/// `netbird service status` printed (`None` when it failed: no service is installed). Every join
+/// runs them, so a join that stopped after placing the client finishes the service on its retry.
+pub fn service_steps(os: &str, netbird: &str, status: Option<&str>) -> Vec<Vec<String>> {
+    let prefix = if os == "windows" { Vec::new() } else { sudo_prefix() };
+    let step = |verb: &str| prefix.iter().cloned().chain([netbird.to_string(), "service".to_string(), verb.to_string()]).collect::<Vec<String>>();
+    match status {
+        Some(answer) if answer.contains("Running") => Vec::new(),
+        Some(_) => vec![step("start")],
+        None => vec![step("install"), step("start")],
+    }
+}
+
+/// `netbird service status`'s output, or `None` when it fails (NetBird's service is not installed).
+/// It needs no privilege on either system.
+fn service_status(netbird: &str) -> Option<String> {
+    let output = Command::new(netbird).args(["service", "status"]).output().ok()?;
+    output.status.success().then(|| format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+}
+
+/// The architecture a Windows executable was built for, from its PE header, as NetBird's archives
+/// name it. `None` for anything else.
+pub fn pe_arch(head: &[u8]) -> Option<&'static str> {
+    if head.get(..2)? != b"MZ" {
+        return None;
+    }
+    let at = u32::from_le_bytes(head.get(0x3c..0x40)?.try_into().ok()?) as usize;
+    if head.get(at..at.checked_add(4)?)? != b"PE\0\0" {
+        return None;
+    }
+    match u16::from_le_bytes(head.get(at + 4..at + 6)?.try_into().ok()?) {
+        0x8664 => Some("amd64"),
+        0xaa64 => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// [`pe_arch`] of an installed client, from the start of its file.
+fn client_arch(client: &Path) -> Option<&'static str> {
+    let mut head = Vec::new();
+    std::fs::File::open(client).ok()?.take(64 * 1024).read_to_end(&mut head).ok()?;
+    pe_arch(&head)
 }
 
 /// The command that puts a checked `wintun.dll` beside a Windows client.
@@ -807,9 +848,10 @@ async fn download_checked(client: &reqwest::Client, url: &str, sha: &str, what: 
     Ok(data.to_vec())
 }
 
-/// Fetches wintun, checks it and stages this architecture's DLL in `folder`.
-async fn stage_wintun(client: &reqwest::Client, folder: &Path) -> Result<PathBuf, String> {
-    let member = wintun_member(arch_name()).ok_or(format!("wintun is not pinned for {}", arch_name()))?;
+/// Fetches wintun, checks it and stages the DLL for `arch` (the client's, which on Windows on Arm
+/// may differ from this program's) in `folder`.
+async fn stage_wintun(client: &reqwest::Client, folder: &Path, arch: &str) -> Result<PathBuf, String> {
+    let member = wintun_member(arch).ok_or(format!("wintun is not pinned for {arch}"))?;
     println!("⬇️  wintun 0.14.1 from {WINTUN_URL}");
     let data = download_checked(client, WINTUN_URL, WINTUN_SHA256, "wintun").await?;
     let dll = file_from_zip(&data, &member).ok_or(format!("{WINTUN_URL} holds no {member}"))?;
@@ -1142,10 +1184,15 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
             let data = download_checked(client, &url, sha, "NetBird's client").await?;
             let name = if os == "windows" { "netbird.exe" } else { "netbird" };
             let binary = file_from_tar_gz(&data, name).ok_or(format!("{url} holds no {name}"))?;
-            let wintun = if os == "windows" { Some(stage_wintun(client, &folder).await?) } else { None };
+            let wintun = if os == "windows" {
+                let arch = pe_arch(&binary).ok_or(format!("{url} holds no Windows client for amd64 or arm64"))?;
+                Some(stage_wintun(client, &folder, arch).await?)
+            } else {
+                None
+            };
             let staged = folder.join(name);
             std::fs::write(&staged, binary).map_err(|error| error.to_string())?;
-            let installed = run_steps("📦 NetBird's client is installed and its service started", &install_commands(os, &staged));
+            let installed = run_steps("📦 NetBird's client is installed", &install_commands(os, &staged));
             let _ = std::fs::remove_file(&staged);
             if let Some(wintun) = wintun {
                 let _ = std::fs::remove_file(wintun);
@@ -1155,10 +1202,15 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
         }
     };
     if os == "windows" && lacks_wintun(Path::new(&netbird)) {
-        let staged = stage_wintun(client, &folder).await?;
+        let arch = client_arch(Path::new(&netbird)).ok_or(format!("{netbird} is not a Windows client for amd64 or arm64"))?;
+        let staged = stage_wintun(client, &folder, arch).await?;
         let placed = run_steps("🧩 wintun, NetBird's tunnel driver, goes beside its client", &[wintun_command(&staged, &netbird)]);
         let _ = std::fs::remove_file(&staged);
         placed?;
+    }
+    let service = service_steps(os, &netbird, service_status(&netbird).as_deref());
+    if !service.is_empty() {
+        run_steps("⚙️  NetBird's service is installed and started", &service)?;
     }
     let key_file = write_key_file(home, &bundle.setup_key)?;
     let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up_command(&netbird, bundle, &key_file)])
@@ -1714,15 +1766,76 @@ mod tests {
     #[test]
     fn unix_installs_root_owned_and_windows_into_program_files() {
         let linux = install_commands("linux", Path::new("/tmp/x/netbird"));
-        assert_eq!(linux[0], vec!["sudo", "install", "-m", "0755", "/tmp/x/netbird", "/usr/local/bin/netbird"]);
-        assert_eq!(linux[1][1..], ["/usr/local/bin/netbird", "service", "install"]);
+        assert_eq!(linux, vec![vec!["sudo", "install", "-m", "0755", "/tmp/x/netbird", "/usr/local/bin/netbird"]]);
         let windows = install_commands("windows", Path::new("C:\\t\\netbird.exe"));
-        assert!(windows[1].last().unwrap().ends_with("\\Ragon\\NetBird\\netbird.exe"));
-        assert_eq!(windows[2][..4], ["cmd", "/C", "copy", "/Y"]);
-        assert!(windows[2][4].ends_with("wintun.dll"), "{:?}", windows[2]);
-        assert!(windows[2][5].ends_with("\\Ragon\\NetBird\\wintun.dll"), "{:?}", windows[2]);
-        assert_eq!(windows[3][1..], ["service", "install"]);
-        assert_eq!(windows[4][1..], ["service", "start"]);
+        assert_eq!(windows.len(), 3);
+        // The folder may be there from a join that stopped part way.
+        assert_eq!(windows[0][..5], ["cmd", "/C", "if", "not", "exist"]);
+        assert!(windows[0][5].ends_with("\\Ragon\\NetBird") && windows[0][6] == "mkdir" && windows[0][7] == windows[0][5], "{:?}", windows[0]);
+        // wintun first, the client last: the client is what a later join takes for an installation.
+        assert_eq!(windows[1][..4], ["cmd", "/C", "copy", "/Y"]);
+        assert!(windows[1][4].ends_with("wintun.dll"), "{:?}", windows[1]);
+        assert!(windows[1][5].ends_with("\\Ragon\\NetBird\\wintun.dll"), "{:?}", windows[1]);
+        assert_eq!(windows[2][..5], ["cmd", "/C", "copy", "/Y", "C:\\t\\netbird.exe"]);
+        assert!(windows[2][5].ends_with("\\Ragon\\NetBird\\netbird.exe"), "{:?}", windows[2]);
+    }
+
+    #[test]
+    fn the_service_is_installed_and_started_only_as_far_as_it_is_missing() {
+        let client = "C:\\Program Files\\Ragon\\NetBird\\netbird.exe";
+        let step = |verb: &str| vec![client.to_string(), "service".to_string(), verb.to_string()];
+        assert_eq!(service_steps("windows", client, None), vec![step("install"), step("start")]);
+        assert_eq!(service_steps("windows", client, Some("NetBird service status: Stopped\n")), vec![step("start")]);
+        assert_eq!(service_steps("windows", client, Some("NetBird service status: Unknown\n")), vec![step("start")]);
+        assert!(service_steps("windows", client, Some("NetBird service status: Running\n")).is_empty());
+        let linux = service_steps("linux", "/usr/local/bin/netbird", None);
+        assert_eq!(linux.len(), 2);
+        assert_eq!(linux[0][linux[0].len() - 3..], ["/usr/local/bin/netbird", "service", "install"]);
+        assert_eq!(linux[1][linux[1].len() - 3..], ["/usr/local/bin/netbird", "service", "start"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_retry_after_a_join_that_stopped_part_way_reaches_a_running_service() {
+        // The client is in place but its wintun copy failed and its service was never installed:
+        // the retry finds the client, repairs wintun, then installs and starts the service.
+        let dir = std::env::temp_dir().join(format!("ragon-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let client = dir.join("netbird.exe");
+        let mut pe = vec![0u8; 0x200];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+        std::fs::write(&client, &pe).unwrap();
+        assert!(lacks_wintun(&client));
+        assert_eq!(client_arch(&client), Some("arm64"), "the DLL follows the client, not this program");
+        // Its `service status` fails: no service.
+        let status = service_status(&client.display().to_string());
+        assert_eq!(status, None);
+        let steps = service_steps("windows", &client.display().to_string(), status.as_deref());
+        assert_eq!(steps.iter().map(|s| s[2].as_str()).collect::<Vec<_>>(), ["install", "start"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_client_architecture_comes_from_its_pe_header() {
+        let header = |machine: u16| {
+            let mut pe = vec![0u8; 0x100];
+            pe[..2].copy_from_slice(b"MZ");
+            pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+            pe[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+            pe
+        };
+        assert_eq!(pe_arch(&header(0x8664)), Some("amd64"));
+        assert_eq!(pe_arch(&header(0xaa64)), Some("arm64"));
+        assert_eq!(pe_arch(&header(0x014c)), None, "x86");
+        assert_eq!(pe_arch(b"\x7fELF"), None);
+        let mut far = header(0x8664);
+        far[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(pe_arch(&far), None, "an offset past the end");
+        assert_eq!(pe_arch(&[]), None);
     }
 
     #[test]
