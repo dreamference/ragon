@@ -20,6 +20,7 @@ import json
 import os
 import re
 import threading
+import time
 import wave
 from email import policy
 from email.parser import BytesParser
@@ -735,6 +736,61 @@ class LivePlatform:
         if self.data["sidecars"][sidecar]["port"] not in {port for _, port in sockets}:
             raise ValueError("configured process does not own the sidecar listener")
         return sockets
+
+
+# Live searches reach public engines (rule I4 PACING): at most one request per engine every 10 s,
+# so a live run sends one search per 10 s, stops at the first named refusal, never retries, and
+# runs only where `RAGON_SIDECAR_LIVE_SEARCH_OK=1` is set (a box whose engines are not throttled).
+PACE_SECONDS = 10.0
+REFUSAL_WORDS = ("access denied", "too many requests", "captcha", "suspended", "403", "429")
+
+
+class LiveStoppedError(Exception):
+    """A live search run must end: an engine refused, or the host may not run it."""
+
+
+class SearchPacer:
+    """Paces live searches and stops the run at the first refusal named by an engine."""
+
+    def __init__(
+        self,
+        interval: float = PACE_SECONDS,
+        clock=time.monotonic,
+        sleep=time.sleep,
+        live: bool = True,
+    ):
+        self.interval, self.clock, self.sleep, self.live = interval, clock, sleep, live
+        self.last: float | None = None
+        self.refused: str | None = None
+
+    def before(self, case: dict[str, Any]) -> None:
+        """Waits out the interval before a live search; raises LiveStoppedError when it must not run."""
+        if case["method"] != "GET" or not case["path"].startswith("/search?"):
+            return
+        if self.live and os.environ.get("RAGON_SIDECAR_LIVE_SEARCH_OK") != "1":
+            raise LiveStoppedError("live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box")
+        if self.refused:
+            raise LiveStoppedError(f"stopped after a refusal: {self.refused}")
+        if self.last is not None:
+            self.sleep(max(0.0, self.interval - (self.clock() - self.last)))
+        self.last = self.clock()
+
+    def after(self, case: dict[str, Any], body: Any) -> None:
+        """Remembers the first refusal an answer names; the next live search will not run."""
+        if case["method"] != "GET" or not case["path"].startswith("/search?"):
+            return
+        for failure in _failures(body):
+            reason = " ".join(map(str, failure)).lower()
+            if any(word in reason for word in REFUSAL_WORDS) and not self.refused:
+                self.refused = f"{failure[0] if failure else 'engine'}"
+
+
+def paced_request(pacer: SearchPacer, base: str, case: dict[str, Any], headers=None):
+    """`request_full` for a live node: paced, and the run stops after a refusal."""
+    pacer.before(case)
+    status, body, got = request_full(base, case, headers)
+    pacer.after(case, body)
+    return status, body, got
 
 
 class SearchEndpoint:

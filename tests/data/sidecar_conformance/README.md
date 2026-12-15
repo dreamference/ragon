@@ -27,3 +27,5 @@ Point it at a real node (read-only requests, loopback only; forward a remote nod
 
 Voice: `py -3 tests/speech_conformance.py --local` on the node, `--web <origin>` through a paired client.
 A change in what a sidecar answers is made here first, from the Linux behaviour, then in the platform's code.
+
+Live searches (rule: at most one request per engine per 10 s, stop at the first refusal, no retry, never from a throttled box): the runners pace one search per 10 s (`SearchPacer`), skip the rest after an engine names a refusal, and refuse to run unless `RAGON_SIDECAR_LIVE_SEARCH_OK=1` is set on a box whose engines are not throttled. Capture answers once and reuse them (`search_answers.json`); a unit test never calls a public engine.

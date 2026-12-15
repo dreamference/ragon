@@ -20,6 +20,7 @@ import sidecar_conformance as sc
 DATA = sc.load()
 SEARCH = DATA["sidecars"]["search"]
 URL = os.environ.get("RAGON_SIDECAR_SEARCH_URL", "")
+PACER = sc.SearchPacer()
 LIVE_ONLY = pytest.mark.skipif(not URL, reason="RAGON_SIDECAR_SEARCH_URL not set")
 
 
@@ -27,8 +28,44 @@ LIVE_ONLY = pytest.mark.skipif(not URL, reason="RAGON_SIDECAR_SEARCH_URL not set
 @pytest.mark.parametrize("case", SEARCH["cases"], ids=[c["name"] for c in SEARCH["cases"]])
 def test_live_search_answers_every_recorded_case(case):
     endpoint = sc.SearchEndpoint(URL)
-    status, body = sc.request(endpoint.base("search"), case, endpoint.headers(case))
-    assert sc.case_errors(case, status, body) == []
+    try:
+        status, body, got = sc.paced_request(
+            PACER, endpoint.base("search"), case, endpoint.headers(case)
+        )
+    except sc.LiveStoppedError as why:
+        pytest.skip(str(why))
+    assert sc.case_errors(case, status, body, got) == []
+
+
+def test_the_pacer_waits_ten_seconds_and_stops_after_a_refusal(monkeypatch):
+    now = [0.0]
+    waits = []
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
+    pacer = sc.SearchPacer(clock=lambda: now[0], sleep=waits.append)
+    case = SEARCH["cases"][1]
+    pacer.before(case)
+    now[0] = 0.001
+    pacer.before(case)
+    assert waits == [pytest.approx(9.999)]
+    pacer.after(case, {"unresponsive_engines": [["brave", "Suspended: too many requests"]]})
+    with pytest.raises(sc.LiveStoppedError, match="brave"):
+        pacer.before(case)
+
+
+def test_the_pacer_ignores_what_is_not_a_search_and_calm_answers():
+    pacer = sc.SearchPacer(sleep=lambda s: pytest.fail("waited"), live=False)
+    other = {"method": "POST", "path": "/search"}
+    pacer.before(other)
+    pacer.before(other)
+    case = SEARCH["cases"][1]
+    pacer.after(case, {"unresponsive_engines": [["x", "timeout"]]})
+    assert pacer.refused is None
+
+
+def test_live_searches_are_refused_unless_the_box_allows_them(monkeypatch):
+    monkeypatch.delenv("RAGON_SIDECAR_LIVE_SEARCH_OK", raising=False)
+    with pytest.raises(sc.LiveStoppedError):
+        sc.SearchPacer().before(SEARCH["cases"][1])
 
 
 def test_the_cases_cover_every_request_the_clients_send():
