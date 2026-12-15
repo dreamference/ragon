@@ -3323,7 +3323,11 @@
         "index": "bool"
       },
       "indexes": {},
-      "sidecars": {}
+      "sidecars": {
+        "searchGeneral": "bool",
+        "searchVerticals": "bool",
+        "searchCacheSeconds": "int:0..120"
+      }
     }
   }
 }

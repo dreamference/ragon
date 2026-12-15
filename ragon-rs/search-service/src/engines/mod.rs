@@ -29,3 +29,27 @@ mod tests {
         assert!(!adapter.needs_key());
     }
 }
+
+#[cfg(engine_code)]
+pub mod code;
+#[cfg(engine_general)]
+pub mod general;
+#[cfg(engine_media)]
+pub mod media;
+#[cfg(engine_science)]
+pub mod science;
+
+/// Only adapters supplied by the production build are registered.
+pub fn engines() -> Vec<Box<dyn Engine>> {
+    #[allow(unused_mut)]
+    let mut list = Vec::new();
+    #[cfg(engine_general)]
+    list.extend(general::engines());
+    #[cfg(engine_code)]
+    list.extend(code::engines());
+    #[cfg(engine_science)]
+    list.extend(science::engines());
+    #[cfg(engine_media)]
+    list.extend(media::engines());
+    list
+}
