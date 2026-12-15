@@ -346,9 +346,17 @@ fn is_snap_launcher(executable: &Path) -> bool {
         std::fs::File::open(executable).and_then(|file| file.take(4096).read_to_end(&mut head));
     read.is_ok()
         && head.starts_with(b"#!")
-        && head
+        && (head
             .windows(b"/snap/bin/".len())
             .any(|window| window == b"/snap/bin/")
+            || [&b"/usr/bin/snap"[..], b"/bin/snap"].iter().any(|launcher| {
+                head.windows(launcher.len() + 1).any(|window| {
+                    window.starts_with(launcher)
+                        && !window[launcher.len()].is_ascii_alphanumeric()
+                        && window[launcher.len()] != b'-'
+                        && window[launcher.len()] != b'_'
+                })
+            }))
 }
 
 #[cfg(test)]
@@ -484,6 +492,18 @@ mod tests {
         let (command, status) = cap.command(&launcher);
         assert_eq!(command.get_program(), launcher.as_os_str());
         assert!(matches!(status, CapStatus::Failed(_)));
+        // A wrapper that runs the system snap launcher directly is a launcher too.
+        for body in [
+            "#!/bin/sh\nexec /usr/bin/snap run chromium \"$@\"\n",
+            "#!/bin/sh\nexec /bin/snap run chromium\n",
+        ] {
+            let direct = script("direct", body);
+            let (command, status) = cap.command(&direct);
+            assert_eq!(command.get_program(), direct.as_os_str());
+            assert!(matches!(status, CapStatus::Failed(_)), "{body}");
+        }
+        let lookalike = script("lookalike", "#!/bin/sh\nexec /usr/bin/snapshot-tool\n");
+        assert!(!is_snap_launcher(&lookalike));
         // An unrelated executable that happens to be called bin/snap is not snapd's.
         std::fs::create_dir(dir.join("bin")).unwrap();
         let unrelated = script("bin/snap", "#!/bin/sh\nexec /opt/browser/chrome \"$@\"\n");
