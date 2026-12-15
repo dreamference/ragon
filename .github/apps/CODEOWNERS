@@ -438,3 +438,5 @@
 /tests/browser_sites/                          @dreamference/quality
 /tests/data/sidecar_conformance/check.wav       @dreamference/quality
 /tests/test_clean_browser_installer.py         @dreamference/quality
+/ragon-rs/search-service/                        @dreamference/web
+/ragon-rs/search-service/tools/                  @dreamference/web
