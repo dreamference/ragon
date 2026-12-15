@@ -25,6 +25,8 @@ $dir = New-Item -ItemType Directory -Path (Join-Path $Results "units-$Shard")
 $summary = Join-Path $dir.FullName 'results.tsv'
 "package`texit" | Set-Content -LiteralPath $summary -Encoding utf8
 $env:TZ = 'UTC'
+# Forgejo otherwise tries to infer the source root from its compilation path.
+$env:GITEA_ROOT = $Source
 $failed = 0
 for ($i = $Shard - 1; $i -lt $units.Count; $i += 4) {
     $unit = $units[$i]

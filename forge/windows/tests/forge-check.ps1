@@ -120,8 +120,8 @@ try {
     if ($Phase -eq 'Restore') {
         # The installed manager restores only into this newly created drill root.
         $env:RAGON_FORGE_ROOT = Join-Path $temp 'forge'
-        & $Manager prepare --host localhost
-        if ($LASTEXITCODE) { throw 'Failed to prepare private restore root' }
+        # Restore does not elect a forge role. Its parent is the private drill directory.
+        $null = New-Item -ItemType Directory -Path $env:RAGON_FORGE_ROOT
         $set = $sets[0].FullName
         & $Manager restore --check $set
         if ($LASTEXITCODE) { throw 'Native backup check failed' }
