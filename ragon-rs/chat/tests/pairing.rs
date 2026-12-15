@@ -30,7 +30,7 @@ async fn redeem(State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<V
     if body["code"] == "ABC234" {
         (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-fresh" })))
     } else {
-        (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": { "message": "wrong", "type": "invalid_request_error", "param": null, "code": "invalid_code" } })))
     }
 }
 
@@ -228,3 +228,45 @@ async fn a_no_accounts_answer_never_wins_over_bindings_or_the_marker() {
     pair(&dir, &home, "telegram", "ABC234", "42", "telegram:42").await.unwrap();
     assert!(accounts_mode(&dir, Some(false)), "a bound chat keeps accounts on");
 }
+
+/// A primary whose answer is set by the test: a service failure first, then a good redemption.
+async fn flaky_setup(tag: &str, status: StatusCode) -> (PathBuf, PathBuf, Arc<Mutex<StatusCode>>) {
+    let state = Arc::new(Mutex::new(status));
+    let app = Router::new()
+        .route("/ragon/v1/bindings/redeem", post(|State(state): State<Arc<Mutex<StatusCode>>>| async move {
+            let status = *state.lock().unwrap();
+            if status == StatusCode::OK {
+                (status, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-fresh" })))
+            } else {
+                (status, Json(json!({ "error": { "message": "no", "type": "invalid_request_error", "param": null, "code": "invalid_api_key" } })))
+            }
+        }))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let gate = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = std::env::temp_dir().join(format!("ragon-pairing-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let dir = home.join(".ragon").join("chat");
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    write_primary(&dir, &gate, "node-one", None).unwrap();
+    (home, dir, state)
+}
+
+#[tokio::test]
+async fn only_an_invalid_code_answer_is_a_wrong_code_and_a_service_failure_is_not() {
+    for (status, expected) in [(StatusCode::UNAUTHORIZED, Refused::Rejected), (StatusCode::FORBIDDEN, Refused::Rejected), (StatusCode::SERVICE_UNAVAILABLE, Refused::Unreachable)] {
+        let (home, dir, state) = flaky_setup(&format!("flaky-{}", status.as_u16()), status).await;
+        for _ in 0..60 {
+            assert_eq!(pair(&dir, &home, "telegram", "ABC234", "42", "telegram:42").await.unwrap_err(), expected, "{status}");
+        }
+        // The service recovers: the same code now pairs: a service failure never says the code was wrong.
+        *state.lock().unwrap() = StatusCode::OK;
+        assert!(pair(&dir, &home, "telegram", "ABC234", "42", "telegram:42").await.is_ok());
+    }
+    // An explicit invalid_code stays the only wrong code.
+    let (home, dir, _seen) = setup("explicit-invalid").await;
+    assert_eq!(pair(&dir, &home, "telegram", "ZZZ999", "42", "telegram:42").await.unwrap_err(), Refused::Invalid);
+}
+

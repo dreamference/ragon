@@ -558,7 +558,7 @@ impl Poller {
                     let _ = self.api.call("setChatMenuButton", menu_button(chat_id, self.mini_app_url.as_deref())).await;
                 }
             }
-            Err(crate::bindings::Refused::Invalid) => {
+            Err(crate::bindings::Refused::Invalid | crate::bindings::Refused::Rejected) => {
                 self.wrong_codes += 1;
                 self.reply(chat_id, &wrong()).await;
             }
@@ -925,6 +925,7 @@ impl Renderer {
                     let _ = self.api.call("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": line }), topic)).await;
                 }
             }
+            Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { name, .. } => {
                 if let Some(topic) = topic {
                     let name: String = name.chars().take(128).collect();

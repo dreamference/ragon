@@ -1,0 +1,338 @@
+//! Files and images through iLink's media path (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md,
+//! KW-1 and KW-2). iLink does not carry a file in a message: the bytes go to a CDN encrypted with
+//! AES-128-ECB (PKCS#7) under a key the sender makes, and the message carries the CDN's query
+//! parameter and the key. This file holds the pure parts: the cipher, the key forms, the item
+//! parsing, name and type hygiene. The HTTP half is in `wechat_ilink.rs`.
+//!
+//! The wire shapes follow the ClawBot plugin's published behaviour and are **[?]** until KW0's live
+//! probes confirm them; every parse here fails closed: an item that does not read exactly is "lost",
+//! never guessed at.
+
+use aes::Aes128;
+use aes::cipher::BlockDecrypt;
+use aes::cipher::BlockEncrypt;
+use aes::cipher::KeyInit;
+use aes::cipher::generic_array::GenericArray;
+use serde_json::Value;
+
+/// The most one item may be, in and out (owner answer Q58 of 2026-12-07).
+pub const LIMIT: usize = 20 * 1024 * 1024;
+/// Items taken from one message; more are counted as not received.
+pub const MAX_ITEMS: usize = 9;
+/// The longest query parameter taken from the server.
+const PARAM_MAX: usize = 4096;
+
+/// Which kind of item iLink carries it as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Image,
+    File,
+}
+
+/// What an inbound item says about where its bytes are and how to open them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaRef {
+    pub kind: Kind,
+    /// The CDN's `encrypted_query_param`; never a URL: the download address is built here.
+    pub param: String,
+    pub key: [u8; 16],
+    pub name: String,
+    /// The size the sender's client declared (the real limit is enforced on the bytes).
+    pub declared: Option<u64>,
+}
+
+/// An item as parsed from a message: usable, or a kind not taken, or one that did not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Media(MediaRef),
+    /// A video or a voice message: named in the "can't take" line.
+    Dropped,
+    /// An image or file item with a missing or malformed field.
+    Lost,
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
+}
+
+/// Standard base64 (padding optional), or None on any other character.
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.trim_end_matches('=').chars() {
+        let v = match c {
+            'A'..='Z' => c as u32 - 'A' as u32,
+            'a'..='z' => c as u32 - 'a' as u32 + 26,
+            '0'..='9' => c as u32 - '0' as u32 + 52,
+            '+' => 62,
+            '/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// The key as iLink sends it: 32 hex characters, or base64 of the 16 raw bytes, or base64 of
+/// those 32 hex characters (the plugin's form). Anything else is not a key.
+pub fn parse_key(text: &str) -> Option<[u8; 16]> {
+    let text = text.trim();
+    let raw = if text.len() == 32 && text.chars().all(|c| c.is_ascii_hexdigit()) { unhex(text)? } else { unbase64(text)? };
+    match raw.len() {
+        16 => raw.try_into().ok(),
+        32 => unhex(std::str::from_utf8(&raw).ok()?)?.try_into().ok(),
+        _ => None,
+    }
+}
+
+/// The length of `n` bytes after PKCS#7 padding (always at least one pad byte).
+pub fn padded_len(n: usize) -> usize {
+    (n / 16 + 1) * 16
+}
+
+pub fn encrypt(key: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let pad = 16 - plain.len() % 16;
+    let mut data = plain.to_vec();
+    data.extend(std::iter::repeat_n(pad as u8, pad));
+    for block in data.chunks_exact_mut(16) {
+        cipher.encrypt_block(GenericArray::from_mut_slice(block));
+    }
+    data
+}
+
+/// The plain bytes, or None when the length is not whole blocks or the padding is not valid.
+pub fn decrypt(key: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
+    if data.is_empty() || data.len() % 16 != 0 {
+        return None;
+    }
+    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let mut plain = data.to_vec();
+    for block in plain.chunks_exact_mut(16) {
+        cipher.decrypt_block(GenericArray::from_mut_slice(block));
+    }
+    let pad = usize::from(*plain.last()?);
+    if pad == 0 || pad > 16 || pad > plain.len() || plain[plain.len() - pad..].iter().any(|b| usize::from(*b) != pad) {
+        return None;
+    }
+    plain.truncate(plain.len() - pad);
+    Some(plain)
+}
+
+/// Percent-encodes everything outside the unreserved set, for a query value.
+pub fn percent(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The image type the bytes themselves show, or None: a name or a vendor's word is not believed.
+pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// The extension of an image type.
+fn image_ext(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "jpg",
+    }
+}
+
+/// A file name that is safe to keep: the last path part only, no control or separator characters,
+/// at most 100 characters, never empty and never starting with a dot.
+pub fn clean_name(raw: &str, fallback: &str) -> String {
+    let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
+    let mut name: String = last.chars().filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).take(100).collect();
+    name = name.trim().trim_start_matches('.').to_string();
+    if name.is_empty() { fallback.to_string() } else { name }
+}
+
+/// The name and type an inbound item is handed to the hub under. An image is an image only when its
+/// bytes say so; a file is never one, whatever its name claims, so it is saved, not read as a picture.
+pub fn describe(item: &MediaRef, bytes: &[u8]) -> (String, String) {
+    match (item.kind, sniff_image(bytes)) {
+        (Kind::Image, Some(mime)) => {
+            let stem = clean_name(&item.name, "photo");
+            let name = if stem.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(image_ext(mime))) { stem } else { format!("photo.{}", image_ext(mime)) };
+            (name, mime.to_string())
+        }
+        (Kind::Image, None) => (clean_name(&item.name, "photo.bin"), "application/octet-stream".to_string()),
+        (Kind::File, _) => {
+            let name = clean_name(&item.name, "file");
+            let mime = match name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
+                Some("pdf") => "application/pdf",
+                Some("txt" | "md" | "log") => "text/plain",
+                Some("csv") => "text/csv",
+                Some("json") => "application/json",
+                Some("zip") => "application/zip",
+                _ => "application/octet-stream",
+            };
+            (name, mime.to_string())
+        }
+    }
+}
+
+fn media_of(node: &Value) -> Option<(String, Option<String>)> {
+    let param = node.pointer("/media/encrypt_query_param").and_then(Value::as_str)?;
+    if param.is_empty() || param.len() > PARAM_MAX || param.chars().any(char::is_control) {
+        return None;
+    }
+    Some((param.to_string(), node.pointer("/media/aes_key").and_then(Value::as_str).map(str::to_string)))
+}
+
+fn size_of(value: Option<&Value>) -> Option<u64> {
+    match value? {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+/// One message item (`type` 2 image, 3 voice, 4 file, 5 video), or None for text and the rest.
+pub fn parse_item(item: &Value) -> Option<Item> {
+    match item.get("type").and_then(Value::as_i64)? {
+        3 | 5 => Some(Item::Dropped),
+        2 => {
+            let node = item.get("image_item").unwrap_or(&Value::Null);
+            // The image's own `aeskey` (hex) is the plugin's first choice, then the media's key.
+            let key = node.get("aeskey").and_then(Value::as_str).and_then(parse_key).or_else(|| media_of(node).and_then(|(_, key)| key).and_then(|k| parse_key(&k)));
+            Some(match (media_of(node), key) {
+                (Some((param, _)), Some(key)) => Item::Media(MediaRef { kind: Kind::Image, param, key, name: String::new(), declared: size_of(node.get("mid_size")) }),
+                _ => Item::Lost,
+            })
+        }
+        4 => {
+            let node = item.get("file_item").unwrap_or(&Value::Null);
+            let key = media_of(node).and_then(|(_, key)| key).and_then(|k| parse_key(&k));
+            Some(match (media_of(node), key) {
+                (Some((param, _)), Some(key)) => Item::Media(MediaRef {
+                    kind: Kind::File,
+                    param,
+                    key,
+                    name: node.get("file_name").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    declared: size_of(node.get("len")),
+                }),
+                _ => Item::Lost,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn aes_matches_the_fips_197_vector() {
+        let key: [u8; 16] = std::array::from_fn(|i| i as u8);
+        let plain: Vec<u8> = (0..16u8).map(|i| i * 0x11).collect();
+        let sealed = encrypt(&key, &plain);
+        assert_eq!(hex(&sealed[..16]), "69c4e0d86a7b0430d8cdb78070b4c55a");
+        assert_eq!(sealed.len(), 32, "a whole block still gets one block of padding");
+        assert_eq!(decrypt(&key, &sealed), Some(plain));
+    }
+
+    #[test]
+    fn padding_is_checked_and_lengths_are_whole_blocks() {
+        let key = [7u8; 16];
+        for n in [0usize, 1, 15, 16, 17, 1000] {
+            let plain = vec![0xAB; n];
+            let sealed = encrypt(&key, &plain);
+            assert_eq!(sealed.len(), padded_len(n));
+            assert_eq!(decrypt(&key, &sealed), Some(plain));
+        }
+        let mut sealed = encrypt(&key, b"hello");
+        assert_eq!(decrypt(&key, &sealed[..15]), None);
+        assert_eq!(decrypt(&key, &[]), None);
+        assert_eq!(decrypt(&[8u8; 16], &sealed), None, "the wrong key does not read");
+        *sealed.last_mut().unwrap() ^= 1;
+        assert_eq!(decrypt(&key, &sealed), None, "a damaged last block does not read");
+    }
+
+    #[test]
+    fn a_key_reads_in_the_three_forms_and_no_other() {
+        let key: [u8; 16] = std::array::from_fn(|i| (i * 3) as u8);
+        let h = hex(&key);
+        let b64_raw = crate::wechat_ilink::base64(&key);
+        let b64_hex = crate::wechat_ilink::base64(h.as_bytes());
+        for form in [&h, &b64_raw, &b64_hex] {
+            assert_eq!(parse_key(form), Some(key), "{form}");
+        }
+        for bad in ["", "zz", "AAAA", &h[..30], &format!("{h}00"), "!!!!!!!!!!!!!!!!!!!!!!=="] {
+            assert_eq!(parse_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_are_safe_and_only_bytes_make_an_image() {
+        assert_eq!(clean_name("../../etc/passwd", "file"), "passwd");
+        assert_eq!(clean_name("C:\\x\\.hidden.txt", "file"), "hidden.txt");
+        assert_eq!(clean_name("a\nb\0c.txt", "file"), "abc.txt");
+        assert_eq!(clean_name("..", "file"), "file");
+        assert_eq!(clean_name(&"x".repeat(300), "f").len(), 100);
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0];
+        let item = |kind, name: &str| MediaRef { kind, param: "p".into(), key: [0; 16], name: name.into(), declared: None };
+        assert_eq!(describe(&item(Kind::Image, ""), &png), ("photo.png".to_string(), "image/png".to_string()));
+        assert_eq!(describe(&item(Kind::Image, "x.exe"), b"MZ not an image").1, "application/octet-stream");
+        assert_eq!(describe(&item(Kind::File, "evil.png"), &png).1, "application/octet-stream", "a file named .png is not an image");
+        assert_eq!(describe(&item(Kind::File, "r.pdf"), b"%PDF").1, "application/pdf");
+    }
+
+    #[test]
+    fn items_parse_exactly_or_are_lost() {
+        let key = hex(&[1u8; 16]);
+        let image = json!({ "type": 2, "image_item": { "aeskey": key, "media": { "encrypt_query_param": "AB=c&d", "aes_key": "bad" }, "mid_size": 99 } });
+        let Some(Item::Media(got)) = parse_item(&image) else { panic!() };
+        assert_eq!((got.kind, got.param.as_str(), got.key, got.declared), (Kind::Image, "AB=c&d", [1u8; 16], Some(99)));
+        let file = json!({ "type": 4, "file_item": { "file_name": "r.pdf", "len": "12", "media": { "encrypt_query_param": "P", "aes_key": crate::wechat_ilink::base64(key.as_bytes()), "encrypt_type": 1 } } });
+        let Some(Item::Media(got)) = parse_item(&file) else { panic!() };
+        assert_eq!((got.kind, got.name.as_str(), got.declared), (Kind::File, "r.pdf", Some(12)));
+        assert_eq!(parse_item(&json!({ "type": 5, "video_item": {} })), Some(Item::Dropped));
+        assert_eq!(parse_item(&json!({ "type": 3, "voice_item": {} })), Some(Item::Dropped));
+        assert_eq!(parse_item(&json!({ "type": 1, "text_item": { "text": "x" } })), None);
+        for lost in [
+            json!({ "type": 2, "image_item": {} }),
+            json!({ "type": 2, "image_item": { "media": { "encrypt_query_param": "P" } } }),
+            json!({ "type": 4, "file_item": { "media": { "aes_key": "AAAA" } } }),
+            json!({ "type": 4, "file_item": { "media": { "encrypt_query_param": "", "aes_key": key } } }),
+            json!({ "type": 4, "file_item": { "media": { "encrypt_query_param": "P", "aes_key": "short" } } }),
+        ] {
+            assert_eq!(parse_item(&lost), Some(Item::Lost), "{lost}");
+        }
+        assert_eq!(percent("a=b&c d/é"), "a%3Db%26c%20d%2F%C3%A9");
+    }
+}

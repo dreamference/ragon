@@ -787,7 +787,7 @@ impl Events {
                 self.strangers.remove(user);
                 format!("{line}. Send a message to start.\n\n{HELP}")
             }
-            Err(crate::bindings::Refused::Invalid) => {
+            Err(crate::bindings::Refused::Invalid | crate::bindings::Refused::Rejected) => {
                 self.wrong_codes += 1;
                 wrong
             }
@@ -1038,6 +1038,7 @@ impl Renderer {
                     let _ = self.api.send(&channel, message(&escape(&format!("Discord refused the file {name} ({err})")))).await;
                 }
             }
+            Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { .. } => {}
             Outbound::TurnEnded { .. } => self.end_turn(&chat, &channel).await,
         }

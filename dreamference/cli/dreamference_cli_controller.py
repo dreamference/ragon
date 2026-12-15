@@ -1149,6 +1149,29 @@ class DreamferenceCLIController:
         sys.exit(action())
 
     @classmethod
+    def _remote_hooks(cls, args: argparse.Namespace) -> int:
+        """`ragon-admin remote hooks on|off|status` (the KakaoTalk/WeChat spec §4).
+
+        Args:
+            args (argparse.Namespace): The parsed arguments.
+
+        Returns:
+            int: The exit code; 2 without a subcommand.
+        """
+        from dreamference.remote.remote_hooks import RemoteHooks
+
+        actions = {
+            "on": lambda: RemoteHooks.on(name=args.name, staging=args.staging),
+            "off": RemoteHooks.off,
+            "status": RemoteHooks.status,
+        }
+        action = actions.get(getattr(args, "hooks_command", None) or "")
+        if action is None:
+            print("usage: ragon-admin remote hooks {on [--name N] [--staging],off,status}")
+            return 2
+        return action()
+
+    @classmethod
     def _remote_certificate(cls, args: argparse.Namespace) -> int:
         """`ragon-admin remote certificate issue|renew|off` (REMOTE_ACCESS §15).
 
@@ -3146,6 +3169,29 @@ class DreamferenceCLIController:
         )
         remote_revoke_parser.add_argument(
             "peer", help="The peer's name or overlay name (or a prefix)"
+        )
+        remote_hooks_parser = remote_subparsers.add_parser(
+            "hooks",
+            help="The hooks name for KakaoTalk's inbound path: on, off, status",
+        )
+        remote_hooks_subparsers = remote_hooks_parser.add_subparsers(dest="hooks_command")
+        remote_hooks_on_parser = remote_hooks_subparsers.add_parser(
+            "on",
+            help="Make hooks.<domain>: DNS, its own certificate, the box's haproxy rule, the tunnel's second port",
+        )
+        remote_hooks_on_parser.add_argument(
+            "--name", default=None, help="The hooks name (default hooks.<the box's parent domain>)"
+        )
+        remote_hooks_on_parser.add_argument(
+            "--staging",
+            action="store_true",
+            help="Test against Let's Encrypt's staging CA; nothing is served or opened",
+        )
+        remote_hooks_subparsers.add_parser(
+            "off", help="Close the name: the box and tunnel first, then the records and certificate"
+        )
+        remote_hooks_subparsers.add_parser(
+            "status", help="Whether the name is open and presents this node's current certificate"
         )
         remote_certificate_parser = remote_subparsers.add_parser(
             "certificate",
@@ -5478,11 +5524,13 @@ class DreamferenceCLIController:
                 "peers": RemoteAccess.peers,
                 "revoke": lambda: RemoteAccess.revoke(args.peer),
                 "certificate": lambda: cls._remote_certificate(args),
+                "hooks": lambda: cls._remote_hooks(args),
             }
             action = actions.get(args.remote_command or "")
             if action is None:
                 print(
-                    "usage: ragon-admin remote {setup,status,remove,code,peers,revoke,certificate}"
+                    "usage: ragon-admin remote "
+                    "{setup,status,remove,code,peers,revoke,certificate,hooks}"
                 )
                 sys.exit(2)
             sys.exit(action())
