@@ -110,6 +110,17 @@ pub fn advertised_web(home: &Path) -> bool {
     value.get("advertise") == Some(&Value::Bool(true)) && value.get("web") != Some(&Value::Bool(false))
 }
 
+/// Why `--lan` is refused on a machine that is not an advertised node, and what to do. A Windows
+/// node has no `ragon-admin` and does not serve its web UI to the network yet (the port is open
+/// in specs/DREAMFERENCE_WINDOWS_NODE.md, gate G14), so it is not sent to a step it cannot run.
+pub fn lan_refusal(windows: bool) -> &'static str {
+    if windows {
+        "--lan serves the web UI to the network, which a Windows node does not do yet; without --lan, `ragon web serve` serves it to this PC."
+    } else {
+        "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
+    }
+}
+
 /// This node's name in the remote-access overlay (`~/.config/dreamference/remote/remote.json`,
 /// written by `ragon-admin remote setup`), once the node is a peer: an enrolled client off the LAN
 /// opens `http://<that name>:3100/` (REMOTE_ACCESS §4.3). Only a name of the node's own shape
@@ -623,9 +634,7 @@ fn https_urls(port: u16, lan: bool) -> Vec<String> {
 async fn serve_command(args: &[String], environment: &Environment, runner_gate: RunnerGate) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
-        eprintln!(
-            "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
-        );
+        eprintln!("{}", lan_refusal(cfg!(windows)));
         return 1;
     }
     let port = match flag_value(args, "--port").map(str::parse::<u16>) {
@@ -807,7 +816,7 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         }
     };
     if lan && !advertised_web(&environment.home) {
-        eprintln!("--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first.");
+        eprintln!("{}", lan_refusal(cfg!(windows)));
         return 1;
     }
     if let Err(err) = install_and_restart(environment, lan, port) {
@@ -1035,6 +1044,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_lan_refusal_names_a_step_the_machine_has() {
+        assert!(lan_refusal(false).contains("ragon-admin node enable"));
+        let windows = lan_refusal(true);
+        assert!(!windows.contains("ragon-admin"), "{windows}");
+        assert!(windows.contains("Windows node") && windows.contains("ragon web serve"), "{windows}");
     }
 
     #[test]
