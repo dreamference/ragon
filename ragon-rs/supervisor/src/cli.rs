@@ -398,7 +398,16 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
         crate::host_watch::Thresholds::default(),
         Box::new(crate::host_watch::available_memory),
         tripped,
-    );
+    )
+    .with_say({
+        let log = opts.state_dir.join(SUPERVISOR_LOG);
+        Box::new(move |line| {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                let _ = writeln!(f, "server run: {line}");
+            }
+        })
+    });
     let probe = HttpProbe::models(&opts.host, opts.port);
     let url = probe.url();
     let mut policy = Policy::default();

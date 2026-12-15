@@ -16,6 +16,13 @@
 //! again with the backoff until the memory is back, and only a refusal [`Thresholds::settle`] after
 //! an engine that ran is final again.
 //!
+//! An engine that itself causes the shortage (a recipe too large for the machine as it is used)
+//! would be killed and loaded again forever, and every load pages the desktop out. After
+//! [`MAX_KILLS`] consecutive memory kills, none after a run of [`KILL_WINDOW`] or longer, [`Guarded`]
+//! starts it no more: every start
+//! fails with a message saying so, which `server status` shows as the last error and the log
+//! keeps, until the service is restarted.
+//!
 //! The rule, the start gate and one sampling step are plain code, tested on every platform; the
 //! reader ([`available_memory`]) and the kill (the engine's Job Object, src/windows_job.rs) are
 //! Windows'. The spec's second trigger, the engine's DXGI usage against its budget, is not read:
@@ -43,6 +50,10 @@ pub const SAMPLE: Duration = Duration::from_millis(500);
 pub const EXIT_MEMORY: u32 = 0x4D57;
 /// An engine that has run this long since its start has passed its own memory check.
 pub const SETTLE: Duration = Duration::from_secs(120);
+/// This many consecutive memory kills stop the restarts.
+pub const MAX_KILLS: usize = 3;
+/// A run this long before a memory kill starts the count of [`MAX_KILLS`] again.
+pub const KILL_WINDOW: Duration = Duration::from_secs(30 * 60);
 
 /// Where the watchdog trips and where a held start may go ahead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,11 +62,20 @@ pub struct Thresholds {
     pub resume: u64,
     pub hold: Duration,
     pub settle: Duration,
+    pub max_kills: usize,
+    pub kill_window: Duration,
 }
 
 impl Default for Thresholds {
     fn default() -> Self {
-        Self { floor: FLOOR_BYTES, resume: FLOOR_BYTES + RESUME_MARGIN_BYTES, hold: HOLD, settle: SETTLE }
+        Self {
+            floor: FLOOR_BYTES,
+            resume: FLOOR_BYTES + RESUME_MARGIN_BYTES,
+            hold: HOLD,
+            settle: SETTLE,
+            max_kills: MAX_KILLS,
+            kill_window: KILL_WINDOW,
+        }
     }
 }
 
@@ -124,23 +144,61 @@ pub type Tripped = Arc<AtomicBool>;
 /// The engine, with every start held while memory is short. A held start is an error to the
 /// supervisor, which keeps the reason as `last_error` and tries again after its backoff. After a
 /// memory kill, the engine's refusal to start ([`EXIT_REFUSED`]) is reported as [`EXIT_MEMORY`],
-/// which the supervisor retries, until an engine has run `settle`.
+/// which the supervisor retries, until an engine has run `settle`. After `max_kills` consecutive
+/// memory kills (a run of `kill_window` or longer before a kill starts the count again), every
+/// start fails with [`Guarded::gave_up`]'s message.
 pub struct Guarded<E: Engine> {
     pub inner: E,
     thresholds: Thresholds,
     read: Reader,
     tripped: Tripped,
     started: Option<Instant>,
+    kills: usize,
+    gave_up: Option<String>,
+    say: Option<Box<dyn Fn(&str) + Send>>,
 }
 
 impl<E: Engine> Guarded<E> {
     pub fn new(inner: E, thresholds: Thresholds, read: Reader, tripped: Tripped) -> Self {
-        Self { inner, thresholds, read, tripped, started: None }
+        Self { inner, thresholds, read, tripped, started: None, kills: 0, gave_up: None, say: None }
+    }
+
+    /// Where the line that the restarts stopped goes (the service's log).
+    pub fn with_say(mut self, say: Box<dyn Fn(&str) + Send>) -> Self {
+        self.say = Some(say);
+        self
+    }
+
+    /// Why the engine is started no more, once the memory kills reached the cap.
+    pub fn gave_up(&self) -> Option<&str> {
+        self.gave_up.as_deref()
+    }
+
+    /// Counts a memory kill of an engine that ran `ran`; at the cap, stops the restarts and says why.
+    fn killed_for_memory(&mut self, ran: Duration) {
+        let window = self.thresholds.kill_window;
+        self.kills = if ran >= window { 1 } else { self.kills + 1 };
+        if self.kills >= self.thresholds.max_kills.max(1) && self.gave_up.is_none() {
+            let why = format!(
+                "memory: the engine was killed for memory {} times in a row, each within {} min of its start, \
+                 so it is not started again: free memory on this machine, or give the engine a smaller recipe \
+                 (-EngineArgs: fewer --sessions, a shorter --max-context), then Restart-Service ragon-node",
+                self.kills,
+                window.as_secs().div_ceil(60)
+            );
+            if let Some(say) = &self.say {
+                say(&why);
+            }
+            self.gave_up = Some(why);
+        }
     }
 }
 
 impl<E: Engine> Engine for Guarded<E> {
     fn start(&mut self) -> io::Result<u32> {
+        if let Some(why) = &self.gave_up {
+            return Err(io::Error::other(why.clone()));
+        }
         if let Some(why) = start_refusal((self.read)(), &self.thresholds) {
             return Err(io::Error::other(why));
         }
@@ -151,6 +209,10 @@ impl<E: Engine> Engine for Guarded<E> {
 
     fn try_wait(&mut self) -> io::Result<Option<i32>> {
         let exit = self.inner.try_wait()?;
+        if exit == Some(EXIT_MEMORY as i32) {
+            let ran = self.started.map(|at| at.elapsed()).unwrap_or_default();
+            self.killed_for_memory(ran);
+        }
         let tripped = self.tripped.load(Ordering::SeqCst);
         match exit {
             Some(EXIT_REFUSED) if tripped => return Ok(Some(EXIT_MEMORY as i32)),
@@ -476,6 +538,76 @@ mod tests {
         sup.tick(at(t0, 100));
         let snap = sup.snapshot(at(t0, 100));
         assert_eq!((snap.state, snap.last_exit), (State::Refused, Some(EXIT_REFUSED)));
+    }
+
+    #[test]
+    fn after_three_memory_kills_the_engine_is_started_no_more_and_says_why() {
+        let world = World { need: 10 * GIB, ..World::default() };
+        world.available.store(80 * GIB, Ordering::SeqCst);
+        let tripped = Tripped::default();
+        let said = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let reading = world.available.clone();
+        let heard = said.clone();
+        let engine = Guarded::new(
+            FakeEngine(world.clone()),
+            Thresholds { settle: Duration::ZERO, ..Thresholds::default() },
+            Box::new(move || Some(reading.load(Ordering::SeqCst))),
+            tripped.clone(),
+        )
+        .with_say(Box::new(move |line| heard.lock().unwrap().push(line.to_string())));
+        let mut sup = Supervisor::new(engine, Answers, Policy::default());
+        let t0 = Instant::now();
+        let mut second = 0;
+        for kill in 1..=MAX_KILLS {
+            // Run until healthy, then the watchdog's kill.
+            while sup.state() != State::Healthy {
+                sup.tick(at(t0, second * 1_000));
+                second += 1;
+                assert!(second < 3_600, "kill {kill}: the engine never came back");
+            }
+            tripped.store(true, Ordering::SeqCst);
+            world.running.store(false, Ordering::SeqCst);
+            sup.tick(at(t0, second * 1_000));
+            second += 1;
+        }
+        let starts = world.starts.load(Ordering::SeqCst);
+        assert_eq!(starts, MAX_KILLS as u64);
+        // An hour of ticks later the engine has not been started again.
+        for _ in 0..3_600 {
+            sup.tick(at(t0, second * 1_000));
+            second += 1;
+        }
+        assert_eq!(world.starts.load(Ordering::SeqCst), starts);
+        assert!(sup.engine().gave_up().is_some_and(|why| why.contains("not started again")));
+        let snap = sup.snapshot(at(t0, second * 1_000));
+        assert!(snap.last_error.unwrap_or_default().contains("not started again"));
+        let said = said.lock().unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("memory: the engine was killed for memory 3 times in a row"), "{}", said[0]);
+    }
+
+    #[test]
+    fn a_long_run_between_memory_kills_starts_the_count_again() {
+        let world = World::default();
+        let reading = world.available.clone();
+        let mut engine = Guarded::new(
+            FakeEngine(world),
+            Thresholds::default(),
+            Box::new(move || Some(reading.load(Ordering::SeqCst))),
+            Tripped::default(),
+        );
+        let short = Duration::from_secs(5 * 60);
+        // Each kill after a long run counts as the first.
+        for _ in 0..10 {
+            engine.killed_for_memory(KILL_WINDOW);
+            engine.killed_for_memory(short);
+        }
+        assert_eq!(engine.gave_up(), None);
+        // Three short runs in a row do.
+        for _ in 0..3 {
+            engine.killed_for_memory(short);
+        }
+        assert!(engine.gave_up().is_some());
     }
 
     /// The real kill path: the watchdog's handle terminates the engine's job with [`EXIT_MEMORY`],
