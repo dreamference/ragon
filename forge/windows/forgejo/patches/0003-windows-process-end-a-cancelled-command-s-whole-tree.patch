@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dgxcoder <dgxcoder@dreamference.ai>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH 3/5] windows: process: end a cancelled command's whole tree
+
+---
+ modules/process/graceful_cancel.go      |  2 ++
+ modules/process/graceful_cancel_unix.go |  2 +-
+ modules/process/manager_unix.go         |  2 ++
+ modules/process/manager_windows.go      | 25 +++++++++++++++++++++++++
+ 4 files changed, 30 insertions(+), 1 deletion(-)
+ create mode 100644 modules/process/manager_windows.go
+
+diff --git a/modules/process/graceful_cancel.go b/modules/process/graceful_cancel.go
+index d2123af..8329fab 100644
+--- a/modules/process/graceful_cancel.go
++++ b/modules/process/graceful_cancel.go
+@@ -1,6 +1,8 @@
+ // Copyright 2026 The Forgejo Authors. All rights reserved.
+ // SPDX-License-Identifier: GPLv3-or-later
+ 
++//go:build !windows
++
+ package process
+ 
+ import (
+diff --git a/modules/process/graceful_cancel_unix.go b/modules/process/graceful_cancel_unix.go
+index d1c55ad..b691b4a 100644
+--- a/modules/process/graceful_cancel_unix.go
++++ b/modules/process/graceful_cancel_unix.go
+@@ -2,7 +2,7 @@
+ // SPDX-License-Identifier: GPLv3-or-later
+ 
+ // By default _unix is built on Linux as well, but we have a _linux specialization using pidfd.
+-//go:build !linux
++//go:build !linux && !windows
+ 
+ package process
+ 
+diff --git a/modules/process/manager_unix.go b/modules/process/manager_unix.go
+index 7736c98..7c93d3c 100644
+--- a/modules/process/manager_unix.go
++++ b/modules/process/manager_unix.go
+@@ -1,6 +1,8 @@
+ // Copyright 2026 The Forgejo Authors. All rights reserved.
+ // SPDX-License-Identifier: GPLv3-or-later
+ 
++//go:build !windows
++
+ package process
+ 
+ import (
+diff --git a/modules/process/manager_windows.go b/modules/process/manager_windows.go
+new file mode 100644
+index 0000000..e55469a
+--- /dev/null
++++ b/modules/process/manager_windows.go
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//go:build windows
++
++package process
++
++import (
++	"os/exec"
++	"strconv"
++	"syscall"
++)
++
++// SetupCancellableCommand makes a command's Cancel end it and every process it started: Windows has no
++// process groups to signal, so the tree under the command's process is ended with taskkill /T, then the
++// process itself is killed (a no-op when taskkill already ended it).
++func SetupCancellableCommand(cmd *exec.Cmd) {
++	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
++	cmd.Cancel = func() error {
++		if cmd.Process == nil {
++			return nil
++		}
++		_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
++		return cmd.Process.Kill()
++	}
++}

@@ -403,6 +403,8 @@
 /scripts/discord_gate_setup.sh                   @dreamference/nodes @dreamference/security
 /tests/test_auth_e2e_discord.py                  @dreamference/nodes @dreamference/security
 /dreamference/forge/                            @dreamference/nodes @dreamference/security
+/forge/windows/                                 @dreamference/nodes @dreamference/security
+/tests/test_forge_native.py                      @dreamference/nodes
 /ragon-rs/node-locator/                          @dreamference/nodes
 /ragon-rs/node-package/                          @dreamference/release
 /ragon-rs/node-monitor/                          @dreamference/nodes

@@ -1,0 +1,93 @@
+//! The forge's role, decided once and kept, as on Linux (ForgeService.decide_role): the first node
+//! set up is the forge of record; a node that finds another node's forge of record advertised
+//! becomes a mirror. A browse that misses the record later never turns a mirror into a second
+//! writable forge, because the decision is kept in `state.json`.
+//!
+//! A native node runs the forge of record only in 0.9.11 (mirror sync is not ported yet), so a node
+//! whose role is `mirror` does not start its forge: `prepare` exits with the reason as its last line,
+//! and the framework shows it in the status line.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use crate::settings::{ROLE_MIRROR, ROLE_RECORD, write_private};
+
+/// Another node's `_ragon-forge._tcp` record, as browsed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Advertised {
+    pub node: String,
+    pub name: String,
+    pub role: String,
+}
+
+/// The role kept in `state.json`, if any.
+pub fn kept(state: &Path) -> Option<String> {
+    let value: Value = serde_json::from_str(&std::fs::read_to_string(state).ok()?).ok()?;
+    let role = value.get("role")?.as_str()?;
+    [ROLE_RECORD, ROLE_MIRROR].contains(&role).then(|| role.to_string())
+}
+
+/// Decides the role once (kept in `state`), from what the browse found.
+pub fn decide(state: &Path, mine: &str, found: &[Advertised]) -> std::io::Result<String> {
+    if let Some(role) = kept(state) {
+        return Ok(role);
+    }
+    let record = found.iter().find(|a| a.role == ROLE_RECORD && !a.node.is_empty() && a.node != mine);
+    let value = match record {
+        Some(r) => json!({"role": ROLE_MIRROR, "record_node": r.node, "record_name": r.name}),
+        None => json!({"role": ROLE_RECORD}),
+    };
+    write_private(state, &serde_json::to_string_pretty(&value).unwrap_or_default())?;
+    Ok(value["role"].as_str().unwrap_or(ROLE_RECORD).to_string())
+}
+
+/// Whether this node's forge may start, and why not.
+pub fn may_start(role: &str, state: &Path) -> Result<(), String> {
+    if role == ROLE_RECORD {
+        return Ok(());
+    }
+    let record = std::fs::read_to_string(state)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("record_name").and_then(Value::as_str).map(str::to_string))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "another node".to_string());
+    Err(format!("not started: {record} holds the forge of record, and a mirror forge does not run on this node yet"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(node: &str, role: &str) -> Advertised {
+        Advertised { node: node.into(), name: format!("{node}-name"), role: role.into() }
+    }
+
+    #[test]
+    fn the_first_node_is_the_record_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.json");
+        assert_eq!(decide(&state, "me", &[]).unwrap(), "record");
+        // A record seen later never changes a kept decision.
+        assert_eq!(decide(&state, "me", &[rec("other", "record")]).unwrap(), "record");
+        assert!(may_start("record", &state).is_ok());
+    }
+
+    #[test]
+    fn another_record_makes_this_node_a_mirror_that_does_not_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.json");
+        assert_eq!(decide(&state, "me", &[rec("me", "record"), rec("other", "record")]).unwrap(), "mirror");
+        assert_eq!(decide(&state, "me", &[]).unwrap(), "mirror");
+        let why = may_start("mirror", &state).unwrap_err();
+        assert!(why.contains("other-name holds the forge of record"), "{why}");
+    }
+
+    #[test]
+    fn its_own_record_or_a_mirror_elsewhere_leaves_it_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.json");
+        assert_eq!(decide(&state, "me", &[rec("me", "record"), rec("x", "mirror")]).unwrap(), "record");
+    }
+}

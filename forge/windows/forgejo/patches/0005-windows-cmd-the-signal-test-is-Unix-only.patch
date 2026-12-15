@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dgxcoder <dgxcoder@dreamference.ai>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH 5/5] windows: cmd: the signal test is Unix-only
+
+Test_installSignals sends itself SIGTERM and SIGINT with syscall.Kill,
+which Windows does not have; the test package did not compile there.
+---
+ cmd/cmd_test.go | 2 ++
+ 1 file changed, 2 insertions(+)
+diff --git a/cmd/cmd_test.go b/cmd/cmd_test.go
+index 8e66cbd..7908062 100644
+--- a/cmd/cmd_test.go
++++ b/cmd/cmd_test.go
+@@ -1,5 +1,7 @@
+ // Copyright 2026 The Forgejo Authors. All rights reserved.
+ // SPDX-License-Identifier: MIT
++//go:build !windows
++
+ package cmd
+ 
+ import (
+-- 
+2.43.0
+

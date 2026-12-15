@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dgxcoder <dgxcoder@dreamference.ai>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH 2/5] windows: log: console colours without journald
+
+---
+ modules/log/color_console_other.go   |  2 ++
+ modules/log/color_console_windows.go | 17 +++++++++++++++++
+ 2 files changed, 19 insertions(+)
+ create mode 100644 modules/log/color_console_windows.go
+
+diff --git a/modules/log/color_console_other.go b/modules/log/color_console_other.go
+index 7505dee..5d83ef0 100644
+--- a/modules/log/color_console_other.go
++++ b/modules/log/color_console_other.go
+@@ -1,6 +1,8 @@
+ // Copyright 2022 The Gitea Authors. All rights reserved.
+ // SPDX-License-Identifier: MIT
+ 
++//go:build !windows
++
+ package log
+ 
+ import (
+diff --git a/modules/log/color_console_windows.go b/modules/log/color_console_windows.go
+new file mode 100644
+index 0000000..902acdc
+--- /dev/null
++++ b/modules/log/color_console_windows.go
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//go:build windows
++
++package log
++
++import (
++	"os"
++
++	"github.com/mattn/go-isatty"
++)
++
++// Colours only on a console; there is no journald on Windows.
++func init() {
++	CanColorStdout = isatty.IsTerminal(os.Stdout.Fd())
++	CanColorStderr = isatty.IsTerminal(os.Stderr.Fd())
++}
