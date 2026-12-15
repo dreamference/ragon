@@ -1,8 +1,9 @@
 //! JSON news search adapters: Brave News, DuckDuckGo News, and Reuters.
 //!
 //! - `brave.news`: Official Brave News Search REST API (`X-Subscription-Token` keyed by
-//!   exact engine ID `"brave.news"` matching `core::gate`); live credentialed HTTP 200
-//!   verification is deferred to the owner's 12-16 credential batch (I9).
+//!   exact engine ID `"brave.news"` matching `core::gate`); classifies recorded error/refusal
+//!   wire payloads and explicitly defers positive HTTP 200 result parsing until authorized
+//!   credentialed recordings arrive in the owner's 12-16 batch (I9).
 //! - `duckduckgo news` and `reuters`: Both endpoints returned anti-bot blocks/challenges on
 //!   the single clean-room capture (`duckduckgo.com/news.js` HTTP 403 block;
 //!   `reuters.com/pf/api/v3/...` HTTP 401 DataDome interstitial). Per Q61 and I4, recorded
@@ -10,25 +11,29 @@
 //!   positive result parsers are explicitly deferred until an authorized clean-node HTTP 200
 //!   recording is captured (Dec 16 measurement, I4).
 
-use super::{
-    check_not_challenged, clean_html_text, decode_json, http_url, language_code, normalize_date,
-    send_checked,
-};
+use super::{check_not_challenged, decode_json, language_code, send_checked};
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::RequestBuilder;
 use serde::Deserialize;
+use std::borrow::Cow;
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
     vec![
-        Box::new(BraveNews),
-        Box::new(DuckDuckGoNews),
-        Box::new(ReutersNews),
+        Box::new(BraveNews::new()),
+        Box::new(DuckDuckGoNews::new()),
+        Box::new(ReutersNews::new()),
     ]
 }
 
-pub struct BraveNews;
-pub struct DuckDuckGoNews;
-pub struct ReutersNews;
+pub struct BraveNews {
+    endpoint: Cow<'static, str>,
+}
+pub struct DuckDuckGoNews {
+    endpoint: Cow<'static, str>,
+}
+pub struct ReutersNews {
+    endpoint: Cow<'static, str>,
+}
 
 #[async_trait]
 impl Engine for BraveNews {
@@ -42,15 +47,28 @@ impl Engine for BraveNews {
         true
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx)? else {
+        let Some(req) = self.request(q, ctx)? else {
             return Ok(Vec::new());
         };
-        Self::parse(&send_checked(ctx, req).await?)
+        Self::classify_or_defer(&send_checked(ctx, req).await?)
     }
 }
 
 impl BraveNews {
-    fn request(q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://api.search.brave.com/res/v1/news/search"),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
         let key = ctx
             .key("brave.news")
             .ok_or(EngineError::Refused { retry_after: None })?;
@@ -60,7 +78,7 @@ impl BraveNews {
             return Ok(None);
         }
         let mut req = ctx
-            .get("https://api.search.brave.com/res/v1/news/search")
+            .get(self.endpoint.as_ref())
             .header("X-Subscription-Token", key)
             .query(&[
                 ("q", term),
@@ -85,8 +103,8 @@ impl BraveNews {
         Ok(Some(req))
     }
 
-    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
-        let payload: BraveNewsResponse = decode_json(bytes, "brave.news")?;
+    fn classify_or_defer(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        let payload: BraveNewsErrorEnvelope = decode_json(bytes, "brave.news")?;
         if let Some(err) = payload.error.as_ref() {
             let code = err
                 .code
@@ -115,37 +133,15 @@ impl BraveNews {
                 "brave.news API error ({code})"
             )));
         }
-        let mut out = Vec::with_capacity(payload.results.len());
-        for row in payload.results {
-            let Some(url) = row.url.as_deref().and_then(http_url) else {
-                continue;
-            };
-            let title = clean_html_text(row.title.as_deref().unwrap_or(""), 240);
-            if title.is_empty() {
-                continue;
-            }
-            let content = clean_html_text(row.description.as_deref().unwrap_or(""), 400);
-            let mut item = RawResult::new(url, title, content, "brave.news", Category::News);
-            item.published = row.page_age.as_deref().and_then(normalize_date);
-            item.thumbnail = row
-                .thumbnail
-                .and_then(|t| t.src)
-                .and_then(|u| http_url(&u));
-            item.author = row
-                .meta_url
-                .and_then(|m| m.hostname)
-                .map(|h| clean_html_text(&h, 120))
-                .filter(|h| !h.is_empty());
-            out.push(item);
-        }
-        Ok(out)
+        Err(EngineError::Parse(
+            "brave.news: positive parser deferred pending authorized credentialed HTTP 200 recording"
+                .into(),
+        ))
     }
 }
 
 #[derive(Deserialize)]
-struct BraveNewsResponse {
-    #[serde(default)]
-    results: Vec<BraveNewsItem>,
+struct BraveNewsErrorEnvelope {
     error: Option<BraveNewsApiError>,
 }
 
@@ -153,26 +149,6 @@ struct BraveNewsResponse {
 struct BraveNewsApiError {
     code: Option<String>,
     status: Option<u16>,
-}
-
-#[derive(Deserialize)]
-struct BraveNewsItem {
-    title: Option<String>,
-    url: Option<String>,
-    description: Option<String>,
-    page_age: Option<String>,
-    thumbnail: Option<BraveNewsThumb>,
-    meta_url: Option<BraveNewsMetaUrl>,
-}
-
-#[derive(Deserialize)]
-struct BraveNewsThumb {
-    src: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct BraveNewsMetaUrl {
-    hostname: Option<String>,
 }
 
 #[async_trait]
@@ -187,7 +163,7 @@ impl Engine for DuckDuckGoNews {
         false
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx) else {
+        let Some(req) = self.request(q, ctx) else {
             return Ok(Vec::new());
         };
         Self::classify_or_defer(&send_checked(ctx, req).await?)
@@ -195,7 +171,20 @@ impl Engine for DuckDuckGoNews {
 }
 
 impl DuckDuckGoNews {
-    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://duckduckgo.com/news.js"),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
         let term = q.q.trim();
         let page = q.pageno.max(1);
         if term.is_empty() || page > 10 {
@@ -203,7 +192,7 @@ impl DuckDuckGoNews {
         }
         let offset = (page - 1) * 30;
         let mut req = ctx
-            .get("https://duckduckgo.com/news.js")
+            .get(self.endpoint.as_ref())
             .query(&[("o", "json"), ("p", "-1"), ("q", term)])
             .query(&[("s", offset)]);
         let df = match q.time_range.as_deref() {
@@ -239,7 +228,7 @@ impl Engine for ReutersNews {
         false
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx) else {
+        let Some(req) = self.request(q, ctx) else {
             return Ok(Vec::new());
         };
         Self::classify_or_defer(&send_checked(ctx, req).await?)
@@ -247,7 +236,22 @@ impl Engine for ReutersNews {
 }
 
 impl ReutersNews {
-    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed(
+                "https://www.reuters.com/pf/api/v3/content/fetch/articles-by-search-v2",
+            ),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
         let term = q.q.trim();
         let page = q.pageno.max(1);
         if term.is_empty() || page > 10 {
@@ -263,7 +267,7 @@ impl ReutersNews {
         })
         .to_string();
         Some(
-            ctx.get("https://www.reuters.com/pf/api/v3/content/fetch/articles-by-search-v2")
+            ctx.get(self.endpoint.as_ref())
                 .query(&[("query", query_json.as_str())]),
         )
     }
@@ -289,10 +293,6 @@ mod tests {
     const REUTERS_CHALLENGE: &[u8] =
         include_bytes!("../../../tests/fixtures/reuters/challenge.html");
 
-    // Documented Brave News Search API schema shape only; live credentialed HTTP 200
-    // verification is explicitly deferred to the owner's 12-16 credential batch (I9).
-    const BRAVE_NEWS_DOC_SPEC_DEFERRED_LIVE: &[u8] = br#"{"type":"news","results":[{"type":"news_result","title":"Deep Space Observatory Maps Outer Ring Halo","url":"https://esa.int/Science_Exploration/Space_Science/Outer_Ring_Halo","description":"Infrared observations reveal fine dust transport across outer planetary rings.","age":"2 hours ago","page_age":"2026-12-15T12:30:00Z","meta_url":{"hostname":"esa.int"},"thumbnail":{"src":"https://imgs.search.brave.com/thumb/esa-ring-halo.jpg"}}]}"#;
-
     fn query(q: &str, pageno: u32) -> Query {
         Query {
             q: q.to_string(),
@@ -304,40 +304,38 @@ mod tests {
     }
 
     #[test]
-    fn brave_news_requires_exact_engine_id_key_and_parses_doc_spec_deferred_live() {
+    fn brave_news_requires_exact_engine_id_key_and_defers_unrecorded_positive_parse() {
+        let engine = BraveNews::new();
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
-            block_on_ready(BraveNews.search(&query("astronomy", 1), &empty_ctx)),
+            block_on_ready(engine.search(&query("astronomy", 1), &empty_ctx)),
             Err(EngineError::Refused { retry_after: None })
         );
         let shared_only = EngineCtx::new(BTreeMap::from([("brave".into(), "tok".into())])).unwrap();
         assert_eq!(
-            block_on_ready(BraveNews.search(&query("astronomy", 1), &shared_only)),
+            block_on_ready(engine.search(&query("astronomy", 1), &shared_only)),
             Err(EngineError::Refused { retry_after: None })
         );
-        match BraveNews::parse(BRAVE_NEWS_ERR) {
+        match BraveNews::classify_or_defer(BRAVE_NEWS_ERR) {
             Err(EngineError::Parse(msg)) => assert!(msg.contains("VALIDATION"), "got: {msg}"),
             other => panic!("expected validation Parse error preserving code, got {other:?}"),
         }
         assert_eq!(
-            BraveNews::parse(br#"{"error":{"code":"QUOTA_LIMITED","status":429}}"#),
+            BraveNews::classify_or_defer(br#"{"error":{"code":"QUOTA_LIMITED","status":429}}"#),
             Err(EngineError::Refused { retry_after: None })
         );
+        match BraveNews::classify_or_defer(br#"{"results":[]}"#) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
+            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
+        }
 
-        let hits = BraveNews::parse(BRAVE_NEWS_DOC_SPEC_DEFERRED_LIVE).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].engine, "brave.news");
-        assert_eq!(hits[0].category, Category::News);
-        assert_eq!(
-            hits[0].published.as_deref(),
-            Some("2026-12-15T12:30:00Z")
-        );
-        assert_eq!(hits[0].author.as_deref(), Some("esa.int"));
-
-        let mut keys = BTreeMap::new();
-        keys.insert("brave.news".into(), "brave_news_token".into());
-        let ctx = EngineCtx::new(keys).unwrap();
-        let req = BraveNews::request(&query("astronomy", 2), &ctx)
+        let ctx = EngineCtx::new(BTreeMap::from([(
+            "brave.news".into(),
+            "brave_news_token".into(),
+        )]))
+        .unwrap();
+        let req = engine
+            .request(&query("astronomy", 2), &ctx)
             .unwrap()
             .unwrap()
             .build()
@@ -377,7 +375,11 @@ mod tests {
 mod integrated_news_gate_tests {
     use super::*;
     use crate::core::router;
-    use axum::{http::StatusCode, response::Html, routing::get};
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        response::Html,
+        routing::get,
+    };
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
@@ -388,30 +390,10 @@ mod integrated_news_gate_tests {
         },
     };
 
-    struct RecordedNewsChallenge {
-        id: &'static str,
-        endpoint: String,
-    }
-
-    #[async_trait]
-    impl Engine for RecordedNewsChallenge {
-        fn id(&self) -> &'static str {
-            self.id
-        }
-        fn categories(&self) -> &'static [Category] {
-            &[Category::News]
-        }
-        fn needs_key(&self) -> bool {
-            false
-        }
-        async fn search(&self, _: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-            send_checked(ctx, ctx.get(&self.endpoint)).await?;
-            Ok(Vec::new())
-        }
-    }
-
     #[tokio::test]
-    async fn news_key_gate_and_recorded_challenges_suspend_cleanly() {
+    async fn news_key_gate_and_recorded_challenges_suspend_real_adapters_cleanly() {
+        // 1. Shared "brave" key alone must be rejected at core::gate::Slot::run for "brave.news",
+        //    while real DuckDuckGoNews and ReutersNews suspend on their recorded refusal fixtures.
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -421,21 +403,17 @@ mod integrated_news_gate_tests {
         let ddg_obs = ddg_calls.clone();
         let reuters_obs = reuters_calls.clone();
 
-        // Shared "brave" key alone must be rejected by core::gate::Slot::run for "brave.news".
-        let ctx = EngineCtx::new(BTreeMap::from([("brave".into(), "shared_tok".into())])).unwrap();
+        let shared_ctx =
+            EngineCtx::new(BTreeMap::from([("brave".into(), "shared_tok".into())])).unwrap();
         let app = router(
             vec![
-                Box::new(BraveNews),
-                Box::new(RecordedNewsChallenge {
-                    id: "duckduckgo news",
-                    endpoint: format!("http://{addr}/ddg-news"),
-                }),
-                Box::new(RecordedNewsChallenge {
-                    id: "reuters",
-                    endpoint: format!("http://{addr}/reuters"),
-                }),
+                Box::new(BraveNews::new()),
+                Box::new(DuckDuckGoNews::with_endpoint(format!(
+                    "http://{addr}/ddg-news"
+                ))),
+                Box::new(ReutersNews::with_endpoint(format!("http://{addr}/reuters"))),
             ],
-            ctx,
+            shared_ctx,
         )
         .unwrap()
         .route(
@@ -492,5 +470,62 @@ mod integrated_news_gate_tests {
             assert_eq!(reuters_calls.load(Ordering::SeqCst), 1);
         }
         server.abort();
+
+        // 2. Configured exact "brave.news" key passes core::gate::Slot::run and sends
+        //    X-Subscription-Token on the real BraveNews::search transport path.
+        let brv_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let brv_addr = brv_listener.local_addr().unwrap();
+        let brv_ctx = EngineCtx::new(BTreeMap::from([(
+            "brave.news".into(),
+            "brv_news_tok".into(),
+        )]))
+        .unwrap();
+        let brv_app = router(
+            vec![Box::new(BraveNews::with_endpoint(format!(
+                "http://{brv_addr}/brave-news"
+            )))],
+            brv_ctx,
+        )
+        .unwrap()
+        .route(
+            "/brave-news",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get("X-Subscription-Token")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("brv_news_tok")
+                );
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    include_str!("../../../tests/fixtures/brave.news/missing-key.json"),
+                )
+            }),
+        );
+        let brv_server =
+            tokio::spawn(async move { axum::serve(brv_listener, brv_app).await.unwrap() });
+        let brv_reply: Value = client
+            .get(format!("http://{brv_addr}/search"))
+            .query(&[
+                ("q", "astronomy"),
+                ("categories", "news"),
+                ("engines", "brave.news"),
+                ("format", "json"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            brv_reply["unresponsive_engines"],
+            json!([["brave.news", "HTTP 422"]])
+        );
+        brv_server.abort();
     }
 }
