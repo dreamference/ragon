@@ -1,7 +1,9 @@
 //! Pre-write folder snapshot hook (`ragon desk snapshot`, `specs/DREAMFERENCE_RAGON_DESK_WORK.md`
 //! §6.1, §7.1, §7.3): captures a `SnapshotStore` snapshot before `Bash` and `apply_patch` tool
-//! calls in desk folders and exits `0` with empty stdout so Codex's native approval and sandbox
-//! handling runs completely unchanged.
+//! calls in desk folders and exits `0` so Codex's native approval and sandbox handling runs
+//! completely unchanged. Stdout stays empty unless the snapshot cannot be kept (no verified private
+//! store on this platform, or a store failure): then it is one `systemMessage` saying Undo does not
+//! cover the call.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -61,7 +63,7 @@ pub const PROJECT_FILES: &[&str] = &[
 
 /// `ragon desk snapshot`: reads `PreToolUse` JSON from stdin, records a pre-tool snapshot when the
 /// working folder is a desk folder (or explicitly named by `RAGON_DESK_FOLDER`), writes nothing to
-/// stdout, and always exits `0`.
+/// stdout (unless the snapshot is unavailable: one `systemMessage`), and always exits `0`.
 pub fn run_hook(codex_home: Option<&Path>) -> i32 {
     let cwd = std::env::current_dir().ok();
     let user_home = crate::home_dir();
@@ -101,7 +103,7 @@ pub fn run_hook_with_io(
         .is_ok()
         && let Ok(input) = serde_json::from_str::<Value>(&raw)
     {
-        let _ = handle_with_env(
+        if let Attempt::Unavailable(reason) = attempt(
             &input,
             codex_home,
             cwd_fallback,
@@ -109,7 +111,15 @@ pub fn run_hook_with_io(
             desk_folder_env,
             desk_task_env,
             limits,
-        );
+        ) {
+            // The hook never blocks the tool call (Codex's own approval and sandbox run unchanged),
+            // but a desk folder whose snapshot cannot be kept is said so: the user must not believe
+            // Undo covers this change.
+            let answer = serde_json::json!({
+                "systemMessage": format!("Undo is unavailable for this change: {reason} Changes made by this tool call cannot be undone."),
+            });
+            let _ = writeln!(stdout, "{answer}");
+        }
     }
     let _ = stdout.flush();
     0
@@ -125,10 +135,45 @@ pub fn handle_with_env(
     desk_task_env: Option<&str>,
     limits: Limits,
 ) -> Option<SnapshotOutcome> {
+    match attempt(input, codex_home, cwd_fallback, user_home, desk_folder_env, desk_task_env, limits) {
+        Attempt::Taken(outcome) => Some(outcome),
+        Attempt::Skipped | Attempt::Unavailable(_) => None,
+    }
+}
+
+/// What one `PreToolUse` event came to.
+enum Attempt {
+    /// Not a desk folder, not a write tool, or nothing changed since the last snapshot.
+    Skipped,
+    Taken(SnapshotOutcome),
+    /// A desk folder whose snapshot could not be kept (no verified private store on this
+    /// platform, or the store failed): the guarantee of Undo does not hold for this call.
+    Unavailable(String),
+}
+
+/// The sentence the hook says when the snapshot is not kept.
+fn unavailable_reason(error: &undo::UndoError) -> String {
+    match error {
+        // Only the platform's own refusal is quoted; any other store error can carry a path.
+        #[cfg(not(unix))]
+        undo::UndoError::UnsafeStore(reason) => reason.clone(),
+        _ => "The folder's snapshot store could not be used.".to_string(),
+    }
+}
+
+fn attempt(
+    input: &Value,
+    codex_home: Option<&Path>,
+    cwd_fallback: Option<&Path>,
+    user_home: Option<&Path>,
+    desk_folder_env: Option<&OsStr>,
+    desk_task_env: Option<&str>,
+    limits: Limits,
+) -> Attempt {
     if let Some(event) = input.get("hook_event_name").and_then(Value::as_str)
         && event != "PreToolUse"
     {
-        return None;
+        return Attempt::Skipped;
     }
 
     let tool_name = input
@@ -139,26 +184,31 @@ pub fn handle_with_env(
         && let Some(command) = input.pointer("/tool_input/command").and_then(Value::as_str)
         && is_unchained_desk_check_or_undo(command)
     {
-        return None;
+        return Attempt::Skipped;
     }
 
-    let codex_home = codex_home.filter(|path| !path.as_os_str().is_empty())?;
+    let Some(codex_home) = codex_home.filter(|path| !path.as_os_str().is_empty()) else {
+        return Attempt::Skipped;
+    };
 
     let (folder, explicit_desk_folder) = match desk_folder_env.filter(|val| !val.is_empty()) {
         Some(explicit) => (PathBuf::from(explicit), true),
         None => {
-            let dir = input
+            let Some(dir) = input
                 .get("cwd")
                 .and_then(Value::as_str)
                 .filter(|cwd| !cwd.is_empty())
                 .map(PathBuf::from)
-                .or_else(|| cwd_fallback.map(Path::to_path_buf))?;
+                .or_else(|| cwd_fallback.map(Path::to_path_buf))
+            else {
+                return Attempt::Skipped;
+            };
             (dir, false)
         }
     };
 
     if !explicit_desk_folder && !is_desk_folder_with_home(&folder, user_home) {
-        return None;
+        return Attempt::Skipped;
     }
 
     let task_id = desk_task_env
@@ -172,8 +222,14 @@ pub fn handle_with_env(
                 .filter(|session| !session.is_empty())
         });
 
-    let store = SnapshotStore::open_with_home_check(codex_home, &folder, limits, user_home).ok()?;
-    store.snapshot_if_changed(task_id).ok()
+    let store = match SnapshotStore::open_with_home_check(codex_home, &folder, limits, user_home) {
+        Ok(store) => store,
+        Err(error) => return Attempt::Unavailable(unavailable_reason(&error)),
+    };
+    match store.snapshot_if_changed(task_id) {
+        Ok(outcome) => Attempt::Taken(outcome),
+        Err(error) => Attempt::Unavailable(unavailable_reason(&error)),
+    }
 }
 
 /// Whether `folder` is a desk folder rather than a code project (§6.1): an existing non-root,
@@ -584,6 +640,67 @@ mod tests {
         assert_eq!(fs::read(&budget).unwrap(), b"budget-v0");
         assert_eq!(fs::read(&memo).unwrap(), b"memo-v0");
         assert!(!draft.exists());
+    }
+
+    /// Runs one `PreToolUse` Bash event in `desk` with `codex_home` through the hook's wire runner.
+    fn run_bash_hook(desk: &Path, home: &Path, codex_home: &Path) -> (i32, String) {
+        let payload = json!({
+            "session_id": "thread-desk-1",
+            "cwd": desk.to_str().unwrap(),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": "rm budget.xlsx" },
+        })
+        .to_string();
+        let mut stdout = Vec::new();
+        let code = run_hook_with_io(payload.as_bytes(), &mut stdout, Some(codex_home), Some(desk), Some(home), None, None, Limits::default());
+        (code, String::from_utf8(stdout).unwrap())
+    }
+
+    /// A desk folder whose snapshot cannot be kept is said so on stdout (one `systemMessage`), the
+    /// tool call is never blocked (exit 0), and a folder that is not a desk folder stays silent.
+    #[test]
+    fn a_desk_folder_whose_snapshot_cannot_be_kept_says_undo_is_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let desk = home.join("Documents/Ragon");
+        fs::create_dir_all(&desk).unwrap();
+        fs::write(desk.join("budget.xlsx"), b"sheet").unwrap();
+        // A regular file where the codex home should be: the store cannot open on any platform.
+        let broken_home = root.path().join("not-a-directory");
+        fs::write(&broken_home, b"x").unwrap();
+        let (code, out) = run_bash_hook(&desk, &home, &broken_home);
+        assert_eq!(code, 0);
+        let answer: Value = serde_json::from_str(out.trim()).expect("one JSON object on stdout");
+        let message = answer["systemMessage"].as_str().unwrap();
+        assert!(message.contains("Undo is unavailable"), "{message}");
+        assert!(message.contains("cannot be undone"), "{message}");
+        assert!(answer.get("permissionDecision").is_none() && answer.pointer("/hookSpecificOutput/permissionDecision").is_none());
+        assert!(!message.contains(root.path().to_str().unwrap()), "no path in the message");
+
+        // Not a desk folder (a code project): silent, as before.
+        let project = home.join("code");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), b"[package]").unwrap();
+        let (code, out) = run_bash_hook(&project, &home, &broken_home);
+        assert_eq!(code, 0);
+        assert!(out.is_empty());
+    }
+
+    /// Where no verified private store exists (every non-Unix target) the refusal reaches the user
+    /// with its reason even though the codex home is fine.
+    #[cfg(not(unix))]
+    #[test]
+    fn where_the_private_store_is_unsupported_the_hook_names_the_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let desk = home.join("Documents/Ragon");
+        fs::create_dir_all(&desk).unwrap();
+        let codex_home = root.path().join("codex");
+        fs::create_dir_all(&codex_home).unwrap();
+        let (code, out) = run_bash_hook(&desk, &home, &codex_home);
+        assert_eq!(code, 0);
+        assert!(out.contains("verified private storage"), "{out}");
     }
 
     #[cfg(unix)]
