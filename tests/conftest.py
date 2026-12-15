@@ -598,6 +598,16 @@ def _isolate_home(tmp_path_factory, monkeypatch):
     # Continue config with a test model the machine does not serve. Each test gets its own home.
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
+    if sys.platform == "win32":
+        # Windows expands `~` from USERPROFILE (then HOMEDRIVE/HOMEPATH), not HOME, and keeps its
+        # per-user state under APPDATA/LOCALAPPDATA: point all of them into the test's home.
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.delenv("HOMEDRIVE", raising=False)
+        monkeypatch.delenv("HOMEPATH", raising=False)
+        (home / "AppData" / "Roaming").mkdir(parents=True)
+        (home / "AppData" / "Local").mkdir(parents=True)
+        monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+        monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     # The HuggingFace cache follows these before HOME; a user's own setting would lead a test
     # that builds a docker command into creating folders in the real cache.
     for name in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME"):
@@ -1080,6 +1090,10 @@ def pytest_make_collect_report(collector):
     if not report.failed or not isinstance(collector, pytest.Module) or not _windows_like():
         return
     text = str(report.longrepr)
+    # Only a product module that a test imports (dreamference/, scripts/) is skipped as a whole; a
+    # POSIX import in the test file itself is fixed in that file, so its portable tests still run.
+    if re.search(rf"{re.escape(str(collector.path))}:\d+: in <module>\n\s+import ({'|'.join(_POSIX_ONLY_MODULES)})\b", text):
+        return
     for name in _POSIX_ONLY_MODULES:
         if re.search(rf"No module named '{name}'|import of {name} halted", text):
             report.outcome = "skipped"
@@ -1095,7 +1109,7 @@ def _skip_windows_posix_tests(items):
     """Skips the tests whose own source calls a POSIX-only API (Windows only)."""
     import inspect
 
-    if sys.platform != "win32":
+    if not _windows_like():
         return
     for item in items:
         func = getattr(item, "function", None)
