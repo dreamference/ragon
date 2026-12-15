@@ -3,8 +3,10 @@
 //! running, enabled, reason, line, ...}`, `state` being `running` only once the health check has
 //! answered). A sidecar switched off in the node's settings counts as healthy (the admin's choice);
 //! an on-demand one that is not running gets one start request (`ragon server sidecar start <id>`),
-//! so the update proves it too. A state file older than the service's start is not read: the old
-//! version's file must not pass the new one.
+//! so the update proves it too. On-demand sidecars are proven one at a time (a 64 GB node runs one
+//! on-demand sidecar at a time, interface I1): the next is asked for only once the one before has
+//! answered, and a sidecar proven once stays proven when the supervisor later stops it. A state file
+//! older than the service's start is not read: the old version's file must not pass the new one.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -59,11 +61,13 @@ fn classify(entry: Option<&Value>, id: &str) -> Seen {
     Seen::Waiting(if line.is_empty() { format!("{id}: {}", text("state")) } else { line.to_string() })
 }
 
-/// Waits until every sidecar in `expected` is healthy (or switched off), for at most `limit`.
-/// `since` is when the service was started; an older state file is not believed. The error names
-/// each sidecar that is not healthy with its status line.
+/// Waits until every sidecar in `expected` has been seen healthy (or switched off), for at most
+/// `limit`. `since` is when the service was started; an older state file is not believed. The error
+/// names each sidecar not yet proven with its status line.
 pub fn wait_healthy(probe: &dyn Probe, expected: &[String], since: SystemTime, limit: Duration) -> Result<(), String> {
-    let mut requested = std::collections::BTreeSet::new();
+    let mut proven = std::collections::BTreeSet::new();
+    // The on-demand sidecar asked to start and not yet seen answering: at most one at a time.
+    let mut turn: Option<String> = None;
     loop {
         let waiting: Vec<String> = match probe.state()? {
             None => vec!["the supervisor has not written its sidecar state yet".into()],
@@ -76,15 +80,26 @@ pub fn wait_healthy(probe: &dyn Probe, expected: &[String], since: SystemTime, l
                 };
                 let mut waiting = Vec::new();
                 for id in expected {
+                    if proven.contains(id) {
+                        continue;
+                    }
                     let entry = list.iter().find(|e| e.get("id").and_then(Value::as_str) == Some(id));
                     match classify(entry, id) {
-                        Seen::Healthy | Seen::Off => {}
-                        Seen::OnDemand => {
-                            if requested.insert(id.clone()) {
-                                probe.request_start(id)?;
+                        Seen::Healthy | Seen::Off => {
+                            proven.insert(id.clone());
+                            if turn.as_deref() == Some(id.as_str()) {
+                                turn = None;
                             }
-                            waiting.push(format!("{id}: started on demand, not answering yet"));
                         }
+                        Seen::OnDemand => match &turn {
+                            None => {
+                                probe.request_start(id)?;
+                                turn = Some(id.clone());
+                                waiting.push(format!("{id}: started on demand, not answering yet"));
+                            }
+                            Some(other) if other == id => waiting.push(format!("{id}: started on demand, not answering yet")),
+                            Some(other) => waiting.push(format!("{id}: on demand, waits for {other} to answer first")),
+                        },
                         Seen::Waiting(line) => waiting.push(line),
                     }
                 }
@@ -101,10 +116,11 @@ pub fn wait_healthy(probe: &dyn Probe, expected: &[String], since: SystemTime, l
     }
 }
 
-/// The wait's limit: the longest `start_timeout_s` of the archive's descriptors, plus the
-/// supervisor's first poll and a start request's round trip.
+/// The wait's limit: every descriptor's `start_timeout_s` added up (on-demand sidecars start one
+/// after another), plus the supervisor's first poll and a start request's round trip.
 pub fn limit_for(descriptors: &[crate::manifest::DescriptorRef]) -> Duration {
-    Duration::from_secs(descriptors.iter().map(|d| d.start_timeout_s).max().unwrap_or(60) + 30)
+    let starts: u64 = descriptors.iter().map(|d| d.start_timeout_s).sum();
+    Duration::from_secs(if descriptors.is_empty() { 60 } else { starts } + 30)
 }
 
 /// The real node: the state file in `state_dir`, start requests through the installed `ragon`.
@@ -165,6 +181,8 @@ mod tests {
         files: RefCell<Vec<Option<(SystemTime, String)>>>,
         clock: Cell<u64>,
         starts: RefCell<Vec<String>>,
+        /// The clock at each start request.
+        asked_at: RefCell<Vec<u64>>,
     }
 
     impl Script {
@@ -173,6 +191,7 @@ mod tests {
                 files: RefCell::new(files.into_iter().map(|f| f.map(|(t, s)| (t, s.to_string()))).collect()),
                 clock: Cell::new(0),
                 starts: RefCell::new(Vec::new()),
+                asked_at: RefCell::new(Vec::new()),
             }
         }
     }
@@ -185,6 +204,7 @@ mod tests {
         }
         fn request_start(&self, id: &str) -> Result<(), String> {
             self.starts.borrow_mut().push(id.into());
+            self.asked_at.borrow_mut().push(self.clock.get());
             Ok(())
         }
         fn elapsed(&self) -> Duration {
@@ -214,6 +234,42 @@ mod tests {
         assert_eq!(*probe.starts.borrow(), ids(&["voice"]), "one start request for the on-demand sidecar");
     }
 
+    const IMAGES_DEMAND: &str = r#"{"id":"image-search","state":"stopped","running":false,"enabled":true,"reason":"on demand: not running","line":"Image search (image-search): on demand: not running"}"#;
+    const IMAGES_UP: &str = r#"{"id":"image-search","state":"running","running":true,"enabled":true,"reason":null,"line":"Image search (image-search): running"}"#;
+
+    #[test]
+    fn on_a_64_gb_node_the_two_on_demand_sidecars_are_proven_one_after_the_other() {
+        // The 64 GB policy: voice and image-search both on demand, one running at a time. The
+        // supervisor stops voice to start image-search; voice stays proven.
+        let t = SystemTime::now();
+        let both_idle = format!("[{SEARCH_UP},{VOICE_DEMAND},{IMAGES_DEMAND}]");
+        let voice_up = format!("[{SEARCH_UP},{VOICE_UP},{IMAGES_DEMAND}]");
+        let voice_still_up = voice_up.clone();
+        let images_up = format!("[{SEARCH_UP},{VOICE_DEMAND},{IMAGES_UP}]");
+        let probe = Script::new(vec![
+            Some((t, &both_idle)),
+            Some((t, &both_idle)),
+            Some((t, &voice_up)),
+            Some((t, &voice_still_up)),
+            Some((t, &images_up)),
+        ]);
+        wait_healthy(&probe, &ids(&["search", "voice", "image-search"]), t, Duration::from_secs(60)).unwrap();
+        assert_eq!(*probe.starts.borrow(), ids(&["voice", "image-search"]), "one start request each");
+        // image-search is asked for only on the poll that saw voice answer, never beside it.
+        assert_eq!(*probe.asked_at.borrow(), vec![0, 2]);
+    }
+
+    #[test]
+    fn the_second_on_demand_sidecar_waits_while_the_first_never_answers() {
+        let t = SystemTime::now();
+        let both_idle = format!("[{VOICE_DEMAND},{IMAGES_DEMAND}]");
+        let probe = Script::new(vec![Some((t, &both_idle))]);
+        let err = wait_healthy(&probe, &ids(&["voice", "image-search"]), t, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(*probe.starts.borrow(), ids(&["voice"]));
+        assert!(err.contains("voice: started on demand, not answering yet"), "{err}");
+        assert!(err.contains("image-search: on demand, waits for voice to answer first"), "{err}");
+    }
+
     #[test]
     fn the_old_versions_state_file_is_not_believed() {
         let since = SystemTime::now();
@@ -238,9 +294,9 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_is_the_slowest_descriptor_plus_a_margin() {
+    fn the_limit_adds_up_every_start_plus_a_margin() {
         let d = |s| crate::manifest::DescriptorRef { id: "x".into(), program: "x".into(), start_timeout_s: s };
-        assert_eq!(limit_for(&[d(30), d(120)]), Duration::from_secs(150));
+        assert_eq!(limit_for(&[d(30), d(120)]), Duration::from_secs(180));
         assert_eq!(limit_for(&[]), Duration::from_secs(90));
     }
 }
