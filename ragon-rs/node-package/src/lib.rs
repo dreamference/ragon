@@ -22,6 +22,40 @@ pub mod manifest;
 pub mod models;
 pub mod pack;
 
+/// A name part no two calls in one process share: macOS's clock ticks in microseconds, so the clock
+/// alone gave two parallel tests the same scratch directory (and each deleted the other's files).
+#[cfg(test)]
+pub(crate) fn unique_suffix() -> u128 {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    (nanos << 24) | u128::from(COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) & 0xff_ffff)
+}
+
+#[cfg(test)]
+mod unique_suffix_tests {
+    #[test]
+    fn calls_in_the_same_clock_tick_get_different_names() {
+        let seen: std::collections::HashSet<u128> = (0..10_000).map(|_| super::unique_suffix()).collect();
+        assert_eq!(seen.len(), 10_000);
+    }
+
+    #[test]
+    fn parallel_callers_never_share_a_name() {
+        let all = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let mine: Vec<u128> = (0..1_000).map(|_| super::unique_suffix()).collect();
+                    all.lock().unwrap().extend(mine);
+                });
+            }
+        });
+        let all = all.into_inner().unwrap();
+        let unique: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(unique.len(), all.len());
+    }
+}
+
 /// SHA-256 of a byte slice, lower-case hex.
 pub fn hex_sha256(bytes: &[u8]) -> String {
     use sha2::Digest;

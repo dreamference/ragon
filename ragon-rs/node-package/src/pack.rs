@@ -128,7 +128,7 @@ mod tests {
     use super::*;
 
     fn tmp() -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = crate::unique_suffix();
         let dir = std::env::temp_dir().join(format!("ragon-pack-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
