@@ -155,7 +155,8 @@ pub trait NodeHost {
         Ok(())
     }
     /// A tree was put in place: makes the firewall rules of the `lan` ports its sidecars describe
-    /// (the supervisor's `server sidecar firewall`). Its error is reported, not fatal.
+    /// (the supervisor's `server sidecar firewall`); after a rollback to a tree without sidecars,
+    /// removes the rules the newer tree (still in `failed`) made. Its error is reported, not fatal.
     fn sidecar_firewall(&self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -299,12 +300,14 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
                     previous.display()
                 );
             }
-            let _ = std::fs::remove_dir_all(&failed);
             let error = match host.models_back() {
                 Ok(()) => error,
                 Err(e) => error.context(format!("and the replaced sidecar models could not all be put back: {e}")),
             };
+            // Before `failed` goes: a restored tree from before the sidecars has no command that
+            // removes the rules the failed one made, so the failed one's ragon does it.
             firewall_or_warn(host);
+            let _ = std::fs::remove_dir_all(&failed);
             let restarted = host.start_healthy().is_ok();
             Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
         }
@@ -381,12 +384,34 @@ impl NodeHost for CommandHost<'_> {
     }
 
     fn sidecar_firewall(&self) -> anyhow::Result<()> {
-        if described_sidecars(&self.install.current().join("bin"))?.0.is_empty() {
+        let state = self.install.state_dir.display().to_string();
+        let ran = |output: std::process::Output| {
+            if output.status.success() { Ok(()) } else { bail!("{}", String::from_utf8_lossy(&output.stderr).trim()) }
+        };
+        if !described_sidecars(&self.install.current().join("bin"))?.0.is_empty() {
+            return ran(self.server(&["sidecar", "firewall", "--name", &self.install.service, "--state-dir", &state])?);
+        }
+        // A tree from before the sidecars: its ragon has no `server sidecar firewall`. Put back
+        // after a tree that had sidecars (in `failed` until this has run), that tree's ragon removes
+        // the rules it made, through the supervisor's own command: given a descriptor folder that
+        // holds its policy alone, it makes no rule and removes every one under the service's
+        // sidecar prefix.
+        let newer = self.install.root.join("failed").join("bin");
+        let policy = newer.join("sidecars").join(ragon_node_package::manifest::POLICY);
+        if !policy.is_file() {
             return Ok(());
         }
-        let state = self.install.state_dir.display().to_string();
-        let output = self.server(&["sidecar", "firewall", "--name", &self.install.service, "--state-dir", &state])?;
-        if output.status.success() { Ok(()) } else { bail!("{}", String::from_utf8_lossy(&output.stderr).trim()) }
+        let none = self.install.root.join("sidecars-none");
+        let _ = std::fs::remove_dir_all(&none);
+        std::fs::create_dir_all(&none).with_context(|| format!("could not make {}", none.display()))?;
+        std::fs::copy(&policy, none.join(ragon_node_package::manifest::POLICY)).with_context(|| format!("could not copy {}", policy.display()))?;
+        let dir = none.display().to_string();
+        let output = std::process::Command::new(newer.join("ragon.exe"))
+            .args(["server", "sidecar", "firewall", "--name", &self.install.service, "--state-dir", &state, "--sidecars-dir", &dir])
+            .output()
+            .with_context(|| format!("could not run {}", newer.join("ragon.exe").display()));
+        let _ = std::fs::remove_dir_all(&none);
+        ran(output?)
     }
 }
 
@@ -629,6 +654,8 @@ mod tests {
         real_models: bool,
         failing_models_in: bool,
         model_calls: RefCell<Vec<&'static str>>,
+        /// Whether `failed` was there at each firewall call.
+        failed_at_firewall: RefCell<Vec<bool>>,
     }
 
     impl NodeHost for FakeHost<'_> {
@@ -674,6 +701,7 @@ mod tests {
         }
         fn sidecar_firewall(&self) -> anyhow::Result<()> {
             self.model_calls.borrow_mut().push("firewall");
+            self.failed_at_firewall.borrow_mut().push(self.install.root.join("failed").exists());
             Ok(())
         }
         fn models_done(&self) -> anyhow::Result<()> {
@@ -717,6 +745,7 @@ mod tests {
             real_models: false,
             failing_models_in: false,
             model_calls: RefCell::new(Vec::new()),
+            failed_at_firewall: RefCell::new(Vec::new()),
         }
     }
 
@@ -867,6 +896,76 @@ mod tests {
         let record = std::fs::read_to_string(install.root.join(RECORD)).unwrap();
         assert_eq!(record, "tag=v0.9.11\r\nservice=ragon-node\r\ncreated=user:RagonJob\r\nport=8000\r\nstate=C:\\x\r\n");
         assert!(!install.root.join(format!("{RECORD}.new")).exists());
+    }
+
+    #[test]
+    fn a_rollback_runs_the_firewall_hook_while_the_failed_tree_is_still_there() {
+        // Review rv3: the hook for the restored tree runs before `failed` is removed, so a tree from
+        // before the sidecars can have the failed tree's ragon remove the rules it made.
+        let install = node("firewall-order");
+        let host = host(&install, 0, &[1]);
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        assert!(matches!(outcome, Outcome::RolledBack { .. }), "{outcome:?}");
+        assert_eq!(*host.failed_at_firewall.borrow(), vec![false, true]);
+        assert!(!install.root.join("failed").exists(), "and it goes afterwards");
+    }
+
+    /// A `ragon.exe` that logs its arguments and the files of its `--sidecars-dir`.
+    #[cfg(unix)]
+    fn logging_ragon(path: &Path, log: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{log}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --sidecars-dir ]; then ls \"$2\" >> '{log}'; fi; shift; done\n",
+            log = log.display()
+        );
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_without_sidecars_put_back_has_the_failed_trees_ragon_remove_its_rules() {
+        // Review rv3, the real host: the restored tree (from before the sidecars) describes none;
+        // the failed tree's ragon runs the supervisor's `server sidecar firewall` with a folder of
+        // its policy alone, which removes every rule under the service's sidecar prefix.
+        let install = running_node("firewall-legacy");
+        let log = install.root.join("calls.log");
+        let failed = install.root.join("failed/bin");
+        std::fs::create_dir_all(failed.join("sidecars")).unwrap();
+        std::fs::write(failed.join("sidecars/policy.json"), "{}").unwrap();
+        std::fs::write(failed.join("sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        logging_ragon(&failed.join("ragon.exe"), &log);
+        logging_ragon(&install.ragon(), &install.root.join("restored.log"));
+        let host = CommandHost { install: &install, wait_s: 1 };
+        host.sidecar_firewall().unwrap();
+        let none = install.root.join("sidecars-none");
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!(
+                "server sidecar firewall --name ragon-node --state-dir {} --sidecars-dir {}\npolicy.json\n",
+                install.state_dir.display(),
+                none.display()
+            )
+        );
+        assert!(!install.root.join("restored.log").exists(), "the restored tree's ragon has no such command");
+        assert!(!none.exists(), "the policy-only folder is removed again");
+
+        // A failed tree without sidecars made no rules: nothing runs.
+        std::fs::remove_file(&log).unwrap();
+        std::fs::remove_dir_all(failed.join("sidecars")).unwrap();
+        host.sidecar_firewall().unwrap();
+        assert!(!log.exists());
+
+        // A restored tree with sidecars makes its own rules with its own ragon.
+        let described = install.current().join("bin/sidecars");
+        std::fs::create_dir_all(&described).unwrap();
+        std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        host.sidecar_firewall().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(install.root.join("restored.log")).unwrap(),
+            format!("server sidecar firewall --name ragon-node --state-dir {}\n", install.state_dir.display())
+        );
+        assert!(!log.exists());
     }
 
     #[test]
