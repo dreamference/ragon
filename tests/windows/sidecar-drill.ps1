@@ -9,6 +9,7 @@
 # key (ssh-keygen -Y sign -n ragon-release), and makes a copy of install.ps1 that trusts that key
 # alone. Then:
 #   1. a copy whose sidecar archive lost a byte after signing is refused, and nothing is installed;
+#      so is a copy that lacks the archive its signed SHA256SUMS lists;
 #   2. the node installs offline from the folder (-Source): sidecar programs, descriptors and models
 #      are in place;
 #   3. -Uninstall removes the programs and keeps %ProgramData%\Ragon (models included) and says so.
@@ -78,6 +79,14 @@ $Bytes[$Bytes.Length - 1] = $Bytes[$Bytes.Length - 1] -bxor 1
 [IO.File]::WriteAllBytes((Join-Path $Tampered $Sidecars), $Bytes)
 $R = Install-Drill @("-Source", $Tampered, "-Version", $V)
 Step "a sidecar archive changed after signing is refused" ($R.Text -match "$([regex]::Escape($Sidecars)) does not match its checksum in SHA256SUMS")
+Step "and nothing was installed" (-not (Test-Path (Join-Path $Root "current")))
+
+# 1b. The archive the signed sums list is not in the folder: refused before the host is changed.
+$Missing = Join-Path $Work "missing"
+Copy-Item -Recurse -Path $Release -Destination $Missing
+Remove-Item -Force -LiteralPath (Join-Path $Missing $Sidecars)
+$R = Install-Drill @("-Source", $Missing, "-Version", $V)
+Step "a folder without the signed sidecar archive is refused" ($R.Text -match "SHA256SUMS lists $([regex]::Escape($Sidecars)), but .* does not hold it")
 Step "and nothing was installed" (-not (Test-Path (Join-Path $Root "current")))
 
 # 2. The offline install.

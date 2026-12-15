@@ -28,7 +28,9 @@ def test_the_node_unpacks_the_archive_with_ragon_sidecars_from_its_own_copy() ->
     rechecked = body.index("the sidecar archive changed after it was checked")
     staged = body.index('@("sidecars", "stage", "--archive", $Zip')
     assert copied < rechecked < staged
-    assert '"rollback-models"' in body and '"commit-models"' in body
+    assert '"rollback-models"' in body
+    # The replaced models are kept here: Install-RagonNode drops them once the node is healthy.
+    assert '"commit-models"' not in body
     assert '"sidecars"' in (ROOT / "ragon-rs" / "src" / "lib.rs").read_text(encoding="utf-8")
 
 
@@ -40,8 +42,39 @@ def test_an_offline_install_takes_the_same_checks_and_needs_a_signed_release() -
     assert "an offline install needs the release's signed checksums" in INSTALL
 
 
-def test_the_uninstall_fallback_also_removes_the_sidecars_firewall_rules() -> None:
-    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
-    body = body[: body.index("\n}\n")]
-    assert '"Ragon-Node-$NodeServiceName-SC-*"' in body
-    assert "were kept; -RemoveData removes them too" in INSTALL
+def install_node_body() -> str:
+    body = INSTALL[INSTALL.index("function Install-RagonNode") :]
+    return body[: body.index("\n}\n")]
+
+
+def test_the_replaced_models_are_dropped_only_after_the_engine_and_every_sidecar_are_healthy() -> None:
+    body = install_node_body()
+    applied = body.index("Invoke-NodeSidecars $Paths $Tools $Expect")
+    service = body.index('"server", "install", "--name", $NodeServiceName')
+    started = body.index('@("start", $NodeServiceName)')
+    engine = body.index('@("server", "status", "--name", $NodeServiceName')
+    sidecars = body.index('@("sidecars", "health", "--state-dir", $Paths.NodeState, "--ragon", $Tools.Ragon, "--bin", $Paths.Bin')
+    commit = body.index('@("sidecars", "commit-models", "--models", $Paths.Models)')
+    assert applied < service < started < engine < sidecars < commit
+    assert "if ($Healthy -and $ModelsPending)" in body[sidecars - 400 : commit]
+
+
+def test_a_failed_install_puts_the_replaced_models_back_before_its_clean_up() -> None:
+    body = install_node_body()
+    caught = body.index("} catch {", body.index("return $Healthy"))
+    rollback = body.index('@("sidecars", "rollback-models", "--models", $Paths.Models)', caught)
+    cleanup = body.index("Uninstall-RagonNode $Paths", caught)
+    assert caught < rollback < cleanup
+    assert "if ($ModelsPending)" in body[caught:rollback]
+
+
+def test_a_sidecar_archive_the_signed_sums_list_must_be_there_before_anything_is_placed() -> None:
+    listed = INSTALL.index("if ($Signed.ContainsKey($SidecarName) -and -not $Assets.ContainsKey($SidecarName))")
+    refused = INSTALL.index('Fail "SHA256SUMS lists $SidecarName, but $Where; nothing was installed."', listed)
+    assert refused < INSTALL.index("# -- install ----")
+    assert '"$Source does not hold it"' in INSTALL[listed:refused]
+
+
+def test_the_firewall_rules_stay_with_the_supervisor() -> None:
+    # Interface I1: firewall code is rel11-w-shared's; the uninstall fallback names only its two rules.
+    assert "-SC-" not in INSTALL

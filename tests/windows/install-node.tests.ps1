@@ -387,7 +387,10 @@ try {
     Check "a node with the sidecar archive installs" (Install-RagonNode $PS2 "v0.9.11" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 $WithSidecars) $true
     $Lines = @(Read-Log | Where-Object { $_ -like "ragon sidecars*" })
     $Inside = Join-Path $PS2.Root "sidecars.zip"
-    Check "ragon sidecars stages it from the program folder into current and the model store, then applies and commits the models" ($Lines -join "|") ("ragon sidecars stage --archive $Inside --tree $($PS2.Current) --models $($PS2.Models) |ragon sidecars apply-models --models $($PS2.Models) |ragon sidecars commit-models --models $($PS2.Models) ")
+    Check "ragon sidecars stages it from the program folder into current and the model store and applies the models" ($Lines[0..1] -join "|") ("ragon sidecars stage --archive $Inside --tree $($PS2.Current) --models $($PS2.Models) |ragon sidecars apply-models --models $($PS2.Models) ")
+    Check "then every sidecar the archive described must answer, on demand ones one after the other" ($Lines[2] -like "ragon sidecars health --state-dir $($PS2.NodeState) --ragon * --bin $($PS2.Bin) --since-s *") $true
+    Check "and only then are the models it replaced dropped" $Lines[3] "ragon sidecars commit-models --models $($PS2.Models) "
+    Check "after the engine answered" (((Read-Log) -join "|").IndexOf("ragon server status") -lt ((Read-Log) -join "|").IndexOf("ragon sidecars health")) $true
     Check "the copy in the program folder is removed" (Test-Path $Inside) $false
     $Order = (Read-Log) -join "|"
     Check "the stage comes before the service is made" (($Order.IndexOf("ragon sidecars stage") -ge 0) -and ($Order.IndexOf("ragon sidecars stage") -lt $Order.IndexOf("ragon server install --name"))) $true
@@ -404,6 +407,29 @@ try {
     Throws "models that cannot be put in place fail the install" { Install-RagonNode $PS4 "v0.9.11" $Binaries $Zip $ToolsApplyFails $Hooks @() @() "" 8000 1 $WithSidecars } "failed \(4\)"
     Check "and the models are put back first" (@(Read-Log | Where-Object { $_ -like "ragon sidecars rollback-models*" }).Count) 1
     Check "and the program folder is gone" (Test-Path $PS4.Root) $false
+    # Review rv2: a sidecar that never answers leaves the node unhealthy and the old models in .rollback.
+    $HealthFails = Join-Path $Temp "ragon-health-fails.cmd"
+    Set-Content -Path $HealthFails -Encoding ASCII -Value @("@echo off", "echo ragon %* >> `"%RAGON_FAKE_LOG%`"", "if `"%1`"==`"sidecars`" if `"%2`"==`"health`" exit /b 3", "exit /b 0")
+    $ToolsHealthFails = $Tools.Clone(); $ToolsHealthFails.Ragon = $HealthFails
+    $PS5 = New-Prefix "sidecars-unhealthy"
+    Reset-Log
+    Check "a sidecar that does not answer makes the install unhealthy" (Install-RagonNode $PS5 "v0.9.11" $Binaries $Zip $ToolsHealthFails $Hooks @() @() "" 8000 5 $WithSidecars) $false
+    Check "and the replaced models are neither dropped nor put back" (@(Read-Log | Where-Object { $_ -like "ragon sidecars commit-models*" -or $_ -like "ragon sidecars rollback-models*" }).Count) 0
+    Uninstall-RagonNode $PS5 $Tools $Hooks "" $true | Out-Null
+    # Review rv2: a step after the models were applied fails: they go back before the clean-up.
+    $ServiceFails = Join-Path $Temp "ragon-service-fails.cmd"
+    Set-Content -Path $ServiceFails -Encoding ASCII -Value @("@echo off", "echo ragon %* >> `"%RAGON_FAKE_LOG%`"", "if `"%1`"==`"server`" if `"%2`"==`"install`" exit /b 5", "exit /b 0")
+    $ToolsServiceFails = $Tools.Clone(); $ToolsServiceFails.Ragon = $ServiceFails
+    $PS6 = New-Prefix "sidecars-late"
+    Reset-Log
+    Throws "a service that cannot be made fails the install after the models were applied" { Install-RagonNode $PS6 "v0.9.11" $Binaries $Zip $ToolsServiceFails $Hooks @() @() "" 8000 1 $WithSidecars } "failed \(5\)"
+    $After = @(Read-Log)
+    $Back = [array]::FindIndex([string[]]$After, [Predicate[string]]{ param($l) $l -like "ragon sidecars rollback-models*" })
+    $Clean = [array]::FindIndex([string[]]$After, [Predicate[string]]{ param($l) $l -like "ragon server uninstall*" -or $l -like "sc stop*" -or $l -like "sc delete*" })
+    Check "and the replaced models are put back" ($Back -ge 0) $true
+    Check "before the clean-up" (($Clean -lt 0) -or ($Back -lt $Clean)) $true
+    Check "and none are dropped" (@($After | Where-Object { $_ -like "ragon sidecars commit-models*" }).Count) 0
+    Check "and the program folder is gone" (Test-Path $PS6.Root) $false
     Reset-Log
 
     # --- removing a tree does not follow a junction out of it ---
