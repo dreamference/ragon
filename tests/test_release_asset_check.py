@@ -212,13 +212,27 @@ def test_a_weekly_beta_is_accepted_in_its_pep440_and_deb_spellings(check):
 def test_without_windows_skips_only_the_windows_assets(check, tmp_path, capsys):
     previous = [
         "a-0.9.2.whl",
+        "install.sh",
+        "install.ps1",
+        "fit.ps1",
         "ragon-x86_64-pc-windows-msvc.gz",
         "Ragon-Setup-0.9.2-x64.exe",
-        "install.ps1",
     ]
     args = [*_setup(tmp_path, previous, ["a-0.9.3.whl"]), "--without-windows"]
     assert check.main(args) == 1
-    assert "install.ps1" in capsys.readouterr().out
-    (tmp_path / "art" / "install.ps1").write_text("x")
+    out = capsys.readouterr().out
+    assert "install.sh" in out and "4 Windows assets" in out and "ps1" not in out
+    (tmp_path / "art" / "install.sh").write_text("x")
     assert check.main(args) == 0
+    # Without the flag the Windows assets are expected again.
     assert check.main(args[:-1]) == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["install.ps1", "fit.ps1", "Ragon-Setup-0.9.3-x64.exe", "ragon-x86_64-pc-windows-msvc.gz"],
+)
+def test_without_windows_fails_on_a_windows_file_in_the_new_release(check, tmp_path, capsys, name):
+    args = [*_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl", name]), "--without-windows"]
+    assert check.main(args) == 1
+    assert f"Windows files in a release built without Windows: {name}" in capsys.readouterr().out

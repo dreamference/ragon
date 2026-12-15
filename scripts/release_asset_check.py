@@ -10,7 +10,8 @@ Usage: release_asset_check.py --version 0.9.3 --previous-version 0.9.2 \\
            --previous-assets previous.txt --files artifacts [--allow-fewer] [--without-windows]
 
 ``--without-windows`` is for a release built without the Windows client (the weekly Linux and Mac
-pre-release, 0.9.11-beta.N): the previous release's Windows assets are not expected, the rest are.
+pre-release, 0.9.11-beta.N): the previous release's Windows assets are not expected, the rest are,
+and a Windows file among the new release's files fails the check.
 
 ``--previous-assets`` is a file with one asset name per line; ``--files`` is the directory the
 release's files were downloaded to (searched recursively) and ``--extra`` names more files
@@ -27,9 +28,9 @@ from pathlib import Path
 _PRE_RELEASE = re.compile(r"-(rc|beta)\.(\d+)$")
 _PEP440_LABEL = {"rc": "rc", "beta": "b"}
 
-# The assets only the Windows build makes: the pc-windows-msvc binaries, the installers and the
-# Windows node engine (install.ps1 comes with the Python distribution and is always expected).
-_WINDOWS_ASSET = re.compile(r"pc-windows-msvc|-windows-|\.exe$|\.msi$")
+# Windows files: the pc-windows-msvc binaries, the installers, the Windows node engine and the
+# PowerShell scripts (install.ps1, fit.ps1).
+_WINDOWS_ASSET = re.compile(r"pc-windows-msvc|-windows-|\.exe$|\.msi$|\.ps1$")
 
 
 def _pep440(version: str) -> str:
@@ -119,6 +120,14 @@ def main(argv: list[str] | None = None) -> int:
         [n.strip() for n in previous], names, args.previous_version, args.version
     )
     missing = sorted(set(missing) | {r for r in args.require if r not in names})
+    if args.without_windows:
+        windows = sorted(n for n in names if is_windows_asset(n))
+        if windows:
+            sys.stdout.write(
+                f"::error::Windows files in a release built without Windows: {', '.join(windows)}. "
+                "Nothing was published.\n"
+            )
+            return 1
     if not missing:
         print(
             f"All {len([n for n in previous if n.strip()])} asset names of the previous release are present."
