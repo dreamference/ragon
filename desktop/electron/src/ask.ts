@@ -175,15 +175,24 @@ export class MessagePrompts implements PromptSource {
 }
 
 /**
- * Whether the requirements files (the user's `<codexHome>/requirements.toml`, then the system's
- * `/etc/codex/requirements.toml` off Windows) leave `in_app_local_automation` enabled. A missing or
- * unreadable file leaves the default, on.
+ * The requirements files that can turn `in_app_local_automation` off: the user's
+ * `<codexHome>/requirements.toml`, then the machine's (`/etc/codex/requirements.toml`, or on Windows
+ * `%ProgramData%\\OpenAI\\Codex\\requirements.toml`, where an administrator's file lives).
  */
-export function automationsEnabledByRequirements(codexHome: string): boolean {
-  const candidates = [
-    ...(codexHome ? [path.join(codexHome, "requirements.toml")] : []),
-    ...(process.platform !== "win32" ? ["/etc/codex/requirements.toml"] : []),
-  ];
+export function requirementsFiles(codexHome: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
+  const machine =
+    platform === "win32"
+      ? (process.platform === "win32" ? path.win32 : path.posix).join(env.ProgramData || "C:\\ProgramData", "OpenAI", "Codex", "requirements.toml")
+      : "/etc/codex/requirements.toml";
+  return [...(codexHome ? [path.join(codexHome, "requirements.toml")] : []), machine];
+}
+
+/**
+ * Whether the requirements files (`requirementsFiles`) leave `in_app_local_automation` enabled. A
+ * missing or unreadable file leaves the default, on.
+ */
+export function automationsEnabledByRequirements(codexHome: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
+  const candidates = requirementsFiles(codexHome, platform, env);
   for (const file of candidates) {
     try {
       const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
