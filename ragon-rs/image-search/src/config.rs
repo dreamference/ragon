@@ -40,6 +40,7 @@ pub struct Config {
     pub siglip_model_dir: Option<PathBuf>,
     pub vision_url: String,
     pub vision_model: String,
+    pub engine_status_file: Option<PathBuf>,
     pub secret: String,
 }
 
@@ -160,6 +161,7 @@ impl Config {
             siglip_model_dir,
             vision_url: non_empty(env, VISION_URL_ENV).unwrap_or_default(),
             vision_model: non_empty(env, VISION_MODEL_ENV).unwrap_or_default(),
+            engine_status_file: non_empty(env, "RAGON_ENGINE_STATUS_FILE").map(PathBuf::from),
             secret,
         })
     }
