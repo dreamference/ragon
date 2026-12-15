@@ -148,6 +148,14 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
+      # Web search conformance (SC11): the native search service, built and started on loopback,
+      # against the recorded cases; a notice and the stand-in only while ragon-rs/websearch is absent.
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - name: Search conformance against the native service
+        continue-on-error: true
+        timeout-minutes: 30
+        shell: bash
+        run: .github/scripts/search_conformance.sh "$RUNNER_TEMP/qa-venv/Scripts/python"
 
   # The desktop app's unit tests and typecheck, as windows.yml's desktop job runs them, here on the
   # box. Its end-to-end suite needs a display session (DISPLAY, a desktop to open windows on) and
