@@ -12,8 +12,13 @@ pub fn engines() -> Vec<Box<dyn Engine>> {
 // The API endpoints normally return JSON. A challenge can be HTML with status 200 or 202.
 async fn response(ctx: &EngineCtx, request: RequestBuilder) -> Result<Vec<u8>, EngineError> {
     let bytes = ctx.send(request).await?;
+    check_challenge(&bytes)?;
+    Ok(bytes)
+}
+
+fn check_challenge(bytes: &[u8]) -> Result<(), EngineError> {
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<') {
-        let html = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+        let html = String::from_utf8_lossy(bytes).to_ascii_lowercase();
         if [
             "id=\"challenge-form\"",
             "<title>access denied",
@@ -28,7 +33,7 @@ async fn response(ctx: &EngineCtx, request: RequestBuilder) -> Result<Vec<u8>, E
             return Err(EngineError::Refused { retry_after: None });
         }
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, EngineError> {
@@ -55,4 +60,21 @@ fn web_url(value: &str) -> Option<reqwest::Url> {
         && url.username().is_empty()
         && url.password().is_none())
     .then_some(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn challenge_body_suspends_engine() {
+        let body = include_bytes!("../../../tests/fixtures/duckduckgo-web/challenge.html");
+        assert_eq!(
+            check_challenge(body),
+            Err(EngineError::Refused { retry_after: None })
+        );
+        assert_eq!(
+            check_challenge(br#"{"title":"What is a CAPTCHA?"}"#),
+            Ok(())
+        );
+    }
 }
