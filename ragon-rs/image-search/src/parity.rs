@@ -1,0 +1,86 @@
+//! The Q26 bar for image search (W5): on a fixed set, the native embedder's top 10 of each query's
+//! candidates overlaps the Linux sidecar's top 10 by at least 90 %. The fixed set and the
+//! reference ranking are recorded by `parity/record_reference.py` (the Linux embedder's model through
+//! transformers, ranked by cosine as the funnel ranks) into a folder with `manifest.json`; this module
+//! ranks the same thumbnails with [`crate::onnx::OnnxEmbedder`] and measures the overlap.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::onnx::OnnxEmbedder;
+use crate::upstream::Embedder;
+
+pub const TOP: usize = 10;
+pub const BAR: f64 = 0.90;
+
+/// One query's overlap: shared indices of the two top lists over the reference list's length.
+pub fn overlap(reference: &[usize], native: &[usize]) -> f64 {
+    if reference.is_empty() {
+        return 1.0;
+    }
+    let shared = reference.iter().filter(|i| native.contains(i)).count();
+    shared as f64 / reference.len() as f64
+}
+
+/// The top `n` indices by score, best first (ties keep the earlier index, as Python's sort does).
+pub fn top(scores: &[f32], n: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+    order.truncate(n);
+    order
+}
+
+/// Ranks every query of the set; returns (query, overlap) and the mean overlap.
+pub fn measure(dir: &Path, embedder: &OnnxEmbedder) -> Result<(Vec<(String, f64)>, f64), String> {
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let mut rows = Vec::new();
+    for entry in manifest["queries"].as_array().ok_or("manifest without queries")? {
+        let query = entry["query"].as_str().unwrap_or_default().to_string();
+        let Some(reference) = entry["reference_top10"].as_array() else { continue };
+        let reference: Vec<usize> = reference.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
+        let thumbs: Vec<Vec<u8>> = entry["thumbnails"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|name| std::fs::read(dir.join(name)).unwrap_or_default())
+            .collect();
+        let scores = embedder.score(&query, &thumbs)?;
+        rows.push((query, overlap(&reference, &top(&scores, reference.len().min(TOP)))));
+    }
+    if rows.is_empty() {
+        return Err("no ranked queries in the manifest".into());
+    }
+    let mean = rows.iter().map(|(_, o)| o).sum::<f64>() / rows.len() as f64;
+    Ok((rows, mean))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlap_and_top() {
+        assert_eq!(overlap(&[1, 2, 3, 4], &[4, 3, 9, 8]), 0.5);
+        assert_eq!(top(&[0.1, 0.9, 0.5, 0.9], 3), vec![1, 3, 2]);
+    }
+
+    /// The bar itself, with the model (`RAGON_SIGLIP_TEST_MODEL_DIR`) and the recorded set
+    /// (`RAGON_IMAGE_PARITY_DIR`); `RAGON_IMAGE_PARITY_GPU=1` measures DirectML instead of the CPU.
+    #[test]
+    fn the_native_top_10_overlaps_the_linux_one_by_90_percent() {
+        let (Ok(model), Ok(set)) = (std::env::var("RAGON_SIGLIP_TEST_MODEL_DIR"), std::env::var("RAGON_IMAGE_PARITY_DIR")) else {
+            return;
+        };
+        let gpu = std::env::var("RAGON_IMAGE_PARITY_GPU").is_ok_and(|v| v == "1");
+        let embedder = OnnxEmbedder::load(Path::new(&model), gpu).unwrap();
+        let (rows, mean) = measure(Path::new(&set), &embedder).unwrap();
+        for (query, o) in &rows {
+            eprintln!("parity {:?} {query}: {:.0} %", embedder.device, o * 100.0);
+        }
+        eprintln!("parity {:?} mean: {:.1} % over {} queries", embedder.device, mean * 100.0, rows.len());
+        assert!(mean >= BAR, "mean top-10 overlap {:.1} % is under the 90 % bar", mean * 100.0);
+    }
+}
