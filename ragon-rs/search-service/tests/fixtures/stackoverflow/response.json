@@ -1,0 +1,15 @@
+{
+  "items": [
+    {
+      "link": "https://stackoverflow.com/questions/517923/what-is-the-best-way-to-remove-accents-normalize-in-a-python-unicode-string",
+      "title": "What is the best way to remove accents (normalize) in a Python unicode string?",
+      "tags": [
+        "python",
+        "python-3.x",
+        "unicode",
+        "python-2.x",
+        "diacritics"
+      ]
+    }
+  ]
+}
