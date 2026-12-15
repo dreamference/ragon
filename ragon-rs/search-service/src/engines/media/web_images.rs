@@ -1,15 +1,15 @@
 //! Web search image tabs: DuckDuckGo Images and Startpage Images.
 //!
-//! Single-request adapters with strict challenge detection (`EngineError::Refused`):
-//! neither token scraping nor anti-bot PoW solving is ever performed (Q61).
+//! Both endpoints returned interactive anti-bot challenges on the single clean-room
+//! capture (`duckduckgo.com/i.js` HTTP 202 JSON challenge; `startpage.com/sp/search`
+//! HTTP 200 Anubis HTML challenge). Per Q61 and I4, no challenge solving or post-refusal
+//! retry is performed: these adapters classify recorded challenges as [`EngineError::Refused`]
+//! so `core::gate` suspends the engine, and explicitly defer positive result parsing until
+//! an authorized clean-node HTTP 200 recording is captured (Dec 16 measurement, I4).
 
-use super::{
-    clean_html_text, decode_json, decode_utf8, http_url, language_code, send_checked,
-    unescape_entities,
-};
+use super::{check_not_challenged, language_code, send_checked};
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::RequestBuilder;
-use serde::Deserialize;
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
     vec![Box::new(DuckDuckGoImages), Box::new(StartpageImages)]
@@ -33,7 +33,7 @@ impl Engine for DuckDuckGoImages {
         let Some(req) = Self::request(q, ctx) else {
             return Ok(Vec::new());
         };
-        Self::parse(&send_checked(ctx, req).await?)
+        Self::classify_or_defer(&send_checked(ctx, req).await?)
     }
 }
 
@@ -62,56 +62,12 @@ impl DuckDuckGoImages {
         Some(req)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
-        let payload: DdgImagesResponse = decode_json(bytes, "duckduckgo images")?;
-        let mut out = Vec::with_capacity(payload.results.len());
-        for row in payload.results {
-            let Some(img_src) = row.image.as_deref().and_then(http_url) else {
-                continue;
-            };
-            let url = row
-                .url
-                .as_deref()
-                .and_then(http_url)
-                .unwrap_or_else(|| img_src.clone());
-            let thumbnail = row
-                .thumbnail
-                .as_deref()
-                .and_then(http_url)
-                .or_else(|| Some(img_src.clone()));
-            let title = clean_html_text(row.title.as_deref().unwrap_or(""), 200);
-            if title.is_empty() {
-                continue;
-            }
-            let content = clean_html_text(row.source.as_deref().unwrap_or(""), 200);
-            let mut item = RawResult::new(
-                url,
-                title,
-                content,
-                "duckduckgo images",
-                Category::Images,
-            );
-            item.img_src = Some(img_src);
-            item.thumbnail = thumbnail;
-            out.push(item);
-        }
-        Ok(out)
+    fn classify_or_defer(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        check_not_challenged(bytes)?;
+        Err(EngineError::Parse(
+            "duckduckgo images: positive parser deferred pending recorded HTTP 200 fixture".into(),
+        ))
     }
-}
-
-#[derive(Deserialize)]
-struct DdgImagesResponse {
-    #[serde(default)]
-    results: Vec<DdgImageItem>,
-}
-
-#[derive(Deserialize)]
-struct DdgImageItem {
-    title: Option<String>,
-    image: Option<String>,
-    thumbnail: Option<String>,
-    url: Option<String>,
-    source: Option<String>,
 }
 
 #[async_trait]
@@ -129,7 +85,7 @@ impl Engine for StartpageImages {
         let Some(req) = Self::request(q, ctx) else {
             return Ok(Vec::new());
         };
-        Self::parse(&send_checked(ctx, req).await?)
+        Self::classify_or_defer(&send_checked(ctx, req).await?)
     }
 }
 
@@ -160,78 +116,12 @@ impl StartpageImages {
         Some(req)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
-        let html = decode_utf8(bytes, "startpage images")?;
-        let mut out = Vec::new();
-        let marker = "data-img-metadata=";
-        let mut cursor = html.as_str();
-        while let Some(idx) = cursor.find(marker) {
-            let after = &cursor[idx + marker.len()..];
-            let Some(&quote_byte) = after.as_bytes().first() else {
-                break;
-            };
-            if !matches!(quote_byte, b'"' | b'\'') {
-                cursor = after;
-                continue;
-            }
-            let quote = quote_byte as char;
-            let body = &after[1..];
-            let Some(end) = body.find(quote) else {
-                break;
-            };
-            let raw_json = unescape_entities(&body[..end]);
-            cursor = &body[end + 1..];
-
-            let Ok(card) = serde_json::from_str::<StartpageImageCard>(&raw_json) else {
-                continue;
-            };
-            let Some(img_src) = card.image_url.as_deref().and_then(http_url) else {
-                continue;
-            };
-            let url = card
-                .page_url
-                .as_deref()
-                .or(card.click_url.as_deref())
-                .and_then(http_url)
-                .unwrap_or_else(|| img_src.clone());
-            let thumbnail = card
-                .thumbnail_url
-                .as_deref()
-                .and_then(http_url)
-                .or_else(|| Some(img_src.clone()));
-            let title = clean_html_text(card.title.as_deref().unwrap_or(""), 200);
-            if title.is_empty() {
-                continue;
-            }
-            let content = clean_html_text(card.display_url.as_deref().unwrap_or(""), 200);
-            let mut item = RawResult::new(
-                url,
-                title,
-                content,
-                "startpage images",
-                Category::Images,
-            );
-            item.img_src = Some(img_src);
-            item.thumbnail = thumbnail;
-            out.push(item);
-        }
-        Ok(out)
+    fn classify_or_defer(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        check_not_challenged(bytes)?;
+        Err(EngineError::Parse(
+            "startpage images: positive parser deferred pending recorded HTTP 200 fixture".into(),
+        ))
     }
-}
-
-#[derive(Deserialize)]
-struct StartpageImageCard {
-    title: Option<String>,
-    #[serde(rename = "pageUrl")]
-    page_url: Option<String>,
-    #[serde(rename = "clickUrl")]
-    click_url: Option<String>,
-    #[serde(rename = "imageUrl")]
-    image_url: Option<String>,
-    #[serde(rename = "thumbnailUrl")]
-    thumbnail_url: Option<String>,
-    #[serde(rename = "displayUrl")]
-    display_url: Option<String>,
 }
 
 #[cfg(test)]
@@ -244,10 +134,6 @@ mod tests {
     const SP_CHALLENGE: &[u8] =
         include_bytes!("../../../tests/fixtures/startpage-images/challenge.html");
 
-    // Public response-schema samples (live non-challenged wire captures scheduled on Dec 16 clean node, I4).
-    const DDG_SCHEMA_SAMPLE: &[u8] = br#"{"query":"saturn","results":[{"title":"Saturn Fact Sheet","image":"https://nssdc.gsfc.nasa.gov/planetary/image/saturn.jpg","thumbnail":"https://tse1.mm.bing.net/th?id=OIP.SaturnFactSheet","url":"https://nssdc.gsfc.nasa.gov/planetary/factsheet/saturnfact.html","source":"NASA GSFC"}]}"#;
-    const SP_SCHEMA_SAMPLE: &[u8] = r#"<!DOCTYPE html><html lang="en"><body><div class="image-container" data-img-metadata='{"title":"Saturn Cassini Portrait &amp; 土星観測","pageUrl":"https://solarsystem.nasa.gov/planets/saturn/overview/","imageUrl":"https://solarsystem.nasa.gov/system/resources/detail_files/saturn.jpg","thumbnailUrl":"https://www.startpage.com/av/proxy-image?piurl=saturn_thumb.jpg","displayUrl":"solarsystem.nasa.gov"}'></div></body></html>"#.as_bytes();
-
     fn query(q: &str, pageno: u32) -> Query {
         Query {
             q: q.to_string(),
@@ -259,21 +145,15 @@ mod tests {
     }
 
     #[test]
-    fn ddg_images_refuses_recorded_202_json_challenge_and_parses_results() {
+    fn ddg_images_refuses_recorded_202_json_challenge_and_defers_unrecorded_positive_parse() {
         assert_eq!(
-            DuckDuckGoImages::parse(DDG_CHALLENGE),
+            DuckDuckGoImages::classify_or_defer(DDG_CHALLENGE),
             Err(EngineError::Refused { retry_after: None })
         );
-
-        let hits = DuckDuckGoImages::parse(DDG_SCHEMA_SAMPLE).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].engine, "duckduckgo images");
-        assert_eq!(hits[0].title, "Saturn Fact Sheet");
-        assert_eq!(
-            hits[0].img_src.as_deref(),
-            Some("https://nssdc.gsfc.nasa.gov/planetary/image/saturn.jpg")
-        );
-        assert_eq!(hits[0].content, "NASA GSFC");
+        match DuckDuckGoImages::classify_or_defer(br#"{"results":[]}"#) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
+            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
+        }
 
         let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         let req = DuckDuckGoImages::request(&query("saturn", 2), &ctx)
@@ -286,24 +166,15 @@ mod tests {
     }
 
     #[test]
-    fn startpage_images_refuses_recorded_anubis_challenge_and_parses_cards() {
+    fn startpage_images_refuses_recorded_anubis_challenge_and_defers_unrecorded_positive_parse() {
         assert_eq!(
-            StartpageImages::parse(SP_CHALLENGE),
+            StartpageImages::classify_or_defer(SP_CHALLENGE),
             Err(EngineError::Refused { retry_after: None })
         );
-
-        let hits = StartpageImages::parse(SP_SCHEMA_SAMPLE).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].engine, "startpage images");
-        assert_eq!(hits[0].title, "Saturn Cassini Portrait & 土星観測");
-        assert_eq!(
-            hits[0].url,
-            "https://solarsystem.nasa.gov/planets/saturn/overview/"
-        );
-        assert_eq!(
-            hits[0].img_src.as_deref(),
-            Some("https://solarsystem.nasa.gov/system/resources/detail_files/saturn.jpg")
-        );
+        match StartpageImages::classify_or_defer(b"<html><body>results</body></html>") {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
+            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
+        }
 
         let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         let req = StartpageImages::request(&query("saturn", 3), &ctx)
@@ -315,5 +186,124 @@ mod tests {
         assert!(qs.contains("language=de"));
         assert!(qs.contains("with_date=d"));
         assert!(qs.contains("page=3"));
+    }
+}
+
+#[allow(unexpected_cfgs)]
+#[cfg(all(test, engine_media))]
+mod integrated_refusal_replay_tests {
+    use super::*;
+    use crate::core::router;
+    use axum::{http::StatusCode, response::Html, routing::get};
+    use serde_json::{Value, json};
+    use std::{
+        collections::BTreeMap,
+        net::Ipv4Addr,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    struct RecordedWebChallenge {
+        id: &'static str,
+        endpoint: String,
+    }
+
+    #[async_trait]
+    impl Engine for RecordedWebChallenge {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn categories(&self) -> &'static [Category] {
+            &[Category::Images]
+        }
+        fn needs_key(&self) -> bool {
+            false
+        }
+        async fn search(&self, _: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+            send_checked(ctx, ctx.get(&self.endpoint)).await?;
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn recorded_ddg_and_startpage_challenges_suspend_engines_in_core_gate() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ddg_calls = Arc::new(AtomicUsize::new(0));
+        let sp_calls = Arc::new(AtomicUsize::new(0));
+        let ddg_obs = ddg_calls.clone();
+        let sp_obs = sp_calls.clone();
+
+        let app = router(
+            vec![
+                Box::new(RecordedWebChallenge {
+                    id: "duckduckgo images",
+                    endpoint: format!("http://{addr}/ddg"),
+                }),
+                Box::new(RecordedWebChallenge {
+                    id: "startpage images",
+                    endpoint: format!("http://{addr}/sp"),
+                }),
+            ],
+            EngineCtx::new(BTreeMap::new()).unwrap(),
+        )
+        .unwrap()
+        .route(
+            "/ddg",
+            get(move || async move {
+                ddg_obs.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::ACCEPTED,
+                    include_str!("../../../tests/fixtures/duckduckgo-images/challenge.json"),
+                )
+            }),
+        )
+        .route(
+            "/sp",
+            get(move || async move {
+                sp_obs.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::OK,
+                    Html(include_str!(
+                        "../../../tests/fixtures/startpage-images/challenge.html"
+                    )),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        for term in ["saturn", "neptune"] {
+            let reply: Value = client
+                .get(format!("http://{addr}/search"))
+                .query(&[
+                    ("q", term),
+                    ("categories", "images"),
+                    ("engines", "duckduckgo images,startpage images"),
+                    ("format", "json"),
+                ])
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                reply["unresponsive_engines"],
+                json!([
+                    ["duckduckgo images", "Suspended: access denied"],
+                    ["startpage images", "Suspended: access denied"]
+                ])
+            );
+            assert_eq!(ddg_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(sp_calls.load(Ordering::SeqCst), 1);
+        }
+        server.abort();
     }
 }
