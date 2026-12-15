@@ -194,7 +194,7 @@ pub fn take(forgejo: &Forgejo, git: &Path, node_id: &str) -> Result<PathBuf, Str
             .map_err(|e| e.to_string())?;
         let mut secrets = serde_json::Map::new();
         for key in SECRET_FILES.iter().chain([&DENYLIST_KEY]) {
-            if let Some(value) = read_secret(paths, key) {
+            if let Some(value) = read_secret(paths, key)? {
                 secrets.insert((*key).to_string(), Value::String(value));
             }
         }
@@ -347,7 +347,7 @@ pub fn unpack(set: &Path, target: &Path) -> Result<Value, String> {
             .into_iter()
             .find(|p| p.is_file())
             .ok_or("the dump holds no app.ini, so the database's sealing keys would be lost")?;
-        let held = crate::app_ini::read_secrets(&ini);
+        let held = crate::app_ini::read_secrets(&ini).map_err(|e| format!("the dump's app.ini: {e}"))?;
         let missing: Vec<String> = crate::app_ini::SECRET_KEYS
             .iter()
             .map(|(section, key)| format!("{section}.{key}"))
@@ -408,7 +408,7 @@ pub fn install(set: &Path, forgejo: &Forgejo, host: &str, run_user: &str) -> Res
         None
     };
     fs::rename(&building, &data).map_err(|e| e.to_string())?;
-    let text = fs::read_to_string(set.join("secrets.json")).unwrap_or_default();
+    let text = fs::read_to_string(set.join("secrets.json")).map_err(|e| format!("the set's secrets: {e}"))?;
     if let Ok(Value::Object(secrets)) = serde_json::from_str::<Value>(&text) {
         for key in SECRET_FILES.iter().chain([&DENYLIST_KEY]) {
             if let Some(value) = secrets.get(*key).and_then(Value::as_str).filter(|v| !v.is_empty()) {
@@ -616,7 +616,7 @@ mod tests {
         let (db, repos, dumps, refs) = with_good_set(dir.path());
         let restored = dir.path().join("restored");
         unpack(&dumps.join(OLD), &restored).unwrap();
-        let keys = crate::app_ini::read_secrets(&restored.join(APP_INI_RELATIVE));
+        let keys = crate::app_ini::read_secrets(&restored.join(APP_INI_RELATIVE)).unwrap();
         assert_eq!(keys["security.SECRET_KEY"], "sk-1", "the good set restores the sealing key");
         let produced = dir.path().join("new.tar.gz");
         for ini in [None, Some("[security]\nSECRET_KEY = sk-1\n")] {

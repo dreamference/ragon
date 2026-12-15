@@ -200,7 +200,13 @@ pub fn patterns(scope: &str, denylist: Option<&str>) -> Vec<String> {
 
 /// Writes each scope's pattern file; an empty list gets a pattern that never matches.
 pub fn write_patterns(paths: &Paths) -> std::io::Result<()> {
-    let denylist = std::fs::read_to_string(paths.secrets().join(DENYLIST_SECRET)).ok();
+    // An absent denylist is no denylist; one that is there but does not read is an error, never an
+    // empty list (the hook would then let every push through).
+    let denylist = match std::fs::read_to_string(paths.secrets().join(DENYLIST_SECRET)) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(std::io::Error::new(e.kind(), format!("the anonymity denylist does not read: {e}"))),
+    };
     for scope in [SCOPE_FULL, SCOPE_DENYLIST] {
         let mut lines = patterns(scope, denylist.as_deref());
         if lines.is_empty() {
@@ -256,10 +262,14 @@ pub fn install(repository: &Path, settings: &HookSettings, directory: &str) -> s
 /// Writes the pattern files and the hook into every listed repository; returns how many.
 pub fn install_all(paths: &Paths, repositories: &[Value]) -> std::io::Result<usize> {
     write_patterns(paths)?;
-    let config: Value = std::fs::read_to_string(paths.secrets().join(CONFIG_NAME))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
+    // As the denylist: absent is the defaults, present but unreadable or not JSON is an error.
+    let config: Value = match std::fs::read_to_string(paths.secrets().join(CONFIG_NAME)) {
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|e| std::io::Error::other(format!("{CONFIG_NAME} is not JSON: {e}")))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        Err(e) => return Err(std::io::Error::new(e.kind(), format!("{CONFIG_NAME} does not read: {e}"))),
+    };
     let directory = ini_path(&hook_dir(paths));
     let mut count = 0;
     for repository in repositories {
@@ -279,6 +289,19 @@ pub fn install_all(paths: &Paths, repositories: &[Value]) -> std::io::Result<usi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_denylist_or_config_that_does_not_read_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::settings::Paths::at(dir.path());
+        std::fs::create_dir_all(paths.secrets()).unwrap();
+        super::write_patterns(&paths).unwrap();
+        std::fs::write(paths.secrets().join(super::DENYLIST_SECRET), b"alice\n\xff\n").unwrap();
+        assert!(super::write_patterns(&paths).is_err(), "a denylist that is not text is not an empty one");
+        std::fs::write(paths.secrets().join(super::DENYLIST_SECRET), b"alice\n").unwrap();
+        std::fs::write(paths.secrets().join(super::CONFIG_NAME), b"{not json").unwrap();
+        assert!(super::install_all(&paths, &[]).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 

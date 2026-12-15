@@ -226,17 +226,31 @@ pub fn parse(text: &str) -> BTreeMap<String, String> {
     found
 }
 
-/// The secrets the current file holds.
-pub fn read_secrets(path: &Path) -> BTreeMap<String, String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return BTreeMap::new() };
+/// The secrets the current file holds; none when there is no file (a fresh install). A file that
+/// is there but does not read (permissions, bytes that are not UTF-8) is an error, never "no
+/// secrets": the caller would otherwise write fresh keys over the ones the database is sealed with.
+pub fn read_secrets(path: &Path) -> std::io::Result<BTreeMap<String, String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => {
+            return Err(std::io::Error::new(
+                e.kind(),
+                format!(
+                    "{} is there but does not read ({e}); its sealing keys are kept, nothing was written",
+                    path.display()
+                ),
+            ));
+        }
+    };
     let all = parse(&text);
-    SECRET_KEYS
+    Ok(SECRET_KEYS
         .iter()
         .filter_map(|(section, key)| {
             let name = format!("{section}.{key}");
             all.get(&name).filter(|v| !v.is_empty()).map(|v| (name, v.clone()))
         })
-        .collect()
+        .collect())
 }
 
 fn random(n: usize) -> String {
@@ -262,8 +276,9 @@ pub fn write(paths: &Paths, host: &str, role: &str, run_user: &str) -> std::io::
 }
 
 pub fn write_with(paths: &Paths, host: &str, role: &str, run_user: &str, ports: Ports) -> std::io::Result<()> {
+    let kept = read_secrets(&paths.app_ini())?;
     let mut secrets = new_secrets();
-    secrets.extend(read_secrets(&paths.app_ini()));
+    secrets.extend(kept);
     write_private(&paths.app_ini(), &render_with(paths, host, role, run_user, &secrets, ports))
 }
 
@@ -297,17 +312,31 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_does_not_read_is_not_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        write(&paths, "a", "record", "u").unwrap();
+        let mut bytes = std::fs::read(paths.app_ini()).unwrap();
+        bytes.extend(b"; caf\xe9\n");
+        std::fs::write(paths.app_ini(), &bytes).unwrap();
+        assert!(read_secrets(&paths.app_ini()).is_err());
+        assert!(write(&paths, "b", "record", "u").is_err());
+        assert_eq!(std::fs::read(paths.app_ini()).unwrap(), bytes, "the original bytes stay");
+        assert!(read_secrets(&dir.path().join("none.ini")).unwrap().is_empty(), "no file is a fresh install");
+    }
+
+    #[test]
     fn a_rewrite_keeps_the_secrets_and_new_ones_have_the_linux_lengths() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         write(&paths, "a", "record", "u").unwrap();
-        let first = read_secrets(&paths.app_ini());
+        let first = read_secrets(&paths.app_ini()).unwrap();
         assert_eq!(first.len(), 4);
         assert_eq!(first["security.SECRET_KEY"].len(), 64);
         assert_eq!(first["security.INTERNAL_TOKEN"].len(), 86);
         assert_eq!(first["oauth2.JWT_SECRET"].len(), 43);
         write(&paths, "b", "record", "u").unwrap();
-        assert_eq!(read_secrets(&paths.app_ini()), first);
+        assert_eq!(read_secrets(&paths.app_ini()).unwrap(), first);
         assert!(std::fs::read_to_string(paths.app_ini()).unwrap().contains("DOMAIN = b.local"));
     }
 
