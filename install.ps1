@@ -181,9 +181,18 @@ function Get-NodeNightCommands($Paths, [string]$Service) {
 # runs (ragon-rs/src/supervisor_windows.rs web_sidecar). It holds the node's CA and server keys, the
 # owner token and the paired devices, so it is closed like the night folders: inheritance cut,
 # SYSTEM, Administrators and the service alone (the job account's RX on the state root stops here).
-function Get-NodeWebCommands($Paths, [string]$Service) {
+# One icacls command (path first): the caller assigns it, `$Command = Get-NodeWebCommand ...`;
+# enumerating the result with foreach would run icacls once per argument.
+function Get-NodeWebCommand($Paths, [string]$Service) {
     return , @((Join-Path $Paths.State "web"), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)(F)",
         "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)", "/grant:r", "${Service}:(OI)(CI)(F)")
+}
+
+# Makes the web home and closes it with one icacls call, before anything is written in it.
+function Close-NodeWebHome($Paths, $Tools, [string]$Service) {
+    $Command = Get-NodeWebCommand $Paths $Service
+    New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
+    Invoke-NodeTool $Tools.Icacls $Command | Out-Null
 }
 
 # The web home's node-advertise.json, the file `ragon web` reads on every platform: the node shares
@@ -678,11 +687,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
-        # The web home is closed before anything is written in it.
-        foreach ($Command in (Get-NodeWebCommands $Paths $NodeServiceAccount)) {
-            New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
-            Invoke-NodeTool $Tools.Icacls $Command | Out-Null
-        }
+        Close-NodeWebHome $Paths $Tools $NodeServiceAccount
         Set-NodeWeb $Paths $Web | Out-Null
         if ($SshdConfig -and (Set-NodeSshdBlock $SshdConfig $NodeJobAccount $Tools.Sshd)) {
             $SshdRecorded = $SshdConfig
