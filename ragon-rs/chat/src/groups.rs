@@ -325,9 +325,31 @@ impl RateLimits {
         }
         if user_over {
             let key = format!("u\u{1f}{}\u{1f}{}\u{1f}{chat}", user.0, user.1);
-            RateVerdict::User { tell: self.told.insert(key, now).is_none() }
+            RateVerdict::User { tell: self.tell_once(key, now) }
         } else {
-            RateVerdict::Group { tell: self.told.insert(format!("g\u{1f}{chat}"), now).is_none() }
+            RateVerdict::Group { tell: self.tell_once(format!("g\u{1f}{chat}"), now) }
+        }
+    }
+
+    /// True, and the time noted, only when no line was said under `key` in the last window. A
+    /// suppressed refusal leaves the time of the line actually said, so sustained traffic cannot
+    /// push the next line out (GR-11).
+    fn tell_once(&mut self, key: String, now: u64) -> bool {
+        if self.told.contains_key(&key) {
+            return false;
+        }
+        self.told.insert(key, now);
+        true
+    }
+
+    /// Takes back the count `check_answers` made at `now` for a turn that did not start (the
+    /// answers backend busy or unreachable): a refusal the user did not cause costs no allowance.
+    pub fn refund_answers(&mut self, chat: &str, sender: &str, now: u64) {
+        let user = (chat.split(':').next().unwrap_or_default().to_string(), sender.to_string());
+        for window in [self.users.get_mut(&user), self.groups.get_mut(chat)].into_iter().flatten() {
+            if let Some(at) = window.iter().rposition(|at| *at == now) {
+                window.remove(at);
+            }
         }
     }
 }
@@ -455,6 +477,41 @@ mod tests {
         }
         assert_eq!(later.check_answers("telegram:-1", "7", 3001), RateVerdict::User { tell: true });
         assert_eq!(later.check_answers("telegram:-1", "7", 3002), RateVerdict::User { tell: false });
+    }
+
+    #[test]
+    fn the_line_is_said_again_an_hour_after_the_last_one_said_whatever_was_refused_between() {
+        let mut limits = RateLimits::default();
+        let key = ("telegram".to_string(), "7".to_string());
+        for _ in 0..ANSWERS_PER_USER_HOUR {
+            assert_eq!(limits.check_answers("telegram:-1", "7", 100), RateVerdict::Allowed);
+        }
+        assert_eq!(limits.check_answers("telegram:-1", "7", 200), RateVerdict::User { tell: true });
+        let mut said = vec![200];
+        let mut now = 200;
+        while now < 200 + 3 * RATE_WINDOW_S + 100 {
+            now += 600;
+            // Keep the user's own window full so it stays over.
+            for _ in 0..ANSWERS_PER_USER_HOUR {
+                limits.users.get_mut(&key).unwrap().push_back(now);
+            }
+            if limits.check_answers("telegram:-1", "7", now) == (RateVerdict::User { tell: true }) {
+                said.push(now);
+            }
+        }
+        assert_eq!(said, vec![200, 200 + RATE_WINDOW_S, 200 + 2 * RATE_WINDOW_S, 200 + 3 * RATE_WINDOW_S], "one line an hour");
+    }
+
+    #[test]
+    fn a_refunded_turn_gives_back_both_counts() {
+        let mut limits = RateLimits::default();
+        for i in 0..ANSWERS_PER_USER_HOUR as u64 {
+            assert_eq!(limits.check_answers("telegram:-1", "7", 100 + i), RateVerdict::Allowed);
+        }
+        limits.refund_answers("telegram:-1", "7", 100 + 9);
+        assert_eq!(limits.groups["telegram:-1"].len(), ANSWERS_PER_USER_HOUR - 1);
+        assert_eq!(limits.check_answers("telegram:-1", "7", 200), RateVerdict::Allowed, "the refunded slot is free");
+        assert_eq!(limits.check_answers("telegram:-1", "7", 201), RateVerdict::User { tell: true });
     }
 
     #[test]
