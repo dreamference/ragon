@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "search",
+  "label": "Web search",
+  "program": "ragon-search-service.exe",
+  "args": ["--listen", "{addr:http}"],
+  "env": {"RAGON_SEARCH_SECRETS_DIR": "{data_dir}/secrets"},
+  "ports": [{"name": "http", "port": 8888, "bind": "loopback"}],
+  "health": {"kind": "http", "port": "http", "path": "/healthz", "timeout_s": 2},
+  "start_timeout_s": 30,
+  "stop_grace_s": 5,
+  "network": "outbound",
+  "gpu": null
+}
