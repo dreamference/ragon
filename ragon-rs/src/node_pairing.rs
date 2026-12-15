@@ -243,11 +243,11 @@ pub fn record_json(node: &str, name: &str, user: &str, ssh_port: u16) -> serde_j
     serde_json::json!({"node": node, "name": name, "user": user, "ssh_port": ssh_port})
 }
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
 }
 
-fn nodes_dir(home: &Path) -> PathBuf {
+pub(crate) fn nodes_dir(home: &Path) -> PathBuf {
     home.join(".config").join("dreamference").join("nodes")
 }
 
