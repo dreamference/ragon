@@ -29,14 +29,20 @@ pub fn kept(state: &Path) -> Option<String> {
 }
 
 /// Decides the role once (kept in `state`), from what the browse found. Without a browse
-/// (`found` is None: nothing told this node which forges the LAN advertises) the forge runs as the
-/// record for this start only and nothing is kept, so a later start with the list can still find
-/// another node's forge of record.
+/// (`found` is None: nothing told this node which forges the LAN advertises) a node that kept a
+/// role keeps it, and a node that has none refuses: electing itself could make a second forge of
+/// record beside one that already runs, and pushes would split between them. An empty browse
+/// (`Some(&[])`) is an answer, as on Linux: no forge of record, so this node becomes it.
 pub fn decide(state: &Path, mine: &str, found: Option<&[Advertised]>) -> std::io::Result<String> {
     if let Some(role) = kept(state) {
         return Ok(role);
     }
-    let Some(found) = found else { return Ok(ROLE_RECORD.to_string()) };
+    let Some(found) = found else {
+        return Err(std::io::Error::other(
+            "no LAN browse result was handed over (--found), so this node cannot tell whether another \
+             node's forge of record runs; the forge starts once the supervisor passes the browse",
+        ));
+    };
     let record = found.iter().find(|a| a.role == ROLE_RECORD && !a.node.is_empty() && a.node != mine);
     let value = match record {
         Some(r) => json!({"role": ROLE_MIRROR, "record_node": r.node, "record_name": r.name}),
@@ -63,11 +69,14 @@ pub fn may_start(role: &str, state: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn without_a_browse_the_role_is_record_for_this_start_and_not_kept() {
+    fn without_a_browse_a_fresh_node_refuses_and_a_kept_role_stays() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state.json");
-        assert_eq!(super::decide(&state, "win", None).unwrap(), super::ROLE_RECORD);
+        let err = super::decide(&state, "win", None).unwrap_err().to_string();
+        assert!(err.contains("browse"), "{err}");
         assert!(!state.exists());
+        super::decide(&state, "win", Some(&[][..])).unwrap();
+        assert_eq!(super::decide(&state, "win", None).unwrap(), super::ROLE_RECORD);
     }
 
     use super::*;
