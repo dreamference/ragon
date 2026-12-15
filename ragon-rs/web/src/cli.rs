@@ -163,6 +163,18 @@ pub fn host_label(computer_name: &str) -> String {
     if name.is_empty() { "ragon-node".to_string() } else { name.to_string() }
 }
 
+/// This node's label: the advertisement's host name (rel11/w-shared's `mdns_host_name` of
+/// `ragon_supervisor::host::host_name()`: on Windows the DNS host name, up to 63 characters, rather
+/// than the NetBIOS `COMPUTERNAME` cut to 15), so the certificate's names, the Host check and the
+/// mDNS record agree.
+pub fn node_label() -> String {
+    #[cfg(windows)]
+    let name = ragon_supervisor::host::host_name();
+    #[cfg(not(windows))]
+    let name = std::fs::read_to_string("/etc/hostname").ok();
+    host_label(&name.unwrap_or_default())
+}
+
 /// This machine's addresses and names on the network: what a device on the LAN may put in `Host`.
 pub fn lan_names() -> Vec<String> {
     let mut names = Vec::new();
@@ -189,7 +201,7 @@ pub fn lan_names() -> Vec<String> {
     names.extend(windows_lan_address());
     // The label the node advertises and its certificate covers, not the raw NetBIOS name.
     #[cfg(windows)]
-    let hostname = std::env::var("COMPUTERNAME").map(|name| host_label(&name));
+    let hostname: Result<String, ()> = Ok(node_label());
     #[cfg(not(windows))]
     let hostname = std::fs::read_to_string("/etc/hostname");
     if let Ok(host) = hostname {
@@ -753,7 +765,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     };
     let tls_dir = environment.home.join(crate::tls::TLS_DIR);
     if makes_own_certificate(cfg!(windows), lan) {
-        let label = host_label(&std::env::var("COMPUTERNAME").unwrap_or_default());
+        let label = node_label();
         let names = crate::node_tls::names(&label, overlay_name(&environment.home).as_deref());
         if let Err(err) = crate::node_tls::ensure(&tls_dir, &label, &names) {
             eprintln!("The node's certificate could not be made in {} ({err}).", tls_dir.display());
