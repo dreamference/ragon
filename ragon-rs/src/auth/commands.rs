@@ -841,8 +841,9 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         return Ok(Outcome::done(1));
     }
     let home = codex_home.parent().unwrap_or(codex_home);
-    let Some(service_key) = ragon_chat::bindings::service_key(home) else {
-        writeln!(io.out, "This machine has no node service key (RAGON_API_KEY or ~/.config/dreamference/service-key), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.")?;
+    let env_key = std::env::var("RAGON_API_KEY").ok();
+    let Some(service_key) = pair_service_key(env_key.as_deref(), home, machine_store().as_deref()) else {
+        writeln!(io.out, "This machine has no node service key (RAGON_API_KEY, ~/.config/dreamference/service-key{}), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.", if cfg!(windows) { r" or %ProgramData%\Ragon\secrets\service-key" } else { "" })?;
         return Ok(Outcome::done(1));
     };
     let response = primary.authed_json(reqwest::Method::POST, "/ragon/v1/bindings", Some(json!({ "chat_kind": SIGNAL_KIND }))).await?;
@@ -874,80 +875,99 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
     Ok(Outcome::done(0))
 }
 
-/// Creates FILE for a secret, refusing one that exists: mode `0600` on Unix. On Windows the file is
-/// held unshared while its DACL becomes a protected one (nothing inherited) that gives full control
-/// to this account's token SID and SYSTEM only, before a byte is written; when that fails the file
-/// is removed and the error returned, so a key never lands in a file with inherited permissions.
-///
-/// # Errors
-/// FILE exists or cannot be created, or (Windows) its DACL cannot be set.
-pub fn create_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+/// The node service key `ragon pair signal` redeems with, in this order: ENV_KEY (`RAGON_API_KEY`),
+/// the user's `<home>/.config/dreamference/service-key`, then the machine store
+/// (`<machine>/secrets/service-key`, `%ProgramData%\Ragon` on Windows). Nothing else: never a folder
+/// above HOME, which other accounts may write.
+pub fn pair_service_key(env_key: Option<&str>, home: &Path, machine: Option<&Path>) -> Option<String> {
+    if let Some(key) = env_key.map(str::trim).filter(|key| !key.is_empty()) {
+        return Some(key.to_string());
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options
-            .access_mode(windows_sys::Win32::Foundation::GENERIC_WRITE | windows_sys::Win32::Storage::FileSystem::WRITE_DAC)
-            .share_mode(0);
-    }
-    let file = options.open(path)?;
-    #[cfg(windows)]
-    if let Err(err) = secret_dacl::protect(&file) {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(err);
-    }
-    Ok(file)
+    let user = home.join(".config/dreamference/service-key");
+    std::iter::once(user)
+        .chain(machine.map(|dir| dir.join("secrets").join("service-key")))
+        .find_map(|path| std::fs::read_to_string(path).ok().map(|raw| raw.trim().to_string()).filter(|key| !key.is_empty()))
 }
 
-/// The protected DACL [`create_secret_file`] gives a secret on Windows.
+/// The machine-wide node folder whose `secrets\service-key` a Windows node keeps:
+/// `%ProgramData%\Ragon`. None elsewhere.
+pub fn machine_store() -> Option<PathBuf> {
+    if cfg!(windows) {
+        Some(std::env::var_os("ProgramData").map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from).join("Ragon"))
+    } else {
+        None
+    }
+}
+
+/// Creates FILE for a secret, refusing one that exists: mode `0600` on Unix. On Windows the create
+/// call itself carries the secret's security descriptor: a protected DACL (nothing inherited from the
+/// folder) that gives full control to this account's token SID and SYSTEM only, so the file never
+/// exists with the folder's default permissions, not even before a byte is written.
+///
+/// # Errors
+/// FILE exists or cannot be created, or (Windows) the descriptor cannot be built.
+pub fn create_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        secret_dacl::create(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
+    }
+}
+
+/// The protected DACL [`create_secret_file`] gives a secret on Windows, at creation.
 #[cfg(windows)]
 mod secret_dacl {
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use std::path::Path;
 
-    use windows_sys::Win32::Foundation::{BOOL, HANDLE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
-    };
-    use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    };
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 
     /// Full control for `sid` and SYSTEM, nothing inherited.
     pub fn sddl(sid: &str) -> String {
         format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)")
     }
 
-    /// Sets the secret DACL on an open handle (opened with `WRITE_DAC`), for the token's own user.
-    pub fn protect(file: &std::fs::File) -> std::io::Result<()> {
+    /// Creates PATH (never opening one that exists), unshared, with the secret descriptor for the
+    /// token's own user.
+    pub fn create(path: &Path) -> std::io::Result<std::fs::File> {
         let sid = ragon_supervisor::windows_service::current_user_sid()?;
-        let wide: Vec<u16> = sddl(&sid).encode_utf16().chain(Some(0)).collect();
+        let sddl: Vec<u16> = sddl(&sid).encode_utf16().chain(Some(0)).collect();
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        if name[..name.len() - 1].contains(&0) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the path holds a NUL"));
+        }
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: `wide` is NUL-terminated; the descriptor the conversion allocates is freed with
-        // LocalFree below, after SetSecurityInfo has copied the DACL that points into it; the handle
-        // is the open file's.
+        // SAFETY: both strings are NUL-terminated; the descriptor the conversion allocates is read by
+        // CreateFileW (which copies it into the new file) and freed with LocalFree after it; the
+        // handle CreateFileW returns is owned by the File made from it and by nothing else.
         unsafe {
-            if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide.as_ptr(), SDDL_REVISION_1, &raw mut descriptor, std::ptr::null_mut()) == 0 {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &raw mut descriptor, std::ptr::null_mut()) == 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            let (mut present, mut defaulted): (BOOL, BOOL) = (0, 0);
-            let mut dacl: *mut ACL = std::ptr::null_mut();
-            let result = if GetSecurityDescriptorDacl(descriptor, &raw mut present, &raw mut dacl, &raw mut defaulted) == 0 {
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let handle = CreateFileW(name.as_ptr(), GENERIC_WRITE, 0, &raw const attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+            let result = if handle == INVALID_HANDLE_VALUE {
                 Err(std::io::Error::last_os_error())
-            } else if present == 0 || dacl.is_null() {
-                Err(std::io::Error::other("the secret descriptor has no DACL"))
             } else {
-                let info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-                match SetSecurityInfo(file.as_raw_handle() as HANDLE, SE_FILE_OBJECT, info, std::ptr::null_mut(), std::ptr::null_mut(), dacl, std::ptr::null()) {
-                    0 => Ok(()),
-                    code => Err(std::io::Error::from_raw_os_error(code as i32)),
-                }
+                Ok(std::fs::File::from_raw_handle(handle as _))
             };
             let _ = LocalFree(descriptor);
             result

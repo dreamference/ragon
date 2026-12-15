@@ -348,6 +348,13 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     let stub = stub(&[]);
     let base = tempdir("pair-signal");
     let home = base.join(".ragon");
+    // Windows: the machine store goes to this test's folder, so a node installed on the box running
+    // the test lends it no key, and the pairing below runs on the machine store alone.
+    #[cfg(windows)]
+    // SAFETY: Windows serialises environment access, and no other test in this binary reads ProgramData.
+    unsafe {
+        std::env::set_var("ProgramData", base.join("ProgramData"));
+    }
     std::fs::create_dir_all(&home).unwrap();
     let file = base.join("binding.json");
     let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
@@ -362,8 +369,9 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("no node service key"), "{out}");
-    std::fs::create_dir_all(base.join(".config/dreamference")).unwrap();
-    std::fs::write(base.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    let key_dir = if cfg!(windows) { base.join("ProgramData/Ragon/secrets") } else { base.join(".config/dreamference") };
+    std::fs::create_dir_all(&key_dir).unwrap();
+    std::fs::write(key_dir.join("service-key"), "sk-ragon-svc\n").unwrap();
     let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("Signal +15550001 is bound to ann") && !out.contains("sk-ragon-bound"), "{out}");
@@ -376,23 +384,32 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     }
     #[cfg(windows)]
     {
-        // A protected DACL of two entries, this account's and SYSTEM's, nothing inherited.
+        // Exactly a protected DACL of two entries, full control for this account's SID and for
+        // SYSTEM, nothing inherited. The path goes by the environment: powershell.exe joins the
+        // arguments after -Command into the script text.
         let shell = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        // The path goes by the environment: powershell.exe joins arguments after -Command into the
-        // script text.
-        let sddl = std::process::Command::new(shell)
-            .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:RAGON_TEST_BINDING).Sddl"])
+        let script = "(Get-Acl -LiteralPath $env:RAGON_TEST_BINDING).Sddl; [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value";
+        let shown = std::process::Command::new(shell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("RAGON_TEST_BINDING", &file)
             .output()
             .unwrap();
-        let sddl = String::from_utf8_lossy(&sddl.stdout).trim().to_string();
-        let dacl = &sddl[sddl.find("D:").unwrap_or_else(|| panic!("no DACL in {sddl}"))..];
-        // Flags between "D:" and the first entry (P, often PAI): protected.
-        let flags = &dacl[2..dacl.find('(').unwrap_or(2)];
+        let shown = String::from_utf8_lossy(&shown.stdout).to_string();
+        let mut lines = shown.lines().map(str::trim).filter(|line| !line.is_empty());
+        let (sddl, me) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
+        assert!(me.starts_with("S-1-"), "{shown}");
+        // SDDL writes well-known SIDs by their alias: SYSTEM's is SY.
+        let me = if me == "S-1-5-18" { "SY".to_string() } else { me.to_string() };
+        let dacl = &sddl[sddl.find("D:").unwrap_or_else(|| panic!("no DACL in {sddl}")) + 2..];
+        let dacl = &dacl[..dacl.find("S:").unwrap_or(dacl.len())];
+        // Flags before the first entry (P, often PAI): protected.
+        let (flags, entries) = dacl.split_at(dacl.find('(').unwrap_or(dacl.len()));
         assert!(flags.contains('P'), "{sddl}");
-        assert_eq!(dacl.matches("(A;").count(), 2, "{sddl}");
-        assert_eq!(dacl.matches('(').count(), 2, "{sddl}");
-        assert!(dacl.contains("(A;;FA;;;SY)") && !dacl.contains(";ID;") && !dacl.contains("(A;ID"), "{sddl}");
+        let mut entries: Vec<&str> = entries.split_inclusive(')').collect();
+        entries.sort_unstable();
+        let mut wanted = vec![format!("(A;;FA;;;{me})"), "(A;;FA;;;SY)".to_string()];
+        wanted.sort_unstable();
+        assert_eq!(entries, wanted, "{sddl}");
     }
     let before = std::fs::read_to_string(&file).unwrap();
     let again: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
@@ -517,4 +534,29 @@ fn the_desktop_text_fixture_is_the_string_table() {
     // Line endings are the checkout's business (`core.autocrlf` on Windows); the table has no raw CR.
     let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(have == want, "{} is stale: run this test with RAGON_WRITE_FIXTURES=1", path.display());
+}
+
+/// `ragon pair signal`'s service key: `RAGON_API_KEY`, then the user's key, then the machine store;
+/// the user's key wins a conflict, and nothing above the home is read.
+#[test]
+fn the_pair_service_key_reads_the_user_then_the_machine_store_and_nothing_above_the_home() {
+    let base = tempdir("pair-service-key");
+    let home = base.join("home");
+    let machine = base.join("machine");
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::create_dir_all(machine.join("secrets")).unwrap();
+    for planted in [base.join("service-key"), base.join("secrets/service-key"), home.join("service-key"), home.join("secrets/service-key")] {
+        std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+        std::fs::write(planted, "sk-planted\n").unwrap();
+    }
+    assert_eq!(commands::pair_service_key(None, &home, Some(&machine)), None, "only the user's and the machine's files count");
+    std::fs::write(machine.join("secrets/service-key"), "sk-machine\n").unwrap();
+    assert_eq!(commands::pair_service_key(None, &home, Some(&machine)).as_deref(), Some("sk-machine"), "machine only");
+    assert_eq!(commands::pair_service_key(None, &home, None), None, "no machine store off Windows");
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-user\n").unwrap();
+    assert_eq!(commands::pair_service_key(None, &home, Some(&machine)).as_deref(), Some("sk-user"), "the user's key wins");
+    assert_eq!(commands::pair_service_key(Some(" sk-env "), &home, Some(&machine)).as_deref(), Some("sk-env"));
+    assert_eq!(commands::pair_service_key(Some(" "), &home, Some(&machine)).as_deref(), Some("sk-user"), "an empty variable is no key");
+    std::fs::write(home.join(".config/dreamference/service-key"), "\n").unwrap();
+    assert_eq!(commands::pair_service_key(None, &home, Some(&machine)).as_deref(), Some("sk-machine"), "an empty file is no key");
 }
