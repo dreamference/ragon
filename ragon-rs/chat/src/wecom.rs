@@ -268,6 +268,11 @@ impl Default for Timing {
     }
 }
 
+/// Whether a failed pairing counts against the member's and the bridge's wrong-code budgets.
+fn charges_a_wrong_code(refused: &crate::bindings::Refused) -> bool {
+    matches!(refused, crate::bindings::Refused::Invalid)
+}
+
 fn paired(dir: &Path, config: &WecomConfig, accounts: bool, member: &str) -> bool {
     if accounts {
         crate::bindings::Bindings::checked(dir).is_ok_and(|bindings| bindings.get("wecom", member).is_some())
@@ -793,9 +798,13 @@ impl Handler {
                     let callback = self.callback(&chat, message);
                     self.replier.send(&chat, callback.frame(&request_id("s"), &line, true)).await;
                 }
-                Err(_) => {
-                    self.wrong_codes.insert(message.from.clone(), tried + 1);
-                    self.wrong_total += 1;
+                Err(refused) => {
+                    // Only a code the primary refused is a wrong guess: an accounts service that is
+                    // down must not lock a member out, or the whole bridge, until restart.
+                    if charges_a_wrong_code(&refused) {
+                        self.wrong_codes.insert(message.from.clone(), tried + 1);
+                        self.wrong_total += 1;
+                    }
                     self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotPaired, self.lang(text)));
                 }
             }
@@ -1069,6 +1078,13 @@ pub fn start_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refused_code_is_charged_and_an_unreachable_service_is_not() {
+        use crate::bindings::Refused;
+        assert!(charges_a_wrong_code(&Refused::Invalid));
+        assert!(!charges_a_wrong_code(&Refused::Unreachable));
+    }
 
     #[tokio::test]
     async fn revoked_turns_discard_state_before_each_kind_of_output() {
