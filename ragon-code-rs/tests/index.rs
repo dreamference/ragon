@@ -77,6 +77,7 @@ fn git_repo(root: &Path) -> Repo {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn standalone_index_checks_node_config_before_host_admission() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join(".config/dreamference");
@@ -1005,6 +1006,7 @@ fn an_untrusted_repository_never_builds_java_or_dotnet() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn indexing_from_inside_a_sandbox_queues_a_request() {
     let f = common::fixture();
     // The fixture's runner points XDG_RUNTIME_DIR at an empty directory: no systemd bus, as
@@ -1022,6 +1024,7 @@ fn indexing_from_inside_a_sandbox_queues_a_request() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_session_exits_with_its_parent_and_a_second_one_at_once() {
     let f = common::fixture();
     let mut parent = Command::new("sleep").arg("5").spawn().unwrap();
