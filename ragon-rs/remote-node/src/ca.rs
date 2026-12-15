@@ -321,7 +321,7 @@ fn io_error(verb: &str, path: &Path, error: std::io::Error) -> CaError {
 }
 
 /// Creates a folder (and its parents) and, on Unix, closes it to everyone but its owner (0700).
-fn private_folder(folder: &Path) -> Result<(), CaError> {
+pub(crate) fn private_folder(folder: &Path) -> Result<(), CaError> {
     fs::create_dir_all(folder).map_err(|e| io_error("create", folder, e))?;
     #[cfg(unix)]
     {
@@ -333,7 +333,7 @@ fn private_folder(folder: &Path) -> Result<(), CaError> {
 }
 
 /// Writes a key: created 0600 on Unix (never readable by others, not even for a moment).
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
     let _ = fs::remove_file(path);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
