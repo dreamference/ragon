@@ -322,8 +322,9 @@ pub fn client_refusal(request: &Request, is_node: bool) -> Option<String> {
     match request {
         Request::Add { on: Some(node), .. } => Some(format!(
             "Handing a task to {node} needs Night Shift's sender, `ragon-admin night run`, which this machine \
-             does not have: a Windows client cannot hand tasks to a node yet. Queue it with \
-             `ragon night add --on {node}` from a Linux or macOS client where ragon-admin is installed."
+             does not have{}. Queue it with `ragon night add --on {node}` from a Linux or macOS client \
+             where ragon-admin is installed.",
+            if cfg!(windows) { ": a Windows client cannot hand tasks to a node yet" } else { "" }
         )),
         Request::Add { .. } | Request::Retry(_) => Some(
             "Night Shift runs on a Ragon node, and this machine is a client: nothing here would run the task. \
