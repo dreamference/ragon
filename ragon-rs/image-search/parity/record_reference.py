@@ -100,17 +100,32 @@ def collect(out: Path, searxng: str) -> None:
     (out / "manifest.json").write_text(json.dumps({"model": MODEL, "queries": entries}, indent=1))
 
 
-def rank(out: Path) -> None:
+def rank(out: Path, tokenizer_json: Path | None = None) -> None:
     """Adds the reference model's top 10 per query to the manifest."""
     import io
 
     import torch
     from PIL import Image
-    from transformers import AutoModel, AutoProcessor
+    from transformers import AutoImageProcessor, AutoModel, AutoProcessor, PreTrainedTokenizerFast
 
     manifest = json.loads((out / "manifest.json").read_text())
     model = AutoModel.from_pretrained(MODEL).eval()
-    processor = AutoProcessor.from_pretrained(MODEL)
+    try:
+        processor = AutoProcessor.from_pretrained(MODEL)
+        image_processor = tokenizer = None
+    except ImportError:
+        if tokenizer_json is None:
+            raise
+        image_processor = AutoImageProcessor.from_pretrained(MODEL)
+        tokenizer = PreTrainedTokenizerFast(
+            tokenizer_file=str(tokenizer_json),
+            eos_token="</s>",
+            pad_token="</s>",
+            unk_token="<unk>",
+            model_max_length=64,
+            model_input_names=["input_ids"],
+        )
+        processor = None
     torch.set_num_threads(4)
     for entry in manifest["queries"]:
         images, kept = [], []
@@ -121,12 +136,28 @@ def rank(out: Path) -> None:
             except Exception:  # noqa: BLE001 - an undecodable thumbnail ranks last, as in the funnel
                 continue
         with torch.no_grad():
-            text = processor(
-                text=[entry["query"]], padding="max_length", max_length=64, return_tensors="pt"
-            )
-            pixels = processor(images=images, return_tensors="pt")
-            t = model.get_text_features(**text)
-            v = model.get_image_features(**pixels)
+            if processor is not None:
+                text = processor(
+                    text=[entry["query"]],
+                    padding="max_length",
+                    truncation=True,
+                    max_length=64,
+                    return_tensors="pt",
+                )
+                pixels = processor(images=images, return_tensors="pt")
+            else:
+                text = tokenizer(
+                    [entry["query"].lower()],
+                    padding="max_length",
+                    truncation=True,
+                    max_length=64,
+                    return_tensors="pt",
+                )
+                pixels = image_processor(images=images, return_tensors="pt")
+            t_out = model.get_text_features(input_ids=text["input_ids"])
+            v_out = model.get_image_features(pixel_values=pixels["pixel_values"])
+            t = getattr(t_out, "pooler_output", t_out)
+            v = getattr(v_out, "pooler_output", v_out)
         t = torch.nn.functional.normalize(t, dim=-1)
         v = torch.nn.functional.normalize(v, dim=-1)
         scores = (v @ t.T).squeeze(-1).tolist()
@@ -137,7 +168,7 @@ def rank(out: Path) -> None:
 
 
 def main() -> None:
-    """`collect <dir> [--searxng URL]` or `rank <dir>`."""
+    """`collect <dir> [--searxng URL]` or `rank <dir> [--tokenizer-json PATH]`."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     collecting = sub.add_parser("collect")
@@ -145,9 +176,10 @@ def main() -> None:
     collecting.add_argument("--searxng", default="http://127.0.0.1:8888")
     ranking = sub.add_parser(RANK)
     ranking.add_argument("dir", type=Path)
+    ranking.add_argument("--tokenizer-json", type=Path, default=None)
     args = parser.parse_args()
     if args.command == RANK:
-        rank(args.dir)
+        rank(args.dir, args.tokenizer_json)
     else:
         collect(args.dir, args.searxng)
 

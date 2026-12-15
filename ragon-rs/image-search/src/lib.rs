@@ -47,22 +47,25 @@ pub const PHASH_HAMMING_MAX: u32 = 8;
 
 #[cfg(test)]
 mod tests {
-    /// The descriptor the supervisor reads (I1) names this service's port, health check and share.
+    /// The descriptor the supervisor reads (I1, schema 1) names this service's port and health check.
     #[test]
     fn the_descriptor_is_the_services() {
         let d: serde_json::Value = serde_json::from_str(include_str!("../../supervisor/sidecars/image-search.json")).unwrap();
+        assert_eq!(d["schema"], 1);
         assert_eq!(d["id"], "image-search");
-        assert_eq!(d["port"], super::SERVICE_PORT);
-        assert_eq!(d["bind"], "loopback");
-        assert_eq!(d["health"]["http_path"], "/health");
-        assert_eq!(d["shed_rank"], 1);
-        assert_eq!(d["start"], "on_demand");
-        assert_eq!(d["airgapped"], "keep");
-        assert_eq!(d["firewall"], false);
+        assert_eq!(d["program"], "ragon-image-search.exe");
+        assert_eq!(d["ports"][0]["name"], "http");
+        assert_eq!(d["ports"][0]["port"], super::SERVICE_PORT);
+        assert_eq!(d["ports"][0]["bind"], "loopback");
+        assert!(d["ports"][0].get("advertise").is_none());
+        assert_eq!(d["health"]["kind"], "http");
+        assert_eq!(d["health"]["port"], "http");
+        assert_eq!(d["health"]["path"], "/health");
+        assert_eq!(d["network"], "local");
+        assert_eq!(d["gpu"]["vram_reserve_mb"], 1024);
         let args: Vec<&str> = d["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-        assert_eq!(args, ["serve", "--port", "{port}", "--home", "{data_dir}"]);
-        // The share of the model registry's Windows entry (tests/data/sidecar_conformance/cases.json).
-        assert_eq!(d["memory_share_mb"], 2048);
+        assert_eq!(args, ["serve", "--port", "{port:http}", "--home", "{data_dir}"]);
+        assert_eq!(d["env"]["RAGON_SIGLIP_MODEL_DIR"], "{models}/siglip-base-patch16-224");
     }
 
     /// The shipped model is fp32 SigLIP base at a pinned revision, every file with its checksum.

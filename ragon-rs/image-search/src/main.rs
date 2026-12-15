@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ragon_image_search::config::{self, Config};
+use ragon_image_search::config::Config;
 use ragon_image_search::fetch::Fetcher;
 use ragon_image_search::funnel::ImageSearch;
 use ragon_image_search::service::Service;
@@ -93,7 +93,7 @@ fn run_mcp(args: &[String]) -> ExitCode {
         _ => return usage(),
     };
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let live = mcp::Live::new(ragon, config::home_dir(&env), mcp::parent_pid());
+    let live = mcp::Live::from_env(ragon, &env, mcp::parent_pid());
     match mcp::run(&live, std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,

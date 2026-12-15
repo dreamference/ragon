@@ -211,7 +211,18 @@ pub struct Live {
 
 impl Live {
     pub fn new(ragon: PathBuf, home: PathBuf, parent: Option<u32>) -> Live {
-        Live { ragon, secret_file: home.join("secret"), store_dir: home.join("data").join("images"), parent, port: SERVICE_PORT }
+        let store_dir = crate::config::default_data_dir(&home, cfg!(windows)).join("images");
+        Live { ragon, secret_file: home.join("secret"), store_dir, parent, port: SERVICE_PORT }
+    }
+
+    pub fn from_env(ragon: PathBuf, env: &std::collections::BTreeMap<String, String>, parent: Option<u32>) -> Live {
+        let mut live = Live::new(ragon, crate::config::home_dir(env), parent);
+        if let Some(port) = crate::config::non_empty(env, crate::config::PORT_ENV).and_then(|v| v.parse().ok()).or_else(|| {
+            crate::config::node_dir(env).and_then(|n| crate::config::sidecar_http_port(&n, SIDECAR_ID))
+        }) {
+            live.port = port;
+        }
+        live
     }
 }
 

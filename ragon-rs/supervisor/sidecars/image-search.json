@@ -1,18 +1,18 @@
 {
+  "schema": 1,
   "id": "image-search",
-  "label": "image search",
-  "binary": "ragon-image-search.exe",
-  "args": ["serve", "--port", "{port}", "--home", "{data_dir}"],
-  "port": 8768,
-  "extra_ports": [],
-  "bind": "loopback",
-  "health": {"http_path": "/health", "expect_status": 200, "timeout_s": 2},
-  "start": "on_demand",
-  "memory_share_mb": 2048,
-  "shed_rank": 1,
-  "gpu": {"vram_reserve_mb": 1024},
-  "airgapped": "keep",
-  "firewall": false,
-  "advertise": "images",
-  "env": {"RAGON_SEARXNG_URL": "http://127.0.0.1:8888"}
+  "label": "Image search",
+  "program": "ragon-image-search.exe",
+  "args": ["serve", "--port", "{port:http}", "--home", "{data_dir}"],
+  "env": {
+    "RAGON_SIGLIP_MODEL_DIR": "{models}/siglip-base-patch16-224"
+  },
+  "ports": [
+    {"name": "http", "port": 8768, "bind": "loopback"}
+  ],
+  "health": {"kind": "http", "port": "http", "path": "/health", "timeout_s": 2},
+  "start_timeout_s": 60,
+  "stop_grace_s": 5,
+  "network": "local",
+  "gpu": {"vram_reserve_mb": 1024}
 }
