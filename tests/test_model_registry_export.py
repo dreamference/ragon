@@ -35,14 +35,19 @@ def test_the_default_recipe_and_hashes_are_the_registrys():
 
 
 def test_the_windows_nodes_model_folders_are_what_sync_model_sends():
-    """`ragon-rs/vectors/model-sync-folders.json` is what the Windows node accepts from a copy (the
+    """The Windows node's model folders are the repositories the sender sends.
+
+    `ragon-rs/vectors/model-sync-folders.json` is what the Windows node accepts from a copy (the
     Rust registry's `sync_folders`, tested against the same file): the repositories must be the
-    sender's, and a pinned one at the revision the sender sends."""
+    sender's, and a pinned one at the revision the sender sends.
+    """
     from pathlib import Path
 
     from dreamference.node.node_model_sync import NodeModelSync
 
-    vector_path = Path(__file__).resolve().parents[1] / "ragon-rs" / "vectors" / "model-sync-folders.json"
+    vector_path = (
+        Path(__file__).resolve().parents[1] / "ragon-rs" / "vectors" / "model-sync-folders.json"
+    )
     vector = json.loads(vector_path.read_text())
     folders = {f["repo"]: f["revision"] for f in vector["folders"]}
     assert set(folders) == set(NodeModelSync.repos(vector["model"]))
