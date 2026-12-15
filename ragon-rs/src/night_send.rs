@@ -58,6 +58,9 @@ const SLUG_MAX: usize = 80;
 const MIN_PARTIAL_ID_LENGTH: usize = 4;
 /// How long one `git push` or `git fetch` over the pairing may take.
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
+/// The longest one request to a node may take once connected (ssh's ConnectTimeout bounds only the
+/// connect): a hung login must not hold the sender, which runs beside the session, for good.
+const NODE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A paired node, as `~/.config/dreamference/nodes/<id>.json` records it. A record the Rust pairing
 /// wrote has no address; one the Python pairing wrote may.
@@ -544,8 +547,12 @@ impl Transport for Real {
             return Reply::lost(&format!("{} is not on the network", record.name));
         };
         let mut command = Command::new("ssh");
+        command.args(options);
+        if input.is_none() {
+            // Without -n, Windows' ssh waits for end of input on a null stdin after the node has answered.
+            command.arg("-n");
+        }
         command
-            .args(options)
             .arg(format!("{}@{address}", record.user))
             .arg(request)
             .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -563,7 +570,7 @@ impl Transport for Real {
                 let _ = stdin.write_all(&bytes);
             }))
         });
-        let output = child.wait_with_output();
+        let output = wait_bounded(child, NODE_TIMEOUT);
         if let Some(writer) = writer {
             let _ = writer.join();
         }
@@ -591,6 +598,34 @@ impl Transport for Real {
     fn airgapped(&self, repo: &Path) -> String {
         ragon_airgapped::resolve_in(&[], std::env::var(ragon_airgapped::ENV_VAR).ok(), repo).level.name().to_string()
     }
+}
+
+/// `child`'s output, its stdout and stderr read while it runs; killed after `timeout`.
+fn wait_bounded(mut child: std::process::Child, timeout: Duration) -> std::io::Result<std::process::Output> {
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {}s", timeout.as_secs())));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
 }
 
 // -- what the launcher calls -------------------------------------------------------------------
