@@ -1,0 +1,1 @@
+restrict,port-forwarding,permitlisten="127.0.0.1:8443",command="/usr/sbin/nologin" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample ragon-remote-tunnel

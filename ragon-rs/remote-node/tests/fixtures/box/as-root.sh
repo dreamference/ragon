@@ -1,0 +1,1 @@
+if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi

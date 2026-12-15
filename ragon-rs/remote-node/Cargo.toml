@@ -31,3 +31,5 @@ flate2 = "1"
 sha2 = "0.10"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# The box (src/box_deploy.rs): the staging folder's random name from the same backend as the CA.
+aws-lc-rs = "1"
