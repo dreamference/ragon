@@ -38,6 +38,9 @@ use crate::node::Browser;
 use crate::node::MdnsBrowser;
 use crate::node::Node;
 
+#[path = "remote_node_peer.rs"]
+pub mod primary_peer;
+
 /// Where the node listens while a code is valid.
 pub const ENROL_PORT: u16 = 3190;
 pub const ENROL_PATH: &str = "/ragon/enrol";
@@ -1056,12 +1059,39 @@ async fn enrol(home: &Path, mut node: Node, bundle: &Bundle, network: impl std::
 }
 
 async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) -> Result<(), String> {
-    let folder = home.join("remote");
+    join_network_as(home, bundle, client, None).await
+}
+
+/// Spend a key minted locally by the primary, using the same CA, pinned client and service
+/// installation as client enrolment. The setup caller supplies its private state directory
+/// and records the overlay name only after management confirms its assignment.
+async fn join_primary_peer(state: &Path, bundle: &Bundle, client: &reqwest::Client) -> Result<(), String> {
+    let (label, _) = bundle.overlay_name.split_once('.').ok_or("Missing node overlay name.")?;
+    let host = management_host(&bundle.management_url).ok_or("Invalid management URL.")?;
+    one_certificate(bundle.ca.as_bytes())?;
+    constrained_ca(&bundle.ca, &host)?;
+    if bundle.setup_key.is_empty() || !bundle.setup_key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+        return Err("Invalid local setup key.".into());
+    }
+    let _lock = crate::node::node_file_lock(state).map_err(|error| error.to_string())?;
+    join_network_as(state, bundle, client, Some(label)).await
+}
+
+async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client, peer_name: Option<&str>) -> Result<(), String> {
+    let folder = if peer_name.is_some() { home.to_path_buf() } else { home.join("remote") };
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let os = os_name();
     if !bundle.ca.is_empty() {
-        let ca_path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
-        std::fs::write(&ca_path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+        let ca_path = if peer_name.is_some() {
+            let path = home.join("ca/ca.crt");
+            let local = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            if local.trim() != bundle.ca.trim() { return Err("The remote CA changed during setup.".into()); }
+            path
+        } else {
+            let path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
+            std::fs::write(&path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+            path
+        };
         run_steps(
             "🔐 The node's CA goes into this system's trust store (name-constrained to the box and the overlay)",
             &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
@@ -1095,11 +1125,32 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
             installed_client().ok_or("NetBird's client is not where it was installed")?
         }
     };
-    let key_file = write_key_file(home, &bundle.setup_key)?;
-    let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up_command(&netbird, bundle, &key_file)])
+    if peer_name.is_some() {
+        // The primary joins only after setup proves that a join is needed. A stale active
+        // profile otherwise makes NetBird report "already connected" and ignore the key.
+        let _ = Command::new(&netbird).arg("down").status().map_err(|error| error.to_string())?;
+    }
+    let key_file = if peer_name.is_some() {
+        write_primary_key(home, &bundle.setup_key)?
+    } else {
+        write_key_file(home, &bundle.setup_key)?
+    };
+    let mut up = up_command(&netbird, bundle, &key_file);
+    if let Some(name) = peer_name {
+        up.extend(["--hostname".to_owned(), name.to_owned()]);
+    }
+    let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up])
         .map_err(|error| error.replace(&bundle.setup_key, "<setup key>"));
     let _ = std::fs::remove_file(&key_file);
     joined
+}
+
+/// Setup holds the state lock through the join. The stable private filename also
+/// replaces any key left by a previous interrupted setup.
+fn write_primary_key(state: &Path, key: &str) -> Result<PathBuf, String> {
+    let path = state.join("node-setup-key");
+    crate::auth::pin::write_private(&path, format!("{key}\n").as_bytes()).map_err(|error| error.to_string())?;
+    Ok(path)
 }
 
 fn hostname() -> String {

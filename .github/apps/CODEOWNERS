@@ -317,6 +317,7 @@
 /dreamference/remote/hooks_certificate.py       @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_certificate_inventory.py @dreamference/security @dreamference/nodes @dreamference/models
 /tests/test_remote_certificate_inventory.py     @dreamference/security @dreamference/nodes @dreamference/models
+/ragon-rs/src/remote_node_peer.rs                @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_join.rs                     @dreamference/nodes
 /ragon-rs/src/remote_attach.rs                   @dreamference/nodes @dreamference/security
 /ragon-rs/tests/remote_attach.rs                 @dreamference/nodes @dreamference/security
