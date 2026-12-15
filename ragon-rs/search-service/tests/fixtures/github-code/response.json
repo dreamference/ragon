@@ -1,0 +1,11 @@
+{
+  "items": [
+    {
+      "html_url": "https://github.com/rust-lang/cargo/blob/a5b31ce04b5f50de681dbcdb0e07eafa91d8562b/Cargo.toml",
+      "path": "Cargo.toml",
+      "repository": {
+        "full_name": "rust-lang/cargo"
+      }
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+[
+  {
+    "path_with_namespace": "example-group/gitlab-shell",
+    "web_url": "https://gitlab.com/example-group/gitlab-shell",
+    "description": "SSH access for GitLab"
+  }
+]
