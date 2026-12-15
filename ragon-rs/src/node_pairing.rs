@@ -26,6 +26,9 @@ pub const KEY_COMMENT: &str = "ragon-node";
 /// ProgramData tree) but from what OpenSSH reads for a non-administrator account.
 pub const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
 
+/// How long `pair` waits for the node to answer through the new key.
+const PAIR_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Whether `id` may name a node: it names a record file and a host-key alias.
 pub fn is_node_id(id: &str) -> bool {
     let bytes = id.as_bytes();
@@ -679,7 +682,17 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     }
     let record_path = nodes_dir(&home).join(format!("{id}.json"));
     let _ = std::fs::write(&record_path, record_json(id, name, user, port).to_string());
-    let check = Command::new("ssh").args(ssh_options(&key_path(&home), &known, id, port, false)).arg("-n").arg(target).arg("info").output();
+    // Key login only, nothing to type: bounded, so a login that never closes cannot hold `pair`.
+    let check = Command::new("ssh")
+        .args(ssh_options(&key_path(&home), &known, id, port, false))
+        .arg("-n")
+        .arg(target)
+        .arg("info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|child| crate::night_send::wait_bounded(child, PAIR_CHECK_TIMEOUT));
     let answered = check.ok().filter(|o| o.status.success()).and_then(|o| reported_node(&String::from_utf8_lossy(&o.stdout)));
     if answered.as_deref() != Some(id) {
         let _ = std::fs::remove_file(&record_path);
