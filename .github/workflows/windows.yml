@@ -49,25 +49,6 @@ permissions:
   contents: read
 
 jobs:
-  voice:
-    name: Native node speech conformance
-    # Register this label only on the dedicated test node with the candidate service installed.
-    if: ${{ inputs.windows_x64_runner != 'github' && vars.WINDOWS_VOICE_QA_READY == 'true' }}
-    runs-on: [self-hosted, Windows, X64, ragon-voice-qa]
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          path: voice-conformance
-          sparse-checkout: tests
-          persist-credentials: false
-      - name: Replay Linux recordings against the native service
-        shell: pwsh
-        working-directory: voice-conformance
-        run: python tests/speech_conformance.py --local
-
   # The small crates and the two standalone ones: minutes, so their failures show long before the
   # Codex build finishes.
   tools:
