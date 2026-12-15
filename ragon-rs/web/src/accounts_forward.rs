@@ -279,9 +279,9 @@ async fn forward(mut client: TcpStream, upstream: Arc<Upstream>, tls: Arc<rustls
     let _ = tokio::time::timeout(EXCHANGE_TIMEOUT, exchange).await;
 }
 
-/// Serves the forwarder on `listener` until the process ends.
-pub async fn serve(listener: TcpListener, upstream: Upstream) -> Result<(), String> {
-    let tls = tls_config(&upstream.ca_pem)?;
+/// Serves the forwarder on `listener` until the process ends, trusting what `tls` trusts (made by
+/// [`tls_config`] from the pinned CA before the caller reports sign-in as on).
+pub async fn serve(listener: TcpListener, upstream: Upstream, tls: Arc<rustls::ClientConfig>) {
     let upstream = Arc::new(upstream);
     loop {
         let Ok((client, peer)) = listener.accept().await else { continue };
@@ -467,7 +467,8 @@ mod tests {
             async move {
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap().to_string();
-                tokio::spawn(serve(listener, upstream));
+                let tls = tls_config(&upstream.ca_pem).unwrap();
+                tokio::spawn(serve(listener, upstream, tls));
                 addr
             }
         };

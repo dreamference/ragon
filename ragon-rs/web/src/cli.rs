@@ -46,7 +46,7 @@ use crate::server::Server;
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -524,7 +524,8 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn unexpected_argument(args: &[String]) -> Option<String> {
     let (command, rest) = args.split_first()?;
     let (switches, valued): (&[&str], &[&str]) = match command.as_str() {
-        "serve" | "start" => (&["--lan"], &["--port"]),
+        "serve" => (&["--lan"], &["--port", "--accounts-port"]),
+        "start" => (&["--lan"], &["--port"]),
         "open" => (&["--no-browser", "--print-url"], &[]),
         "stop" | "status" | "pair" => (&[], &[]),
         "revoke" => return (rest.len() != 1 || rest[0].starts_with('-')).then(|| "Usage: ragon web revoke <device id or name>".to_string()),
@@ -639,43 +640,70 @@ pub async fn run_cli_with_runner_gate(
     }
 }
 
-/// The sign-in back end of a Windows node: the loopback accounts port forwarded to the pinned
-/// primary (accounts_forward.rs). Without a primary, its address or its pinned CA, or with the port
-/// taken, it says why and returns false: sign-in with an account is then off (fails closed), and
-/// browsers sign in by pairing or the one-time link only.
-async fn start_accounts_forward(environment: &Environment) -> bool {
-    let upstream = match crate::accounts_forward::upstream(&environment.home, &environment.codex_home) {
-        Ok(upstream) => upstream,
+/// The accounts address `serve` binds and calls: the Linux accounts service's port, or the one the
+/// node's supervisor resolved for this sidecar (web.json's `accounts` port, `{port:accounts}`, which
+/// the node's settings may move). The forwarder, sign-in and the Account page all use this one.
+pub fn accounts_addr_arg(args: &[String]) -> Result<String, String> {
+    match flag_value(args, "--accounts-port").map(str::parse::<u16>) {
+        None => Ok(crate::web_login::ACCOUNTS_ADDR.to_string()),
+        Some(Ok(port)) if port != 0 => Ok(format!("127.0.0.1:{port}")),
+        Some(_) => Err("--accounts-port takes a port number".to_string()),
+    }
+}
+
+/// The sign-in back end of a Windows node, made ready: the pinned primary, a TLS configuration
+/// that trusts its pinned CA alone (a file that merely looks like a certificate is refused here, not
+/// later in the serving task), and the accounts port on loopback, held. Err says why sign-in with an
+/// account is off.
+pub async fn prepare_accounts_forward(
+    home: &Path,
+    codex_home: &Path,
+    accounts_addr: &str,
+) -> Result<(tokio::net::TcpListener, crate::accounts_forward::Upstream, std::sync::Arc<rustls::ClientConfig>), String> {
+    let upstream = crate::accounts_forward::upstream(home, codex_home)?;
+    let tls = crate::accounts_forward::tls_config(&upstream.ca_pem).map_err(|why| format!("the primary's {why}"))?;
+    let listener = tokio::net::TcpListener::bind(accounts_addr).await.map_err(|err| format!("port {accounts_addr} is taken ({err})"))?;
+    Ok((listener, upstream, tls))
+}
+
+/// The accounts address and Account page URL `serve` uses, with the forwarder started when one is
+/// wanted (a Windows node serving the LAN, accounts_forward.rs). Only a forwarder that is ready
+/// (see [`prepare_accounts_forward`]) and listening counts as started; otherwise sign-in with an
+/// account is off and fails closed, and browsers sign in by pairing or the one-time link only.
+pub async fn start_sign_in(
+    home: &Path,
+    codex_home: &Path,
+    forward_wanted: bool,
+    accounts_addr: &str,
+    configured_url: Option<String>,
+) -> (String, Option<String>) {
+    if !forward_wanted {
+        return sign_in_addresses(false, false, accounts_addr, configured_url);
+    }
+    let started = match prepare_accounts_forward(home, codex_home, accounts_addr).await {
+        Ok((listener, upstream, tls)) => {
+            eprintln!("Sign-in through the primary {} at https://{}:{}/", upstream.node_id, upstream.host, upstream.port);
+            tokio::spawn(async move {
+                crate::accounts_forward::serve(listener, upstream, tls).await;
+            });
+            true
+        }
         Err(why) => {
             eprintln!("Sign-in with a Ragon account is off on this node: {why}.");
-            return false;
+            false
         }
     };
-    let listener = match tokio::net::TcpListener::bind(crate::accounts_forward::ACCOUNTS_ADDR).await {
-        Ok(listener) => listener,
-        Err(err) => {
-            eprintln!("Sign-in with a Ragon account is off on this node: port {} is taken ({err}).", crate::accounts_forward::ACCOUNTS_ADDR);
-            return false;
-        }
-    };
-    eprintln!("Sign-in through the primary {} at https://{}:{}/", upstream.node_id, upstream.host, upstream.port);
-    tokio::spawn(async move {
-        if let Err(err) = crate::accounts_forward::serve(listener, upstream).await {
-            eprintln!("Sign-in with a Ragon account stopped: {err}.");
-        }
-    });
-    true
+    sign_in_addresses(true, started, accounts_addr, configured_url)
 }
 
 /// The accounts address and Account page URL a server uses. Where no forwarder is wanted (Linux,
-/// a Mac, a Windows client) they are unchanged. A Windows node that has started its forwarder
-/// reaches the primary through it, never through port 8000, where the engine listens. If the
-/// forwarder did not start, both are off: account sign-in fails closed and sends nothing.
-pub fn sign_in_addresses(forward_wanted: bool, forward_started: bool, configured_url: Option<String>) -> (String, Option<String>) {
-    let addr = crate::web_login::ACCOUNTS_ADDR.to_string();
+/// a Mac, a Windows client) they are the accounts port and the configured URL, as before. A Windows
+/// node whose forwarder started reaches the primary through it alone, whatever URL is configured,
+/// never through port 8000, where the engine listens. If the forwarder did not start, both are off.
+pub fn sign_in_addresses(forward_wanted: bool, forward_started: bool, accounts_addr: &str, configured_url: Option<String>) -> (String, Option<String>) {
     match (forward_wanted, forward_started) {
-        (false, _) => (addr, configured_url),
-        (true, true) => (addr, configured_url.or_else(|| Some(format!("http://{}", crate::accounts_forward::ACCOUNTS_ADDR)))),
+        (false, _) => (accounts_addr.to_string(), configured_url),
+        (true, true) => (accounts_addr.to_string(), Some(format!("http://{accounts_addr}"))),
         (true, false) => (crate::web_login::ACCOUNTS_OFF.to_string(), Some(crate::web_login::ACCOUNTS_OFF.to_string())),
     }
 }
@@ -686,12 +714,47 @@ pub fn makes_own_certificate(windows: bool, lan: bool) -> bool {
     windows && lan
 }
 
-/// Why a server must not start: a Windows node serving the LAN without a usable certificate of its
-/// own (Q67, the same HTTPS as a Linux node). Loopback, and Linux and Mac nodes, are unaffected.
-pub fn lan_tls_refusal(windows: bool, lan: bool, tls_loaded: bool, tls_dir: &Path) -> Option<String> {
-    (makes_own_certificate(windows, lan) && !tls_loaded).then(|| {
-        format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} is not usable.", tls_dir.display())
-    })
+/// Where the app-server child's stderr is kept: `app-server.log` in the state folder, or, under a
+/// node's supervisor, this server's own stderr (an empty path, app_server.rs), which the supervisor
+/// keeps in its size-capped, seven-day `web.log` (I2: pieces write no log files).
+pub fn app_server_log(state: &Path, supervised: bool) -> PathBuf {
+    if supervised { PathBuf::new() } else { state.join("app-server.log") }
+}
+
+/// The server's TLS and its listeners, in that order. With `own_certificate` (a Windows node
+/// serving the LAN, Q67) the node's certificate must be made or renewed AND load, or nothing
+/// listens: an old leaf that still loads after a failed renewal (expired, or for names the node no
+/// longer has) would pass the supervisor's TCP check while every validating client refuses it.
+/// Otherwise (loopback, Linux and Mac nodes) a certificate is used when one loads, plain HTTP when
+/// none does, as before.
+pub async fn open_listeners(
+    port: u16,
+    lan: bool,
+    own_certificate: bool,
+    tls_dir: &Path,
+    label: &str,
+    names: &[String],
+) -> Result<(Vec<tokio::net::TcpListener>, Option<std::sync::Arc<rustls::ServerConfig>>), String> {
+    let tls = if own_certificate {
+        crate::node_tls::ensure(tls_dir, label, names).map_err(|err| {
+            format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} could not be made or renewed ({err}).", tls_dir.display())
+        })?;
+        match crate::tls::load(tls_dir) {
+            Ok(Some(tls)) => Some(tls),
+            Ok(None) => return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and {} holds no certificate.", tls_dir.display())),
+            Err(err) => return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} is not usable ({err}).", tls_dir.display())),
+        }
+    } else {
+        match crate::tls::load(tls_dir) {
+            Ok(tls) => tls,
+            Err(err) => {
+                eprintln!("The node's certificate could not be read ({err}); serving plain HTTP only.");
+                None
+            }
+        }
+    };
+    let listeners = bind(port, lan).await.map_err(|err| format!("Could not listen on port {port}: {err}"))?;
+    Ok((listeners, tls))
 }
 
 /// The listeners a server binds: loopback alone, or every interface on an advertised node.
@@ -730,9 +793,16 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 2;
         }
     };
+    let accounts_addr = match accounts_addr_arg(args) {
+        Ok(addr) => addr,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
     let forward_wanted = crate::accounts_forward::wanted(cfg!(windows), lan);
-    let forward_started = forward_wanted && start_accounts_forward(environment).await;
-    let (accounts_addr, accounts_url) = sign_in_addresses(forward_wanted, forward_started, std::env::var("RAGON_ACCOUNTS_URL").ok());
+    let (accounts_addr, accounts_url) =
+        start_sign_in(&environment.home, &environment.codex_home, forward_wanted, &accounts_addr, std::env::var("RAGON_ACCOUNTS_URL").ok()).await;
     let state = environment.state_dir();
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
@@ -747,7 +817,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             .map(|text| crate::telegram_app::front_authorities(&text))
             .unwrap_or_default(),
         socket: app_server::socket_for(&environment.codex_home, &environment.home, &state),
-        launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: state.join("app-server.log") },
+        launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: app_server_log(&state, node_dir.is_some()) },
         images_dir: node_dir
             .as_deref()
             .map(crate::node_sidecars::images_dir)
@@ -775,31 +845,15 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     if let Some(dir) = node_dir.clone() {
         server.set_supervised(dir);
     }
-    // The certificate first, before anything listens: a Windows node serving the LAN serves it
-    // over HTTPS or not at all, so the supervisor's check never sees a plain-HTTP node as up.
+    // The certificate first, then the listeners: a Windows node serving the LAN serves it over
+    // HTTPS or not at all, so the supervisor's check never sees a node without it as up.
     let tls_dir = environment.home.join(crate::tls::TLS_DIR);
-    if makes_own_certificate(cfg!(windows), lan) {
-        let label = node_label();
-        let names = crate::node_tls::names(&label, overlay_name(&environment.home).as_deref());
-        if let Err(err) = crate::node_tls::ensure(&tls_dir, &label, &names) {
-            eprintln!("The node's certificate could not be made in {} ({err}).", tls_dir.display());
-        }
-    }
-    let tls = match crate::tls::load(&tls_dir) {
-        Ok(tls) => tls,
-        Err(err) => {
-            eprintln!("The node's certificate could not be read ({err}); serving plain HTTP only.");
-            None
-        }
-    };
-    if let Some(refusal) = lan_tls_refusal(cfg!(windows), lan, tls.is_some(), &tls_dir) {
-        eprintln!("{refusal}");
-        return 1;
-    }
-    let listeners = match bind(port, lan).await {
-        Ok(listeners) => listeners,
-        Err(err) => {
-            eprintln!("Could not listen on port {port}: {err}");
+    let label = node_label();
+    let names = crate::node_tls::names(&label, overlay_name(&environment.home).as_deref());
+    let (listeners, tls) = match open_listeners(port, lan, makes_own_certificate(cfg!(windows), lan), &tls_dir, &label, &names).await {
+        Ok(opened) => opened,
+        Err(why) => {
+            eprintln!("{why}");
             return 1;
         }
     };
@@ -1689,39 +1743,157 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    #[test]
-    fn sign_in_addresses_are_unchanged_off_a_node_and_off_when_the_forwarder_did_not_start() {
-        let addr = crate::web_login::ACCOUNTS_ADDR.to_string();
-        assert_eq!(sign_in_addresses(false, false, None), (addr.clone(), None), "Linux and clients: as before");
-        assert_eq!(sign_in_addresses(false, false, Some("http://127.0.0.1:8000".into())), (addr.clone(), Some("http://127.0.0.1:8000".into())));
-        assert_eq!(sign_in_addresses(true, true, None), (addr.clone(), Some(format!("http://{addr}"))), "the node's own forwarder");
-        let off = (crate::web_login::ACCOUNTS_OFF.to_string(), Some(crate::web_login::ACCOUNTS_OFF.to_string()));
-        assert_eq!(sign_in_addresses(true, false, None), off);
-        assert_eq!(sign_in_addresses(true, false, Some("http://127.0.0.1:8000".into())), off, "a configured URL does not reopen it");
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|word| word.to_string()).collect()
     }
 
+    /// A port nobody holds now (bound, then released).
+    async fn free_port() -> u16 {
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port()
+    }
+
+    /// A node's sign-in files: the advertisement naming primary `node-p1` at `primary_url`, and
+    /// `ca_pem` pinned for it. Returns (home, codex home).
+    fn pinned_primary(tag: &str, primary_url: &str, ca_pem: &str) -> (PathBuf, PathBuf) {
+        let root = scratch(tag);
+        let home = root.join("home");
+        let codex = root.join("codex");
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        std::fs::write(
+            home.join(".config/dreamference/node-advertise.json"),
+            format!(r#"{{"advertise":true,"web":true,"primary":"node-p1","primary_url":"{primary_url}"}}"#),
+        )
+        .unwrap();
+        std::fs::create_dir_all(codex.join("nodes/node-p1")).unwrap();
+        std::fs::write(codex.join("nodes/node-p1/ca.pem"), ca_pem).unwrap();
+        (home, codex)
+    }
+
+    #[test]
+    fn sign_in_addresses_keep_a_started_forwarder_and_fail_closed_without_it() {
+        let addr = crate::web_login::ACCOUNTS_ADDR;
+        let configured = Some("http://127.0.0.1:8000".to_string());
+        assert_eq!(sign_in_addresses(false, false, addr, None), (addr.to_string(), None), "Linux and clients: as before");
+        assert_eq!(sign_in_addresses(false, false, addr, configured.clone()), (addr.to_string(), configured.clone()));
+        assert_eq!(sign_in_addresses(true, true, addr, None), (addr.to_string(), Some(format!("http://{addr}"))), "the node's own forwarder");
+        // rel11-rv3-x-webui: a configured RAGON_ACCOUNTS_URL never takes a node's Account page
+        // past its pinned forwarder, nor does a moved accounts port go anywhere but that port.
+        assert_eq!(sign_in_addresses(true, true, addr, configured.clone()), (addr.to_string(), Some(format!("http://{addr}"))));
+        assert_eq!(
+            sign_in_addresses(true, true, "127.0.0.1:18123", configured.clone()),
+            ("127.0.0.1:18123".to_string(), Some("http://127.0.0.1:18123".to_string()))
+        );
+        let off = (crate::web_login::ACCOUNTS_OFF.to_string(), Some(crate::web_login::ACCOUNTS_OFF.to_string()));
+        assert_eq!(sign_in_addresses(true, false, addr, None), off);
+        assert_eq!(sign_in_addresses(true, false, addr, configured), off, "a configured URL does not reopen it");
+    }
+
+    /// rel11-rv3-x-webui finding 1, through startup: a pinned "CA" that only looks like one (its
+    /// PEM marker around no certificate) is refused before sign-in is reported on. Both sign-in
+    /// routes are off, the accounts port is not held, and nothing reaches another program's port.
     #[tokio::test]
-    async fn without_its_forwarder_a_node_sends_no_credential_and_verifies_nobody() {
-        // Another program holds a port the server could have been pointed at: it must hear nothing.
+    async fn a_malformed_pinned_ca_turns_sign_in_off_at_startup() {
         let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", squatter.local_addr().unwrap());
-        let (addr, account_url) = sign_in_addresses(true, false, Some(url));
+        let configured = format!("http://{}", squatter.local_addr().unwrap());
+        let (home, codex) = pinned_primary("bad-ca", "https://primary.test:8000", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+        let port = free_port().await;
+        let wanted = format!("127.0.0.1:{port}");
+        assert!(prepare_accounts_forward(&home, &codex, &wanted).await.is_err_and(|why| why.starts_with("the primary's")));
+        let (addr, account_url) = start_sign_in(&home, &codex, true, &wanted, Some(configured)).await;
+        assert_eq!((addr.as_str(), account_url.as_deref()), (crate::web_login::ACCOUNTS_OFF, Some(crate::web_login::ACCOUNTS_OFF)));
         let login = crate::web_login::Login::new(&addr);
         let grant = [("grant_type", "password"), ("username", "someone"), ("password", "secret"), ("client_id", crate::web_login::CLIENT_ID)];
         assert!(login.token(&grant).await.is_err(), "the password grant fails closed");
         assert!(login.verify("a.jwt.token").await.is_none(), "no identity without the pinned primary");
         assert!(login.verify_live_binding("a.jwt.token").await.is_none());
         assert_eq!(crate::account::upstream(account_url.as_deref()), None, "the Account page has no upstream");
+        // No forwarder task dropped its listener later: it never bound the port.
+        drop(tokio::net::TcpListener::bind(&wanted).await.expect("the accounts port is free"));
         let accepted = tokio::time::timeout(std::time::Duration::from_millis(300), squatter.accept()).await;
         assert!(accepted.is_err(), "nothing connected to the other program's port");
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
-    #[test]
-    fn a_windows_node_serves_the_lan_over_https_or_not_at_all() {
-        let dir = Path::new("/node/web/tls");
-        assert!(lan_tls_refusal(true, true, false, dir).is_some_and(|why| why.contains("HTTPS only") && why.contains("/node/web/tls")));
-        assert_eq!(lan_tls_refusal(true, true, true, dir), None);
-        assert_eq!(lan_tls_refusal(true, false, false, dir), None, "loopback is independent");
-        assert_eq!(lan_tls_refusal(false, true, false, dir), None, "a Linux node's certificate comes from ragon-admin");
+    /// rel11-rv3-x-webui finding 4: web.json's command line, expanded as the supervisor does with
+    /// both ports moved by the node's settings, reaches `serve` as that accounts port; the forwarder
+    /// holds it, and sign-in and the Account page call it, through to the pinned primary.
+    #[tokio::test]
+    async fn a_moved_accounts_port_is_the_one_the_forwarder_holds_and_sign_in_calls() {
+        let descriptor: serde_json::Value = serde_json::from_str(include_str!("../../supervisor/sidecars/web.json")).unwrap();
+        assert!(descriptor["ports"].as_array().unwrap().iter().any(|port| port["name"] == "accounts" && port["bind"] == "loopback"));
+        let accounts_port = free_port().await;
+        let expanded: Vec<String> = descriptor["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| {
+                arg.as_str()
+                    .unwrap()
+                    .replace("{port:http}", "3107")
+                    .replace("{port:accounts}", &accounts_port.to_string())
+                    .replace("{data_dir}", "C:/PD/Ragon/web")
+            })
+            .collect();
+        assert!(!expanded.iter().any(|arg| arg.contains('{')), "{expanded:?}");
+        // The launcher takes `web` and `--node-home <dir>` (src/web.rs `choose_home`); `serve` gets the rest.
+        let at = expanded.iter().position(|arg| arg == "--node-home").unwrap();
+        let args: Vec<String> = expanded[1..at].iter().chain(&expanded[at + 2..]).cloned().collect();
+        assert_eq!(unexpected_argument(&args), None, "{args:?}");
+        assert_eq!(flag_value(&args, "--port"), Some("3107"));
+        let wanted = accounts_addr_arg(&args).unwrap();
+        assert_eq!(wanted, format!("127.0.0.1:{accounts_port}"));
+        assert_eq!(accounts_addr_arg(&words(&["--lan"])).unwrap(), crate::web_login::ACCOUNTS_ADDR, "Linux: the service's port");
+        assert!(accounts_addr_arg(&words(&["--accounts-port", "0"])).is_err());
+        assert!(accounts_addr_arg(&words(&["--accounts-port", "x"])).is_err());
+
+        // A real CA, pinned; the "primary" records that the forwarder reached it.
+        let ca_dir = scratch("moved-ca");
+        crate::node_tls::ensure(&ca_dir, "node-p1", &crate::node_tls::names("node-p1", None)).unwrap();
+        let ca = std::fs::read_to_string(ca_dir.join(crate::node_tls::CA_CERT)).unwrap();
+        let primary = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_url = format!("https://127.0.0.1:{}", primary.local_addr().unwrap().port());
+        let (home, codex) = pinned_primary("moved", &primary_url, &ca);
+        // A configured URL to another program's port loses to the node's own forwarder.
+        let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let configured = format!("http://{}", squatter.local_addr().unwrap());
+        let (addr, account_url) = start_sign_in(&home, &codex, true, &wanted, Some(configured)).await;
+        assert_eq!((addr.clone(), account_url.clone()), (wanted.clone(), Some(format!("http://{wanted}"))));
+        assert!(tokio::net::TcpListener::bind(&wanted).await.is_err(), "the forwarder holds the moved port");
+        assert_eq!(crate::account::upstream(account_url.as_deref()).as_deref(), Some(wanted.as_str()), "the Account page calls it");
+        let login = crate::web_login::Login::new(&addr);
+        let grant = [("grant_type", "password"), ("username", "someone"), ("password", "secret"), ("client_id", crate::web_login::CLIENT_ID)];
+        let call = tokio::spawn(async move { login.token(&grant).await });
+        let reached = tokio::time::timeout(std::time::Duration::from_secs(5), primary.accept()).await;
+        assert!(reached.is_ok_and(|accepted| accepted.is_ok()), "sign-in went through the moved port to the pinned primary");
+        drop(primary);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), call).await;
+        let accepted = tokio::time::timeout(std::time::Duration::from_millis(300), squatter.accept()).await;
+        assert!(accepted.is_err(), "nothing went to the configured URL");
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&ca_dir);
+    }
+
+    /// rel11-rv3-x-webui finding 3: a renewal that fails leaves an old leaf that still loads; a
+    /// Windows node serving the LAN then listens on nothing, so the supervisor's TCP check fails.
+    #[tokio::test]
+    async fn a_failed_certificate_renewal_opens_no_lan_listener_although_the_old_leaf_loads() {
+        let dir = scratch("renewal");
+        let names = crate::node_tls::names("node-w3", None);
+        // Positive control: made and loaded, the LAN listener opens with TLS.
+        let (listeners, tls) = open_listeners(0, true, true, &dir, "node-w3", &names).await.expect("a good certificate serves");
+        assert!(tls.is_some() && !listeners.is_empty());
+        drop(listeners);
+        // The CA becomes unreadable (marker only; its key still valid): renewal fails.
+        std::fs::write(dir.join(crate::node_tls::CA_CERT), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n").unwrap();
+        assert!(crate::node_tls::ensure(&dir, "node-w3", &names).is_err());
+        assert!(matches!(crate::tls::load(&dir), Ok(Some(_))), "the old leaf still loads, as before this fix");
+        let port = free_port().await;
+        let refused = open_listeners(port, true, true, &dir, "node-w3", &names).await;
+        assert!(refused.as_ref().is_err_and(|why| why.contains("HTTPS only") && why.contains("could not be made or renewed")), "{:?}", refused.as_ref().err());
+        drop(tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await.expect("nothing listens on the LAN port"));
+        // Loopback and Linux and Mac nodes (no own certificate) keep their old rule: what loads.
+        let (listeners, tls) = open_listeners(0, false, false, &dir, "node-w3", &names).await.unwrap();
+        assert!(tls.is_some() && !listeners.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
