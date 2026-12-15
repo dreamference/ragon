@@ -143,6 +143,84 @@ pub(crate) fn exit_if_secondary_bridge_argv(
     }
 }
 
+/// Machine-wide folders for the supervised `bridge-telegram` sidecar on a Windows node
+/// (`%ProgramData%\Ragon\bridge-telegram` and `%ProgramData%\Ragon\state`, I2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeChatDirs {
+    pub chat_dir: Option<PathBuf>,
+    pub node_dir: Option<PathBuf>,
+    pub state_dir: Option<PathBuf>,
+    pub note: Option<String>,
+}
+
+/// Resolves the supervised Windows node folders for `ragon chat <args>`.
+///
+/// - An explicit `RAGON_NODE_DIR` environment variable (set by the supervisor, I2) always wins.
+/// - Otherwise, on Windows without an explicit `CODEX_HOME` override, when `%ProgramData%\Ragon\node-id`
+///   marks the PC as a node, elevated commands act on `%ProgramData%\Ragon\bridge-telegram` and
+///   ordinary prompts get a clear note explaining how to reach the node's bridge.
+fn default_node_state_dir(node_root: &Path) -> PathBuf {
+    let node_sub = node_root.join("node");
+    if node_sub.exists() || !node_root.join("state").exists() {
+        node_sub
+    } else {
+        node_root.join("state")
+    }
+}
+
+pub fn resolve_node_chat_dirs(
+    args: &[String],
+    windows: bool,
+    explicit_codex_home: bool,
+    explicit_node_dir: Option<&std::ffi::OsStr>,
+    program_data: Option<&std::ffi::OsStr>,
+) -> NodeChatDirs {
+    if let Some(dir) = explicit_node_dir.filter(|d| !d.is_empty()).map(PathBuf::from) {
+        return NodeChatDirs {
+            chat_dir: Some(dir.join(ragon_chat::sidecar::SIDECAR_ID)),
+            state_dir: Some(default_node_state_dir(&dir)),
+            node_dir: Some(dir),
+            note: None,
+        };
+    }
+    if !windows || explicit_codex_home {
+        return NodeChatDirs::default();
+    }
+    let node_root = program_data
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("Ragon");
+    if !node_root.join("node-id").exists() {
+        return NodeChatDirs::default();
+    }
+    let bridge_dir = node_root.join(ragon_chat::sidecar::SIDECAR_ID);
+    let accessible = if bridge_dir.exists() {
+        std::fs::read_dir(&bridge_dir).is_ok()
+    } else {
+        std::fs::read_dir(&node_root).is_ok()
+    };
+    if accessible {
+        return NodeChatDirs {
+            chat_dir: Some(bridge_dir),
+            state_dir: Some(default_node_state_dir(&node_root)),
+            node_dir: Some(node_root),
+            note: None,
+        };
+    }
+    let managing = matches!(
+        args.first().map(String::as_str),
+        Some("start" | "stop" | "status" | "telegram")
+    );
+    let note = managing.then(|| {
+        format!(
+            "This PC is a Ragon node: its Telegram bridge runs under the node service ({}). Run this command from an elevated prompt (Run as administrator) to configure or inspect it.",
+            bridge_dir.display()
+        )
+    });
+    NodeChatDirs { note, ..NodeChatDirs::default() }
+}
+
 /// `ragon chat …` from a shell. Returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("repos") {
@@ -167,18 +245,41 @@ pub async fn run_cli(args: &[String]) -> i32 {
             return 1;
         }
     };
+    let node_dirs = resolve_node_chat_dirs(
+        args,
+        cfg!(windows),
+        std::env::var_os("CODEX_HOME").is_some_and(|v| !v.is_empty()),
+        std::env::var_os("RAGON_NODE_DIR").as_deref(),
+        std::env::var_os("ProgramData").as_deref(),
+    );
+    if let Some(note) = &node_dirs.note {
+        eprintln!("{note}");
+    }
     let accounts = node_accounts(args).await;
-    ragon_chat::run_cli(args, ragon_chat::Environment { codex_home, home, ragon, accounts }).await
+    ragon_chat::run_cli(
+        args,
+        ragon_chat::Environment {
+            codex_home,
+            home,
+            ragon,
+            accounts,
+            chat_dir_override: node_dirs.chat_dir,
+            node_dir: node_dirs.node_dir,
+            state_dir: node_dirs.state_dir,
+        },
+    )
+    .await
 }
 
 /// Seconds `serve` keeps asking a gate that does not answer: the bridge's unit may start before it.
 const SERVE_ASK_FOR_S: u64 = 30;
 
 /// What the node's gate says of accounts (`auth::gate_accounts`), for the subcommands that depend
-/// on it: `serve` and the local `pair` codes. `None` when it never answered; the bridge then goes
-/// by its folder and changes nothing in it.
+/// on it: `serve`, `telegram serve`, and the local `pair` codes. `None` when it never answered;
+/// the bridge then goes by its folder and changes nothing in it.
 async fn node_accounts(args: &[String]) -> Option<bool> {
-    let serve = args.first().map(String::as_str) == Some("serve");
+    let serve = args.first().map(String::as_str) == Some("serve")
+        || (args.first().map(String::as_str) == Some("telegram") && args.get(1).map(String::as_str) == Some("serve"));
     let pair = matches!(args.first().map(String::as_str), Some("telegram" | "discord")) && args.get(1).map(String::as_str) == Some("pair");
     if !serve && !pair {
         return None;
@@ -374,6 +475,41 @@ mod tests {
             );
             assert!(!home.join(".ragon").exists());
         }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn resolve_node_chat_dirs_targets_programdata_on_a_windows_node_and_respects_ragon_node_dir() {
+        let scratch = std::env::temp_dir().join(format!("ragon-chat-win-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let pd = scratch.join("ProgramData");
+        let ragon_dir = pd.join("Ragon");
+        std::fs::create_dir_all(&ragon_dir).unwrap();
+        let args = vec!["telegram".to_string(), "setup".to_string()];
+
+        // Not a node until `node-id` exists.
+        assert_eq!(
+            resolve_node_chat_dirs(&args, true, false, None, Some(pd.as_os_str())),
+            NodeChatDirs::default()
+        );
+
+        std::fs::write(ragon_dir.join("node-id"), "node-uuid\n").unwrap();
+        let resolved = resolve_node_chat_dirs(&args, true, false, None, Some(pd.as_os_str()));
+        assert_eq!(resolved.chat_dir, Some(ragon_dir.join("bridge-telegram")));
+        assert_eq!(resolved.node_dir, Some(ragon_dir.clone()));
+        assert_eq!(resolved.state_dir, Some(ragon_dir.join("node")));
+        assert_eq!(resolved.note, None);
+
+        // Explicit `CODEX_HOME` keeps isolated callers/tests off `ProgramData`.
+        assert_eq!(
+            resolve_node_chat_dirs(&args, true, true, None, Some(pd.as_os_str())),
+            NodeChatDirs::default()
+        );
+
+        // `RAGON_NODE_DIR` from the supervisor wins on every platform (Q77/Q78).
+        let sup = resolve_node_chat_dirs(&args, false, true, Some(ragon_dir.as_os_str()), None);
+        assert_eq!(sup.chat_dir, Some(ragon_dir.join("bridge-telegram")));
+        assert_eq!(sup.state_dir, Some(ragon_dir.join("node")));
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }

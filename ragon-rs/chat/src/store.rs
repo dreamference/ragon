@@ -46,6 +46,9 @@ fn threads_file() -> std::sync::MutexGuard<'static, ()> {
     THREADS_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Secret-store file name holding the Telegram bot token (`secrets/telegram-bot-token`, Q63 / I2).
+pub const TELEGRAM_BOT_TOKEN_SECRET: &str = "telegram-bot-token";
+
 /// `telegram.json`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TelegramConfig {
@@ -56,28 +59,81 @@ pub struct TelegramConfig {
     pub users: Vec<i64>,
 }
 
+fn clean_bot_token(raw: &str) -> Option<String> {
+    let token = raw.trim();
+    (!token.is_empty() && token.contains(':') && !token.chars().any(char::is_whitespace)).then(|| token.to_string())
+}
+
 impl TelegramConfig {
     pub fn path(dir: &Path) -> PathBuf {
         dir.join("telegram.json")
     }
 
-    /// The configuration, when Telegram is set up.
-    pub fn load(dir: &Path) -> Option<TelegramConfig> {
-        let value = read_json(&Self::path(dir));
-        let token = value.get("token")?.as_str()?.to_string();
-        if token.is_empty() {
-            return None;
+    /// The secret-store path inside `dir` (`<dir>/secrets/telegram-bot-token`).
+    pub fn secret_path(dir: &Path) -> PathBuf {
+        dir.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET)
+    }
+
+    /// Candidate secret-store files under `dir` and any explicit secret roots (such as
+    /// `RAGON_NODE_DIR` or the node's isolated user home). Never consults ambient process `HOME`,
+    /// so unit tests in scratch directories stay hermetic.
+    pub fn secret_paths(dir: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
+        let mut paths = vec![Self::secret_path(dir)];
+        for root in roots {
+            let node_secret = root.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET);
+            if !paths.contains(&node_secret) {
+                paths.push(node_secret);
+            }
+            let user_secret = root.join(".config").join("dreamference").join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET);
+            if !paths.contains(&user_secret) {
+                paths.push(user_secret);
+            }
         }
-        Some(TelegramConfig {
-            token,
-            consented: value.get("consented").and_then(Value::as_u64).unwrap_or(0),
-            users: value.get("users").and_then(Value::as_array).map(|users| users.iter().filter_map(Value::as_i64).collect()).unwrap_or_default(),
-        })
+        paths
+    }
+
+    /// The configuration, when Telegram is set up in `dir` (`telegram.json` or `dir/secrets/telegram-bot-token`).
+    pub fn load(dir: &Path) -> Option<TelegramConfig> {
+        Self::load_from_roots(dir, &[])
+    }
+
+    /// The configuration, checking `telegram.json` first and falling back to the secret store in
+    /// `dir` or `roots` (`<root>/secrets/telegram-bot-token`, `<root>/.config/dreamference/secrets/telegram-bot-token`).
+    pub fn load_from_roots(dir: &Path, roots: &[PathBuf]) -> Option<TelegramConfig> {
+        let value = read_json(&Self::path(dir));
+        let consented = value.get("consented").and_then(Value::as_u64).unwrap_or(0);
+        let users = value
+            .get("users")
+            .and_then(Value::as_array)
+            .map(|users| users.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        let json_token = value.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string);
+        let token = json_token.or_else(|| {
+            Self::secret_paths(dir, roots)
+                .into_iter()
+                .find_map(|p| std::fs::read_to_string(p).ok().and_then(|raw| clean_bot_token(&raw)))
+        })?;
+        Some(TelegramConfig { token, consented, users })
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let text = json!({ "token": self.token, "consented": self.consented, "users": self.users });
         write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+    }
+
+    /// Saves the bot token into `<dir>/secrets/telegram-bot-token` (0600 on Unix, closed ACL folder on Windows).
+    pub fn save_secret(dir: &Path, token: &str) -> std::io::Result<PathBuf> {
+        let path = Self::secret_path(dir);
+        write_private(&path, &format!("{}\n", token.trim()))?;
+        Ok(path)
+    }
+
+    /// Removes `telegram.json` and any `telegram-bot-token` secret file in `dir` or `roots`.
+    pub fn remove_all(dir: &Path, roots: &[PathBuf]) {
+        let _ = std::fs::remove_file(Self::path(dir));
+        for secret in Self::secret_paths(dir, roots) {
+            let _ = std::fs::remove_file(secret);
+        }
     }
 
     pub fn new(token: String) -> TelegramConfig {
@@ -685,5 +741,32 @@ mod tests {
         state.rooms.insert("@owner:x".to_string(), "!r:x".to_string());
         state.save(&dir).unwrap();
         assert_eq!(MatrixState::load(&dir), state);
+    }
+
+    #[test]
+    fn telegram_loads_bot_token_from_secret_store_and_remove_all_clears_it() {
+        let root = scratch("tg-secret-store");
+        let data_dir = root.join("bridge-telegram");
+        let node_dir = root.join("node");
+        assert_eq!(TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)), None);
+
+        // Node secret store (`ProgramData\Ragon\secrets\telegram-bot-token`) configures the bridge
+        // without putting the secret in telegram.json.
+        write_private(&node_dir.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET), "111222:secret-from-node\n").unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        write_private(&TelegramConfig::path(&data_dir), r#"{"token":"","consented":99,"users":[77]}"#).unwrap();
+        let loaded = TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)).unwrap();
+        assert_eq!(loaded.token, "111222:secret-from-node");
+        assert_eq!(loaded.consented, 99);
+        assert_eq!(loaded.users, vec![77]);
+
+        // Local secret file inside `data_dir` takes precedence over `node_dir`.
+        TelegramConfig::save_secret(&data_dir, "333444:local-secret").unwrap();
+        assert_eq!(TelegramConfig::load(&data_dir).unwrap().token, "333444:local-secret");
+
+        // `remove_all` deletes `telegram.json` and every secret-store file under `data_dir` and `roots`.
+        TelegramConfig::remove_all(&data_dir, std::slice::from_ref(&node_dir));
+        assert_eq!(TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

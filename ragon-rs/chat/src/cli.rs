@@ -32,7 +32,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram serve | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -67,11 +67,29 @@ pub struct Environment {
     /// without them, `None` no answer (or not asked). Chats pair to accounts only with them; without,
     /// as in 0.9.7 (see [`crate::bindings::accounts_mode`]).
     pub accounts: Option<bool>,
+    /// Optional explicit data directory for a supervised node sidecar (`ProgramData\Ragon\bridge-telegram`).
+    pub chat_dir_override: Option<PathBuf>,
+    /// Optional machine-wide node directory (`ProgramData\Ragon` / `RAGON_NODE_DIR`) holding `secrets/`.
+    pub node_dir: Option<PathBuf>,
+    /// Optional supervisor state directory (`ProgramData\Ragon\state`) holding `sidecars.json`.
+    pub state_dir: Option<PathBuf>,
 }
 
 impl Environment {
     pub fn dir(&self) -> PathBuf {
-        store::chat_dir(&self.codex_home)
+        self.chat_dir_override
+            .clone()
+            .unwrap_or_else(|| store::chat_dir(&self.codex_home))
+    }
+
+    /// Secret-store roots searched beside [`Self::dir`]: the node directory (when set) and `home`.
+    pub fn secret_roots(&self) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(node_dir) = &self.node_dir {
+            roots.push(node_dir.clone());
+        }
+        roots.push(self.home.clone());
+        roots
     }
 
     /// Whether chats pair through accounts on this node.
@@ -79,7 +97,13 @@ impl Environment {
         crate::bindings::accounts_mode(&self.dir(), self.accounts)
     }
 
-    fn user_config(&self) -> PathBuf {
+    pub fn user_config(&self) -> PathBuf {
+        if let Some(node_dir) = &self.node_dir {
+            let node_cfg = node_dir.join("config.toml");
+            if node_cfg.is_file() {
+                return node_cfg;
+            }
+        }
         self.home.join(".config/dreamference/config.toml")
     }
 }
@@ -178,7 +202,12 @@ pub fn chat_flag(text: &str, key: &str) -> Option<bool> {
 
 /// The hub's settings: the defaults, with the user's `[chat]` values over them.
 pub fn hub_config(environment: &Environment) -> HubConfig {
-    let mut config = HubConfig::new(environment.dir());
+    hub_config_in(environment, &environment.dir())
+}
+
+/// [`hub_config`] storing thread and cursor state in `dir`.
+pub fn hub_config_in(environment: &Environment, dir: &Path) -> HubConfig {
+    let mut config = HubConfig::new(dir.to_path_buf());
     config.pair_interval = Duration::from_secs(2);
     let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
     if let Some(seconds) = chat_setting(&text, "approval_timeout_s") {
@@ -209,6 +238,7 @@ pub fn user_airgapped(user_config: &Path) -> bool {
 /// `ragon chat telegram off --yes` (or `discord off --yes`) are refused, not run as `stop` and `off`.
 fn has_extra_words(args: &[String]) -> bool {
     let takes = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (Some("telegram"), Some("serve")) => return false,
         (Some("serve" | "start" | "stop" | "status"), _) => 1,
         (Some("telegram" | "discord"), Some("setup" | "pair" | "users" | "off")) => 2,
         (Some("telegram" | "discord"), Some("remove")) => 3,
@@ -267,33 +297,26 @@ pub async fn run_cli_with_browse(
         return 2;
     }
     let dir = environment.dir();
+    let secret_roots = environment.secret_roots();
     match args.first().map(String::as_str) {
         Some("serve") => serve(&environment).await,
         Some("start") => start(&environment),
         // Disabled as well as stopped, so it stays off across a reboot until `ragon chat start`.
-        Some("stop") => match systemctl(&["disable", "--now", UNIT_NAME]) {
-            Ok(()) => {
-                println!("Ragon chat bridge stopped; it stays off until `ragon chat start`.");
-                0
-            }
-            Err(err) => {
-                eprintln!("{err}");
-                1
-            }
-        },
-        Some("status") => status(&dir),
+        Some("stop") => stop(&environment),
+        Some("status") => status(&environment),
         Some("telegram") => match args.get(1).map(String::as_str) {
-            Some("setup") => telegram_setup(&dir).await,
-            Some("pair") => telegram_pair(&dir, environment.accounts_mode()),
-            Some("users") => telegram_users(&dir),
+            Some("serve") => crate::sidecar::run_cli(&args[2..], &environment).await,
+            Some("setup") => telegram_setup(&dir, environment.node_dir.is_some()).await,
+            Some("pair") => telegram_pair(&dir, &secret_roots, environment.accounts_mode()),
+            Some("users") => telegram_users(&dir, &secret_roots),
             Some("remove") => match args.get(2) {
-                Some(which) => telegram_remove(&dir, which),
+                Some(which) => telegram_remove(&dir, &secret_roots, which),
                 None => {
                     eprintln!("{USAGE}");
                     2
                 }
             },
-            Some("off") => telegram_off(&dir),
+            Some("off") => telegram_off(&dir, &secret_roots),
             _ => {
                 eprintln!("{USAGE}");
                 2
@@ -325,7 +348,8 @@ pub async fn run_cli_with_browse(
 
 async fn serve(environment: &Environment) -> i32 {
     let dir = environment.dir();
-    let telegram_config = TelegramConfig::load(&dir);
+    let secret_roots = environment.secret_roots();
+    let telegram_config = TelegramConfig::load_from_roots(&dir, &secret_roots);
     let matrix_config = MatrixConfig::load(&dir);
     let discord_config = DiscordConfig::load(&dir);
     if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() {
@@ -432,13 +456,34 @@ pub fn mode_line(gate: Option<bool>, accounts: bool) -> String {
     format!("ragon chat: {how}{why}")
 }
 
+fn uses_supervisor_sidecar(environment: &Environment) -> bool {
+    cfg!(windows) || environment.state_dir.is_some()
+}
+
 fn start(environment: &Environment) -> i32 {
     let dir = environment.dir();
-    if TelegramConfig::load(&dir).is_none() && MatrixConfig::load(&dir).is_none() && DiscordConfig::load(&dir).is_none() {
+    let secret_roots = environment.secret_roots();
+    if TelegramConfig::load_from_roots(&dir, &secret_roots).is_none()
+        && MatrixConfig::load(&dir).is_none()
+        && DiscordConfig::load(&dir).is_none()
+    {
         eprintln!(
             "No messenger is set up yet: run `ragon-admin matrix start` (private), `ragon chat telegram setup` (less private) or `ragon chat discord setup` (least private) first."
         );
         return 1;
+    }
+    if uses_supervisor_sidecar(environment) {
+        if let Err(err) = crate::sidecar::control_sidecar(
+            &environment.ragon,
+            environment.state_dir.as_deref(),
+            "start",
+            crate::sidecar::SIDECAR_ID,
+        ) {
+            eprintln!("{err}");
+            return 1;
+        }
+        println!("Ragon chat bridge started. `ragon chat status` shows what it answers on.");
+        return 0;
     }
     let unit = environment.home.join(".config/systemd/user").join(UNIT_NAME);
     let written = unit.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&unit, unit_text(&environment.ragon)));
@@ -457,13 +502,46 @@ fn start(environment: &Environment) -> i32 {
     0
 }
 
-fn status(dir: &Path) -> i32 {
-    let running = std::process::Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", UNIT_NAME])
-        .status()
-        .is_ok_and(|status| status.success());
+fn stop(environment: &Environment) -> i32 {
+    let result = if uses_supervisor_sidecar(environment) {
+        crate::sidecar::control_sidecar(
+            &environment.ragon,
+            environment.state_dir.as_deref(),
+            "stop",
+            crate::sidecar::SIDECAR_ID,
+        )
+    } else {
+        systemctl(&["disable", "--now", UNIT_NAME])
+    };
+    match result {
+        Ok(()) => {
+            println!("Ragon chat bridge stopped; it stays off until `ragon chat start`.");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn status(environment: &Environment) -> i32 {
+    let dir = environment.dir();
+    let secret_roots = environment.secret_roots();
+    let running = if uses_supervisor_sidecar(environment) {
+        environment
+            .state_dir
+            .as_deref()
+            .and_then(|state| crate::sidecar::sidecar_running_in_state(state, crate::sidecar::SIDECAR_ID))
+            .unwrap_or(false)
+    } else {
+        std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", UNIT_NAME])
+            .status()
+            .is_ok_and(|status| status.success())
+    };
     println!("Bridge: {}", if running { "running" } else { "not running (`ragon chat start`)" });
-    match TelegramConfig::load(dir) {
+    match TelegramConfig::load_from_roots(&dir, &secret_roots) {
         Some(config) => println!(
             "Telegram: on (less private), {} paired user(s){}",
             config.users.len(),
@@ -471,16 +549,16 @@ fn status(dir: &Path) -> i32 {
         ),
         None => println!("Telegram: off"),
     }
-    match MatrixConfig::load(dir) {
+    match MatrixConfig::load(&dir) {
         Some(config) => println!("Matrix: on (private), as {}, {} allowed user(s)", config.user_id, config.allowed.len()),
         None => println!("Matrix: off (`ragon-admin matrix start`)"),
     }
-    match DiscordConfig::load(dir) {
+    match DiscordConfig::load(&dir) {
         Some(config) => println!(
             "Discord: on (least private), gateway {}, {} paired user(s), {} connection(s) in the last 24 hours{}",
-            store::GatewayStatus::describe(store::GatewayStatus::load(dir).as_ref(), running),
+            store::GatewayStatus::describe(store::GatewayStatus::load(&dir).as_ref(), running),
             config.users.len(),
-            DiscordState::load(dir).identifies_today(store::now_secs()),
+            DiscordState::load(&dir).identifies_today(store::now_secs()),
             if config.users.is_empty() { "; pair one with `ragon pair discord`" } else { "" }
         ),
         None => println!("Discord: off"),
@@ -571,7 +649,7 @@ fn read_line(prompt: &str, secret: bool) -> Option<String> {
     read.ok().filter(|n| *n > 0).map(|_| line.trim().to_string())
 }
 
-async fn telegram_setup(dir: &Path) -> i32 {
+async fn telegram_setup(dir: &Path, use_secret_store: bool) -> i32 {
     if !stdin_is_terminal() {
         eprintln!("`ragon chat telegram setup` asks for your consent and the bot token at a terminal; run it in one.");
         return 1;
@@ -594,23 +672,38 @@ async fn telegram_setup(dir: &Path) -> i32 {
             return 1;
         }
     };
-    // A new token (after /revoke) keeps the paired users.
-    let mut config = TelegramConfig::new(token);
-    if let Some(previous) = TelegramConfig::load(dir) {
-        config.users = previous.users;
-    }
-    if let Err(err) = config.save(dir) {
-        eprintln!("Could not save the token: {err}");
-        return 1;
+    if use_secret_store {
+        if let Err(err) = TelegramConfig::save_secret(dir, &token) {
+            eprintln!("Could not save the token to the secret store: {err}");
+            return 1;
+        }
+        let mut metadata = TelegramConfig::new(String::new());
+        if let Some(previous) = TelegramConfig::load(dir) {
+            metadata.users = previous.users;
+        }
+        if let Err(err) = metadata.save(dir) {
+            eprintln!("Could not save Telegram metadata: {err}");
+            return 1;
+        }
+    } else {
+        // A new token (after /revoke) keeps the paired users.
+        let mut config = TelegramConfig::new(token);
+        if let Some(previous) = TelegramConfig::load(dir) {
+            config.users = previous.users;
+        }
+        if let Err(err) = config.save(dir) {
+            eprintln!("Could not save the token: {err}");
+            return 1;
+        }
     }
     let username = me.get("username").and_then(serde_json::Value::as_str).unwrap_or_default();
     println!("Telegram is on, as @{username}. Next: `ragon pair telegram`, then `ragon chat start`.");
     0
 }
 
-fn telegram_pair(dir: &Path, accounts: bool) -> i32 {
+fn telegram_pair(dir: &Path, secret_roots: &[PathBuf], accounts: bool) -> i32 {
     if !accounts {
-        if TelegramConfig::load(dir).is_none() {
+        if TelegramConfig::load_from_roots(dir, secret_roots).is_none() {
             eprintln!("Telegram is off: run `ragon chat telegram setup` first.");
             return 1;
         }
@@ -629,8 +722,8 @@ fn telegram_pair(dir: &Path, accounts: bool) -> i32 {
     1
 }
 
-fn telegram_users(dir: &Path) -> i32 {
-    match TelegramConfig::load(dir) {
+fn telegram_users(dir: &Path, secret_roots: &[PathBuf]) -> i32 {
+    match TelegramConfig::load_from_roots(dir, secret_roots) {
         Some(config) if !config.users.is_empty() => {
             for user in config.users {
                 println!("{user}");
@@ -648,8 +741,8 @@ fn telegram_users(dir: &Path) -> i32 {
     }
 }
 
-fn telegram_remove(dir: &Path, which: &str) -> i32 {
-    let Some(mut config) = TelegramConfig::load(dir) else {
+fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str) -> i32 {
+    let Some(mut config) = TelegramConfig::load_from_roots(dir, secret_roots) else {
         eprintln!("Telegram is off.");
         return 1;
     };
@@ -675,8 +768,8 @@ fn telegram_remove(dir: &Path, which: &str) -> i32 {
     }
 }
 
-fn telegram_off(dir: &Path) -> i32 {
-    let _ = std::fs::remove_file(TelegramConfig::path(dir));
+fn telegram_off(dir: &Path, secret_roots: &[PathBuf]) -> i32 {
+    TelegramConfig::remove_all(dir, secret_roots);
     store::withdraw_pairing_codes(dir);
     println!(
         "Telegram is off: the token and the pairings are deleted. Revoke the token in @BotFather (/revoke) too.\n\
@@ -860,10 +953,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         TelegramConfig::new("t".to_string()).save(&dir).unwrap();
         DiscordConfig::new("d".to_string(), "1".to_string()).save(&dir).unwrap();
-        assert_eq!(telegram_pair(&dir, true), 1);
+        assert_eq!(telegram_pair(&dir, &[], true), 1);
         assert_eq!(discord_pair(&dir, true), 1);
         assert!(!dir.join("pairing").exists() && !dir.join("discord/pairing").exists());
-        assert_eq!(telegram_pair(&dir, false), 0);
+        assert_eq!(telegram_pair(&dir, &[], false), 0);
         assert_eq!(discord_pair(&dir, false), 0);
         assert!(dir.join("pairing").is_dir() && dir.join("discord/pairing").is_dir());
         assert!(mode_line(Some(false), false).contains("`ragon chat <telegram|discord> pair`"));
@@ -925,7 +1018,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         TelegramConfig::new("123:abc".to_string()).save(&dir).unwrap();
         let code = store::issue_pairing_code(&dir).unwrap();
-        assert_eq!(telegram_off(&dir), 0);
+        assert_eq!(telegram_off(&dir, &[]), 0);
         assert!(TelegramConfig::load(&dir).is_none());
         assert!(!store::take_pairing_code(&dir, &code));
         let _ = std::fs::remove_dir_all(&dir);
@@ -963,6 +1056,9 @@ mod tests {
                 home: home.clone(),
                 ragon: PathBuf::from("/nonexistent/ragon"),
                 accounts: None,
+                chat_dir_override: None,
+                node_dir: None,
+                state_dir: None,
             };
             // Without configured adapters, `start` and `serve` still return 1 (not secondary exit 2).
             assert_eq!(run_cli_with_browse(&words(&["start"]), env.clone(), &browse).await, 1);
@@ -1026,6 +1122,9 @@ mod tests {
                 home: home.clone(),
                 ragon: PathBuf::from("/nonexistent/ragon"),
                 accounts: None,
+                chat_dir_override: None,
+                node_dir: None,
+                state_dir: None,
             };
             assert_eq!(run_cli_with_browse(&args, env.clone(), &named_browse).await, 2);
             assert_eq!(run_cli_with_browse(&args, env, &empty_browse).await, 2);
@@ -1041,6 +1140,9 @@ mod tests {
             home: home.clone(),
             ragon: PathBuf::from("/nonexistent/ragon"),
             accounts: None,
+            chat_dir_override: None,
+            node_dir: None,
+            state_dir: None,
         };
         let never_called = |_id: &str| -> Option<String> { panic!("browse must not run") };
         assert_eq!(run_cli_with_browse(&words(&["telegram", "users"]), env.clone(), &never_called).await, 0);

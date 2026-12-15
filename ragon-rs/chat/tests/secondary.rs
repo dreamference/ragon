@@ -36,6 +36,9 @@ async fn serve_and_bridge_commands_exit_2_with_exact_stderr_line_and_stop_status
             home,
             ragon: scratch.0.join("bin/ragon"),
             accounts: None,
+            chat_dir_override: None,
+            node_dir: None,
+            state_dir: None,
         };
         let (args, name): (Vec<String>, Option<&str>) = match mode.as_str() {
             "serve-named" => (vec!["serve".to_string()], Some("primary-box")),
@@ -130,6 +133,9 @@ async fn serve_and_bridge_commands_exit_2_with_exact_stderr_line_and_stop_status
             home: home.clone(),
             ragon: bin.join("ragon"),
             accounts: None,
+            chat_dir_override: None,
+            node_dir: None,
+            state_dir: None,
         };
         assert_eq!(
             run_cli_with_browse(&["serve".to_string()], env.clone(), &|_| None).await,

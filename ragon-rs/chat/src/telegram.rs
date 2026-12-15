@@ -18,6 +18,7 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 use crate::attachments::Media;
 use crate::blocks;
@@ -324,6 +325,51 @@ pub fn app_reply(chat_id: i64, mini_app_url: Option<&str>) -> Value {
     }
 }
 
+/// Runtime status of the Telegram adapter for the supervisor's `/status` endpoint (I2, Q32).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeState {
+    /// Bot token is present; `getMe` has not answered yet.
+    Connecting,
+    /// Answering as `@<username>` (empty if Telegram omitted `username`).
+    Answering(String),
+    /// Outbound polling paused while the node or user is air-gapped (W12 / Q40).
+    PausedAirgapped,
+    /// Telegram rejected the bot token (`401 Unauthorized`).
+    Unauthorized,
+    /// Transient Bot API / network failure; backing off and retrying.
+    Retrying,
+}
+
+/// Handle to a supervised Telegram adapter instance (`Poller` + `Renderer`).
+pub struct SupervisedTelegram {
+    stop: watch::Sender<bool>,
+    status: watch::Receiver<RuntimeState>,
+}
+
+impl SupervisedTelegram {
+    /// Signals the poller (including any in-flight `getUpdates` call) to stop at once.
+    pub fn stop(&self) {
+        let _ = self.stop.send(true);
+    }
+
+    /// Current runtime state of the adapter.
+    pub fn state(&self) -> RuntimeState {
+        self.status.borrow().clone()
+    }
+}
+
+async fn wait_for_stop(stop: &mut Option<watch::Receiver<bool>>) {
+    match stop {
+        Some(rx) => {
+            if *rx.borrow() {
+                return;
+            }
+            let _ = rx.changed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 /// Reads updates and hands paired users' messages to the hub.
 pub struct Poller {
     pub api: TelegramApi,
@@ -339,6 +385,10 @@ pub struct Poller {
     /// without, through `ragon chat telegram pair`'s local code as in 0.9.7.
     accounts: bool,
     unpaired_replied: HashMap<i64, Instant>,
+    secret_roots: Vec<PathBuf>,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+    stop: Option<watch::Receiver<bool>>,
+    status: Option<watch::Sender<RuntimeState>>,
 }
 
 /// A new topic's name until the thread's first message names it.
@@ -346,7 +396,20 @@ pub const NEW_TOPIC_NAME: &str = "New thread";
 
 impl Poller {
     pub fn new(api: TelegramApi, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>) -> Poller {
-        Poller { api, dir, hub, topics: false, mini_app_url: None, wrong_codes: 0, accounts: true, unpaired_replied: HashMap::new() }
+        Poller {
+            api,
+            dir,
+            hub,
+            topics: false,
+            mini_app_url: None,
+            wrong_codes: 0,
+            accounts: true,
+            unpaired_replied: HashMap::new(),
+            secret_roots: Vec::new(),
+            airgapped: Arc::new(|| false),
+            stop: None,
+            status: None,
+        }
     }
 
     /// Sets whether the node has accounts (default: yes).
@@ -354,6 +417,42 @@ impl Poller {
     pub fn with_accounts(mut self, accounts: bool) -> Poller {
         self.accounts = accounts;
         self
+    }
+
+    /// Additional secret-store roots checked to verify the bot token is still configured.
+    #[must_use]
+    pub fn with_secret_roots(mut self, roots: Vec<PathBuf>) -> Poller {
+        self.secret_roots = roots;
+        self
+    }
+
+    /// Air-gap predicate: while `true`, outbound Bot API polling pauses completely (W12).
+    #[must_use]
+    pub fn with_airgapped(mut self, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> Poller {
+        self.airgapped = airgapped;
+        self
+    }
+
+    /// Cancellation receiver that aborts an in-flight `getUpdates` long-poll immediately.
+    #[must_use]
+    pub fn with_stop(mut self, stop: watch::Receiver<bool>) -> Poller {
+        self.stop = Some(stop);
+        self
+    }
+
+    /// Status channel updated as the poller connects, pauses for air-gap, or backs off.
+    #[must_use]
+    pub fn with_status(mut self, status: watch::Sender<RuntimeState>) -> Poller {
+        self.status = Some(status);
+        self
+    }
+
+    fn set_status(&self, next: RuntimeState) {
+        if let Some(tx) = &self.status
+            && *tx.borrow() != next
+        {
+            let _ = tx.send(next);
+        }
     }
 
     /// Opens a fresh topic in `chat_id` and remembers it as the chat's last used topic.
@@ -404,22 +503,69 @@ impl Poller {
         let _ = self.api.call("sendMessage", json!({ "chat_id": chat_id, "text": text })).await;
     }
 
-    /// Polls until Telegram is turned off (`telegram.json` gone).
-    pub async fn run(mut self) {
+    /// Polls until Telegram is turned off (`telegram.json` / secret-store token gone) or stopped.
+    pub async fn run(self) {
+        self.run_with_username(None).await;
+    }
+
+    async fn run_with_username(mut self, mut known_username: Option<String>) {
         let mut offset: i64 = 0;
         let mut backoff = Duration::from_secs(1);
         loop {
-            if TelegramConfig::load(&self.dir).is_none() {
+            if self.stop.as_ref().is_some_and(|rx| *rx.borrow()) {
                 return;
+            }
+            if TelegramConfig::load_from_roots(&self.dir, &self.secret_roots).is_none() {
+                return;
+            }
+            if (self.airgapped)() {
+                self.set_status(RuntimeState::PausedAirgapped);
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    () = wait_for_stop(&mut self.stop) => return,
+                }
+                continue;
+            }
+            if known_username.is_none() && self.status.is_some() {
+                let me = tokio::select! {
+                    res = self.api.call("getMe", json!({})) => res,
+                    () = wait_for_stop(&mut self.stop) => return,
+                };
+                match me {
+                    Ok(me) => {
+                        let uname = me.get("username").and_then(Value::as_str).unwrap_or_default().to_string();
+                        let _ = self.api.call("setMyCommands", commands(self.mini_app_url.is_some())).await;
+                        for user in paired_users(&self.dir, self.accounts) {
+                            let _ = self.api.call("setChatMenuButton", menu_button(user, self.mini_app_url.as_deref())).await;
+                        }
+                        self.set_status(RuntimeState::Answering(uname.clone()));
+                        known_username = Some(uname);
+                    }
+                    Err(err) if err.description.contains("Unauthorized") => {
+                        self.set_status(RuntimeState::Unauthorized);
+                    }
+                    Err(_) => {
+                        self.set_status(RuntimeState::Retrying);
+                    }
+                }
+            } else if let Some(uname) = &known_username {
+                self.set_status(RuntimeState::Answering(uname.clone()));
             }
             let params = json!({
                 "offset": offset,
                 "timeout": POLL_TIMEOUT_S,
                 "allowed_updates": ["message", "callback_query", "stopped_message_generation"],
             });
-            match self.api.call("getUpdates", params).await {
+            let outcome = tokio::select! {
+                res = self.api.call("getUpdates", params) => res,
+                () = wait_for_stop(&mut self.stop) => return,
+            };
+            match outcome {
                 Ok(updates) => {
                     backoff = Duration::from_secs(1);
+                    if let Some(uname) = &known_username {
+                        self.set_status(RuntimeState::Answering(uname.clone()));
+                    }
                     for update in updates.as_array().cloned().unwrap_or_default() {
                         if let Some(id) = update.get("update_id").and_then(Value::as_i64) {
                             offset = offset.max(id + 1);
@@ -428,8 +574,16 @@ impl Poller {
                     }
                 }
                 Err(err) => {
+                    if err.description.contains("Unauthorized") {
+                        self.set_status(RuntimeState::Unauthorized);
+                    } else {
+                        self.set_status(RuntimeState::Retrying);
+                    }
                     eprintln!("ragon chat: Telegram: {err}; retrying in {}s", backoff.as_secs());
-                    tokio::time::sleep(backoff).await;
+                    tokio::select! {
+                        () = tokio::time::sleep(backoff) => {}
+                        () = wait_for_stop(&mut self.stop) => return,
+                    }
                     backoff = (backoff * 2).min(Duration::from_secs(300));
                 }
             }
@@ -973,6 +1127,68 @@ pub async fn start(
     poller.mini_app_url = options.mini_app_url.clone();
     tokio::spawn(poller.run());
     me.map(|me| me.get("username").and_then(Value::as_str).unwrap_or_default().to_string())
+}
+
+/// Starts the Telegram adapter under sidecar supervision: skips any outbound Bot API call while
+/// `airgapped` is true (W12), tracks live [`RuntimeState`] for `/status` (I2), and cancels
+/// in-flight long-polls cleanly when [`SupervisedTelegram::stop`] is called.
+pub async fn start_supervised(
+    api: TelegramApi,
+    dir: PathBuf,
+    secret_roots: Vec<PathBuf>,
+    hub: mpsc::UnboundedSender<Inbound>,
+    outbound: mpsc::UnboundedReceiver<Outbound>,
+    options: Options,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> SupervisedTelegram {
+    let initial_airgapped = (airgapped)();
+    let (initial_state, known_username, use_topics) = if initial_airgapped {
+        (RuntimeState::PausedAirgapped, None, false)
+    } else {
+        match api.call("getMe", json!({})).await {
+            Ok(me) => {
+                let _ = api.call("setMyCommands", commands(options.mini_app_url.is_some())).await;
+                for user in paired_users(&dir, options.accounts) {
+                    let _ = api.call("setChatMenuButton", menu_button(user, options.mini_app_url.as_deref())).await;
+                }
+                let has_topics = me.get("has_topics_enabled") == Some(&Value::Bool(true));
+                let uname = me.get("username").and_then(Value::as_str).unwrap_or_default().to_string();
+                eprintln!("ragon chat: Telegram: answering as @{uname}");
+                (RuntimeState::Answering(uname.clone()), Some(uname), has_topics && options.topics)
+            }
+            Err(err) if err.description.contains("Unauthorized") => {
+                eprintln!("ragon chat: Telegram refused the bot token ({err}); run `ragon chat telegram setup` again.");
+                (RuntimeState::Unauthorized, None, false)
+            }
+            Err(err) => {
+                eprintln!("ragon chat: Telegram is not answering yet ({err}); retrying.");
+                (RuntimeState::Retrying, None, false)
+            }
+        }
+    };
+    let (stop_tx, mut stop_rx_render) = watch::channel(false);
+    let stop_rx_poll = stop_tx.subscribe();
+    let (status_tx, status_rx) = watch::channel(initial_state);
+    let renderer = Renderer::styled(api.clone(), Style { rich: options.rich })
+        .with_dir(dir.clone())
+        .with_topics(use_topics)
+        .with_mini_app_url(options.mini_app_url.clone());
+    tokio::spawn(async move {
+        tokio::select! {
+            () = renderer.run(outbound) => {}
+            _ = stop_rx_render.changed() => {}
+        }
+    });
+    let mut poller = Poller::new(api, dir, hub)
+        .with_accounts(options.accounts)
+        .with_secret_roots(secret_roots)
+        .with_airgapped(airgapped)
+        .with_stop(stop_rx_poll)
+        .with_status(status_tx);
+    poller.topics = use_topics;
+    poller.mini_app_url = options.mini_app_url;
+    tokio::spawn(poller.run_with_username(known_username));
+    SupervisedTelegram { stop: stop_tx, status: status_rx }
 }
 
 /// The user's choices for Telegram (`[chat] telegram_topics`, `telegram_rich`,

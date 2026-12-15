@@ -934,6 +934,29 @@ pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut I
     };
     let minutes = doc.get("expires_in").and_then(Value::as_u64).map_or(60, |secs| secs.div_ceil(60));
     ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), primary.ca_pem.as_deref())?;
+    if kind == "telegram" {
+        let node_root = std::env::var_os("RAGON_NODE_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                cfg!(windows).then(|| {
+                    std::env::var_os("ProgramData")
+                        .filter(|d| !d.is_empty())
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+                        .join("Ragon")
+                })
+                .filter(|r| r.join("node-id").exists())
+            });
+        if let Some(root) = node_root {
+            let _ = ragon_chat::bindings::write_primary(
+                &root.join(ragon_chat::sidecar::SIDECAR_ID),
+                &primary.gate,
+                &primary.node_name(),
+                primary.ca_pem.as_deref(),
+            );
+        }
+    }
     writeln!(io.out, "Pairing code for {kind}: {code}")?;
     writeln!(io.out, "Send it to the {kind} bot as a message (or /pair {code}); it works once, for {minutes} minutes.")?;
     let home = codex_home.parent().unwrap_or(codex_home);
