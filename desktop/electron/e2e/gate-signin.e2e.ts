@@ -13,55 +13,14 @@
 // password is read from the file, never from an argument or the environment, and never printed).
 //   RAGON_GATE_NODE     the test node's name (required)
 //   RAGON_GATE_VERSION  the release version the app must report (required)
-//   RAGON_GATE_APP      the packaged executable (default: `ragon-app` on PATH, the installed app)
-import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { homeEnv } from "./node-bin";
+//   RAGON_GATE_APP      the packaged executable (default: the installed app; debug-port.ts)
+// The debug-port plumbing (executable, endpoint, scratch profile, ending the app by its pid) is
+// debug-port.ts, shared with node-pieces.e2e.ts and the same on Windows, macOS and Linux.
+import { expect, test } from "@playwright/test";
+import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, type DrivenApp } from "./debug-port";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir, "the release gate's E7 only (scripts/auth_e2e.sh sets RAGON_GATE_E7_DIR)");
-
-/** The packaged executable: RAGON_GATE_APP, else the installed `ragon-app` with its links resolved. */
-function packagedApp(): string {
-  const named = process.env.RAGON_GATE_APP;
-  if (named) return named;
-  const found = execFileSync("sh", ["-c", "command -v ragon-app"], { encoding: "utf8" }).trim();
-  return fs.realpathSync(found);
-}
-
-/** Waits for the line Chromium prints once its DevTools endpoint listens, and returns the endpoint. */
-function devtoolsEndpoint(child: ChildProcess, ms: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let seen = "";
-    const timer = setTimeout(() => reject(new Error("the app printed no DevTools endpoint")), ms);
-    child.stderr?.on("data", (chunk: Buffer) => {
-      seen = (seen + chunk.toString("utf8")).slice(-8192);
-      const match = /DevTools listening on (ws:\/\/\S+)/.exec(seen);
-      if (match) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    });
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`the app exited (${code}) before its DevTools endpoint listened`));
-    });
-  });
-}
-
-/** The app window (app://-/index.html): already open, or the next page that is it. */
-async function appWindow(browser: Browser, ms: number): Promise<Page> {
-  const isApp = (page: Page) => page.url().startsWith("app://-/");
-  const context = browser.contexts()[0];
-  if (!context) throw new Error("the app has no browser context");
-  const page = context.pages().find(isApp) ?? context.pages()[0] ?? (await context.waitForEvent("page", { timeout: ms }));
-  // A window may open on about:blank before it loads the app's page.
-  await page.waitForURL(/^app:\/\/-\//, { timeout: ms });
-  return page;
-}
 
 test("E7: the packaged app signs in on the test node, signs out, and reports the release version", async () => {
   test.setTimeout(180_000);
@@ -69,22 +28,16 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
   const version = process.env.RAGON_GATE_VERSION ?? "";
   expect(node, "RAGON_GATE_NODE").not.toBe("");
   expect(version, "RAGON_GATE_VERSION").not.toBe("");
-  const user = fs.readFileSync(path.join(dir, "user"), "utf8").trim();
-  const password = fs.readFileSync(path.join(dir, "pass"), "utf8").replace(/\n$/, "");
+  const { user, password } = credentials(dir);
   const exe = packagedApp();
 
   // The version the About panel shows is app.getVersion(), which `--version` prints first.
-  const versionLine = execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }).split("\n")[0].trim();
-  expect(versionLine).toBe(`Ragon ${version}`);
+  expect(appVersionLine(exe)).toBe(`Ragon ${version}`);
 
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-gate-e7-"));
-  const env: NodeJS.ProcessEnv = { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), XDG_CONFIG_HOME: path.join(home, ".config"), RAGON_NODE: node, LANG: "en_US.UTF-8", LANGUAGE: "en" };
-  delete env.RAGON_GATE_E7_DIR;
-  const child = spawn(exe, ["--remote-debugging-port=0"], { env, stdio: ["ignore", "ignore", "pipe"] });
-  let browser: Browser | null = null;
+  let app: DrivenApp | null = null;
   try {
-    browser = await chromium.connectOverCDP(await devtoolsEndpoint(child, 60_000));
-    const page = await appWindow(browser, 60_000);
+    app = await launchOverCdp(exe, { RAGON_NODE: node });
+    const page = app.page;
     // The sign-in face: accounts on, nobody signed in, this machine is not the node.
     await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
     await page.locator("#account-username").fill(user);
@@ -97,15 +50,6 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
     await page.locator(".account-chip button").click();
     await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 60_000 });
   } finally {
-    await browser?.close().catch(() => undefined);
-    // Ended by its pid: SIGTERM, and SIGKILL if it has not exited within five seconds.
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = new Promise((resolve) => child.once("exit", resolve));
-      child.kill("SIGTERM");
-      const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
-      await exited;
-      clearTimeout(timer);
-    }
-    fs.rmSync(home, { recursive: true, force: true });
+    await closeDriven(app);
   }
 });
