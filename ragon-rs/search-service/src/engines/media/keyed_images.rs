@@ -1,4 +1,7 @@
 //! Keyed official image search APIs: Brave Images, Google CSE Images, and Unsplash.
+//!
+//! Live credentialed HTTP 200 verification is deferred to the owner's 12-16 credential batch (I9);
+//! recorded wire evidence today covers unauthenticated provider error payloads and key-gate refusal.
 
 use super::{clean_html_text, decode_json, http_url, language_code, normalize_date, send_checked};
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
@@ -40,7 +43,6 @@ impl BraveImages {
     fn request(q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
         let key = ctx
             .key("brave.images")
-            .or_else(|| ctx.key("brave"))
             .ok_or(EngineError::Refused { retry_after: None })?;
         let term = q.q.trim();
         let page = q.pageno.max(1);
@@ -185,7 +187,6 @@ impl GoogleCseImages {
     fn credentials<'a>(ctx: &'a EngineCtx) -> Result<(&'a str, &'a str), EngineError> {
         let raw = ctx
             .key("google cse images")
-            .or_else(|| ctx.key("google cse"))
             .ok_or(EngineError::Refused { retry_after: None })?;
         if let Some((api_key, cx)) = raw.split_once(':') {
             let api_key = api_key.trim();
@@ -195,7 +196,8 @@ impl GoogleCseImages {
             }
         }
         let cx = ctx
-            .key("google cse cx")
+            .key("google cse images cx")
+            .or_else(|| ctx.key("google cse cx"))
             .or_else(|| ctx.key("google_cse_cx"))
             .ok_or(EngineError::Refused { retry_after: None })?;
         Ok((raw, cx))
@@ -486,10 +488,11 @@ mod tests {
     const UNSPLASH_ERR: &[u8] =
         include_bytes!("../../../tests/fixtures/unsplash/unauthorized.json");
 
-    // Official API response-schema samples (credentialed wire recordings pending owner 12-16 batch, I9).
-    const BRAVE_SCHEMA_SAMPLE: &[u8] = br#"{"type":"images","query":{"original":"saturn"},"results":[{"type":"image_result","title":"Saturn Ring System Overview","url":"https://science.nasa.gov/saturn/rings/","source":"science.nasa.gov","page_fetched":"2026-11-20T10:15:00Z","thumbnail":{"src":"https://imgs.search.brave.com/thumb/saturn-rings.jpg"},"properties":{"url":"https://science.nasa.gov/wp-content/uploads/saturn-rings.jpg"}},{"type":"image_result","title":"Cassini Equinox Mosaic","url":"https://photojournal.jpl.nasa.gov/catalog/PIA11667","source":"photojournal.jpl.nasa.gov","thumbnail":{"src":"https://imgs.search.brave.com/thumb/pia11667.jpg"},"properties":{"url":"https://photojournal.jpl.nasa.gov/jpeg/PIA11667.jpg"}}]}"#;
-    const GCSE_SCHEMA_SAMPLE: &[u8] = br#"{"kind":"customsearch#search","items":[{"kind":"customsearch#result","title":"Saturn - NASA Science","link":"https://science.nasa.gov/wp-content/uploads/2023/09/saturn-globe.jpg","displayLink":"science.nasa.gov","snippet":"Cassini natural-color view of Saturn and its main ring system.","mime":"image/jpeg","image":{"contextLink":"https://science.nasa.gov/saturn/","height":1080,"width":1920,"thumbnailLink":"https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSaturn01"}}]}"#;
-    const UNSPLASH_SCHEMA_SAMPLE: &[u8] = br#"{"total":1,"total_pages":1,"results":[{"id":"planet-saturn-01","created_at":"2025-08-14T21:30:00Z","description":"Telescope capture of Saturn and its rings against dark sky","alt_description":"planet Saturn with visible rings","urls":{"regular":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=1080","small":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=400","thumb":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=200"},"links":{"html":"https://unsplash.com/photos/planet-saturn-01"},"user":{"name":"Observatory Archive"}}]}"#;
+    // Documented REST API schema shapes only; live credentialed HTTP 200 verification is
+    // explicitly deferred to the owner's 12-16 credential batch (I9).
+    const BRAVE_DOC_SPEC_DEFERRED_LIVE: &[u8] = br#"{"type":"images","query":{"original":"saturn"},"results":[{"type":"image_result","title":"Saturn Ring System Overview","url":"https://science.nasa.gov/saturn/rings/","source":"science.nasa.gov","page_fetched":"2026-11-20T10:15:00Z","thumbnail":{"src":"https://imgs.search.brave.com/thumb/saturn-rings.jpg"},"properties":{"url":"https://science.nasa.gov/wp-content/uploads/saturn-rings.jpg"}},{"type":"image_result","title":"Cassini Equinox Mosaic","url":"https://photojournal.jpl.nasa.gov/catalog/PIA11667","source":"photojournal.jpl.nasa.gov","thumbnail":{"src":"https://imgs.search.brave.com/thumb/pia11667.jpg"},"properties":{"url":"https://photojournal.jpl.nasa.gov/jpeg/PIA11667.jpg"}}]}"#;
+    const GCSE_DOC_SPEC_DEFERRED_LIVE: &[u8] = br#"{"kind":"customsearch#search","items":[{"kind":"customsearch#result","title":"Saturn - NASA Science","link":"https://science.nasa.gov/wp-content/uploads/2023/09/saturn-globe.jpg","displayLink":"science.nasa.gov","snippet":"Cassini natural-color view of Saturn and its main ring system.","mime":"image/jpeg","image":{"contextLink":"https://science.nasa.gov/saturn/","height":1080,"width":1920,"thumbnailLink":"https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSaturn01"}}]}"#;
+    const UNSPLASH_DOC_SPEC_DEFERRED_LIVE: &[u8] = br#"{"total":1,"total_pages":1,"results":[{"id":"planet-saturn-01","created_at":"2025-08-14T21:30:00Z","description":"Telescope capture of Saturn and its rings against dark sky","alt_description":"planet Saturn with visible rings","urls":{"regular":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=1080","small":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=400","thumb":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=200"},"links":{"html":"https://unsplash.com/photos/planet-saturn-01"},"user":{"name":"Observatory Archive"}}]}"#;
 
     fn query(q: &str, pageno: u32) -> Query {
         Query {
@@ -502,10 +505,15 @@ mod tests {
     }
 
     #[test]
-    fn brave_images_parses_results_and_falls_back_to_shared_brave_key() {
+    fn brave_images_requires_exact_engine_id_key_and_parses_doc_spec_deferred_live() {
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
             block_on_ready(BraveImages.search(&query("saturn", 1), &empty_ctx)),
+            Err(EngineError::Refused { retry_after: None })
+        );
+        let shared_only = EngineCtx::new(BTreeMap::from([("brave".into(), "tok".into())])).unwrap();
+        assert_eq!(
+            block_on_ready(BraveImages.search(&query("saturn", 1), &shared_only)),
             Err(EngineError::Refused { retry_after: None })
         );
         match BraveImages::parse(BRAVE_ERR) {
@@ -517,7 +525,7 @@ mod tests {
             Err(EngineError::Refused { retry_after: None })
         );
 
-        let hits = BraveImages::parse(BRAVE_SCHEMA_SAMPLE).unwrap();
+        let hits = BraveImages::parse(BRAVE_DOC_SPEC_DEFERRED_LIVE).unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].engine, "brave.images");
         assert_eq!(hits[0].url, "https://science.nasa.gov/saturn/rings/");
@@ -531,7 +539,7 @@ mod tests {
         );
 
         let mut keys = BTreeMap::new();
-        keys.insert("brave".into(), "shared_brave_token".into());
+        keys.insert("brave.images".into(), "brave_images_token".into());
         let ctx = EngineCtx::new(keys).unwrap();
         let req = BraveImages::request(&query("saturn", 1), &ctx)
             .unwrap()
@@ -542,15 +550,24 @@ mod tests {
             req.headers()
                 .get("X-Subscription-Token")
                 .and_then(|v| v.to_str().ok()),
-            Some("shared_brave_token")
+            Some("brave_images_token")
         );
     }
 
     #[test]
-    fn google_cse_images_supports_split_and_combined_cx_credentials() {
+    fn google_cse_images_requires_exact_engine_id_key_and_sends_header_auth() {
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
             block_on_ready(GoogleCseImages.search(&query("saturn", 1), &empty_ctx)),
+            Err(EngineError::Refused { retry_after: None })
+        );
+        let shared_only = EngineCtx::new(BTreeMap::from([(
+            "google cse".into(),
+            "AIzaTestKey:cx_engine_01".into(),
+        )]))
+        .unwrap();
+        assert_eq!(
+            block_on_ready(GoogleCseImages.search(&query("saturn", 1), &shared_only)),
             Err(EngineError::Refused { retry_after: None })
         );
         assert_eq!(
@@ -558,7 +575,7 @@ mod tests {
             Err(EngineError::Refused { retry_after: None })
         );
 
-        let hits = GoogleCseImages::parse(GCSE_SCHEMA_SAMPLE).unwrap();
+        let hits = GoogleCseImages::parse(GCSE_DOC_SPEC_DEFERRED_LIVE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "google cse images");
         assert_eq!(hits[0].url, "https://science.nasa.gov/saturn/");
@@ -569,7 +586,8 @@ mod tests {
         assert!(hits[0].thumbnail.is_some());
 
         let mut keys = BTreeMap::new();
-        keys.insert("google cse".into(), "AIzaTestKey:cx_engine_01".into());
+        keys.insert("google cse images".into(), "AIzaTestKey".into());
+        keys.insert("google cse images cx".into(), "cx_engine_01".into());
         let ctx = EngineCtx::new(keys).unwrap();
         let req = GoogleCseImages::request(&query("saturn", 2), &ctx)
             .unwrap()
@@ -607,7 +625,7 @@ mod tests {
             Err(EngineError::Refused { retry_after: None })
         );
 
-        let hits = UnsplashImages::parse(UNSPLASH_SCHEMA_SAMPLE).unwrap();
+        let hits = UnsplashImages::parse(UNSPLASH_DOC_SPEC_DEFERRED_LIVE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "unsplash");
         assert_eq!(hits[0].url, "https://unsplash.com/photos/planet-saturn-01");
@@ -631,5 +649,58 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("Client-ID access_key_123")
         );
+    }
+}
+
+#[allow(unexpected_cfgs)]
+#[cfg(all(test, engine_media))]
+mod integrated_key_gate_tests {
+    use super::*;
+    use crate::core::router;
+    use serde_json::{Value, json};
+    use std::{collections::BTreeMap, net::Ipv4Addr};
+
+    #[tokio::test]
+    async fn keyed_image_engines_match_core_gate_key_resolution() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Shared-only keys ("brave", "google cse") without engine-id keys must be refused
+        // identically by core::gate::Slot::run ("API key required").
+        let shared_only_ctx = EngineCtx::new(BTreeMap::from([
+            ("brave".into(), "shared_tok".into()),
+            ("google cse".into(), "shared_key:cx1".into()),
+        ]))
+        .unwrap();
+        let app = router(engines(), shared_only_ctx).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let reply: Value = client
+            .get(format!("http://{addr}/search"))
+            .query(&[
+                ("q", "saturn"),
+                ("categories", "images"),
+                ("engines", "brave.images,google cse images,unsplash"),
+                ("format", "json"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["unresponsive_engines"],
+            json!([
+                ["brave.images", "API key required"],
+                ["google cse images", "API key required"],
+                ["unsplash", "API key required"]
+            ])
+        );
+        server.abort();
     }
 }
