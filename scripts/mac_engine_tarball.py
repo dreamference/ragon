@@ -230,7 +230,12 @@ def dyld_loaded(stderr: str) -> list[str]:
 
 def run(cmd: list[str], cwd: Path | None = None) -> str:
     print("+", " ".join(cmd), file=sys.stderr)
-    return subprocess.run(cmd, cwd=cwd, check=True, text=True, capture_output=True).stdout
+    done = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True)
+    if done.returncode != 0:
+        # The command's own output is the only clue in a CI log: print its tail before failing.
+        print("\n".join((done.stdout + done.stderr).splitlines()[-60:]), file=sys.stderr)
+        raise subprocess.CalledProcessError(done.returncode, cmd, done.stdout, done.stderr)
+    return done.stdout
 
 
 def otool_deps(path: Path, is_dylib: bool) -> list[str]:

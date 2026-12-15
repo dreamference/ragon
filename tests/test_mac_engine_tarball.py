@@ -223,3 +223,10 @@ def test_codesign_is_ad_hoc_by_default_and_hardened_with_an_identity(tmp_path):
     assert "--timestamp" in cmd and cmd[cmd.index("--options") + 1] == "runtime"
     assert cmd[-1] == str(target)
     assert "--keychain" not in met.codesign_cmd(target, "ABCDEF")
+
+
+def test_a_failed_command_prints_its_output_before_raising(capsys):
+    # A CI log shows only stderr: cmake's own error must reach it (the 12-15 proof run showed a bare traceback).
+    with pytest.raises(subprocess.CalledProcessError):
+        met.run(["sh", "-c", "echo configure-said-this >&2; exit 3"])
+    assert "configure-said-this" in capsys.readouterr().err
