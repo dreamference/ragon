@@ -23,6 +23,7 @@ use crate::agent::WebTarget;
 use crate::hub::Hub;
 use crate::hub::HubConfig;
 use crate::store;
+use crate::matrix_sidecar::MatrixSidecar;
 use crate::discord;
 use crate::store::DiscordConfig;
 use crate::store::DiscordState;
@@ -208,6 +209,9 @@ pub fn user_airgapped(user_config: &Path) -> bool {
 /// Whether `args` has words after what its command takes: `ragon chat stop now` and
 /// `ragon chat telegram off --yes` (or `discord off --yes`) are refused, not run as `stop` and `off`.
 fn has_extra_words(args: &[String]) -> bool {
+    if MatrixSidecar::matches(args) {
+        return args.len() != 5;
+    }
     let takes = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
         (Some("serve" | "start" | "stop" | "status"), _) => 1,
         (Some("telegram" | "discord"), Some("setup" | "pair" | "users" | "off")) => 2,
@@ -222,7 +226,7 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     if has_extra_words(args) {
         return false;
     }
-    matches!(
+    MatrixSidecar::matches(args) || matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
         (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
     )
@@ -268,7 +272,14 @@ pub async fn run_cli_with_browse(
     }
     let dir = environment.dir();
     match args.first().map(String::as_str) {
-        Some("serve") => serve(&environment).await,
+        Some("serve") if MatrixSidecar::matches(args) => match MatrixSidecar::parse(args) {
+            Ok(sidecar) => serve(&environment, Some(sidecar)).await,
+            Err(error) => {
+                eprintln!("{error}");
+                2
+            }
+        },
+        Some("serve") => serve(&environment, None).await,
         Some("start") => start(&environment),
         // Disabled as well as stopped, so it stays off across a reboot until `ragon chat start`.
         Some("stop") => match systemctl(&["disable", "--now", UNIT_NAME]) {
@@ -323,11 +334,14 @@ pub async fn run_cli_with_browse(
     }
 }
 
-async fn serve(environment: &Environment) -> i32 {
-    let dir = environment.dir();
-    let telegram_config = TelegramConfig::load(&dir);
+async fn serve(environment: &Environment, sidecar: Option<MatrixSidecar>) -> i32 {
+    let dir = sidecar.as_ref().map_or_else(|| environment.dir(), |matrix| matrix.data_dir.clone());
     let matrix_config = MatrixConfig::load(&dir);
-    let discord_config = DiscordConfig::load(&dir);
+    let (telegram_config, discord_config) = if sidecar.is_some() {
+        (None, None)
+    } else {
+        (TelegramConfig::load(&dir), DiscordConfig::load(&dir))
+    };
     if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() {
         eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, or `ragon-admin matrix start`.");
         return 1;
@@ -335,22 +349,35 @@ async fn serve(environment: &Environment) -> i32 {
     if let Some(line) = crate::bindings::settle_pairings(&dir, environment.accounts) {
         eprintln!("{line}");
     }
-    let accounts = environment.accounts_mode();
+    let accounts = crate::bindings::accounts_mode(&dir, environment.accounts);
     eprintln!("{}", mode_line(environment.accounts, accounts));
     let (agent, commands) = AgentHandle::channel();
     let (events_tx, events) = mpsc::unbounded_channel();
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
     let user_config = environment.user_config();
-    let state_for_users = ragon_web_server::auth::state_dir(&environment.codex_home);
-    let ragon_for_users = environment.ragon.clone();
+    let web_home = if let Some(matrix) = &sidecar {
+        let Some(node_dir) = matrix.data_dir.parent() else {
+            eprintln!("Matrix has no node data directory");
+            return 1;
+        };
+        node_dir.join("web").join(".ragon")
+    } else {
+        environment.codex_home.clone()
+    };
+    let web_state = ragon_web_server::auth::state_dir(&web_home);
+    let web_program = sidecar.is_none().then(|| environment.ragon.clone());
+    let state_for_users = web_state.clone();
+    let ragon_for_users = web_program.clone();
     let events_for_users = events_tx.clone();
-    let mut hub = Hub::new(hub_config(environment), agent, Box::new(move || user_airgapped(&user_config)));
+    let mut settings = hub_config(environment);
+    settings.dir = dir.clone();
+    let mut hub = Hub::new(settings, agent, Box::new(move || user_airgapped(&user_config)));
     if accounts {
-        let codex_home = environment.codex_home.clone();
+        let codex_home = web_home;
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
         hub = hub.with_user_links(Box::new(move |key| {
             let (handle, commands) = AgentHandle::channel();
-            let target = WebTarget { state: state_for_users.clone(), ragon: Some(ragon_for_users.clone()), key: Some(key.to_string()) };
+            let target = WebTarget { state: state_for_users.clone(), ragon: ragon_for_users.clone(), key: Some(key.to_string()) };
             tokio::spawn(crate::agent::run_link(target, commands, events_for_users.clone()));
             handle
         }));
@@ -380,9 +407,17 @@ async fn serve(environment: &Environment) -> i32 {
         hub.add_adapter("telegram", out_tx);
         adapters += 1;
     }
+    let mut matrix_health = None;
     if let Some(config) = matrix_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
-        match crate::matrix::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts).await {
+        let started = if let Some(sidecar) = &sidecar {
+            sidecar.start(&config, inbound_tx.clone(), out_rx, accounts).await.map(|health| {
+                matrix_health = Some(health);
+            })
+        } else {
+            crate::matrix::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts).await
+        };
+        match started {
             Ok(()) => {
                 hub.add_adapter("matrix", out_tx);
                 adapters += 1;
@@ -412,10 +447,14 @@ async fn serve(environment: &Environment) -> i32 {
     if adapters == 0 {
         return 1;
     }
-    let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None };
+    let target = WebTarget { state: web_state, ragon: web_program, key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
     tokio::select! {
+        Err(error) = crate::matrix_sidecar::health(matrix_health) => {
+            eprintln!("Matrix bridge health listener: {error}");
+            return 1;
+        }
         () = hub.run(inbound, events) => {}
         _ = tokio::signal::ctrl_c() => {}
     }

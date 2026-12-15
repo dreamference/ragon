@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "id": "matrix-homeserver",
+  "label": "Matrix homeserver",
+  "program": "tuwunel.exe",
+  "args": [],
+  "env": {
+    "NO_PROXY": "*",
+    "TUWUNEL_SERVER_NAME": "{overlay_name}",
+    "TUWUNEL_ADDRESS": "{overlay_addr}",
+    "TUWUNEL_PORT": "{port:client}",
+    "TUWUNEL_DATABASE_PATH": "{data_dir}/db",
+    "TUWUNEL_DB_CACHE_CAPACITY_MB": "128.0",
+    "TUWUNEL_DB_WRITE_BUFFER_CAPACITY_MB": "64.0",
+    "TUWUNEL_CACHE_CAPACITY_MODIFIER": "0.125",
+    "TUWUNEL_TLS__CERTS": "{data_dir}/tls.crt",
+    "TUWUNEL_TLS__KEY": "{data_dir}/tls.key",
+    "TUWUNEL_TLS__DUAL_PROTOCOL": "false",
+    "TUWUNEL_ALLOW_FEDERATION": "false",
+    "TUWUNEL_ALLOW_REGISTRATION": "true",
+    "TUWUNEL_REGISTRATION_TOKEN_FILE": "{data_dir}/registration-token",
+    "TUWUNEL_TRUSTED_SERVERS": "[]",
+    "TUWUNEL_URL_PREVIEW_DOMAIN_EXPLICIT_ALLOWLIST": "[]",
+    "TUWUNEL_IP_RANGE_DENYLIST": "[\"0.0.0.0/0\", \"::/0\"]",
+    "TUWUNEL_ROCKSDB_LOG_STDERR": "true"
+  },
+  "depends_on": ["netbird"],
+  "ports": [{"name": "client", "port": 8448, "bind": "overlay"}],
+  "health": {"kind": "tcp", "port": "client", "timeout_s": 2},
+  "start_timeout_s": 120,
+  "stop_grace_s": 60,
+  "network": "local"
+}

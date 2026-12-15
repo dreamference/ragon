@@ -1,5 +1,5 @@
 //! The Matrix adapter (RAGON_CHAT §5): the private messenger. The homeserver runs on this
-//! machine with no route out (`ragon-admin matrix`), and the phone reaches it over Tailscale.
+//! machine, and the phone reaches it over the node's private overlay.
 //!
 //! The adapter is the bot account `@ragon:<server name>`. It opens an unencrypted direct room
 //! with each allowed user (everything is on this machine, so end-to-end encryption would protect
@@ -122,6 +122,36 @@ impl MatrixApi {
     /// - a redirect is never followed, so the token cannot be sent where the homeserver did not
     ///   name; the proxy answers directly.
     pub fn trusted(homeserver: &str, token: &str, ca_file: Option<&Path>) -> Result<MatrixApi, MatrixError> {
+        Self::with_client(homeserver, token, ca_file, reqwest::Client::builder())
+    }
+
+    /// Use the node CA for the stable Matrix name, but connect only to the current
+    /// NetBird address supplied by the supervisor. Proxies and redirects must not
+    /// carry the bot token off the overlay.
+    pub(crate) fn on_overlay(config: &MatrixConfig, address: std::net::IpAddr) -> Result<Self, MatrixError> {
+        let invalid = || MatrixError {
+            errcode: "M_UNTRUSTED".into(),
+            error: "Matrix needs an HTTPS origin for its overlay DNS name and the node CA".into(),
+        };
+        let url = reqwest::Url::parse(&config.homeserver).map_err(|_| invalid())?;
+        let name = url.domain().ok_or_else(invalid)?;
+        if url.scheme() != "https" || name != config.server_name || url.path() != "/"
+            || url.query().is_some() || url.fragment().is_some() || !url.username().is_empty()
+            || url.password().is_some() || config.ca_file.is_empty()
+        {
+            return Err(invalid());
+        }
+        let peer = std::net::SocketAddr::new(address, url.port_or_known_default().ok_or_else(invalid)?);
+        let client = reqwest::Client::builder().no_proxy().resolve(name, peer);
+        Self::with_client(&config.homeserver, &config.access_token, Some(Path::new(&config.ca_file)), client)
+    }
+
+    fn with_client(
+        homeserver: &str,
+        token: &str,
+        ca_file: Option<&Path>,
+        client: reqwest::ClientBuilder,
+    ) -> Result<Self, MatrixError> {
         let refuse = |why: String| MatrixError { errcode: "M_UNTRUSTED".to_string(), error: why };
         let base = homeserver.trim_end_matches('/').to_string();
         let (scheme, rest) = base.split_once("://").ok_or_else(|| refuse("the homeserver address has no http:// or https://".to_string()))?;
@@ -138,7 +168,7 @@ impl MatrixApi {
             "http" => return Err(refuse(format!("{host} is not this machine: the bridge reaches a homeserver elsewhere only over https"))),
             other => return Err(refuse(format!("the homeserver scheme {other}:// is not http or https"))),
         }
-        let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        let mut client = client.redirect(reqwest::redirect::Policy::none());
         if let Some(path) = ca_file {
             let pem = std::fs::read(path).map_err(|err| refuse(format!("the homeserver's CA file cannot be read: {err}")))?;
             if !String::from_utf8_lossy(&pem).contains("-----BEGIN CERTIFICATE-----") {
@@ -603,12 +633,25 @@ pub async fn start(
 ) -> Result<(), MatrixError> {
     let ca = (!config.ca_file.is_empty()).then(|| Path::new(&config.ca_file));
     let api = MatrixApi::trusted(&config.homeserver, &config.access_token, ca)?;
-    api.request(reqwest::Method::GET, "/_matrix/client/v3/account/whoami", None, Duration::from_secs(30)).await?;
+    start_client(api, config, dir, hub, outbound, accounts).await.map(|_| ())
+}
+
+pub(crate) async fn start_client(
+    api: MatrixApi,
+    config: &MatrixConfig,
+    dir: PathBuf,
+    hub: mpsc::UnboundedSender<Inbound>,
+    outbound: mpsc::UnboundedReceiver<Outbound>,
+    accounts: bool,
+) -> Result<tokio::task::JoinHandle<()>, MatrixError> {
+    let identity = api.request(reqwest::Method::GET, "/_matrix/client/v3/account/whoami", None, Duration::from_secs(30)).await?;
+    if identity["user_id"].as_str() != Some(config.user_id.as_str()) {
+        return Err(MatrixError { errcode: "M_FORBIDDEN".into(), error: "Matrix bot identity differs from its configuration".into() });
+    }
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), posted: posted.clone(), typing: Mutex::default() };
     tokio::spawn(renderer.run(outbound));
-    tokio::spawn(Syncer { api, dir, hub, posted, accounts }.run());
-    Ok(())
+    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts }.run()))
 }
 
 /// For tests: a syncer and a renderer sharing their approval map.
