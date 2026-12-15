@@ -1052,13 +1052,13 @@ def pytest_collection_modifyitems(config, items):
 
 # --- Windows (rel11-d-windows-tests): what a native Windows node cannot do in a test ---
 # Windows is "not linux", so everything in LINUX_ONLY_TESTS is skipped there too. On top of it:
-# (1) a test module that imports a POSIX-only module (fcntl, pwd, ...) directly or through the
-#     package it tests fails at collection on Windows; the report is turned into a skip that
-#     names the module, so the rest of the suite still runs;
+# (1) no import error is ever turned into a skip: modules and tests import fcntl/pwd lazily or
+#     guarded, so a collection error on Windows is a real one;
 # (2) a test function whose own source calls a POSIX-only API is skipped with the group's reason.
 # A test that fails on Windows for any other reason is NOT listed: it stays red and goes on the
-# box list (scratch/reports/rel11-win3-proofs.md). RAGON_TEST_SIMULATE_WINDOWS=1 applies (1) on
-# Linux with those modules blocked, which is how the collection fix was proved without a box.
+# box list (scratch/reports/rel11-win3-proofs.md). RAGON_TEST_SIMULATE_WINDOWS=1 applies (2) on
+# Linux with those modules blocked (and applies the source-group skips), which is how the collection
+# fix was proved without a box.
 _POSIX_ONLY_MODULES = ("fcntl", "pwd", "grp", "termios", "resource", "pty", "tty", "syslog")
 _WINDOWS_ONLY_TEST_GROUPS = (
     (
@@ -1081,28 +1081,6 @@ _WINDOWS_ONLY_TEST_GROUPS = (
 
 def _windows_like() -> bool:
     return sys.platform == "win32" or os.environ.get("RAGON_TEST_SIMULATE_WINDOWS") == "1"
-
-
-@pytest.hookimpl(hookwrapper=True)
-def pytest_make_collect_report(collector):
-    outcome = yield
-    report = outcome.get_result()
-    if not report.failed or not isinstance(collector, pytest.Module) or not _windows_like():
-        return
-    text = str(report.longrepr)
-    # Only a product module that a test imports (dreamference/, scripts/) is skipped as a whole; a
-    # POSIX import in the test file itself is fixed in that file, so its portable tests still run.
-    if re.search(rf"{re.escape(str(collector.path))}:\d+: in <module>\n\s+import ({'|'.join(_POSIX_ONLY_MODULES)})\b", text):
-        return
-    for name in _POSIX_ONLY_MODULES:
-        if re.search(rf"No module named '{name}'|import of {name} halted", text):
-            report.outcome = "skipped"
-            report.longrepr = (
-                str(collector.path),
-                0,
-                f"Skipped: Windows: the module (or what it imports) needs POSIX-only {name}",
-            )
-            return
 
 
 def _skip_windows_posix_tests(items):
