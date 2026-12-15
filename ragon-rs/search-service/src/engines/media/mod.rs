@@ -9,10 +9,13 @@ use reqwest::RequestBuilder;
 use serde::de::DeserializeOwned;
 use std::time::UNIX_EPOCH;
 
+mod keyed_images;
 mod open_images;
 
 pub fn engines() -> Vec<Box<dyn Engine>> {
-    open_images::engines()
+    let mut all = open_images::engines();
+    all.extend(keyed_images::engines());
+    all
 }
 
 pub(super) async fn send_checked(

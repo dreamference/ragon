@@ -1,0 +1,23 @@
+{
+  "total": 1,
+  "total_pages": 1,
+  "results": [
+    {
+      "id": "planet-saturn-01",
+      "created_at": "2025-08-14T21:30:00Z",
+      "description": "Telescope capture of Saturn and its rings against dark sky",
+      "alt_description": "planet Saturn with visible rings",
+      "urls": {
+        "regular": "https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=1080",
+        "small": "https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=400",
+        "thumb": "https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=200"
+      },
+      "links": {
+        "html": "https://unsplash.com/photos/planet-saturn-01"
+      },
+      "user": {
+        "name": "Observatory Archive"
+      }
+    }
+  ]
+}
