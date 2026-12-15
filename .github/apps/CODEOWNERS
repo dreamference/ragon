@@ -179,6 +179,7 @@
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /ragon-rs/search-service/                        @dreamference/web
+/ragon-rs/search-service/tools/                  @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
