@@ -1,0 +1,18 @@
+{
+  "id": "image-search",
+  "label": "image search",
+  "binary": "ragon-image-search.exe",
+  "args": ["serve", "--port", "{port}", "--home", "{data_dir}"],
+  "port": 8768,
+  "extra_ports": [],
+  "bind": "loopback",
+  "health": {"http_path": "/health", "expect_status": 200, "timeout_s": 2},
+  "start": "on_demand",
+  "memory_share_mb": 2048,
+  "shed_rank": 1,
+  "gpu": {"vram_reserve_mb": 1024},
+  "airgapped": "keep",
+  "firewall": false,
+  "advertise": "images",
+  "env": {"RAGON_SEARXNG_URL": "http://127.0.0.1:8888"}
+}
