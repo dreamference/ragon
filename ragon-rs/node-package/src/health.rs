@@ -1,0 +1,246 @@
+//! After an install or update: is every sidecar the archive brought healthy? Read from the
+//! supervisor's state file `sidecars-state.json` (interface I2: a list of `{id, label, state,
+//! running, enabled, reason, line, ...}`, `state` being `running` only once the health check has
+//! answered). A sidecar switched off in the node's settings counts as healthy (the admin's choice);
+//! an on-demand one that is not running gets one start request (`ragon server sidecar start <id>`),
+//! so the update proves it too. A state file older than the service's start is not read: the old
+//! version's file must not pass the new one.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value;
+
+/// The supervisor's state file in its state folder (`ProgramData\Ragon\node`).
+pub const STATE_FILE: &str = "sidecars-state.json";
+
+/// The state file as read, with its write time.
+pub struct StateFile {
+    pub written: SystemTime,
+    pub text: String,
+}
+
+/// What the wait needs from the node; the tests pass a scripted one.
+pub trait Probe {
+    /// The state file, or `None` while the supervisor has written none.
+    fn state(&self) -> Result<Option<StateFile>, String>;
+    /// Asks the supervisor to start an on-demand sidecar.
+    fn request_start(&self, id: &str) -> Result<(), String>;
+    /// Time since the wait began.
+    fn elapsed(&self) -> Duration;
+    /// Waits one poll interval.
+    fn pause(&self);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Healthy,
+    Off,
+    OnDemand,
+    Waiting(String),
+}
+
+fn classify(entry: Option<&Value>, id: &str) -> Seen {
+    let Some(e) = entry else {
+        return Seen::Waiting(format!("{id}: not in the supervisor's list yet"));
+    };
+    let text = |key: &str| e.get(key).and_then(Value::as_str).unwrap_or_default();
+    if e.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return Seen::Off;
+    }
+    if text("state") == "running" {
+        return Seen::Healthy;
+    }
+    // `hold` once the supervisor writes it (HOOK asked of rel11-w-shared); its wording until then.
+    if text("hold") == "demand" || text("reason").starts_with("on demand") {
+        return Seen::OnDemand;
+    }
+    let line = text("line");
+    Seen::Waiting(if line.is_empty() { format!("{id}: {}", text("state")) } else { line.to_string() })
+}
+
+/// Waits until every sidecar in `expected` is healthy (or switched off), for at most `limit`.
+/// `since` is when the service was started; an older state file is not believed. The error names
+/// each sidecar that is not healthy with its status line.
+pub fn wait_healthy(probe: &dyn Probe, expected: &[String], since: SystemTime, limit: Duration) -> Result<(), String> {
+    let mut requested = std::collections::BTreeSet::new();
+    loop {
+        let waiting: Vec<String> = match probe.state()? {
+            None => vec!["the supervisor has not written its sidecar state yet".into()],
+            Some(file) if file.written < since => vec!["the supervisor's sidecar state is older than the new start".into()],
+            Some(file) => {
+                let list: Vec<Value> = match serde_json::from_str::<Value>(&file.text) {
+                    Ok(Value::Array(list)) => list,
+                    // Caught mid-write: read again next time.
+                    _ => Vec::new(),
+                };
+                let mut waiting = Vec::new();
+                for id in expected {
+                    let entry = list.iter().find(|e| e.get("id").and_then(Value::as_str) == Some(id));
+                    match classify(entry, id) {
+                        Seen::Healthy | Seen::Off => {}
+                        Seen::OnDemand => {
+                            if requested.insert(id.clone()) {
+                                probe.request_start(id)?;
+                            }
+                            waiting.push(format!("{id}: started on demand, not answering yet"));
+                        }
+                        Seen::Waiting(line) => waiting.push(line),
+                    }
+                }
+                waiting
+            }
+        };
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        if probe.elapsed() >= limit {
+            return Err(format!("not healthy after {} s: {}", limit.as_secs(), waiting.join("; ")));
+        }
+        probe.pause();
+    }
+}
+
+/// The wait's limit: the longest `start_timeout_s` of the archive's descriptors, plus the
+/// supervisor's first poll and a start request's round trip.
+pub fn limit_for(descriptors: &[crate::manifest::DescriptorRef]) -> Duration {
+    Duration::from_secs(descriptors.iter().map(|d| d.start_timeout_s).max().unwrap_or(60) + 30)
+}
+
+/// The real node: the state file in `state_dir`, start requests through the installed `ragon`.
+pub struct NodeProbe {
+    pub state_dir: PathBuf,
+    /// The new version's `ragon` (`ragon.exe` in `current\bin`), which sends `server sidecar start`.
+    pub ragon: PathBuf,
+    pub started: std::time::Instant,
+    pub interval: Duration,
+}
+
+impl NodeProbe {
+    pub fn new(state_dir: &Path, ragon: &Path) -> NodeProbe {
+        NodeProbe { state_dir: state_dir.into(), ragon: ragon.into(), started: std::time::Instant::now(), interval: Duration::from_secs(2) }
+    }
+}
+
+impl Probe for NodeProbe {
+    fn state(&self) -> Result<Option<StateFile>, String> {
+        let path = self.state_dir.join(STATE_FILE);
+        let Ok(meta) = std::fs::metadata(&path) else { return Ok(None) };
+        let written = meta.modified().map_err(|e| format!("{}: {e}", path.display()))?;
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(StateFile { written, text })),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn request_start(&self, id: &str) -> Result<(), String> {
+        let out = std::process::Command::new(&self.ragon)
+            .args(["server", "sidecar", "start", id, "--state-dir"])
+            .arg(&self.state_dir)
+            .output()
+            .map_err(|e| format!("could not run {}: {e}", self.ragon.display()))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!("ragon server sidecar start {id}: {}", String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn pause(&self) {
+        std::thread::sleep(self.interval);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// Hands out the scripted state files one per read (the last one repeats); one second a pause.
+    struct Script {
+        files: RefCell<Vec<Option<(SystemTime, String)>>>,
+        clock: Cell<u64>,
+        starts: RefCell<Vec<String>>,
+    }
+
+    impl Script {
+        fn new(files: Vec<Option<(SystemTime, &str)>>) -> Script {
+            Script {
+                files: RefCell::new(files.into_iter().map(|f| f.map(|(t, s)| (t, s.to_string()))).collect()),
+                clock: Cell::new(0),
+                starts: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Probe for Script {
+        fn state(&self) -> Result<Option<StateFile>, String> {
+            let mut files = self.files.borrow_mut();
+            let next = if files.len() > 1 { files.remove(0) } else { files[0].clone() };
+            Ok(next.map(|(written, text)| StateFile { written, text }))
+        }
+        fn request_start(&self, id: &str) -> Result<(), String> {
+            self.starts.borrow_mut().push(id.into());
+            Ok(())
+        }
+        fn elapsed(&self) -> Duration {
+            Duration::from_secs(self.clock.get())
+        }
+        fn pause(&self) {
+            self.clock.set(self.clock.get() + 1);
+        }
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    const SEARCH_UP: &str = r#"{"id":"search","state":"running","running":true,"enabled":true,"reason":null,"line":"Web search (search): running"}"#;
+    const VOICE_DEMAND: &str = r#"{"id":"voice","state":"stopped","running":false,"enabled":true,"reason":"on demand: not running","line":"Voice (voice): on demand: not running"}"#;
+    const VOICE_UP: &str = r#"{"id":"voice","state":"running","running":true,"enabled":true,"reason":null,"line":"Voice (voice): running"}"#;
+    const FORGE_OFF: &str = r#"{"id":"forge","state":"stopped","running":false,"enabled":false,"reason":"off (switched off in the settings)","line":"Forge (forge): off"}"#;
+
+    #[test]
+    fn healthy_when_every_sidecar_runs_is_switched_off_or_comes_up_on_request() {
+        let t = SystemTime::now();
+        let first = format!("[{SEARCH_UP},{VOICE_DEMAND},{FORGE_OFF}]");
+        let second = format!("[{SEARCH_UP},{VOICE_UP},{FORGE_OFF}]");
+        let probe = Script::new(vec![None, Some((t, &first)), Some((t, &second))]);
+        wait_healthy(&probe, &ids(&["search", "voice", "forge"]), t, Duration::from_secs(60)).unwrap();
+        assert_eq!(*probe.starts.borrow(), ids(&["voice"]), "one start request for the on-demand sidecar");
+    }
+
+    #[test]
+    fn the_old_versions_state_file_is_not_believed() {
+        let since = SystemTime::now();
+        let old = since - Duration::from_secs(5);
+        let all_up = format!("[{SEARCH_UP}]");
+        let probe = Script::new(vec![Some((old, &all_up))]);
+        let err = wait_healthy(&probe, &ids(&["search"]), since, Duration::from_secs(3)).unwrap_err();
+        assert!(err.contains("older than the new start"), "{err}");
+    }
+
+    #[test]
+    fn a_sidecar_that_never_answers_fails_the_update_with_its_status_line() {
+        let t = SystemTime::now();
+        let looping = r#"[{"id":"search","state":"stopped","running":false,"enabled":true,
+            "reason":"stopped after 5 failures in 10 minutes","line":"Web search (search): stopped after 5 failures in 10 minutes"}]"#;
+        let probe = Script::new(vec![Some((t, looping))]);
+        let err = wait_healthy(&probe, &ids(&["search", "voice"]), t, Duration::from_secs(10)).unwrap_err();
+        assert!(err.contains("not healthy after 10 s"), "{err}");
+        assert!(err.contains("Web search (search): stopped after 5 failures"), "{err}");
+        assert!(err.contains("voice: not in the supervisor's list yet"), "{err}");
+        assert!(probe.starts.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_limit_is_the_slowest_descriptor_plus_a_margin() {
+        let d = |s| crate::manifest::DescriptorRef { id: "x".into(), program: "x".into(), start_timeout_s: s };
+        assert_eq!(limit_for(&[d(30), d(120)]), Duration::from_secs(150));
+        assert_eq!(limit_for(&[]), Duration::from_secs(90));
+    }
+}

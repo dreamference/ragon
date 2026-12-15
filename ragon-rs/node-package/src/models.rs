@@ -1,0 +1,202 @@
+//! The sidecars' models in the node's model store (`ProgramData\Ragon\models`), kept for a rollback.
+//!
+//! [`crate::archive::stage`] unpacks new or changed models into `<store>/.incoming`. With the node's
+//! service stopped (a running sidecar holds its model open), [`apply`] first writes the journal
+//! `<store>/.rollback/journal.json` (which models it replaces and which it adds), then moves each
+//! replaced model to `.rollback` and each incoming one into place: renames on one volume, never a
+//! copy of gigabytes. When the new version is healthy, [`commit`] drops `.rollback`; when it is
+//! not, or an update was cut short (the journal is still there), [`rollback`] puts every replaced
+//! model back and removes the added ones. Every step can be repeated after a crash.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+/// New and changed models waiting for [`apply`].
+pub const INCOMING: &str = ".incoming";
+/// Replaced models, kept until [`commit`].
+pub const ROLLBACK: &str = ".rollback";
+/// The journal inside [`ROLLBACK`].
+pub const JOURNAL: &str = "journal.json";
+
+fn join(root: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part))
+}
+
+fn journal(store: &Path) -> PathBuf {
+    store.join(ROLLBACK).join(JOURNAL)
+}
+
+/// True when an update's models were applied and neither committed nor rolled back.
+pub fn pending(store: &Path) -> bool {
+    journal(store).is_file()
+}
+
+fn rename(from: &Path, to: &Path) -> Result<(), String> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+    }
+    std::fs::rename(from, to).map_err(|e| format!("could not move {} to {}: {e}", from.display(), to.display()))
+}
+
+/// The models waiting in `.incoming` (what [`crate::archive::stage`] unpacked), as store paths.
+pub fn staged(store: &Path) -> Result<Vec<String>, String> {
+    let incoming = store.join(INCOMING);
+    if !incoming.exists() {
+        return Ok(Vec::new());
+    }
+    Ok(crate::pack::walk(&incoming)?.into_iter().map(|(rel, _)| rel).collect())
+}
+
+/// Puts the incoming models in place (the node's service stopped). Refuses while an earlier
+/// update's journal is pending: [`rollback`] it first.
+pub fn apply(store: &Path, incoming: &[String]) -> Result<(), String> {
+    if pending(store) {
+        return Err(format!(
+            "an earlier update's models were never committed or rolled back ({}); roll back first",
+            journal(store).display()
+        ));
+    }
+    for rel in incoming {
+        if crate::manifest::kind_of(&format!("models/{rel}")).is_none() {
+            return Err(format!("{rel} is not a path inside the model store"));
+        }
+        if !join(&store.join(INCOMING), rel).is_file() {
+            return Err(format!("{rel} is not staged in {}", store.join(INCOMING).display()));
+        }
+    }
+    let (replaced, added): (Vec<&String>, Vec<&String>) = incoming.iter().partition(|rel| join(store, rel).exists());
+    let rollback = store.join(ROLLBACK);
+    let _ = std::fs::remove_dir_all(&rollback);
+    std::fs::create_dir_all(&rollback).map_err(|e| format!("could not create {}: {e}", rollback.display()))?;
+    let text = serde_json::to_string_pretty(&json!({"replaced": replaced, "added": added})).expect("serializes");
+    std::fs::write(journal(store), text).map_err(|e| format!("could not write the model journal: {e}"))?;
+    for rel in &replaced {
+        rename(&join(store, rel), &join(&rollback, rel))?;
+    }
+    for rel in incoming {
+        rename(&join(&store.join(INCOMING), rel), &join(store, rel))?;
+    }
+    let _ = std::fs::remove_dir_all(store.join(INCOMING));
+    Ok(())
+}
+
+/// The new version is healthy: the replaced models are no longer needed.
+pub fn commit(store: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(store.join(INCOMING));
+    match std::fs::remove_dir_all(store.join(ROLLBACK)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("could not remove {}: {e}", store.join(ROLLBACK).display())),
+    }
+}
+
+/// Puts the store back as it was before [`apply`]: replaced models back, added ones removed.
+/// Without a journal there is nothing to undo. Returns how many models were put back.
+pub fn rollback(store: &Path) -> Result<usize, String> {
+    let _ = std::fs::remove_dir_all(store.join(INCOMING));
+    let Ok(text) = std::fs::read_to_string(journal(store)) else {
+        return Ok(0);
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("the model journal is not JSON: {e}"))?;
+    let list = |key: &str| -> Vec<String> {
+        v.get(key)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    let safe = |rel: &String| crate::manifest::kind_of(&format!("models/{rel}")).is_some();
+    let rollback = store.join(ROLLBACK);
+    for rel in list("added").iter().filter(|r| safe(r)) {
+        let live = join(store, rel);
+        if live.exists() {
+            std::fs::remove_file(&live).map_err(|e| format!("could not remove {}: {e}", live.display()))?;
+        }
+    }
+    let mut restored = 0;
+    for rel in list("replaced").iter().filter(|r| safe(r)) {
+        let (kept, live) = (join(&rollback, rel), join(store, rel));
+        // Not moved aside yet (cut short before): the live file is still the old one.
+        if !kept.exists() {
+            continue;
+        }
+        if live.exists() {
+            std::fs::remove_file(&live).map_err(|e| format!("could not remove {}: {e}", live.display()))?;
+        }
+        rename(&kept, &live)?;
+        restored += 1;
+    }
+    std::fs::remove_dir_all(&rollback).map_err(|e| format!("could not remove {}: {e}", rollback.display()))?;
+    Ok(restored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("ragon-models-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("whisper")).unwrap();
+        std::fs::write(dir.join("whisper/small.bin"), b"old").unwrap();
+        std::fs::create_dir_all(dir.join(".incoming/whisper")).unwrap();
+        std::fs::create_dir_all(dir.join(".incoming/clip")).unwrap();
+        std::fs::write(dir.join(".incoming/whisper/small.bin"), b"new").unwrap();
+        std::fs::write(dir.join(".incoming/clip/vit.onnx"), b"onnx").unwrap();
+        dir
+    }
+
+    fn incoming() -> Vec<String> {
+        vec!["whisper/small.bin".into(), "clip/vit.onnx".into()]
+    }
+
+    #[test]
+    fn apply_then_commit_keeps_the_new_models_only() {
+        let s = store();
+        assert_eq!(staged(&s).unwrap(), vec!["clip/vit.onnx".to_string(), "whisper/small.bin".to_string()]);
+        apply(&s, &incoming()).unwrap();
+        assert!(pending(&s));
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"new");
+        assert_eq!(std::fs::read(s.join(".rollback/whisper/small.bin")).unwrap(), b"old");
+        commit(&s).unwrap();
+        assert!(!pending(&s) && !s.join(ROLLBACK).exists() && !s.join(INCOMING).exists());
+        assert_eq!(std::fs::read(s.join("clip/vit.onnx")).unwrap(), b"onnx");
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn rollback_puts_the_old_models_back_and_removes_the_added_ones() {
+        let s = store();
+        apply(&s, &incoming()).unwrap();
+        assert_eq!(rollback(&s).unwrap(), 1);
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
+        assert!(!s.join("clip/vit.onnx").exists());
+        assert!(!pending(&s));
+        // Nothing left to undo: a second rollback is harmless.
+        assert_eq!(rollback(&s).unwrap(), 0);
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn an_update_cut_short_after_the_journal_rolls_back_cleanly() {
+        let s = store();
+        // The journal was written and the old model moved aside; the new one never arrived.
+        std::fs::create_dir_all(s.join(".rollback/whisper")).unwrap();
+        std::fs::write(s.join(".rollback/journal.json"), r#"{"replaced":["whisper/small.bin"],"added":["clip/vit.onnx"]}"#).unwrap();
+        std::fs::rename(s.join("whisper/small.bin"), s.join(".rollback/whisper/small.bin")).unwrap();
+        assert!(apply(&s, &incoming()).unwrap_err().contains("roll back first"));
+        assert_eq!(rollback(&s).unwrap(), 1);
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
+        assert!(!s.join(INCOMING).exists());
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn apply_refuses_a_path_outside_the_store_or_not_staged() {
+        let s = store();
+        assert!(apply(&s, &["../evil".into()]).unwrap_err().contains("not a path"));
+        assert!(apply(&s, &["whisper/missing.bin".into()]).unwrap_err().contains("not staged"));
+        assert!(!pending(&s));
+        std::fs::remove_dir_all(s).unwrap();
+    }
+}

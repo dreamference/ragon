@@ -1,0 +1,33 @@
+# `ragon-node-package`: the node's signed sidecar archive (bar W13, owner answers Q36-Q43).
+# One archive per release and target, `ragon-sidecars-<version>-<target>.zip`, beside the engine
+# zip and listed in the release's signed SHA256SUMS; inside, `ragon-sidecars.json` lists every file
+# with its SHA-256 and size. This crate packs it (`pack`, run by the release build), checks it
+# before anything on the node changes (`verify`), stages its binaries into the update's tree and its
+# models into the node's model store (`stage`), keeps every replaced model until the new version is
+# healthy (`models`: a journal, then commit or roll back) and waits for every enabled sidecar to be
+# healthy in the supervisor's state file (`health`). Platform-neutral: Windows first, then the Mac
+# and Linux nodes from the same code (Q77, Q78). A crate of its own so `cargo test` in a copy of
+# this folder needs no Codex workspace; versions are the Codex workspace's.
+[package]
+name = "ragon-node-package"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_node_package"
+path = "src/lib.rs"
+
+# `ragon-node-package pack|verify|stage|commit|rollback ...`: the release build packs with it; the
+# node's install and update reach the same functions through the launcher.
+[[bin]]
+name = "ragon-node-package"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+# Deflate only (pure Rust: flate2's miniz_oxide backend): binaries are deflated, models stored as
+# they are.
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
