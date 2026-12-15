@@ -181,6 +181,14 @@
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
+/sidecars/voice/CMakeLists.txt                  @dreamference/web
+/sidecars/voice/audio.cpp                       @dreamference/web
+/sidecars/voice/audio.hpp                       @dreamference/web
+/sidecars/voice/build.ps1                       @dreamference/web
+/sidecars/voice/inference.cpp                   @dreamference/web
+/sidecars/voice/inference.hpp                   @dreamference/web
+/sidecars/voice/service.cpp                     @dreamference/web
+/sidecars/voice/vcpkg.json                      @dreamference/web
 /dreamference/web_canvas.py                     @dreamference/web
 /dreamference/mcp_server/web_tools.py           @dreamference/web
 /ragon-rs/src/web.rs                             @dreamference/web
@@ -287,6 +295,7 @@
 /ragon-rs/node-monitor/tests/child_probe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
+/ragon-rs/supervisor/sidecars/voice.json        @dreamference/web
 /ragon-rs/src/supervisor_macos.rs                @dreamference/nodes
 /ragon-rs/src/supervisor_windows.rs              @dreamference/nodes
 /ragon-rs/src/node_job_windows.rs                @dreamference/nodes
