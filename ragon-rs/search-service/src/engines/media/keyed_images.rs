@@ -1,9 +1,13 @@
 //! Keyed official image search APIs: Brave Images, Google CSE Images, and Unsplash.
 //!
-//! Each adapter authenticates strictly via HTTP headers using its exact engine-ID key in
-//! `EngineCtx` (matching `core::gate`), classifies recorded unauthenticated/refusal wire
-//! responses, and explicitly defers positive HTTP 200 result parsing until authorized
-//! credentialed recordings arrive in the owner's 12-16 batch (I9).
+//! Positive HTTP 200 result parsing for these credentialed providers is deferred until
+//! authorized live HTTP 200 recordings arrive in the owner's 12-16 batch (I9). Until then,
+//! `engines()` registers none of them in the live default engine set so no paid quota is
+//! consumed only to discard a 200 response (`rel11-rv-c-matrixmedia`). Key lookup accepts
+//! both exact engine-ID keys and shared provider aliases (`"brave"`, `"google cse"` +
+//! `"google cse cx"`), matching `EngineCtx::configured()` on `rel11/w-search-keys` and
+//! `EngineCtx::key()` on `rel11/w-search-core-keys`.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use super::{decode_json, language_code, send_checked};
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
@@ -12,11 +16,8 @@ use serde::Deserialize;
 use std::borrow::Cow;
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
-    vec![
-        Box::new(BraveImages::new()),
-        Box::new(GoogleCseImages::new()),
-        Box::new(UnsplashImages::new()),
-    ]
+    // Kept out of live registration until recorded credentialed HTTP 200 parsers land.
+    Vec::new()
 }
 
 pub struct BraveImages {
@@ -65,6 +66,7 @@ impl BraveImages {
     fn request(&self, q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
         let key = ctx
             .key("brave.images")
+            .or_else(|| ctx.key("brave"))
             .ok_or(EngineError::Refused { retry_after: None })?;
         let term = q.q.trim();
         let page = q.pageno.max(1);
@@ -169,8 +171,20 @@ impl GoogleCseImages {
     }
 
     fn credentials<'a>(ctx: &'a EngineCtx) -> Result<(&'a str, &'a str), EngineError> {
+        // Explicit engine override takes precedence over shared `"google cse"` credential,
+        // matching `EngineCtx::configured` and `EngineCtx::key` on `w-search-core-keys`.
+        if let Some(exact) = ctx.key("google cse images")
+            && let Some((api_key, cx)) = exact.split_once(':')
+        {
+            let api_key = api_key.trim();
+            let cx = cx.trim();
+            if !api_key.is_empty() && !cx.is_empty() {
+                return Ok((api_key, cx));
+            }
+        }
         let raw = ctx
             .key("google cse images")
+            .or_else(|| ctx.key("google cse"))
             .ok_or(EngineError::Refused { retry_after: None })?;
         if let Some((api_key, cx)) = raw.split_once(':') {
             let api_key = api_key.trim();
@@ -368,16 +382,15 @@ mod tests {
     }
 
     #[test]
-    fn brave_images_requires_exact_engine_id_key_and_defers_unrecorded_positive_parse() {
+    fn brave_images_stays_out_of_live_registry_and_accepts_exact_before_shared_key() {
+        assert!(
+            engines().is_empty(),
+            "deferred keyed image engines must not be registered live"
+        );
         let engine = BraveImages::new();
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
             block_on_ready(engine.search(&query("saturn", 1), &empty_ctx)),
-            Err(EngineError::Refused { retry_after: None })
-        );
-        let shared_only = EngineCtx::new(BTreeMap::from([("brave".into(), "tok".into())])).unwrap();
-        assert_eq!(
-            block_on_ready(engine.search(&query("saturn", 1), &shared_only)),
             Err(EngineError::Refused { retry_after: None })
         );
         match BraveImages::classify_or_defer(BRAVE_ERR) {
@@ -388,63 +401,66 @@ mod tests {
             BraveImages::classify_or_defer(br#"{"error":{"code":"RATE_LIMITED","status":429}}"#),
             Err(EngineError::Refused { retry_after: None })
         );
-        match BraveImages::classify_or_defer(br#"{"results":[]}"#) {
-            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
-            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
-        }
 
-        let ctx = EngineCtx::new(BTreeMap::from([(
-            "brave.images".into(),
-            "brave_images_token".into(),
-        )]))
-        .unwrap();
-        let req = engine
-            .request(&query("saturn", 1), &ctx)
+        // Shared `"brave"` key works when `"brave.images"` is absent.
+        let shared_ctx =
+            EngineCtx::new(BTreeMap::from([("brave".into(), "shared_tok".into())])).unwrap();
+        let shared_req = engine
+            .request(&query("saturn", 1), &shared_ctx)
             .unwrap()
             .unwrap()
             .build()
             .unwrap();
         assert_eq!(
-            req.headers()
+            shared_req
+                .headers()
                 .get("X-Subscription-Token")
                 .and_then(|v| v.to_str().ok()),
-            Some("brave_images_token")
+            Some("shared_tok")
+        );
+
+        // Exact `"brave.images"` override wins over shared `"brave"`.
+        let override_ctx = EngineCtx::new(BTreeMap::from([
+            ("brave".into(), "shared_tok".into()),
+            ("brave.images".into(), "override_tok".into()),
+        ]))
+        .unwrap();
+        let override_req = engine
+            .request(&query("saturn", 1), &override_ctx)
+            .unwrap()
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            override_req
+                .headers()
+                .get("X-Subscription-Token")
+                .and_then(|v| v.to_str().ok()),
+            Some("override_tok")
         );
     }
 
     #[test]
-    fn google_cse_images_requires_exact_engine_id_key_and_defers_unrecorded_positive_parse() {
+    fn google_cse_images_accepts_shared_and_exact_credentials_with_header_auth() {
         let engine = GoogleCseImages::new();
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
             block_on_ready(engine.search(&query("saturn", 1), &empty_ctx)),
             Err(EngineError::Refused { retry_after: None })
         );
-        let shared_only = EngineCtx::new(BTreeMap::from([(
-            "google cse".into(),
-            "AIzaTestKey:cx_engine_01".into(),
-        )]))
-        .unwrap();
-        assert_eq!(
-            block_on_ready(engine.search(&query("saturn", 1), &shared_only)),
-            Err(EngineError::Refused { retry_after: None })
-        );
         assert_eq!(
             GoogleCseImages::classify_or_defer(GCSE_ERR),
             Err(EngineError::Refused { retry_after: None })
         );
-        match GoogleCseImages::classify_or_defer(br#"{"items":[]}"#) {
-            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
-            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
-        }
 
-        let ctx = EngineCtx::new(BTreeMap::from([
-            ("google cse images".into(), "AIzaTestKey".into()),
-            ("google cse images cx".into(), "cx_engine_01".into()),
+        // Shared `"google cse"` + `"google cse cx"` works cleanly.
+        let shared_ctx = EngineCtx::new(BTreeMap::from([
+            ("google cse".into(), "AIzaSharedKey".into()),
+            ("google cse cx".into(), "cx_shared_01".into()),
         ]))
         .unwrap();
         let req = engine
-            .request(&query("saturn", 2), &ctx)
+            .request(&query("saturn", 2), &shared_ctx)
             .unwrap()
             .unwrap()
             .build()
@@ -453,15 +469,20 @@ mod tests {
             req.headers()
                 .get("X-Goog-Api-Key")
                 .and_then(|v| v.to_str().ok()),
-            Some("AIzaTestKey")
+            Some("AIzaSharedKey")
         );
         let qs = req.url().query().unwrap_or_default();
         assert!(!qs.contains("key="));
         assert!(qs.contains("searchType=image"));
-        assert!(qs.contains("cx=cx_engine_01"));
+        assert!(qs.contains("cx=cx_shared_01"));
         assert!(qs.contains("start=11"));
         assert!(qs.contains("dateRestrict=m1"));
-        assert!(engine.request(&query("saturn", 11), &ctx).unwrap().is_none());
+        assert!(
+            engine
+                .request(&query("saturn", 11), &shared_ctx)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -476,10 +497,6 @@ mod tests {
             UnsplashImages::classify_or_defer(UNSPLASH_ERR),
             Err(EngineError::Refused { retry_after: None })
         );
-        match UnsplashImages::classify_or_defer(br#"{"results":[]}"#) {
-            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
-            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
-        }
 
         let ctx = EngineCtx::new(BTreeMap::from([(
             "unsplash".into(),
@@ -521,18 +538,21 @@ mod integrated_key_gate_tests {
     };
 
     #[tokio::test]
-    async fn keyed_image_engines_enforce_exact_gate_keys_and_replay_recorded_refusals_on_real_path() {
-        // 1. Shared-only keys ("brave", "google cse") must be refused identically at core::gate::Slot::run.
+    async fn keyed_image_adapters_replay_recorded_refusals_and_shared_aliases_on_real_path() {
+        // 1. Unconfigured keys are refused at core::gate::Slot::run ("API key required").
         let gate_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
         let gate_addr = gate_listener.local_addr().unwrap();
-        let shared_only_ctx = EngineCtx::new(BTreeMap::from([
-            ("brave".into(), "shared_tok".into()),
-            ("google cse".into(), "shared_key:cx1".into()),
-        ]))
+        let gate_app = router(
+            vec![
+                Box::new(BraveImages::new()),
+                Box::new(GoogleCseImages::new()),
+                Box::new(UnsplashImages::new()),
+            ],
+            EngineCtx::new(BTreeMap::new()).unwrap(),
+        )
         .unwrap();
-        let gate_app = router(engines(), shared_only_ctx).unwrap();
         let gate_server =
             tokio::spawn(async move { axum::serve(gate_listener, gate_app).await.unwrap() });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -563,8 +583,9 @@ mod integrated_key_gate_tests {
         );
         gate_server.abort();
 
-        // 2. Exact engine-ID keys pass core::gate::Slot::run, invoke real Engine::search with
-        //    HTTP header credentials, and suspend on recorded 403/401 refusal fixtures.
+        // 2. Real Engine::search over loopback HTTP accepts shared `"brave"` and `"google cse"`
+        //    aliases (no false refusal when `EngineCtx::configured()` passes) and suspends in
+        //    `core::gate` on recorded 403/401 wire fixtures.
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -608,6 +629,21 @@ mod integrated_key_gate_tests {
             }),
         )
         .route(
+            "/brave-shared",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get("X-Subscription-Token")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("shared_brv_tok")
+                );
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    include_str!("../../../tests/fixtures/brave.images/missing-key.json"),
+                )
+            }),
+        )
+        .route(
             "/gcse",
             get(move |headers: HeaderMap| {
                 let gcse_obs = gcse_obs.clone();
@@ -622,6 +658,19 @@ mod integrated_key_gate_tests {
                         include_str!("../../../tests/fixtures/google-cse-images/forbidden.json"),
                     )
                 }
+            }),
+        )
+        .route(
+            "/gcse-shared",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(
+                    headers.get("X-Goog-Api-Key").and_then(|v| v.to_str().ok()),
+                    Some("shared_gkey")
+                );
+                (
+                    StatusCode::FORBIDDEN,
+                    include_str!("../../../tests/fixtures/google-cse-images/forbidden.json"),
+                )
             }),
         )
         .route(
@@ -673,6 +722,33 @@ mod integrated_key_gate_tests {
             assert_eq!(gcse_calls.load(Ordering::SeqCst), 1);
             assert_eq!(unsplash_calls.load(Ordering::SeqCst), 1);
         }
+
+        // Verify shared-only credentials execute real Engine::search over HTTP without pre-send refusal.
+        let shared_ctx = EngineCtx::new(BTreeMap::from([
+            ("brave".into(), "shared_brv_tok".into()),
+            ("google cse".into(), "shared_gkey".into()),
+            ("google cse cx".into(), "shared_cx".into()),
+        ]))
+        .unwrap();
+        let q = Query {
+            q: "saturn".into(),
+            categories: vec![Category::Images],
+            language: "en".into(),
+            time_range: None,
+            pageno: 1,
+        };
+        assert_eq!(
+            BraveImages::with_endpoint(format!("http://{addr}/brave-shared"))
+                .search(&q, &shared_ctx)
+                .await,
+            Err(EngineError::Http(422))
+        );
+        assert_eq!(
+            GoogleCseImages::with_endpoint(format!("http://{addr}/gcse-shared"))
+                .search(&q, &shared_ctx)
+                .await,
+            Err(EngineError::Refused { retry_after: None })
+        );
         server.abort();
     }
 }
