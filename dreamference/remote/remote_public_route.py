@@ -105,6 +105,16 @@ PER_SOURCE_CAP = (
 )
 
 
+# The route needs haproxy 2.9 or newer (the PROXY v2 TLV server option, PW-64). The script runs this before it
+# writes anything on a relay that already has haproxy, and again after it installed one.
+HAPROXY_VERSION_CHECK = (
+    "set -- $(haproxy -v 2>/dev/null | "
+    "sed -n 's/^HA-\\{0,1\\}Proxy version \\([0-9]*\\)\\.\\([0-9]*\\).*/\\1 \\2/p'); "
+    'if [ "${1:-0}" -lt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -lt 9 ]; }; then '
+    "echo 'the public route needs haproxy 2.9 or newer on this box; its configuration was not changed' >&2; exit 1; fi"
+)
+
+
 class RemotePublicRoute:
     """The generated half of the second route, and the strict reader of its PROXY header."""
 
@@ -346,6 +356,7 @@ class RemotePublicRoute:
                 "set -eu",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
+                f"if command -v haproxy >/dev/null; then {HAPROXY_VERSION_CHECK}; fi",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
                 'if [ -f "$manifest" ]; then fresh=no; else',
                 f"  fresh=yes; install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
@@ -354,6 +365,7 @@ class RemotePublicRoute:
                 "DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy; else dnf install -y -q haproxy; fi",
                 "  echo 'haproxy=installed' >> \"$manifest\"",
                 'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
+                HAPROXY_VERSION_CHECK,
                 'haproxy -c -q -f "$stage"/haproxy.cfg',
                 f"[ -f {cfg}.ragon-orig ] || cp {cfg} {cfg}.ragon-orig 2>/dev/null || true",
                 f"if ! grep -q '{ROUTE_MARK}' {cfg}; then cp -p {cfg} {cfg}{PREVIOUS_SUFFIX}; fi",
