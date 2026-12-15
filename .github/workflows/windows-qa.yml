@@ -38,6 +38,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  voice:
+    name: Native node speech conformance
+    needs: gate
+    # Register this label only on the dedicated test node with the candidate service installed.
+    if: ${{ needs.gate.outputs.run == 'true' && inputs.windows_x64_runner != 'github' && vars.WINDOWS_VOICE_QA_READY == 'true' }}
+    runs-on: [self-hosted, Windows, X64, ragon-voice-qa]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: voice-conformance
+          sparse-checkout: tests
+          persist-credentials: false
+      - name: Replay Linux recordings against the native service
+        shell: pwsh
+        working-directory: voice-conformance
+        run: python tests/speech_conformance.py --local
+
   gate:
     runs-on: ubuntu-latest
     timeout-minutes: 200
@@ -387,7 +407,7 @@ jobs:
   # its own: opened on the first failure, its body replaced and a comment added on each failure
   # after, closed by the next green run on main. A skipped day leaves it as it is.
   report:
-    needs: [gate, python, desktop, install, launcher]
+    needs: [gate, python, desktop, install, launcher, voice]
     if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.run == 'true') }}
     runs-on: ubuntu-latest
     permissions:
@@ -396,7 +416,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PASSED: ${{ needs.gate.result == 'success' && needs.python.result == 'success' && needs.desktop.result == 'success' && needs.install.result == 'success' && needs.launcher.result == 'success' }}
+      PASSED: ${{ needs.gate.result == 'success' && needs.python.result == 'success' && needs.desktop.result == 'success' && needs.install.result == 'success' && needs.launcher.result == 'success' && (needs.voice.result == 'success' || needs.voice.result == 'skipped') }}
       TITLE: Windows QA failing
     steps:
       - name: Open, update or close the issue
