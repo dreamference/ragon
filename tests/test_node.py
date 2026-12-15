@@ -3329,6 +3329,14 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
     # The receiver checks the real disk; a CI runner has less free than the copy's margin.
     receiver[2] = PLENTY_OF_DISK + receiver[2]
     environment = dict(os.environ, HF_HUB_CACHE=str(there), PYTHONPATH=str(checkout))
+    # The Linux forced command refuses the new inventory word, then takes a full tar.
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        classmethod(
+            lambda cls, record, request: subprocess.CompletedProcess([], 2, "", "operation refused")
+        ),
+    )
     monkeypatch.setattr(
         NodePairing,
         "ssh_command",
