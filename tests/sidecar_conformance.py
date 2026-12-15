@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import threading
 import wave
 from email import policy
@@ -89,22 +90,29 @@ MAX_BODY = 1024 * 1024
 SPEECH_MODEL = "Systran/faster-whisper-small"
 
 
-def _audio_form() -> tuple[str, bytes]:
-    """A recorded PCM clip in the three fields sent by web/src/sidecars.rs."""
-    with DATA.with_name("check.wav").open("rb") as stream:
-        clip = stream.read(MAX_BODY + 1)
-    if len(clip) > MAX_BODY:
-        raise ValueError("audio fixture exceeds the byte limit")
+def _audio_form(case: dict[str, Any]) -> tuple[str, bytes]:
+    """Build the web or desktop client's recorded form from the SC11 clip."""
+    kind = case["multipart_audio"]
+    extension = "webm" if kind == "webm" else "wav"
+    clip = b""
+    if kind != "empty":
+        with DATA.with_name(f"check.{extension}").open("rb") as stream:
+            clip = stream.read(MAX_BODY + 1)
+        if len(clip) > MAX_BODY:
+            raise ValueError("audio fixture exceeds the byte limit")
     boundary = "ragon-conformance-audio"
     parts = []
-    for name, value in (("model", SPEECH_MODEL), ("response_format", "json")):
+    fields = {"model": SPEECH_MODEL, "response_format": "json"}
+    if "prompt" in case:
+        fields["prompt"] = case["prompt"]
+    for name, value in fields.items():
         parts.append(
             f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
         )
     parts.append(
         (
-            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
-            "Content-Type: audio/wav\r\n\r\n"
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.{extension}"\r\n'
+            f"Content-Type: audio/{extension}\r\n\r\n"
         ).encode()
     )
     parts.extend((clip, f"\r\n--{boundary}--\r\n".encode()))
@@ -119,16 +127,19 @@ def valid_audio(content_type: str, raw: bytes) -> bool:
     )
     parts = list(msg.iter_parts())
     fields = {p.get_param("name", header="content-disposition"): p for p in parts}
-    if len(parts) != 3 or set(fields) != {"file", "model", "response_format"}:
+    required = {"file", "model", "response_format"}
+    if len(parts) != len(fields) or set(fields) not in (required, required | {"prompt"}):
         return False
     file = fields["file"]
     if (
         fields["model"].get_payload(decode=True) != SPEECH_MODEL.encode()
         or fields["response_format"].get_payload(decode=True) != b"json"
-        or file.get_content_type() != "audio/wav"
+        or file.get_content_type() not in ("audio/wav", "audio/webm")
         or not file.get_filename()
     ):
         return False
+    if file.get_content_type() == "audio/webm":
+        return file.get_payload(decode=True) == DATA.with_name("check.webm").read_bytes()
     try:
         with wave.open(io.BytesIO(file.get_payload(decode=True)), "rb") as wav:
             size = wav.getnframes() * wav.getnchannels() * wav.getsampwidth()
@@ -155,15 +166,35 @@ def request(base: str, case: dict[str, Any], headers=None) -> tuple[int, Any]:
         data = json.dumps(case["body"]).encode()
         headers["Content-Type"] = "application/json"
     elif case.get("multipart_audio"):
-        headers["Content-Type"], data = _audio_form()
+        headers["Content-Type"], data = _audio_form(case)
     elif "raw_body" in case:
         data = case["raw_body"].encode()
-    client = HTTPConnection(dest.hostname, dest.port, timeout=5)
+    client = HTTPConnection(
+        dest.hostname, dest.port, timeout=300 if case.get("multipart_audio") else 5
+    )
     try:
         client.request(case["method"], case["path"], body=data, headers=headers)
         return decode_response(client.getresponse())
     finally:
         client.close()
+
+
+def check_case(status: int, body: Any, case: dict[str, Any]) -> None:
+    """Check the wire contract and any stable word from the recorded speech."""
+    if status != case["status"]:
+        raise AssertionError(f"{case['name']}: HTTP {status}, expected {case['status']}")
+    errors = shape_errors(body, case["shape"])
+    if errors:
+        raise AssertionError(f"{case['name']}: {errors}")
+    for key in ("detail", "error"):
+        if key in case and body[key] != case[key]:
+            raise AssertionError(f"{case['name']}: unexpected {key} message")
+    if "missing_fields" in case:
+        locations = [item["loc"] for item in body["detail"] if item["type"] == "missing"]
+        if sorted(locations) != [["body", field] for field in sorted(case["missing_fields"])]:
+            raise AssertionError(f"{case['name']}: wrong missing fields")
+    if "word" in case and case["word"] not in re.findall(r"\w+", body["text"].casefold()):
+        raise AssertionError(f"{case['name']}: missing recorded word {case['word']!r}")
 
 
 def image_headers(case, token):
@@ -242,9 +273,22 @@ class _Handler(BaseHTTPRequestHandler):
                 )
         elif kind == "speech" and self.path == "/v1/audio/transcriptions":
             if valid_audio(self.headers.get("Content-Type", ""), raw):
-                self._reply(200, {"text": "conformance clip"})
+                self._reply(200, {"text": "Sidecar check."})
+            elif not self.headers.get("Content-Type", "").startswith("multipart/form-data;"):
+                self._reply(
+                    422,
+                    {
+                        "detail": [
+                            {"loc": ["body", field], "type": "missing", "msg": "Field required"}
+                            for field in ("file", "model")
+                        ]
+                    },
+                )
             else:
-                self._reply(400, {"error": "invalid audio form"})
+                self._reply(
+                    415,
+                    {"detail": "Failed to decode audio. The provided file type is not supported."},
+                )
         else:
             self._reply(404, {"error": "not found"})
 
