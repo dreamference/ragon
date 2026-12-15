@@ -428,3 +428,5 @@
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
 /tests/data/sidecar_conformance/check.wav       @dreamference/quality
+/forge/windows/tests/backup-retention.ps1       @dreamference/quality
+/forge/windows/tests/staged-units.ps1           @dreamference/quality
