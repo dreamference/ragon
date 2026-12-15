@@ -79,25 +79,33 @@ impl EngineCtx {
         Ok((ctx, current.1))
     }
 
+    /// Look up the engine override first, then its shared provider credential.
     pub fn key(&self, id: &str) -> Option<&str> {
-        self.keys
-            .get(id)
-            .map(String::as_str)
-            .filter(|s| !s.is_empty())
+        let exact = |name: &str| {
+            self.keys
+                .get(name)
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+        };
+        exact(id).or_else(|| match id {
+            "brave.images" | "brave.news" => exact("brave"),
+            "google cse images" => exact("google cse"),
+            "google cse images cx" => exact("google cse cx").or_else(|| exact("google_cse_cx")),
+            _ => None,
+        })
     }
+
     pub(crate) fn configured(&self, engine: &str) -> bool {
         match engine {
-            "brave.images" | "brave.news" => {
-                self.key(engine).or_else(|| self.key("brave")).is_some()
-            }
             "google cse" => self.key(engine).is_some() && self.key("google cse cx").is_some(),
             "google cse images" => {
-                self.key(engine)
-                    .or_else(|| self.key("google cse"))
-                    .is_some()
-                    && ["google cse images cx", "google cse cx", "google_cse_cx"]
-                        .iter()
-                        .any(|id| self.key(id).is_some())
+                let combined = self
+                    .keys
+                    .get(engine)
+                    .and_then(|raw| raw.split_once(':'))
+                    .is_some_and(|(key, cx)| !key.trim().is_empty() && !cx.trim().is_empty());
+                combined
+                    || (self.key(engine).is_some() && self.key("google cse images cx").is_some())
             }
             _ => self.key(engine).is_some(),
         }
@@ -159,26 +167,10 @@ impl EngineCtx {
             }
             bytes.extend_from_slice(&chunk);
         }
-        // A provider can return an interactive challenge with HTTP 200.
-        // Look only at HTML, never at snippets in a valid JSON response.
-        let start = bytes.iter().position(|b| !b.is_ascii_whitespace());
-        if start.is_some_and(|i| bytes[i] == b'<') {
-            let lower = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-            if [
-                "anomaly-modal",
-                "cf-chl-",
-                "g-recaptcha",
-                "h-captcha",
-                "captcha-form",
-                "verify you are human",
-            ]
-            .iter()
-            .any(|needle| lower.contains(needle))
-            {
-                return Err(EngineError::Refused {
-                    retry_after: Some(Duration::from_secs(3600)),
-                });
-            }
+        if html_challenge(&bytes) {
+            return Err(EngineError::Refused {
+                retry_after: Some(Duration::from_secs(3600)),
+            });
         }
         if !status.is_success() {
             return Err(EngineError::Http(status.as_u16()));
@@ -197,6 +189,25 @@ impl EngineCtx {
             .map_err(|_| EngineError::Parse("invalid response text".into()))
     }
 }
+// A challenge marker anywhere in HTML is a refusal, even on a successful
+// response or alongside result cards. JSON snippets are data, not HTML pages.
+fn html_challenge(bytes: &[u8]) -> bool {
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'<') {
+        return false;
+    }
+    let lower = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    [
+        "anomaly-modal",
+        "cf-chl-",
+        "g-recaptcha",
+        "h-captcha",
+        "captcha-form",
+        "verify you are human",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
 fn transport_error(err: reqwest::Error) -> EngineError {
     if err.is_timeout() {
         EngineError::Timeout
@@ -233,6 +244,57 @@ mod credential_tests {
         let (removed, revision) = ctx.snapshot().unwrap();
         assert_eq!(revision, 2);
         assert!(!removed.configured("google cse"));
+    }
+
+    #[test]
+    fn media_adapters_and_gate_use_the_same_owner_credentials() {
+        let mut keys = Keys::from([
+            ("brave".into(), "shared-brave".into()),
+            ("google cse".into(), "shared-google".into()),
+            ("google cse cx".into(), "shared-cx".into()),
+        ]);
+        let shared = EngineCtx::new(keys.clone()).unwrap();
+        for (engine, value) in [
+            ("brave.images", "shared-brave"),
+            ("brave.news", "shared-brave"),
+            ("google cse images", "shared-google"),
+        ] {
+            assert_eq!(shared.key(engine), Some(value));
+            assert!(shared.configured(engine));
+        }
+        assert_eq!(shared.key("google cse images cx"), Some("shared-cx"));
+        assert!(!shared.configured("unsplash"));
+        assert_eq!(shared.key("brave.other"), None);
+        keys.insert("brave.images".into(), "image-override".into());
+        keys.insert("google cse images".into(), "image-key".into());
+        keys.insert("google cse images cx".into(), "image-cx".into());
+        let exact = EngineCtx::new(keys.clone()).unwrap();
+        assert_eq!(exact.key("brave.images"), Some("image-override"));
+        assert_eq!(exact.key("brave.news"), Some("shared-brave"));
+        assert_eq!(exact.key("google cse images"), Some("image-key"));
+        assert_eq!(exact.key("google cse images cx"), Some("image-cx"));
+        keys.remove("google cse images cx");
+        keys.remove("google cse cx");
+        let missing = EngineCtx::new(keys.clone()).unwrap();
+        assert!(!missing.configured("google cse images"));
+        keys.insert("google cse images".into(), "image-key:image-cx".into());
+        assert!(
+            EngineCtx::new(keys)
+                .unwrap()
+                .configured("google cse images")
+        );
+    }
+
+    #[test]
+    fn html_challenge_markers_refuse_even_inside_result_cards() {
+        assert!(html_challenge(
+            br#" <html><form id="captcha-form"></form></html>"#
+        ));
+        assert!(html_challenge(
+            br#"<a data-title="G-RECAPTCHA" href="/result">Card</a>"#
+        ));
+        assert!(!html_challenge(br#"{"snippet":"verify you are human"}"#));
+        assert!(!html_challenge(br#"<a href="/result">Card</a>"#));
     }
 
     #[test]
