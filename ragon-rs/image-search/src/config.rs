@@ -1,11 +1,15 @@
 //! The configuration: the environment the Linux service reads, plus the native layout. The
-//! sidecar's home holds `secret` and the store under `data/`, as `~/.config/dreamference/image-search`
-//! does on Linux; on Windows it is `ProgramData\Ragon\image-search` (interface I2), which the
-//! supervisor passes as `--home {data_dir}`. SearXNG is the node's search service on loopback 8888,
+//! sidecar's home holds `secret` and the store: under `data/` on Linux
+//! (`~/.config/dreamference/image-search/data/images`), directly in `home` on Windows
+//! (`ProgramData\Ragon\image-search\images`, interface I2 and I3's `node_sidecars`), which the
+//! supervisor passes as `--home {data_dir}`. SearXNG is the node's search service on loopback (its
+//! port in `<RAGON_NODE_DIR>/node/sidecars-state.json` when moved in `sidecars.json`, else 8888),
 //! and the SigLIP model is in the node's model store (`<RAGON_NODE_DIR>/models`, Q33).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use serde_json::Value;
 
 use crate::SERVICE_PORT;
 
@@ -21,6 +25,8 @@ pub const SECRET_ENV: &str = "RAGON_IMAGE_SECRET";
 pub const SECRET_FILE_ENV: &str = "RAGON_IMAGE_SECRET_FILE";
 pub const PORT_ENV: &str = "RAGON_IMAGE_PORT";
 pub const DEFAULT_SEARXNG_URL: &str = "http://127.0.0.1:8888";
+/// The supervisor's sidecar state file, relative to `RAGON_NODE_DIR` (interface I2).
+pub const STATE_FILE: &str = "node/sidecars-state.json";
 /// The model's folder name in the node's model store.
 pub const SIGLIP_MODEL_NAME: &str = "siglip-base-patch16-224";
 
@@ -37,8 +43,20 @@ pub struct Config {
     pub secret: String,
 }
 
-fn non_empty(env: &BTreeMap<String, String>, key: &str) -> Option<String> {
+pub(crate) fn non_empty(env: &BTreeMap<String, String>, key: &str) -> Option<String> {
     env.get(key).filter(|v| !v.is_empty()).cloned()
+}
+
+/// The node's data root (`ProgramData\Ragon` on Windows) when known.
+pub fn node_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    if let Some(dir) = non_empty(env, NODE_DIR_ENV) {
+        return Some(PathBuf::from(dir));
+    }
+    if cfg!(windows) {
+        let pd = non_empty(env, "ProgramData").or_else(|| non_empty(env, "PROGRAMDATA")).unwrap_or_else(|| r"C:\ProgramData".into());
+        return Some(PathBuf::from(pd).join("Ragon"));
+    }
+    None
 }
 
 /// The sidecar's home: `RAGON_IMAGE_HOME`, else ProgramData on Windows, else the Linux sidecar's folder.
@@ -53,6 +71,24 @@ pub fn home_dir(env: &BTreeMap<String, String>) -> PathBuf {
         let home = non_empty(env, "HOME").unwrap_or_else(|| ".".into());
         PathBuf::from(home).join(".config").join("dreamference").join("image-search")
     }
+}
+
+/// Where the store (`images/` and `db.sqlite`) lives inside `home` when `RAGON_DATA_DIR` is not
+/// set: `home` itself on Windows (`ProgramData\Ragon\image-search\images`, what `ragon web`'s
+/// `node_sidecars` serves), `home/data` elsewhere (`~/.config/dreamference/image-search/data/images`).
+pub fn default_data_dir(home: &Path, windows: bool) -> PathBuf {
+    if windows { home.to_path_buf() } else { home.join("data") }
+}
+
+/// Sidecar `id`'s HTTP port from `<node_dir>/node/sidecars-state.json` (I2), so a port moved in
+/// `sidecars.json` (Q83) is followed automatically.
+pub fn sidecar_http_port(node_dir: &Path, id: &str) -> Option<u16> {
+    let text = std::fs::read_to_string(node_dir.join(STATE_FILE)).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let items = value.as_array().or_else(|| value.get("sidecars").and_then(Value::as_array))?;
+    let item = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id))?;
+    let port = item.pointer("/ports/http").and_then(Value::as_u64).or_else(|| item.get("port").and_then(Value::as_u64))?;
+    u16::try_from(port).ok().filter(|p| *p != 0)
 }
 
 /// A new secret: 32 random bytes as hex.
@@ -100,14 +136,18 @@ impl Config {
                 .map_err(|e| format!("cannot read the secret file {file}: {e}"))?,
             (None, None) => stored_secret(&home)?,
         };
+        let node = node_dir(env);
         let siglip_model_dir = non_empty(env, SIGLIP_MODEL_DIR_ENV)
             .map(PathBuf::from)
-            .or_else(|| non_empty(env, NODE_DIR_ENV).map(|n| PathBuf::from(n).join("models").join(SIGLIP_MODEL_NAME)));
+            .or_else(|| node.as_ref().map(|n| n.join("models").join(SIGLIP_MODEL_NAME)));
+        let searxng_url = non_empty(env, SEARXNG_URL_ENV)
+            .or_else(|| node.as_deref().and_then(|n| sidecar_http_port(n, "search")).map(|p| format!("http://127.0.0.1:{p}")))
+            .unwrap_or_else(|| DEFAULT_SEARXNG_URL.into());
         Ok(Config {
             port,
-            data_dir: non_empty(env, DATA_DIR_ENV).map(PathBuf::from).unwrap_or_else(|| home.join("data")),
+            data_dir: non_empty(env, DATA_DIR_ENV).map(PathBuf::from).unwrap_or_else(|| default_data_dir(&home, cfg!(windows))),
             home,
-            searxng_url: non_empty(env, SEARXNG_URL_ENV).unwrap_or_else(|| DEFAULT_SEARXNG_URL.into()),
+            searxng_url,
             siglip_url: non_empty(env, SIGLIP_URL_ENV).unwrap_or_default(),
             siglip_model_dir,
             vision_url: non_empty(env, VISION_URL_ENV).unwrap_or_default(),
@@ -131,12 +171,16 @@ mod tests {
         let home = dir.path().join("image-search");
         let c = Config::from_env(&env(&[]), None, Some(home.clone())).unwrap();
         assert_eq!((c.port, c.searxng_url.as_str()), (8768, "http://127.0.0.1:8888"));
-        assert_eq!(c.data_dir, home.join("data"));
+        assert_eq!(c.data_dir, default_data_dir(&home, cfg!(windows)));
+        assert_eq!(default_data_dir(Path::new("/h"), true), PathBuf::from("/h"));
+        assert_eq!(default_data_dir(Path::new("/h"), false), PathBuf::from("/h/data"));
         assert_eq!(c.secret.len(), 64);
         let again = Config::from_env(&env(&[]), None, Some(home.clone())).unwrap();
         assert_eq!(again.secret, c.secret);
         assert_eq!(std::fs::read_to_string(home.join("secret")).unwrap(), c.secret);
-        assert_eq!(c.siglip_model_dir, None);
+        if !cfg!(windows) {
+            assert_eq!(c.siglip_model_dir, None);
+        }
     }
 
     #[test]
@@ -151,20 +195,30 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_and_the_flags_override() {
+    fn the_environment_flags_and_state_file_override() {
         let dir = tempfile::tempdir().unwrap();
         let secret = dir.path().join("s");
         std::fs::write(&secret, "s3\n").unwrap();
+        let node = dir.path().join("node-root");
+        std::fs::create_dir_all(node.join("node")).unwrap();
+        std::fs::write(
+            node.join(STATE_FILE),
+            r#"[{"id":"search","port":18888,"ports":{"http":18889}},{"id":"image-search","port":18768}]"#,
+        )
+        .unwrap();
+        assert_eq!(sidecar_http_port(&node, "search"), Some(18889));
+        assert_eq!(sidecar_http_port(&node, "image-search"), Some(18768));
         let e = env(&[
             (PORT_ENV, "9000"),
             (SECRET_FILE_ENV, secret.to_str().unwrap()),
             (DATA_DIR_ENV, "/d"),
             (SIGLIP_URL_ENV, "http://e"),
-            (NODE_DIR_ENV, "/node"),
+            (NODE_DIR_ENV, node.to_str().unwrap()),
         ]);
         let c = Config::from_env(&e, None, Some(dir.path().into())).unwrap();
         assert_eq!((c.port, c.secret.as_str(), c.data_dir.to_str(), c.siglip_url.as_str()), (9000, "s3", Some("/d"), "http://e"));
-        assert_eq!(c.siglip_model_dir, Some(PathBuf::from("/node").join("models").join(SIGLIP_MODEL_NAME)));
+        assert_eq!(c.searxng_url, "http://127.0.0.1:18889");
+        assert_eq!(c.siglip_model_dir, Some(node.join("models").join(SIGLIP_MODEL_NAME)));
         assert_eq!(Config::from_env(&e, Some(1234), Some(dir.path().into())).unwrap().port, 1234);
         assert!(Config::from_env(&env(&[(PORT_ENV, "x")]), None, Some(dir.path().into())).is_err());
         let both = env(&[(SECRET_ENV, "a"), (SECRET_FILE_ENV, "/none")]);
