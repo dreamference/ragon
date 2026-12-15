@@ -35,7 +35,7 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = PathBuf::from("/tmp").join(format!("lc-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lc-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     Scratch { dir }
@@ -43,25 +43,40 @@ fn scratch(tag: &str) -> Scratch {
 
 /// `ragon prompt show <name> --composed` prints a marker; anything else fails.
 fn fake_ragon(dir: &Path) -> PathBuf {
-    let path = dir.join("ragon");
-    std::fs::write(
-        &path,
-        "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\necho \"unexpected: $*\" >&2\nexit 7\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
+    #[cfg(windows)]
+    {
+        let path = dir.join("ragon.cmd");
+        std::fs::write(
+            &path,
+            "@echo off\r\nif \"%~1\"==\"prompt\" if \"%~2\"==\"show\" if \"%~4\"==\"--composed\" (\r\n  <nul set /p =\"COMPOSED:%~3\"\r\n  exit /b 0\r\n)\r\necho unexpected: %* 1>&2\r\nexit /b 7\r\n",
+        )
+        .unwrap();
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        let path = dir.join("ragon");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\necho \"unexpected: $*\" >&2\nexit 7\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
 }
 
 type Frames = mpsc::UnboundedReceiver<(Value, mpsc::UnboundedSender<Value>)>;
 
 async fn fake_app_server(socket: &Path) -> Frames {
-    ragon_web_server::app_server::prepare_socket_dir(socket).unwrap();
-    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    let listener = ragon_web_server::app_server::TestListener::bind(socket).unwrap();
     let (frames, received) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
+        while let Ok(stream) = listener.accept().await {
             let frames = frames.clone();
             tokio::spawn(async move {
                 let websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
