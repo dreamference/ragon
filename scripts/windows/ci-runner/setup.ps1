@@ -16,7 +16,8 @@
 #   3. C:\ci-lock, where the hooks and a box proof run over ssh share C:\ci-lock\box.lock
 #   4. the runner (its SHA-256 checked against the release notes) in C:\actions-runner-rel11,
 #      registered to dreamference/ragon as a service that runs as ghrunner (only with a token)
-#   5. its .env naming the hooks, read-only to ghrunner, and a service restart
+#   5. its .env naming the hooks, read-only to ghrunner, delete-child denied to ghrunner on the
+#      runner folder (its group has full control there), and a service restart
 #
 # Pause for a gate night: Stop-Service <service>; resume: Start-Service <service>. Both print here.
 param(
@@ -153,6 +154,11 @@ if ($current -ne $envText) {
     if (-not $DryRun) {
         [IO.File]::WriteAllText($envFile, $envText)
         Protect $envFile "Read"
+        # config.cmd gives the runner's group full control of the runner folder, and full control of a
+        # folder lets its holder delete any child whatever the child's own ACL: deny that to the
+        # account on the folder itself (not inherited), so a job cannot swap the .env for its own.
+        & icacls.exe $RunnerDir /deny "$env:COMPUTERNAME\${Account}:(DC)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit $LASTEXITCODE" }
         Restart-Service -Name $service
     }
 }
