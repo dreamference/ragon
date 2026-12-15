@@ -423,3 +423,99 @@ def test_the_run_is_named_by_the_environment(monkeypatch):
     assert sc.run_id() == "x1"
     monkeypatch.setenv("RAGON_SIDECAR_RUN_ID", "night")
     assert sc.run_id() == "night"
+
+
+def test_each_run_keeps_its_own_stop_when_both_are_refused(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
+    now, state = [0.0], tmp_path / "pacer.json"
+
+    def pacer(run):
+        return sc.SearchPacer(clock=lambda: now[0], sleep=lambda s: None, state=state, run=run)
+
+    case = SEARCH["cases"][1]
+    a, b = pacer("A"), pacer("B")
+    a.before(case)
+    a.after(case, {"unresponsive_engines": [["brave", "Suspended"]]})
+    now[0] = 10
+    b.before(case)
+    b.after(case, {"unresponsive_engines": [["bing", "Too many requests"]]})
+    now[0] = 20
+    with pytest.raises(sc.LiveStoppedError, match="brave"):
+        pacer("A").before(case)
+    with pytest.raises(sc.LiveStoppedError, match="bing"):
+        pacer("B").before(case)
+
+
+def test_an_unexpected_403_stops_the_run_but_the_recorded_403_does_not(monkeypatch, tmp_path):
+    pacer = _live(monkeypatch, tmp_path)
+    case = SEARCH["cases"][1]
+    assert case["status"] == 200
+    monkeypatch.setattr(sc, "request_full", lambda *a: (403, {"error": "Access denied"}, {}))
+    sc.paced_request(pacer, "http://127.0.0.1:1", case)
+    with pytest.raises(sc.LiveStoppedError, match="403"):
+        sc.paced_request(pacer, "http://127.0.0.1:1", case)
+    unsupported = next(c for c in SEARCH["cases"] if c["status"] == 403)
+    (tmp_path / "other").mkdir()
+    calm = _live(monkeypatch, tmp_path / "other")
+    monkeypatch.setattr(sc, "request_full", lambda *a: (403, {"error": "x"}, {}))
+    sc.paced_request(calm, "http://127.0.0.1:1", unsupported)
+    assert calm.refused is None
+
+
+def test_a_throttle_seen_before_the_body_failed_is_kept_and_the_error_survives(
+    monkeypatch, tmp_path
+):
+    import http.client
+
+    class Response:
+        status = 429
+
+        def getheaders(self):
+            return [("Retry-After", "30")]
+
+        def read(self, n):
+            raise http.client.IncompleteRead(b"par")
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def request(self, *a, **k):
+            pass
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sc, "HTTPConnection", Client)
+    pacer = _live(monkeypatch, tmp_path)
+    case = SEARCH["cases"][1]
+    with pytest.raises(http.client.IncompleteRead):
+        sc.paced_request(pacer, "http://127.0.0.1:1", case)
+    with pytest.raises(sc.LiveStoppedError, match="429"):
+        sc.paced_request(pacer, "http://127.0.0.1:1", case)
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        '{"last": 995.0, "refused": "brave"}',
+        '{"last": 995.0, "refused": {"run": "A", "engine": "brave"}}',
+    ],
+    ids=["bare string", "single record"],
+)
+def test_state_written_by_an_older_head_is_read_and_its_timestamp_kept(monkeypatch, tmp_path, old):
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
+    state, waits = tmp_path / "pacer.json", []
+    state.write_text(old)
+    pacer = sc.SearchPacer(clock=lambda: 1000.0, sleep=waits.append, state=state, run="B")
+    pacer.before(SEARCH["cases"][1])  # no AttributeError; run B is not stopped
+    assert waits == [pytest.approx(5.0)]
+    same_run = sc.SearchPacer(clock=lambda: 1000.0, sleep=waits.append, state=state, run="A")
+    if "run" in old:  # the single record is run A's stop; a bare string names no run
+        with pytest.raises(sc.LiveStoppedError, match="brave"):
+            same_run.before(SEARCH["cases"][1])
+    else:
+        same_run.before(SEARCH["cases"][1])

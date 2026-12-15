@@ -222,7 +222,11 @@ def request_full(base: str, case: dict[str, Any], headers=None) -> tuple[int, An
         client.request(case["method"], case["path"], body=data, headers=headers)
         response = client.getresponse()
         got = {k.lower(): v for k, v in response.getheaders()}
-        status, body = decode_response(response, case.get("json", True))
+        try:
+            status, body = decode_response(response, case.get("json", True))
+        except Exception as err:
+            err.exchange = (response.status, got)  # a throttle seen before the body failed
+            raise
         return status, body, got
     finally:
         client.close()
@@ -839,13 +843,32 @@ def throttled(case: dict[str, Any], status: int, body: Any, headers: dict[str, s
     """Names a refusal the answer carries: the HTTP status, Retry-After, or an engine's reason."""
     if not _reaches_engines(case):
         return None
-    if status in THROTTLE_STATUSES or (status >= 400 and "retry-after" in headers):
+    unexpected_403 = status == 403 and case["status"] != 403  # a refused search, not a recorded one
+    if (
+        status in THROTTLE_STATUSES
+        or unexpected_403
+        or (status >= 400 and "retry-after" in headers)
+    ):
         return f"HTTP {status}"
     for failure in _failures(body):
         reason = " ".join(map(str, failure)).lower()
         if any(word in reason for word in REFUSAL_WORDS):
             return str(failure[0]) if failure else "engine"
     return None
+
+
+def _refusals(data: dict[str, Any]) -> dict[str, str]:
+    """The refusals by run, from the state file of this or an older format.
+
+    Older heads wrote a bare string, or one `{"run", "engine"}` record: the first names no run (it
+    stops none), the second is one run's entry. The last-dispatch time is kept either way.
+    """
+    kept = data.get("refused")
+    if isinstance(kept, dict) and set(kept) == {"run", "engine"}:
+        return {str(kept["run"]): str(kept["engine"])}
+    if isinstance(kept, dict):
+        return {str(run): str(engine) for run, engine in kept.items()}
+    return {}
 
 
 class SearchPacer:
@@ -912,8 +935,7 @@ class SearchPacer:
     @property
     def refused(self) -> str | None:
         """The refusal of this run, if one was recorded."""
-        data = self._read().get("refused") or {}
-        return data.get("engine") if data.get("run") == self._run() else None
+        return _refusals(self._read()).get(self._run())
 
     def before(self, case: dict[str, Any]) -> None:
         """Checks permission, refusal and time before any transport; raises LiveStoppedError."""
@@ -943,8 +965,9 @@ class SearchPacer:
         if engine:
             with self._own():
                 data = self._read()
-                if not self.refused:
-                    data["refused"] = {"run": self._run(), "engine": engine}
+                refusals = _refusals(data)
+                refusals.setdefault(self._run(), engine)  # each run keeps its own stop
+                data["refused"] = refusals
                 self._write(data)
 
     @contextlib.contextmanager
@@ -967,7 +990,12 @@ LIVE_PACER = SearchPacer(
 def paced_request(pacer: SearchPacer, base: str, case: dict[str, Any], headers=None):
     """`request_full` for a live node: paced, and the run stops after a refusal."""
     with pacer.session(case):
-        status, body, got = request_full(base, case, headers)
+        try:
+            status, body, got = request_full(base, case, headers)
+        except Exception as err:
+            if exchange := getattr(err, "exchange", None):
+                pacer.after(case, None, *exchange)
+            raise
         pacer.after(case, body, status, got)
     return status, body, got
 
