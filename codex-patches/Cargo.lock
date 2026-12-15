@@ -10319,6 +10319,7 @@ dependencies = [
  "ragon-model-transfer",
  "ragon-monitor",
  "ragon-node-locator",
+ "ragon-node-package",
  "ragon-safegit",
  "ragon-signal",
  "ragon-skills",
@@ -10400,6 +10401,15 @@ dependencies = [
 [[package]]
 name = "ragon-node-locator"
 version = "0.1.0"
+
+[[package]]
+name = "ragon-node-package"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+ "zip",
+]
 
 [[package]]
 name = "ragon-node-monitor"

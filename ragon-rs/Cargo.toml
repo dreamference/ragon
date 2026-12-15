@@ -98,6 +98,9 @@ toml_edit = { workspace = true }
 # process group (src/supervisor_macos.rs); both on the crate's shared neutral core. Built on every
 # target: src/mac_engine.rs reads the supervisor's options and its tests run everywhere.
 ragon-supervisor = { path = "supervisor" }
+# The node's signed sidecar archive (bar W13): staged with the engine zip by `ragon update` on a
+# node, its models kept for a rollback, every sidecar's health checked before the swap is kept.
+ragon-node-package = { path = "node-package" }
 
 # Build OpenSSL from source on glibc Linux, as upstream does only for musl, so building ragon needs
 # no libssl-dev. Cargo unifies features across the build, so enabling `vendored` here applies to the
