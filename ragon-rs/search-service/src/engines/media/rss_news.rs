@@ -257,7 +257,8 @@ fn hex_val(b: u8) -> Option<u8> {
 
 fn decode_rss(bytes: &[u8], label: &str) -> Result<String, EngineError> {
     let text = decode_utf8(bytes, label)?;
-    let lower = text[..text.len().min(4096)].to_ascii_lowercase();
+    let bound = text.floor_char_boundary(4096);
+    let lower = text[..bound].to_ascii_lowercase();
     if !lower.contains("<rss") && !lower.contains("<channel") && !lower.contains("<feed") {
         return Err(EngineError::Parse(format!("expected {label} RSS XML")));
     }
@@ -390,5 +391,20 @@ mod tests {
         );
 
         assert!(BingNews::parse(b"<html><body>unexpected html</body></html>").is_err());
+    }
+
+    #[test]
+    fn rss_decoder_handles_multibyte_utf8_across_4096_byte_header_boundary() {
+        // Construct a feed whose byte index 4096 lands inside a 3-byte UTF-8 character ('あ').
+        let prefix = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><description>";
+        assert_eq!(prefix.len() % 3, 1); // 79 bytes; adding 3-byte chars places byte 4096 mid-character (4096 % 3 == 1, 79 + 3*1339 = 4096 -> boundary? 79+3*1338 = 4093, next char is 4093..4096; add 'x' -> 80 bytes, 80 + 3*1338 = 4094, next char spans 4094..4097 so byte 4096 is inside 'あ'!).
+        let filler = format!("x{}", "あ".repeat(1400));
+        let xml = format!(
+            "{prefix}{filler}</description><item><title>宇宙 &amp; 観測 & カッシーニ探査機</title><link>https://example.org/news/1</link><pubDate>Tue, 15 Dec 2026 11:00:00 GMT</pubDate></item></channel></rss>"
+        );
+        assert!(!xml.is_char_boundary(4096));
+        let hits = GoogleNews::parse(xml.as_bytes()).expect("multibyte RSS parses without panic");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "宇宙 & 観測 & カッシーニ探査機");
     }
 }

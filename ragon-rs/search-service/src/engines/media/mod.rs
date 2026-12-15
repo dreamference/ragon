@@ -55,7 +55,7 @@ pub(super) fn check_not_challenged(bytes: &[u8]) -> Result<(), EngineError> {
                 "<title>attention required",
                 "<title>captcha",
                 "<title>just a moment",
-                "making sure you're not a bot",
+                "<title>making sure you're not a bot",
             ];
             if HTML_CHALLENGES.iter().any(|marker| lower.contains(marker)) {
                 return Err(EngineError::Refused { retry_after: None });
@@ -123,6 +123,7 @@ pub(super) fn http_url(raw: &str) -> Option<String> {
     .then(|| url.into())
 }
 
+#[allow(dead_code)]
 pub(super) fn language_code(value: &str) -> Option<&str> {
     let code = value.trim().split(['-', '_']).next().unwrap_or("");
     ((2..=3).contains(&code.len())
@@ -140,8 +141,8 @@ pub(super) fn unescape_entities(input: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let after_amp = &rest[amp + 1..];
-        let max_scan = after_amp.len().min(14);
-        if let Some(semi) = after_amp[..max_scan].find(';') {
+        let scan_bytes = &after_amp.as_bytes()[..after_amp.len().min(14)];
+        if let Some(semi) = scan_bytes.iter().position(|&b| b == b';') {
             let entity = &after_amp[..semi];
             if let Some(decoded) = decode_single_entity(entity) {
                 out.push_str(&decoded);
@@ -264,7 +265,10 @@ fn parse_rfc2822_offset_date(trimmed: &str) -> Option<String> {
     let (prefix, tz) = trimmed.rsplit_once(' ')?;
     let offset_secs: i64 = if matches!(tz, "GMT" | "UTC" | "UT" | "Z") {
         0
-    } else if tz.len() == 5 && matches!(tz.as_bytes()[0], b'+' | b'-') {
+    } else if tz.len() == 5
+        && matches!(tz.as_bytes()[0], b'+' | b'-')
+        && tz.as_bytes()[1..5].iter().all(u8::is_ascii_digit)
+    {
         let sign = if tz.as_bytes()[0] == b'-' { -1 } else { 1 };
         let hh: i64 = tz[1..3].parse().ok()?;
         let mm: i64 = tz[3..5].parse().ok()?;
@@ -362,6 +366,25 @@ mod tests {
             clean_html_text(raw, 200),
             "Saturn & Rings — \"Cassini's view\""
         );
+    }
+
+    #[test]
+    fn unescapes_entities_across_multibyte_utf8_boundaries() {
+        // Byte 14 after `&` lands inside a 3-byte Japanese character and a 4-byte emoji.
+        let cjk = "土星 & カッシーニ探査機の観測画像 &amp; リング";
+        assert_eq!(
+            clean_html_text(cjk, 200),
+            "土星 & カッシーニ探査機の観測画像 & リング"
+        );
+        let emoji = " Ring &🪐🪐🪐🪐 &quot;Saturn&quot; ";
+        assert_eq!(clean_html_text(emoji, 200), "Ring &🪐🪐🪐🪐 \"Saturn\"");
+        for pad in 0..16 {
+            let prefix = "x".repeat(pad);
+            let s = format!("&{prefix}ééééé &amp; àöü");
+            let expected = format!("&{prefix}ééééé & àöü");
+            assert_eq!(unescape_entities(&s), expected);
+        }
+        assert!(normalize_date("Sun, 26 Apr 2020 19:00:00 +€a").is_none());
     }
 
     #[test]
