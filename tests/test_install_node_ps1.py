@@ -119,3 +119,19 @@ def test_no_path_leaves_the_machine_path_alone_for_the_node_too() -> None:
         "Install-RagonNode $NodePaths", override
     )
     assert "add $Dir to the machine PATH before pairing" in INSTALL
+
+
+def test_the_default_engine_args_name_the_folders_a_model_copy_makes() -> None:
+    """With no -EngineArgs the node's engine is pointed at the folders `node sync-model` creates:
+    one per repository of ragon-rs/vectors/model-sync-folders.json, named after it."""
+    import json
+
+    vector = json.loads((ROOT / "ragon-rs" / "vectors" / "model-sync-folders.json").read_text())
+    repos = [f["repo"] for f in vector["folders"]]
+    table = INSTALL[INSTALL.index("$DefaultModelFolders = @{") :]
+    table = table[: table.index("}")]
+    named = dict(re.findall(r'(\w+) = "([^"]+)"', table))
+    assert named["Served"] == repos[0]
+    assert [named["Model"], named["Draft"], named["SparseHead"]] == [r.split("/")[-1] for r in repos]
+    assert "if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }" in INSTALL
+    assert "not built yet" not in INSTALL[INSTALL.index('Say "Weights:') :][:300]
