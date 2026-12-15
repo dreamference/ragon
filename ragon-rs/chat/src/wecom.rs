@@ -734,9 +734,13 @@ impl Handler {
                     self.wrong_codes.remove(&message.from);
                     self.replier.say(&chat, &message.req_id, &line).await;
                 }
-                Err(_) => {
-                    self.wrong_codes.insert(message.from.clone(), tried + 1);
-                    self.wrong_total += 1;
+                Err(refused) => {
+                    // Only a code the primary called invalid is a wrong guess: a service that is down or
+                    // rejects the bridge's own credential must not lock a member, or the whole bridge, out.
+                    if matches!(refused, crate::bindings::Refused::Invalid) {
+                        self.wrong_codes.insert(message.from.clone(), tried + 1);
+                        self.wrong_total += 1;
+                    }
                     self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotPaired, self.lang(text)));
                 }
             }

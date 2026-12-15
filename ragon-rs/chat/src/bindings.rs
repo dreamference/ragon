@@ -331,6 +331,9 @@ pub struct Primary {
 pub enum Refused {
     /// The primary said the code is not valid (a wrong code is the same reply as an expired one).
     Invalid,
+    /// The primary answered 4xx without `invalid_code` (a rejected service credential, a refused
+    /// request): not a statement about the code, so an adapter that rate-limits wrong codes must not count it.
+    Rejected,
     /// The primary could not be asked: no configuration, or it is down (§7).
     Unreachable,
 }
@@ -386,7 +389,8 @@ impl Primary {
     /// answers the user's name and the binding's key (shown once).
     ///
     /// # Errors
-    /// [`Refused::Invalid`] for a code the primary refuses, [`Refused::Unreachable`] otherwise.
+    /// [`Refused::Invalid`] for a code the primary refuses (`invalid_code`), [`Refused::Rejected`] for any
+    /// other 4xx, [`Refused::Unreachable`] otherwise.
     pub async fn redeem(&self, code: &str, kind: &str, identity: &str) -> Result<Redeemed, Refused> {
         if self.service_key.is_empty() {
             return Err(Refused::Unreachable);
@@ -419,7 +423,13 @@ impl Primary {
                 _ => Err(Refused::Unreachable),
             };
         }
-        if status.is_client_error() { Err(Refused::Invalid) } else { Err(Refused::Unreachable) }
+        if status == reqwest::StatusCode::BAD_REQUEST && value.get("error").and_then(Value::as_str) == Some("invalid_code") {
+            Err(Refused::Invalid)
+        } else if status.is_client_error() {
+            Err(Refused::Rejected)
+        } else {
+            Err(Refused::Unreachable)
+        }
     }
 }
 
