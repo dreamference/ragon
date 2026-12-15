@@ -54,7 +54,10 @@ param(
     [switch]$NoSshd,
     [int]$Port = 8000,
     [string[]]$EngineArgs = @(),
-    [switch]$NoModel
+    [switch]$NoModel,
+    [switch]$NoWeb,
+    [string]$WebPrimary = "",
+    [string]$WebPrimaryUrl = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -172,6 +175,50 @@ function Get-NodeNightCommands($Paths, [string]$Service) {
             "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)", "/grant:r", "${Service}:(OI)(CI)(F)")
     }
     return $Commands
+}
+
+# The node's web home (%ProgramData%\Ragon\web): the home of the `ragon web serve --lan` the service
+# runs (ragon-rs/src/supervisor_windows.rs web_sidecar). It holds the node's CA and server keys, the
+# owner token and the paired devices, so it is closed like the night folders: inheritance cut,
+# SYSTEM, Administrators and the service alone (the job account's RX on the state root stops here).
+function Get-NodeWebCommands($Paths, [string]$Service) {
+    return , @((Join-Path $Paths.State "web"), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)(F)",
+        "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)", "/grant:r", "${Service}:(OI)(CI)(F)")
+}
+
+# The web home's node-advertise.json, the file `ragon web` reads on every platform: the node shares
+# its web UI unless -NoWeb, and signs browsers in through the primary -WebPrimary names, at
+# -WebPrimaryUrl (ragon-rs/web/src/accounts_forward.rs).
+function Get-NodeWebAdvert($Web) {
+    $Advert = [ordered]@{ advertise = $true; web = (-not $Web.Off) }
+    if ($Web.Primary) {
+        $Advert.primary = $Web.Primary
+        $Advert.primary_url = $Web.PrimaryUrl
+    }
+    return (New-Object PSObject -Property $Advert | ConvertTo-Json -Compress)
+}
+
+# Why the web settings cannot be used, or "" when they can.
+function Test-NodeWebSettings($Web) {
+    if (-not $Web.Primary -and -not $Web.PrimaryUrl) { return "" }
+    if ($Web.Primary -notmatch '^[A-Za-z0-9-]+$') { return "-WebPrimary takes the primary's node id (letters, digits and hyphens)." }
+    if ($Web.PrimaryUrl -notmatch '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$') { return "-WebPrimaryUrl takes the primary's address as https://<name>:8000." }
+    return ""
+}
+
+# Writes the advert into the closed web home and copies the installing user's pin of the primary's CA
+# (`ragon login` against the primary made it) beside it: the service trusts that CA and no other.
+function Set-NodeWeb($Paths, $Web) {
+    $Config = Join-Path $Paths.State "web\.config\dreamference"
+    New-Item -ItemType Directory -Force -Path $Config | Out-Null
+    [IO.File]::WriteAllText((Join-Path $Config "node-advertise.json"), (Get-NodeWebAdvert $Web))
+    if ($Web.Primary -and $Web.Pin -and (Test-Path -LiteralPath $Web.Pin)) {
+        $Pins = Join-Path $Paths.State "web\.ragon\nodes\$($Web.Primary)"
+        New-Item -ItemType Directory -Force -Path $Pins | Out-Null
+        Copy-Item -Force -LiteralPath $Web.Pin -Destination (Join-Path $Pins "ca.pem")
+        return $true
+    }
+    return $false
 }
 
 # A zip's entries must all land under the folder it is unpacked into.
@@ -544,7 +591,7 @@ function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [
 # $TrustedAlso: owner SIDs Test-NodePreflight accepts besides the system's (the installing user).
 function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [string]$EngineZip, $Tools, $Hooks,
                            [string[]]$ServerArgs, [string[]]$EngineArgs, [string]$SshdConfig, [int]$Port, [int]$WaitSeconds,
-                           $Expect, [string[]]$TrustedAlso = @()) {
+                           $Expect, [string[]]$TrustedAlso = @(), $Web = @{}) {
     $Problems = @(Test-NodePreflight $Paths $Hooks $TrustedAlso)
     if ($Problems.Count -gt 0) { throw (($Problems -join " ") + " Nothing was changed.") }
     # The link folder and the state folder are made now, before anything is downloaded, copied or
@@ -631,6 +678,12 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
+        # The web home is closed before anything is written in it.
+        foreach ($Command in (Get-NodeWebCommands $Paths $NodeServiceAccount)) {
+            New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
+            Invoke-NodeTool $Tools.Icacls $Command | Out-Null
+        }
+        Set-NodeWeb $Paths $Web | Out-Null
         if ($SshdConfig -and (Set-NodeSshdBlock $SshdConfig $NodeJobAccount $Tools.Sshd)) {
             $SshdRecorded = $SshdConfig
             & $Save
@@ -997,6 +1050,14 @@ try {
             $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
             $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
         $NodeSshdConfig = if ($NoSshd) { "" } elseif ($env:RAGON_NODE_SSHD_CONFIG) { $env:RAGON_NODE_SSHD_CONFIG } else { Join-Path $env:ProgramData "ssh\sshd_config" }
+        # The web UI the service serves (on unless -NoWeb) and the primary its sign-in goes through.
+        $NodeWeb = @{ Off = [bool]$NoWeb; Primary = $WebPrimary; PrimaryUrl = $WebPrimaryUrl
+                      Pin = $(if ($WebPrimary) { Join-Path $env:USERPROFILE ".ragon\nodes\$WebPrimary\ca.pem" } else { "" }) }
+        $WebProblem = Test-NodeWebSettings $NodeWeb
+        if ($WebProblem) { Fail "$WebProblem Nothing was changed." }
+        if ($WebPrimary -and -not (Test-Path -LiteralPath $NodeWeb.Pin)) {
+            Fail "this user has not pinned the primary $WebPrimary yet ($($NodeWeb.Pin) is missing): run ragon login against it first. Nothing was changed."
+        }
         $NodeTools = @{
             Ragon = (Join-Path $NodePaths.Bin "ragon.exe")
             Sc = (Join-Path $env:SystemRoot "System32\sc.exe")
@@ -1402,7 +1463,7 @@ if ($Role -eq "node") {
     Say "Installing the node under $($NodePaths.Root) (state under $($NodePaths.State))"
     try {
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
-        $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso
+        $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb
     } finally {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
     }
