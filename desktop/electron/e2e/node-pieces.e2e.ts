@@ -15,7 +15,7 @@
 //   RAGON_GATE_RESULT        where the JSON result goes (optional)
 //   RAGON_GATE_APP           the packaged executable (default: the installed app)
 import { expect, test, type Page } from "@playwright/test";
-import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, servingProblem, writeResult, type Assertion, type DrivenApp } from "./debug-port";
+import { appVersionLine, closeDriven, credentials, launchOverCdp, nodesTableInUseProblem, packagedApp, servingProblem, type Assertion, type DrivenApp, writeResult } from "./debug-port";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir || process.env.RAGON_GATE_PIECES !== "1", "the Windows node's desktop row only (RAGON_GATE_E7_DIR and RAGON_GATE_PIECES=1)");
@@ -65,9 +65,10 @@ test("W19: the packaged app signs in, sees the Windows node serving, and signs o
     await step("node in use and serving", async () => {
       await page.keyboard.press("ControlOrMeta+,");
       await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Connections", exact: true }).click();
-      const row = page.getByRole("table", { name: "Nodes" }).locator("tr.node.in-use").filter({ hasText: node });
-      await expect(row).toHaveCount(1, { timeout: 60_000 });
-      await expect(row).toContainText("in use");
+      // The one row in use, and its label is the node's name exactly (another node whose name
+      // contains it does not pass).
+      await expect.poll(() => nodesTableInUseProblem(page, node), { timeout: 60_000 }).toBeNull();
+      const row = page.getByRole("table", { name: "Nodes" }).locator("tr.node.in-use");
       // The node serves the expected model: a loading, stopped or silent node shows its state
       // there instead, and fails (node-row.e2e.ts checks this against the real table).
       const cell = row.locator("td.planned-note");
