@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { endpointFromActivePort, installedAppCandidates, writeResult } from "./debug-port";
+import { endpointFromActivePort, installedAppCandidates, servingProblem, writeResult } from "./debug-port";
 
 test("the DevToolsActivePort file names the browser endpoint, and nothing else passes", () => {
   expect(endpointFromActivePort("41235\n/devtools/browser/0f5c-11aa\n")).toBe("ws://127.0.0.1:41235/devtools/browser/0f5c-11aa");
@@ -39,3 +39,18 @@ test("the result file records the build and every assertion, and fails when one 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a node row passes only while it shows the expected model served, never a state in its place", () => {
+  const model = "RadixArk/Qwen3.8-27B-NVFP4";
+  expect(servingProblem(`${model} (262,144 tokens) · Ragon 0.9.11`, model, "0.9.11")).toBeNull();
+  expect(servingProblem(`${model} (262\u202f144 tokens) · Ragon 0.9.11`, model, "0.9.11")).toBeNull();
+  expect(servingProblem(`${model} · not a coding model`, model)).toBeNull();
+  // Model-less rows: SettingsDialog shows the node's state where the model goes.
+  for (const state of ["loading", "stopped", "ready", "not answering"]) {
+    expect(servingProblem(`${state} · Ragon 0.9.11`, model, "0.9.11")).toContain(`shows "${state} · Ragon 0.9.11"`);
+  }
+  expect(servingProblem("Qwen/Other (32,768 tokens) · Ragon 0.9.11", model, "0.9.11")).toContain("not RadixArk/Qwen3.8-27B-NVFP4 served");
+  expect(servingProblem(`${model} · Ragon 0.9.10`, model, "0.9.11")).toContain("does not report Ragon 0.9.11");
+  expect(servingProblem(`${model} · Ragon 0.9.11`, "")).toContain("RAGON_GATE_NODE_MODEL");
+});
+
