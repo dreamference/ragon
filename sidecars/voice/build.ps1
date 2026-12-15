@@ -1,7 +1,7 @@
 # Stage the voice slice of the signed node-sidecars archive on the Windows build worker.
 [CmdletBinding()]
 param(
-    [string]$ModelFile,
+    [Parameter(Mandatory)][string]$ModelFile,
     [Parameter(Mandatory)][string]$Stage,
     [Parameter(Mandatory)][string]$VcpkgRoot,
     [Parameter(Mandatory)][string]$Build
@@ -18,13 +18,6 @@ foreach ($dir in @($Build, $Stage)) {
     if ((Test-Path -LiteralPath $dir) -and (Get-ChildItem -LiteralPath $dir -Force)) {
         throw "Use an empty directory for $dir"
     }
-}
-if (-not $ModelFile) {
-    New-Item -ItemType Directory -Force $Build | Out-Null
-    $ModelFile = Join-Path $Build 'ggml-small.bin'
-    $revision = 'c521a4b02f422512d734391fdf08bb08c0862f68'
-    $url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/$revision/ggml-small.bin"
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $ModelFile
 }
 $hash = '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
 if ((Get-Item -LiteralPath $ModelFile).Length -ne 487601967 -or
