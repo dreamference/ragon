@@ -26,6 +26,12 @@ impl Provider for Catalog {
             Self::HackerNews => "hackernews",
         }
     }
+    fn categories(&self) -> &'static [Category] {
+        match self {
+            Self::HackerNews => &[Category::SocialMedia, Category::It],
+            _ => &[Category::It],
+        }
+    }
     fn request(&self, q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
         let term = q.q.as_str();
         let p = page(q);
@@ -129,6 +135,12 @@ impl Provider for Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hacker_news_is_available_for_the_social_media_query() {
+        let engine = boxed(Catalog::HackerNews);
+        assert!(engine.categories().contains(&Category::SocialMedia));
+        assert!(engine.categories().contains(&Category::It));
+    }
     #[test]
     fn official_image_model_dataset_space_and_story_urls() {
         for (engine, body, url) in [

@@ -24,6 +24,9 @@ pub fn engines() -> Vec<Box<dyn Engine>> {
 // request-local cursor in I4, and replaying the first page duplicates results.
 trait Provider: Send + Sync {
     fn id(&self) -> &'static str;
+    fn categories(&self) -> &'static [Category] {
+        &[Category::It]
+    }
     fn needs_key(&self) -> bool {
         false
     }
@@ -50,7 +53,7 @@ impl<T: Provider> Engine for CodeEngine<T> {
         self.0.id()
     }
     fn categories(&self) -> &'static [Category] {
-        &[Category::It]
+        self.0.categories()
     }
     fn needs_key(&self) -> bool {
         self.0.needs_key()
@@ -64,11 +67,18 @@ impl<T: Provider> Engine for CodeEngine<T> {
             result => result?,
         };
         reject_challenge(&body)?;
+        let supported = self.categories();
+        let category = q
+            .categories
+            .iter()
+            .copied()
+            .find(|c| supported.contains(c))
+            .unwrap_or(supported[0]);
         Ok(self
             .0
             .parse(&body)?
             .into_iter()
-            .map(|hit| RawResult::new(hit.url, hit.title, hit.content, self.0.id(), Category::It))
+            .map(|hit| RawResult::new(hit.url, hit.title, hit.content, self.0.id(), category))
             .collect())
     }
 }
