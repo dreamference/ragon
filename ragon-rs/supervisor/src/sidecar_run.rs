@@ -1032,23 +1032,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Windows: a stop's Ctrl-Break needs a supervisor without a console of its own, as the service
+    /// is; a test run from a terminal or over SSH has one. So this runs the real check in a copy of
+    /// this test program started detached (no console), and requires it to pass.
     #[cfg(windows)]
     #[test]
     fn a_stop_ends_a_sidecar_within_its_grace() {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "sidecar_run::tests::detached_a_stop_is_a_ctrl_break_the_sidecar_obeys", "--nocapture", "--test-threads=1"])
+            .creation_flags(DETACHED_PROCESS)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    /// The sidecar of the detached check: this test program, asleep. A Rust program sets no
+    /// Ctrl-Break handler, so Windows ends it with STATUS_CONTROL_C_EXIT, an exit code the
+    /// supervisor's own kill (its Job Object ended with exit code 1) never gives.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "the sidecar that detached_a_stop_is_a_ctrl_break_the_sidecar_obeys starts"]
+    fn a_minute_asleep() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run detached, without a console, by a_stop_ends_a_sidecar_within_its_grace"]
+    fn detached_a_stop_is_a_ctrl_break_the_sidecar_obeys() {
         use crate::core::Engine;
+        const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
         let dir = std::env::temp_dir().join(format!("sidecar-grace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let shell = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        let plan = graced(&dir, "sleeper", &shell.display().to_string(), &["-NoProfile", "-Command", "Start-Sleep -Seconds 60"]);
+        let me = std::env::current_exe().unwrap();
+        let plan = graced(&dir, "sleeper", &me.display().to_string(), &["--ignored", "--exact", "sidecar_run::tests::a_minute_asleep"]);
         let (mut sleeper, _) = make(&plan, &Arc::new(AtomicBool::new(false)));
         sleeper.start().unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(sleeper.try_wait().unwrap(), None, "the sidecar is up");
         let asked = Instant::now();
+        Engine::ask_to_end(&mut sleeper);
+        // It ends by itself, well inside its 2 s grace, and by the Ctrl-Break: nothing kills it here.
+        let code = loop {
+            if let Some(code) = sleeper.try_wait().unwrap() {
+                break code;
+            }
+            assert!(asked.elapsed() < Duration::from_millis(1500), "still running {:?} after the Ctrl-Break", asked.elapsed());
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(code as u32, STATUS_CONTROL_C_EXIT, "ended by the Ctrl-Break, not killed");
         sleeper.kill().unwrap();
-        // Ctrl-Break ends it at once when the test runs without a console; with one, the kill
-        // comes at once instead. Either way never later than the grace and a little.
-        assert!(asked.elapsed() < Duration::from_millis(3500), "{:?}", asked.elapsed());
-        assert_eq!(sleeper.try_wait().unwrap(), Some(-1), "nothing left running");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
