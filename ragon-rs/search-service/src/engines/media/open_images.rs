@@ -7,7 +7,7 @@ use super::{
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::RequestBuilder;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
     vec![
@@ -67,8 +67,20 @@ impl WikimediaCommonsImages {
 
     fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
         let payload: CommonsResponse = decode_json(bytes, "wikicommons.images")?;
-        if payload.error.is_some() {
-            return Err(EngineError::Parse("wikicommons API error payload".into()));
+        if payload.error.is_some() || !payload.errors.is_empty() {
+            let mut first_parse_err = None;
+            for err in payload.error.iter().chain(payload.errors.iter()) {
+                match classify_mediawiki_error(err) {
+                    refused @ EngineError::Refused { .. } => return Err(refused),
+                    other => {
+                        if first_parse_err.is_none() {
+                            first_parse_err = Some(other);
+                        }
+                    }
+                }
+            }
+            return Err(first_parse_err
+                .unwrap_or_else(|| EngineError::Parse("wikicommons API error (unknown)".into())));
         }
         let Some(query) = payload.query else {
             return Ok(Vec::new());
@@ -146,10 +158,95 @@ impl WikimediaCommonsImages {
     }
 }
 
+fn classify_mediawiki_error(err: &CommonsApiError) -> EngineError {
+    let code = err
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown");
+    let code_lower = code.to_ascii_lowercase();
+    let detail = err
+        .info
+        .as_deref()
+        .or(err.text.as_deref())
+        .map(str::trim)
+        .unwrap_or("");
+    let detail_lower = detail.to_ascii_lowercase();
+    let lag_val = err.lag.or_else(|| err.data.as_ref().and_then(|d| d.lag));
+    let retry_after = lag_val
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| Duration::from_secs((v.ceil() as u64).max(5)))
+        .or_else(|| (code_lower == "maxlag").then(|| Duration::from_secs(5)));
+
+    let is_refused = matches!(
+        code_lower.as_str(),
+        "maxlag"
+            | "ratelimited"
+            | "readonly"
+            | "readapidenied"
+            | "permissiondenied"
+            | "writeapidenied"
+            | "blocked"
+            | "autoblocked"
+            | "systemblocked"
+            | "torunblocked"
+            | "torblocked"
+            | "disabled"
+            | "searchdisabled"
+            | "srsearch-disabled"
+            | "gsrsearch-disabled"
+            | "cirrussearch-too-busy-error"
+            | "cirrussearch-regex-too-busy-error"
+            | "cirrussearch-backend-error"
+            | "cirrussearch-nowhere-to-search"
+            | "concurrency-limit"
+            | "internal_api_error_dbconnectionerror"
+            | "internal_api_error_dbreadonlyerror"
+    ) || code_lower.starts_with("globalblocking-")
+        || code_lower.starts_with("poolcounter-")
+        || code_lower.starts_with("pool-")
+        || code_lower.starts_with("abusefilter-")
+        || code_lower.contains("too-busy")
+        || code_lower.contains("ratelimit")
+        || code_lower.contains("throttle")
+        || code_lower.contains("overload")
+        || code_lower.contains("queue-full")
+        || code_lower.contains("queuefull")
+        || detail_lower.contains("try again later")
+        || detail_lower.contains("too busy")
+        || detail_lower.contains("action throttled")
+        || detail_lower.contains("pool queue is full");
+
+    if is_refused {
+        EngineError::Refused { retry_after }
+    } else if detail.is_empty() {
+        EngineError::Parse(format!("wikicommons API error ({code})"))
+    } else {
+        EngineError::Parse(format!("wikicommons API error ({code}): {detail}"))
+    }
+}
+
 #[derive(Deserialize)]
 struct CommonsResponse {
     query: Option<CommonsQuery>,
-    error: Option<serde_json::Value>,
+    error: Option<CommonsApiError>,
+    #[serde(default)]
+    errors: Vec<CommonsApiError>,
+}
+
+#[derive(Deserialize)]
+struct CommonsApiError {
+    code: Option<String>,
+    info: Option<String>,
+    text: Option<String>,
+    lag: Option<f64>,
+    data: Option<CommonsApiErrorData>,
+}
+
+#[derive(Deserialize)]
+struct CommonsApiErrorData {
+    lag: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -236,8 +333,27 @@ impl OpenverseImages {
 
     fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
         let payload: OpenverseResponse = decode_json(bytes, "openverse")?;
-        let mut out = Vec::with_capacity(payload.results.len());
-        for row in payload.results {
+        let Some(results) = payload.results else {
+            let detail = payload.detail.as_deref().map(str::trim).unwrap_or("");
+            let lower = detail.to_ascii_lowercase();
+            if lower.contains("throttl")
+                || lower.contains("rate")
+                || lower.contains("token")
+                || lower.contains("credential")
+                || lower.contains("permission")
+                || lower.contains("denied")
+            {
+                return Err(EngineError::Refused { retry_after: None });
+            }
+            let msg = if detail.is_empty() {
+                "missing openverse results array".to_string()
+            } else {
+                format!("openverse API error: {detail}")
+            };
+            return Err(EngineError::Parse(msg));
+        };
+        let mut out = Vec::with_capacity(results.len());
+        for row in results {
             let Some(img_src) = row.url.as_deref().and_then(http_url) else {
                 continue;
             };
@@ -295,7 +411,8 @@ impl OpenverseImages {
 
 #[derive(Deserialize)]
 struct OpenverseResponse {
-    results: Vec<OpenverseItem>,
+    results: Option<Vec<OpenverseItem>>,
+    detail: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -435,7 +552,7 @@ struct BingCard {
 mod tests {
     use super::*;
     use crate::engines::media::block_on_ready;
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, time::Duration};
 
     const COMMONS_FIXTURE: &[u8] =
         include_bytes!("../../../tests/fixtures/wikicommons.images/saturn.json");
@@ -505,6 +622,45 @@ mod tests {
         assert!(qs.contains("gsrnamespace=6"));
         assert!(qs.contains("gsroffset=40"));
         assert!(WikimediaCommonsImages::request(&sample_query("saturn", 51), &ctx).is_none());
+    }
+
+    #[test]
+    fn wikimedia_commons_classifies_refusal_and_overload_errors_distinct_from_input_errors() {
+        let maxlag = br#"{"error":{"code":"maxlag","info":"Waiting for db: 7 seconds lagged.","lag":7}}"#;
+        assert_eq!(
+            WikimediaCommonsImages::parse(maxlag),
+            Err(EngineError::Refused {
+                retry_after: Some(Duration::from_secs(7))
+            })
+        );
+
+        for refusal_payload in [
+            &br#"{"error":{"code":"ratelimited","info":"You've exceeded your rate limit."}}"#[..],
+            &br#"{"error":{"code":"cirrussearch-too-busy-error","info":"Search is currently too busy. Please try again later."}}"#[..],
+            &br#"{"error":{"code":"cirrussearch-backend-error","info":"We could not complete your search due to a temporary problem. Please try again later."}}"#[..],
+            &br#"{"error":{"code":"pool-queuefull","info":"Pool queue is full"}}"#[..],
+            &br#"{"error":{"code":"readapidenied","info":"You need read permission to use this module."}}"#[..],
+            &br#"{"errors":[{"code":"globalblocking-ipblocked","text":"Your IP is blocked."}]}"#[..],
+        ] {
+            assert_eq!(
+                WikimediaCommonsImages::parse(refusal_payload),
+                Err(EngineError::Refused { retry_after: None })
+            );
+        }
+
+        let query_too_long = br#"{"error":{"code":"cirrussearch-query-too-long","info":"Search request is longer than the maximum allowed length."}}"#;
+        match WikimediaCommonsImages::parse(query_too_long) {
+            Err(EngineError::Parse(msg)) => {
+                assert!(msg.contains("cirrussearch-query-too-long"), "got: {msg}");
+            }
+            other => panic!("expected EngineError::Parse preserving code, got {other:?}"),
+        }
+
+        let badvalue = br#"{"error":{"code":"badvalue","info":"Unrecognized value for parameter gsrnamespace."}}"#;
+        match WikimediaCommonsImages::parse(badvalue) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("badvalue"), "got: {msg}"),
+            other => panic!("expected EngineError::Parse preserving code, got {other:?}"),
+        }
     }
 
     #[test]
