@@ -27,8 +27,9 @@ pub struct Serve {
     pub node_id: String,
     pub run_user: String,
     pub ports: Ports,
-    /// The forges other nodes advertise (`_ragon-forge._tcp`), for the role rule.
-    pub found: Vec<Advertised>,
+    /// The forges other nodes advertise (`_ragon-forge._tcp`), for the role rule; None when no
+    /// browse result was handed over (the role is then not kept, src/role.rs).
+    pub found: Option<Vec<Advertised>>,
     /// How long the accounts wait for the health check after Forgejo starts.
     pub ready_within: Duration,
 }
@@ -40,7 +41,7 @@ pub const REFUSED: i32 = 3;
 /// Steps before Forgejo starts. Returns the role, or why the forge must not start.
 pub fn prepare(paths: &Paths, s: &Serve) -> Result<String, String> {
     settings::make_private(paths).map_err(|e| format!("the forge's folders: {e}"))?;
-    let role = role::decide(&paths.state(), &s.node_id, &s.found).map_err(|e| e.to_string())?;
+    let role = role::decide(&paths.state(), &s.node_id, s.found.as_deref()).map_err(|e| e.to_string())?;
     role::may_start(&role, &paths.state())?;
     app_ini::write_with(paths, &s.host, &role, &s.run_user, s.ports).map_err(|e| format!("app.ini: {e}"))?;
     Ok(role)
@@ -84,21 +85,26 @@ pub fn healthy(port: u16, timeout: Duration) -> bool {
         .is_some_and(|(status, body)| health_passes(&format!("HTTP/1.1 {status} -\r\n\r\n{body}")))
 }
 
-/// Every repository on the forge, private ones included (forge-admin's token), or None.
+/// Repositories per page of the listing (forge_repositories.py PAGE_SIZE).
+const PAGE_SIZE: usize = 50;
+
+/// Every repository on the forge, private ones included (forge-admin's token), or None; the same
+/// request as forge_repositories.py `all`.
 pub fn repositories(port: u16, token: &str) -> Option<Vec<serde_json::Value>> {
     let mut found = Vec::new();
     for page in 1..=1000 {
-        let path = format!("/api/v1/repos/search?limit=50&page={page}");
+        let path = format!("/api/v1/repos/search?limit={PAGE_SIZE}&page={page}&private=true");
         let (status, body) = get(port, &path, Some(token), Duration::from_secs(10))?;
         if status != 200 {
             return None;
         }
         let value: serde_json::Value = serde_json::from_str(&body).ok()?;
         let data = value.get("data")?.as_array()?.clone();
-        if data.is_empty() {
+        let last = data.len() < PAGE_SIZE;
+        found.extend(data);
+        if last {
             break;
         }
-        found.extend(data);
     }
     Some(found)
 }
@@ -284,7 +290,7 @@ mod tests {
             node_id: "winnode".into(),
             run_user: "ragon".into(),
             ports: Ports { http: 3300, ssh: 2322 },
-            found: Vec::new(),
+            found: None,
             ready_within: Duration::from_secs(1),
         };
         prepare(&paths, &s).unwrap();

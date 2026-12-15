@@ -28,11 +28,15 @@ pub fn kept(state: &Path) -> Option<String> {
     [ROLE_RECORD, ROLE_MIRROR].contains(&role).then(|| role.to_string())
 }
 
-/// Decides the role once (kept in `state`), from what the browse found.
-pub fn decide(state: &Path, mine: &str, found: &[Advertised]) -> std::io::Result<String> {
+/// Decides the role once (kept in `state`), from what the browse found. Without a browse
+/// (`found` is None: nothing told this node which forges the LAN advertises) the forge runs as the
+/// record for this start only and nothing is kept, so a later start with the list can still find
+/// another node's forge of record.
+pub fn decide(state: &Path, mine: &str, found: Option<&[Advertised]>) -> std::io::Result<String> {
     if let Some(role) = kept(state) {
         return Ok(role);
     }
+    let Some(found) = found else { return Ok(ROLE_RECORD.to_string()) };
     let record = found.iter().find(|a| a.role == ROLE_RECORD && !a.node.is_empty() && a.node != mine);
     let value = match record {
         Some(r) => json!({"role": ROLE_MIRROR, "record_node": r.node, "record_name": r.name}),
@@ -58,6 +62,14 @@ pub fn may_start(role: &str, state: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn without_a_browse_the_role_is_record_for_this_start_and_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.json");
+        assert_eq!(super::decide(&state, "win", None).unwrap(), super::ROLE_RECORD);
+        assert!(!state.exists());
+    }
+
     use super::*;
 
     fn rec(node: &str, role: &str) -> Advertised {
@@ -68,9 +80,9 @@ mod tests {
     fn the_first_node_is_the_record_and_keeps_it() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state.json");
-        assert_eq!(decide(&state, "me", &[]).unwrap(), "record");
+        assert_eq!(decide(&state, "me", Some(&[][..])).unwrap(), "record");
         // A record seen later never changes a kept decision.
-        assert_eq!(decide(&state, "me", &[rec("other", "record")]).unwrap(), "record");
+        assert_eq!(decide(&state, "me", Some(&[rec("other", "record")][..])).unwrap(), "record");
         assert!(may_start("record", &state).is_ok());
     }
 
@@ -78,8 +90,8 @@ mod tests {
     fn another_record_makes_this_node_a_mirror_that_does_not_start() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state.json");
-        assert_eq!(decide(&state, "me", &[rec("me", "record"), rec("other", "record")]).unwrap(), "mirror");
-        assert_eq!(decide(&state, "me", &[]).unwrap(), "mirror");
+        assert_eq!(decide(&state, "me", Some(&[rec("me", "record"), rec("other", "record")][..])).unwrap(), "mirror");
+        assert_eq!(decide(&state, "me", Some(&[][..])).unwrap(), "mirror");
         let why = may_start("mirror", &state).unwrap_err();
         assert!(why.contains("other-name holds the forge of record"), "{why}");
     }
@@ -88,6 +100,6 @@ mod tests {
     fn its_own_record_or_a_mirror_elsewhere_leaves_it_the_record() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state.json");
-        assert_eq!(decide(&state, "me", &[rec("me", "record"), rec("x", "mirror")]).unwrap(), "record");
+        assert_eq!(decide(&state, "me", Some(&[rec("me", "record"), rec("x", "mirror")][..])).unwrap(), "record");
     }
 }
