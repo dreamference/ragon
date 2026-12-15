@@ -132,6 +132,11 @@ pub struct Server {
     pub admin: crate::admin::Admin,
     /// Automations management for this server's store.
     pub automations: crate::automations::Routes,
+    /// The folder of the node's CA, set by `serve` when it serves TLS: `/ragon/v1/ca.pem` answers
+    /// from it (a Windows node has no gate on port 8000 that would, node_tls.rs).
+    node_ca_dir: std::sync::OnceLock<PathBuf>,
+    /// Set by `serve` under a node's supervisor: a sidecar that is down is asked for (node_sidecars.rs).
+    supervised: std::sync::atomic::AtomicBool,
 }
 
 impl Config {
@@ -189,8 +194,20 @@ impl Server {
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
             admin: crate::admin::Admin::new(),
             automations: crate::automations::Routes::default(),
+            node_ca_dir: std::sync::OnceLock::new(),
+            supervised: std::sync::atomic::AtomicBool::new(false),
             config,
         }))
+    }
+
+    /// Marks this server as a sidecar of a node's supervisor, which starts on-demand sidecars.
+    pub fn set_supervised(&self) {
+        self.supervised.store(true, Ordering::SeqCst);
+    }
+
+    /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
+    pub fn set_node_ca_dir(&self, dir: PathBuf) {
+        let _ = self.node_ca_dir.set(dir);
     }
 
     pub fn ask_root(&self) -> PathBuf {
@@ -521,6 +538,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/account.js", get(crate::account::script))
         .route("/oauth/token", any(crate::account::proxy))
         .route("/oauth/revoke", any(crate::account::proxy))
+        .route("/ragon/v1/ca.pem", get(node_ca))
         .route("/ragon/v1/{*path}", any(crate::account::proxy))
         .route("/devices", get(devices_page))
         .route("/devices/pair", post(devices_pair))
@@ -592,7 +610,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
     let public = matches!(
         path,
-        "/login" | "/pair" | "/pair.css" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair"
+        "/login" | "/pair" | "/pair.css" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
     ) || (path == "/bridge.js" && server.front_host_ok(headers));
     if !public && !server.authenticated(path, headers) {
         let response = if path == "/" || path == "/index.html" {
@@ -934,7 +952,15 @@ async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Resp
     if audio.is_empty() {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "the recording is empty" }));
     }
-    match sidecars::transcribe(&server.config.speech_addr, &audio, &media).await {
+    let mut result = sidecars::transcribe(&server.config.speech_addr, &audio, &media).await;
+    // On a supervised node voice may start on demand (a 64 GB node): ask for it once, then retry.
+    if matches!(result, Err(sidecars::SpeechError::Unavailable))
+        && server.supervised.load(Ordering::SeqCst)
+        && crate::node_sidecars::start_and_wait(&server.config.launch.ragon, "voice", &server.config.speech_addr, crate::node_sidecars::START_WAIT).await
+    {
+        result = sidecars::transcribe(&server.config.speech_addr, &audio, &media).await;
+    }
+    match result {
         Ok(text) => json_response(StatusCode::OK, json!({ "text": text })),
         Err(sidecars::SpeechError::Unavailable) => json_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1149,6 +1175,15 @@ async fn telegram_pending_pairs_decline(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "ok": false, "error": format!("Could not decline the pairing request: {err}") }),
         ),
+    }
+}
+
+/// The node's CA certificate, which a client pins at its first contact (AUTH §6): public, like the
+/// gate's on port 8000; 404 while the server serves no TLS of the node's own.
+async fn node_ca(State(server): State<Arc<Server>>) -> Response {
+    match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
+        Some(pem) => ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response(),
+        None => text(StatusCode::NOT_FOUND, "This server has no node certificate.\n"),
     }
 }
 

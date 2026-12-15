@@ -13,6 +13,7 @@
 //! for the phone's repository work (chat_repos.rs). As a Telegram Mini App it is the same page, reached over the
 //! user's own HTTPS front, never through Telegram (telegram_app.rs).
 
+pub mod accounts_forward;
 pub mod admin;
 pub mod anonymity;
 pub mod app_server;
@@ -32,6 +33,8 @@ pub mod documents;
 pub mod forge;
 pub mod monitor_status;
 pub mod night_phone;
+pub mod node_sidecars;
+pub mod node_tls;
 pub mod limits;
 pub mod ocr;
 pub mod policy;
