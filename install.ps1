@@ -544,7 +544,9 @@ function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [
 # The release's sidecar archive (bar W13), copied where users cannot write and checked again there,
 # then unpacked by the ragon.exe just placed (`ragon sidecars`, ragon-rs/node-package): programs and
 # descriptors into current\bin, notices into current\notices, models into the model store. The
-# archive checks every file against its own manifest; models a failed step put in place go back.
+# archive checks every file against its own manifest. The models it replaces stay in the store's
+# .rollback until the node is healthy (Install-RagonNode keeps or puts them back); a failed apply
+# puts them back at once.
 function Invoke-NodeSidecars($Paths, $Tools, $Expect) {
     $Zip = Join-Path $Paths.Root "sidecars.zip"
     Copy-Item -Force -Path $Expect.SidecarZip -Destination $Zip
@@ -559,7 +561,6 @@ function Invoke-NodeSidecars($Paths, $Tools, $Expect) {
             Invoke-NodeNative $Tools.Ragon @("sidecars", "rollback-models", "--models", $Paths.Models) | Out-Null
             throw
         }
-        Invoke-NodeTool $Tools.Ragon @("sidecars", "commit-models", "--models", $Paths.Models) | Out-Null
     } finally { Remove-Item -Force -LiteralPath $Zip -ErrorAction SilentlyContinue }
 }
 
@@ -591,6 +592,8 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         throw ("these appeared after the check and are not plain folders of an administrator: " + (@($Taken | Select-Object -First 5) -join "; ") + ". Nothing was installed; find out who made them before you try again.")
     }
     $Created = @()
+    # Models the sidecar archive replaced, kept until the node is healthy.
+    $ModelsPending = $false
     $SshdRecorded = ""
     $JobsDir = ""
     $Save = { Save-NodeRecord $Paths $Tag $Created $Port $SshdRecorded $JobsDir }
@@ -624,7 +627,10 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             }
             Expand-NodeZip $Zip $Paths.Engine
         } finally { Remove-Item -Force -LiteralPath $Zip -ErrorAction SilentlyContinue }
-        if ($Expect.SidecarZip) { Invoke-NodeSidecars $Paths $Tools $Expect }
+        if ($Expect.SidecarZip) {
+            Invoke-NodeSidecars $Paths $Tools $Expect
+            $ModelsPending = $true
+        }
         if (-not (& $Hooks.UserExists $NodeJobAccount)) {
             & $Hooks.NewUser $NodeJobAccount
             $Created += "user:$NodeJobAccount"
@@ -665,6 +671,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             & $Hooks.RestartSshd
         }
         Invoke-NodeNative $Tools.Sc @("start", $NodeServiceName) | Out-Null
+        $Started = Get-Date
         $Deadline = (Get-Date).AddSeconds($WaitSeconds)
         $Healthy = $false
         while ((Get-Date) -lt $Deadline) {
@@ -672,9 +679,26 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             if ($Code -eq 0) { $Healthy = $true; break }
             Start-Sleep -Seconds 1
         }
+        # Healthy also means every sidecar the archive described answers (on-demand ones one at a
+        # time); only then are the models it replaced dropped. Not healthy: they stay in .rollback.
+        if ($Healthy -and $ModelsPending) {
+            $Since = [int][Math]::Ceiling(((Get-Date) - $Started).TotalSeconds) + 1
+            $Healthy = (Invoke-NodeNative $Tools.Ragon @("sidecars", "health", "--state-dir", $Paths.NodeState, "--ragon", $Tools.Ragon, "--bin", $Paths.Bin, "--since-s", "$Since")) -eq 0
+        }
+        if ($Healthy -and $ModelsPending) {
+            Invoke-NodeTool $Tools.Ragon @("sidecars", "commit-models", "--models", $Paths.Models) | Out-Null
+            $ModelsPending = $false
+        }
         return $Healthy
     } catch {
         $Message = $_.Exception.Message
+        # The models the archive replaced go back before the clean-up, so a reinstall over kept data
+        # that fails leaves the models it found.
+        if ($ModelsPending) {
+            if ((Invoke-NodeNative $Tools.Ragon @("sidecars", "rollback-models", "--models", $Paths.Models)) -ne 0) {
+                $Message += " (and the replaced models could not all be put back: $($script:NodeNativeOutput -join ' '))"
+            }
+        }
         try { Uninstall-RagonNode $Paths $Tools $Hooks $SshdConfig $NewState | Out-Null } catch { $Message += " (and the clean-up failed: $($_.Exception.Message))" }
         throw $Message
     }
@@ -701,11 +725,10 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
-        # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules),
-        # the sidecars' LAN ports among them (Ragon-Node-<service>-SC-<id>-<port>).
+        # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
         if (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue) {
             try {
-                Get-NetFirewallRule -Name "Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-TCP", "Ragon-Node-$NodeServiceName-SC-*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+                Get-NetFirewallRule -Name "Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-TCP" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
             } catch { }
         }
         & $Hooks.RevokeCounters $NodeServiceName
@@ -1178,6 +1201,10 @@ try {
         # The sidecars' signed archive (bar W13), beside the engine zip: every sidecar program and the
         # voice and image models. A release without one installs a node without sidecars.
         $SidecarName = "ragon-sidecars-$($Tag.TrimStart('v'))-windows-x86_64.zip"
+        if ($Signed.ContainsKey($SidecarName) -and -not $Assets.ContainsKey($SidecarName)) {
+            $Where = if ($Source) { "$Source does not hold it" } else { "release $Tag does not carry it" }
+            Fail "SHA256SUMS lists $SidecarName, but $Where; nothing was installed."
+        }
         if ($Assets.ContainsKey($SidecarName)) {
             if (-not $Signed.ContainsKey($SidecarName)) { Fail "SHA256SUMS has no checksum for $SidecarName; nothing was installed." }
             $SidecarFile = Get-Asset $SidecarName
@@ -1476,7 +1503,13 @@ if ($Role -eq "node") {
         if ($NodeExpect.SidecarZip) { Remove-Item -Force -Path $NodeExpect.SidecarZip -ErrorAction SilentlyContinue }
     }
     if ($Healthy) { Say "The ragon-node service is running and healthy." }
-    else { Say "The ragon-node service is installed but not healthy yet: ragon server status --name ragon-node" }
+    else {
+        Say "The ragon-node service is installed but not healthy yet: ragon server status --name ragon-node"
+        if (Test-Path (Join-Path $NodePaths.Models ".rollback\journal.json")) {
+            Say "  The models the sidecar archive replaced are kept in $(Join-Path $NodePaths.Models '.rollback') until the node is healthy:"
+            Say "  ragon sidecars commit-models --models $($NodePaths.Models) keeps the new ones, ragon sidecars rollback-models --models $($NodePaths.Models) puts the old ones back."
+        }
+    }
     Say "Weights: copy the model's folders into $($NodePaths.Models) and name them in -EngineArgs, then Restart-Service ragon-node (sync-model to a Windows node is not built yet)."
     # The job account's password: the first pairing's ssh login asks for it once. Shown here only.
     if ($script:NodeJobPassword) {
