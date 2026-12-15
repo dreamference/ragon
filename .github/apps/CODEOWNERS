@@ -272,6 +272,7 @@
 
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
+/ragon-rs/signal/windows/stage_runtime.py        @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers
 /ragon-rs/signal/src/native_link.rs              @dreamference/messengers
 /ragon-rs/signal/src/sidecar.rs                  @dreamference/messengers
