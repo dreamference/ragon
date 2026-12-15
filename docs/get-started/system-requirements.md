@@ -17,12 +17,12 @@ See [how to install a node](installation.md#install-node).
 
 ## Run the model on more machines
 
-<p><span class="new-0910">New in 0.9.10</span> 0.9.10 is coming in December 2026 and adds full node support on three more platforms:</p>
+<p><span class="new-0910">New in 0.9.10</span> 0.9.10 is coming in December 2026 and adds full node support on two more platforms; the Windows 11 node comes in 0.9.10.1, about a week after 0.9.10:</p>
 
 | Platform | Hardware | Memory tiers | Images & structured output in 0.9.10 |
 | --- | --- | --- | --- |
 | **macOS** (full support) | Apple silicon **M5** family (**M5 Max** and **M5 Pro** at 64 GB+; `fit.sh` and `install.sh` accept any Apple M5 on macOS 26+, while M1–M4 are client-only) | **64 GB** entry tier · **128 GB** full tier | Image requests refused with HTTP 400 (image input arrives in 0.9.11); structured JSON output off by default on macOS in 0.9.10 |
-| **Windows 11** (in final testing) | **AMD Ryzen AI Max+ 395** with Radeon 8060S (`gfx1151`), x86-64 | **64 GB** entry tier · **128 GB** full tier | Structured output supported; image requests refused with HTTP 400 |
+| **Windows 11** (node in 0.9.10.1) | **AMD Ryzen AI Max+ 395** with Radeon 8060S (`gfx1151`), x86-64 | **64 GB** entry tier · **128 GB** full tier | Structured output supported; image requests refused with HTTP 400 |
 | **Linux** (Ubuntu 24.04, in final testing) | **AMD Ryzen AI Max+ 395** with Radeon 8060S (`gfx1151`), x86-64 | **64 GB** entry tier (36–40 GB firmware carve-out) · **128 GB** full tier (64 GB carve-out) | Structured output supported; image requests refused with HTTP 400 |
 
 See [Apple silicon Mac](../nodes/mac.md) for the Mac node guide and benchmarks, and [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md) for the Linux AMD setup guide (including the firmware graphics memory setting it needs).

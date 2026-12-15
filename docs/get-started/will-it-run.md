@@ -52,7 +52,7 @@ The [website fit table](https://ragon.dreamference.ai/#fit) shows each listed ch
 
 ## The next step
 
-- **Full or entry node:** the fit check gives node installation guidance. Follow the [installation instructions](installation.md) for your release once you have enough free disk. In 0.9.10, `--role node` (`install.sh`) and `-Role node` (`install.ps1`) run the verified fit check first and stop cleanly on Linux and Windows before changing the machine if the check reports client only (on macOS, `install.sh --role node` enforces Apple M5+ and macOS 26+, and below 36 GB prints the small-memory warning and goes on).
+- **Full or entry node:** the fit check gives node installation guidance. Follow the [installation instructions](installation.md) for your release once you have enough free disk. In 0.9.10, `--role node` (`install.sh`) runs the verified fit check first and stops cleanly on Linux before changing the machine if the check reports client only; the Windows node (`install.ps1 -Role node`) comes in 0.9.10.1, about a week after 0.9.10 (on macOS, `install.sh --role node` enforces Apple M5+ and macOS 26+, and below 36 GB prints the small-memory warning and goes on).
 - **Client only:** Install the client and use a node on your network. See [Installation](installation.md#install-a-release) and [System requirements](system-requirements.md).
 
 Use the fit check or the system requirements before requesting a node installation. Installer support for automatic fit checks arrives in 0.9.10.

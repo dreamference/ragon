@@ -14,7 +14,7 @@ Pick the path that matches what you have. 0.9.10 is coming in December 2026; unt
 
     ---
 
-    Run the release installer on a DGX Spark today, or on an Apple silicon Mac, Windows 11 AMD Ryzen AI Max or Linux AMD Ryzen AI Max node (<span class="new-0910">New in 0.9.10</span>).
+    Run the release installer on a DGX Spark today, or on an Apple silicon Mac or Linux AMD Ryzen AI Max node (<span class="new-0910">New in 0.9.10</span>); a Windows 11 AMD Ryzen AI Max node comes in 0.9.10.1, about a week after 0.9.10.
 
 -   **[Code in a terminal or VS Code](../terminal/overview.md)**
 

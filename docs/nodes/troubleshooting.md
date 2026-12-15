@@ -14,7 +14,7 @@ Choose the situation that matches yours; each link goes to the section that answ
 
     ---
 
-    <strong class="new-0910">New in 0.9.10</strong> `ragon-node` Windows service, Smart App Control, 32 GiB plain-words refusal, and HTTP 400 image refusal.
+    The Windows node comes in 0.9.10.1, about a week after 0.9.10: `ragon-node` Windows service, Smart App Control, 32 GiB plain-words refusal, and HTTP 400 image refusal.
 
 -   **[Linux on AMD Ryzen AI Max: setup and graphics memory](amd-linux.md#troubleshooting)**
 

@@ -70,14 +70,14 @@ What happens next:
 1. The installer installs the client and the desktop app for you alone, with no administrator rights. (`-NoApp` leaves the desktop app out.)
 2. Then run this in a project: `cd ~/project && ragon`
 
-### Mac, Windows and Linux on AMD nodes: Coming in 0.9.10 {#install-coming}
+### Mac and Linux on AMD nodes in 0.9.10, Windows node in 0.9.10.1 {#install-coming}
 
-<span class="new-0910">New in 0.9.10</span> Coming in 0.9.10 (0.9.10 is coming in December 2026): serving the model from an Apple silicon Mac, a Windows 11 machine on AMD Ryzen AI Max, or Ubuntu 24.04 on AMD Ryzen AI Max. Until 0.9.10 is tagged, the release installer gives 0.9.9.2, where you install the client on those systems and point it at a DGX Spark node.
+<span class="new-0910">New in 0.9.10</span> Coming in 0.9.10 (0.9.10 is coming in December 2026): serving the model from an Apple silicon Mac or Ubuntu 24.04 on AMD Ryzen AI Max. A Windows 11 node on AMD Ryzen AI Max comes in 0.9.10.1, about a week after 0.9.10. Until 0.9.10 is tagged, the release installer gives 0.9.9.2, where you install the client on those systems and point it at a DGX Spark node.
 
 Before installing a node in 0.9.10, you can check your hardware offline with `fit.sh` or `fit.ps1`: see [Will it run on your machine?](will-it-run.md). Machines with **32 GiB** of memory are client-only; starting the model server there exits with a plain-words refusal naming the installed memory, the host reserve and what the model requires.
 
 - **Apple silicon Mac node** (<span class="new-0910">New in 0.9.10</span>, full support): a Mac mini, Mac Studio or MacBook Pro with an **Apple M5 Max or M5 Pro** chip and **64 GB or more of unified memory** (128 GB full tier) runs `ragon-serve` natively on Metal with Q4 projections and the Neural Engine enabled by default, installed with `install.sh --role node` once 0.9.10 is tagged (64 GB entry-tier and 128 GB serving pressure gates passed on `dfa377f5`; structured JSON output is off by default on Metal in 0.9.10; image input on Mac arrives in 0.9.11, and 0.9.10 answers image requests with a clear HTTP 400 refusal). See [Apple silicon Mac](../nodes/mac.md) and [Nodes overview](../nodes/overview.md).
-- **Windows 11 on AMD Ryzen AI Max node** (<span class="new-0910">New in 0.9.10</span>, in final testing): a Windows 11 x64 PC with an **AMD Ryzen AI Max+ 395** (Radeon 8060S) and **64 GB or more of memory** (128 GB full tier) installs the node service and native HIP `ragon-serve.exe` in an elevated PowerShell window once 0.9.10 is tagged (Smart App Control must be off, and image requests are refused with an HTTP 400 error):
+- **Windows 11 on AMD Ryzen AI Max node** (comes in 0.9.10.1, about a week after 0.9.10; 0.9.10 ships the Windows client): a Windows 11 x64 PC with an **AMD Ryzen AI Max+ 395** (Radeon 8060S) and **64 GB or more of memory** (128 GB full tier) installs the node service and native HIP `ragon-serve.exe` in an elevated PowerShell window once 0.9.10.1 is out (Smart App Control must be off, and image requests are refused with an HTTP 400 error):
 
     ```powershell
     irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -OutFile install.ps1
@@ -95,7 +95,7 @@ The steps below install from a checkout, which is what you want for changing Rag
   Pro Max with NVIDIA Grace Blackwell, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert.
   All have the same chip and 128 GB of unified memory, and ship DGX OS 7 (Ubuntu 24.04 underneath);
   Ragon was developed on the ASUS. A 1 TB drive is enough. The RTX Spark laptops run Windows and
-  cannot be a Ragon node. <span class="new-0910">New in 0.9.10</span> (coming in December 2026): Apple silicon Macs (M5 Max and M5 Pro, 64 GB+), Windows 11 on AMD Ryzen AI Max (64 GB+), and Linux on AMD Ryzen AI Max (64 GB+, [setup guide](../nodes/amd-linux.md)).
+  cannot be a Ragon node. <span class="new-0910">New in 0.9.10</span> (coming in December 2026): Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and Linux on AMD Ryzen AI Max (64 GB+, [setup guide](../nodes/amd-linux.md)); Windows 11 on AMD Ryzen AI Max (64 GB+) in 0.9.10.1, about a week later.
 - **Docker with the NVIDIA Container Toolkit** (on DGX Spark; plain Docker Engine on Linux on AMD). On Linux nodes the model server runs in a container. DGX OS
   ships both; on a machine reinstalled with plain Ubuntu, `ragon-admin host check` lists them,
   with bubblewrap and Avahi, among what to install. macOS and Windows nodes run `ragon-serve` natively without Docker.

@@ -160,7 +160,7 @@ its window quits it, as on Linux.
 
 A release carries `Ragon-Setup-<version>-arm64.exe` (Windows on Arm) and
 `Ragon-Setup-<version>-x64.exe` (x86-64) for Windows 11, with `ragon.exe` inside, a client of a
-Ragon node on your network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming in December 2026, when Windows 11 x64 machines with an AMD Ryzen AI Max+ 395 and 64 GB+ memory can also run as a local node with `install.ps1 -Role node`; see [Nodes](../../nodes/overview.md)). `install.ps1` (above) checks the one for your PC against
+Ragon node on your network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming in December 2026, with the Windows client and this app; a Windows 11 x64 machine with an AMD Ryzen AI Max+ 395 and 64 GB+ memory can also run as a local node with `install.ps1 -Role node` from 0.9.10.1, about a week later; see [Nodes](../../nodes/overview.md)). `install.ps1` (above) checks the one for your PC against
 the release's signed `SHA256SUMS` and runs it silently: it installs for you alone, with no
 administrator, under `%LOCALAPPDATA%\Programs\Ragon\App`, and adds a Start menu entry. The
 installers are not signed, so Smart App Control must be off. `ragon update` updates it with the
