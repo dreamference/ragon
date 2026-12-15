@@ -311,15 +311,34 @@ impl MemoryCap {
 /// package installs, which `exec`s `/snap/bin/chromium`.
 fn is_snap_launcher(executable: &Path) -> bool {
     use std::io::Read;
-    let in_snap = |path: &Path| {
-        path.starts_with("/snap")
-            || path.starts_with("/var/lib/snapd")
+    // The launchers are `/snap/bin/*` and snapd's own files; `/snap/<name>/<rev>/...` is the
+    // browser itself, which a scope of ours does bind.
+    let is_launcher_path = |path: &Path| {
+        path.starts_with("/snap/bin")
+            || path.starts_with("/var/lib/snapd/snap/bin")
             || path.starts_with("/usr/lib/snapd")
+            || path.file_name().is_some_and(|name| name == "snap")
+                && path.parent().is_some_and(|dir| dir.ends_with("bin"))
     };
-    if in_snap(executable) {
+    if is_launcher_path(executable) {
         return true;
     }
-    if std::fs::canonicalize(executable).is_ok_and(|resolved| in_snap(&resolved)) {
+    // Follow the symlink chain by hand: `/snap/bin/chromium` itself canonicalizes to
+    // `/usr/bin/snap`, so a link to it must be caught at a hop or by the final target.
+    let mut current = executable.to_path_buf();
+    for _ in 0..16 {
+        let Ok(target) = std::fs::read_link(&current) else {
+            break;
+        };
+        current = match current.parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
+        if is_launcher_path(&current) {
+            return true;
+        }
+    }
+    if std::fs::canonicalize(executable).is_ok_and(|resolved| is_launcher_path(&resolved)) {
         return true;
     }
     let mut head = Vec::new();
@@ -416,8 +435,8 @@ mod tests {
 
     #[test]
     fn what_only_leads_to_a_snap_launcher_is_one_too() {
-        let dir = std::env::temp_dir().join(format!("ragon-guard-snap-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path().to_path_buf();
         let wrapper = dir.join("chromium-browser");
         std::fs::write(&wrapper, "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n").unwrap();
         let elf = dir.join("chromium");
@@ -428,7 +447,14 @@ mod tests {
         assert!(!is_snap_launcher(&elf));
         assert!(!is_snap_launcher(&script));
         assert!(!is_snap_launcher(&dir.join("missing")));
-        std::fs::remove_dir_all(&dir).unwrap();
+        // A symlink to the launcher is one too, and the snap's inner browser is not.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink("/snap/bin/chromium", &link).unwrap();
+        let outer = dir.join("outer");
+        std::os::unix::fs::symlink(&link, &outer).unwrap();
+        assert!(is_snap_launcher(&link));
+        assert!(is_snap_launcher(&outer));
+        assert!(!is_snap_launcher(Path::new("/snap/chromium/3000/usr/lib/chromium-browser/chrome")));
     }
 
     #[test]
