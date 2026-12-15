@@ -1,0 +1,98 @@
+"""The 0.9.11 Windows sidecar runner: its job filter, its set-up and the one workflow it serves.
+
+The runner (scripts/windows/ci-runner/) runs the sidecar crates' tests on the 0.9.11 Windows box
+(owner Q45, Q49). The repository is public and a fork's pull request runs the workflow as the fork
+wrote it, so the job-started hook must refuse every event but push and workflow_dispatch, every
+other repository, every ref outside rel11/ and every workflow but its own, and the workflow must
+have no pull request trigger. PowerShell is not on the Linux test hosts, so the hook's behaviour is
+proved on the box (scratch proofs list); these tests pin its rules and the set-up's safeguards.
+"""
+
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+RUNNER_DIR = ROOT / "scripts" / "windows" / "ci-runner"
+WORKFLOW = ROOT / ".github" / "workflows" / "rel11-windows-sidecars.yml"
+
+
+def hook_text() -> str:
+    """Read the job-started hook.
+
+    Returns:
+        str: The hook's text.
+    """
+    return (RUNNER_DIR / "job-started.ps1").read_text()
+
+
+def ps_array(text: str, name: str) -> list[str]:
+    """Read a PowerShell array literal assigned to a variable.
+
+    Args:
+        text: The script's text.
+        name: The variable's name without the dollar sign.
+
+    Returns:
+        list[str]: The array's string items in order.
+    """
+    match = re.search(rf"^\${name} = @\(([^)]*)\)$", text, re.MULTILINE)
+    assert match, f"${name} is not a one-line array"
+    return re.findall(r'"([^"]*)"', match.group(1))
+
+
+def test_the_hook_admits_only_push_and_manual_runs_of_its_own_workflow() -> None:
+    text = hook_text()
+    assert ps_array(text, "events") == ["push", "workflow_dispatch"]
+    assert ps_array(text, "workflows") == ["rel11-windows-sidecars.yml"]
+    assert '$repo = "dreamference/ragon"' in text
+    assert '$refs = "refs/heads/rel11/*"' in text
+    assert "if ($env:GITHUB_REF -notlike $refs)" in text
+    assert "if ($event.pull_request) { throw" in text
+
+
+def test_the_hooks_share_the_box_lock_and_release_only_their_own() -> None:
+    lock = '$lock = "C:\\ci-lock\\box.lock"'
+    assert lock in hook_text()
+    completed = (RUNNER_DIR / "job-completed.ps1").read_text()
+    assert lock in completed
+    assert 'if ($holder -like "ci *") { Remove-Item $lock' in completed
+
+
+def test_the_workflow_never_runs_on_a_pull_request_and_only_on_rel11_branches() -> None:
+    flow = yaml.safe_load(WORKFLOW.read_text())
+    triggers = flow[True]
+    assert set(triggers) == {"push", "workflow_dispatch"}
+    assert triggers["push"] == {"branches": ["rel11/**"]}
+    assert flow["permissions"] == {"contents": "read"}
+    (job,) = flow["jobs"].values()
+    assert job["runs-on"] == ["self-hosted", "windows", "rel11-win"]
+    assert job["timeout-minutes"] <= 180
+    checkout = job["steps"][0]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["persist-credentials"] is False
+    assert "secrets." not in WORKFLOW.read_text()
+
+
+def test_no_other_workflow_reaches_the_rel11_runner() -> None:
+    others = [
+        path.name
+        for path in (ROOT / ".github" / "workflows").glob("*.yml")
+        if path != WORKFLOW and "rel11-win" in path.read_text()
+    ]
+    assert others == []
+
+
+def test_the_setup_keeps_the_runner_unprivileged_and_the_token_off_the_command_line() -> None:
+    text = (RUNNER_DIR / "setup.ps1").read_text()
+    assert "is an administrator; refusing" in text
+    assert "Add-LocalGroupMember -Group Users -Member $Account" in text
+    assert "Administrators -Member" not in text
+    assert "$acl.SetAccessRuleProtection($true, $false)" in text
+    assert 'Protect $HooksDir "ReadAndExecute"' in text
+    assert 'Protect $envFile "Read"' in text
+    assert "Get-FileHash $file -Algorithm SHA256" in text
+    assert "$env:RAGON_RUNNER_TOKEN" in text
+    assert "param(" in text and "Token" not in text.split("param(", 1)[1].split(")", 1)[0]
+    assert '[string]$Labels = "rel11-win"' in text
