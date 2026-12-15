@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { openWebLink } from "./bridge";
 import { BrowserApprovalCard } from "./BrowserCard";
-import { isBrowserElicitation } from "./browserCard";
+import { isBrowserElicitation } from "./browserCardModel";
 import { elicitationAnswer, elicitationContent, elicitationFields, type ElicitationField } from "./elicitation";
 
 /** `browserCards` is true only in Work on the desktop host; Ask and `ragon web` keep the generic card. */
