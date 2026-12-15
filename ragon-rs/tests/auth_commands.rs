@@ -343,12 +343,20 @@ async fn pair_in(args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (i3
 /// `ragon signal setup` with accounts on: the signed-in user gives the password again, the code
 /// minted for that user is redeemed with the node's service key, and the binding goes to a 0600
 /// file for the bridge, never to the output.
+#[cfg(unix)]
 #[test]
 async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_bridge() {
+    use std::os::unix::fs::PermissionsExt;
     let stub = stub(&[]);
     let base = tempdir("pair-signal");
-    let home = base.join(".ragon");
+    let user_home = base.join("users/ann");
+    let home = user_home.join(".ragon");
     std::fs::create_dir_all(&home).unwrap();
+    // Unrelated service-key files in parent or sibling folders must never override `~/.config/dreamference/service-key`.
+    std::fs::create_dir_all(base.join("users/secrets")).unwrap();
+    std::fs::write(base.join("users/service-key"), "sk-wrong-parent\n").unwrap();
+    std::fs::write(base.join("users/secrets/service-key"), "sk-wrong-parent-secret\n").unwrap();
+    std::fs::write(user_home.join("service-key"), "sk-wrong-home-root\n").unwrap();
     let file = base.join("binding.json");
     let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
     let (code, out) = pair_in(&args, &stub, &home, "").await;
@@ -362,21 +370,47 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("no node service key"), "{out}");
-    std::fs::create_dir_all(base.join(".config/dreamference")).unwrap();
-    std::fs::write(base.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    std::fs::create_dir_all(user_home.join(".config/dreamference")).unwrap();
+    std::fs::write(user_home.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
     let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("Signal +15550001 is bound to ann") && !out.contains("sk-ragon-bound"), "{out}");
     let binding: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(binding, json!({"username": "ann", "key": "sk-ragon-bound", "identity": "+15550001"}));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-    }
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     let seen = stub.seen.lock().unwrap();
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ") && r.ends_with("Bearer at")));
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));
+}
+
+/// Without a platform private-file writer for Signal (`!cfg!(unix)`), `ragon pair signal` refuses
+/// before contacting the gate or creating `--out` with inherited permissions.
+#[test]
+async fn pair_signal_refuses_without_writing_binding_when_platform_lacks_private_writer() {
+    let stub = stub(&[]);
+    let base = tempdir("pair-signal-gated");
+    let home = base.join(".ragon");
+    std::fs::create_dir_all(base.join(".config/dreamference")).unwrap();
+    std::fs::write(base.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    stub.seen.lock().unwrap().clear();
+
+    let file = base.join("binding.json");
+    let args: Vec<String> = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()]
+        .iter()
+        .map(|a| (*a).to_string())
+        .collect();
+    let mut input = Cursor::new(b"right\n".to_vec());
+    let mut out = Vec::new();
+    let outcome = {
+        let mut io = Io { input: &mut input, out: &mut out, tty: false };
+        commands::run_pair_for_platform(&args, &stub.gate, &home, &mut io, false).await.unwrap()
+    };
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(outcome.code, 2, "{out}");
+    assert!(out.contains("not available on Windows"), "{out}");
+    assert!(!file.exists(), "must never create an unprotected binding file");
+    assert!(stub.seen.lock().unwrap().is_empty(), "must not mint or redeem a binding code");
 }
 
 /// A gate that answers 404 to everything: a node without accounts (0.9.8's default).
@@ -410,8 +444,16 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     assert!(out.contains("ragon chat discord pair"), "{out}");
     let (_, out) = pair(&["matrix"], &stub, &home).await;
     assert!(out.contains("ragon-admin matrix add-user"), "{out}");
-    let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
-    assert_eq!(code, commands::PAIR_NO_ACCOUNTS, "{out}");
+    #[cfg(unix)]
+    {
+        let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
+        assert_eq!(code, commands::PAIR_NO_ACCOUNTS, "{out}");
+    }
+    #[cfg(not(unix))]
+    {
+        let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
+        assert_eq!(code, 2, "{out}");
+    }
     #[cfg(target_os = "linux")]
     assert_eq!(commands::PAIR_NO_ACCOUNTS, ragon_signal::setup::PAIR_NO_ACCOUNTS, "what `ragon signal setup` reads as accounts off");
     assert!(!home.join("chat/primary.json").exists(), "nothing is written for the bridge");

@@ -820,7 +820,9 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 ///
 /// # Errors
 /// The accounts server cannot be reached or FILE cannot be written.
+#[cfg(unix)]
 async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    use std::os::unix::fs::OpenOptionsExt;
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
         writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it)")?;
@@ -861,14 +863,7 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         }
     };
     let binding = json!({ "username": bound.username, "key": bound.key, "identity": identity }).to_string();
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(&out).with_context(|| format!("could not create {out}"))?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out).with_context(|| format!("could not create {out}"))?;
     file.write_all(binding.as_bytes())?;
     writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
     Ok(Outcome::done(0))
@@ -904,8 +899,36 @@ pub fn no_accounts_pair_line(kind: &str) -> String {
 /// # Errors
 /// The accounts server cannot be reached or the chat folder cannot be written.
 pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    run_pair_for_platform(args, gate, codex_home, io, cfg!(unix)).await
+}
+
+/// [`run_pair`] with an explicit Signal private-writer capability flag so cross-platform tests can
+/// exercise the non-Unix Signal refusal path directly.
+///
+/// # Errors
+/// The accounts server cannot be reached or the chat folder cannot be written.
+pub async fn run_pair_for_platform(
+    args: &[String],
+    gate: &str,
+    codex_home: &Path,
+    io: &mut Io<'_>,
+    signal_supported: bool,
+) -> anyhow::Result<Outcome> {
     if args.first().is_some_and(|kind| kind == SIGNAL_KIND) {
-        return pair_signal(&args[1..], gate, codex_home, io).await;
+        if !signal_supported {
+            writeln!(io.out, "`ragon pair signal` is not available on Windows yet.")?;
+            return Ok(Outcome::done(2));
+        }
+        #[cfg(unix)]
+        {
+            return pair_signal(&args[1..], gate, codex_home, io).await;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (gate, codex_home);
+            writeln!(io.out, "`ragon pair signal` is not available on Windows yet.")?;
+            return Ok(Outcome::done(2));
+        }
     }
     let kinds = ragon_chat::bindings::KINDS;
     let kind = match args {
