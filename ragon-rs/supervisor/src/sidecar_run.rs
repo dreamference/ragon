@@ -7,6 +7,7 @@
 //! The Linux readers are here as well: the same code is meant to serve the Mac and Linux nodes later
 //! (owner answers Q77, Q78), and they let the drills run on the build machines.
 
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -167,9 +168,68 @@ fn listener_of(port: u16) -> Option<PortOwner> {
     }
 }
 
-/// A process's memory: its private commit on Windows (what it holds of the machine's memory,
-/// paged or not), its resident set on Linux.
+/// A sidecar's memory: its process and every process under it (a launcher script and its JVM,
+/// a server and its workers), each counted as [`process_memory`] counts it. None when the sidecar's
+/// own process cannot be read.
 pub fn memory_of(pid: u32) -> Option<u64> {
+    let own = process_memory(pid)?;
+    #[cfg(windows)]
+    let child_of = |child: u32, parent: u32| win::started_after(child, parent);
+    // Linux gives an orphan to init (or a subreaper), so a parent pid is never a reused number.
+    #[cfg(not(windows))]
+    let child_of = |_: u32, _: u32| true;
+    let rest: u64 = tree(pid, &process_parents(), child_of).into_iter().skip(1).filter_map(process_memory).sum();
+    Some(own + rest)
+}
+
+/// `root` and its descendants in `parents` (`(pid, parent pid)` rows), root first. `child_of(c, p)`
+/// confirms an edge: Windows keeps a dead parent's pid in its orphans, and that number may now be
+/// another process's.
+pub fn tree(root: u32, parents: &[(u32, u32)], child_of: impl Fn(u32, u32) -> bool) -> Vec<u32> {
+    let mut out = vec![root];
+    let mut i = 0;
+    while i < out.len() {
+        let parent = out[i];
+        for &(pid, ppid) in parents {
+            // pid 0 is no parent; a pid seen already (a reused number) is not followed twice.
+            if ppid == parent && pid != 0 && !out.contains(&pid) && child_of(pid, parent) {
+                out.push(pid);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Every process's `(pid, parent pid)`.
+pub fn process_parents() -> Vec<(u32, u32)> {
+    #[cfg(windows)]
+    {
+        win::parents()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+        dir.flatten()
+            .filter_map(|e| {
+                let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+                let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+                Some((pid, stat_parent(&stat)?))
+            })
+            .collect()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Vec::new()
+}
+
+/// The parent pid of a `/proc/<pid>/stat` line (the field after the state, after the name's `)`).
+pub fn stat_parent(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// One process's memory: its private commit on Windows (what it holds of the machine's memory,
+/// paged or not), its resident set on Linux.
+pub fn process_memory(pid: u32) -> Option<u64> {
     #[cfg(windows)]
     {
         win::private_bytes(pid)
@@ -203,12 +263,15 @@ pub fn listener_on(rows: &[(u32, u32)], port: u16) -> Option<u32> {
 
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::{CloseHandle, FALSE};
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, FILETIME};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
     };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, GetProcessTimes, QueryFullProcessImageNameW};
 
     const AF_INET: u32 = 2;
     const AF_INET6: u32 = 23;
@@ -277,6 +340,48 @@ mod win {
             }
             let path = String::from_utf16_lossy(&buf[..len as usize]);
             path.rsplit('\\').next().map(str::to_string)
+        }
+    }
+
+    /// Every process's `(pid, parent pid)` from a process snapshot.
+    pub fn parents() -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        // SAFETY: a sized entry struct filled by the snapshot calls; the snapshot is closed.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == -1 || snap == 0 {
+                return out;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snap, &mut entry) != 0;
+            while more {
+                out.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                more = Process32NextW(snap, &mut entry) != 0;
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
+
+    /// Whether `child` started after `parent` (so it can be `parent`'s child and not an orphan of
+    /// an earlier process with the same number); unknown times count as not.
+    pub fn started_after(child: u32, parent: u32) -> bool {
+        matches!((created(child), created(parent)), (Some(c), Some(p)) if c >= p)
+    }
+
+    fn created(pid: u32) -> Option<u64> {
+        // SAFETY: four FILETIME out-parameters; the handle is closed.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if handle == 0 {
+                return None;
+            }
+            let mut times: [FILETIME; 4] = std::mem::zeroed();
+            let [a, b, c, d] = &mut times;
+            let ok = GetProcessTimes(handle, a, b, c, d);
+            CloseHandle(handle);
+            (ok != 0).then(|| (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime))
         }
     }
 
@@ -387,6 +492,43 @@ fn here(state_dir: &Path) -> (Folders, Tier) {
     (folders, physical_memory().map(Tier::of).unwrap_or(Tier::Large))
 }
 
+/// The `icacls` arguments that make `dir` a sidecar's private folder: inheritance from
+/// `ProgramData` cut (no Users), full control for SYSTEM and Administrators, modify for the
+/// service's account; what is made inside inherits that.
+pub fn private_dir_args(dir: &Path, account: &str) -> Vec<String> {
+    vec![
+        dir.display().to_string(),
+        "/inheritance:r".into(),
+        "/grant:r".into(),
+        "*S-1-5-18:(OI)(CI)F".into(),
+        "*S-1-5-32-544:(OI)(CI)F".into(),
+        format!("{account}:(OI)(CI)M"),
+    ]
+}
+
+/// Makes each enabled sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to
+/// the service's account, SYSTEM and Administrators (a bridge keeps its keys there). Run by the
+/// elevated install; returns the folders made.
+pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
+    let (folders, _) = here(state_dir);
+    let mut made = Vec::new();
+    for plan in plans.iter().filter(|p| p.enabled) {
+        let dir = folders.data(&plan.id);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if cfg!(windows) {
+            let out = std::process::Command::new("icacls")
+                .args(private_dir_args(&dir, account))
+                .output()
+                .map_err(|e| format!("icacls: {e}"))?;
+            if !out.status.success() {
+                return Err(format!("icacls {}: {}", dir.display(), String::from_utf8_lossy(&out.stdout).trim()));
+            }
+        }
+        made.push(dir);
+    }
+    Ok(made)
+}
+
 /// The firewall rules of the plans' `lan` ports (switched-off sidecars get none).
 pub fn firewall_rules(plans: &[Plan]) -> Vec<crate::firewall::SidecarRule> {
     plans
@@ -454,6 +596,44 @@ pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String,
     Fleet::new(plans, |plan| make(plan, &flag), check)
         .with_airgap_flag(flag.clone())
         .with_memory(Arc::new(memory_of), Box::new(available_memory))
+        .with_detail(Arc::new(status_detail))
+}
+
+/// The longest detail a status line carries.
+pub const DETAIL_MAX: usize = 120;
+
+/// A healthy http sidecar's own detail: its optional `GET /status` on the health port answering
+/// `{"detail": "..."}` (interface page I2). None for anything else, quickly (one second at most).
+pub fn status_detail(plan: &Plan) -> Option<String> {
+    let (Health::Http { .. }, Some(port)) = (&plan.health, plan.health_port()) else { return None };
+    let mut stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(1)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    stream.set_write_timeout(Some(Duration::from_secs(1))).ok()?;
+    let request = format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    let _ = (&mut stream).take(16 * 1024).read_to_end(&mut raw);
+    detail_from_answer(&String::from_utf8_lossy(&raw))
+}
+
+/// The detail of a raw HTTP answer: a 200 whose body holds `{"detail": "<text>"}` (a chunked body
+/// of one chunk too). The text is made one line of printable characters, [`DETAIL_MAX`] at most.
+pub fn detail_from_answer(raw: &str) -> Option<String> {
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    if crate::probe::parse_status_line(head.as_bytes())? != 200 {
+        return None;
+    }
+    let json = &body[body.find('{')?..=body.rfind('}')?];
+    let value = crate::json::parse(json).ok()?;
+    let text: String = value.get("detail")?.as_str()?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    Some(match text.char_indices().nth(DETAIL_MAX) {
+        Some((cut, _)) => format!("{}...", &text[..cut]),
+        None => text,
+    })
 }
 
 /// The requests waiting in the state directory, oldest first, removed as they are read:
@@ -603,6 +783,44 @@ mod tests {
     }
 
     #[test]
+    fn a_status_answer_gives_one_short_line_and_anything_else_none() {
+        let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"detail\": \"overlay 100.64.0.7\\nup\"}";
+        assert_eq!(detail_from_answer(ok).as_deref(), Some("overlay 100.64.0.7 up"));
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1c\r\n{\"detail\": \"3 engines paused\"}\r\n0\r\n\r\n";
+        assert_eq!(detail_from_answer(chunked).as_deref(), Some("3 engines paused"));
+        assert_eq!(detail_from_answer("HTTP/1.1 404 Not Found\r\n\r\n{\"detail\": \"x\"}"), None);
+        assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n{\"other\": 1}"), None);
+        assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n{\"detail\": \"  \"}"), None);
+        let long = format!("HTTP/1.1 200 OK\r\n\r\n{{\"detail\": \"{}\"}}", "\u{e9}".repeat(300));
+        assert_eq!(detail_from_answer(&long).unwrap().chars().count(), DETAIL_MAX + 3);
+    }
+
+    #[test]
+    fn a_sidecar_folder_is_cut_from_inheritance_and_given_to_the_service_only() {
+        let args = private_dir_args(Path::new(r"C:\ProgramData\Ragon\bridge-signal"), r"NT SERVICE\ragon-node");
+        assert_eq!(args[1..3], ["/inheritance:r", "/grant:r"]);
+        assert_eq!(args.last().unwrap(), r"NT SERVICE\ragon-node:(OI)(CI)M");
+        assert!(!args.iter().any(|a| a.contains("Users") || a.contains("S-1-5-32-545")));
+    }
+
+    #[test]
+    fn a_sidecar_is_counted_with_the_processes_under_it() {
+        let rows = [(10, 1), (11, 10), (12, 11), (13, 1), (14, 12), (0, 0), (15, 99)];
+        assert_eq!(tree(10, &rows, |_, _| true), [10, 11, 12, 14]);
+        // An orphan whose dead parent's number is reused is not taken in.
+        assert_eq!(tree(10, &rows, |c, _| c != 11), [10]);
+        assert_eq!(stat_parent("4711 (a (b) c) S 4700 4711 4711 0 -1"), Some(4700));
+        assert_eq!(stat_parent("garbage"), None);
+        if cfg!(target_os = "linux") {
+            let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+            let me = std::process::id();
+            assert!(tree(me, &process_parents(), |_, _| true).contains(&child.id()));
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
     fn a_port_in_use_names_its_program_and_a_free_one_is_free() {
         let held = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
@@ -628,6 +846,7 @@ mod tests {
     fn this_process_has_memory_and_the_machine_has_some_available() {
         if cfg!(any(windows, target_os = "linux")) {
             assert!(memory_of(std::process::id()).is_some_and(|b| b > 0));
+            assert!(memory_of(std::process::id()) >= process_memory(std::process::id()));
             assert!(available_memory().is_some_and(|b| b > 0));
         }
     }
