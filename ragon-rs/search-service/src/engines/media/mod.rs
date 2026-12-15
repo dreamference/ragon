@@ -11,12 +11,14 @@ use std::time::UNIX_EPOCH;
 
 mod keyed_images;
 mod open_images;
+mod rss_news;
 mod web_images;
 
 pub fn engines() -> Vec<Box<dyn Engine>> {
     let mut all = open_images::engines();
     all.extend(keyed_images::engines());
     all.extend(web_images::engines());
+    all.extend(rss_news::engines());
     all
 }
 
