@@ -6,6 +6,9 @@
 //! retry is performed: these adapters classify recorded challenges as [`EngineError::Refused`]
 //! so `core::gate` suspends the engine, and explicitly defer positive result parsing until
 //! an authorized clean-node HTTP 200 recording is captured (Dec 16 measurement, I4).
+//! Until recorded HTTP 200 parsers land, `engines()` omits both adapters from the live
+//! default registry so zero live traffic is sent only to discard 200 responses.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use super::{check_not_challenged, language_code, send_checked};
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
@@ -13,10 +16,7 @@ use reqwest::RequestBuilder;
 use std::borrow::Cow;
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
-    vec![
-        Box::new(DuckDuckGoImages::new()),
-        Box::new(StartpageImages::new()),
-    ]
+    Vec::new()
 }
 
 pub struct DuckDuckGoImages {
@@ -180,6 +180,10 @@ mod tests {
 
     #[test]
     fn ddg_images_refuses_recorded_202_json_challenge_and_defers_unrecorded_positive_parse() {
+        assert!(
+            engines().is_empty(),
+            "deferred web image engines must not be registered live"
+        );
         assert_eq!(
             DuckDuckGoImages::classify_or_defer(DDG_CHALLENGE),
             Err(EngineError::Refused { retry_after: None })
