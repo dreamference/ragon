@@ -102,6 +102,16 @@ pub fn advertisement(
     .map(|ad| crate::node_advertise_macos::Advertisement { main: true, ..ad })
 }
 
+/// The advertisement with the record's sidecar ports (`web`, `search`; the supervisor's
+/// [`ragon_supervisor::sidecar_run::record_ports`]). The forge's record entry needs its role
+/// (`record` or `mirror`), which its descriptor does not carry yet, so it stays out.
+pub fn with_sidecars(
+    ad: crate::node_advertise_macos::Advertisement,
+    ports: &ragon_supervisor::sidecar_run::RecordPorts,
+) -> crate::node_advertise_macos::Advertisement {
+    crate::node_advertise_macos::Advertisement { web_port: ports.web, search_port: ports.search, ..ad }
+}
+
 #[cfg(windows)]
 mod win {
     use crate::node_advertise_macos::Advertisement;
@@ -119,13 +129,14 @@ mod win {
         advertised: Option<Advertisement>,
         registration: Option<Registration>,
         said: Option<String>,
+        sidecar_ports: ragon_supervisor::sidecar_run::RecordPorts,
     }
 
     impl WinNode {
         pub fn new(node_id: String, port: u16, state_dir: PathBuf, jobs_dir: Option<PathBuf>) -> Self {
             let host_name = super::mdns_host_name(&ragon_supervisor::host::host_name().unwrap_or_default());
             let log = state_dir.join(ragon_supervisor::cli::SUPERVISOR_LOG);
-            WinNode { node_id, port, log, jobs_dir, host_name, advertised: None, registration: None, said: None }
+            WinNode { node_id, port, log, jobs_dir, host_name, advertised: None, registration: None, said: None, sidecar_ports: Default::default() }
         }
 
         /// A line in the state directory's supervisor.log: the service's own stderr goes nowhere.
@@ -150,6 +161,16 @@ mod win {
             Some(std::time::Duration::from_secs(60))
         }
 
+        // The node's air-gap level as `ragon airgapped` reads it for the service's account; the
+        // sidecars that reach out (web search) hear it in RAGON_AIRGAPPED and are restarted on a change.
+        fn airgapped(&self) -> Option<bool> {
+            Some(crate::airgapped::resolve(None).level == ragon_airgapped::Level::On)
+        }
+
+        fn on_sidecars(&mut self, advertised: &[(String, u16)]) {
+            self.sidecar_ports = ragon_supervisor::sidecar_run::record_ports(advertised);
+        }
+
         fn on_state(&mut self, state: &str, admitting: bool) {
             let blocked = match network_categories() {
                 Ok(categories) => public_reason(&categories),
@@ -163,7 +184,8 @@ mod win {
                 }
                 self.said = blocked.clone();
             }
-            let ad = super::advertisement(&self.node_id, self.port, state, admitting, blocked.as_deref());
+            let ad = super::advertisement(&self.node_id, self.port, state, admitting, blocked.as_deref())
+                .map(|ad| super::with_sidecars(ad, &self.sidecar_ports));
             if ad == self.advertised {
                 return;
             }
@@ -193,6 +215,17 @@ mod neutral_tests {
         assert_eq!(super::mdns_host_name("OFFICE_PC 3"), "office-pc-3");
         assert_eq!(super::mdns_host_name(""), "ragon-node");
         assert_eq!(super::mdns_host_name("--"), "ragon-node");
+    }
+
+    #[test]
+    fn the_record_carries_the_sidecars_web_and_search_ports() {
+        let ad = super::advertisement("id-1", 8000, "healthy", true, None).unwrap();
+        let ports = ragon_supervisor::sidecar_run::record_ports(&[("web".into(), 3100), ("search".into(), 8888)]);
+        let ad = super::with_sidecars(ad, &ports);
+        assert_eq!((ad.web_port, ad.search_port, ad.forge.as_ref()), (Some(3100), Some(8888), None));
+        let txt = crate::node_advertise_macos::txt_records(&ad);
+        assert!(txt.contains(&("web".to_string(), "3100".to_string())), "{txt:?}");
+        assert!(txt.contains(&("search".to_string(), "8888".to_string())), "{txt:?}");
     }
 
     #[test]
