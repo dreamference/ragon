@@ -1,6 +1,9 @@
 """Tests for the night shift's host probes: every request and command is a stand-in."""
 
-import fcntl
+try:  # POSIX only; the tests that lock a file are skipped on Windows (tests/conftest.py)
+    import fcntl
+except ImportError:
+    fcntl = None
 import io
 import json
 import subprocess

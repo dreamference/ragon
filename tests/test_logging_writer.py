@@ -1,6 +1,9 @@
 """The log level: one grammar (LOGGING §4.2) and one precedence (§4.3) in Python and in Rust."""
 
-import fcntl
+try:  # POSIX only; the tests that lock a file are skipped on Windows (tests/conftest.py)
+    import fcntl
+except ImportError:
+    fcntl = None
 import gzip
 import io
 import json

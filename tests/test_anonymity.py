@@ -19,7 +19,10 @@ Fixtures and examples use placeholders instead: `gx10-1a2b`, `node-b`, `spark-1`
 
 import ipaddress
 import os
-import pwd
+try:
+    import pwd
+except ImportError:  # Windows: the real home is the user profile
+    pwd = None
 import re
 import subprocess
 from collections.abc import Iterator
@@ -34,7 +37,7 @@ THIS_FILE: Final[str] = "tests/test_anonymity.py"
 
 # The real home, not the test's: conftest gives every test a HOME of its own.
 DENYLIST_PATH: Final[Path] = (
-    Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config/dreamference/anonymity-denylist.txt"
+    (Path(pwd.getpwuid(os.getuid()).pw_dir) if pwd else Path(os.path.expanduser("~"))) / ".config/dreamference/anonymity-denylist.txt"
 )
 
 # Subnets of the 192.168/16 LAN range the tree uses as examples.
