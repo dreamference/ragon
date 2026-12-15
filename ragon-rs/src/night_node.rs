@@ -574,7 +574,43 @@ pub fn run_once(places: &Places, ragon: &Path, host: &str) -> Vec<String> {
     night_run::run(&places.queue, &options).lines
 }
 
-const USAGE: &str = "Usage: ragon night node --host <model server URL> [--jobs-dir D] [--once]";
+// Only the installer creates this directory in the service-owned queue. Older installations
+// keep the service timer until their scheduled task has been registered.
+#[path = "night_timer.rs"]
+mod night_timer;
+
+const TIMER: &str = "scheduled-task";
+const PULSE: &str = "tick";
+
+fn scheduled_tick(places: &Places) -> std::io::Result<()> {
+    let (start, end, _) = window(places);
+    if inside(Local::now().time(), start, end) {
+        std::fs::write(places.queue.join(TIMER).join(PULSE), b"")?;
+    }
+    Ok(())
+}
+
+fn timer_due(places: &Places, now: DateTime<Local>) -> std::io::Result<bool> {
+    let timer = places.queue.join(TIMER);
+    if timer.try_exists()? {
+        let pulse = timer.join(PULSE);
+        let modified = match std::fs::metadata(&pulse) {
+            Ok(meta) => meta.modified()?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        std::fs::remove_file(pulse)?;
+        // A sleeping or stopped service must not replay yesterday's trigger. The next
+        // live tick will still start jobs if the machine resumed inside its window.
+        let age = std::time::SystemTime::from(now).duration_since(modified);
+        if !age.is_ok_and(|age| age <= Duration::from_secs(90)) {
+            return Ok(false);
+        }
+    }
+    Ok(due(places, now.time()))
+}
+
+const USAGE: &str = "Usage: ragon night node (--scheduled-tick | --install-timer | --remove-timer | --host <model server URL> [--once]) [--jobs-dir D]";
 
 /// `ragon night node`: the Windows node's service half, held by `ragon server run` beside the
 /// engine. Imports the job account's requests every few seconds, and works the queue inside the
@@ -583,19 +619,32 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut host = None;
     let mut jobs = None;
     let mut once = false;
+    let mut tick = false;
+    let mut configure = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--host" => host = rest.next().cloned(),
             "--jobs-dir" => jobs = rest.next().map(PathBuf::from),
             "--once" => once = true,
+            "--scheduled-tick" => tick = true,
+            "--install-timer" | "--remove-timer" => configure = Some(arg == "--install-timer"),
             _ => {
                 eprintln!("{USAGE}");
                 return 2;
             }
         }
     }
-    let Some(host) = host else {
+    let places = jobs.map_or_else(Places::node, |jobs| Places::for_jobs(&jobs));
+    if let Some(install) = configure {
+        if host.is_some() || once || tick { eprintln!("{USAGE}"); return 2; }
+        return night_timer::configure(&places.queue, &places.jobs, TIMER, install)
+            .map_or_else(|e| { eprintln!("night node: {e}"); 1 }, |()| 0);
+    }
+    if tick && host.is_none() && !once {
+        return scheduled_tick(&places).map_or_else(|e| { eprintln!("night node: {e}"); 1 }, |()| 0);
+    }
+    let Some(host) = host.filter(|_| !tick) else {
         eprintln!("{USAGE}");
         return 2;
     };
@@ -603,7 +652,6 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("night node: could not find this program's path");
         return 1;
     };
-    let places = jobs.map_or_else(Places::node, |jobs| Places::for_jobs(&jobs));
     let say = |line: &str| eprintln!("night node: {line}");
     let close_or_say = |all: bool| match close_private(&places.queue, all) {
         Ok(()) => true,
@@ -613,6 +661,13 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
     };
     let mut closed = close_or_say(true);
+    // Recovery, imports and the active run share one owner, including a manual --once.
+    let owner = OpenOptions::new().create(true).truncate(false).write(true).open(places.queue.join("worker.lock"));
+    let _owner = match owner.and_then(|file| { file.try_lock()?; Ok(file) }) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return 0,
+        Err(err) => { say(&format!("cannot lock the night worker: {err}")); return 1; }
+    };
     for line in recover(&places) {
         say(&line);
     }
@@ -641,7 +696,11 @@ pub fn run_cli(args: &[String]) -> i32 {
             next_prune = Instant::now() + Duration::from_secs(3600);
         }
         if running.is_none() && Instant::now() >= next_run {
-            if due(&places, Local::now().time()) {
+            let due = match timer_due(&places, Local::now()) {
+                Ok(due) => due,
+                Err(err) => { say(&format!("cannot read the Night Shift trigger: {err}")); false }
+            };
+            if due {
                 // Again before each run: a folder made since is closed, and one that could not be
                 // closed is tried again (an administrator may have fixed its owner meanwhile).
                 closed = close_or_say(!closed);
