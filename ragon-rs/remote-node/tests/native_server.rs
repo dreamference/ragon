@@ -3,16 +3,21 @@
 //! answers on loopback over TLS, reports that it needs its first setup and hands the node its
 //! token through `/api/setup` (spec §2 "The management token").
 //!
-//! It needs the server binary for this machine (`NETBIRD_SERVER_BIN`), `openssl` and `curl`, so it
-//! is ignored by default and fails, rather than passing, when run without them:
-//! `NETBIRD_SERVER_BIN=<scripts/build_netbird_server.sh output> cargo test -- --include-ignored`.
-//! On Windows the same proof is a box row.
+//! It runs as an air-gapped node would: in a network namespace with only loopback, so the server
+//! has no route out (a fresh start must not need one) and the first start's proof of confinement
+//! ([`ragon_remote_node::confine`]) holds. It needs the server binary for this machine
+//! (`NETBIRD_SERVER_BIN`), `openssl` and `curl`, so it is ignored by default and fails, rather than
+//! passing, when run without them or outside such a namespace:
+//! `NETBIRD_SERVER_BIN=<scripts/build_netbird_server.sh output> bwrap --unshare-net --dev-bind / / cargo test -- --include-ignored`
+//! (build first, outside the namespace: cargo cannot fetch inside it). On Windows the same proof
+//! is a box row.
 
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use ragon_remote_node::confine;
 use ragon_remote_node::control_plane::{render_config, server_command, ServerConfig};
 use ragon_remote_node::management::{self, Transport};
 use ragon_remote_node::paths::RemoteDirs;
@@ -96,6 +101,8 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
     let binary = PathBuf::from(std::env::var_os("NETBIRD_SERVER_BIN").expect("NETBIRD_SERVER_BIN names the server built by scripts/build_netbird_server.sh"));
     assert!(binary.is_file(), "{} is not a file", binary.display());
     assert!(have("openssl") && have("curl"), "openssl and curl are needed");
+    // Without it the first start may not hand out a token: anyone reaching the port would own it.
+    let confined = confine::prove(&binary).expect("run this test in a network namespace with only loopback (bwrap --unshare-net)");
     let home = std::env::temp_dir().join(format!("ragon-remote-node-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let dirs = RemoteDirs::unix(&home);
@@ -121,7 +128,7 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
     std::fs::write(dirs.server_config(), render_config(&config, &dirs).unwrap()).unwrap();
 
     let install = binary.parent().unwrap();
-    let mut command = server_command(install, &dirs, false, true);
+    let mut command = server_command(install, &dirs, false, Some(&confined));
     command.program = binary.clone();
     let log = std::fs::File::create(home.join("server.log")).unwrap();
     let child = Command::new(&command.program)
@@ -170,8 +177,8 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
 
     let mut api = Curl { cacert: &dirs.server_certificate(), port: config.listen_port, scratch: &home };
     assert_eq!(management::setup_required(&mut api), Some(true));
-    let first = management::first_setup(&mut api, "ragon-test", "Pw-for-the-test-1aA!").unwrap();
-    assert!(management::first_setup(&mut api, "ragon-test", "Pw-for-the-test-1aA!").is_err(), "a second /api/setup must be refused");
+    let first = management::first_setup(&mut api, &confined, "ragon-test", "Pw-for-the-test-1aA!").unwrap();
+    assert!(management::first_setup(&mut api, &confined, "ragon-test", "Pw-for-the-test-1aA!").is_err(), "a second /api/setup must be refused");
     assert_eq!(management::setup_required(&mut api), Some(false));
 
     // The node's year token replaces the one-day setup token.

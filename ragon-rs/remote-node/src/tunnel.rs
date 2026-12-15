@@ -28,6 +28,25 @@ pub fn ssh_program(windows: bool, system_root: Option<&Path>, path_ssh: Option<P
     path_ssh.unwrap_or_else(|| PathBuf::from("/usr/bin/ssh"))
 }
 
+/// What `ragon node remote tunnel` does at its start. The descriptor declares the tunnel
+/// `outbound` (it needs the internet to reach the box), so it follows that class's lifecycle
+/// (interfaces I1/I2): the supervisor gives it `RAGON_AIRGAPPED` and restarts it when the level
+/// changes. While the node is air-gapped it does not dial; it holds, healthy, with the reason, and
+/// the restart after the level drops starts the dial.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TunnelStart {
+    Dial(Vec<String>),
+    Hold(&'static str),
+}
+
+/// [`TunnelStart`] from `RAGON_AIRGAPPED` (`1` air-gapped, anything else or unset: not).
+pub fn tunnel_start(airgapped: Option<&str>, dirs: &RemoteDirs, dns_name: &str, windows: bool) -> TunnelStart {
+    if airgapped.map(str::trim) == Some("1") {
+        return TunnelStart::Hold("air-gapped: the tunnel to the box waits until the node may reach the internet");
+    }
+    TunnelStart::Dial(ssh_args(dirs, dns_name, windows))
+}
+
 /// The tunnel's arguments (after the program), as the Linux unit's `ExecStart`.
 pub fn ssh_args(dirs: &RemoteDirs, dns_name: &str, windows: bool) -> Vec<String> {
     let no_config = if windows { "none" } else { "/dev/null" };
@@ -59,6 +78,14 @@ pub fn ssh_args(dirs: &RemoteDirs, dns_name: &str, windows: bool) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_air_gapped_node_holds_its_tunnel_instead_of_dialling() {
+        let dirs = RemoteDirs::unix(Path::new("/home/n"));
+        assert!(matches!(tunnel_start(Some("1"), &dirs, "remote.example.org", false), TunnelStart::Hold(why) if why.starts_with("air-gapped")));
+        assert_eq!(tunnel_start(Some("0"), &dirs, "remote.example.org", false), TunnelStart::Dial(ssh_args(&dirs, "remote.example.org", false)));
+        assert!(matches!(tunnel_start(None, &dirs, "remote.example.org", true), TunnelStart::Dial(_)));
+    }
 
     #[test]
     fn linux_runs_the_units_exact_command() {

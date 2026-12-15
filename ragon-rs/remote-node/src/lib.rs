@@ -12,6 +12,8 @@
 //! owner never set it up (spec §0.6).
 //!
 //! - [`paths`]: where the remote state and the control plane's files live on each platform.
+//! - [`confine`]: the proof, required before the control plane's first start, that no other host
+//!   can reach it (a Windows Firewall block rule, or a loopback-only network namespace).
 //! - [`control_plane`]: NetBird's combined server (management, signal and private DNS) as a native
 //!   process on loopback (`netbird-server`): its configuration and its command line.
 //! - [`tunnel`]: the reverse tunnel to the box (`ssh -N -R`) as a native process
@@ -28,6 +30,7 @@
 //! Pure where it can be: the functions take the paths and names they need, so the tests run on
 //! every platform.
 
+pub mod confine;
 pub mod control_plane;
 pub mod management;
 pub mod paths;

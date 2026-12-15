@@ -24,6 +24,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::confine::Confined;
 use crate::paths::RemoteDirs;
 
 /// NetBird's version, the same as the Linux primary's image and the clients' archives
@@ -47,6 +48,12 @@ pub const OVERLAY_DOMAIN: &str = "netbird.selfhosted";
 /// which `remote setup` makes itself; the supervised server never has it, so a wiped store behind
 /// a live tunnel can never give the world an owner's token (remote_control_plane.py `run_command`).
 pub const SETUP_PAT_ENV: (&str, &str) = ("NB_SETUP_PAT_ENABLED", "true");
+/// Every start sets it. Without it a fresh data folder makes the server fetch its geolocation
+/// databases before it serves, and with no route out it exits (measured with the outbound
+/// blocked: `could not initialize geolocation service`); an air-gapped node must start. NetBird
+/// then skips the service (management/internals/server/modules.go `NB_DISABLE_GEOLOCATION`); its
+/// only use is the location of peers in posture checks, which the node does not use.
+pub const GEOLOCATION_OFF_ENV: (&str, &str) = ("NB_DISABLE_GEOLOCATION", "true");
 
 /// The server's program file name on this platform.
 pub fn program_name(windows: bool) -> &'static str {
@@ -164,14 +171,15 @@ pub struct Command {
 }
 
 /// The server's command line, the native `docker run` (remote_control_plane.py `run_command`).
-/// `setup_pat` is true only for the first start, which `remote setup` makes and stops itself; the
-/// supervised start (descriptor `netbird-server.json`) is the same command without it.
-pub fn server_command(install_dir: &Path, dirs: &RemoteDirs, windows: bool, setup_pat: bool) -> Command {
-    let env = if setup_pat {
-        vec![(SETUP_PAT_ENV.0.to_string(), SETUP_PAT_ENV.1.to_string())]
-    } else {
-        Vec::new()
-    };
+/// `first_start` is given only for the first start, which `remote setup` makes and stops itself:
+/// it needs proof that the server is confined to this host ([`crate::confine`]), because that
+/// start answers `/api/setup` to anyone who reaches it. The supervised start (descriptor
+/// `netbird-server.json`) is the same command without it.
+pub fn server_command(install_dir: &Path, dirs: &RemoteDirs, windows: bool, first_start: Option<&Confined>) -> Command {
+    let mut env = vec![(GEOLOCATION_OFF_ENV.0.to_string(), GEOLOCATION_OFF_ENV.1.to_string())];
+    if first_start.is_some() {
+        env.push((SETUP_PAT_ENV.0.to_string(), SETUP_PAT_ENV.1.to_string()));
+    }
     Command {
         program: install_dir.join(program_name(windows)),
         args: vec!["--config".to_string(), dirs.server_config().to_string_lossy().into_owned()],
@@ -243,13 +251,24 @@ mod tests {
     }
 
     #[test]
+    fn the_supervised_start_also_starts_without_a_route_out() {
+        let descriptor = ragon_supervisor::json::parse(include_str!("../sidecars/netbird-server.json")).unwrap();
+        let env = descriptor.get("env").unwrap();
+        assert_eq!(env.get(GEOLOCATION_OFF_ENV.0).and_then(|v| v.as_str()), Some(GEOLOCATION_OFF_ENV.1));
+        assert!(env.get(SETUP_PAT_ENV.0).is_none(), "the supervised start never hands out a setup token");
+    }
+
+    #[test]
     fn only_the_first_start_may_hand_out_a_setup_token() {
-        let first = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/home/n")), false, true);
-        assert_eq!(first.env, vec![("NB_SETUP_PAT_ENABLED".to_string(), "true".to_string())]);
+        let first = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/home/n")), false, Some(&Confined::for_test()));
+        assert_eq!(
+            first.env,
+            vec![("NB_DISABLE_GEOLOCATION".to_string(), "true".to_string()), ("NB_SETUP_PAT_ENABLED".to_string(), "true".to_string())]
+        );
         assert_eq!(first.program, PathBuf::from("/opt/ragon/netbird-server"));
         assert_eq!(first.args, vec!["--config", "/home/n/.config/dreamference/remote/server/config.yaml"]);
-        let later = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/home/n")), false, false);
-        assert!(later.env.is_empty());
+        let later = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/home/n")), false, None);
+        assert_eq!(later.env, vec![("NB_DISABLE_GEOLOCATION".to_string(), "true".to_string())]);
         assert_eq!(later.args, first.args);
     }
 

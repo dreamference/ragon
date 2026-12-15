@@ -9,6 +9,8 @@
 
 use ragon_supervisor::json::{self, Value};
 
+use crate::confine::Confined;
+
 /// The node's token lasts a year; `remote setup` renews it when run again.
 pub const TOKEN_DAYS: u64 = 365;
 /// The name `/api/setup` gives the one-day token it hands out.
@@ -29,16 +31,34 @@ pub trait Transport {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused(pub String);
 
-fn refused(what: &str, status: u16, body: &str) -> Refused {
-    let short: String = body.chars().take(300).collect();
-    Refused(format!("The control plane refused {what} ({status}): {short}"))
+/// What went wrong, without the answer itself: an answer to a setup, token or key request can
+/// carry the credential even when it is incomplete, so only NetBird's own error message is shown,
+/// and only when the answer is an error object holding nothing but `message` and `code`.
+fn refused(what: &str, status: u16, answer: Option<&Value>) -> Refused {
+    if status == 0 {
+        return Refused(format!("The control plane did not answer {what}"));
+    }
+    match answer.and_then(error_message) {
+        Some(message) => Refused(format!("The control plane refused {what} ({status}): {message}")),
+        None => Refused(format!("The control plane refused {what} ({status})")),
+    }
 }
 
-fn call(transport: &mut impl Transport, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> (u16, Option<Value>, String) {
+fn error_message(answer: &Value) -> Option<String> {
+    let Value::Object(fields) = answer else { return None };
+    if fields.iter().any(|(key, _)| key != "message" && key != "code") {
+        return None;
+    }
+    let message: String = text(answer, "message")?.chars().filter(|c| !c.is_control()).take(160).collect();
+    // NetBird's tokens start `nbp_`; an error never needs to name one.
+    (!message.contains("nbp_")).then_some(message)
+}
+
+fn call(transport: &mut impl Transport, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> (u16, Option<Value>) {
     let text = body.map(Value::to_json);
     let (status, raw) = transport.request(method, path, text.as_deref(), token);
     let parsed = if raw.trim().is_empty() { Some(Value::Object(Vec::new())) } else { json::parse(&raw).ok() };
-    (status, parsed, raw)
+    (status, parsed)
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -49,7 +69,7 @@ fn text(value: &Value, key: &str) -> Option<String> {
 /// once it is set up, None when it did not answer (the caller waits and asks again).
 pub fn setup_required(transport: &mut impl Transport) -> Option<bool> {
     match call(transport, "GET", "/api/instance", None, None) {
-        (200, Some(body), _) if matches!(body, Value::Object(_)) => Some(body.get("setup_required").is_some_and(Value::truthy)),
+        (200, Some(body)) if matches!(body, Value::Object(_)) => Some(body.get("setup_required").is_some_and(Value::truthy)),
         _ => None,
     }
 }
@@ -63,8 +83,9 @@ pub struct FirstSetup {
 
 /// `POST /api/setup`: makes the instance's owner, once (the server refuses a second one). The
 /// password is random, used by nobody, and kept by the caller beside the token (`owner-password`)
-/// as the way back should the token ever be lost.
-pub fn first_setup(transport: &mut impl Transport, node_peer_name: &str, password: &str) -> Result<FirstSetup, Refused> {
+/// as the way back should the token ever be lost. `_confined` is the proof the first start needed:
+/// whoever reaches the server first becomes its owner.
+pub fn first_setup(transport: &mut impl Transport, _confined: &Confined, node_peer_name: &str, password: &str) -> Result<FirstSetup, Refused> {
     let body = Value::Object(vec![
         ("email".into(), Value::str(format!("owner@{node_peer_name}.invalid"))),
         ("password".into(), Value::str(password)),
@@ -72,16 +93,16 @@ pub fn first_setup(transport: &mut impl Transport, node_peer_name: &str, passwor
         ("create_pat".into(), Value::Bool(true)),
         ("pat_expire_in".into(), Value::num(1)),
     ]);
-    let (status, parsed, raw) = call(transport, "POST", "/api/setup", Some(&body), None);
+    let (status, parsed) = call(transport, "POST", "/api/setup", Some(&body), None);
     match (status, parsed.as_ref().and_then(|b| text(b, "personal_access_token")), parsed.as_ref().and_then(|b| text(b, "user_id"))) {
         (200, Some(token), Some(user_id)) => Ok(FirstSetup { token, user_id }),
-        _ => Err(refused("its first setup", status, &raw)),
+        _ => Err(refused("its first setup", status, parsed.as_ref())),
     }
 }
 
 /// The owner's user id, for a token whose user is not known (a renewal from a stored token).
 pub fn owner_id(transport: &mut impl Transport, token: &str) -> Result<String, Refused> {
-    let (status, parsed, raw) = call(transport, "GET", "/api/users", None, Some(token));
+    let (status, parsed) = call(transport, "GET", "/api/users", None, Some(token));
     let owner = parsed
         .as_ref()
         .and_then(Value::as_array)
@@ -89,7 +110,7 @@ pub fn owner_id(transport: &mut impl Transport, token: &str) -> Result<String, R
         .and_then(|u| text(u, "id"));
     match (status, owner) {
         (200, Some(id)) => Ok(id),
-        _ => Err(refused("the list of users", status, &raw)),
+        _ => Err(refused("the list of users", status, parsed.as_ref())),
     }
 }
 
@@ -101,12 +122,13 @@ pub fn renew_token(transport: &mut impl Transport, token: &str, user_id: &str, t
         ("name".into(), Value::str(format!("{NODE_TOKEN_PREFIX}{today}"))),
         ("expires_in".into(), Value::num(TOKEN_DAYS as f64)),
     ]);
-    let (status, parsed, raw) = call(transport, "POST", &format!("/api/users/{user_id}/tokens"), Some(&body), Some(token));
-    let Some(parsed) = parsed.filter(|_| status == 200) else {
-        return Err(refused("a management token", status, &raw));
+    let (status, parsed) = call(transport, "POST", &format!("/api/users/{user_id}/tokens"), Some(&body), Some(token));
+    let parsed = match parsed {
+        Some(parsed) if status == 200 => parsed,
+        other => return Err(refused("a management token", status, other.as_ref())),
     };
     let Some(plain) = text(&parsed, "plain_token") else {
-        return Err(refused("a management token", status, &raw));
+        return Err(refused("a management token", status, None));
     };
     let keep = parsed.get("personal_access_token").and_then(|p| text(p, "id"));
     if let Some(keep) = keep {
@@ -117,7 +139,7 @@ pub fn renew_token(transport: &mut impl Transport, token: &str, user_id: &str, t
 
 /// Deletes the node's tokens other than `keep`, and the setup token. Tokens of anyone else stay.
 pub fn prune_tokens(transport: &mut impl Transport, token: &str, user_id: &str, keep: &str) {
-    let (status, parsed, _) = call(transport, "GET", &format!("/api/users/{user_id}/tokens"), None, Some(token));
+    let (status, parsed) = call(transport, "GET", &format!("/api/users/{user_id}/tokens"), None, Some(token));
     let Some(list) = parsed.as_ref().and_then(Value::as_array).filter(|_| status == 200) else {
         return;
     };
@@ -149,10 +171,10 @@ pub fn setup_key(transport: &mut impl Transport, token: &str, name: &str, minute
         ("usage_limit".into(), Value::num(1)),
         ("ephemeral".into(), Value::Bool(ephemeral)),
     ]);
-    let (status, parsed, raw) = call(transport, "POST", "/api/setup-keys", Some(&body), Some(token));
+    let (status, parsed) = call(transport, "POST", "/api/setup-keys", Some(&body), Some(token));
     match (status, parsed.as_ref().and_then(|b| text(b, "key"))) {
         (200, Some(key)) => Ok(key),
-        _ => Err(refused("a setup key", status, &raw)),
+        _ => Err(refused("a setup key", status, parsed.as_ref())),
     }
 }
 
@@ -170,7 +192,7 @@ pub struct Peer {
 
 /// `GET /api/peers`: every peer, or None when management did not answer.
 pub fn peers(transport: &mut impl Transport, token: &str) -> Option<Vec<Peer>> {
-    let (status, parsed, _) = call(transport, "GET", "/api/peers", None, Some(token));
+    let (status, parsed) = call(transport, "GET", "/api/peers", None, Some(token));
     let list = parsed.as_ref().and_then(Value::as_array).filter(|_| status == 200)?;
     Some(
         list.iter()
@@ -249,6 +271,30 @@ mod tests {
     }
 
     #[test]
+    fn an_error_never_repeats_an_answer_that_carries_a_credential() {
+        let confined = Confined::for_test();
+        // A setup answer with the token and no user id: refused, and the token is not in it.
+        let partial = first_setup(&mut Script::new(&[(200, r#"{"personal_access_token":"nbp_SECRET"}"#)]), &confined, "ragon-abc", "pw").unwrap_err();
+        assert!(!partial.0.contains("nbp_SECRET"), "{}", partial.0);
+        assert_eq!(partial.0, "The control plane refused its first setup (200)");
+        // An error object carrying anything besides message and code is not shown either.
+        let mixed = first_setup(&mut Script::new(&[(500, r#"{"message":"x","personal_access_token":"nbp_SECRET"}"#)]), &confined, "ragon-abc", "pw").unwrap_err();
+        assert!(!mixed.0.contains("SECRET") && !mixed.0.contains(": x"), "{}", mixed.0);
+        let key = setup_key(&mut Script::new(&[(201, r#"{"key":"ABCD-SECRET","id":"k1"}"#)]), "nbp_t", "laptop", 10, false).unwrap_err();
+        assert!(!key.0.contains("SECRET"), "{}", key.0);
+        let token = renew_token(&mut Script::new(&[(200, r#"{"plain_token":"","personal_access_token":{"id":"nbp_SECRET"}}"#)]), "nbp_t", "u1", "20261215").unwrap_err();
+        assert!(!token.0.contains("SECRET"), "{}", token.0);
+        let raw = first_setup(&mut Script::new(&[(502, "upstream said nbp_SECRET")]), &confined, "ragon-abc", "pw").unwrap_err();
+        assert!(!raw.0.contains("SECRET"), "{}", raw.0);
+        // NetBird's own error message is kept, one line, short.
+        let error = first_setup(&mut Script::new(&[(412, r#"{"message":"setup already completed\nagain","code":412}"#)]), &confined, "ragon-abc", "pw").unwrap_err();
+        assert_eq!(error.0, "The control plane refused its first setup (412): setup already completedagain");
+        let leaked = first_setup(&mut Script::new(&[(400, r#"{"message":"bad token nbp_SECRET"}"#)]), &confined, "ragon-abc", "pw").unwrap_err();
+        assert!(!leaked.0.contains("SECRET"), "{}", leaked.0);
+        assert_eq!(first_setup(&mut Script::new(&[]), &confined, "ragon-abc", "pw").unwrap_err().0, "The control plane did not answer its first setup");
+    }
+
+    #[test]
     fn the_instance_says_whether_it_needs_its_first_setup() {
         assert_eq!(setup_required(&mut Script::new(&[(200, r#"{"setup_required":true}"#)])), Some(true));
         assert_eq!(setup_required(&mut Script::new(&[(200, r#"{"setup_required":false}"#)])), Some(false));
@@ -259,7 +305,7 @@ mod tests {
     #[test]
     fn the_first_setup_asks_for_a_one_day_token_for_the_nodes_owner() {
         let mut t = Script::new(&[(200, r#"{"user_id":"u1","personal_access_token":"nbp_day"}"#)]);
-        let first = first_setup(&mut t, "ragon-abc", "pw").unwrap();
+        let first = first_setup(&mut t, &Confined::for_test(), "ragon-abc", "pw").unwrap();
         assert_eq!(first, FirstSetup { token: "nbp_day".into(), user_id: "u1".into() });
         let (method, path, body, token) = &t.seen[0];
         assert_eq!((method.as_str(), path.as_str(), token), ("POST", "/api/setup", &None));
@@ -267,7 +313,7 @@ mod tests {
         assert_eq!(body.get("email").and_then(Value::as_str), Some("owner@ragon-abc.invalid"));
         assert_eq!(body.get("pat_expire_in").and_then(Value::as_u64), Some(1));
         assert_eq!(body.get("create_pat"), Some(&Value::Bool(true)));
-        assert!(first_setup(&mut Script::new(&[(412, r#"{"message":"setup already completed"}"#)]), "ragon-abc", "pw").is_err());
+        assert!(first_setup(&mut Script::new(&[(412, r#"{"message":"setup already completed"}"#)]), &Confined::for_test(), "ragon-abc", "pw").is_err());
     }
 
     #[test]

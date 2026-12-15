@@ -2,14 +2,19 @@
 //!
 //! A loopback HTTP listener with two routes: `GET /healthz` answers 200 while the watcher runs (the
 //! supervisor's health check: a stopped NetBird client is reported in the detail, not by
-//! restarting the watcher), and `GET /status` answers [`crate::peer::status_body`], asking the
-//! client at most once every [`CACHE`].
+//! restarting the watcher), and `GET /status` answers [`crate::peer::status_body`] at once.
+//!
+//! The client is asked by a thread of its own, once every [`CACHE`], and `/status` serves its
+//! latest answer: the supervisor asks with a one-second deadline (interfaces I2), and the client's
+//! CLI may take up to [`CLIENT_TIMEOUT`]. Its output is read while it runs, so an answer larger
+//! than the pipe's buffer cannot stall it.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use crate::peer::{Observed, parse_status};
 
@@ -18,6 +23,8 @@ pub const CACHE: Duration = Duration::from_secs(5);
 /// How long the client's CLI may take.
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_LIMIT: usize = 8 * 1024;
+/// The most of the client's output that is kept (its status of a large overlay is well under it).
+const OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// NetBird's client CLI: where `ragon remote join` installs it (ragon-rs/src/remote_join.rs
 /// `windows_client_path`, `/usr/local/bin/netbird`), else on PATH.
@@ -42,23 +49,28 @@ pub fn ask_client(client: &Path) -> Observed {
         Ok(child) => child,
         Err(error) => return Observed::NoClient(format!("{} cannot be run ({error})", client.display())),
     };
-    let deadline = Instant::now() + CLIENT_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Observed::NoClient(format!("no answer in {} s", CLIENT_TIMEOUT.as_secs()));
-            }
+    // Drained by a thread while the child runs; the answer arrives when the output ends.
+    let (sent, received) = mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let mut limited = stdout.take(OUTPUT_LIMIT);
+            let _ = limited.read_to_end(&mut out);
+            // The rest is read and dropped, so the child never blocks on a full pipe.
+            let _ = std::io::copy(&mut limited.into_inner(), &mut std::io::sink());
+            let _ = sent.send(out);
+        });
+    }
+    let out = match received.recv_timeout(CLIENT_TIMEOUT) {
+        Ok(out) => out,
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Observed::NoClient(format!("no answer in {} s", CLIENT_TIMEOUT.as_secs()));
         }
-    }
-    let mut out = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut out);
-    }
-    match parse_status(&out) {
+    };
+    let _ = child.wait();
+    match parse_status(&String::from_utf8_lossy(&out)) {
         Ok(state) => Observed::Status(state),
         Err(_) => Observed::NoClient("its service does not answer".to_string()),
     }
@@ -107,23 +119,23 @@ pub fn answer(stream: &mut TcpStream, status: &mut impl FnMut() -> String) {
     }
 }
 
-/// The watcher: binds `listen` (loopback only) and serves until the process is stopped.
-pub fn serve(listen: SocketAddr, mut observe: impl FnMut() -> Observed) -> Result<(), String> {
+/// The watcher: binds `listen` (loopback only) and serves until the process is stopped. `observe`
+/// runs on its own thread, once every [`CACHE`]; until its first answer `/status` says so.
+pub fn serve(listen: SocketAddr, mut observe: impl FnMut() -> Observed + Send + 'static) -> Result<(), String> {
     if !listen.ip().is_loopback() {
         return Err(format!("the watcher listens on loopback only, not {listen}"));
     }
     let listener = TcpListener::bind(listen).map_err(|error| format!("cannot listen on {listen}: {error}"))?;
-    let mut cached: Option<(Instant, String)> = None;
-    let mut status = || {
-        if let Some((at, body)) = &cached {
-            if at.elapsed() < CACHE {
-                return body.clone();
-            }
+    let latest = Arc::new(Mutex::new(crate::peer::status_body(&Observed::NoClient("not asked yet".to_string()))));
+    let writer = latest.clone();
+    std::thread::spawn(move || {
+        loop {
+            let body = crate::peer::status_body(&observe());
+            *writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = body;
+            std::thread::sleep(CACHE);
         }
-        let body = crate::peer::status_body(&observe());
-        cached = Some((Instant::now(), body.clone()));
-        body
-    };
+    });
+    let mut status = || latest.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     for stream in listener.incoming() {
         if let Ok(mut stream) = stream {
             answer(&mut stream, &mut status);
@@ -175,13 +187,36 @@ mod tests {
             })
         });
         assert!(get(addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n").starts_with("HTTP/1.1 200 OK"));
-        let first = get(addr, "GET /status HTTP/1.1\r\nHost: x\r\n\r\n");
+        let first = wait_for(addr, "1 of 2 peers connected");
         assert!(first.starts_with("HTTP/1.1 200 OK"), "{first}");
         assert!(first.contains("ragon-abc.netbird.selfhosted (100.92.0.9), 1 of 2 peers connected"), "{first}");
         let _ = get(addr, "GET /status HTTP/1.1\r\n\r\n");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(get(addr, "GET /other HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404"));
         assert!(get(addr, "POST /status HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 405"));
+    }
+
+    fn wait_for(addr: SocketAddr, text: &str) -> String {
+        for _ in 0..200 {
+            let answer = get(addr, "GET /status HTTP/1.1\r\n\r\n");
+            if answer.contains(text) {
+                return answer;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("/status never said {text:?}");
+    }
+
+    #[test]
+    fn status_answers_within_the_supervisors_second_while_the_client_is_slow() {
+        let addr = start(|| {
+            std::thread::sleep(Duration::from_secs(3));
+            Observed::NoClient("slow".into())
+        });
+        let asked = std::time::Instant::now();
+        let answer = get(addr, "GET /status HTTP/1.1\r\n\r\n");
+        assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+        assert!(answer.contains("not asked yet"), "{answer}");
     }
 
     #[test]
@@ -206,6 +241,24 @@ mod tests {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let observed = ask_client(&fake);
         assert!(matches!(&observed, Observed::Status(state) if state.up() && state.ip == "100.92.0.9"), "{observed:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_larger_than_the_pipe_is_read_in_full() {
+        let dir = std::env::temp_dir().join(format!("ragon-remote-watch-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("netbird");
+        // 512 KiB of padding before the fields: a pipe holds 64 KiB, so a reader that waits for
+        // the exit first never sees the end.
+        std::fs::write(&fake, "#!/bin/sh\nprintf '{\"pad\":\"'\nhead -c 524288 /dev/zero | tr '\\0' a\nprintf '\",\"netbirdIp\":\"100.92.0.9/16\",\"fqdn\":\"ragon-n.netbird.selfhosted\",\"management\":{\"connected\":true},\"signal\":{\"connected\":true},\"peers\":{\"total\":0,\"connected\":0}}'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let asked = std::time::Instant::now();
+        let observed = ask_client(&fake);
+        assert!(matches!(&observed, Observed::Status(state) if state.up()), "{observed:?}");
+        assert!(asked.elapsed() < CLIENT_TIMEOUT, "{:?}", asked.elapsed());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

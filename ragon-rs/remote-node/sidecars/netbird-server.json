@@ -4,7 +4,7 @@
   "label": "Remote access control plane",
   "program": "netbird-server.exe",
   "args": ["--config", "{data}/config.yaml"],
-  "env": {},
+  "env": {"NB_DISABLE_GEOLOCATION": "true"},
   "ports": [{"name": "control", "port": 33073, "bind": "loopback"}],
   "health": {"kind": "tcp", "port": "control"},
   "start_timeout_s": 120,
