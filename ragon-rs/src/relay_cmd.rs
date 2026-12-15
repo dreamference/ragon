@@ -153,8 +153,7 @@ pub async fn execute(request: &Request, base: &str, bearer: &str) -> Result<Vec<
             Ok(vec![format!("Paired {}.", clean(name))])
         }
         Request::List => host_lines(&document).ok_or_else(odd),
-        Request::Revoke(_) => {
-            let Request::Revoke(asked) = request else { return Err(odd()) };
+        Request::Revoke(asked) => {
             let id = document.get("revoked").and_then(Value::as_str).ok_or_else(odd)?;
             if id != asked {
                 return Err(odd());
