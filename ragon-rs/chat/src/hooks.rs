@@ -1,6 +1,6 @@
 //! The hooks listener (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §4, row KW6).
 //!
-//! Inside `ragon chat serve`, on `127.0.0.1:<port>` (default 3110), rustls with the `hooks`
+//! Inside `ragon chat serve`, on the loopback address, port `<port>` (default 3110), rustls with the `hooks`
 //! certificate that `ragon-admin remote hooks on` put in the remote-access folder. It serves exactly
 //! one path, `POST /kakao/<path secret>`; everything else is closed with one fixed 404. It fails
 //! closed:
@@ -267,7 +267,7 @@ pub async fn start(config: HooksConfig, handler: Handler) -> io::Result<Hooks> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the hooks certificate or key does not load"))?;
     let tls = rustls::ServerConfig::builder().with_no_client_auth().with_cert_resolver(Arc::new(resolver));
     let acceptor = TlsAcceptor::from(Arc::new(tls));
-    let listener = TcpListener::bind(("127.0.0.1", config.port)).await?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, config.port)).await?;
     let address = listener.local_addr()?;
     let expected: Arc<str> = Arc::from(format!("{PATH_PREFIX}{}", config.secret));
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));

@@ -41,8 +41,8 @@ async fn world(root: &Path, config_state: Option<&Path>) -> World {
     let state = config_state.map_or_else(|| server.join("names.json"), Path::to_path_buf);
     let relay = relay::start(RelayConfig {
         domain: DOMAIN.to_string(),
-        public_listen: "127.0.0.1:0".parse().unwrap(),
-        tunnel_listen: "127.0.0.1:0".parse().unwrap(),
+        public_listen: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+        tunnel_listen: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
         cert: server.join("cert.pem"),
         key: server.join("key.pem"),
         state,

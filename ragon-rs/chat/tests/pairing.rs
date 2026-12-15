@@ -30,7 +30,7 @@ async fn redeem(State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<V
     if body["code"] == "ABC234" {
         (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-fresh" })))
     } else {
-        (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": { "message": "wrong", "type": "invalid_request_error", "param": null, "code": "invalid_code" } })))
     }
 }
 
@@ -238,7 +238,7 @@ async fn flaky_setup(tag: &str, status: StatusCode) -> (PathBuf, PathBuf, Arc<Mu
             if status == StatusCode::OK {
                 (status, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-fresh" })))
             } else {
-                (status, Json(json!({ "error": "service_unavailable" })))
+                (status, Json(json!({ "error": { "message": "no", "type": "invalid_request_error", "param": null, "code": "invalid_api_key" } })))
             }
         }))
         .with_state(state.clone());

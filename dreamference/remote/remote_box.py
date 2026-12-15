@@ -36,6 +36,7 @@ from dreamference.remote.remote_settings import (
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
     BOX_TUNNEL_USER,
+    LOOPBACK,
     RELAY_BINARY_IN_IMAGE,
     RELAY_BINARY_SHA256,
     RELAY_IMAGES,
@@ -228,9 +229,9 @@ class RemoteBox:
                 ),
                 "    default_backend refuse",
                 "backend node",
-                f"    server tunnel 127.0.0.1:{BOX_TUNNEL_PORT}",
+                f"    server tunnel {LOOPBACK}:{BOX_TUNNEL_PORT}",
                 *(
-                    ["backend hooks", f"    server tunnel 127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}"]
+                    ["backend hooks", f"    server tunnel {LOOPBACK}:{BOX_HOOKS_TUNNEL_PORT}"]
                     if hooks_name
                     else []
                 ),

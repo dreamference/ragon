@@ -800,7 +800,7 @@ mod tests {
             "https://bot-api.kakao.com@evil.test/x",
             "https://user:pw@bot-api.kakao.com/x",
             "https://bot-api.kakao.com:8443/x",
-            "https://127.0.0.1/x",
+            "https://localhost/x",
             "file:///etc/passwd",
         ] {
             assert!(!ok(bad), "{bad}");

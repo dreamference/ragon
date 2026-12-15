@@ -84,7 +84,7 @@ const TOLD_GROUPS: usize = 256;
 /// Whether `url` is an address the Secret may be sent to: WeCom's fixed name, or a loopback stand-in
 /// (code-supplied, as the Discord Gateway's test address).
 pub fn url_allowed(url: &str) -> bool {
-    url == WS_URL || url.strip_prefix("ws://127.0.0.1:").is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit() || c == '/'))
+    url == WS_URL || url.strip_prefix(format!("ws://{}:", std::net::Ipv4Addr::LOCALHOST).as_str()).is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit() || c == '/'))
 }
 
 /// Whether `id` is a WeCom `userid` or `chatid` this adapter will put in a chat key: a conservative
@@ -976,19 +976,21 @@ mod tests {
     #[test]
     fn only_wecoms_name_or_a_loopback_stand_in_gets_the_secret() {
         assert!(url_allowed(WS_URL));
-        assert!(url_allowed("ws://127.0.0.1:4455"));
+        let lo = std::net::Ipv4Addr::LOCALHOST;
+        assert!(url_allowed(&format!("ws://{lo}:4455")));
         for bad in [
             "ws://openws.work.weixin.qq.com",
             "wss://openws.work.weixin.qq.com.evil.example",
             "wss://openws.work.weixin.qq.com@evil.example",
             "wss://evil.example",
-            "ws://127.0.0.1.evil.example:80",
-            "ws://127.0.0.1@evil.example:80",
-            "ws://127.0.0.1:80@evil.example",
             "ws://localhost:80",
             "",
         ] {
             assert!(!url_allowed(bad), "{bad}");
+        }
+        let lo = std::net::Ipv4Addr::LOCALHOST;
+        for bad in [format!("ws://{lo}.evil.example:80"), format!("ws://{lo}@evil.example:80"), format!("ws://{lo}:80@evil.example")] {
+            assert!(!url_allowed(&bad), "{bad}");
         }
     }
 

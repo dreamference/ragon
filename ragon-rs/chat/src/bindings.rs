@@ -389,7 +389,7 @@ impl Primary {
     /// answers the user's name and the binding's key (shown once).
     ///
     /// # Errors
-    /// [`Refused::Invalid`] for a code the primary refuses (`invalid_code`), [`Refused::Rejected`] for any
+    /// [`Refused::Invalid`] for a code the primary refuses (`error.code` is `invalid_code`, the accounts endpoint's error envelope), [`Refused::Rejected`] for any
     /// other 4xx, [`Refused::Unreachable`] otherwise.
     pub async fn redeem(&self, code: &str, kind: &str, identity: &str) -> Result<Redeemed, Refused> {
         if self.service_key.is_empty() {
@@ -423,7 +423,7 @@ impl Primary {
                 _ => Err(Refused::Unreachable),
             };
         }
-        if status == reqwest::StatusCode::BAD_REQUEST && value.get("error").and_then(Value::as_str) == Some("invalid_code") {
+        if status == reqwest::StatusCode::BAD_REQUEST && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_code") {
             Err(Refused::Invalid)
         } else if status.is_client_error() {
             Err(Refused::Rejected)

@@ -133,7 +133,7 @@ async fn connection(stand: Stand, mut socket: WebSocket) {
 
 async fn serve(stand: &Stand) -> String {
     let app = Router::new().route("/", get(upgrade)).with_state(stand.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -209,11 +209,30 @@ impl Rig {
 }
 
 async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Rig {
+    rig_core(tag, airgapped, timing, cfg, false, None).await
+}
+
+/// A rig whose chat folder sits in a home with a service key and a primary at `gate`, so the handler's
+/// own pairing path (`<home>/.ragon/chat`, `home_of`) reaches a stand-in accounts service.
+async fn rig_with_primary(tag: &str, gate: &str) -> Rig {
+    rig_core(tag, false, fast(), config(), true, Some(gate)).await
+}
+
+async fn rig_core(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, accounts: bool, primary: Option<&str>) -> Rig {
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
     let root = scratch(tag);
-    let dir = root.path().to_path_buf();
+    let dir = match primary {
+        None => root.path().to_path_buf(),
+        Some(gate) => {
+            let dir = root.path().join(".ragon/chat");
+            std::fs::create_dir_all(root.path().join(".config/dreamference")).unwrap();
+            std::fs::write(root.path().join(".config/dreamference/service-key"), "test-key").unwrap();
+            ragon_chat::bindings::write_primary(&dir, gate, "node", None).unwrap();
+            dir
+        }
+    };
     cfg.save(&dir).unwrap();
     let (agent, mut commands) = AgentHandle::channel();
     let agent_log = Arc::new(Mutex::new(Vec::new()));
@@ -251,7 +270,7 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
     let (hub_in, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, timing);
+    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, accounts, None, timing);
     let rig = Rig { _root: root, stand, dir, events, out: out_tx, agent_log, responses };
     until("the subscription", || rig.stand.subscriptions() == 1).await;
     rig
@@ -346,7 +365,7 @@ async fn an_address_outside_wecoms_name_gets_no_connection_and_no_secret() {
     let cfg = config();
     cfg.save(&dir).unwrap();
     // A listener that records any connection attempt.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let touched = Arc::new(Mutex::new(false));
     let flag = touched.clone();
@@ -355,7 +374,7 @@ async fn an_address_outside_wecoms_name_gets_no_connection_and_no_secret() {
             *flag.lock().unwrap() = true;
         }
     });
-    for url in [format!("ws://localhost:{port}"), format!("ws://127.0.0.1@evil.example:{port}"), format!("wss://127.0.0.1:{port}")] {
+    for url in [format!("ws://localhost:{port}"), format!("ws://{}@evil.example:{port}", std::net::Ipv4Addr::LOCALHOST), format!("wss://{}:{port}", std::net::Ipv4Addr::LOCALHOST)] {
         let (hub_in, _inbound_rx) = mpsc::unbounded_channel();
         let (_out_tx, out_rx) = mpsc::unbounded_channel();
         wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, fast());
@@ -840,4 +859,59 @@ async fn oversized_chunked_pairing_reply_cannot_write_a_binding() {
     write_primary(&dir, &endpoint, "node", None).unwrap();
     assert!(pair(&dir, home.path(), "wecom", "ABC234", "member", "wecom:member").await.is_err());
     assert!(!dir.join("bindings.json").exists());
+}
+
+/// A stand-in accounts service answering the pairing redemption with the status the test sets, in the
+/// accounts endpoint's real error envelope (`error.code`). Returns its gate URL and the status cell.
+async fn accounts_service(initial: u16) -> (String, Arc<std::sync::atomic::AtomicU16>) {
+    use axum::{Router, extract::State, http::StatusCode, routing::post};
+    use std::sync::atomic::{AtomicU16, Ordering};
+    let status = Arc::new(AtomicU16::new(initial));
+    let app = Router::new()
+        .route("/ragon/v1/bindings/redeem", post(|State(status): State<Arc<AtomicU16>>| async move {
+            let code = status.load(Ordering::SeqCst);
+            let body = match code {
+                200 => json!({ "id": "b1", "username": "member", "key": "sk-ragon-bound" }),
+                400 => json!({ "error": { "message": "That code is not valid.", "type": "invalid_request_error", "param": null, "code": "invalid_code" } }),
+                _ => json!({ "error": { "message": "no", "type": "invalid_request_error", "param": null, "code": "invalid_api_key" } }),
+            };
+            (StatusCode::from_u16(code).unwrap(), axum::Json(body))
+        }))
+        .with_state(status.clone());
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let gate = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    (gate, status)
+}
+
+#[tokio::test]
+async fn an_accounts_service_failure_never_costs_a_member_or_the_bridge_a_pairing_attempt() {
+    use std::sync::atomic::Ordering;
+    for (outage, tag) in [(401u16, "svc-rejected"), (503, "svc-down")] {
+        let (gate, status) = accounts_service(outage).await;
+        let rig = rig_with_primary(tag, &gate).await;
+        // Far more tries than either budget (10 a member, 50 for the bridge): none may be charged.
+        for n in 0..60 {
+            rig.deliver(callback(&format!("req-{n}"), &format!("m{n}"), STRANGER, None, "ABC234"));
+        }
+        settle().await;
+        status.store(200, Ordering::SeqCst);
+        rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "ABC234"));
+        until("the pairing after the outage", || ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).is_some()).await;
+    }
+}
+
+#[tokio::test]
+async fn real_invalid_code_answers_still_exhaust_a_members_budget() {
+    use std::sync::atomic::Ordering;
+    let (gate, status) = accounts_service(400).await;
+    let rig = rig_with_primary("svc-invalid", &gate).await;
+    for n in 0..12 {
+        rig.deliver(callback(&format!("req-{n}"), &format!("m{n}"), STRANGER, None, "ZZZ999"));
+    }
+    settle().await;
+    status.store(200, Ordering::SeqCst);
+    rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "ABC234"));
+    settle().await;
+    assert!(ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).is_none(), "ten wrong codes lock this member out");
 }

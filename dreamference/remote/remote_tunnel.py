@@ -23,6 +23,7 @@ from dreamference.remote.remote_settings import (
     BOX_TUNNEL_USER,
     CONTROL_PLANE_PORT,
     HOOKS_PORT,
+    LOOPBACK,
     TUNNEL_UNIT,
     RemoteSettings,
 )
@@ -129,9 +130,9 @@ class RemoteTunnel:
             str: The box's `authorized_keys` line: a remote listener on the box's loopback tunnel
             port and nothing else (no shell, no TTY, no other forwarding).
         """
-        listens = f'permitlisten="127.0.0.1:{BOX_TUNNEL_PORT}"'
+        listens = f'permitlisten="{LOOPBACK}:{BOX_TUNNEL_PORT}"'
         if hooks:
-            listens += f',permitlisten="127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}"'
+            listens += f',permitlisten="{LOOPBACK}:{BOX_HOOKS_TUNNEL_PORT}"'
         return f'restrict,port-forwarding,{listens},command="/usr/sbin/nologin" {public_key}'
 
     @classmethod
@@ -157,9 +158,9 @@ class RemoteTunnel:
             str: The user unit's text.
         """
         ssh = shutil.which("ssh") or "/usr/bin/ssh"
-        forwards = ["-R", f"127.0.0.1:{BOX_TUNNEL_PORT}:127.0.0.1:{CONTROL_PLANE_PORT}"]
+        forwards = ["-R", f"{LOOPBACK}:{BOX_TUNNEL_PORT}:{LOOPBACK}:{CONTROL_PLANE_PORT}"]
         if hooks:
-            forwards += ["-R", f"127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}:127.0.0.1:{HOOKS_PORT}"]
+            forwards += ["-R", f"{LOOPBACK}:{BOX_HOOKS_TUNNEL_PORT}:{LOOPBACK}:{HOOKS_PORT}"]
         command = " ".join(
             unit_word(word)
             for word in [

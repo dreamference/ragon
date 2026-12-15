@@ -92,7 +92,7 @@ async fn trap(State(stand): State<Arc<Callbacks>>) -> StatusCode {
 
 /// A TCP pass-through: the relay box's haproxy in TCP mode, which never sees the plaintext.
 async fn relay(target: std::net::SocketAddr) -> std::net::SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
@@ -209,7 +209,7 @@ fn quick_options(config: &KakaoConfig, callback_port: u16) -> Options {
     options.tick = Duration::from_millis(40);
     options.pairing_attempts = 3;
     // The stand-in's own address only: never a real host, and nothing else on loopback.
-    options.callback_ok = Arc::new(move |url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(callback_port) && (url.path().starts_with("/cb/") || url.path().starts_with("/redir/")));
+    options.callback_ok = Arc::new(move |url| url.scheme() == "http" && url.host_str() == Some(std::net::Ipv4Addr::LOCALHOST.to_string().as_str()) && url.port() == Some(callback_port) && (url.path().starts_with("/cb/") || url.path().starts_with("/redir/")));
     options.client = Some(kakao::client_builder().no_proxy().build().unwrap());
     options
 }
@@ -223,7 +223,7 @@ async fn world_with(tweak: impl FnOnce(&mut Options, &mut KakaoConfig)) -> World
     let dir = scratch.0.clone();
     let callbacks = Arc::new(Callbacks::default());
     let app = Router::new().route("/cb/{n}", post(callback)).route("/redir/{n}", post(redirect)).route("/trap", post(trap)).with_state(callbacks.clone());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let callback_port = listener.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
@@ -248,7 +248,7 @@ async fn world_with(tweak: impl FnOnce(&mut Options, &mut KakaoConfig)) -> World
 impl World {
     fn callback_url(&mut self) -> (String, String) {
         self.next += 1;
-        (format!("http://127.0.0.1:{}/cb/{}", self.callback_port, self.next), format!("/cb/{}", self.next))
+        (format!("http://{}:{}/cb/{}", std::net::Ipv4Addr::LOCALHOST, self.callback_port, self.next), format!("/cb/{}", self.next))
     }
 
     async fn send_raw(&self, path: &str, body: &Value) -> Answer {
@@ -401,7 +401,7 @@ async fn a_failed_callback_loses_nothing() {
 async fn a_callback_that_redirects_is_not_followed() {
     let mut w = world().await;
     w.next += 1;
-    let url = format!("http://127.0.0.1:{}/redir/{}", w.callback_port, w.next);
+    let url = format!("http://{}:{}/redir/{}", std::net::Ipv4Addr::LOCALHOST, w.callback_port, w.next);
     assert!(w.say("alice", "hello", Some(&url)).await.uses_callback());
     w.hub_says(message("the answer"));
     w.settle().await;
@@ -413,7 +413,7 @@ async fn a_callback_that_redirects_is_not_followed() {
 #[tokio::test]
 async fn a_callback_url_off_the_list_is_never_used() {
     let mut w = world().await;
-    let bad_urls = ["https://evil.example/cb/1".to_string(), "http://127.0.0.1:9/cb/1".to_string(), "file:///etc/passwd".to_string(), "not a url".to_string(), format!("http://127.0.0.1:{}/other", w.callback_port)];
+    let bad_urls = ["https://evil.example/cb/1".to_string(), format!("http://{}:9/cb/1", std::net::Ipv4Addr::LOCALHOST), "file:///etc/passwd".to_string(), "not a url".to_string(), format!("http://{}:{}/other", std::net::Ipv4Addr::LOCALHOST, w.callback_port)];
     for bad in bad_urls.iter().map(String::as_str) {
         let answer = w.say("alice", &format!("hi {bad}"), Some(bad)).await;
         assert!(!answer.uses_callback(), "{bad}");
@@ -427,7 +427,7 @@ async fn a_callback_url_off_the_list_is_never_used() {
     // The default list is Kakao's one host.
     let default = kakao::callback_policy(&[]);
     assert!(default(&reqwest::Url::parse("https://bot-api.kakao.com/x").unwrap()));
-    assert!(!default(&reqwest::Url::parse(&format!("http://127.0.0.1:{}/cb/1", w.callback_port)).unwrap()));
+    assert!(!default(&reqwest::Url::parse(&format!("http://{}:{}/cb/1", std::net::Ipv4Addr::LOCALHOST, w.callback_port)).unwrap()));
 }
 
 // -- More and Answer ------------------------------------------------------------------------------

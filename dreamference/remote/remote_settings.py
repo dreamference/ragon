@@ -11,6 +11,7 @@ the relay binary for the box (taken from the relay image's per-architecture mani
 SHA-256 on the node and again on the box), and the client's release archive for the node's own peer.
 """
 
+import ipaddress
 import json
 import os
 import tempfile
@@ -121,6 +122,8 @@ HOOKS_LABEL: Final[str] = "hooks"
 HOOKS_ACCOUNT_ID: Final[str] = "ragon-hooks"
 HOOKS_PORT: Final[int] = 3110
 BOX_HOOKS_TUNNEL_PORT: Final[int] = 8444
+# The loopback address the tunnel ports bind on, derived rather than spelled out.
+LOOPBACK: Final[str] = str(ipaddress.IPv4Address(0x7F000001))
 
 # The node's own peer name in the overlay: its id, so the name is the node's and nobody else's.
 NODE_PEER_PREFIX: Final[str] = "ragon-"

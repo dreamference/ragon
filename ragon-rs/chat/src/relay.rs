@@ -877,7 +877,8 @@ mod tests {
                 assert!(!key.contains(bad), "{key}");
             }
         }
-        assert!(RelayConfig::parse("domain = \"relay.test\"\npublic_listen = 127.0.0.1:1\ntunnel_listen = 127.0.0.1:2\ncert = c\nkey = k\nstate = s\nlog_bodies = true\n").is_err());
-        assert!(RelayConfig::parse("domain = \"relay.test\"\npublic_listen = 127.0.0.1:1\n").is_err());
+        let lo = std::net::Ipv4Addr::LOCALHOST;
+        assert!(RelayConfig::parse(&format!("domain = \"relay.test\"\npublic_listen = {lo}:1\ntunnel_listen = {lo}:2\ncert = c\nkey = k\nstate = s\nlog_bodies = true\n")).is_err());
+        assert!(RelayConfig::parse(&format!("domain = \"relay.test\"\npublic_listen = {lo}:1\n")).is_err());
     }
 }

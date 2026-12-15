@@ -23,7 +23,7 @@ from dreamference.remote import (
     RemoteSettings,
     RemoteTunnel,
 )
-from dreamference.remote.remote_settings import HOOKS_ACCOUNT_ID
+from dreamference.remote.remote_settings import HOOKS_ACCOUNT_ID, LOOPBACK
 
 BOX = "remote.example.org"
 HOOKS = "hooks.example.org"
@@ -215,12 +215,12 @@ def test_without_hooks_the_tunnel_and_haproxy_text_is_what_it_was():
     line = RemoteTunnel.authorized_line(PUBKEY)
     assert (
         line
-        == f'restrict,port-forwarding,permitlisten="127.0.0.1:8443",command="/usr/sbin/nologin" {PUBKEY}'
+        == f'restrict,port-forwarding,permitlisten="{LOOPBACK}:8443",command="/usr/sbin/nologin" {PUBKEY}'
     )
     unit = RemoteTunnel.render_unit(BOX)
     assert unit == RemoteTunnel.render_unit(BOX, hooks=False)
     assert (
-        unit.count(" -R ") == 1 and "127.0.0.1:8443:127.0.0.1:33443" in unit and "8444" not in unit
+        unit.count(" -R ") == 1 and f"{LOOPBACK}:8443:{LOOPBACK}:33443" in unit and "8444" not in unit
     )
     config = RemoteBox.haproxy_config(BOX)
     assert config == RemoteBox.haproxy_config(BOX, None)
@@ -234,15 +234,15 @@ def test_without_hooks_the_tunnel_and_haproxy_text_is_what_it_was():
 
 def test_with_hooks_there_is_one_more_sni_rule_one_more_port_and_one_more_listen():
     assert RemoteTunnel.authorized_line(PUBKEY, hooks=True).startswith(
-        'restrict,port-forwarding,permitlisten="127.0.0.1:8443",permitlisten="127.0.0.1:8444",'
+        f'restrict,port-forwarding,permitlisten="{LOOPBACK}:8443",permitlisten="{LOOPBACK}:8444",'
     )
     unit = RemoteTunnel.render_unit(BOX, hooks=True)
     assert (
-        "-R 127.0.0.1:8444:127.0.0.1:3110" in unit and "-R 127.0.0.1:8443:127.0.0.1:33443" in unit
+        f"-R {LOOPBACK}:8444:{LOOPBACK}:3110" in unit and f"-R {LOOPBACK}:8443:{LOOPBACK}:33443" in unit
     )
     config = RemoteBox.haproxy_config(BOX, HOOKS)
     assert f"use_backend hooks if {{ req.ssl_sni -i {HOOKS} }}" in config
-    assert "backend hooks\n    server tunnel 127.0.0.1:8444" in config
+    assert f"backend hooks\n    server tunnel {LOOPBACK}:8444" in config
     assert "    mode tcp" in config, "TCP pass-through: the box sees ciphertext only"
     assert "ssl crt" not in config and "bind :443 ssl" not in config
     assert config.index("use_backend hooks") < config.index("default_backend refuse")
@@ -451,7 +451,7 @@ def test_status_is_zero_only_when_the_public_handshake_shows_the_current_leaf(
     assert RemoteHooks.status() == 0 and "hooks: off" in capsys.readouterr().out
     assert RemoteHooks.on() == 0
     unit = Path.home() / "tunnel.service"
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text(f"ExecStart=ssh -R {LOOPBACK}:8444:{LOOPBACK}:3110 box")
     assert RemoteHooks.status() == 0
     out = capsys.readouterr().out
     assert (
@@ -473,11 +473,11 @@ def test_status_fails_for_a_secret_others_can_read_or_a_tunnel_without_the_secon
 ):
     assert RemoteHooks.on() == 0
     unit = Path.home() / "tunnel.service"
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text(f"ExecStart=ssh -R {LOOPBACK}:8444:{LOOPBACK}:3110 box")
     assert RemoteHooks.status() == 0
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8443:127.0.0.1:33443 box")
+    unit.write_text(f"ExecStart=ssh -R {LOOPBACK}:8443:{LOOPBACK}:33443 box")
     assert RemoteHooks.status() == 1
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text(f"ExecStart=ssh -R {LOOPBACK}:8444:{LOOPBACK}:3110 box")
     (RemoteSettings.folder() / "hooks_secret").chmod(0o644)
     assert RemoteHooks.status() == 1 and "readable by others" in capsys.readouterr().out
 

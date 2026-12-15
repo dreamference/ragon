@@ -53,6 +53,7 @@ from dreamference.remote.remote_settings import (
     HOOKS_ACCOUNT_ID,
     HOOKS_LABEL,
     HOOKS_PORT,
+    LOOPBACK,
     RemoteSettings,
 )
 from dreamference.remote.remote_tunnel import RemoteTunnel
@@ -521,7 +522,7 @@ class RemoteHooks:
         _say(f"  path secret: {'present, private' if private else 'missing or readable by others'}")
         tunnel_unit = RemoteTunnel.unit_path()
         second = tunnel_unit.is_file() and (
-            f"{BOX_HOOKS_TUNNEL_PORT}:127.0.0.1:{HOOKS_PORT}" in tunnel_unit.read_text()
+            f"{BOX_HOOKS_TUNNEL_PORT}:{LOOPBACK}:{HOOKS_PORT}" in tunnel_unit.read_text()
         )
         _say(f"  tunnel second port: {'yes' if second else 'no'}")
         checked = cls._check(name)

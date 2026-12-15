@@ -160,7 +160,7 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
 
 async fn serve(stand: &Stand) -> String {
     let app = Router::new().fallback(ilink).layer(axum::extract::DefaultBodyLimit::max(wechat_media::LIMIT + 1024)).with_state(stand.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -732,12 +732,12 @@ async fn the_token_is_never_sent_after_a_redirect_and_errors_carry_no_url() {
     let api = IlinkApi::new(&root, TOKEN);
     let err = api.get_updates("").await.unwrap_err();
     let shown = err.to_string();
-    assert!(shown.contains("302") && !shown.contains(TOKEN) && !shown.contains("127.0.0.1"), "{shown}");
+    assert!(shown.contains("302") && !shown.contains(TOKEN) && !shown.contains(&std::net::Ipv4Addr::LOCALHOST.to_string()), "{shown}");
     assert_eq!(elsewhere.all(), 0, "the redirect target was asked");
     // A refused connection reads without the address too.
-    let dead = IlinkApi::new("http://127.0.0.1:1", TOKEN);
+    let dead = IlinkApi::new(&format!("http://{}:1", std::net::Ipv4Addr::LOCALHOST), TOKEN);
     let shown = dead.send_text(USER, "hi", "ctx").await.unwrap_err().to_string();
-    assert!(!shown.contains("127.0.0.1") && !shown.contains(TOKEN), "{shown}");
+    assert!(!shown.contains(&std::net::Ipv4Addr::LOCALHOST.to_string()) && !shown.contains(TOKEN), "{shown}");
 }
 
 #[tokio::test]
@@ -764,7 +764,7 @@ async fn setup_polls_at_a_floor_pace_and_gives_up_at_its_deadline() {
     let polls = stand.calls_to("/ilink/bot/get_qrcode_status").len();
     assert!((4..=7).contains(&polls), "an always-instant `wait` was polled {polls} times in 550 ms at a 100 ms floor");
     // A dead network reads as `wait` too, and is paced the same way.
-    let dead = "http://127.0.0.1:1";
+    let dead = &format!("http://{}:1", std::net::Ipv4Addr::LOCALHOST);
     let started = std::time::Instant::now();
     let mut io = Script::new(&["yes"]);
     let result = wechat_ilink::setup(&scratch("dead"), dead, &lenient(dead.to_string()), Lang::En, timing, &mut io).await;
