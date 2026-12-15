@@ -39,8 +39,42 @@ permissions:
   contents: read
 
 jobs:
+  # Staged or built (scripts/mac_engine_stage.py): a release whose version is exactly the one
+  # .github/release-engine-macos.json pins ships the tarball built on our own Mac and staged as an
+  # asset of a draft release; the release job (release.yml) downloads it and refuses it on any
+  # SHA-256 mismatch, so no Mac runner is needed. Any other version builds below. On Linux: deciding
+  # needs no Mac.
+  pin:
+    name: Mac engine (staged or built)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      staged: ${{ steps.decide.outputs.staged }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github/release-engine-macos.json
+            scripts/mac_engine_stage.py
+          sparse-checkout-cone-mode: false
+      - name: Staged or built
+        id: decide
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+        run: |
+          submodule="$(git ls-tree HEAD ragon-engine | awk '{print $3}')"
+          decision="$(python3 scripts/mac_engine_stage.py decide --version "$INPUT_VERSION" \
+            --engine-ref "$ENGINE_REF" --submodule "$submodule")"
+          echo "$decision" | tee -a "$GITHUB_OUTPUT"
+          if [[ "$decision" == "staged=true" ]]; then
+            echo "::notice::$INPUT_VERSION ships the Mac engine staged in .github/release-engine-macos.json (built on our own Mac); nothing is built here."
+          fi
+
   build:
     name: Mac engine (Apple silicon)
+    needs: [pin]
+    if: ${{ needs.pin.outputs.staged != 'true' }}
     runs-on: ${{ fromJSON((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-26"') }}
     # The Apple secrets live only in the release environment (main and release/* only); asked for
     # only when signing is.
