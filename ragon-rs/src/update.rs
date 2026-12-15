@@ -182,6 +182,18 @@ fn sibling_missing_beside(install_dir: &Path, binary_name: &str) -> bool {
         && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(binary_name))
 }
 
+/// Whether `ragon update` updates the installed node to release `tag` (`release` is the release's
+/// JSON from the API): a node older than the release, or one on it whose tree lacks the sidecar
+/// archive the release carries.
+fn node_due(node: &crate::node_update::NodeInstall, tag: &str, release: &serde_json::Value) -> bool {
+    if matches!(decide(Some(node.tag.trim_start_matches('v')), tag.trim_start_matches('v')), Decision::Install) {
+        return true;
+    }
+    let sidecars = crate::node_update::sidecar_asset(tag);
+    let carried = release["assets"].as_array().into_iter().flatten().any(|asset| asset["name"].as_str() == Some(sidecars.as_str()));
+    crate::node_update::lacks_release_sidecars(node, tag, carried)
+}
+
 /// Whether `ragon update` may exit before fetching the release's checksum manifests.
 pub fn should_short_circuit_before_manifest(
     decision: &Decision,
@@ -663,8 +675,9 @@ async fn update_release() -> anyhow::Result<()> {
     // A Windows node (install.ps1 -Role node) is updated with the client, and again on the next run
     // when its own update was rolled back.
     // Only one that is older than the release: an rc installed with -Version is not moved back.
-    let node = crate::node_update::installed()
-        .filter(|node| matches!(decide(Some(node.tag.trim_start_matches('v')), latest), Decision::Install));
+    // Or one on the release that lacks the release's sidecars (left so by the updater from before
+    // them): it is updated to its own tag, which adds the signed archive.
+    let node = crate::node_update::installed().filter(|node| node_due(node, tag, &release));
 
     let runner_missing = runner_missing_beside(install_dir);
     let cli_missing = automations_cli_missing_beside(install_dir);
@@ -3270,5 +3283,36 @@ mod tests {
         assert_eq!(sums.get("ragon-x.gz").map(String::as_str), Some("abcd"));
         assert_eq!(sums.get("other.gz").map(String::as_str), Some("ef01"));
         assert_eq!(sums.len(), 2);
+    }
+
+    #[test]
+    fn a_node_the_old_updater_left_on_the_release_without_its_sidecars_is_updated_again() {
+        // Review rv3: the updater from before the sidecars staged the client and the engine and
+        // recorded the new tag. `ragon update` must not take that node for current while the release
+        // carries a sidecar archive its tree lacks.
+        let root = std::env::temp_dir().join(format!("ragon-update-adopt-{}", std::process::id())).join("Ragon");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("current/bin")).unwrap();
+        std::fs::create_dir_all(root.join("current/engine")).unwrap();
+        std::fs::write(root.join("current/bin/ragon.exe"), "0.9.11").unwrap();
+        std::fs::write(root.join("current/engine/ragon-serve.exe"), "0.9.11").unwrap();
+        let record = "tag=v0.9.11\r\nservice=ragon-node\r\nport=8000\r\nstate=C:\\ProgramData\\Ragon\\node\r\n";
+        std::fs::write(root.join(crate::node_update::RECORD), record).unwrap();
+        let node = crate::node_update::parse_record(record, &root).unwrap();
+        let release = |names: &[&str]| serde_json::json!({
+            "tag_name": "v0.9.11",
+            "assets": names.iter().map(|n| serde_json::json!({"name": n, "url": "https://example.invalid/a"})).collect::<Vec<_>>(),
+        });
+        let engine = crate::node_update::engine_asset("v0.9.11");
+        let sidecars = crate::node_update::sidecar_asset("v0.9.11");
+        assert!(node_due(&node, "v0.9.11", &release(&[&engine, &sidecars])), "due: the release carries sidecars the node lacks");
+        assert!(!node_due(&node, "v0.9.11", &release(&[&engine])), "current: the release carries none");
+        assert!(node_due(&node, "v0.9.12", &release(&[&engine])), "an older node is due as before");
+        std::fs::create_dir_all(root.join("current/bin/sidecars")).unwrap();
+        std::fs::write(root.join("current/bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        assert!(!node_due(&node, "v0.9.11", &release(&[&engine, &sidecars])), "current: it has them");
+        // And due means the run goes past the early return to the release's manifest.
+        assert!(!should_short_circuit_before_manifest(&Decision::UpToDate, false, false, true));
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 }
