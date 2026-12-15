@@ -59,8 +59,8 @@ impl BraveImages {
 
     fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
         let payload: BraveImagesResponse = decode_json(bytes, "brave.images")?;
-        if payload.error.is_some() {
-            return Err(EngineError::Parse("brave.images API error payload".into()));
+        if let Some(err) = payload.error.as_ref() {
+            return Err(classify_brave_error(err, "brave.images"));
         }
         let mut out = Vec::with_capacity(payload.results.len());
         for row in payload.results {
@@ -102,7 +102,44 @@ impl BraveImages {
 struct BraveImagesResponse {
     #[serde(default)]
     results: Vec<BraveImageItem>,
-    error: Option<serde_json::Value>,
+    error: Option<BraveApiError>,
+}
+
+#[derive(Deserialize)]
+struct BraveApiError {
+    code: Option<String>,
+    detail: Option<String>,
+    status: Option<u16>,
+}
+
+fn classify_brave_error(err: &BraveApiError, label: &str) -> EngineError {
+    let code = err
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown");
+    let upper = code.to_ascii_uppercase();
+    let is_refused = matches!(err.status, Some(401 | 402 | 403 | 429))
+        || matches!(
+            upper.as_str(),
+            "SUBSCRIPTION_TOKEN_INVALID"
+                | "TOKEN_INVALID"
+                | "UNAUTHORIZED"
+                | "FORBIDDEN"
+                | "RATE_LIMITED"
+                | "QUOTA_LIMITED"
+                | "PLAN_LIMIT_REACHED"
+        )
+        || upper.contains("RATE_LIMIT")
+        || upper.contains("QUOTA");
+    if is_refused {
+        EngineError::Refused { retry_after: None }
+    } else if let Some(detail) = err.detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        EngineError::Parse(format!("{label} API error ({code}): {detail}"))
+    } else {
+        EngineError::Parse(format!("{label} API error ({code})"))
+    }
 }
 
 #[derive(Deserialize)]
@@ -175,8 +212,8 @@ impl GoogleCseImages {
         let start = (page - 1) * 10 + 1;
         let mut req = ctx
             .get("https://customsearch.googleapis.com/customsearch/v1")
+            .header("X-Goog-Api-Key", api_key)
             .query(&[
-                ("key", api_key),
                 ("cx", cx),
                 ("searchType", "image"),
                 ("num", "10"),
@@ -203,8 +240,26 @@ impl GoogleCseImages {
 
     fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
         let payload: GoogleCseResponse = decode_json(bytes, "google cse images")?;
-        if payload.error.is_some() {
-            return Err(EngineError::Parse("google cse images API error".into()));
+        if let Some(err) = payload.error.as_ref() {
+            let status = err.status.as_deref().map(str::trim).unwrap_or("");
+            let is_refused = matches!(err.code, Some(401 | 402 | 403 | 429))
+                || matches!(
+                    status,
+                    "PERMISSION_DENIED" | "UNAUTHENTICATED" | "RESOURCE_EXHAUSTED"
+                );
+            if is_refused {
+                return Err(EngineError::Refused { retry_after: None });
+            }
+            let code_label = if !status.is_empty() {
+                status.to_string()
+            } else if let Some(c) = err.code {
+                c.to_string()
+            } else {
+                "unknown".to_string()
+            };
+            return Err(EngineError::Parse(format!(
+                "google cse images API error ({code_label})"
+            )));
         }
         let mut out = Vec::with_capacity(payload.items.len());
         for row in payload.items {
@@ -250,7 +305,13 @@ impl GoogleCseImages {
 struct GoogleCseResponse {
     #[serde(default)]
     items: Vec<GoogleCseItem>,
-    error: Option<serde_json::Value>,
+    error: Option<GoogleApiError>,
+}
+
+#[derive(Deserialize)]
+struct GoogleApiError {
+    code: Option<u16>,
+    status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -312,8 +373,18 @@ impl UnsplashImages {
 
     fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
         let payload: UnsplashResponse = decode_json(bytes, "unsplash")?;
-        if payload.errors.is_some() {
-            return Err(EngineError::Parse("unsplash API error".into()));
+        if let Some(errors) = payload.errors.as_ref() {
+            let summary = errors.to_string();
+            let lower = summary.to_ascii_lowercase();
+            if lower.contains("oauth")
+                || lower.contains("access token")
+                || lower.contains("unauthorized")
+                || lower.contains("forbidden")
+                || lower.contains("rate limit")
+            {
+                return Err(EngineError::Refused { retry_after: None });
+            }
+            return Err(EngineError::Parse(format!("unsplash API error: {summary}")));
         }
         let Some(results) = payload.results else {
             return Err(EngineError::Parse("missing unsplash results array".into()));
@@ -408,16 +479,17 @@ mod tests {
     use crate::engines::media::block_on_ready;
     use std::collections::BTreeMap;
 
-    const BRAVE_OK: &[u8] = include_bytes!("../../../tests/fixtures/brave.images/saturn.json");
     const BRAVE_ERR: &[u8] =
         include_bytes!("../../../tests/fixtures/brave.images/missing-key.json");
-    const GCSE_OK: &[u8] =
-        include_bytes!("../../../tests/fixtures/google-cse-images/saturn.json");
     const GCSE_ERR: &[u8] =
         include_bytes!("../../../tests/fixtures/google-cse-images/forbidden.json");
-    const UNSPLASH_OK: &[u8] = include_bytes!("../../../tests/fixtures/unsplash/saturn.json");
     const UNSPLASH_ERR: &[u8] =
         include_bytes!("../../../tests/fixtures/unsplash/unauthorized.json");
+
+    // Official API response-schema samples (credentialed wire recordings pending owner 12-16 batch, I9).
+    const BRAVE_SCHEMA_SAMPLE: &[u8] = br#"{"type":"images","query":{"original":"saturn"},"results":[{"type":"image_result","title":"Saturn Ring System Overview","url":"https://science.nasa.gov/saturn/rings/","source":"science.nasa.gov","page_fetched":"2026-11-20T10:15:00Z","thumbnail":{"src":"https://imgs.search.brave.com/thumb/saturn-rings.jpg"},"properties":{"url":"https://science.nasa.gov/wp-content/uploads/saturn-rings.jpg"}},{"type":"image_result","title":"Cassini Equinox Mosaic","url":"https://photojournal.jpl.nasa.gov/catalog/PIA11667","source":"photojournal.jpl.nasa.gov","thumbnail":{"src":"https://imgs.search.brave.com/thumb/pia11667.jpg"},"properties":{"url":"https://photojournal.jpl.nasa.gov/jpeg/PIA11667.jpg"}}]}"#;
+    const GCSE_SCHEMA_SAMPLE: &[u8] = br#"{"kind":"customsearch#search","items":[{"kind":"customsearch#result","title":"Saturn - NASA Science","link":"https://science.nasa.gov/wp-content/uploads/2023/09/saturn-globe.jpg","displayLink":"science.nasa.gov","snippet":"Cassini natural-color view of Saturn and its main ring system.","mime":"image/jpeg","image":{"contextLink":"https://science.nasa.gov/saturn/","height":1080,"width":1920,"thumbnailLink":"https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSaturn01"}}]}"#;
+    const UNSPLASH_SCHEMA_SAMPLE: &[u8] = br#"{"total":1,"total_pages":1,"results":[{"id":"planet-saturn-01","created_at":"2025-08-14T21:30:00Z","description":"Telescope capture of Saturn and its rings against dark sky","alt_description":"planet Saturn with visible rings","urls":{"regular":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=1080","small":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=400","thumb":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=200"},"links":{"html":"https://unsplash.com/photos/planet-saturn-01"},"user":{"name":"Observatory Archive"}}]}"#;
 
     fn query(q: &str, pageno: u32) -> Query {
         Query {
@@ -436,9 +508,16 @@ mod tests {
             block_on_ready(BraveImages.search(&query("saturn", 1), &empty_ctx)),
             Err(EngineError::Refused { retry_after: None })
         );
-        assert!(BraveImages::parse(BRAVE_ERR).is_err());
+        match BraveImages::parse(BRAVE_ERR) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("VALIDATION"), "got: {msg}"),
+            other => panic!("expected validation Parse error preserving code, got {other:?}"),
+        }
+        assert_eq!(
+            BraveImages::parse(br#"{"error":{"code":"RATE_LIMITED","status":429}}"#),
+            Err(EngineError::Refused { retry_after: None })
+        );
 
-        let hits = BraveImages::parse(BRAVE_OK).unwrap();
+        let hits = BraveImages::parse(BRAVE_SCHEMA_SAMPLE).unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].engine, "brave.images");
         assert_eq!(hits[0].url, "https://science.nasa.gov/saturn/rings/");
@@ -474,9 +553,12 @@ mod tests {
             block_on_ready(GoogleCseImages.search(&query("saturn", 1), &empty_ctx)),
             Err(EngineError::Refused { retry_after: None })
         );
-        assert!(GoogleCseImages::parse(GCSE_ERR).is_err());
+        assert_eq!(
+            GoogleCseImages::parse(GCSE_ERR),
+            Err(EngineError::Refused { retry_after: None })
+        );
 
-        let hits = GoogleCseImages::parse(GCSE_OK).unwrap();
+        let hits = GoogleCseImages::parse(GCSE_SCHEMA_SAMPLE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "google cse images");
         assert_eq!(hits[0].url, "https://science.nasa.gov/saturn/");
@@ -494,7 +576,14 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
+        assert_eq!(
+            req.headers()
+                .get("X-Goog-Api-Key")
+                .and_then(|v| v.to_str().ok()),
+            Some("AIzaTestKey")
+        );
         let qs = req.url().query().unwrap_or_default();
+        assert!(!qs.contains("key="));
         assert!(qs.contains("searchType=image"));
         assert!(qs.contains("cx=cx_engine_01"));
         assert!(qs.contains("start=11"));
@@ -513,9 +602,12 @@ mod tests {
             block_on_ready(UnsplashImages.search(&query("saturn", 1), &empty_ctx)),
             Err(EngineError::Refused { retry_after: None })
         );
-        assert!(UnsplashImages::parse(UNSPLASH_ERR).is_err());
+        assert_eq!(
+            UnsplashImages::parse(UNSPLASH_ERR),
+            Err(EngineError::Refused { retry_after: None })
+        );
 
-        let hits = UnsplashImages::parse(UNSPLASH_OK).unwrap();
+        let hits = UnsplashImages::parse(UNSPLASH_SCHEMA_SAMPLE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "unsplash");
         assert_eq!(hits[0].url, "https://unsplash.com/photos/planet-saturn-01");

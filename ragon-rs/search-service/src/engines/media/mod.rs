@@ -39,7 +39,11 @@ pub(super) fn check_not_challenged(bytes: &[u8]) -> Result<(), EngineError> {
     if trimmed[0] == b'<' {
         let prefix = &trimmed[..trimmed.len().min(32_768)];
         let lower = String::from_utf8_lossy(prefix).to_ascii_lowercase();
-        if !lower.contains("<rss") && !lower.contains("<feed") {
+        let has_result_envelope = lower.contains("<rss")
+            || lower.contains("<feed")
+            || lower.contains("class=\"iusc\"")
+            || lower.contains("data-img-metadata=");
+        if !has_result_envelope {
             const HTML_CHALLENGES: &[&str] = &[
                 "id=\"anubis_challenge\"",
                 "id=\"anubis_version\"",
@@ -409,6 +413,12 @@ mod tests {
 
         let rss = br#"<?xml version="1.0"?><rss version="2.0"><channel><title>captcha news</title></channel></rss>"#;
         assert_eq!(check_not_challenged(rss), Ok(()));
+
+        let bing_card = br#"<div class="imgpt"><a class="iusc" m="{&quot;t&quot;:&quot;g-recaptcha &amp; cf-turnstile guide&quot;,&quot;murl&quot;:&quot;https://example.org/g-recaptcha.png&quot;}"></a></div>"#;
+        assert_eq!(check_not_challenged(bing_card), Ok(()));
+
+        let sp_card = br#"<html><body><div data-img-metadata='{"title":"captcha-delivery.com & h-captcha analysis","imageUrl":"https://example.org/a.png"}'></div></body></html>"#;
+        assert_eq!(check_not_challenged(sp_card), Ok(()));
     }
 
     #[test]
