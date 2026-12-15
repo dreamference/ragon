@@ -1,0 +1,12 @@
+{
+  "query": "saturn",
+  "results": [
+    {
+      "title": "Saturn Fact Sheet",
+      "image": "https://nssdc.gsfc.nasa.gov/planetary/image/saturn.jpg",
+      "thumbnail": "https://tse1.mm.bing.net/th?id=OIP.SaturnFactSheet",
+      "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/saturnfact.html",
+      "source": "NASA GSFC"
+    }
+  ]
+}
