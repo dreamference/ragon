@@ -40,6 +40,9 @@ backup restores across platforms both ways). Written to serve macOS and Linux la
   the same stdout and stderr, the accounts once the health check passes, a stop passed on to
   Forgejo (Ctrl-Break to its process group, SIGTERM elsewhere), and Forgejo's exit code as its
   own. A refusal (the role rule, the folders, `app.ini`) exits 3 with the reason on the last line.
+- The role rule needs the forges the LAN advertises (`--found FILE`, JSON list of `{node, name,
+  role}`). Without it the forge runs as the record for that start and keeps no role, so a later
+  start with the list can still become a mirror (a refusal until mirrors are ported).
 - `prepare` (also alone): folders closed to others, the role decided once (`state.json`; a
   node that finds another node's forge of record does not start its forge: a mirror forge is not
   ported yet), `app.ini` rendered. The file is the Linux one but for a closed list of keys
@@ -57,7 +60,9 @@ backup restores across platforms both ways). Written to serve macOS and Linux la
 - `task-xml backup|check --account A`: the Task Scheduler XML (nobody signed in, the engine's
   account, Q28).
 
-Cargo runs on the build host only (`rsync` the crate there, then `cargo test -j 8`).
+Cargo runs on the build host only (`rsync` the crate there, then `cargo test -j 8 --locked`). The
+crate is outside every workspace and keeps its own `Cargo.lock`; the release build is
+`cargo build --release --locked` in this folder on a Windows x64 or arm64 runner.
 
 ## Tests and proofs
 

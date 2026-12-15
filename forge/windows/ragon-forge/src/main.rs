@@ -55,15 +55,19 @@ fn git(install: &Path) -> PathBuf {
     if bundled.is_file() { bundled } else { PathBuf::from("git") }
 }
 
-fn found(args: &[String]) -> Result<Vec<Advertised>, String> {
-    let Some(file) = flag(args, "--found") else { return Ok(Vec::new()) };
+fn found(args: &[String]) -> Result<Option<Vec<Advertised>>, String> {
+    let Some(file) = flag(args, "--found") else { return Ok(None) };
     let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {file}: {e}"))?;
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
     let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
-    Ok(value
-        .as_array()
-        .map(|a| a.iter().map(|v| Advertised { node: s(v, "node"), name: s(v, "name"), role: s(v, "role") }).collect())
-        .unwrap_or_default())
+    Ok(Some(
+        value
+            .as_array()
+            .map(|a| {
+                a.iter().map(|v| Advertised { node: s(v, "node"), name: s(v, "name"), role: s(v, "role") }).collect()
+            })
+            .unwrap_or_default(),
+    ))
 }
 
 fn newest_set(paths: &Paths) -> Option<PathBuf> {
