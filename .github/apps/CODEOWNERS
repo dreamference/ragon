@@ -426,3 +426,10 @@
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
 /tests/data/sidecar_conformance/check.wav       @dreamference/quality
+/tests/data/sidecar_conformance/check.webm      @dreamference/quality
+/tests/speech_conformance.py                    @dreamference/quality
+/tests/data/sidecar_conformance/image_search.json @dreamference/quality
+/tests/image_conformance.py                     @dreamference/quality
+/tests/test_sidecar_conformance_image.py        @dreamference/quality
+/tests/test_sidecar_conformance_web.py            @dreamference/quality
+/tests/data/sidecar_conformance/README.md       @dreamference/quality
