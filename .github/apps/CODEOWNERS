@@ -452,6 +452,8 @@
 /.github/workflows/mac-engine.yml               @dreamference/release @dreamference/security
 /.github/workflows/desk-macos.yml               @dreamference/release @dreamference/quality
 /.github/workflows/launcher-macos.yml           @dreamference/release @dreamference/quality
+/.github/workflows/rel11-windows-sidecars.yml   @dreamference/release @dreamference/quality
+/scripts/windows/ci-runner/                      @dreamference/release @dreamference/security
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
