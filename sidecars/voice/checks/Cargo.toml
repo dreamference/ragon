@@ -1,0 +1,15 @@
+[package]
+name = "voice-admission-checks"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+ragon-supervisor = { path = "../../../ragon-rs/supervisor" }
+
+[[test]]
+name = "admission"
+path = "admission.rs"
