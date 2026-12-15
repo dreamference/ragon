@@ -11,10 +11,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -700,11 +702,14 @@ def test_runs_live_under_the_cache_and_the_socket_in_the_runtime_folder(tmp_path
         Path(argv[4]).touch()
         return _Forwarder()
 
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    # a short folder: macOS's per-user temp folder alone is longer than a Unix socket's limit
+    runtime = Path(tempfile.mkdtemp(prefix="ae", dir="/tmp"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
     monkeypatch.setattr(RUNNER.subprocess, "Popen", popen)
     _, path = RUNNER.start_forwarder(18000)
-    assert Path(path).parent == tmp_path and len(path.encode()) < 108  # a Unix socket's limit
+    assert Path(path).parent == runtime and len(path.encode()) < 104  # a Unix socket's limit
     assert started[0][3:] == ["unix", path, "127.0.0.1", "18000"]
+    shutil.rmtree(runtime, ignore_errors=True)
 
 
 def test_the_plan_lists_every_scenario_and_runs_nothing(capsys):
