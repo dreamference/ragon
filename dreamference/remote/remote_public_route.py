@@ -112,6 +112,10 @@ HAPROXY_VERSION_CHECK = (
     "sed -n 's/^HA-\\{0,1\\}Proxy version \\([0-9]*\\)\\.\\([0-9]*\\).*/\\1 \\2/p'); "
     'if [ "${1:-0}" -lt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -lt 9 ]; }; then '
     "echo 'the public route needs haproxy 2.9 or newer on this box; its configuration was not changed' >&2; "
+    # A package this run installed goes again, so a retry starts as a fresh install (and the manifest records it).
+    'if [ "${hp:-}" = installed ]; then '
+    "if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy >/dev/null; "
+    "else dnf remove -y -q haproxy >/dev/null; fi; fi; "
     'rm -rf "$stage"; exit 1; fi'
 )
 
@@ -357,10 +361,10 @@ class RemotePublicRoute:
                 "set -eu",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
+                "hp=present",
                 f"if command -v haproxy >/dev/null; then {HAPROXY_VERSION_CHECK}; fi",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
                 'if [ -f "$manifest" ]; then fresh=no; else fresh=yes; fi',
-                "hp=present",
                 "if ! command -v haproxy >/dev/null; then",
                 "  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && "
                 "DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy; else dnf install -y -q haproxy; fi",

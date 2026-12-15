@@ -704,6 +704,7 @@ def test_a_refused_install_leaves_no_manifest_so_the_retry_still_opens_the_publi
         # apt-get "installs" a haproxy of this version; the second line makes `command -v haproxy` true.
         (bin_dir / "apt-get").write_text(
             "#!/bin/sh\n"
+            f'[ "$1" = purge ] && {{ rm -f {bin_dir}/haproxy; exit 0; }}\n'
             '[ "$1" = install ] || exit 0\n'
             f"printf '#!/bin/sh\\necho HAProxy version {version}\\n' > {bin_dir}/haproxy\n"
             f"chmod 755 {bin_dir}/haproxy\n"
@@ -721,7 +722,9 @@ def test_a_refused_install_leaves_no_manifest_so_the_retry_still_opens_the_publi
     assert not (relay / "MANIFEST").exists(), "a refused install leaves no manifest behind"
     assert not list(tmp_path.glob("tmp.*")), "the staged configuration is removed"
 
-    (bin_dir / "haproxy").unlink()
+    assert not (bin_dir / "haproxy").exists(), (
+        "the package the refused run installed is removed again"
+    )
     package("3.0.11")
     second = subprocess.run(
         ["sh", "-c", head], env=env, capture_output=True, text=True, check=False
@@ -731,3 +734,25 @@ def test_a_refused_install_leaves_no_manifest_so_the_retry_still_opens_the_publi
     assert "public_only=yes" in manifest and "haproxy=installed" in manifest, (
         "the retry is a fresh box"
     )
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+def test_a_refused_install_keeps_a_package_the_box_already_had(tmp_path):
+    import tarfile
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    folder = tmp_path / "up"
+    folder.mkdir()
+    with tarfile.open(folder / "stage.tgz", "w:gz"):
+        pass
+    (bin_dir / "haproxy").write_text("#!/bin/sh\necho HAProxy version 2.4.1\n")
+    (bin_dir / "haproxy").chmod(0o755)
+    (bin_dir / "apt-get").write_text(f"#!/bin/sh\nrm -f {bin_dir}/haproxy\n")
+    (bin_dir / "apt-get").chmod(0o755)
+    head = RemotePublicRoute.setup_script(str(folder)).split('haproxy -c -q -f "$stage"')[0]
+    head = head.replace("/opt/ragon-relay", str(tmp_path / "relay"))
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "TMPDIR": str(tmp_path)}
+    done = subprocess.run(["sh", "-c", head], env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 1
+    assert (bin_dir / "haproxy").exists(), "an older package the operator installed is not purged"
