@@ -1,0 +1,34 @@
+{
+  "result_count": 2,
+  "page_count": 1,
+  "page_size": 20,
+  "page": 1,
+  "results": [
+    {
+      "id": "771ed94e-e72c-4b1c-b234-78efcd234f09",
+      "title": "Cassini's Last View of Saturn",
+      "indexed_on": "2020-03-21T18:05:44.763899Z",
+      "foreign_landing_url": "https://www.flickr.com/photos/nasa-archive/37073453282",
+      "url": "https://live.staticflickr.com/4384/37073453282_087c5fab73_b.jpg",
+      "thumbnail": "https://api.openverse.org/v1/images/771ed94e-e72c-4b1c-b234-78efcd234f09/thumb/",
+      "creator": "Lights In The Dark",
+      "license": "by-nc-sa",
+      "license_version": "2.0",
+      "source": "flickr",
+      "attribution": "Saturn photograph licensed under CC BY-NC-SA 2.0."
+    },
+    {
+      "id": "7d48e101-5ef6-461d-a9aa-c52c2e7f6d72",
+      "title": "Cassini's Final Full Image of Saturn–Large Version",
+      "indexed_on": "2020-03-21T18:48:33.733187Z",
+      "foreign_landing_url": "https://www.flickr.com/photos/nasa-archive/37163572171",
+      "url": "https://live.staticflickr.com/4388/37163572171_cfcde8dbeb_b.jpg",
+      "thumbnail": "https://api.openverse.org/v1/images/7d48e101-5ef6-461d-a9aa-c52c2e7f6d72/thumb/",
+      "creator": "Lights In The Dark",
+      "license": "by-sa",
+      "license_version": "2.0",
+      "source": "flickr",
+      "attribution": "Saturn photograph licensed under CC BY-NC-SA 2.0."
+    }
+  ]
+}
