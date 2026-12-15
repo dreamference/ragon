@@ -13,11 +13,11 @@ Drive and Calendar in `/apps`, local node accounts ([Accounts](../nodes/accounts
 settings pages), setting up more DGX Spark machines (`ragon-admin node provision`), and observation masking with
 a per-output cap (built, off by default).
 
-<strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming in December 2026; until it is tagged, the release installer installs 0.9.9.2): node platforms (Apple silicon Mac on M5 Max and M5 Pro and Linux on AMD Ryzen AI Max alongside DGX Spark, and Windows 11 on AMD Ryzen AI Max in 0.9.10.1, about a week later; see [Nodes](../nodes/overview.md)), paged KV and copy-on-write true fork in `ragon-serve`, [Admin mode](../apps/admin.md) in `ragon web` and the desktop app, the [VS Code extension](../ide.md) (`dreamference.ragon`), Scheduled Automations (`ragon automations`), offline Desk work for `.docx`/`.xlsx`/`.pptx`/PDF files (`ragon desk`), and controlled headless browser sessions (`ragon browser`).
+<strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming in December 2026; until it is tagged, the release installer installs 0.9.9.2): node platforms (Linux on AMD Ryzen AI Max alongside DGX Spark, and Apple silicon Mac on M5 Max and M5 Pro and Windows 11 on AMD Ryzen AI Max in 0.9.10.1, about a week later; see [Nodes](../nodes/overview.md)), paged KV and copy-on-write true fork in `ragon-serve`, [Admin mode](../apps/admin.md) in `ragon web` and the desktop app, the [VS Code extension](../ide.md) (`dreamference.ragon`), Scheduled Automations (`ragon automations`), offline Desk work for `.docx`/`.xlsx`/`.pptx`/PDF files (`ragon desk`), and controlled headless browser sessions (`ragon browser`).
 
 ## Planned for 0.9.11 on Apple silicon and AMD nodes
 
-- **Image input on Apple silicon Macs**: in 0.9.10 a Mac node serves text requests and refuses image attachments with HTTP 400; vision support on Metal arrives in **0.9.11**.
+- **Image input on Apple silicon Macs**: the Mac node (0.9.10.1) serves text requests and refuses image attachments with HTTP 400; vision support on Metal arrives in **0.9.11**.
 - **Faster Metal prompt reading and multi-stream decoding**: closing the remaining prompt-reading and four-stream decode gaps on M5 Max and M5 Pro.
 - **Image input on HIP nodes**: vision support for Windows 11 and Linux on AMD Ryzen AI Max (`gfx1151`).
 

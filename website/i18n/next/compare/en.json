@@ -15,7 +15,7 @@
   "compare.ragon.cost": "No per-token charge; the cost is the machine and its power.",
   "compare.ragon.offline": "Yes, it runs entirely on your machine.",
   "compare.ragon.open": "Yes, GNU Affero General Public License v3 or later.",
-  "compare.ragon.platforms": "DGX Spark, plus (New in 0.9.10) Apple silicon Macs and Linux on AMD Ryzen AI Max, and (0.9.10.1) Windows 11 on AMD Ryzen AI Max; clients on Linux, Mac and Windows 11.",
+  "compare.ragon.platforms": "DGX Spark, plus (New in 0.9.10) Linux on AMD Ryzen AI Max, and (0.9.10.1) Apple silicon Macs and Windows 11 on AMD Ryzen AI Max; clients on Linux, Mac and Windows 11.",
   "compare.claude.where": "The app runs locally and sends data over the network to the model.",
   "compare.claude.leaves": "All prompts and model outputs, over TLS; usage metrics and error reports are described in the source.",
   "compare.claude.account": "A Pro, Max, Ultra, Team, Enterprise or Console account.",

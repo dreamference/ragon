@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — kendi donanımında öncü yapay zekâ</title>
-<meta name="description" content="Claude ve OpenAI ile tam uyumlu. Ragon, kendi DGX Spark&#x27;ınızda ve (0.9.10&#x27;da yeni) Apple silicon Mac&#x27;ler ile AMD Ryzen AI Max&#x27;li Linux (Windows 11 için 0.9.10.1&#x27;den itibaren) üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.">
+<meta name="description" content="Claude ve OpenAI ile tam uyumlu. Ragon, kendi DGX Spark&#x27;ınızda ve (0.9.10&#x27;da yeni) AMD Ryzen AI Max&#x27;li Linux (Apple silicon Mac ve Windows 11 için 0.9.10.1&#x27;den itibaren) üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/tr/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — kendi donanımında öncü yapay zekâ. Claude ve OpenAI ile tam uyumlu.">
-<meta property="og:description" content="Claude ve OpenAI ile tam uyumlu. Ragon, kendi DGX Spark&#x27;ınızda ve (0.9.10&#x27;da yeni) Apple silicon Mac&#x27;ler ile AMD Ryzen AI Max&#x27;li Linux (Windows 11 için 0.9.10.1&#x27;den itibaren) üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.">
+<meta property="og:description" content="Claude ve OpenAI ile tam uyumlu. Ragon, kendi DGX Spark&#x27;ınızda ve (0.9.10&#x27;da yeni) AMD Ryzen AI Max&#x27;li Linux (Apple silicon Mac ve Windows 11 için 0.9.10.1&#x27;den itibaren) üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.">
 <meta property="og:url" content="https://ragon.dreamference.ai/tr/">
 <meta property="og:locale" content="tr_TR">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>Kendi donanımında öncü yapay zekâ. Claude ve OpenAI ile tam uyumlu.</h1>
-<p class="lede">Ragon, kendi DGX Spark'ınızda (veya uyumlu bir makinede) ve — 0.9.10'da yeni — Apple silicon Mac'ler ile AMD Ryzen AI Max'li Linux üzerinde (AMD Ryzen AI Max'li Windows 11 0.9.10.1'den itibaren) çalışan bir kodlama yardımcısı, sohbet asistanı ve masaüstü uygulamasıdır. Buluta hiçbir şey gönderilmez: bulut hesabı, kullanım faturası ve izleme yoktur.</p>
+<p class="lede">Ragon, kendi DGX Spark'ınızda (veya uyumlu bir makinede) ve — 0.9.10'da yeni — AMD Ryzen AI Max'li Linux üzerinde (Apple silicon Mac'ler ile AMD Ryzen AI Max'li Windows 11 0.9.10.1'den itibaren) çalışan bir kodlama yardımcısı, sohbet asistanı ve masaüstü uygulamasıdır. Buluta hiçbir şey gönderilmez: bulut hesabı, kullanım faturası ve izleme yoktur.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">Kurulum</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Belgeler</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># modeli bir kez indirir (~20 GB), sonra sunar</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># hepsi bu</span></pre></div>
-<p class="note">Yükleyici, 0.9.10 etiketlenene kadar 0.9.9.2 kurar; 0.9.10 sürümü Aralık 2026'da geliyor. Bugün NVIDIA DGX Spark ve uyumlu makinelerde, 0.9.10'da ise Apple silicon Mac ve Linux'taki AMD Ryzen AI Max sistemlerinde (64 GB giriş, 128 GB tam; Windows 11 0.9.10.1'den itibaren) çalışır. Betik her indirmeyi sağlama toplamlarıyla doğrular ve çalıştırmadan önce her <code>sudo</code> komutunu gösterir. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Önce betiği okuyabilirsiniz</a>.</p>
+<p class="note">Yükleyici, 0.9.10 etiketlenene kadar 0.9.9.2 kurar; 0.9.10 sürümü Aralık 2026'da geliyor. Bugün NVIDIA DGX Spark ve uyumlu makinelerde, 0.9.10'da ise Linux'taki AMD Ryzen AI Max sistemlerinde (64 GB giriş, 128 GB tam; Apple silicon Mac ve Windows 11 0.9.10.1'den itibaren) çalışır. Betik her indirmeyi sağlama toplamlarıyla doğrular ve çalıştırmadan önce her <code>sudo</code> komutunu gösterir. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Önce betiği okuyabilirsiniz</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac ve Linux istemcileri</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>DGX Spark ve (0.9.10'da yeni) Apple silicon ile AMD Ryzen AI Max üzerinde çalışır</h3>
+<h3>DGX Spark ve (0.9.10'da yeni) Linux'ta AMD Ryzen AI Max üzerinde çalışır</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark ve uyumlu makineler 128 GB birleşik belleği ve DGX OS 7'yi paylaşır. 0.9.10'da yeni (0.9.10 sürümü Aralık 2026'da geliyor): Ragon ayrıca Apple silicon Mac'lerde (M5 Max ve M5 Pro) ve AMD Ryzen AI Max'li Linux'ta düğüm olarak çalışır (64 GB giriş, 128 GB tam; 32 GB makineler GiB iletisiyle reddedilir; Apple ve AMD derlemeleri 0.9.10'da görsel girişini reddeder, Mac görsel girişi 0.9.11'de gelir). AMD Ryzen AI Max'li Windows 11 düğümü 0.9.10.1'de gelir.</p>
+<p class="sub flush">DGX Spark ve uyumlu makineler 128 GB birleşik belleği ve DGX OS 7'yi paylaşır. 0.9.10'da yeni (0.9.10 sürümü Aralık 2026'da geliyor): Ragon ayrıca AMD Ryzen AI Max'li Linux'ta düğüm olarak çalışır (64 GB giriş, 128 GB tam; 32 GB makineler GiB iletisiyle reddedilir; AMD derlemeleri 0.9.10'da görsel girişini reddeder). Apple silicon Mac (M5 Max ve M5 Pro) düğümü ile AMD Ryzen AI Max'li Windows 11 düğümü 0.9.10.1'de gelir, Mac görsel girişi 0.9.11'de gelir.</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>SSS</h2>
 <details><summary>DGX Spark'a ihtiyacım var mı?</summary>
-<p>Bugün (0.9.9.2) modeli DGX Spark çalıştırır. 0.9.10'da yeni (0.9.10 sürümü Aralık 2026'da geliyor): Ragon modeli tam destekle Apple silicon Mac'lerde (M5 Max ve M5 Pro, 64 GB veya 128 GB) ve AMD Ryzen AI Max'li Linux'ta (64 GB veya 128 GB) da çalıştırır; AMD Ryzen AI Max'li Windows 11 0.9.10.1'de gelir. Herhangi bir Linux, macOS veya Windows 11 bilgisayar istemci olabilir (Windows <a href="#install">PowerShell satırını</a> kullanır).</p></details>
+<p>Bugün (0.9.9.2) modeli DGX Spark çalıştırır. 0.9.10'da yeni (0.9.10 sürümü Aralık 2026'da geliyor): Ragon modeli tam destekle AMD Ryzen AI Max'li Linux'ta (64 GB veya 128 GB) da çalıştırır; Apple silicon Mac'ler (M5 Max ve M5 Pro, 64 GB veya 128 GB) ile AMD Ryzen AI Max'li Windows 11 0.9.10.1'de gelir. Herhangi bir Linux, macOS veya Windows 11 bilgisayar istemci olabilir (Windows <a href="#install">PowerShell satırını</a> kullanır).</p></details>
 <details><summary>Gerçekten ücretsiz mi?</summary>
 <p>Evet. Ragon AGPL altında açık kaynaklıdır ve modelin ağırlıkları ücretsizdir. Tek işletme maliyetin elektriktir.</p></details>
 <details><summary>Makineden başka neye ihtiyacım var?</summary>
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Masaüstü uygulaması</a></li>
 <li><a href="#workflows">Önce bunları dene</a></li>
 <li><a href="#surfaces">Ne elde edersin</a></li>
-<li><a href="#machines">DGX Spark ve (0.9.10'da yeni) Apple silicon ile AMD Ryzen AI Max üzerinde çalışır</a></li>
+<li><a href="#machines">DGX Spark ve (0.9.10'da yeni) Linux'ta AMD Ryzen AI Max üzerinde çalışır</a></li>
 </ul>
 </div>
 <div class="footer-col">

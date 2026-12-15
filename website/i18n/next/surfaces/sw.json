@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "Gumzo la simu: swali na mstari wa hali kutoka kwenye mashine",
   "surfaces.phone.status": "Inaendesha majaribio kwenye hazina yako",
   "surfaces.remote.title": "Kompyuta nyingine",
-  "surfaces.remote.body": "Kompyuta zako nyingine za Linux, macOS na Windows 11 zinaweza kutumia modeli kwenye DGX Spark yako, au (Mpya katika 0.9.10) kwenye nodi ya Apple silicon Mac au nodi ya Linux yenye AMD Ryzen AI Max katika mtandao wako wa ndani.",
+  "surfaces.remote.body": "Kompyuta zako nyingine za Linux, macOS na Windows 11 zinaweza kutumia modeli kwenye DGX Spark yako, au (Mpya katika 0.9.10) kwenye nodi ya Linux yenye AMD Ryzen AI Max katika mtandao wako wa ndani.",
   "surfaces.remote.alt": "Kompyuta ndogo iliyounganishwa na DGX Spark kwa mstari",
   "surfaces.remote.client": "Kompyuta ndogo",
   "surfaces.remote.server": "DGX Spark",

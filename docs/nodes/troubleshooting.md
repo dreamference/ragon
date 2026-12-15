@@ -8,7 +8,7 @@ Choose the situation that matches yours; each link goes to the section that answ
 
     ---
 
-    <strong class="new-0910">New in 0.9.10</strong> Full support on M5 Max and M5 Pro (64 GB+), Q4 projections and Neural Engine defaults, 32 GiB plain-words refusal, and HTTP 400 image refusal until 0.9.11.
+    The Mac node comes in 0.9.10.1, about a week after 0.9.10: full support on M5 Max and M5 Pro (64 GB+), Q4 projections and Neural Engine defaults, 32 GiB plain-words refusal, and HTTP 400 image refusal until 0.9.11.
 
 -   **[Windows on AMD Ryzen AI Max: service, driver and memory](windows.md#troubleshooting)**
 

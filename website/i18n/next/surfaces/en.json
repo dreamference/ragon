@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "A phone chat: a question and a status line from the machine",
   "surfaces.phone.status": "Running the tests in your repository",
   "surfaces.remote.title": "Another computer",
-  "surfaces.remote.body": "Your other computers on Linux, macOS and Windows 11 can use the model on your DGX Spark, or (New in 0.9.10) on an Apple silicon Mac or Linux AMD Ryzen AI Max node on your local network.",
+  "surfaces.remote.body": "Your other computers on Linux, macOS and Windows 11 can use the model on your DGX Spark, or (New in 0.9.10) on a Linux AMD Ryzen AI Max node on your local network.",
   "surfaces.remote.alt": "A laptop joined to the DGX Spark by a line",
   "surfaces.remote.client": "Laptop",
   "surfaces.remote.server": "DGX Spark",

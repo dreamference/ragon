@@ -114,7 +114,7 @@ shows.
 ## On a Mac (preview)
 
 The app runs on Apple silicon and Intel Macs, macOS 12 or later. In 0.9.9.2 on a Mac it is a client: Ask and
-Work run the `ragon` bundled in the app against the model of a node on your network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming in December 2026, when an Apple silicon Mac with M5 Max or M5 Pro and 64 GB+ unified memory can also serve the model locally; see [Nodes](../../nodes/overview.md)). It finds the
+Work run the `ragon` bundled in the app against the model of a node on your network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming in December 2026 with this app; an Apple silicon Mac with M5 Max or M5 Pro and 64 GB+ unified memory can also serve the model locally from 0.9.10.1, about a week later; see [Nodes](../../nodes/overview.md)). It finds the
 node the way `ragon` does (the node must have run `ragon-admin node enable`); with several on the
 network, choose one with `ragon node use <name>`.
 

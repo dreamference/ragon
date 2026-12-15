@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "ఫోన్ చాట్: ఒక ప్రశ్న మరియు యంత్రం నుండి ఒక స్థితి వరుస",
   "surfaces.phone.status": "మీ రిపోజిటరీలో పరీక్షలను నడుపుతోంది",
   "surfaces.remote.title": "మరో కంప్యూటర్",
-  "surfaces.remote.body": "Linux, macOS, Windows 11 ఉన్న మీ ఇతర కంప్యూటర్లు లోకల్ నెట్‌వర్క్‌లోని DGX Spark లేదా (0.9.10లో కొత్తది) Apple silicon Mac లేదా Linux AMD Ryzen AI Max నోడ్ మోడల్‌ను వాడగలవు.",
+  "surfaces.remote.body": "Linux, macOS, Windows 11 ఉన్న మీ ఇతర కంప్యూటర్లు లోకల్ నెట్‌వర్క్‌లోని DGX Spark లేదా (0.9.10లో కొత్తది) Linux AMD Ryzen AI Max నోడ్ మోడల్‌ను వాడగలవు.",
   "surfaces.remote.alt": "ఒక గీతతో DGX Spark కు కలిపిన ల్యాప్‌టాప్",
   "surfaces.remote.client": "ల్యాప్‌టాప్",
   "surfaces.remote.server": "DGX Spark",

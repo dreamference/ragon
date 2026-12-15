@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — IA de ponta no seu próprio hardware</title>
-<meta name="description" content="Totalmente compatível com Claude e OpenAI. O Ragon reúne agente de programação, assistente de conversa e aplicação de secretária no seu próprio DGX Spark e (Novo na 0.9.10) em Mac Apple silicon e Linux com AMD Ryzen AI Max (Windows 11 a partir da 0.9.10.1). Nada segue para a nuvem: sem conta na nuvem, sem fatura por token e sem rastreio.">
+<meta name="description" content="Totalmente compatível com Claude e OpenAI. O Ragon reúne agente de programação, assistente de conversa e aplicação de secretária no seu próprio DGX Spark e (Novo na 0.9.10) em Linux com AMD Ryzen AI Max (Mac Apple silicon e Windows 11 a partir da 0.9.10.1). Nada segue para a nuvem: sem conta na nuvem, sem fatura por token e sem rastreio.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/pt/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — IA de ponta no seu próprio hardware. Totalmente compatível com Claude e OpenAI.">
-<meta property="og:description" content="Totalmente compatível com Claude e OpenAI. O Ragon reúne agente de programação, assistente de conversa e aplicação de secretária no seu próprio DGX Spark e (Novo na 0.9.10) em Mac Apple silicon e Linux com AMD Ryzen AI Max (Windows 11 a partir da 0.9.10.1). Nada segue para a nuvem: sem conta na nuvem, sem fatura por token e sem rastreio.">
+<meta property="og:description" content="Totalmente compatível com Claude e OpenAI. O Ragon reúne agente de programação, assistente de conversa e aplicação de secretária no seu próprio DGX Spark e (Novo na 0.9.10) em Linux com AMD Ryzen AI Max (Mac Apple silicon e Windows 11 a partir da 0.9.10.1). Nada segue para a nuvem: sem conta na nuvem, sem fatura por token e sem rastreio.">
 <meta property="og:url" content="https://ragon.dreamference.ai/pt/">
 <meta property="og:locale" content="pt_BR">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>IA de ponta no seu próprio hardware. Totalmente compatível com Claude e OpenAI.</h1>
-<p class="lede">O Ragon é um assistente de código, conversa e aplicação de secretária que corre no seu próprio DGX Spark (ou máquina compatível) e — Novo na 0.9.10 — em Mac Apple silicon e Linux com AMD Ryzen AI Max (Windows 11 com AMD Ryzen AI Max a partir da 0.9.10.1). Nada vai para a nuvem: sem conta na nuvem, sem cobrança por utilização e sem rastreio.</p>
+<p class="lede">O Ragon é um assistente de código, conversa e aplicação de secretária que corre no seu próprio DGX Spark (ou máquina compatível) e — Novo na 0.9.10 — em Linux com AMD Ryzen AI Max (Mac Apple silicon e Windows 11 com AMD Ryzen AI Max a partir da 0.9.10.1). Nada vai para a nuvem: sem conta na nuvem, sem cobrança por utilização e sem rastreio.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">Instalar</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Documentação</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># baixa o modelo uma única vez (~20 GB) e depois o serve</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># só isso</span></pre></div>
-<p class="note">O instalador instala a 0.9.9.2 até a 0.9.10 receber etiqueta; a 0.9.10 chega em dezembro de 2026. Funciona hoje no NVIDIA DGX Spark e máquinas compatíveis, e na 0.9.10 também em Mac Apple silicon e sistemas AMD Ryzen AI Max em Linux (64 GB entrada, 128 GB completo; Windows 11 a partir da 0.9.10.1). O script verifica cada transferência pelas somas de controlo e mostra cada comando <code>sudo</code> antes de o correr. Pode <a href="https://github.com/dreamference/ragon/blob/main/install.sh">ler primeiro o script</a>.</p>
+<p class="note">O instalador instala a 0.9.9.2 até a 0.9.10 receber etiqueta; a 0.9.10 chega em dezembro de 2026. Funciona hoje no NVIDIA DGX Spark e máquinas compatíveis, e na 0.9.10 também em sistemas AMD Ryzen AI Max em Linux (64 GB entrada, 128 GB completo; Mac Apple silicon e Windows 11 a partir da 0.9.10.1). O script verifica cada transferência pelas somas de controlo e mostra cada comando <code>sudo</code> antes de o correr. Pode <a href="https://github.com/dreamference/ragon/blob/main/install.sh">ler primeiro o script</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Clientes para Mac e Linux</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Corre no DGX Spark, mais (Novo na 0.9.10) Apple silicon e AMD Ryzen AI Max</h3>
+<h3>Corre no DGX Spark, mais (Novo na 0.9.10) AMD Ryzen AI Max em Linux</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">O DGX Spark e máquinas compatíveis partilham 128 GB de memória unificada e DGX OS 7. Novo na 0.9.10 (a 0.9.10 chega em dezembro de 2026): o Ragon também corre como nó em Mac Apple silicon (M5 Max e M5 Pro) e em Linux com AMD Ryzen AI Max (64 GB entrada, 128 GB completo; máquinas de 32 GB são recusadas com mensagem em GiB; compilações Apple e AMD recusam imagem na 0.9.10, chegando a imagem no Mac na 0.9.11). O nó Windows 11 em AMD Ryzen AI Max chega na 0.9.10.1.</p>
+<p class="sub flush">O DGX Spark e máquinas compatíveis partilham 128 GB de memória unificada e DGX OS 7. Novo na 0.9.10 (a 0.9.10 chega em dezembro de 2026): o Ragon também corre como nó em Linux com AMD Ryzen AI Max (64 GB entrada, 128 GB completo; máquinas de 32 GB são recusadas com mensagem em GiB; compilações AMD recusam imagem na 0.9.10). O nó Mac Apple silicon (M5 Max e M5 Pro) e o nó Windows 11 em AMD Ryzen AI Max chegam na 0.9.10.1, chegando a imagem no Mac na 0.9.11.</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>Preciso de um DGX Spark?</summary>
-<p>Hoje (0.9.9.2), um DGX Spark corre o modelo. Novo na 0.9.10 (a 0.9.10 chega em dezembro de 2026): o Ragon também corre o modelo com suporte completo em Mac Apple silicon (M5 Max e M5 Pro, 64 GB ou 128 GB) e em Linux com AMD Ryzen AI Max (64 GB ou 128 GB); o Windows 11 com AMD Ryzen AI Max chega na 0.9.10.1. Qualquer computador Linux, macOS ou Windows 11 pode ligar-se como cliente (o Windows usa <a href="#install">a linha de PowerShell</a>).</p></details>
+<p>Hoje (0.9.9.2), um DGX Spark corre o modelo. Novo na 0.9.10 (a 0.9.10 chega em dezembro de 2026): o Ragon também corre o modelo com suporte completo em Linux com AMD Ryzen AI Max (64 GB ou 128 GB); Mac Apple silicon (M5 Max e M5 Pro, 64 GB ou 128 GB) e Windows 11 com AMD Ryzen AI Max chegam na 0.9.10.1. Qualquer computador Linux, macOS ou Windows 11 pode ligar-se como cliente (o Windows usa <a href="#install">a linha de PowerShell</a>).</p></details>
 <details><summary>É grátis de verdade?</summary>
 <p>Sim. O Ragon é código aberto sob a AGPL, e os pesos do modelo são gratuitos. Seu único custo de operação é a eletricidade.</p></details>
 <details><summary>O que preciso além da máquina?</summary>
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">App de desktop</a></li>
 <li><a href="#workflows">Experimente isto primeiro</a></li>
 <li><a href="#surfaces">O que você recebe</a></li>
-<li><a href="#machines">Corre no DGX Spark, mais (Novo na 0.9.10) Apple silicon e AMD Ryzen AI Max</a></li>
+<li><a href="#machines">Corre no DGX Spark, mais (Novo na 0.9.10) AMD Ryzen AI Max em Linux</a></li>
 </ul>
 </div>
 <div class="footer-col">

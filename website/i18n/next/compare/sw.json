@@ -15,7 +15,7 @@
   "compare.ragon.cost": "Hakuna malipo kwa tokeni; gharama ni mashine na umeme wake.",
   "compare.ragon.offline": "Ndiyo, inaendeshwa kikamilifu kwenye mashine yako.",
   "compare.ragon.open": "Ndiyo, GNU Affero General Public License v3 au baadaye.",
-  "compare.ragon.platforms": "DGX Spark, pamoja na (Mpya katika 0.9.10) Apple silicon Mac na Linux kwenye AMD Ryzen AI Max, na (0.9.10.1) Windows 11 kwenye AMD Ryzen AI Max; wateja kwenye Linux, Mac na Windows 11.",
+  "compare.ragon.platforms": "DGX Spark, pamoja na (Mpya katika 0.9.10) Linux kwenye AMD Ryzen AI Max, na (0.9.10.1) Apple silicon Mac na Windows 11 kwenye AMD Ryzen AI Max; wateja kwenye Linux, Mac na Windows 11.",
   "compare.claude.where": "Programu inaendeshwa ndani ya mashine na kutuma data kupitia mtandao kwenda kwenye modeli.",
   "compare.claude.leaves": "Maelekezo yote na matokeo yote ya modeli, kupitia TLS; vipimo vya matumizi na ripoti za hitilafu zimeelezwa kwenye chanzo.",
   "compare.claude.account": "Akaunti ya Pro, Max, Ultra, Team, Enterprise au Console.",

@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "Hirar waya: tambaya da layin matsayi daga na'urar",
   "surfaces.phone.status": "Gudanar da gwaje-gwaje a ma'ajiyarka",
   "surfaces.remote.title": "Wata kwamfuta",
-  "surfaces.remote.body": "Sauran kwamfutocinka masu Linux, macOS da Windows 11 suna iya amfani da samfurin kan DGX Spark ɗinka, ko (Sabon a 0.9.10) kan kumburin Apple silicon Mac ko kumburin Linux mai AMD Ryzen AI Max a cibiyar sadarwarka ta gida.",
+  "surfaces.remote.body": "Sauran kwamfutocinka masu Linux, macOS da Windows 11 suna iya amfani da samfurin kan DGX Spark ɗinka, ko (Sabon a 0.9.10) kan kumburin Linux mai AMD Ryzen AI Max a cibiyar sadarwarka ta gida.",
   "surfaces.remote.alt": "Kwamfutar tafi-da-gidanka da ke haɗe da DGX Spark ta layi",
   "surfaces.remote.client": "Kwamfutar tafi-da-gidanka",
   "surfaces.remote.server": "DGX Spark",

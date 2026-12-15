@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "Một cuộc trò chuyện trên điện thoại: một câu hỏi và dòng trạng thái từ máy",
   "surfaces.phone.status": "Đang chạy kiểm thử trong kho mã của bạn",
   "surfaces.remote.title": "Máy tính khác",
-  "surfaces.remote.body": "Các máy tính khác chạy Linux, macOS và Windows 11 có thể dùng mô hình trên DGX Spark của bạn, hoặc (Mới trong 0.9.10) trên nút Mac Apple silicon hay nút Linux AMD Ryzen AI Max trong mạng nội bộ.",
+  "surfaces.remote.body": "Các máy tính khác chạy Linux, macOS và Windows 11 có thể dùng mô hình trên DGX Spark của bạn, hoặc (Mới trong 0.9.10) trên nút Linux AMD Ryzen AI Max trong mạng nội bộ.",
   "surfaces.remote.alt": "Một máy tính xách tay nối với DGX Spark bằng một đường",
   "surfaces.remote.client": "Máy tính xách tay",
   "surfaces.remote.server": "DGX Spark",

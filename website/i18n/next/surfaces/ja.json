@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "電話のチャット: 質問と、マシンからの状態の行",
   "surfaces.phone.status": "リポジトリでテストを実行中",
   "surfaces.remote.title": "別のコンピュータ",
-  "surfaces.remote.body": "Linux、macOS、Windows 11 の別マシンから、ローカルネットワーク上の DGX Spark、または（0.9.10 の新機能）Apple silicon Mac や Linux 上の AMD Ryzen AI Max ノードのモデルを利用できます。",
+  "surfaces.remote.body": "Linux、macOS、Windows 11 の別マシンから、ローカルネットワーク上の DGX Spark、または（0.9.10 の新機能）Linux 上の AMD Ryzen AI Max ノードのモデルを利用できます。",
   "surfaces.remote.alt": "1 本の線で DGX Spark につながったノートパソコン",
   "surfaces.remote.client": "ノートパソコン",
   "surfaces.remote.server": "DGX Spark",
