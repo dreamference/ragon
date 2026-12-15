@@ -1570,7 +1570,7 @@ async fn a_phone_create_or_delete_is_asked_first_and_sent_with_the_yes_only_afte
     assert_eq!(sent[0]["method"], "POST");
     assert_eq!(sent[0]["path"], "/api/automations");
     assert_eq!(sent[0]["confirmed"], true);
-    assert_eq!(sent[0]["body"], json!({ "kind": "cron", "name": "Morning", "prompt": "check the build", "status": "ACTIVE", "rrule": "FREQ=DAILY;BYHOUR=9", "cwds": ["/w/app"] }));
+    assert_eq!(sent[0]["body"], json!({ "kind": "cron", "name": "Morning", "prompt": "check the build", "status": "ACTIVE", "rrule": "FREQ=DAILY;BYHOUR=9", "cwds": ["/w/app"], "sidecar": { "placement": "node" } }));
 
     rig.inbound.send(text(CHAT, "/auto delete daily")).unwrap();
     let id = loop {

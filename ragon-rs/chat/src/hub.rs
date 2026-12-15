@@ -614,8 +614,8 @@ pub fn auto_write_request(op: &AutoOp) -> Option<(&'static str, String, Option<V
     match op {
         AutoOp::Add { name, rrule, prompt, dir } => {
             let cwds: Vec<&str> = dir.iter().map(String::as_str).collect();
-            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"));
-            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds })), text))
+            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nRuns on: the node\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"));
+            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds, "sidecar": { "placement": "node" } })), text))
         }
         AutoOp::Edit { id, field, value } => {
             let body = if field == "cwds" { json!({ "cwds": [value] }) } else { json!({ field.as_str(): value }) };
@@ -3540,7 +3540,7 @@ mod tests {
         assert_eq!((method, path.as_str()), ("POST", "/api/automations"));
         let body = body.unwrap();
         assert_eq!(body["kind"], "cron");
-        assert!(body.get("model").is_none() && body.get("sidecar").is_none());
+        assert!(body.get("model").is_none() && body["sidecar"] == json!({ "placement": "node" }), "the phone answers the placement question with the node and nothing else");
         assert!(text.contains("Morning") && text.contains("FREQ=DAILY") && text.contains("check") && text.contains("/w/app"));
         assert!(auto_write_request(&AutoOp::List).is_none());
         assert_eq!(parse_auto_op("run ../bad"), Err("Invalid automation id."));

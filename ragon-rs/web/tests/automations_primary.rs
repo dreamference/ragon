@@ -909,6 +909,91 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         StatusCode::UNAUTHORIZED
     );
 
+    // AU-5 over AX1/AU-1: a phone create needs the owner's YES and an explicit placement answer
+    // (`node`, the only one a phone may give); the primary never chooses for it, and any other
+    // sidecar field is refused. Without the YES the same body is refused and nothing is stored.
+    let phone_create = |token: &str, confirmed: bool, body: Value| {
+        let mut b = Request::builder()
+            .method("POST")
+            .uri("/api/automations")
+            .header(header::HOST, PRIMARY_HOST)
+            .header(header::ORIGIN, PRIMARY_ORIGIN)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        if confirmed {
+            b = b.header("x-ragon-phone-confirmed", "yes");
+        }
+        b.body(Body::from(body.to_string())).unwrap()
+    };
+    let phone_body = |id: &str| {
+        let mut body = standalone_create(id, &repo, None);
+        body["sidecar"] = json!({ "placement": "node" });
+        body
+    };
+    let unplaced = |id: &str| {
+        let mut body = phone_body(id);
+        body.as_object_mut().unwrap().remove("sidecar");
+        body
+    };
+    let (unconfirmed, _, _) =
+        call_router(&primary, phone_create("sk-ragon-bk1", false, phone_body("phone-no"))).await;
+    assert_eq!(unconfirmed, StatusCode::FORBIDDEN);
+    let (created, _, made) =
+        call_router(&primary, phone_create("sk-ragon-bk1", true, phone_body("phone-yes"))).await;
+    assert_eq!(created, StatusCode::CREATED, "{made}");
+    assert_eq!(made["automation"]["sidecar"]["placement"], "node", "{made}");
+    // A confirmed create that does not answer the placement question is refused, not defaulted.
+    assert_eq!(
+        call_router(&primary, phone_create("sk-ragon-bk1", true, unplaced("phone-unplaced"))).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // Any other sidecar (another placement, an extra field) is refused, YES or not.
+    for sidecar in [json!({ "placement": "computer" }), json!({ "placement": "node", "node": "other" })] {
+        let mut with_sidecar = phone_body("phone-sidecar");
+        with_sidecar["sidecar"] = sidecar;
+        assert_eq!(
+            call_router(&primary, phone_create("sk-ragon-bk1", true, with_sidecar)).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    // An unbound key never gets the YES path.
+    assert_eq!(
+        call_router(&primary, phone_create("sk-ragon-unbound", true, phone_body("phone-unbound")))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    // The owner's own session without a sidecar is still refused.
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req("POST", "/api/automations", &ctl_cookie, Some(unplaced("owner-bare")))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, _, listed) =
+        call_router(&primary, authed_req("GET", "/api/automations", &ctl_cookie, None)).await;
+    let ids: Vec<String> = listed["automations"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v["id"].as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    assert!(ids.contains(&"phone-yes".to_string()), "{listed}");
+    for refused in ["phone-no", "phone-unplaced", "phone-sidecar", "phone-unbound", "owner-bare"] {
+        assert!(!ids.contains(&refused.to_string()), "{refused} was stored: {listed}");
+    }
+
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req("DELETE", "/api/automations/phone-yes", &ctl_cookie, None)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
     // Cross-account isolation: pairing bound to account `8` is invisible & forbidden to account `7`.
     save_owner_pairing(
         &primary.config.state_dir,

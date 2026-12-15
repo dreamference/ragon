@@ -1219,9 +1219,9 @@ fn check_bridge_binding_operation(
     }
 }
 
-/// The keys a phone may send. Never the model, effort, destination, target thread, `extra` or a
-/// sidecar: a phone cannot change what an unattended run may reach (§5).
-const BRIDGE_CREATE_KEYS: &[&str] = &["id", "kind", "name", "prompt", "status", "rrule", "cwds"];
+/// The keys a phone may send. Never the model, effort, destination, target thread or `extra`, and a
+/// sidecar only as the node placement answer: a phone cannot change what an unattended run may reach (§5).
+const BRIDGE_CREATE_KEYS: &[&str] = &["id", "kind", "name", "prompt", "status", "rrule", "cwds", "sidecar"];
 const BRIDGE_PATCH_KEYS: &[&str] = &["name", "prompt", "status", "rrule", "cwds"];
 
 fn bridge_object(body: &[u8]) -> Result<serde_json::Map<String, Value>, ApiResponse> {
@@ -1241,7 +1241,13 @@ fn validate_bridge_create_body(body: &[u8]) -> Result<(), ApiResponse> {
     if map.get("kind").is_some_and(|k| k.as_str() != Some("cron")) {
         return Err(api_error(403, "a phone creates scheduled (cron) automations only"));
     }
-    Ok(())
+    // AU-1: the placement is asked, never defaulted. A phone's answer is `node` and only that (it
+    // cannot choose where an unattended run goes); any other sidecar field stays forbidden.
+    match map.get("sidecar") {
+        None => Err(api_error(400, "say where the automation runs: sidecar {\"placement\":\"node\"}")),
+        Some(sidecar) if *sidecar == json!({ "placement": "node" }) => Ok(()),
+        Some(_) => Err(api_error(403, "a phone may only place an automation on the node")),
+    }
 }
 
 fn validate_bridge_patch_body(body: &[u8], confirmed: bool) -> Result<(), ApiResponse> {
@@ -1816,7 +1822,7 @@ mod phone_write_tests {
 
     #[test]
     fn a_phone_writes_only_with_the_owners_yes() {
-        let create = json!({ "kind": "cron", "name": "n", "prompt": "p", "status": "ACTIVE", "rrule": "FREQ=DAILY", "cwds": [] });
+        let create = json!({ "kind": "cron", "name": "n", "prompt": "p", "status": "ACTIVE", "rrule": "FREQ=DAILY", "cwds": [], "sidecar": { "placement": "node" } });
         let no = Caller::bridge_binding("7".into());
         assert_eq!(allowed(&no, "POST", "/api/automations", create.clone()), Err(403));
         assert_eq!(allowed(&no, "DELETE", "/api/automations/a", json!({})), Err(403));
@@ -1826,6 +1832,24 @@ mod phone_write_tests {
         assert_eq!(allowed(&owner, "POST", "/api/automations", create), Ok(()));
         assert_eq!(allowed(&owner, "DELETE", "/api/automations/a", json!({})), Ok(()));
         assert_eq!(allowed(&owner, "PATCH", "/api/automations/a", json!({ "prompt": "x", "name": "y" })), Ok(()));
+    }
+
+    #[test]
+    fn a_phone_create_must_carry_the_explicit_node_placement_and_nothing_else_in_the_sidecar() {
+        let owner = yes("7", "7");
+        let body = |sidecar: Option<Value>| {
+            let mut body = json!({ "kind": "cron", "name": "n", "prompt": "p", "status": "ACTIVE", "rrule": "FREQ=DAILY", "cwds": [] });
+            if let Some(sidecar) = sidecar {
+                body["sidecar"] = sidecar;
+            }
+            body
+        };
+        // AU-1: no silent default: a create that does not answer the placement question is refused.
+        assert_eq!(allowed(&owner, "POST", "/api/automations", body(None)), Err(400));
+        assert_eq!(allowed(&owner, "POST", "/api/automations", body(Some(json!({ "placement": "node" })))), Ok(()));
+        for sidecar in [json!({ "placement": "computer" }), json!({ "placement": "node", "node": "m" }), json!({ "node": "m" }), json!("node")] {
+            assert_eq!(allowed(&owner, "POST", "/api/automations", body(Some(sidecar.clone()))), Err(403), "{sidecar}");
+        }
     }
 
     #[test]
