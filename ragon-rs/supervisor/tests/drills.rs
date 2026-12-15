@@ -315,3 +315,62 @@ fn the_canary_passes_against_the_stand_in_and_fails_where_nothing_answers() {
     assert!(verdict.is_ok(), "{verdict:?}");
     assert!(canary::run("127.0.0.1", free_port(), Duration::from_secs(5)).is_err());
 }
+
+/// A model copy received by the forced command's code is taken in by the supervising service:
+/// copied into `models` beside the state directory while the engine serves, then swapped in with
+/// the engine stopped, after which the engine serves again (src/model_inbox.rs).
+#[test]
+fn a_model_copy_goes_in_place_and_the_engine_serves_again() {
+    use ragon_supervisor::model_inbox::{self, Wanted};
+    use sha2::Digest;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let root = state_dir("model-copy");
+    let dir = root.join("node");
+    let jobs = root.join("jobs");
+    let port = free_port();
+    let mut args: Vec<String> = ["run", "--state-dir"].iter().map(|s| s.to_string()).collect();
+    args.push(dir.display().to_string());
+    args.extend(["--jobs-dir".to_string(), jobs.display().to_string(), "--port".to_string(), port.to_string()]);
+    args.extend(engine_args(port, &[]));
+    let opts = ragon_supervisor::cli::parse(&args).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = stop.clone();
+    let runner = std::thread::spawn(move || ragon_supervisor::cli::supervise(&opts, &thread_stop));
+    wait_until(30, "a healthy engine", || healthy_pid(&dir).is_some());
+    let first = healthy_pid(&dir).unwrap();
+
+    let weights = b"the weights of the copied model";
+    let hash: String = sha2::Sha256::digest(weights).iter().map(|b| format!("{b:02x}")).collect();
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut blob = tar::Header::new_gnu();
+    blob.set_size(weights.len() as u64);
+    blob.set_mode(0o644);
+    tar.append_data(&mut blob, format!("models--Org--Copied/blobs/{hash}"), &weights[..]).unwrap();
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Symlink);
+    link.set_size(0);
+    tar.append_link(&mut link, "models--Org--Copied/snapshots/r1/model.safetensors", format!("../../blobs/{hash}")).unwrap();
+    let stream = tar.into_inner().unwrap();
+    let wanted = [Wanted { repo: "Org/Copied".to_string(), revision: "r1".to_string() }];
+    let answer = model_inbox::serve_receive(
+        &jobs,
+        "copied",
+        &weights.len().to_string(),
+        Some(&wanted),
+        None,
+        &stream[..],
+        &|p| std::fs::create_dir(p),
+        Duration::from_secs(60),
+    );
+    assert_eq!(answer.code, 0, "{}", answer.line);
+    assert!(answer.line.contains("\"folders\":[\"Copied\"]"), "{}", answer.line);
+    assert_eq!(std::fs::read(root.join("models").join("Copied").join("model.safetensors")).unwrap(), weights);
+    wait_until(30, "the engine serving again", || healthy_pid(&dir).is_some_and(|p| p != first));
+    let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap_or_default();
+    assert!(log.contains("1 files (31 bytes) in place"), "{log}");
+
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(runner.join().unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&root);
+}

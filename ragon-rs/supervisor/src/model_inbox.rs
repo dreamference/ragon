@@ -484,6 +484,224 @@ pub fn result_json(model: &str, outcome: &Result<Prepared, String>) -> String {
     }
 }
 
+/// The file in a staging folder that names the model being copied (for the answer).
+pub const MODEL: &str = "model";
+/// How long the forced command waits for the service to take a copy in.
+pub const ADOPT_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// The largest copy a sender may declare (16 TiB): anything larger is no model.
+const MAX_DECLARED: u64 = 1 << 44;
+
+/// What the forced command prints and exits with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub code: i32,
+    /// The JSON line on standard output (exit 0) or the message on standard error.
+    pub line: String,
+}
+
+/// The forced command's `model-receive <key> <bytes>`: checks the declared size and the free
+/// space, receives the stream into a new folder of the inbox (made by `make_dir`, which on
+/// Windows gives it an access list of its own), marks it ready and waits up to `wait` for the
+/// service's result. `wanted` is None for a model this node does not know.
+pub fn serve_receive(
+    jobs_dir: &Path,
+    model: &str,
+    declared: &str,
+    wanted: Option<&[Wanted]>,
+    free: Option<u64>,
+    input: impl Read,
+    make_dir: &dyn Fn(&Path) -> io::Result<()>,
+    wait: std::time::Duration,
+) -> Answer {
+    let refuse = |line: String| Answer { code: 2, line };
+    let Some(wanted) = wanted else {
+        return refuse(format!("❌ {model:?} is not a model this node knows."));
+    };
+    let declared = match declared.parse::<u64>() {
+        Ok(n) if declared.bytes().all(|b| b.is_ascii_digit()) && n > 0 && n <= MAX_DECLARED => n,
+        _ => return refuse(format!("❌ {declared:?} is not a size in bytes.")),
+    };
+    if let Some(free) = free.filter(|f| *f < space_needed(declared)) {
+        return refuse(format!(
+            "❌ This node has {} GiB free; the copy needs {} with the margin (the files are staged, then copied into the models folder).",
+            free >> 30,
+            space_needed(declared).div_ceil(1 << 30)
+        ));
+    }
+    let inbox = jobs_dir.join(INBOX);
+    let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let dir = inbox.join(format!("{}-{}", since_epoch.as_secs(), std::process::id()));
+    if let Err(e) = fs::create_dir_all(&inbox).and_then(|_| make_dir(&dir)) {
+        return Answer { code: 1, line: format!("❌ cannot create the staging folder: {e}") };
+    }
+    let staged = receive(input, &dir, wanted, declared)
+        .and_then(|_| fs::write(dir.join(MODEL), model).map_err(|e| e.to_string()))
+        .and_then(|_| fs::write(dir.join(READY), "").map_err(|e| e.to_string()));
+    if let Err(e) = staged {
+        let _ = fs::remove_dir_all(&dir);
+        return Answer { code: 1, line: format!("❌ {e}; nothing was added to this node's models.") };
+    }
+    let until = std::time::Instant::now() + wait;
+    loop {
+        if let Ok(text) = fs::read_to_string(dir.join(RESULT)) {
+            let _ = fs::remove_dir_all(&dir);
+            let failed = crate::json::parse(&text).ok().and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+            return match failed {
+                Some(error) => Answer { code: 1, line: format!("❌ {error}; this node's models are as they were.") },
+                None => Answer { code: 0, line: text.trim().to_string() },
+            };
+        }
+        if std::time::Instant::now() >= until {
+            return Answer {
+                code: 1,
+                line: format!(
+                    "❌ The copy is staged, but the ragon-node service has not taken it in within {} min; it does when it runs (Restart-Service ragon-node).",
+                    wait.as_secs() / 60
+                ),
+            };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// A prepared copy the engine loop puts in place with the engine stopped, and where it says how
+/// that went.
+pub struct SwapRequest {
+    pub prepared: Prepared,
+    pub tag: String,
+    pub done: std::sync::mpsc::Sender<Result<(), String>>,
+}
+
+/// Takes in one waiting copy: prepares it beside the model folders, has `swap_now` put it in
+/// place (the engine loop, which stops the engine for it), frees the staged files and writes
+/// the result the forced command waits for.
+pub fn adopt(dir: &Path, models: &Path, swap_now: &dyn Fn(SwapRequest) -> Result<(), String>) -> Result<Prepared, String> {
+    let tag = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let model: String = fs::read_to_string(dir.join(MODEL))
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(120)
+        .collect();
+    let outcome = prepare(dir, models, &tag).and_then(|prepared| {
+        let (done, answer) = std::sync::mpsc::channel();
+        swap_now(SwapRequest { prepared: prepared.clone(), tag: tag.clone(), done })?;
+        match answer.recv_timeout(std::time::Duration::from_secs(600)) {
+            Ok(result) => result.map(|_| prepared),
+            Err(_) => Err("the supervisor did not put the copy in place".to_string()),
+        }
+    });
+    // A swap that never happened leaves its incoming folders: they are not kept.
+    if outcome.is_err()
+        && let Ok(read) = fs::read_dir(models)
+    {
+        for entry in read.flatten() {
+            if entry.file_name().to_string_lossy().ends_with(&format!(".incoming-{tag}")) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(dir.join(FILES));
+    let _ = fs::write(dir.join(RESULT), result_json(&model, &outcome));
+    outcome
+}
+
+/// The service's adopter: takes in every waiting copy, one at a time, until `stop`; `say` logs.
+pub fn adopter_loop(
+    jobs_dir: &Path,
+    models: &Path,
+    stop: &std::sync::atomic::AtomicBool,
+    swap_now: &dyn Fn(SwapRequest) -> Result<(), String>,
+    say: &dyn Fn(String),
+) {
+    while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+        for dir in pending(jobs_dir) {
+            say(format!("model copy {}: taking it in", dir.display()));
+            match adopt(&dir, models, swap_now) {
+                Ok(p) => say(format!("model copy {}: {} files ({} bytes) in place", dir.display(), p.files, p.bytes)),
+                Err(e) => say(format!("model copy {}: {e}", dir.display())),
+            }
+        }
+        for _ in 0..20 {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+/// The free bytes of the volume `path` is on (None when it cannot be told: not Windows).
+pub fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let mut free = 0u64;
+        // SAFETY: a NUL-terminated path and one out pointer; the others may be null.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        if ok != 0 { Some(free) } else { None }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// The service account's SID (`NT SERVICE\<name>`): `S-1-5-80-` and the SHA-1 of the upper-case
+/// name in UTF-16, read as five little-endian numbers.
+pub fn service_sid(name: &str) -> String {
+    let wide: Vec<u8> = name.to_uppercase().encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let digest = sha1::Sha1::digest(&wide);
+    let parts: Vec<String> = digest.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]).to_string()).collect();
+    format!("S-1-5-80-{}", parts.join("-"))
+}
+
+/// The staging folder's access list: SYSTEM, the administrators, the service and the account
+/// receiving the copy, inherited by everything below and nothing inherited from `jobs\`, where
+/// the job sandbox's accounts may write.
+pub fn staging_sddl(service_sid: &str, receiver_sid: &str) -> String {
+    format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{service_sid})(A;OICI;FA;;;{receiver_sid})")
+}
+
+/// Creates the staging folder with [`staging_sddl`] (Windows); elsewhere a plain folder.
+pub fn make_private_dir(dir: &Path, service: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+        let sddl = staging_sddl(&service_sid(service), &crate::windows_service::current_user_sid()?);
+        let wsddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+        let wdir: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        // SAFETY: NUL-terminated strings; the descriptor is freed with LocalFree after use.
+        unsafe {
+            let mut sd = std::ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(wsddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let attributes = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+            let ok = CreateDirectoryW(wdir.as_ptr(), &attributes);
+            let error = io::Error::last_os_error();
+            LocalFree(sd as _);
+            if ok == 0 {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = service;
+        fs::create_dir(dir)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,4 +1053,75 @@ mod tests {
         assert_eq!(result_json("k", &Err("no \"room\"".into())), "{\"model\":\"k\",\"error\":\"no \\\"room\\\"\"}");
         let _ = fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn the_service_sid_is_windows_own() {
+        // `sc showsid TrustedInstaller`.
+        assert_eq!(service_sid("TrustedInstaller"), "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+        assert!(staging_sddl("S-1-5-80-1", "S-1-5-21-2").starts_with("D:P("), "protected: nothing inherited from jobs");
+    }
+
+    fn answer(dir: &Path, stream: &[u8], declared: &str, free: Option<u64>, wait: std::time::Duration) -> Answer {
+        let w = wanted();
+        serve_receive(dir, "the-key", declared, Some(&w), free, stream, &|p| fs::create_dir(p), wait)
+    }
+
+    #[test]
+    fn the_forced_command_waits_for_the_service_and_answers_as_the_linux_node() {
+        let dir = temp("serve");
+        let jobs = dir.join("jobs");
+        let models = dir.join("models");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let swapped = std::sync::Mutex::new(Vec::new());
+        let answered = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                adopter_loop(&jobs, &models, &stop, &|req: SwapRequest| {
+                    swapped.lock().unwrap().push(req.tag.clone());
+                    let _ = req.done.send(swap(&req.prepared, &req.tag, std::time::Duration::ZERO));
+                    Ok(())
+                }, &|_| {});
+            });
+            let a = answer(&jobs, &cache_stream(), &total().to_string(), Some(u64::MAX), std::time::Duration::from_secs(30));
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            a
+        });
+        assert_eq!(answered.code, 0, "{}", answered.line);
+        assert!(answered.line.starts_with("{\"model\":\"the-key\",\"added\":4,"), "{}", answered.line);
+        assert_eq!(swapped.lock().unwrap().len(), 1);
+        assert_eq!(fs::read(models.join("head").join("model.safetensors")).unwrap(), HEAD);
+        assert_eq!(fs::read_dir(jobs.join(INBOX)).unwrap().count(), 0, "the staging folder is gone");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_forced_command_refuses_before_reading_and_fails_without_the_service() {
+        let dir = temp("serve-refuse");
+        let jobs = dir.join("jobs");
+        let w = wanted();
+        let unknown = serve_receive(&jobs, "x", "10", None, None, &b""[..], &|p| fs::create_dir(p), std::time::Duration::ZERO);
+        assert_eq!(unknown.code, 2);
+        assert!(unknown.line.contains("not a model this node knows"));
+        for bad in ["", "-1", "0", "1e9", "99999999999999999999", " 5"] {
+            assert_eq!(serve_receive(&jobs, "k", bad, Some(&w), None, &b""[..], &|p| fs::create_dir(p), std::time::Duration::ZERO).code, 2, "{bad:?}");
+        }
+        let full = answer(&jobs, &cache_stream(), &total().to_string(), Some(space_needed(total()) - 1), std::time::Duration::ZERO);
+        assert_eq!(full.code, 2);
+        assert!(full.line.contains("GiB free"), "{}", full.line);
+        // A malformed copy: refused, nothing left in the inbox.
+        let bad = answer(&jobs, &cache_stream(), &(total() - 1).to_string(), None, std::time::Duration::ZERO);
+        assert_eq!(bad.code, 1);
+        assert!(bad.line.contains("nothing was added"), "{}", bad.line);
+        assert_eq!(fs::read_dir(jobs.join(INBOX)).unwrap().count(), 0);
+        // No service: the copy stays staged and ready, and the sender hears why.
+        let waiting = answer(&jobs, &cache_stream(), &total().to_string(), None, std::time::Duration::ZERO);
+        assert_eq!(waiting.code, 1);
+        assert!(waiting.line.contains("has not taken it in"), "{}", waiting.line);
+        assert_eq!(pending(&jobs).len(), 1);
+        // The service then fails to put it in place: the result says so, nothing incoming stays.
+        let models = dir.join("models");
+        let failed = adopt(&pending(&jobs)[0], &models, &|_req: SwapRequest| Err("engine loop gone".to_string()));
+        assert!(failed.is_err());
+        assert_eq!(fs::read_dir(&models).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }
