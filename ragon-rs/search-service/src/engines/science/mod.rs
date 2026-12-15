@@ -7,6 +7,8 @@
 pub mod arxiv;
 pub mod crossref;
 pub mod openalex;
+pub mod pubmed;
+pub mod semantic_scholar;
 mod xml;
 
 use crate::{Engine, EngineCtx, EngineError};
@@ -20,6 +22,8 @@ pub(super) const MAX_OFFSET: u64 = 10_000;
 pub fn engines() -> Vec<Box<dyn Engine>> {
     vec![
         Box::new(arxiv::Arxiv),
+        Box::new(semantic_scholar::SemanticScholar),
+        Box::new(pubmed::PubMed),
         Box::new(crossref::Crossref),
         Box::new(openalex::OpenAlex),
     ]
@@ -153,10 +157,19 @@ mod tests {
     use crate::Category;
 
     #[test]
-    fn registers_batch_one_science_engines() {
+    fn registers_all_five_science_engines() {
         let list = engines();
         let ids: Vec<&str> = list.iter().map(|e| e.id()).collect();
-        assert_eq!(ids, vec!["arxiv", "crossref", "openalex"]);
+        assert_eq!(
+            ids,
+            vec![
+                "arxiv",
+                "semantic scholar",
+                "pubmed",
+                "crossref",
+                "openalex"
+            ]
+        );
         for engine in &list {
             assert_eq!(engine.categories(), &[Category::Science]);
         }

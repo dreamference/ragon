@@ -1,0 +1,297 @@
+//! Semantic Scholar Academic Graph API adapter (`https://api.semanticscholar.org/api-docs/graph`).
+
+use super::{
+    MAX_OFFSET, PAGE_SIZE, clean_doi, collapse_whitespace, page_offset, send_checked,
+    since_date_utc, valid_http_url,
+};
+use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
+use reqwest::{RequestBuilder, Url};
+use serde::Deserialize;
+use std::time::SystemTime;
+
+const ENDPOINT: &str = "https://api.semanticscholar.org/graph/v1/paper/search";
+const FIELDS: &str = "paperId,url,title,abstract,year,publicationDate,authors,externalIds,venue";
+
+pub struct SemanticScholar;
+
+#[async_trait]
+impl Engine for SemanticScholar {
+    fn id(&self) -> &'static str {
+        "semantic scholar"
+    }
+
+    fn categories(&self) -> &'static [Category] {
+        &[Category::Science]
+    }
+
+    fn needs_key(&self) -> bool {
+        false
+    }
+
+    async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+        let Some(request) = build_request(q, ctx, SystemTime::now())? else {
+            return Ok(Vec::new());
+        };
+        let bytes = send_checked(ctx, request, false).await?;
+        parse_response(&bytes)
+    }
+}
+
+pub(super) fn build_request(
+    q: &Query,
+    ctx: &EngineCtx,
+    now: SystemTime,
+) -> Result<Option<RequestBuilder>, EngineError> {
+    let trimmed = q.q.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let offset = page_offset(q.pageno);
+    if offset >= MAX_OFFSET {
+        return Ok(None);
+    }
+
+    let mut url = Url::parse(ENDPOINT)
+        .map_err(|_| EngineError::Parse("invalid Semantic Scholar endpoint".into()))?;
+    {
+        let mut params = url.query_pairs_mut();
+        params
+            .append_pair("query", trimmed)
+            .append_pair("offset", &offset.to_string())
+            .append_pair("limit", &PAGE_SIZE.to_string())
+            .append_pair("fields", FIELDS);
+        if let Some((since_iso, _)) = q
+            .time_range
+            .as_deref()
+            .and_then(|tr| since_date_utc(now, tr))
+        {
+            params.append_pair("publicationDateOrYear", &format!("{since_iso}:"));
+        }
+    }
+
+    let mut req = ctx.get(url.as_str());
+    if let Some(key) = ctx
+        .key("semantic scholar")
+        .or_else(|| ctx.key("semantic_scholar"))
+    {
+        req = req.header("x-api-key", key);
+    }
+    Ok(Some(req))
+}
+
+#[derive(Deserialize)]
+struct SearchBatch {
+    #[serde(default)]
+    data: Option<Vec<PaperItem>>,
+    message: Option<String>,
+    code: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PaperItem {
+    #[serde(rename = "paperId")]
+    paper_id: Option<String>,
+    url: Option<String>,
+    title: Option<String>,
+    #[serde(rename = "abstract")]
+    abstract_text: Option<String>,
+    venue: Option<String>,
+    year: Option<i32>,
+    #[serde(rename = "publicationDate")]
+    publication_date: Option<String>,
+    #[serde(default)]
+    authors: Vec<PaperAuthor>,
+    #[serde(rename = "externalIds")]
+    external_ids: Option<ExternalIds>,
+}
+
+#[derive(Deserialize)]
+struct PaperAuthor {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ExternalIds {
+    #[serde(rename = "DOI", alias = "doi")]
+    doi: Option<String>,
+}
+
+pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+    let batch: SearchBatch = serde_json::from_slice(bytes)
+        .map_err(|_| EngineError::Parse("invalid Semantic Scholar JSON".into()))?;
+
+    if batch.code.as_deref() == Some("429")
+        || batch.message.as_deref().is_some_and(|m| {
+            let lower = m.to_ascii_lowercase();
+            lower.contains("too many requests") || lower.contains("rate limit")
+        })
+    {
+        return Err(EngineError::Refused { retry_after: None });
+    }
+    if let Some(msg) = batch.message.filter(|_| batch.data.is_none()) {
+        return Err(EngineError::Parse(msg));
+    }
+
+    let mut out = Vec::new();
+    for paper in batch.data.unwrap_or_default() {
+        let doi = paper
+            .external_ids
+            .as_ref()
+            .and_then(|ext| ext.doi.as_deref())
+            .and_then(clean_doi);
+
+        let url = paper
+            .url
+            .as_deref()
+            .and_then(valid_http_url)
+            .or_else(|| {
+                paper
+                    .paper_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(|id| format!("https://www.semanticscholar.org/paper/{id}"))
+            })
+            .or_else(|| doi.as_deref().map(|d| format!("https://doi.org/{d}")));
+        let Some(url) = url else {
+            continue;
+        };
+
+        let Some(title) = paper
+            .title
+            .as_deref()
+            .map(collapse_whitespace)
+            .filter(|t| !t.is_empty())
+        else {
+            continue;
+        };
+
+        let content = paper
+            .abstract_text
+            .as_deref()
+            .map(collapse_whitespace)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                paper
+                    .venue
+                    .as_deref()
+                    .map(collapse_whitespace)
+                    .filter(|v| !v.is_empty())
+            })
+            .unwrap_or_default();
+
+        let mut result = RawResult::new(url, title, content, "semantic scholar", Category::Science);
+        result.doi = doi;
+        result.published = paper
+            .publication_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_string)
+            .or_else(|| paper.year.filter(|&y| y > 0).map(|y| y.to_string()));
+
+        let authors: Vec<String> = paper
+            .authors
+            .iter()
+            .filter_map(|a| a.name.as_deref())
+            .map(collapse_whitespace)
+            .filter(|n| !n.is_empty())
+            .collect();
+        if !authors.is_empty() {
+            result.author = Some(authors.join(", "));
+        }
+
+        out.push(result);
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeMap, time::Duration};
+
+    const FIXTURE: &[u8] =
+        include_bytes!("../../../tests/fixtures/semantic-scholar/response.json");
+    const REFUSED_429: &[u8] =
+        include_bytes!("../../../tests/fixtures/semantic-scholar/refused_429.json");
+
+    #[test]
+    fn metadata_matches_science_contract() {
+        let engine = SemanticScholar;
+        assert_eq!(engine.id(), "semantic scholar");
+        assert_eq!(engine.categories(), &[Category::Science]);
+        assert!(!engine.needs_key());
+    }
+
+    #[test]
+    fn parses_paper_batch_and_venue_fallback() {
+        let results = parse_response(FIXTURE).expect("valid Semantic Scholar fixture");
+        assert_eq!(results.len(), 2);
+
+        let first = &results[0];
+        assert_eq!(
+            first.url,
+            "https://www.semanticscholar.org/paper/5c5751d45e298cea054f32b392c12c61027d2fe7"
+        );
+        assert_eq!(
+            first.title,
+            "Surface codes: Towards practical large-scale quantum computation"
+        );
+        assert!(first.content.starts_with("Surface code quantum error correction"));
+        assert_eq!(first.engine, "semantic scholar");
+        assert_eq!(first.published.as_deref(), Some("2012-09-18"));
+        assert_eq!(first.author.as_deref(), Some("Author 1A, Author 1B"));
+        assert_eq!(first.doi.as_deref(), Some("10.1103/PhysRevA.86.032324"));
+
+        let second = &results[1];
+        assert_eq!(second.content, "Nature");
+        assert_eq!(second.published.as_deref(), Some("2023-02-22"));
+        assert_eq!(second.doi.as_deref(), Some("10.1038/s41586-022-05434-1"));
+    }
+
+    #[test]
+    fn maps_recorded_throttle_payload_to_refused() {
+        assert_eq!(
+            parse_response(REFUSED_429),
+            Err(EngineError::Refused { retry_after: None })
+        );
+    }
+
+    #[test]
+    fn attaches_optional_api_key_header_and_date_range() {
+        let mut keys = BTreeMap::new();
+        keys.insert("semantic scholar".into(), "s2-api-key".into());
+        let ctx = EngineCtx::new(keys).expect("context");
+        let q = Query {
+            q: "surface code".into(),
+            categories: vec![Category::Science],
+            language: "auto".into(),
+            time_range: Some("year".into()),
+            pageno: 2,
+        };
+        let fixed_now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_800_000);
+        let req = build_request(&q, &ctx, fixed_now)
+            .expect("request")
+            .expect("some")
+            .build()
+            .expect("built");
+
+        assert_eq!(
+            req.headers().get("x-api-key").and_then(|h| h.to_str().ok()),
+            Some("s2-api-key")
+        );
+        let params: BTreeMap<String, String> = req
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(params.get("offset").map(String::as_str), Some("10"));
+        assert!(
+            params
+                .get("publicationDateOrYear")
+                .is_some_and(|v| v.ends_with(':'))
+        );
+    }
+}
