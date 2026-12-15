@@ -13,8 +13,8 @@
 //!   its hash, a snapshot entry a link to a blob of the same folder or a file of its own, hashed as
 //!   it lands, a ref a commit id; `trees` and `.no_exist` are read past), refuses every other entry,
 //!   name and type, never writes more than the sender declared, hashes every blob as it lands and
-//!   writes the files under `jobs\model-inbox\<id>` with a manifest. Nothing it receives is
-//!   extracted by path: blobs go to numbered files, links only into the manifest.
+//!   keeps complete payloads by hash under `jobs\model-inbox\partial-<key>`. A paired sender
+//!   asks `model-have` for hashes and sends the remaining bytes with the full snapshot layout.
 //! - [`prepare`] and [`swap`] run in the service. `prepare` copies each file into
 //!   `models\<name>.incoming-<id>` and hashes it again on the way (the staging folder is under
 //!   `jobs\`, where other accounts may write), while the engine keeps serving; `swap` puts the
@@ -37,7 +37,7 @@ pub const MANIFEST: &str = "manifest.tsv";
 pub const READY: &str = "ready";
 /// Written by the service: the adoption's outcome, one JSON object.
 pub const RESULT: &str = "result.json";
-/// The staged blobs, numbered.
+/// The verified payloads, named by content hash.
 pub const FILES: &str = "files";
 /// The record of what a flat model folder holds, written into it.
 pub const RECORD: &str = ".ragon-model.tsv";
@@ -54,6 +54,7 @@ const SKIPPED: [&str; 2] = ["trees", ".no_exist"];
 /// A ref is a commit id: a file of a few bytes.
 const MAX_REF: u64 = 256;
 const CHUNK: usize = 1 << 20;
+const KEEP_PARTIAL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// One repository the node accepts, at the revision its flat folder holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +170,99 @@ fn copy_hashed(from: &mut dyn Read, to: &mut dyn Write, size: u64, kind: Kind, w
     Ok(hasher.hex())
 }
 
+/// A short read at a tar header boundary is also an interruption. The tar reader
+/// normally accepts EOF there, even if the sender never wrote its end marker.
+struct CompleteTar<R>(R);
+
+impl<R: Read> Read for CompleteTar<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.read(buf)? {
+            0 if !buf.is_empty() => Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+            n => Ok(n),
+        }
+    }
+}
+
+/// Publish a file under its content hash only after all of its bytes are on disk.
+/// A killed writer leaves at most the single scratch file, never an advertised blob.
+fn store_file(files: &Path, input: &mut dyn Read, size: u64, expected: Option<&str>, name: &str) -> Result<String, String> {
+    let scratch = files.join("incoming");
+    let _ = fs::remove_file(&scratch);
+    let result = (|| {
+        let mut out = File::create_new(&scratch).map_err(|e| format!("cannot stage {name}: {e}"))?;
+        let kind = expected.and_then(blob_kind).unwrap_or(Kind::Sha256);
+        let hash = copy_hashed(input, &mut out, size, kind, name)?;
+        if expected.is_some_and(|want| want != hash) {
+            return Err(format!("{name} does not match its checksum"));
+        }
+        out.sync_all().map_err(|e| format!("cannot stage {name}: {e}"))?;
+        drop(out);
+        fs::rename(&scratch, files.join(&hash)).map_err(|e| format!("cannot keep {name}: {e}"))?;
+        Ok(hash)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(scratch);
+    }
+    result
+}
+
+type Inventory = BTreeMap<String, (PathBuf, u64)>;
+
+fn partial_files(dir: &Path) -> Inventory {
+    let mut have = Inventory::new();
+    if let Ok(files) = fs::read_dir(dir.join(FILES)) {
+        for file in files.flatten() {
+            let hash = file.file_name().to_string_lossy().into_owned();
+            if blob_kind(&hash).is_some() && file.file_type().is_ok_and(|t| t.is_file())
+                && let Ok(meta) = file.metadata()
+            {
+                have.insert(hash, (file.path(), meta.len()));
+            }
+        }
+    }
+    have
+}
+
+/// Only the service's record of the pinned revision can supply installed files.
+fn installed_files(jobs: &Path, wanted: &[Wanted]) -> Inventory {
+    let mut have = Inventory::new();
+    for w in wanted {
+        let folder = jobs.with_file_name("models").join(w.flat_folder());
+        let Ok(record) = fs::read_to_string(folder.join(RECORD)) else { continue };
+        let mut lines = record.lines();
+        if lines.next() != Some(&format!("{}\t{}", w.repo, w.revision)) { continue; }
+        for line in lines {
+            let fields: Vec<_> = line.split('\t').collect();
+            if let [path, hash, size] = fields.as_slice()
+                && path.split('/').all(safe_component) && blob_kind(hash).is_some()
+                && let Ok(size) = size.parse::<u64>()
+            {
+                let path = folder.join(path);
+                if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size) {
+                    have.insert(hash.to_string(), (path, size));
+                }
+            }
+        }
+    }
+    have
+}
+
+fn partial_dir(jobs: &Path, model: &str) -> PathBuf {
+    jobs.join(INBOX).join(format!("partial-{model}"))
+}
+
+/// Inventory for the paired sender. Re-read candidates so a damaged file can be
+/// repaired by the next transfer. Adoption still checks the exact bytes it copies.
+pub fn model_have(jobs: &Path, model: &str, wanted: &[Wanted]) -> BTreeMap<String, u64> {
+    let mut candidates = installed_files(jobs, wanted);
+    candidates.extend(partial_files(&partial_dir(jobs, model)));
+    candidates.into_iter().filter_map(|(hash, (path, size))| {
+        let mut file = File::open(path).ok()?;
+        copy_checked(&mut file, &mut io::sink(), size, blob_kind(&hash)?, &hash, "kept file").ok()?;
+        (file.read(&mut [0]).ok()? == 0).then_some((hash, size))
+    }).collect()
+}
+
 /// One file of a flat folder: where it goes, which staged file holds it, the hash it must have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -263,6 +357,10 @@ fn check_paths(entries: &[Entry]) -> Result<(), String> {
 /// first entry outside the cache shape, past the `declared` bytes or not matching its hash.
 /// `READY` is not written here: the caller writes it once the manifest is on disk.
 pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u64) -> Result<Manifest, String> {
+    receive_with_inventory(input, staging, wanted, declared, &Inventory::new())
+}
+
+fn receive_with_inventory(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u64, installed: &Inventory) -> Result<Manifest, String> {
     let mut flats = BTreeSet::new();
     for w in wanted {
         if !safe_component(&w.flat_folder()) || !safe_component(&w.revision) || !flats.insert(w.flat_folder().to_ascii_lowercase()) {
@@ -280,9 +378,8 @@ pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u6
     let mut plain: BTreeMap<(String, String, String), (String, String, u64)> = BTreeMap::new();
     // (cache folder, ref name) -> the commit it names.
     let mut refs: BTreeMap<(String, String), String> = BTreeMap::new();
-    let mut staged = 0usize;
     let mut carried = 0u64;
-    let mut archive = tar::Archive::new(input);
+    let mut archive = tar::Archive::new(CompleteTar(input));
     let entries = archive.entries().map_err(|e| format!("the copy was cut short or malformed ({e})"))?;
     for entry in entries {
         let mut entry = entry.map_err(|e| format!("the copy was cut short or malformed ({e})"))?;
@@ -310,6 +407,10 @@ pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u6
                 if size > MAX_REF {
                     return Err(refused());
                 }
+                carried = carried.saturating_add(size);
+                if carried > declared {
+                    return Err(format!("the copy carried more than the {declared} bytes it declared"));
+                }
                 let mut text = String::new();
                 entry.read_to_string(&mut text).map_err(|_| refused())?;
                 let commit = text.trim();
@@ -328,12 +429,8 @@ pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u6
                 if plain.contains_key(&key) {
                     return Err(format!("the copy carried {name} twice"));
                 }
-                staged += 1;
-                let file = format!("p{staged}");
-                let mut out = File::create_new(files_dir.join(&file)).map_err(|e| format!("cannot stage {name}: {e}"))?;
-                let hash = copy_hashed(&mut entry, &mut out, size, Kind::Sha256, &name)?;
-                out.sync_all().map_err(|e| format!("cannot stage {name}: {e}"))?;
-                plain.insert(key, (file, hash, size));
+                let hash = store_file(&files_dir, &mut entry, size, None, &name)?;
+                plain.insert(key, (hash.clone(), hash, size));
             }
             ([BLOBS, blob], tar::EntryType::Regular | tar::EntryType::Continuous) => {
                 let Some(hash_kind) = blob_kind(blob) else { return Err(refused()) };
@@ -346,10 +443,7 @@ pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u6
                 if blobs.contains_key(&key) {
                     return Err(format!("the copy carried {name} twice"));
                 }
-                let file = format!("b{}", blobs.len() + 1);
-                let mut out = File::create_new(files_dir.join(&file)).map_err(|e| format!("cannot stage {name}: {e}"))?;
-                copy_checked(&mut entry, &mut out, size, hash_kind, blob, &name)?;
-                out.sync_all().map_err(|e| format!("cannot stage {name}: {e}"))?;
+                let file = store_file(&files_dir, &mut entry, size, Some(blob), &name)?;
                 blobs.insert(key, (file, size));
             }
             ([SNAPSHOTS, revision, rest @ ..], tar::EntryType::Symlink) if !rest.is_empty() => {
@@ -388,11 +482,23 @@ pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u6
         };
         manifest.folders.push((w.flat_folder(), w.repo.clone(), w.revision.clone()));
         for (_, _, path, blob) in links.iter().filter(|(c, r, _, _)| *c == cache && *r == snapshot) {
-            let Some((file, size)) = blobs.get(&(cache.clone(), blob.clone())) else {
+            let file = files_dir.join(blob);
+            let size = if let Some((_, size)) = blobs.get(&(cache.clone(), blob.clone())) {
+                *size
+            } else if let Some(meta) = fs::symlink_metadata(&file).ok().filter(|m| m.is_file()) {
+                meta.len()
+            } else if let Some((path, size)) = installed.get(blob) {
+                let mut from = File::open(path).map_err(|e| format!("cannot reuse {path:?}: {e}"))?;
+                if free_space(staging).is_some_and(|free| free < size.saturating_add(DISK_MARGIN)) {
+                    return Err("not enough space to stage the installed file".to_string());
+                }
+                store_file(&files_dir, &mut from, *size, Some(blob), path.to_string_lossy().as_ref())?;
+                *size
+            } else {
                 return Err(format!("{cache}/snapshots/{snapshot}/{path} points at a blob the copy does not carry"));
             };
-            used.insert(file.clone());
-            manifest.entries.push(Entry { folder: w.flat_folder(), path: path.clone(), file: file.clone(), hash: blob.clone(), size: *size });
+            used.insert(blob.clone());
+            manifest.entries.push(Entry { folder: w.flat_folder(), path: path.clone(), file: blob.clone(), hash: blob.clone(), size });
         }
         for ((_, _, path), (file, hash, size)) in plain.iter().filter(|((c, r, _), _)| *c == cache && *r == snapshot) {
             used.insert(file.clone());
@@ -401,10 +507,8 @@ pub fn receive(input: impl Read, staging: &Path, wanted: &[Wanted], declared: u6
     }
     check_paths(&manifest.entries)?;
     // Files of other revisions (the sender sends a folder no recipe pins whole) are not kept.
-    for file in blobs.values().map(|(f, _)| f).chain(plain.values().map(|(f, _, _)| f)) {
-        if !used.contains(file) {
-            let _ = fs::remove_file(files_dir.join(file));
-        }
+    for (hash, (path, _)) in partial_files(staging) {
+        if !used.contains(&hash) { let _ = fs::remove_file(path); }
     }
     fs::write(staging.join(MANIFEST), manifest.render()).map_err(|e| format!("cannot write the manifest: {e}"))?;
     Ok(manifest)
@@ -528,7 +632,7 @@ pub fn pending(jobs_dir: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = read
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.join(READY).is_file() && !p.join(RESULT).exists())
+        .filter(|p| !p.join(RESULT).exists() && p.join(READY).is_file())
         .collect();
     found.sort();
     found
@@ -565,8 +669,7 @@ pub struct Answer {
 }
 
 /// The forced command's `model-receive <key> <bytes>`: checks the declared size and the free
-/// space, receives the stream into a new folder of the inbox (made by `make_dir`, which on
-/// Windows gives it an access list of its own), marks it ready and waits up to `wait` for the
+/// space, receives the stream under the model's writer lock, marks it ready and waits for the
 /// service's result. `wanted` is None for a model this node does not know.
 pub fn serve_receive(
     jobs_dir: &Path,
@@ -583,7 +686,7 @@ pub fn serve_receive(
         return refuse(format!("❌ {model:?} is not a model this node knows."));
     };
     let declared = match declared.parse::<u64>() {
-        Ok(n) if declared.bytes().all(|b| b.is_ascii_digit()) && n > 0 && n <= MAX_DECLARED => n,
+        Ok(n) if declared.bytes().all(|b| b.is_ascii_digit()) && n <= MAX_DECLARED => n,
         _ => return refuse(format!("❌ {declared:?} is not a size in bytes.")),
     };
     if let Some(free) = free.filter(|f| *f < space_needed(declared)) {
@@ -594,22 +697,60 @@ pub fn serve_receive(
         ));
     }
     let inbox = jobs_dir.join(INBOX);
-    let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let dir = inbox.join(format!("{}-{}", since_epoch.as_secs(), std::process::id()));
-    if let Err(e) = fs::create_dir_all(&inbox).and_then(|_| make_dir(&dir)) {
-        return Answer { code: 1, line: format!("❌ cannot create the staging folder: {e}") };
+    if !safe_component(model) { return refuse("invalid model key".into()); }
+    let dir = partial_dir(jobs_dir, model);
+    let lock = (|| {
+        fs::create_dir_all(&inbox)?;
+        let parent = open_directory(&inbox)?;
+        let directory = match open_directory(&dir) {
+            Ok(existing) => {
+                // Keep the existing directory in place while checking its protected ACL.
+                match make_dir(&dir) {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                    result => result?,
+                }
+                existing
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                make_dir(&dir)?;
+                open_directory(&dir)?
+            }
+            Err(e) => return Err(e),
+        };
+        let lock = File::options().create(true).truncate(false).write(true).open(dir.join("lock"))?;
+        lock.try_lock().map_err(io::Error::from)?;
+        Ok::<_, io::Error>((parent, directory, lock))
+    })();
+    let _writer = match lock {
+        Ok(writer) => writer,
+        Err(e) => return refuse(format!("the model inbox is busy or unavailable: {e}")),
+    };
+    if dir.join(READY).exists() && !dir.join(RESULT).exists() {
+        return refuse("the service is still adopting the previous copy".into());
     }
-    let staged = receive(input, &dir, wanted, declared)
-        .and_then(|_| fs::write(dir.join(MODEL), model).map_err(|e| e.to_string()))
+    // Clear READY first so the service never takes an old manifest a second time.
+    for marker in [READY, RESULT] {
+        if let Err(e) = fs::remove_file(dir.join(marker)) && e.kind() != io::ErrorKind::NotFound {
+            return refuse(format!("cannot reset the model inbox: {e}"));
+        }
+    }
+    let installed = installed_files(jobs_dir, wanted);
+    let staged = receive_with_inventory(input, &dir, wanted, declared, &installed)
+        .and_then(|m| {
+            let bytes = m.entries.iter().fold(0u64, |sum, e| sum.saturating_add(e.size));
+            if free_space(&dir).is_some_and(|free| free < bytes.saturating_add(DISK_MARGIN)) {
+                return Err("not enough space to adopt the complete model".into());
+            }
+            fs::write(dir.join(MODEL), model).map_err(|e| e.to_string())
+        })
         .and_then(|_| fs::write(dir.join(READY), "").map_err(|e| e.to_string()));
     if let Err(e) = staged {
-        let _ = fs::remove_dir_all(&dir);
-        return Answer { code: 1, line: format!("❌ {e}; nothing was added to this node's models.") };
+        let kept = partial_files(&dir).len();
+        return Answer { code: 1, line: format!("❌ {e}; nothing was added to this node's models; kept {kept} verified files for resume.") };
     }
     let until = std::time::Instant::now() + wait;
     loop {
         if let Ok(text) = fs::read_to_string(dir.join(RESULT)) {
-            let _ = fs::remove_dir_all(&dir);
             let failed = crate::json::parse(&text).ok().and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
             return match failed {
                 Some(error) => Answer { code: 1, line: format!("❌ {error}; this node's models are as they were.") },
@@ -666,9 +807,49 @@ pub fn adopt(dir: &Path, models: &Path, swap_now: &dyn Fn(SwapRequest) -> Result
             }
         }
     }
-    let _ = fs::remove_dir_all(dir.join(FILES));
-    let _ = fs::write(dir.join(RESULT), result_json(&model, &outcome));
+    if outcome.is_ok() || !tag.starts_with("partial-") {
+        let _ = fs::remove_dir_all(dir.join(FILES));
+    }
+    let _ = fs::remove_file(dir.join("result.tmp"));
+    if File::create_new(dir.join("result.tmp")).and_then(|mut f| f.write_all(result_json(&model, &outcome).as_bytes())).is_ok() {
+        let _ = fs::rename(dir.join("result.tmp"), dir.join(RESULT));
+    }
     outcome
+}
+
+/// Inspect idle partials under their writer lock. No content or path from a
+/// partial manifest is used for housekeeping.
+fn maintain_partials(jobs: &Path, logged: &mut BTreeMap<PathBuf, (usize, u64)>, say: &dyn Fn(String)) {
+    let Ok(_parent) = open_directory(&jobs.join(INBOX)) else { return };
+    let Ok(dirs) = fs::read_dir(jobs.join(INBOX)) else { return };
+    for dir in dirs.flatten() {
+        let name = dir.file_name();
+        let Some(model) = name.to_str().and_then(|n| n.strip_prefix("partial-")).filter(|n| safe_component(n)) else { continue };
+        if !dir.file_type().is_ok_and(|t| t.is_dir()) { continue; }
+        let dir = dir.path();
+        let Ok(_directory) = open_directory(&dir) else { continue };
+        let Ok(lock) = File::options().write(true).open(dir.join("lock")) else { continue };
+        if lock.try_lock().is_err() || (dir.join(READY).exists() && !dir.join(RESULT).exists()) {
+            continue;
+        }
+        let files = dir.join(FILES);
+        if !fs::symlink_metadata(&files).is_ok_and(|m| m.is_dir()) {
+            logged.remove(&dir);
+            continue;
+        }
+        if files.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= KEEP_PARTIAL) {
+            if fs::remove_dir_all(files).is_ok() { say(format!("model copy {model}: expired the partial copy after seven days")); }
+            logged.remove(&dir);
+            continue;
+        }
+        let Ok(_files) = open_directory(&files) else { continue };
+        let _ = fs::remove_file(files.join("incoming"));
+        let held = partial_files(&dir);
+        let counts = (held.len(), held.values().map(|(_, size)| size).sum());
+        if logged.insert(dir, counts) != Some(counts) {
+            say(format!("model copy {model}: kept {} verified files ({} bytes) for resume", counts.0, counts.1));
+        }
+    }
 }
 
 /// The service's adopter: takes in every waiting copy, one at a time, until `stop`; `say` logs.
@@ -679,7 +860,9 @@ pub fn adopter_loop(
     swap_now: &dyn Fn(SwapRequest) -> Result<(), String>,
     say: &dyn Fn(String),
 ) {
+    let mut logged = BTreeMap::new();
     while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+        maintain_partials(jobs_dir, &mut logged, say);
         for dir in pending(jobs_dir) {
             say(format!("model copy {}: taking it in", dir.display()));
             match adopt(&dir, models, swap_now) {
@@ -732,6 +915,68 @@ pub fn staging_sddl(service_sid: &str, receiver_sid: &str) -> String {
     format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{service_sid})(A;OICI;FA;;;{receiver_sid})")
 }
 
+/// Keep the directory in place while using paths beneath it. In particular a
+/// Windows junction in the writable jobs tree must never redirect maintenance.
+fn open_directory(dir: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        options.access_mode(FILE_READ_ATTRIBUTES).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(dir)?;
+    let meta = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("a model inbox directory is a reparse point"));
+        }
+    }
+    if !meta.is_dir() || fs::symlink_metadata(dir)?.is_symlink() {
+        return Err(io::Error::other("expected a model inbox directory"));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn check_directory_access(path: &[u16], expected: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, GetFileSecurityW, PSECURITY_DESCRIPTOR};
+    use windows_sys::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1};
+    const INFO: u32 = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    fn normalized(sd: PSECURITY_DESCRIPTOR) -> io::Result<Vec<u16>> {
+        let mut text = std::ptr::null_mut();
+        let mut length = 0;
+        // SAFETY: sd is a valid descriptor for this call. Copy the output before releasing it.
+        unsafe {
+            if ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, INFO, &mut text, &mut length) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let value = std::slice::from_raw_parts(text, length as usize).to_vec();
+            LocalFree(text as _);
+            Ok(value)
+        }
+    }
+    // SAFETY: path is NUL-terminated. The first call sizes the aligned output buffer.
+    unsafe {
+        let mut size = 0;
+        GetFileSecurityW(path.as_ptr(), INFO, std::ptr::null_mut(), 0, &mut size);
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let actual = buffer.as_mut_ptr().cast();
+        if GetFileSecurityW(path.as_ptr(), INFO, actual, size, &mut size) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if normalized(actual)? != normalized(expected)? {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the existing model inbox has another owner or access list"));
+        }
+    }
+    Ok(())
+}
+
 /// Creates the staging folder with [`staging_sddl`] (Windows); elsewhere a plain folder.
 pub fn make_private_dir(dir: &Path, service: &str) -> io::Result<()> {
     #[cfg(windows)]
@@ -741,7 +986,8 @@ pub fn make_private_dir(dir: &Path, service: &str) -> io::Result<()> {
         use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
         use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
         use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
-        let sddl = staging_sddl(&service_sid(service), &crate::windows_service::current_user_sid()?);
+        let receiver = crate::windows_service::current_user_sid()?;
+        let sddl = format!("O:{receiver}{}", staging_sddl(&service_sid(service), &receiver));
         let wsddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
         let wdir: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         // SAFETY: NUL-terminated strings; the descriptor is freed with LocalFree after use.
@@ -753,10 +999,11 @@ pub fn make_private_dir(dir: &Path, service: &str) -> io::Result<()> {
             let attributes = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
             let ok = CreateDirectoryW(wdir.as_ptr(), &attributes);
             let error = io::Error::last_os_error();
+            let result = if ok != 0 { Ok(()) } else if error.kind() == io::ErrorKind::AlreadyExists {
+                check_directory_access(&wdir, sd)
+            } else { Err(error) };
             LocalFree(sd as _);
-            if ok == 0 {
-                return Err(error);
-            }
+            result?;
         }
         Ok(())
     }
@@ -947,7 +1194,7 @@ mod tests {
             .link(&format!("{h}/snapshots/{commit}/model.safetensors"), &format!("../../blobs/{}", sha256(HEAD)))
             .file(&format!("{h}/snapshots/models-2026-10-27/model.safetensors"), OLD_HEAD)
             .bytes();
-        let declared = (WEIGHTS.len() + 2 * HEAD.len() + OLD_HEAD.len() + 2) as u64;
+        let declared = (WEIGHTS.len() + 2 * HEAD.len() + OLD_HEAD.len() + 2 + commit.len() + 1) as u64;
         let dir = temp("real");
         let staging = dir.join("s");
         assert!(receive(&stream[..], &staging, &wanted(), declared - 1).unwrap_err().contains("more than the"));
@@ -956,8 +1203,9 @@ mod tests {
         let mut paths: Vec<String> = manifest.entries.iter().map(|e| format!("{}/{}", e.folder, e.path)).collect();
         paths.sort();
         assert_eq!(paths, ["Model-A/model.safetensors", "Model-A/sparse-head/model.safetensors", "head/model.safetensors"]);
-        // The older snapshot's file was not kept.
-        assert_eq!(fs::read_dir(staging.join(FILES)).unwrap().count(), 3);
+        // Both snapshots use the same head payload. Only that and the weights are staged.
+        let staged = partial_files(&staging);
+        assert_eq!(staged.keys().cloned().collect::<BTreeSet<_>>(), BTreeSet::from([sha256(HEAD), sha256(WEIGHTS)]));
         let models = dir.join("models");
         let prepared = prepare(&staging, &models, "t").unwrap();
         swap(&prepared, "t", std::time::Duration::ZERO).unwrap();
@@ -1201,6 +1449,90 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_copy_resumes_and_rechecks_retained_and_installed_files() {
+        let root = temp("resume");
+        let jobs = root.join("jobs");
+        let models = root.join("models");
+        let w = wanted();
+        let rev = &w[0].revision;
+        let a = w[0].cache_folder();
+        let h = w[1].cache_folder();
+        let hash = sha256(WEIGHTS);
+        let other = sha256(HEAD);
+        let partial = partial_dir(&jobs, "the-key");
+        let seen = |stream: &[u8], size: u64| answer(&jobs, stream, &size.to_string(), None, std::time::Duration::ZERO);
+        let full = Tar::new().file(&format!("{a}/blobs/{hash}"), WEIGHTS)
+            .file(&format!("{h}/blobs/{other}"), HEAD).bytes();
+        assert!(model_have(&jobs, "the-key", &w).is_empty());
+        // Cut inside the second payload, and once exactly at its header.
+        for end in [1539, 1024] {
+            assert_eq!(seen(&full[..end], total()).code, 1);
+            assert!(!partial.join(READY).exists());
+            assert_eq!(fs::read_dir(partial.join(FILES)).unwrap().count(), 1);
+            assert_eq!(model_have(&jobs, "the-key", &w), BTreeMap::from([(hash.clone(), WEIGHTS.len() as u64)]));
+        }
+        let layout = || Tar::new()
+            .link(&format!("{a}/snapshots/{rev}/model.bin"), &format!("../../blobs/{hash}"))
+            .link(&format!("{h}/snapshots/{}/head.bin", w[1].revision), &format!("../../blobs/{other}"));
+        let rest = layout().file(&format!("{h}/blobs/{other}"), HEAD).bytes();
+        let adopt_now = || adopt(&partial, &models, &|r| { let _ = r.done.send(swap(&r.prepared, &r.tag, std::time::Duration::ZERO)); Ok(()) });
+        assert!(seen(&rest, HEAD.len() as u64).line.contains("staged"));
+        fs::write(partial.join(FILES).join(&hash), vec![0; WEIGHTS.len()]).unwrap();
+        assert!(adopt_now().unwrap_err().contains("checksum"));
+        assert!(!model_have(&jobs, "the-key", &w).contains_key(&hash));
+        let repair = layout().file(&format!("{a}/blobs/{hash}"), WEIGHTS).bytes();
+        assert!(seen(&repair, WEIGHTS.len() as u64).line.contains("staged"));
+        adopt_now().unwrap();
+        assert!(!partial.join(FILES).exists());
+        assert_eq!(fs::read(models.join(w[0].flat_folder()).join("model.bin")).unwrap(), WEIGHTS);
+        assert_eq!(model_have(&jobs, "the-key", &w).len(), 2);
+        let mut newer = w.clone();
+        newer[0].revision.push('a');
+        assert!(!model_have(&jobs, "the-key", &newer).contains_key(&hash));
+        // With both objects installed, a layout-only transfer has zero payload bytes.
+        assert!(seen(&layout().bytes(), 0).line.contains("staged"));
+        adopt_now().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn idle_partials_are_logged_and_expire_under_the_writer_lock() {
+        let jobs = temp("expire");
+        let dir = partial_dir(&jobs, "the-key");
+        let full = cache_stream();
+        let data = full.windows(WEIGHTS.len()).position(|window| window == WEIGHTS).unwrap();
+        let cut = &full[..data + 512];
+        assert_eq!(answer(&jobs, cut, &total().to_string(), None, std::time::Duration::ZERO).code, 1);
+        let mut logged = BTreeMap::new();
+        let messages = std::cell::RefCell::new(Vec::new());
+        let say = |line| messages.borrow_mut().push(line);
+        maintain_partials(&jobs, &mut logged, &say);
+        assert!(messages.borrow()[0].contains("kept 1 verified files"));
+        maintain_partials(&jobs, &mut logged, &say);
+        assert_eq!(messages.borrow().len(), 1);
+        let files = dir.join(FILES);
+        // File handles to directories on Windows require BACKUP_SEMANTICS and write attributes.
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+            options.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        options.open(&files).unwrap().set_modified(std::time::SystemTime::now() - KEEP_PARTIAL).unwrap();
+        let writer = File::options().write(true).open(dir.join("lock")).unwrap();
+        writer.try_lock().unwrap();
+        maintain_partials(&jobs, &mut logged, &say);
+        assert!(files.exists());
+        drop(writer);
+        maintain_partials(&jobs, &mut logged, &say);
+        assert!(!files.exists());
+        assert!(messages.borrow().last().unwrap().contains("expired"));
+        fs::remove_dir_all(jobs).unwrap();
+    }
+
+    #[test]
     fn the_forced_command_waits_for_the_service_and_answers_as_the_linux_node() {
         let dir = temp("serve");
         let jobs = dir.join("jobs");
@@ -1223,7 +1555,7 @@ mod tests {
         assert!(answered.line.starts_with("{\"model\":\"the-key\",\"added\":4,"), "{}", answered.line);
         assert_eq!(swapped.lock().unwrap().len(), 1);
         assert_eq!(fs::read(models.join("head").join("model.safetensors")).unwrap(), HEAD);
-        assert_eq!(fs::read_dir(jobs.join(INBOX)).unwrap().count(), 0, "the staging folder is gone");
+        assert!(!partial_dir(&jobs, "the-key").join(FILES).exists(), "verified payloads released after adoption");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1235,17 +1567,17 @@ mod tests {
         let unknown = serve_receive(&jobs, "x", "10", None, None, &b""[..], &|p| fs::create_dir(p), std::time::Duration::ZERO);
         assert_eq!(unknown.code, 2);
         assert!(unknown.line.contains("not a model this node knows"));
-        for bad in ["", "-1", "0", "1e9", "99999999999999999999", " 5"] {
+        for bad in ["", "-1", "1e9", "99999999999999999999", " 5"] {
             assert_eq!(serve_receive(&jobs, "k", bad, Some(&w), None, &b""[..], &|p| fs::create_dir(p), std::time::Duration::ZERO).code, 2, "{bad:?}");
         }
         let full = answer(&jobs, &cache_stream(), &total().to_string(), Some(space_needed(total()) - 1), std::time::Duration::ZERO);
         assert_eq!(full.code, 2);
         assert!(full.line.contains("GiB free"), "{}", full.line);
-        // A malformed copy: refused, nothing left in the inbox.
+        // A malformed copy keeps only completed payloads, and is never ready.
         let bad = answer(&jobs, &cache_stream(), &(total() - 1).to_string(), None, std::time::Duration::ZERO);
         assert_eq!(bad.code, 1);
         assert!(bad.line.contains("nothing was added"), "{}", bad.line);
-        assert_eq!(fs::read_dir(jobs.join(INBOX)).unwrap().count(), 0);
+        assert!(pending(&jobs).is_empty());
         // No service: the copy stays staged and ready, and the sender hears why.
         let waiting = answer(&jobs, &cache_stream(), &total().to_string(), None, std::time::Duration::ZERO);
         assert_eq!(waiting.code, 1);

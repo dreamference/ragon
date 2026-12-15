@@ -357,6 +357,8 @@ pub enum Served {
     /// (`ragon-admin node sync-model`), received into the Windows node's models folder by
     /// ragon_supervisor::model_inbox; elsewhere refused with [`MODEL_REFUSAL`].
     Model(String, String),
+    /// Inventory of verified files available for a model copy.
+    ModelHave(String),
 }
 
 /// Why a node other than a Linux or Windows one (the Mac node) takes no Night Shift task from
@@ -378,6 +380,7 @@ pub fn route(words: &[String]) -> Option<Served> {
         ("unpair", []) => Some(Served::Unpair),
         ("status" | "start" | "stop", []) => Some(Served::Server(vec![operation.clone()])),
         ("night-submit" | "night-status" | "night-cancel" | "night-fetched", [_]) => Some(Served::Night(words.to_vec())),
+        ("model-have", [key]) if word(key) => Some(Served::ModelHave(key.clone())),
         ("model-receive", [key, size]) if word(key) && !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()) => {
             Some(Served::Model(key.clone(), size.clone()))
         }
@@ -475,7 +478,8 @@ pub fn run_serve_job(args: &[String]) -> i32 {
             if removed { 0 } else { 1 }
         }
         Served::Night(words) => serve_night(&words),
-        Served::Model(key, size) => serve_model(&key, &size),
+        Served::Model(key, size) => serve_model(&key, Some(&size)),
+        Served::ModelHave(key) => serve_model(&key, None),
         Served::Server(words) => {
             let Ok(exe) = std::env::current_exe() else { return 1 };
             Command::new(exe).arg("server").args(words).status().ok().and_then(|s| s.code()).unwrap_or(1)
@@ -486,7 +490,7 @@ pub fn run_serve_job(args: &[String]) -> i32 {
 /// `model-receive <key> <bytes>`: the copy on standard input, into the service's models folder
 /// once the service has taken it in. Exit 0 with one JSON line, 1 when the copy failed, 2 when it
 /// was refused, as the Linux node's receiver.
-fn serve_model(key: &str, size: &str) -> i32 {
+fn serve_model(key: &str, size: Option<&str>) -> i32 {
     #[cfg(windows)]
     {
         use ragon_supervisor::model_inbox::{self, Wanted};
@@ -496,6 +500,14 @@ fn serve_model(key: &str, size: &str) -> i32 {
             .and_then(|r| r.sync_folders(key))
             .map(|folders| folders.into_iter().map(|(repo, revision)| Wanted { repo, revision }).collect());
         let jobs = ragon_supervisor::job_cli::default_jobs_dir();
+        let Some(size) = size else {
+            let Some(wanted) = wanted else {
+                eprintln!("Unknown model key {key:?}");
+                return 2;
+            };
+            println!("{}", serde_json::json!({"have": model_inbox::model_have(&jobs, key, &wanted)}));
+            return 0;
+        };
         let answer = model_inbox::serve_receive(
             &jobs,
             key,
@@ -852,7 +864,8 @@ mod tests {
             route(&words(&["model-receive", "qwen3.8-27b-nvfp4-dflash2", "21952000000"])),
             Some(Served::Model("qwen3.8-27b-nvfp4-dflash2".into(), "21952000000".into()))
         );
-        for refused in [&["model-receive", "k"][..], &["model-receive", "k", "-1"], &["model-receive", "k", "1e9"], &["model-receive", "--k", "5"], &["model-receive", "a/b", "5"], &["model-receive", "k", "5", "x"]] {
+        assert_eq!(route(&words(&["model-have", "the-key"])), Some(Served::ModelHave("the-key".into())));
+        for refused in [&["model-have"][..], &["model-have", "a/b"], &["model-have", "k", "extra"], &["model-receive", "k"][..], &["model-receive", "k", "-1"], &["model-receive", "k", "1e9"], &["model-receive", "--k", "5"], &["model-receive", "a/b", "5"], &["model-receive", "k", "5", "x"]] {
             assert_eq!(route(&words(refused)), None, "{refused:?}");
         }
         // git's own request, as sshd hands it over: the path quoted, with a leading slash from an ssh:// URL.
