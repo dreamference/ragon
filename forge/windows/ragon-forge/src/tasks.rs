@@ -58,9 +58,37 @@ pub fn arguments(name: &str) -> Option<&'static str> {
 
 /// The XML of task `name` running `program` (ragon-forge.exe) as `account`.
 pub fn xml(name: &str, program: &Path, account: &str) -> Option<String> {
-    let trigger = trigger(name)?;
-    let args = arguments(name)?;
-    Some(format!(
+    xml_from(name, program, account, None).ok().flatten()
+}
+
+/// Whether `start` is a local `YYYY-MM-DDTHH:MM:SS` time, the form `StartBoundary` takes here.
+fn is_local_time(start: &str) -> bool {
+    let b = start.as_bytes();
+    b.len() == 19
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+/// As `xml`, with the trigger's first run moved to `start` (a drill: the same task, run on its own
+/// trigger minutes from now instead of at 06:30). Ok(None) for an unknown task name.
+pub fn xml_from(name: &str, program: &Path, account: &str, start: Option<&str>) -> Result<Option<String>, String> {
+    if let Some(start) = start.filter(|s| !is_local_time(s)) {
+        return Err(format!("--start {start:?} is not a local time YYYY-MM-DDTHH:MM:SS"));
+    }
+    let Some(trigger) = trigger(name) else { return Ok(None) };
+    let trigger = match start {
+        Some(start) => {
+            let at = trigger.find("<StartBoundary>").unwrap_or(0) + "<StartBoundary>".len();
+            format!("{}{start}{}", &trigger[..at], &trigger[at + 19..])
+        }
+        None => trigger.to_string(),
+    };
+    let Some(args) = arguments(name) else { return Ok(None) };
+    Ok(Some(format!(
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
 <Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
   <RegistrationInfo><Description>Ragon forge: {desc}</Description><URI>\\Ragon\\forge-{name}</URI></RegistrationInfo>\n\
@@ -82,7 +110,15 @@ pub fn xml(name: &str, program: &Path, account: &str) -> Option<String> {
         user = xml_escape(account),
         logon = logon_type(account).map(|t| format!("<LogonType>{t}</LogonType>")).unwrap_or_default(),
         program = xml_escape(&program.to_string_lossy()),
-    ))
+    )))
+}
+
+/// The bytes of a task file: UTF-16LE with its byte-order mark, as the declaration says and as
+/// Task Scheduler writes its own (`schtasks /Create /XML` reads them as they are).
+pub fn file_bytes(xml: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+    bytes
 }
 
 #[cfg(test)]
@@ -157,6 +193,19 @@ mod tests {
         for system in ["S-1-5-18", "NT AUTHORITY\\SYSTEM", "nt authority\\local service"] {
             assert!(validate(&xml("check", Path::new("r.exe"), system).unwrap()).iter().all(|(n, _)| n != "LogonType"));
         }
+    }
+
+    #[test]
+    fn a_drill_moves_only_the_first_run() {
+        let x = xml_from("backup", Path::new("r.exe"), "NT SERVICE\\ragon-node", Some("2026-12-16T10:05:00"))
+            .unwrap()
+            .unwrap();
+        validate(&x);
+        assert!(x.contains("<StartBoundary>2026-12-16T10:05:00</StartBoundary><Enabled>true</Enabled>"));
+        assert!(x.contains("<DaysInterval>1</DaysInterval>"));
+        assert!(xml_from("backup", Path::new("r.exe"), "a", Some("10:05")).is_err());
+        let bytes = file_bytes("<a/>");
+        assert_eq!(bytes, [0xFF, 0xFE, b'<', 0, b'a', 0, b'/', 0, b'>', 0]);
     }
 
     #[test]

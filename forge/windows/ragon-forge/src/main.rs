@@ -11,7 +11,8 @@
 //!   ragon-forge backup [--node-id N]            take a set (the nightly task)
 //!   ragon-forge restore --check [SET]           check the newest (or the named) set restores
 //!   ragon-forge restore SET [--host H]          replace the data with a set (forge stopped)
-//!   ragon-forge task-xml backup|check --account A [--program P]
+//!   ragon-forge task-xml backup|check --account A [--program P] [--start YYYY-MM-DDTHH:MM:SS] [--out F]
+//!                                               the task file (UTF-16), first run at --start for a drill
 //!
 //! A refusal exits non-zero with the reason as the last line of stderr (the status line shows it).
 
@@ -30,6 +31,25 @@ use ragon_forge_native::tasks;
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// The flags that take a value; every other `--x` is a switch (`--check`).
+const VALUED: [&str; 10] =
+    ["--root", "--http", "--ssh", "--host", "--node-id", "--found", "--account", "--program", "--start", "--out"];
+
+/// The arguments that are neither flags nor their values, in order: the command, then its
+/// operands (`restore --check --root R SET` has the operands `restore`, `SET`).
+fn operands(args: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if VALUED.contains(&a.as_str()) {
+            it.next();
+        } else if !a.starts_with("--") {
+            out.push(a.as_str());
+        }
+    }
+    out
 }
 
 fn host_name(args: &[String]) -> String {
@@ -124,15 +144,18 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("forge backup: {}", set.display());
             Ok(())
         }
-        Some("restore") if args.get(1).map(String::as_str) == Some("--check") => {
-            let set =
-                args.get(2).map(PathBuf::from).or_else(|| newest_set(&paths)).ok_or("no backup set on this node")?;
+        Some("restore") if args.iter().any(|a| a == "--check") => {
+            let set = operands(args)
+                .get(1)
+                .map(PathBuf::from)
+                .or_else(|| newest_set(&paths))
+                .ok_or("no backup set on this node")?;
             backup::check(&set, &paths.root, &git(&install))?;
             println!("forge restore check: {} restores with every ref", set.display());
             Ok(())
         }
         Some("restore") => {
-            let set = args.get(1).map(PathBuf::from).ok_or("restore needs a set folder")?;
+            let set = operands(args).get(1).map(PathBuf::from).ok_or("restore needs a set folder")?;
             let aside = backup::install(&set, &forgejo, &host_name(args), &run_user())?;
             println!("forge restored from {}", set.display());
             if let Some(aside) = aside {
@@ -141,13 +164,24 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("task-xml") => {
-            let name = args.get(1).ok_or("task-xml needs a task name")?;
+            let name = *operands(args).get(1).ok_or("task-xml needs a task name")?;
             let account = flag(args, "--account").ok_or("task-xml needs --account")?;
             let program = flag(args, "--program")
                 .map(PathBuf::from)
                 .or_else(|| std::env::current_exe().ok())
                 .ok_or("cannot name ragon-forge's path")?;
-            print!("{}", tasks::xml(name, &program, &account).ok_or_else(|| format!("no task named {name}"))?);
+            let xml = tasks::xml_from(name, &program, &account, flag(args, "--start").as_deref())?
+                .ok_or_else(|| format!("no task named {name}"))?;
+            // The bytes are UTF-16 as the declaration says. `--out` writes them to a file as they
+            // are; stdout carries the same bytes (Windows PowerShell 5.1 re-encodes a redirect).
+            let bytes = tasks::file_bytes(&xml);
+            match flag(args, "--out") {
+                Some(out) => std::fs::write(&out, &bytes).map_err(|e| format!("cannot write {out}: {e}"))?,
+                None => {
+                    use std::io::Write;
+                    std::io::stdout().write_all(&bytes).map_err(|e| e.to_string())?;
+                }
+            }
             Ok(())
         }
         _ => {

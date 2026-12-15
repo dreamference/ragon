@@ -41,7 +41,8 @@ backup restores across platforms both ways). Written to serve macOS and Linux la
   Forgejo (Ctrl-Break to its process group, SIGTERM elsewhere), and Forgejo's exit code as its
   own. A refusal (the role rule, the folders, `app.ini`) exits 3 with the reason on the last line.
 - The role rule needs the forges the LAN advertises (`--found FILE`, JSON list of `{node, name,
-  role}`; an empty list means the browse found none). Without it a node that kept a role keeps it
+  role}`, role `record` or `mirror`; an empty list means the browse found none; anything else is
+  an error, exit 3). Without it a node that kept a role keeps it
   and a fresh node refuses (exit 3): electing itself beside a running forge of record would split
   the pushes between two records.
 - `secure --account A` (the elevated installer, once): the forge's folders closed to SYSTEM, the
@@ -63,11 +64,14 @@ backup restores across platforms both ways). Written to serve macOS and Linux la
   runs `forgejo admin regenerate hooks`.
   One backup at a time per node (an OS lock on `dumps/.backup.lock`); a new set is staged under a
   hidden name, must pass the restore check (archive unpacked, database integrity, refs against the
-  manifest) before it is renamed into place, and only then are older sets removed (never a newer
-  one). A failed backup keeps the previous set.
+  manifest, and the dump's `app.ini` with all four sealing keys, which a restore needs to open the
+  database's sealed values) before it is renamed into place, and only then are older sets removed
+  (never a newer one). A failed backup keeps the previous set.
 - `task-xml backup|check --account A`: the Task Scheduler XML (nobody signed in, the engine's
   account, Q28). A service identity (`NT SERVICE\ragon-node`, SYSTEM) gets a principal with no
-  `LogonType`, as Task Scheduler writes SYSTEM's; any other account `S4U`.
+  `LogonType`, as Task Scheduler writes SYSTEM's; any other account `S4U`. The file is UTF-16LE
+  with a byte-order mark, as declared: write it with `--out FILE` (Windows PowerShell 5.1
+  re-encodes a redirect). `--start YYYY-MM-DDTHH:MM:SS` moves the first run for a drill.
 
 Cargo runs on the build host only (`rsync` the crate there, then `cargo test -j 8 --locked`). The
 crate is outside every workspace and keeps its own `Cargo.lock`; the release build is

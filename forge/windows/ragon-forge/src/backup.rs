@@ -308,12 +308,25 @@ pub fn unpack(set: &Path, target: &Path) -> Result<Value, String> {
         fs::copy(set.join("forgejo.db"), &database).map_err(|e| e.to_string())?;
         // The dump's app.ini carries the secrets the database is sealed with: kept, so the re-render
         // after the restore reads them back (its paths are the other platform's and are rewritten).
-        let ini = [extract.join(APP_INI_RELATIVE), extract.join("app.ini")].into_iter().find(|p| p.is_file());
+        // Without them a restore would generate fresh keys and the database's sealed values (2FA
+        // secrets, tokens) would no longer open, so a dump without them is not a set (as on Linux,
+        // forge_backup.py, which requires the file).
+        let ini = [extract.join(APP_INI_RELATIVE), extract.join("app.ini")]
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or("the dump holds no app.ini, so the database's sealing keys would be lost")?;
+        let held = crate::app_ini::read_secrets(&ini);
+        let missing: Vec<String> = crate::app_ini::SECRET_KEYS
+            .iter()
+            .map(|(section, key)| format!("{section}.{key}"))
+            .filter(|name| !held.contains_key(name))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("the dump's app.ini lacks the sealing keys {missing:?}"));
+        }
         let target_ini = target.join(APP_INI_RELATIVE);
         fs::create_dir_all(target_ini.parent().unwrap_or(target)).map_err(|e| e.to_string())?;
-        if let Some(ini) = ini {
-            fs::copy(ini, &target_ini).map_err(|e| e.to_string())?;
-        }
+        fs::copy(ini, &target_ini).map_err(|e| e.to_string())?;
         Ok(())
     })();
     let _ = fs::remove_dir_all(&extract);
@@ -420,8 +433,15 @@ mod tests {
         (db, repos)
     }
 
-    /// A real `forgejo dump` layout: the SQL, the data folder and the repositories, gzipped.
+    const SEALED: &str = "[security]\nSECRET_KEY = sk-1\nINTERNAL_TOKEN = it-1\n[oauth2]\nJWT_SECRET = jwt-1\n\
+                          [server]\nLFS_JWT_SECRET = lfs-1\n";
+
+    /// A real `forgejo dump` layout: the SQL, `app.ini` with its sealing keys, the repositories.
     fn dump(path: &Path, repos: &Path) {
+        dump_with(path, repos, Some(SEALED));
+    }
+
+    fn dump_with(path: &Path, repos: &Path, ini: Option<&str>) {
         let file = fs::File::create(path).unwrap();
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(file, flate2::Compression::fast()));
         let sql = b"CREATE TABLE t (x INTEGER);\n";
@@ -429,6 +449,12 @@ mod tests {
         header.set_size(sql.len() as u64);
         header.set_mode(0o644);
         tar.append_data(&mut header, "forgejo-db.sql", &sql[..]).unwrap();
+        if let Some(ini) = ini {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(ini.len() as u64);
+            header.set_mode(0o600);
+            tar.append_data(&mut header, "custom/conf/app.ini", ini.as_bytes()).unwrap();
+        }
         tar.append_dir_all("repos", repos).unwrap();
         tar.into_inner().unwrap().finish().unwrap();
     }
@@ -524,6 +550,23 @@ mod tests {
         let err = publish(&dumps, NEW, &produced, &db, Path::new("git"), fill(refs)).unwrap_err();
         assert!(err.contains("already there"), "{err}");
         check(&dumps.join(NEW), &dumps, Path::new("git")).unwrap();
+    }
+
+    #[test]
+    fn a_dump_without_its_sealing_keys_fails_the_backup_and_keeps_the_good_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, repos, dumps, refs) = with_good_set(dir.path());
+        let restored = dir.path().join("restored");
+        unpack(&dumps.join(OLD), &restored).unwrap();
+        let keys = crate::app_ini::read_secrets(&restored.join(APP_INI_RELATIVE));
+        assert_eq!(keys["security.SECRET_KEY"], "sk-1", "the good set restores the sealing key");
+        let produced = dir.path().join("new.tar.gz");
+        for ini in [None, Some("[security]\nSECRET_KEY = sk-1\n")] {
+            dump_with(&produced, &repos, ini);
+            let err = publish(&dumps, NEW, &produced, &db, Path::new("git"), fill(refs.clone())).unwrap_err();
+            assert!(err.contains("sealing keys") && err.contains("previous set is unchanged"), "{err}");
+            only_old_left(&dumps);
+        }
     }
 
     #[test]

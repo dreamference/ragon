@@ -24,13 +24,29 @@ fn a_fresh_node_elects_itself_only_on_a_real_empty_browse() {
     assert!(err.contains("browse") && !state.exists(), "{err}");
     let missing = dir.path().join("no-such.json");
     assert_eq!(prepare(&root, Some(&missing)).0, 3);
-    for (i, bad) in ["{}", "null", r#"[{"node": "a"}]"#, "not json"].iter().enumerate() {
+    let bad = [
+        "{}",
+        "null",
+        r#"[{"node": "a"}]"#,
+        "not json",
+        r#"[{"node": "other", "name": "O", "role": "recrod"}]"#,
+        r#"[{"node": "other", "name": "O", "role": "record "}]"#,
+        r#"[{"node": "other", "name": "O", "role": "RECORD"}]"#,
+    ];
+    for (i, bad) in bad.iter().enumerate() {
         let file = dir.path().join(format!("bad{i}.json"));
         std::fs::write(&file, bad).unwrap();
         let (code, err) = prepare(&root, Some(&file));
         assert_eq!(code, 3, "{bad}: {err}");
         assert!(!state.exists(), "{bad} must not elect the node");
     }
+    // The control: another node's record makes this one a mirror, which does not start (yet).
+    let other = dir.path().join("other.json");
+    std::fs::write(&other, r#"[{"node": "other", "name": "O", "role": "record"}]"#).unwrap();
+    let (code, err) = prepare(&root, Some(&other));
+    assert_eq!(code, 3, "{err}");
+    assert!(std::fs::read_to_string(&state).unwrap().contains("mirror"));
+    std::fs::remove_file(&state).unwrap();
     let empty = dir.path().join("empty.json");
     std::fs::write(&empty, "[]").unwrap();
     let (code, err) = prepare(&root, Some(&empty));
