@@ -50,6 +50,7 @@ struct SidecarProcess {
     child: ChildEngine,
     base_env: Vec<(String, String)>,
     airgapped: Arc<AtomicBool>,
+    log: crate::sidecar_log::Shared,
 }
 
 impl crate::core::Engine for SidecarProcess {
@@ -57,7 +58,13 @@ impl crate::core::Engine for SidecarProcess {
         let mut env = self.base_env.clone();
         env.push(("RAGON_AIRGAPPED".into(), if self.airgapped.load(Ordering::SeqCst) { "1" } else { "0" }.into()));
         self.child.env = env;
-        self.child.start()
+        let pid = self.child.start()?;
+        // Two threads copy stdout and stderr into the rotated log; they end with the process.
+        if let Some((out, err)) = self.child.take_output() {
+            crate::sidecar_log::pump(out, self.log.clone());
+            crate::sidecar_log::pump(err, self.log.clone());
+        }
+        Ok(pid)
     }
     fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
         self.child.try_wait()
@@ -89,11 +96,14 @@ pub fn make(plan: &Plan, airgapped: &Arc<AtomicBool>) -> Made {
         (Health::Tcp { .. }, Some(port)) => Box::new(TcpProbe(port)),
         _ => Box::new(Alive),
     };
-    if let Some(dir) = plan.log_path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    match ChildEngine::new(plan.program.clone(), plan.args.clone(), Some(plan.log_path.clone())) {
-        Ok(child) => (Box::new(SidecarProcess { child, base_env: base_env(plan), airgapped: airgapped.clone() }), probe),
+    let dir = plan.log_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = plan.log_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| plan.id.clone());
+    let log = Arc::new(std::sync::Mutex::new(crate::sidecar_log::Log::new(&dir, &stem)));
+    match ChildEngine::new(plan.program.clone(), plan.args.clone(), None) {
+        Ok(mut child) => {
+            child.capture = true;
+            (Box::new(SidecarProcess { child, base_env: base_env(plan), airgapped: airgapped.clone(), log }), probe)
+        }
         Err(e) => (Box::new(Unstartable(format!("cannot prepare {}: {e}", plan.id))), probe),
     }
 }
@@ -145,11 +155,145 @@ fn listener_of(port: u16) -> Option<PortOwner> {
         let program = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string());
         Some(PortOwner { pid: Some(pid), program })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        // Windows: GetExtendedTcpTable and the process's image name (bar row W9, next commit).
+        let pid = win::listener_pid(port)?;
+        Some(PortOwner { pid: Some(pid), program: win::image_name(pid) })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
         let _ = port;
         None
+    }
+}
+
+/// A process's memory: its private commit on Windows (what it holds of the machine's memory,
+/// paged or not), its resident set on Linux.
+pub fn memory_of(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        win::private_bytes(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        text.lines().find_map(|l| l.strip_prefix("VmRSS:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()).map(|kib| kib << 10)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The machine's available memory, for the shed rule.
+pub fn available_memory() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        crate::host_watch::available_memory()
+    }
+    #[cfg(not(windows))]
+    meminfo_kib("MemAvailable:").map(|kib| kib << 10)
+}
+
+/// The rows of `GetExtendedTcpTable` for listeners: `(local port in network order, owning pid)`.
+pub fn listener_on(rows: &[(u32, u32)], port: u16) -> Option<u32> {
+    rows.iter().find(|(p, _)| u16::from_be((*p & 0xffff) as u16) == port).map(|(_, pid)| *pid)
+}
+
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+
+    const AF_INET: u32 = 2;
+    const AF_INET6: u32 = 23;
+
+    /// The listener table of one address family as `(dwLocalPort, dwOwningPid)` rows.
+    fn rows(family: u32) -> Vec<(u32, u32)> {
+        let mut size = 0u32;
+        // SAFETY: a null buffer asks for the size.
+        unsafe { GetExtendedTcpTable(std::ptr::null_mut(), &mut size, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+        for _ in 0..3 {
+            let mut buf = vec![0u64; (size as usize).div_ceil(8) + 1];
+            let mut len = (buf.len() * 8) as u32;
+            // SAFETY: `buf` is `len` bytes, 8-aligned; the table starts with its row count.
+            let err = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut len, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+            if err == 122 {
+                // ERROR_INSUFFICIENT_BUFFER: the table grew between the calls.
+                size = len;
+                continue;
+            }
+            if err != 0 {
+                return Vec::new();
+            }
+            let base = buf.as_ptr().cast::<u8>();
+            // SAFETY: the call filled a MIB_TCPTABLE_OWNER_PID / MIB_TCP6TABLE_OWNER_PID: a u32 count,
+            // then the rows at the row type's alignment (4).
+            unsafe {
+                let count = *base.cast::<u32>() as usize;
+                let first = base.add(4);
+                return (0..count)
+                    .map(|i| {
+                        if family == AF_INET {
+                            let row = &*first.cast::<MIB_TCPROW_OWNER_PID>().add(i);
+                            (row.dwLocalPort, row.dwOwningPid)
+                        } else {
+                            let row = &*first.cast::<MIB_TCP6ROW_OWNER_PID>().add(i);
+                            (row.dwLocalPort, row.dwOwningPid)
+                        }
+                    })
+                    .collect();
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn listener_pid(port: u16) -> Option<u32> {
+        super::listener_on(&rows(AF_INET), port).or_else(|| super::listener_on(&rows(AF_INET6), port))
+    }
+
+    /// `name.exe` of a process; `System` for pid 4, which no handle opens.
+    pub fn image_name(pid: u32) -> Option<String> {
+        if pid == 4 {
+            return Some("System".into());
+        }
+        // SAFETY: plain calls on a handle we close.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if handle == 0 {
+                return None;
+            }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+            CloseHandle(handle);
+            if ok == 0 {
+                return None;
+            }
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            path.rsplit('\\').next().map(str::to_string)
+        }
+    }
+
+    pub fn private_bytes(pid: u32) -> Option<u64> {
+        // SAFETY: a zeroed counters struct with its size; the handle is closed.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if handle == 0 {
+                return None;
+            }
+            let mut counters: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+            let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            counters.cb = size;
+            let ok = K32GetProcessMemoryInfo(handle, (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(), size);
+            CloseHandle(handle);
+            (ok != 0).then_some(counters.PrivateUsage as u64)
+        }
     }
 }
 
@@ -252,7 +396,9 @@ pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String,
     }
     let check: PortCheck = Arc::new(check_port);
     let flag = Arc::new(AtomicBool::new(false));
-    Fleet::new(plans, |plan| make(plan, &flag), check).with_airgap_flag(flag.clone())
+    Fleet::new(plans, |plan| make(plan, &flag), check)
+        .with_airgap_flag(flag.clone())
+        .with_memory(Arc::new(memory_of), Box::new(available_memory))
 }
 
 /// The requests waiting in the state directory, oldest first, removed as they are read:
@@ -365,6 +511,23 @@ mod tests {
         }
         drop(held);
         assert_eq!(check_port(port, Bind::Loopback), None);
+    }
+
+    #[test]
+    fn a_listener_row_matches_its_port_in_network_order() {
+        // dwLocalPort holds the port in network byte order in its low 16 bits.
+        let rows = [(u32::from(8888u16.to_be()), 77), (u32::from(80u16.to_be()), 4)];
+        assert_eq!(listener_on(&rows, 8888), Some(77));
+        assert_eq!(listener_on(&rows, 80), Some(4));
+        assert_eq!(listener_on(&rows, 81), None);
+    }
+
+    #[test]
+    fn this_process_has_memory_and_the_machine_has_some_available() {
+        if cfg!(any(windows, target_os = "linux")) {
+            assert!(memory_of(std::process::id()).is_some_and(|b| b > 0));
+            assert!(available_memory().is_some_and(|b| b > 0));
+        }
     }
 
     #[test]
