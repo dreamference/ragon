@@ -190,6 +190,7 @@
 /ragon-rs/search-service/tests/fixtures/wikipedia/ @dreamference/web
 /ragon-rs/search-service/tests/fixtures/wikidata/ @dreamference/web
 /ragon-rs/search-service/tests/fixtures/mwmbl/    @dreamference/web
+/ragon-rs/search-service/tests/fixtures/duckduckgo-web/ @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web

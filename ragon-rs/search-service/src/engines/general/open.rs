@@ -71,10 +71,6 @@ impl Provider {
                     params.append_pair("sroffset", &offset.to_string());
                 }
                 Self::Wikidata => {
-                    // The entity API caps its continuation offset at 50.
-                    if offset > 50 {
-                        return Ok(None);
-                    }
                     params.extend_pairs([
                         ("action", "wbsearchentities"),
                         ("type", "item"),
@@ -246,8 +242,10 @@ mod tests {
                 Category::General
             )]
         );
-        let url = Provider::Wikidata.url(&query()).unwrap().unwrap();
-        assert!(url.query_pairs().any(|(k, v)| k == "continue" && v == "10"));
+        let mut q = query();
+        q.pageno = 7;
+        let url = Provider::Wikidata.url(&q).unwrap().unwrap();
+        assert!(url.query_pairs().any(|(k, v)| k == "continue" && v == "60"));
         assert!(url.query_pairs().any(|(k, v)| k == "language" && v == "de"));
     }
 
