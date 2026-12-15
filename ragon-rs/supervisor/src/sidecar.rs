@@ -1,0 +1,790 @@
+//! The sidecar descriptor: what a piece (web search, voice, forge, image search, the web UI)
+//! tells the node's supervisor about the process it ships, so the supervisor starts, watches,
+//! restarts, bounds and reports it (0.9.11 Windows bar rows W9-W12). A piece writes one JSON file,
+//! `<id>.json`, in `ragon-rs/supervisor/sidecars/`; the installer copies that folder beside the
+//! supervisor and `server run --sidecars-dir` reads every `*.json` in it at start. The piece owns
+//! its file and nothing else of the supervisor: no list to edit, no code to change.
+//!
+//! The node's rules for every sidecar (memory share, shed order, start mode per memory tier) are
+//! not in the descriptors but in the framework's `policy.json` in the same folder (owner answers
+//! Q29-Q31), and the node's own choices (a port moved, a sidecar switched off, a share changed) in
+//! the settings file (`ProgramData\Ragon\sidecars.json`, [`Settings`]), written by `ragon-admin` and
+//! the Admin page, never by a piece. A descriptor (schema 1):
+//!
+//! ```json
+//! {
+//!   "schema": 1,
+//!   "id": "searxng",
+//!   "label": "Web search",
+//!   "program": "ragon-search.exe",
+//!   "args": ["serve", "--listen", "{addr:http}", "--data", "{data}"],
+//!   "env": {"RUST_LOG": "info"},
+//!   "ports": [{"name": "http", "port": 8888, "bind": "loopback", "advertise": "search"}],
+//!   "health": {"kind": "http", "port": "http", "path": "/healthz", "timeout_s": 2},
+//!   "start_timeout_s": 60,
+//!   "stop_grace_s": 10,
+//!   "network": "outbound",
+//!   "gpu": null
+//! }
+//! ```
+//!
+//! Placeholders in `args` and `env` values: `{port}` (the first port), `{port:NAME}` (the port after
+//! the settings), `{addr:NAME}` (`127.0.0.1:<port>`, or `0.0.0.0:<port>` for a `lan` port),
+//! `{data_dir}` (also `{data}`: the sidecar's own data folder, `ProgramData\Ragon\<id>`),
+//! `{log_dir}` (also `{logs}`), `{state_dir}` (the supervisor's state folder), `{models}`, `{install}`
+//! (the folder the supervisor runs from). A relative `program` (also accepted as `binary`) is taken
+//! from `{install}`. The interface page (I1, I2) is the same text for the pieces.
+//!
+//! Pure: parsing, checking and expanding only, so the tests run on every platform.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::json::{self, Value};
+
+/// The descriptor schema this supervisor reads. A file with another number is refused by name.
+pub const SCHEMA: u64 = 1;
+/// The framework's rules file in the descriptors' folder (not a descriptor).
+pub const POLICY_FILE: &str = "policy.json";
+/// The node's settings file's name, under the node's data folder (`ProgramData\Ragon`).
+pub const SETTINGS_FILE: &str = "sidecars.json";
+/// What a sidecar exits with to say "idle, stopped on purpose" while it is started on demand: not a
+/// failure, and not restarted until the next start request.
+pub const EXIT_IDLE: i32 = 0;
+
+/// Where a port listens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bind {
+    /// 127.0.0.1 only (spec C2): no firewall rule, never advertised.
+    Loopback,
+    /// Every address, behind a firewall rule on the Private and Domain profiles only (Q16, Q84).
+    Lan,
+}
+
+/// One port of a sidecar (the forge has two: HTTP and its own SSH).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortSpec {
+    pub name: String,
+    pub port: u16,
+    pub bind: Bind,
+    /// The node record's key that carries it (`web`, `search`, `forge`, `forge-ssh`): the keys the
+    /// Linux node's record already has. Only a `lan` port is advertised.
+    pub advertise: Option<String>,
+}
+
+/// How the supervisor tells that a sidecar is up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Health {
+    /// `GET <path>` on loopback at the named port answers 200.
+    Http { port: String, path: String },
+    /// A TCP connection to the named port on loopback is accepted.
+    Tcp { port: String },
+    /// The process runs (for a sidecar with no port, the Night Shift worker).
+    Process,
+}
+
+/// How long one health check may take (the interface page's default: 2 s).
+pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether the sidecar needs the network beyond the LAN (web search): air-gapped it keeps running,
+/// answers "air-gapped" itself (asking the one air-gap reader), and its status line says so (Q40).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    Local,
+    Outbound,
+}
+
+/// A piece's descriptor, as read from its file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Descriptor {
+    pub id: String,
+    pub label: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub ports: Vec<PortSpec>,
+    pub health: Health,
+    pub health_timeout: Duration,
+    pub start_timeout: Duration,
+    pub stop_grace: Duration,
+    pub network: Network,
+    /// GPU memory the sidecar keeps for itself (voice on Vulkan, Q18), counted in the node's budget.
+    pub vram_reserve_mb: Option<u64>,
+}
+
+/// When a sidecar starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartMode {
+    /// With the supervisor, and kept running.
+    Always,
+    /// On a start request (`ragon server sidecar start <id>`, sent by the feature that needs it);
+    /// it may exit with [`EXIT_IDLE`] when idle (Q30: voice and images on a 64 GB node).
+    OnDemand,
+}
+
+/// The node's memory tier, from its physical memory (Q29, Q30).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier {
+    /// Under [`Tier::LARGE_FROM_GIB`]: the 64 GB machines.
+    Small,
+    /// The 128 GB machines.
+    Large,
+}
+
+impl Tier {
+    /// Physical memory from which a node is on the large tier (between the 64 GB and 128 GB parts).
+    pub const LARGE_FROM_GIB: u64 = 96;
+
+    pub fn of(physical_bytes: u64) -> Tier {
+        if physical_bytes >= Self::LARGE_FROM_GIB << 30 { Tier::Large } else { Tier::Small }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tier::Small => "64",
+            Tier::Large => "128",
+        }
+    }
+}
+
+/// The framework's rule for one sidecar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    /// Its share of the sidecars' budget, in MiB: over it, it is restarted (Q29).
+    pub share_mb: u64,
+    /// Lower is shed first when memory runs short (Q31: images 1, voice 2, forge 3, search 4).
+    pub shed_rank: u32,
+    pub start_small: StartMode,
+    pub start_large: StartMode,
+}
+
+impl Rule {
+    pub fn start(&self, tier: Tier) -> StartMode {
+        match tier {
+            Tier::Small => self.start_small,
+            Tier::Large => self.start_large,
+        }
+    }
+}
+
+/// `policy.json`: the sidecars' budget per tier and each sidecar's rule (`default` for an id it
+/// does not name).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Policy {
+    pub budget_small_mb: u64,
+    pub budget_large_mb: u64,
+    pub rules: BTreeMap<String, Rule>,
+    pub default: Rule,
+}
+
+impl Policy {
+    pub fn rule(&self, id: &str) -> &Rule {
+        self.rules.get(id).unwrap_or(&self.default)
+    }
+
+    pub fn budget_mb(&self, tier: Tier) -> u64 {
+        match tier {
+            Tier::Small => self.budget_small_mb,
+            Tier::Large => self.budget_large_mb,
+        }
+    }
+}
+
+/// The node's own choice for one sidecar (the settings file).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub enabled: Option<bool>,
+    pub ports: BTreeMap<String, u16>,
+    pub share_mb: Option<u64>,
+}
+
+/// The settings file: `{"<id>": {"enabled": false, "ports": {"http": 8890}, "share_mb": 1536}}`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub choices: BTreeMap<String, Choice>,
+}
+
+/// The folders placeholders name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folders {
+    pub install: PathBuf,
+    /// `ProgramData\Ragon`: `{data}` is `<this>\<id>`, `{models}` `<this>\models`, `{logs}` `<this>\logs`.
+    pub data_root: PathBuf,
+    /// The supervisor's state folder (`ProgramData\Ragon\node`): `{state_dir}`.
+    pub state: PathBuf,
+}
+
+impl Folders {
+    pub fn logs(&self) -> PathBuf {
+        self.data_root.join("logs")
+    }
+
+    pub fn models(&self) -> PathBuf {
+        self.data_root.join("models")
+    }
+
+    pub fn data(&self, id: &str) -> PathBuf {
+        self.data_root.join(id)
+    }
+}
+
+/// A descriptor with the node's rule and choices applied: what the supervisor runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub id: String,
+    pub label: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// The ports after the settings, in the descriptor's order.
+    pub ports: Vec<PortSpec>,
+    pub health: Health,
+    pub health_timeout: Duration,
+    pub start_timeout: Duration,
+    pub stop_grace: Duration,
+    pub network: Network,
+    pub vram_reserve_mb: Option<u64>,
+    pub enabled: bool,
+    pub start: StartMode,
+    pub share_bytes: u64,
+    pub shed_rank: u32,
+    /// `ProgramData\Ragon\logs\<id>.log` (Q81).
+    pub log_path: PathBuf,
+    /// `ProgramData\Ragon`, passed as `RAGON_NODE_DIR`.
+    pub node_dir: PathBuf,
+}
+
+impl Plan {
+    pub fn port(&self, name: &str) -> Option<&PortSpec> {
+        self.ports.iter().find(|p| p.name == name)
+    }
+
+    /// The port the health check reaches, if any.
+    pub fn health_port(&self) -> Option<u16> {
+        match &self.health {
+            Health::Http { port, .. } | Health::Tcp { port } => self.port(port).map(|p| p.port),
+            Health::Process => None,
+        }
+    }
+
+    /// The setting a user changes to move a port (`Q83`: named in the refusal).
+    pub fn port_setting(&self, name: &str) -> String {
+        format!("{SETTINGS_FILE}: \"{}\".ports.\"{name}\"", self.id)
+    }
+}
+
+fn field<'a>(v: &'a Value, key: &str, what: &str) -> Result<&'a Value, String> {
+    v.get(key).ok_or_else(|| format!("{what}: no \"{key}\""))
+}
+
+fn string(v: &Value, key: &str, what: &str) -> Result<String, String> {
+    field(v, key, what)?.as_str().map(str::to_string).ok_or_else(|| format!("{what}: \"{key}\" is not a string"))
+}
+
+fn opt_u64(v: &Value, key: &str, what: &str) -> Result<Option<u64>, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(x) => x.as_u64().map(Some).ok_or_else(|| format!("{what}: \"{key}\" is not a whole number")),
+    }
+}
+
+fn entries(v: &Value) -> Option<&Vec<(String, Value)>> {
+    match v {
+        Value::Object(pairs) => Some(pairs),
+        _ => None,
+    }
+}
+
+/// Whether `id` is a sidecar id: lower-case letters, digits and hyphens, 1-32 long. It names files,
+/// firewall rules and settings keys, so nothing else is taken.
+pub fn id_ok(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !id.starts_with('-')
+}
+
+fn port_number(n: u64, what: &str) -> Result<u16, String> {
+    u16::try_from(n).ok().filter(|p| *p > 0).ok_or_else(|| format!("{what}: {n} is not a port"))
+}
+
+impl Descriptor {
+    /// Reads a descriptor's JSON; `what` names it in errors (its file).
+    pub fn parse(text: &str, what: &str) -> Result<Descriptor, String> {
+        let v = json::parse(text).map_err(|e| format!("{what}: {e}"))?;
+        let schema = opt_u64(&v, "schema", what)?.ok_or_else(|| format!("{what}: no \"schema\""))?;
+        if schema != SCHEMA {
+            return Err(format!("{what}: schema {schema}; this supervisor reads schema {SCHEMA}"));
+        }
+        let id = string(&v, "id", what)?;
+        if !id_ok(&id) {
+            return Err(format!("{what}: id {id:?} is not lower-case letters, digits and hyphens"));
+        }
+        let mut ports = Vec::new();
+        if let Some(list) = v.get("ports") {
+            for p in list.as_array().ok_or_else(|| format!("{what}: \"ports\" is not a list"))? {
+                let name = string(p, "name", what)?;
+                if ports.iter().any(|q: &PortSpec| q.name == name) {
+                    return Err(format!("{what}: port {name:?} named twice"));
+                }
+                let port = port_number(opt_u64(p, "port", what)?.unwrap_or(0), what)?;
+                let bind = match p.get("bind").and_then(Value::as_str).unwrap_or("loopback") {
+                    "loopback" => Bind::Loopback,
+                    "lan" => Bind::Lan,
+                    other => return Err(format!("{what}: bind {other:?} is neither loopback nor lan")),
+                };
+                let advertise = p.get("advertise").and_then(Value::as_str).map(str::to_string);
+                if advertise.is_some() && bind != Bind::Lan {
+                    return Err(format!("{what}: port {name:?} is advertised but listens on loopback only"));
+                }
+                ports.push(PortSpec { name, port, bind, advertise });
+            }
+        }
+        let health = match v.get("health") {
+            None => Health::Process,
+            Some(h) => match string(h, "kind", what)?.as_str() {
+                "http" => Health::Http {
+                    port: string(h, "port", what)?,
+                    path: h.get("path").and_then(Value::as_str).unwrap_or("/healthz").to_string(),
+                },
+                "tcp" => Health::Tcp { port: string(h, "port", what)? },
+                "process" => Health::Process,
+                other => return Err(format!("{what}: health kind {other:?} is not http, tcp or process")),
+            },
+        };
+        if let Health::Http { port, .. } | Health::Tcp { port } = &health
+            && !ports.iter().any(|p| &p.name == port)
+        {
+            return Err(format!("{what}: the health check names port {port:?}, which is not in \"ports\""));
+        }
+        let mut args = Vec::new();
+        if let Some(list) = v.get("args") {
+            for a in list.as_array().ok_or_else(|| format!("{what}: \"args\" is not a list"))? {
+                args.push(a.as_str().ok_or_else(|| format!("{what}: an argument is not a string"))?.to_string());
+            }
+        }
+        let mut env = Vec::new();
+        if let Some(map) = v.get("env") {
+            for (k, val) in entries(map).ok_or_else(|| format!("{what}: \"env\" is not an object"))? {
+                env.push((k.clone(), val.as_str().ok_or_else(|| format!("{what}: env {k} is not a string"))?.to_string()));
+            }
+        }
+        let network = match v.get("network").and_then(Value::as_str).unwrap_or("local") {
+            "local" => Network::Local,
+            "outbound" => Network::Outbound,
+            other => return Err(format!("{what}: network {other:?} is neither local nor outbound")),
+        };
+        let health_timeout = match v.get("health") {
+            Some(h) => opt_u64(h, "timeout_s", what)?.map(Duration::from_secs).unwrap_or(HEALTH_TIMEOUT),
+            None => HEALTH_TIMEOUT,
+        };
+        let vram_reserve_mb = match v.get("gpu") {
+            None | Some(Value::Null) => None,
+            Some(g) => Some(opt_u64(g, "vram_reserve_mb", what)?.ok_or_else(|| format!("{what}: gpu needs \"vram_reserve_mb\""))?),
+        };
+        let program = match (v.get("program"), v.get("binary")) {
+            (Some(_), Some(_)) => return Err(format!("{what}: give \"program\" or \"binary\", not both")),
+            (None, Some(_)) => string(&v, "binary", what)?,
+            _ => string(&v, "program", what)?,
+        };
+        let d = Descriptor {
+            label: v.get("label").and_then(Value::as_str).unwrap_or(&id).to_string(),
+            program,
+            id,
+            args,
+            env,
+            ports,
+            health,
+            health_timeout,
+            start_timeout: Duration::from_secs(opt_u64(&v, "start_timeout_s", what)?.unwrap_or(60)),
+            stop_grace: Duration::from_secs(opt_u64(&v, "stop_grace_s", what)?.unwrap_or(5)),
+            network,
+            vram_reserve_mb,
+        };
+        // Every placeholder must name something, so a typo fails at load and not at the first start.
+        for text in d.args.iter().chain(d.env.iter().map(|(_, v)| v)) {
+            check_placeholders(text, &d.ports).map_err(|e| format!("{what}: {e}"))?;
+        }
+        Ok(d)
+    }
+
+    /// The plan the supervisor runs: the policy's rule and the node's choices applied.
+    pub fn plan(&self, policy: &Policy, settings: &Settings, tier: Tier, folders: &Folders) -> Result<Plan, String> {
+        let rule = policy.rule(&self.id);
+        let choice = settings.choices.get(&self.id).cloned().unwrap_or_default();
+        let mut ports = self.ports.clone();
+        for (name, port) in &choice.ports {
+            match ports.iter_mut().find(|p| &p.name == name) {
+                Some(p) => p.port = *port,
+                None => return Err(format!("{SETTINGS_FILE}: {} has no port {name:?}", self.id)),
+            }
+        }
+        let expand = |text: &str| expand(text, &ports, &self.id, folders);
+        let program = PathBuf::from(&self.program);
+        let program = if program.is_absolute() { program } else { folders.install.join(program) };
+        Ok(Plan {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            program,
+            args: self.args.iter().map(|a| expand(a)).collect(),
+            env: self.env.iter().map(|(k, v)| (k.clone(), expand(v))).collect(),
+            ports,
+            health: self.health.clone(),
+            health_timeout: self.health_timeout,
+            start_timeout: self.start_timeout,
+            stop_grace: self.stop_grace,
+            network: self.network,
+            vram_reserve_mb: self.vram_reserve_mb,
+            enabled: choice.enabled.unwrap_or(true),
+            start: rule.start(tier),
+            share_bytes: choice.share_mb.unwrap_or(rule.share_mb) << 20,
+            shed_rank: rule.shed_rank,
+            log_path: folders.logs().join(format!("{}.log", self.id)),
+            node_dir: folders.data_root.clone(),
+        })
+    }
+
+    /// A descriptor for a process handed over by the launcher's hooks ([`crate::cli::NodeHooks`]):
+    /// no port, up while it runs.
+    pub fn process(id: &str, argv: &[String]) -> Option<Descriptor> {
+        let (program, args) = argv.split_first()?;
+        Some(Descriptor {
+            id: id.to_string(),
+            label: id.to_string(),
+            program: program.clone(),
+            args: args.to_vec(),
+            env: Vec::new(),
+            ports: Vec::new(),
+            health: Health::Process,
+            health_timeout: HEALTH_TIMEOUT,
+            start_timeout: Duration::from_secs(60),
+            stop_grace: Duration::from_secs(5),
+            network: Network::Local,
+            vram_reserve_mb: None,
+        })
+    }
+}
+
+fn placeholders(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else { break };
+        out.push(&after[..close]);
+        rest = &after[close + 1..];
+    }
+    out
+}
+
+fn check_placeholders(text: &str, ports: &[PortSpec]) -> Result<(), String> {
+    for name in placeholders(text) {
+        let ok = match name.split_once(':') {
+            Some(("port" | "addr", port)) => ports.iter().any(|p| p.name == port),
+            Some(_) => false,
+            None if name == "port" => !ports.is_empty(),
+            None => matches!(name, "data" | "data_dir" | "models" | "logs" | "log_dir" | "state_dir" | "install"),
+        };
+        if !ok {
+            return Err(format!("placeholder {{{name}}} in {text:?} names nothing"));
+        }
+    }
+    Ok(())
+}
+
+fn expand(text: &str, ports: &[PortSpec], id: &str, folders: &Folders) -> String {
+    let mut out = text.to_string();
+    for p in ports {
+        let host = match p.bind {
+            Bind::Loopback => "127.0.0.1",
+            Bind::Lan => "0.0.0.0",
+        };
+        out = out.replace(&format!("{{port:{}}}", p.name), &p.port.to_string());
+        out = out.replace(&format!("{{addr:{}}}", p.name), &format!("{host}:{}", p.port));
+    }
+    if let Some(first) = ports.first() {
+        out = out.replace("{port}", &first.port.to_string());
+    }
+    let path = |p: PathBuf| p.display().to_string();
+    out.replace("{data_dir}", &path(folders.data(id)))
+        .replace("{data}", &path(folders.data(id)))
+        .replace("{models}", &path(folders.models()))
+        .replace("{log_dir}", &path(folders.logs()))
+        .replace("{logs}", &path(folders.logs()))
+        .replace("{state_dir}", &path(folders.state.clone()))
+        .replace("{install}", &path(folders.install.clone()))
+}
+
+fn start_mode(v: Option<&Value>, what: &str) -> Result<Option<StartMode>, String> {
+    match v.and_then(Value::as_str) {
+        None => Ok(None),
+        Some("always") => Ok(Some(StartMode::Always)),
+        Some("on_demand") => Ok(Some(StartMode::OnDemand)),
+        Some(other) => Err(format!("{what}: start {other:?} is neither always nor on_demand")),
+    }
+}
+
+fn rule(v: &Value, base: Option<&Rule>, what: &str) -> Result<Rule, String> {
+    let start = v.get("start");
+    let small = start_mode(start.and_then(|s| s.get(Tier::Small.key())), what)?;
+    let large = start_mode(start.and_then(|s| s.get(Tier::Large.key())), what)?;
+    let need = |x: Option<u64>, key: &str| {
+        x.or(match key {
+            "share_mb" => base.map(|b| b.share_mb),
+            _ => base.map(|b| u64::from(b.shed_rank)),
+        })
+        .ok_or_else(|| format!("{what}: no \"{key}\""))
+    };
+    Ok(Rule {
+        share_mb: need(opt_u64(v, "share_mb", what)?, "share_mb")?,
+        shed_rank: u32::try_from(need(opt_u64(v, "shed_rank", what)?, "shed_rank")?).map_err(|_| format!("{what}: shed_rank too large"))?,
+        start_small: small.or(base.map(|b| b.start_small)).unwrap_or(StartMode::Always),
+        start_large: large.or(base.map(|b| b.start_large)).unwrap_or(StartMode::Always),
+    })
+}
+
+impl Policy {
+    /// Reads `policy.json`. The shares of every named sidecar that starts with the node must fit in
+    /// each tier's budget, or the file is refused: Q29's 8 GB is a promise, not a hope.
+    pub fn parse(text: &str, what: &str) -> Result<Policy, String> {
+        let v = json::parse(text).map_err(|e| format!("{what}: {e}"))?;
+        let budget = field(&v, "budget_mb", what)?;
+        let default = rule(field(&v, "default", what)?, None, what)?;
+        let mut rules = BTreeMap::new();
+        if let Some(map) = v.get("sidecars") {
+            for (id, r) in entries(map).ok_or_else(|| format!("{what}: \"sidecars\" is not an object"))? {
+                rules.insert(id.clone(), rule(r, Some(&default), &format!("{what}: {id}"))?);
+            }
+        }
+        let policy = Policy {
+            budget_small_mb: opt_u64(budget, Tier::Small.key(), what)?.ok_or_else(|| format!("{what}: no budget for 64"))?,
+            budget_large_mb: opt_u64(budget, Tier::Large.key(), what)?.ok_or_else(|| format!("{what}: no budget for 128"))?,
+            rules,
+            default,
+        };
+        for tier in [Tier::Small, Tier::Large] {
+            let always: u64 = policy.rules.values().filter(|r| r.start(tier) == StartMode::Always).map(|r| r.share_mb).sum();
+            let largest_on_demand =
+                policy.rules.values().filter(|r| r.start(tier) == StartMode::OnDemand).map(|r| r.share_mb).max().unwrap_or(0);
+            if always + largest_on_demand > policy.budget_mb(tier) {
+                return Err(format!(
+                    "{what}: on the {} GB tier the shares ({} MB always + {} MB on demand) exceed the budget of {} MB",
+                    tier.key(),
+                    always,
+                    largest_on_demand,
+                    policy.budget_mb(tier)
+                ));
+            }
+        }
+        Ok(policy)
+    }
+}
+
+impl Settings {
+    /// Reads the settings file; a missing file is no choice at all.
+    pub fn parse(text: &str, what: &str) -> Result<Settings, String> {
+        if text.trim().is_empty() {
+            return Ok(Settings::default());
+        }
+        let v = json::parse(text).map_err(|e| format!("{what}: {e}"))?;
+        let mut choices = BTreeMap::new();
+        for (id, c) in entries(&v).ok_or_else(|| format!("{what}: not an object"))? {
+            let mut choice = Choice {
+                enabled: match c.get("enabled") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(b)) => Some(*b),
+                    Some(_) => return Err(format!("{what}: {id}.enabled is not true or false")),
+                },
+                share_mb: opt_u64(c, "share_mb", what)?,
+                ..Choice::default()
+            };
+            if let Some(ports) = c.get("ports") {
+                for (name, p) in entries(ports).ok_or_else(|| format!("{what}: {id}.ports is not an object"))? {
+                    let n = p.as_u64().ok_or_else(|| format!("{what}: {id}.ports.{name} is not a port"))?;
+                    choice.ports.insert(name.clone(), port_number(n, what)?);
+                }
+            }
+            choices.insert(id.clone(), choice);
+        }
+        Ok(Settings { choices })
+    }
+}
+
+/// Everything `server run --sidecars-dir` starts with: the plans, and a line per file it refused
+/// (the other sidecars still run).
+#[derive(Debug, Default)]
+pub struct Loaded {
+    pub plans: Vec<Plan>,
+    pub refused: Vec<String>,
+}
+
+/// Reads the descriptors' folder (every `*.json` but `policy.json`, in name order) and the
+/// settings file, and makes the plans. Two descriptors with one id, or two sidecars on one port,
+/// refuse the later one by name.
+pub fn load(dir: &Path, settings_path: &Path, tier: Tier, folders: &Folders) -> Result<Loaded, String> {
+    let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    let policy = Policy::parse(&read(&dir.join(POLICY_FILE))?, POLICY_FILE)?;
+    let settings = match std::fs::read_to_string(settings_path) {
+        Ok(text) => Settings::parse(&text, &settings_path.display().to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        Err(e) => return Err(format!("{}: {e}", settings_path.display())),
+    };
+    let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().is_some_and(|n| n != POLICY_FILE))
+        .collect();
+    names.sort();
+    let mut loaded = Loaded::default();
+    for path in names {
+        let what = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let plan = read(&path)
+            .and_then(|text| Descriptor::parse(&text, &what))
+            .and_then(|d| d.plan(&policy, &settings, tier, folders));
+        match plan {
+            Ok(plan) => {
+                if loaded.plans.iter().any(|p| p.id == plan.id) {
+                    loaded.refused.push(format!("{what}: sidecar {} is described twice", plan.id));
+                } else if let Some((other, mine)) = loaded.plans.iter().find_map(|p| {
+                    plan.ports.iter().find(|r| p.ports.iter().any(|q| q.port == r.port)).map(|r| (p.id.clone(), r.clone()))
+                }) {
+                    loaded.refused.push(format!(
+                        "{what}: port {} is also {other}'s; set {} to another port",
+                        mine.port,
+                        plan.port_setting(&mine.name)
+                    ));
+                } else {
+                    loaded.plans.push(plan);
+                }
+            }
+            Err(e) => loaded.refused.push(e),
+        }
+    }
+    Ok(loaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEARCH: &str = r#"{"schema": 1, "id": "searxng", "label": "Web search", "program": "ragon-search.exe",
+        "args": ["serve", "--listen", "{addr:http}", "--data", "{data}"], "env": {"X": "{port:http}"},
+        "ports": [{"name": "http", "port": 8888, "bind": "lan", "advertise": "search"}],
+        "health": {"kind": "http", "port": "http", "path": "/healthz"}, "start_timeout_s": 30, "network": "outbound"}"#;
+
+    const POLICY: &str = r#"{"budget_mb": {"64": 6144, "128": 8192},
+        "default": {"share_mb": 512, "shed_rank": 5},
+        "sidecars": {"searxng": {"share_mb": 1024, "shed_rank": 4},
+                     "voice": {"share_mb": 2048, "shed_rank": 2, "start": {"64": "on_demand"}}}}"#;
+
+    fn folders() -> Folders {
+        Folders { install: PathBuf::from("/opt/ragon"), data_root: PathBuf::from("/var/ragon"), state: PathBuf::from("/var/ragon/node") }
+    }
+
+    #[test]
+    fn a_descriptor_reads_and_its_placeholders_expand_after_the_settings() {
+        let d = Descriptor::parse(SEARCH, "searxng.json").unwrap();
+        assert_eq!(d.health, Health::Http { port: "http".into(), path: "/healthz".into() });
+        let policy = Policy::parse(POLICY, "policy.json").unwrap();
+        let settings = Settings::parse(r#"{"searxng": {"ports": {"http": 8890}}}"#, "s").unwrap();
+        let plan = d.plan(&policy, &settings, Tier::Large, &folders()).unwrap();
+        assert_eq!(plan.program, PathBuf::from("/opt/ragon/ragon-search.exe"));
+        assert_eq!(plan.args, ["serve", "--listen", "0.0.0.0:8890", "--data", "/var/ragon/searxng"]);
+        assert_eq!(plan.env, [("X".to_string(), "8890".to_string())]);
+        assert_eq!((plan.health_port(), plan.share_bytes, plan.shed_rank), (Some(8890), 1024 << 20, 4));
+        assert_eq!(plan.log_path, PathBuf::from("/var/ragon/logs/searxng.log"));
+        assert!(plan.enabled && plan.start == StartMode::Always);
+        assert_eq!(plan.port_setting("http"), "sidecars.json: \"searxng\".ports.\"http\"");
+    }
+
+    #[test]
+    fn the_interface_pages_names_are_read_too() {
+        let text = SEARCH
+            .replace("\"program\"", "\"binary\"")
+            .replace("\"{addr:http}\", \"--data\", \"{data}\"", "\"{port}\", \"{data_dir}\", \"{log_dir}\", \"{state_dir}\"")
+            .replace("\"network\": \"outbound\"", "\"network\": \"outbound\", \"gpu\": {\"vram_reserve_mb\": 1536}")
+            .replace("\"path\": \"/healthz\"", "\"timeout_s\": 5");
+        let d = Descriptor::parse(&text, "searxng.json").unwrap();
+        assert_eq!((d.program.as_str(), d.vram_reserve_mb, d.health_timeout), ("ragon-search.exe", Some(1536), Duration::from_secs(5)));
+        assert_eq!(d.health, Health::Http { port: "http".into(), path: "/healthz".into() });
+        let plan = d.plan(&Policy::parse(POLICY, "p").unwrap(), &Settings::default(), Tier::Large, &folders()).unwrap();
+        assert_eq!(plan.args, ["serve", "--listen", "8888", "/var/ragon/searxng", "/var/ragon/logs", "/var/ragon/node"]);
+        let both = SEARCH.replace("\"program\": \"ragon-search.exe\"", "\"program\": \"a\", \"binary\": \"b\"");
+        assert!(Descriptor::parse(&both, "x").unwrap_err().contains("not both"));
+    }
+
+    #[test]
+    fn mistakes_fail_at_load_and_name_the_file() {
+        let bad = [
+            (SEARCH.replace("\"schema\": 1", "\"schema\": 2"), "schema 2"),
+            (SEARCH.replace("\"searxng\"", "\"Search!\""), "is not lower-case"),
+            (SEARCH.replace("{data}", "{dta}"), "placeholder {dta}"),
+            (SEARCH.replace("{addr:http}", "{addr:ssh}"), "placeholder {addr:ssh}"),
+            (SEARCH.replace("\"port\": \"http\"", "\"port\": \"web\""), "not in \"ports\""),
+            (SEARCH.replace("\"bind\": \"lan\"", "\"bind\": \"loopback\""), "advertised but listens on loopback"),
+            (SEARCH.replace("8888", "70000"), "is not a port"),
+        ];
+        for (text, needle) in bad {
+            let e = Descriptor::parse(&text, "searxng.json").unwrap_err();
+            assert!(e.starts_with("searxng.json: ") && e.contains(needle), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_policy_gives_the_tier_its_start_mode_and_refuses_shares_over_the_budget() {
+        let policy = Policy::parse(POLICY, "policy.json").unwrap();
+        assert_eq!(policy.rule("voice").start(Tier::Small), StartMode::OnDemand);
+        assert_eq!(policy.rule("voice").start(Tier::Large), StartMode::Always);
+        assert_eq!(policy.rule("unknown").share_mb, 512);
+        let over = POLICY.replace("\"128\": 8192", "\"128\": 3000");
+        assert!(Policy::parse(&over, "policy.json").unwrap_err().contains("on the 128 GB tier"));
+        assert_eq!((Tier::of(64 << 30), Tier::of(128 << 30)), (Tier::Small, Tier::Large));
+    }
+
+    #[test]
+    fn a_setting_for_a_port_the_sidecar_lacks_is_refused() {
+        let d = Descriptor::parse(SEARCH, "searxng.json").unwrap();
+        let policy = Policy::parse(POLICY, "policy.json").unwrap();
+        let settings = Settings::parse(r#"{"searxng": {"ports": {"ssh": 2223}, "enabled": false}}"#, "s").unwrap();
+        assert!(d.plan(&policy, &settings, Tier::Large, &folders()).unwrap_err().contains("no port \"ssh\""));
+    }
+
+    #[test]
+    fn the_shipped_policy_keeps_the_owners_budget_and_shed_order() {
+        let text = include_str!("../sidecars/policy.json");
+        let policy = Policy::parse(text, "policy.json").unwrap();
+        assert_eq!(policy.budget_mb(Tier::Large), 8192);
+        let rank = |id: &str| policy.rule(id).shed_rank;
+        assert!(rank("image-search") < rank("voice") && rank("voice") < rank("forge") && rank("forge") < rank("search"));
+        for id in ["voice", "image-search"] {
+            assert_eq!(policy.rule(id).start(Tier::Small), StartMode::OnDemand);
+            assert_eq!(policy.rule(id).start(Tier::Large), StartMode::Always);
+        }
+        // Every id on the interface page has its own rule.
+        for id in ["web", "search", "voice", "image-search", "forge", "bridge-signal", "bridge-telegram", "bridge-matrix", "netbird"] {
+            assert!(policy.rules.contains_key(id), "{id}");
+        }
+        for id in ["search", "forge"] {
+            assert_eq!(policy.rule(id).start(Tier::Small), StartMode::Always);
+        }
+    }
+
+    #[test]
+    fn a_folder_loads_each_file_and_refuses_duplicates_without_stopping_the_rest() {
+        let dir = std::env::temp_dir().join(format!("sidecar-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(POLICY_FILE), POLICY).unwrap();
+        std::fs::write(dir.join("a-search.json"), SEARCH).unwrap();
+        std::fs::write(dir.join("b-copy.json"), SEARCH).unwrap();
+        std::fs::write(dir.join("c-other.json"), SEARCH.replace("searxng", "other")).unwrap();
+        std::fs::write(dir.join("d-broken.json"), "{").unwrap();
+        let loaded = load(&dir, &dir.join("missing-settings.json"), Tier::Large, &folders()).unwrap();
+        assert_eq!(loaded.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["searxng"]);
+        assert_eq!(loaded.refused.len(), 3, "{:?}", loaded.refused);
+        assert!(loaded.refused[0].contains("described twice"));
+        assert!(loaded.refused[1].contains("port 8888 is also searxng's"));
+        assert!(loaded.refused[2].starts_with("d-broken.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

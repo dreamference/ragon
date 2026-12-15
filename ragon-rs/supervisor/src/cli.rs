@@ -45,7 +45,7 @@ pub const STALE_AFTER_S: u64 = 15;
 
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
-[--advertise NODE_ID] [--launchd daemon|agent] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)";
+[--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -65,6 +65,8 @@ pub struct Options {
     /// The node id to advertise on the LAN while `run` supervises (the launcher's hooks register
     /// it); on Windows `install` with it also makes the node's firewall rules (src/firewall.rs).
     pub advertise: Option<String>,
+    /// The installed sidecars' descriptors (src/sidecar.rs); `run` starts and watches each one.
+    pub sidecars_dir: Option<PathBuf>,
     pub engine: Vec<String>,
 }
 
@@ -104,6 +106,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         jobs_dir: None,
         launchd: None,
         advertise: None,
+        sidecars_dir: None,
         engine: Vec::new(),
     };
     while let Some(arg) = it.next() {
@@ -126,6 +129,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             "--service" => opts.service = true,
             "--jobs-dir" => opts.jobs_dir = Some(PathBuf::from(value("--jobs-dir")?)),
             "--launchd" => opts.launchd = Some(value("--launchd")?),
+            "--sidecars-dir" => opts.sidecars_dir = Some(PathBuf::from(value("--sidecars-dir")?)),
             "--advertise" => {
                 let id = value("--advertise")?;
                 if id.trim().is_empty() || id.starts_with('-') {
@@ -175,7 +179,16 @@ pub trait NodeHooks {
     fn canary(&self) -> bool {
         false
     }
+    /// The node's air-gap state from the one reader (`ragon airgapped --json`), asked every
+    /// [`AIRGAP_RECHECK`]; `None` when these hooks do not read it. Shown on the status line of a
+    /// sidecar that needs the network; nothing is stopped for it.
+    fn airgapped(&self) -> Option<bool> {
+        None
+    }
 }
+
+/// How often the sidecars' air-gap state is asked again.
+pub const AIRGAP_RECHECK: Duration = Duration::from_secs(30);
 
 /// No sidecars, nothing on a state change.
 pub struct NoHooks;
@@ -205,6 +218,9 @@ pub fn run_with_owned(args: &[String], mut hooks: Box<dyn NodeHooks + Send>) -> 
 pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some("job") {
         return crate::job_cli::run(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("sidecar") {
+        return crate::sidecar_run::request_cli(&args[1..], default_state_dir());
     }
     let opts = match parse(args) {
         Ok(opts) => opts,
@@ -246,6 +262,9 @@ pub fn run_args(opts: &Options, service: bool) -> Vec<String> {
     }
     if let Some(id) = &opts.advertise {
         args.extend(["--advertise".into(), id.clone()]);
+    }
+    if let Some(dir) = &opts.sidecars_dir {
+        args.extend(["--sidecars-dir".into(), dir.display().to_string()]);
     }
     args.push("--".into());
     args.extend(opts.engine.iter().cloned());
@@ -337,15 +356,6 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     })
 }
 
-/// A sidecar is up while its process runs: it has no health endpoint the supervisor knows.
-struct Alive;
-
-impl core::Probe for Alive {
-    fn healthy(&mut self) -> bool {
-        true
-    }
-}
-
 /// Whether the hooks hear the reported state now: on a change, and again every `recheck`.
 fn on_state_due(changed: bool, recheck: Option<Duration>, since_told: Duration) -> bool {
     changed || recheck.is_some_and(|every| since_told >= every)
@@ -417,24 +427,25 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
     let mut sup = Supervisor::new(engine, probe, policy);
     let me = std::process::id();
     let mut power = PowerWatch::default();
-    let mut sidecars = Vec::new();
-    for (name, argv) in hooks.sidecars() {
-        let Some((program, args)) = argv.split_first() else { continue };
-        let log = opts.state_dir.join(format!("{name}.log"));
-        match ChildEngine::new(PathBuf::from(program), args.to_vec(), Some(log)) {
-            Ok(child) => sidecars.push((name, Supervisor::new(child, Alive, Policy::default()), String::new())),
-            Err(e) => eprintln!("server run: {name}: {e}"),
+    let log = opts.state_dir.join(SUPERVISOR_LOG);
+    let say = move |line: &str| {
+        use std::io::Write;
+        eprintln!("server run: {line}");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+            let _ = writeln!(f, "server run: {line}");
         }
-    }
+    };
+    let mut fleet = crate::sidecar_run::build(&opts.state_dir, opts.sidecars_dir.as_deref(), hooks.sidecars(), &say);
+    let mut fleet_lines = String::new();
+    let mut airgap_read_at: Option<Instant> = None;
     let mut reported = (String::new(), true);
     let mut told_at = Instant::now();
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
     loop {
         if stop.load(Ordering::SeqCst) || stop_file.exists() {
-            for (_, sidecar, _) in &mut sidecars {
-                sidecar.stop();
-            }
+            fleet.stop_all();
+            crate::sidecar_run::write_status(&opts.state_dir, &fleet, Instant::now(), &mut fleet_lines);
             sup.stop();
             let _ = std::fs::remove_file(&stop_file);
             write_status(opts, &url, &sup.snapshot(Instant::now()), None, None);
@@ -442,14 +453,24 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
             return 0;
         }
         let mut wait = sup.tick(Instant::now());
-        for (name, sidecar, last) in &mut sidecars {
-            wait = wait.min(sidecar.tick(Instant::now()));
-            let snap = sidecar.snapshot(Instant::now());
-            if snap.state.as_str() != last.as_str() {
-                *last = snap.state.as_str().to_string();
-                eprintln!("server run: {name}: {last} (pid {})", opt(snap.engine_pid));
+        for (start, id) in crate::sidecar_run::take_requests(&opts.state_dir) {
+            let answer = if start { fleet.request_start(&id) } else { fleet.request_stop(&id) };
+            if let crate::fleet::Answer::Refused(why) = answer {
+                say(&format!("sidecar request refused: {why}"));
             }
         }
+        if airgap_read_at.is_none_or(|t| t.elapsed() >= AIRGAP_RECHECK) {
+            airgap_read_at = Some(Instant::now());
+            if let Some(on) = hooks.airgapped() {
+                fleet.set_airgapped(on);
+            }
+        }
+        wait = wait.min(fleet.tick(Instant::now()));
+        // A sidecar's change of state goes to supervisor.log once (the service's stderr goes nowhere).
+        for line in fleet.changes(Instant::now()) {
+            say(&format!("sidecar: {line}"));
+        }
+        crate::sidecar_run::write_status(&opts.state_dir, &fleet, Instant::now(), &mut fleet_lines);
         let battery = power.poll(Instant::now());
         let snap = sup.snapshot(Instant::now());
         let healthy = snap.state.as_str() == "healthy";
@@ -659,6 +680,12 @@ fn status(opts: &Options) -> i32 {
     let (text, code) =
         status_report(&opts.name, &service_state(opts), file.as_deref(), unix_now(), live.status_code(), &probe.url());
     print!("{text}");
+    // One line per sidecar, as the running supervisor last wrote them (src/fleet.rs).
+    if let Ok(lines) = std::fs::read_to_string(opts.state_dir.join(crate::sidecar_run::STATUS_LINES)) {
+        for line in lines.lines().filter(|l| !l.is_empty()) {
+            println!("sidecar: {line}");
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         let source = mac::output("pmset", &["-g".into(), "batt".into()])
