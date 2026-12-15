@@ -76,7 +76,7 @@ jobs:
           foreach ($crate in $env:SIDECAR_CRATES -split ' ') {
             if (-not (Test-Path "$crate/Cargo.toml")) { "skip $crate (not on this branch)"; continue }
             "::group::cargo test $crate"
-            cargo test --release --manifest-path "$crate/Cargo.toml"
+            cargo test --release --no-fail-fast --manifest-path "$crate/Cargo.toml"
             if ($LASTEXITCODE -ne 0) { $failed += $crate }
             "::endgroup::"
           }

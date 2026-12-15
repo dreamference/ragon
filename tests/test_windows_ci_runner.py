@@ -92,6 +92,7 @@ def test_the_setup_keeps_the_runner_unprivileged_and_the_token_off_the_command_l
     assert "$acl.SetAccessRuleProtection($true, $false)" in text
     assert 'Protect $HooksDir "ReadAndExecute"' in text
     assert 'Protect $envFile "Read"' in text
+    assert ':(DC)"' in text and "icacls.exe $RunnerDir /deny" in text
     assert "Get-FileHash $file -Algorithm SHA256" in text
     assert "$env:RAGON_RUNNER_TOKEN" in text
     assert "param(" in text and "Token" not in text.split("param(", 1)[1].split(")", 1)[0]
