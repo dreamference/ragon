@@ -33,7 +33,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      # Rust in the runner account's own profile, checked against rustup's published SHA-256. No
+      # bash on this box, so not a bash-based action; nothing is installed for other accounts.
+      - name: Rust
+        shell: powershell
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $bin = Join-Path $env:USERPROFILE ".cargo\bin"
+          if (-not (Test-Path (Join-Path $bin "rustup.exe"))) {
+            $url = "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe"
+            $exe = Join-Path $env:RUNNER_TEMP "rustup-init.exe"
+            Invoke-WebRequest $url -OutFile $exe
+            $want = ((Invoke-WebRequest "$url.sha256" -UseBasicParsing).Content -split "\s+")[0].ToLower()
+            if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $want) { throw "rustup-init.exe SHA-256 mismatch" }
+            & $exe -y --profile minimal --default-toolchain stable --no-modify-path
+            if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit $LASTEXITCODE" }
+          }
+          & (Join-Path $bin "rustup.exe") update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "rustup update failed with exit $LASTEXITCODE" }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
       - name: Box
         shell: powershell
         run: |
