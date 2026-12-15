@@ -10,13 +10,23 @@
 //! that collection, which is the ordinary change scan. Whatever the watch misses (a folder past
 //! the budget, an overflowed queue, a network file system) the periodic scan still finds.
 
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::ffi::CString;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
-use crate::collections::{secret_dirs, Collection};
+#[cfg(target_os = "linux")]
+use crate::collections::secret_dirs;
+use crate::collections::Collection;
+#[cfg(target_os = "linux")]
 use crate::discover::{self, Kind};
 
 /// Watches one session takes at most.
@@ -26,6 +36,7 @@ pub const QUIET: Duration = Duration::from_secs(15);
 /// …or has kept changing this long.
 pub const LONGEST: Duration = Duration::from_secs(120);
 
+#[cfg(target_os = "linux")]
 const MASK: u32 = libc::IN_CLOSE_WRITE
     | libc::IN_MOVED_TO
     | libc::IN_MOVED_FROM
@@ -51,6 +62,7 @@ pub fn budget() -> usize {
         .min(MAX_WATCHES)
 }
 
+#[cfg(target_os = "linux")]
 /// An inotify instance over the collections' folders.
 pub struct Watcher {
     fd: libc::c_int,
@@ -63,12 +75,14 @@ pub struct Watcher {
     pub over_budget: usize,
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Watcher {
     fn drop(&mut self) {
         unsafe { libc::close(self.fd) };
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Watcher {
     /// None where inotify is unavailable; the periodic scan then does all the work.
     pub fn new(budget: usize) -> Option<Watcher> {
@@ -225,7 +239,34 @@ impl Watcher {
     }
 }
 
-#[cfg(test)]
+/// The change watch needs inotify; on another platform there is no watcher and the periodic scan
+/// does all the work, which `new` says once.
+#[cfg(not(target_os = "linux"))]
+pub struct Watcher;
+
+#[cfg(not(target_os = "linux"))]
+impl Watcher {
+    /// Always None here: the change watch is not supported on this platform.
+    pub fn new(_budget: usize) -> Option<Watcher> {
+        eprintln!(
+            "ragon-docs: the change watch is not supported on this platform (it needs Linux inotify); \
+             collections are rescanned on the periodic interval only"
+        );
+        None
+    }
+
+    pub fn watched(&self) -> usize {
+        0
+    }
+
+    pub fn watch(&mut self, _collections: &[Collection], _home: &Path) {}
+
+    pub fn poll(&mut self, _home: &Path) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
