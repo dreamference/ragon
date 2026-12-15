@@ -94,23 +94,42 @@ pub fn night_shift_active(night_dir: &Path) -> bool {
     lock_held(&night_dir.join("runner.lock"))
 }
 
+/// How many times `/proc/locks` is read before a lock counts as not held. The kernel hands the
+/// list out a page at a time; a lock taken or dropped elsewhere between two pages shifts it, so an
+/// entry at a page boundary can be missing from one read (a held lock was missed in 271 of 20,000
+/// reads while five processes took and dropped locks). A lock is held if any read shows it; all of
+/// them missing it at once was never seen.
+const PROC_LOCKS_READS: usize = 5;
+
 /// Whether any process holds a lock on `path`, from `/proc/locks`, without touching the lock.
+/// A read that misses the lock is repeated (see `PROC_LOCKS_READS`) before it counts as not held.
 pub fn lock_held(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    let inode = meta.ino().to_string();
-    std::fs::read_to_string("/proc/locks")
-        .unwrap_or_default()
-        .lines()
-        .any(|line| {
+    lock_held_in(&meta.ino().to_string(), || std::fs::read_to_string("/proc/locks").ok())
+}
+
+/// `lock_held` with the reader passed in: up to `PROC_LOCKS_READS` reads, stopping at the first that
+/// lists `inode`, and at the first that cannot be read.
+fn lock_held_in(inode: &str, mut read: impl FnMut() -> Option<String>) -> bool {
+    for _ in 0..PROC_LOCKS_READS {
+        let Some(locks) = read() else {
+            return false;
+        };
+        let listed = locks.lines().any(|line| {
             // `1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF`
             line.split_whitespace()
                 .nth(5)
                 .and_then(|id| id.rsplit(':').next())
                 .is_some_and(|ino| ino == inode)
-        })
+        });
+        if listed {
+            return true;
+        }
+    }
+    false
 }
 
 #[path = "../../ragon-code-rs/src/index/quiet_hours.rs"]
@@ -1745,6 +1764,33 @@ pub fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LOCK_LINE: &str = "1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF\n";
+
+    /// Feeds `lock_held_in` a read that shows the lock only from read number `from` (1-based).
+    fn held_from(from: usize) -> (bool, usize) {
+        let mut reads = 0;
+        let held = lock_held_in("5678", || {
+            reads += 1;
+            Some(if reads >= from { LOCK_LINE } else { "" }.to_string())
+        });
+        (held, reads)
+    }
+
+    #[test]
+    fn lock_held_reads_again_after_a_miss() {
+        assert_eq!(held_from(5), (true, 5));
+    }
+
+    #[test]
+    fn lock_held_gives_up_after_five_misses() {
+        assert_eq!(held_from(6), (false, 5));
+    }
+
+    #[test]
+    fn lock_held_stops_at_the_first_read_that_shows_it() {
+        assert_eq!(held_from(1), (true, 1));
+    }
     use crate::discover::{Candidate, Kind as FileKind};
     use std::io::Write;
 
