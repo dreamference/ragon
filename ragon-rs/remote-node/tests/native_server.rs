@@ -13,6 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ragon_remote_node::control_plane::{render_config, server_command, ServerConfig};
+use ragon_remote_node::management::{self, Transport};
 use ragon_remote_node::paths::RemoteDirs;
 
 const NAME: &str = "remote.example.test";
@@ -48,6 +49,40 @@ fn curl(cacert: &Path, port: u16, method: &str, path: &str, body: Option<&str>) 
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let (body, code) = text.rsplit_once('\n').unwrap_or(("", "0"));
     (code.trim().parse().unwrap_or(0), body.to_string())
+}
+
+/// The management API over curl; the token goes through a header file, never the command line.
+struct Curl<'a> {
+    cacert: &'a Path,
+    port: u16,
+    scratch: &'a Path,
+}
+
+impl Transport for Curl<'_> {
+    fn request(&mut self, method: &str, path: &str, body: Option<&str>, token: Option<&str>) -> (u16, String) {
+        let resolve = format!("{NAME}:{}:127.0.0.1", self.port);
+        let url = format!("https://{NAME}:{}{path}", self.port);
+        let cacert = self.cacert.to_string_lossy().into_owned();
+        let headers = self.scratch.join("headers");
+        let mut lines = String::from("Content-Type: application/json\nAccept: application/json\n");
+        if let Some(token) = token {
+            lines.push_str(&format!("Authorization: Token {token}\n"));
+        }
+        std::fs::write(&headers, lines).unwrap();
+        let header_arg = format!("@{}", headers.display());
+        let body_file = self.scratch.join("body");
+        let body_arg = format!("@{}", body_file.display());
+        let mut args = vec!["-sS", "--max-time", "10", "--cacert", &cacert, "--resolve", &resolve, "-X", method, "-H", &header_arg, "-w", "\n%{http_code}"];
+        if let Some(body) = body {
+            std::fs::write(&body_file, body).unwrap();
+            args.extend(["--data-binary", &body_arg]);
+        }
+        args.push(&url);
+        let out = run("curl", &args);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (body, code) = text.rsplit_once('\n').unwrap_or(("", "0"));
+        (code.trim().parse().unwrap_or(0), body.to_string())
+    }
 }
 
 fn have(tool: &str) -> bool {
@@ -113,12 +148,22 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
     };
     assert!(instance.contains("\"setup_required\":true"), "{instance}");
 
-    let setup = r#"{"email":"owner@ragon-test.invalid","password":"Pw-for-the-test-1aA!","name":"Ragon node","create_pat":true,"pat_expire_in":1}"#;
-    let (code, body) = curl(&dirs.server_certificate(), config.listen_port, "POST", "/api/setup", Some(setup));
-    assert_eq!(code, 200, "{body}");
-    assert!(body.contains("\"personal_access_token\""), "{body}");
-    let (again, _) = curl(&dirs.server_certificate(), config.listen_port, "POST", "/api/setup", Some(setup));
-    assert_ne!(again, 200, "a second /api/setup must be refused");
+    let mut api = Curl { cacert: &dirs.server_certificate(), port: config.listen_port, scratch: &home };
+    assert_eq!(management::setup_required(&mut api), Some(true));
+    let first = management::first_setup(&mut api, "ragon-test", "Pw-for-the-test-1aA!").unwrap();
+    assert!(management::first_setup(&mut api, "ragon-test", "Pw-for-the-test-1aA!").is_err(), "a second /api/setup must be refused");
+    assert_eq!(management::setup_required(&mut api), Some(false));
+
+    // The node's year token replaces the one-day setup token.
+    let token = management::renew_token(&mut api, &first.token, &first.user_id, "20261215").unwrap();
+    assert_ne!(token, first.token);
+    assert_eq!(management::owner_id(&mut api, &token).unwrap(), first.user_id);
+    assert!(management::peers(&mut api, &first.token).is_none(), "the setup token was deleted");
+
+    // A one-time key, and an overlay with no peer yet.
+    let key = management::setup_key(&mut api, &token, "laptop", 10, false).unwrap();
+    assert!(!key.is_empty());
+    assert_eq!(management::peers(&mut api, &token), Some(Vec::new()));
 
     let _ = std::fs::remove_dir_all(&home);
 }

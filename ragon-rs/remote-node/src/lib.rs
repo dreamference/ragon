@@ -12,6 +12,8 @@
 //!   process on loopback (`netbird-server`): its configuration and its command line.
 //! - [`tunnel`]: the reverse tunnel to the box (`ssh -N -R`) as a native process
 //!   (`netbird-tunnel`), on Windows' own OpenSSH client.
+//! - [`management`]: NetBird's management API as the node uses it (first setup, the node's token,
+//!   setup keys, peers, revocation), over the caller's HTTPS.
 //! - [`peer`] and [`watch`]: the node's own peer as the `netbird` sidecar reports it, with the
 //!   overlay address in its status detail (the Matrix bridge needs it).
 //!
@@ -23,6 +25,7 @@
 //! every platform.
 
 pub mod control_plane;
+pub mod management;
 pub mod paths;
 pub mod peer;
 pub mod tunnel;
