@@ -4,8 +4,9 @@
 #
 # Called by release-build.yml (`build_mac_engine`). The engine source is the ragon-engine commit this
 # repository pins as its submodule (or `engine_ref`), fetched without a token: the repository is
-# public. Built on the macOS runner (the MACOS_RUNNER variable's, else macos-15) with
-# Ninja and Homebrew's ICU, PCRE2 and nlohmann-json.
+# public. Built on the macOS runner (the MACOS_RUNNER variable's, else macos-26: the engine's
+# Metal 4 needs the macOS 26 SDK, which macos-15's default Xcode lacks) with Ninja and
+# Homebrew's ICU, PCRE2 and nlohmann-json.
 #
 # Signing follows the clients (docs/dev/macos-signing.md): when a release asks for it (`sign`) and
 # the Apple secrets are in the `release` environment, the serve and its libraries are signed with
@@ -18,7 +19,7 @@ on:
   workflow_call:
     inputs:
       macos_runner:
-        description: "mac (the MACOS_RUNNER variable's runner, if set) or github (macos-15)"
+        description: "mac (the MACOS_RUNNER variable's runner, if set) or github (macos-26)"
         type: string
         default: mac
       version:
@@ -40,7 +41,7 @@ permissions:
 jobs:
   build:
     name: Mac engine (Apple silicon)
-    runs-on: ${{ fromJSON((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-15"') }}
+    runs-on: ${{ fromJSON((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-26"') }}
     # The Apple secrets live only in the release environment (main and release/* only); asked for
     # only when signing is.
     environment: ${{ inputs.sign && 'release' || '' }}
