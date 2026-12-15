@@ -58,6 +58,8 @@
 
 # Quality
 /tests/                                         @dreamference/quality
+/forge/windows/TRIAGE.md                        @dreamference/quality
+/forge/windows/tests/forge-check.ps1            @dreamference/quality
 /tests/desk/                                    @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
