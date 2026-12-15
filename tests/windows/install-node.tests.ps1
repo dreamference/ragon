@@ -123,19 +123,28 @@ try {
     Check "three night folders closed" $Night.Count 3
     Check "a task's homes: SYSTEM, Administrators and the service alone, not inherited" ($Night[0] -join " ") ("$(Join-Path $Paths.State 'night\homes') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r NT SERVICE\ragon-node:(OI)(CI)(F)")
     Check "logs and reports likewise, never the job account" ((($Night[1] + $Night[2]) -join " ") -match "RagonJob|Sandbox") $false
-    $Web = @(Get-NodeWebCommands $Paths 'NT SERVICE\ragon-node')
-    Check "one web home closed" $Web.Count 1
-    Check "the web home: SYSTEM, Administrators and the service alone, not inherited" ($Web[0] -join " ") ("$(Join-Path $Paths.State 'web') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r NT SERVICE\ragon-node:(OI)(CI)(F)")
-    Check "never the job or sandbox accounts" (($Web[0] -join " ") -match "RagonJob|Sandbox") $false
+    # The installer's own shape: the command assigned, then one icacls call with all of it.
+    $Web = Get-NodeWebCommand $Paths 'NT SERVICE\ragon-node'
+    Check "the web home: one command of eight arguments" $Web.Count 8
+    Check "the web home: SYSTEM, Administrators and the service alone, not inherited" ($Web -join " ") ("$(Join-Path $Paths.State 'web') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r NT SERVICE\ragon-node:(OI)(CI)(F)")
+    Check "never the job or sandbox accounts" (($Web -join " ") -match "RagonJob|Sandbox") $false
+    Reset-Log
+    Close-NodeWebHome $Paths $Tools 'NT SERVICE\ragon-node'
+    $WebCalls = @(Read-Log | Where-Object { $_ -like "icacls*" })
+    Check "closing the web home runs icacls once" $WebCalls.Count 1
+    # (the service's grant holds a space, so the fake's log shows it quoted)
+    Check "with the whole command" ($WebCalls[0] -like "icacls $(Join-Path $Paths.State 'web') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r *NT SERVICE\ragon-node:(OI)(CI)(F)*") $true
+    Check "and the folder exists" (Test-Path -LiteralPath (Join-Path $Paths.State 'web') -PathType Container) $true
+    Reset-Log
 
     # --- the web home's advert ---
     Check "web on by default" (Get-NodeWebAdvert @{}) '{"advertise":true,"web":true}'
     Check "-NoWeb turns it off" (Get-NodeWebAdvert @{ Off = $true }) '{"advertise":true,"web":false}'
-    Check "the primary and its address" (Get-NodeWebAdvert @{ Primary = "node-p1"; PrimaryUrl = "https://spark.local:8000" }) '{"advertise":true,"web":true,"primary":"node-p1","primary_url":"https://spark.local:8000"}'
+    Check "the primary and its address" (Get-NodeWebAdvert @{ Primary = "node-p1"; PrimaryUrl = "https://primary.test:8000" }) '{"advertise":true,"web":true,"primary":"node-p1","primary_url":"https://primary.test:8000"}'
     Check "no primary: nothing to check" (Test-NodeWebSettings @{}) ""
     Check "a node id of letters, digits and hyphens" ((Test-NodeWebSettings @{ Primary = "..\x"; PrimaryUrl = "https://a:8000" }) -match "-WebPrimary") $true
     Check "an https address only" ((Test-NodeWebSettings @{ Primary = "p1"; PrimaryUrl = "http://a:8000" }) -match "-WebPrimaryUrl") $true
-    Check "a good pair passes" (Test-NodeWebSettings @{ Primary = "p1"; PrimaryUrl = "https://spark.local:8000" }) ""
+    Check "a good pair passes" (Test-NodeWebSettings @{ Primary = "p1"; PrimaryUrl = "https://primary.test:8000" }) ""
 
     # --- the host check ---
     Check "elevated Windows 11 x64 has no problem" (Test-NodeHost 26100 "x86_64" $true).Count 0
