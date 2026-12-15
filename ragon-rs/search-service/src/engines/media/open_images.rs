@@ -1,0 +1,590 @@
+//! Keyless public image search adapters: Wikimedia Commons, Openverse, and Bing Images.
+
+use super::{
+    clean_html_text, decode_json, decode_utf8, http_url, normalize_date, send_checked,
+    unescape_entities,
+};
+use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
+use reqwest::RequestBuilder;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+pub(super) fn engines() -> Vec<Box<dyn Engine>> {
+    vec![
+        Box::new(WikimediaCommonsImages),
+        Box::new(OpenverseImages),
+        Box::new(BingImages),
+    ]
+}
+
+pub struct WikimediaCommonsImages;
+pub struct OpenverseImages;
+pub struct BingImages;
+
+#[async_trait]
+impl Engine for WikimediaCommonsImages {
+    fn id(&self) -> &'static str {
+        "wikicommons.images"
+    }
+    fn categories(&self) -> &'static [Category] {
+        &[Category::Images]
+    }
+    fn needs_key(&self) -> bool {
+        false
+    }
+    async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+        let Some(req) = Self::request(q, ctx) else {
+            return Ok(Vec::new());
+        };
+        Self::parse(&send_checked(ctx, req).await?)
+    }
+}
+
+impl WikimediaCommonsImages {
+    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+        let term = q.q.trim();
+        let page = q.pageno.max(1);
+        if term.is_empty() || page > 50 {
+            return None;
+        }
+        let offset = (page - 1) * 20;
+        Some(
+            ctx.get("https://commons.wikimedia.org/w/api.php")
+                .query(&[
+                    ("action", "query"),
+                    ("format", "json"),
+                    ("generator", "search"),
+                    ("gsrnamespace", "6"),
+                    ("gsrlimit", "20"),
+                    ("prop", "imageinfo"),
+                    ("iiprop", "url|extmetadata"),
+                    ("iiurlwidth", "320"),
+                    ("gsrsearch", term),
+                ])
+                .query(&[("gsroffset", offset)]),
+        )
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        let payload: CommonsResponse = decode_json(bytes, "wikicommons.images")?;
+        if payload.error.is_some() {
+            return Err(EngineError::Parse("wikicommons API error payload".into()));
+        }
+        let Some(query) = payload.query else {
+            return Ok(Vec::new());
+        };
+        let mut pages: Vec<CommonsPage> = query.pages.into_values().collect();
+        pages.sort_by_key(|p| p.index.unwrap_or(i64::MAX));
+
+        let mut out = Vec::with_capacity(pages.len());
+        for page in pages {
+            let Some(info) = page.imageinfo.into_iter().next() else {
+                continue;
+            };
+            let Some(img_src) = info.url.as_deref().and_then(http_url) else {
+                continue;
+            };
+            let url = info
+                .descriptionurl
+                .as_deref()
+                .and_then(http_url)
+                .unwrap_or_else(|| img_src.clone());
+            let thumbnail = info
+                .thumburl
+                .as_deref()
+                .and_then(http_url)
+                .or_else(|| Some(img_src.clone()));
+
+            let meta = info.extmetadata.unwrap_or_default();
+            let raw_title = meta
+                .object_name
+                .as_ref()
+                .map(|v| v.value.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| page.title.strip_prefix("File:").unwrap_or(&page.title));
+            let title = clean_html_text(raw_title, 200);
+            if title.is_empty() {
+                continue;
+            }
+
+            let desc = meta
+                .image_description
+                .as_ref()
+                .map(|v| clean_html_text(&v.value, 400))
+                .unwrap_or_default();
+            let license = meta
+                .license_short_name
+                .as_ref()
+                .map(|v| clean_html_text(&v.value, 80))
+                .unwrap_or_default();
+            let content = match (desc.is_empty(), license.is_empty()) {
+                (false, false) => format!("{desc} ({license})"),
+                (false, true) => desc,
+                (true, false) => license,
+                (true, true) => String::new(),
+            };
+
+            let author = meta
+                .artist
+                .as_ref()
+                .map(|v| clean_html_text(&v.value, 120))
+                .filter(|s| !s.is_empty());
+            let published = meta
+                .date_time_original
+                .as_ref()
+                .or(meta.date_time.as_ref())
+                .and_then(|v| normalize_date(&clean_html_text(&v.value, 40)));
+
+            let mut item = RawResult::new(url, title, content, "wikicommons.images", Category::Images);
+            item.img_src = Some(img_src);
+            item.thumbnail = thumbnail;
+            item.author = author;
+            item.published = published;
+            out.push(item);
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Deserialize)]
+struct CommonsResponse {
+    query: Option<CommonsQuery>,
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct CommonsQuery {
+    #[serde(default)]
+    pages: BTreeMap<String, CommonsPage>,
+}
+
+#[derive(Deserialize)]
+struct CommonsPage {
+    #[serde(default)]
+    title: String,
+    index: Option<i64>,
+    #[serde(default)]
+    imageinfo: Vec<CommonsImageInfo>,
+}
+
+#[derive(Deserialize)]
+struct CommonsImageInfo {
+    url: Option<String>,
+    thumburl: Option<String>,
+    descriptionurl: Option<String>,
+    extmetadata: Option<CommonsExtMetadata>,
+}
+
+#[derive(Default, Deserialize)]
+struct CommonsExtMetadata {
+    #[serde(rename = "ObjectName")]
+    object_name: Option<CommonsMetaVal>,
+    #[serde(rename = "ImageDescription")]
+    image_description: Option<CommonsMetaVal>,
+    #[serde(rename = "Artist")]
+    artist: Option<CommonsMetaVal>,
+    #[serde(rename = "LicenseShortName")]
+    license_short_name: Option<CommonsMetaVal>,
+    #[serde(rename = "DateTimeOriginal")]
+    date_time_original: Option<CommonsMetaVal>,
+    #[serde(rename = "DateTime")]
+    date_time: Option<CommonsMetaVal>,
+}
+
+#[derive(Deserialize)]
+struct CommonsMetaVal {
+    #[serde(default)]
+    value: String,
+}
+
+#[async_trait]
+impl Engine for OpenverseImages {
+    fn id(&self) -> &'static str {
+        "openverse"
+    }
+    fn categories(&self) -> &'static [Category] {
+        &[Category::Images]
+    }
+    fn needs_key(&self) -> bool {
+        false
+    }
+    async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+        let Some(req) = Self::request(q, ctx) else {
+            return Ok(Vec::new());
+        };
+        Self::parse(&send_checked(ctx, req).await?)
+    }
+}
+
+impl OpenverseImages {
+    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+        let term = q.q.trim();
+        let page = q.pageno.max(1);
+        let token = ctx.key("openverse");
+        if term.is_empty() || page > 20 || (token.is_none() && page > 1) {
+            return None;
+        }
+        let mut req = ctx
+            .get("https://api.openverse.org/v1/images/")
+            .query(&[("q", term)])
+            .query(&[("page", page)]);
+        if let Some(bearer) = token {
+            req = req.bearer_auth(bearer);
+        }
+        Some(req)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        let payload: OpenverseResponse = decode_json(bytes, "openverse")?;
+        let mut out = Vec::with_capacity(payload.results.len());
+        for row in payload.results {
+            let Some(img_src) = row.url.as_deref().and_then(http_url) else {
+                continue;
+            };
+            let url = row
+                .foreign_landing_url
+                .as_deref()
+                .and_then(http_url)
+                .or_else(|| row.detail_url.as_deref().and_then(http_url))
+                .unwrap_or_else(|| img_src.clone());
+            let thumbnail = row
+                .thumbnail
+                .as_deref()
+                .and_then(http_url)
+                .or_else(|| Some(img_src.clone()));
+            let mut title = clean_html_text(row.title.as_deref().unwrap_or(""), 200);
+            if title.is_empty() {
+                title = "Image".to_string();
+            }
+            let content = if let Some(attr) = row
+                .attribution
+                .as_deref()
+                .map(|s| clean_html_text(s, 400))
+                .filter(|s| !s.is_empty())
+            {
+                attr
+            } else {
+                let mut parts = Vec::new();
+                if let Some(lic) = row.license.as_deref().filter(|s| !s.is_empty()) {
+                    if let Some(ver) = row.license_version.as_deref().filter(|s| !s.is_empty()) {
+                        parts.push(format!("CC {} {}", lic.to_ascii_uppercase(), ver));
+                    } else {
+                        parts.push(lic.to_ascii_uppercase());
+                    }
+                }
+                if let Some(src) = row.source.as_deref().filter(|s| !s.is_empty()) {
+                    parts.push(src.to_string());
+                }
+                parts.join(" · ")
+            };
+
+            let mut item = RawResult::new(url, title, content, "openverse", Category::Images);
+            item.img_src = Some(img_src);
+            item.thumbnail = thumbnail;
+            item.author = row
+                .creator
+                .as_deref()
+                .map(|s| clean_html_text(s, 120))
+                .filter(|s| !s.is_empty());
+            item.published = row.indexed_on.as_deref().and_then(normalize_date);
+            out.push(item);
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenverseResponse {
+    results: Vec<OpenverseItem>,
+}
+
+#[derive(Deserialize)]
+struct OpenverseItem {
+    title: Option<String>,
+    url: Option<String>,
+    foreign_landing_url: Option<String>,
+    detail_url: Option<String>,
+    thumbnail: Option<String>,
+    creator: Option<String>,
+    license: Option<String>,
+    license_version: Option<String>,
+    source: Option<String>,
+    attribution: Option<String>,
+    indexed_on: Option<String>,
+}
+
+#[async_trait]
+impl Engine for BingImages {
+    fn id(&self) -> &'static str {
+        "bing images"
+    }
+    fn categories(&self) -> &'static [Category] {
+        &[Category::Images]
+    }
+    fn needs_key(&self) -> bool {
+        false
+    }
+    async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+        let Some(req) = Self::request(q, ctx) else {
+            return Ok(Vec::new());
+        };
+        Self::parse(&send_checked(ctx, req).await?)
+    }
+}
+
+impl BingImages {
+    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+        let term = q.q.trim();
+        let page = q.pageno.max(1);
+        if term.is_empty() || page > 15 {
+            return None;
+        }
+        let first = (page - 1) * 35 + 1;
+        let mut req = ctx
+            .get("https://www.bing.com/images/async")
+            .query(&[("q", term), ("count", "35"), ("adlt", "off")])
+            .query(&[("first", first)]);
+        let qft = match q.time_range.as_deref() {
+            Some("day") => Some("+filterui:age-lt1440"),
+            Some("week") => Some("+filterui:age-lt10080"),
+            Some("month") => Some("+filterui:age-lt43200"),
+            Some("year") => Some("+filterui:age-lt525600"),
+            _ => None,
+        };
+        if let Some(filter) = qft {
+            req = req.query(&[("qft", filter)]);
+        }
+        Some(req)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        let html = decode_utf8(bytes, "bing images")?;
+        let mut out = Vec::new();
+        let mut cursor = html.as_str();
+        while let Some(pos) = find_bing_card_attr(cursor) {
+            let after = &cursor[pos..];
+            let quote = after.as_bytes()[0] as char;
+            let body = &after[1..];
+            let Some(end) = body.find(quote) else {
+                break;
+            };
+            let raw_attr = &body[..end];
+            cursor = &body[end + 1..];
+
+            let decoded = unescape_entities(raw_attr);
+            if !decoded.trim_start().starts_with('{') {
+                continue;
+            }
+            let Ok(card) = serde_json::from_str::<BingCard>(&decoded) else {
+                continue;
+            };
+            let Some(img_src) = http_url(&card.murl) else {
+                continue;
+            };
+            let url = http_url(&card.purl).unwrap_or_else(|| img_src.clone());
+            let thumbnail = http_url(&card.turl).or_else(|| Some(img_src.clone()));
+            let mut title = clean_html_text(&card.t, 200);
+            let desc = clean_html_text(&card.desc, 400);
+            if title.is_empty() {
+                title.clone_from(&desc);
+            }
+            if title.is_empty() {
+                continue;
+            }
+            let content = if desc == title { String::new() } else { desc };
+            let mut item = RawResult::new(url, title, content, "bing images", Category::Images);
+            item.img_src = Some(img_src);
+            item.thumbnail = thumbnail;
+            out.push(item);
+        }
+        Ok(out)
+    }
+}
+
+fn find_bing_card_attr(haystack: &str) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        if bytes[i].is_ascii_whitespace()
+            && bytes[i + 1] == b'm'
+            && bytes[i + 2] == b'='
+            && matches!(bytes[i + 3], b'"' | b'\'')
+        {
+            return Some(i + 3);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[derive(Deserialize)]
+struct BingCard {
+    #[serde(default)]
+    purl: String,
+    #[serde(default)]
+    murl: String,
+    #[serde(default)]
+    turl: String,
+    #[serde(default)]
+    t: String,
+    #[serde(default)]
+    desc: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::media::block_on_ready;
+    use std::collections::BTreeMap;
+
+    const COMMONS_FIXTURE: &[u8] =
+        include_bytes!("../../../tests/fixtures/wikicommons.images/saturn.json");
+    const OPENVERSE_FIXTURE: &[u8] =
+        include_bytes!("../../../tests/fixtures/openverse/saturn.json");
+    const BING_IMAGES_FIXTURE: &[u8] =
+        include_bytes!("../../../tests/fixtures/bing-images/saturn.html");
+
+    fn sample_query(q: &str, pageno: u32) -> Query {
+        Query {
+            q: q.to_string(),
+            categories: vec![Category::Images],
+            language: "en".to_string(),
+            time_range: None,
+            pageno,
+        }
+    }
+
+    #[test]
+    fn parses_wikimedia_commons_fixture_in_relevance_index_order() {
+        let hits = WikimediaCommonsImages::parse(COMMONS_FIXTURE).expect("valid commons fixture");
+        assert_eq!(hits.len(), 2);
+        // Page 29232326 has index=1, page 7228953 has index=2.
+        assert_eq!(
+            hits[0].title,
+            "Top view of the rings of Saturn by Cassini - October 10, 2013"
+        );
+        assert_eq!(
+            hits[0].url,
+            "https://commons.wikimedia.org/wiki/File:Top_view_of_the_rings_of_Saturn_by_Cassini_-_October_10,_2013.jpg"
+        );
+        assert!(
+            hits[0]
+                .img_src
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://upload.wikimedia.org/"))
+        );
+        assert!(
+            hits[0]
+                .thumbnail
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://thumb.wikimedia.org/"))
+        );
+        assert_eq!(hits[0].published.as_deref(), Some("2013-10-27T23:26:53"));
+        assert!(hits[0].content.contains("Public domain"));
+        assert!(
+            hits[1]
+                .author
+                .as_deref()
+                .is_some_and(|a| a.contains("NASA"))
+        );
+        assert_eq!(hits[1].published.as_deref(), Some("2008-07-23"));
+    }
+
+    #[test]
+    fn wikimedia_commons_handles_empty_query_response_and_pagination() {
+        let empty = br#"{"batchcomplete":""}"#;
+        assert!(WikimediaCommonsImages::parse(empty).unwrap().is_empty());
+
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let req = WikimediaCommonsImages::request(&sample_query("saturn", 3), &ctx)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(req.url().host_str(), Some("commons.wikimedia.org"));
+        let qs = req.url().query().unwrap_or_default();
+        assert!(qs.contains("gsrnamespace=6"));
+        assert!(qs.contains("gsroffset=40"));
+        assert!(WikimediaCommonsImages::request(&sample_query("saturn", 51), &ctx).is_none());
+    }
+
+    #[test]
+    fn parses_openverse_fixture_and_respects_anonymous_page_cap() {
+        let hits = OpenverseImages::parse(OPENVERSE_FIXTURE).expect("valid openverse fixture");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].engine, "openverse");
+        assert_eq!(hits[0].category, Category::Images);
+        assert_eq!(hits[0].title, "Cassini's Last View of Saturn");
+        assert!(hits[0].url.starts_with("https://"));
+        assert!(
+            hits[0]
+                .img_src
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://"))
+        );
+        assert!(
+            hits[0]
+                .thumbnail
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://api.openverse.org/"))
+        );
+        assert!(hits[0].published.as_deref().is_some_and(|d| d.starts_with("2020-03-21")));
+
+        let anon_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        assert!(OpenverseImages::request(&sample_query("saturn", 1), &anon_ctx).is_some());
+        // Page 2 without OAuth token short-circuits offline without network call.
+        let page2 = block_on_ready(OpenverseImages.search(&sample_query("saturn", 2), &anon_ctx))
+            .expect("anonymous page 2 returns empty");
+        assert!(page2.is_empty());
+
+        let mut keys = BTreeMap::new();
+        keys.insert("openverse".into(), "ov_test_token".into());
+        let authed_ctx = EngineCtx::new(keys).unwrap();
+        let authed_req = OpenverseImages::request(&sample_query("saturn", 2), &authed_ctx)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            authed_req
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .and_then(|h| h.to_str().ok()),
+            Some("Bearer ov_test_token")
+        );
+    }
+
+    #[test]
+    fn parses_bing_images_fixture_and_rejects_challenge_pages() {
+        let hits = BingImages::parse(BING_IMAGES_FIXTURE).expect("valid bing images fixture");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].engine, "bing images");
+        assert_eq!(hits[0].category, Category::Images);
+        assert!(hits[0].url.starts_with("https://"));
+        assert!(
+            hits[0]
+                .img_src
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://"))
+        );
+        assert!(
+            hits[0]
+                .thumbnail
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://"))
+        );
+        assert!(!hits[0].title.is_empty());
+
+        let challenge = br#"<html><head><title>Captcha</title></head><body><div class="g-recaptcha"></div></body></html>"#;
+        assert_eq!(
+            BingImages::parse(challenge),
+            Err(EngineError::Refused { retry_after: None })
+        );
+
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let mut q = sample_query("saturn", 2);
+        q.time_range = Some("week".into());
+        let req = BingImages::request(&q, &ctx).unwrap().build().unwrap();
+        let qs = req.url().query().unwrap_or_default();
+        assert!(qs.contains("first=36"));
+        assert!(qs.contains("age-lt10080"));
+    }
+}
