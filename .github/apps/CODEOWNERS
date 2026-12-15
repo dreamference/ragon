@@ -233,6 +233,7 @@
 /ragon-rs/src/night.rs                           @dreamference/night-shift
 /ragon-rs/src/night_node.rs                      @dreamference/night-shift
 /ragon-rs/src/night_node_tests.rs                @dreamference/night-shift
+/ragon-rs/src/night_timer.rs                     @dreamference/night-shift
 /ragon-rs/src/night_run.rs                       @dreamference/night-shift
 /ragon-rs/src/night_run_tests.rs                 @dreamference/night-shift
 

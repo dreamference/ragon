@@ -216,6 +216,29 @@ fn the_window_comes_from_the_nodes_config_and_may_cross_midnight() {
     assert!(night::text(&serve(&places, "night-status", &[ID.into()], Local::now()).expect("served").1, "status") == "queued");
 }
 
+#[test]
+fn the_scheduled_worker_consumes_one_live_tick_inside_the_current_window() {
+    let (places, base) = node("timer");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    import(&places);
+    let timer = places.queue.join(TIMER);
+    std::fs::create_dir(&timer).unwrap();
+    let now = Local::now();
+    let current = now.format("%H:%M");
+    let end = (now + chrono::TimeDelta::minutes(2)).format("%H:%M").to_string();
+    std::fs::write(&places.config, format!("[night]\nwindow = \"{current}-{end}\"\n")).unwrap();
+    assert!(!timer_due(&places, now).unwrap());
+    scheduled_tick(&places).unwrap();
+    scheduled_tick(&places).unwrap();
+    assert!(timer_due(&places, Local::now()).unwrap());
+    assert!(!timer_due(&places, Local::now()).unwrap());
+    scheduled_tick(&places).unwrap();
+    assert!(!timer_due(&places, now + chrono::TimeDelta::days(1)).unwrap());
+    scheduled_tick(&places).unwrap();
+    std::fs::write(&places.config, "[night]\nwindow = \"00:00-00:00\"\n").unwrap();
+    assert!(!timer_due(&places, Local::now()).unwrap());
+}
+
 /// A fake `ragon` that records its arguments and `CODEX_HOME`, writes hello.txt on `exec`, and runs
 /// `sandbox -- cmd` (after any `-c`).
 #[cfg(unix)]
