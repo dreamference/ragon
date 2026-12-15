@@ -1,18 +1,17 @@
 {
+  "schema": 1,
   "id": "web",
   "label": "Web UI",
-  "binary": "bin/ragon.exe",
-  "args": ["web", "serve", "--lan", "--port", "{port}", "--node-home", "{data_dir}"],
-  "port": 3100,
-  "extra_ports": [{"name": "accounts", "port": 18100}],
-  "bind": "lan",
-  "health": {"http_path": "/healthz", "expect_status": 200, "timeout_s": 2},
-  "start": "always",
-  "memory_share_mb": 1024,
-  "shed_rank": null,
-  "gpu": null,
-  "airgapped": "keep",
-  "firewall": true,
-  "advertise": "web",
-  "env": {}
+  "program": "ragon.exe",
+  "args": ["web", "serve", "--lan", "--port", "{port:http}", "--node-home", "{data_dir}"],
+  "env": {},
+  "ports": [
+    {"name": "http", "port": 3100, "bind": "lan", "advertise": "web"},
+    {"name": "accounts", "port": 18100, "bind": "loopback"}
+  ],
+  "health": {"kind": "tcp", "port": "http", "timeout_s": 2},
+  "start_timeout_s": 60,
+  "stop_grace_s": 5,
+  "network": "local",
+  "gpu": null
 }
