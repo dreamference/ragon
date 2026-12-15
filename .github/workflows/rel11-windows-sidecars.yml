@@ -43,8 +43,10 @@ jobs:
           if (-not (Test-Path (Join-Path $bin "rustup.exe"))) {
             $url = "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe"
             $exe = Join-Path $env:RUNNER_TEMP "rustup-init.exe"
-            Invoke-WebRequest $url -OutFile $exe
-            $want = ((Invoke-WebRequest "$url.sha256" -UseBasicParsing).Content -split "\s+")[0].ToLower()
+            Invoke-WebRequest $url -OutFile $exe -UseBasicParsing
+            # The .sha256 arrives as bytes, so it is read back from a file rather than from .Content.
+            Invoke-WebRequest "$url.sha256" -OutFile "$exe.sha256" -UseBasicParsing
+            $want = ((Get-Content "$exe.sha256" -Raw).Trim() -split "\s+")[0].ToLower()
             if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $want) { throw "rustup-init.exe SHA-256 mismatch" }
             & $exe -y --profile minimal --default-toolchain stable --no-modify-path
             if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit $LASTEXITCODE" }
@@ -66,6 +68,10 @@ jobs:
           # Kept between runs (outside the checkout), so a run after the first builds incrementally.
           CARGO_TARGET_DIR: ${{ runner.workspace }}\..\target-rel11
         run: |
+          # ragon-rs/Cargo.toml is the launcher's package (built only in the Codex export), not a
+          # workspace root: cargo walking up from a sidecar crate or from a path dependency such as
+          # ../airgapped stops there. Moved aside in this checkout only, each crate is its own root.
+          if (Test-Path ragon-rs/Cargo.toml) { Move-Item ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher -Force }
           $failed = @()
           foreach ($crate in $env:SIDECAR_CRATES -split ' ') {
             if (-not (Test-Path "$crate/Cargo.toml")) { "skip $crate (not on this branch)"; continue }
