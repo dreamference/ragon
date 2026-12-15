@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "bridge-matrix",
+  "label": "Matrix bridge",
+  "program": "ragon.exe",
+  "args": ["chat", "serve", "--matrix-node", "bridge", "{port:health}", "{data_dir}", "{state_dir}"],
+  "ports": [{"name": "health", "port": 6168, "bind": "loopback"}],
+  "health": {"kind": "http", "port": "health", "path": "/healthz", "timeout_s": 2},
+  "start_timeout_s": 90,
+  "stop_grace_s": 10,
+  "network": "local"
+}
