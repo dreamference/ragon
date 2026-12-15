@@ -90,7 +90,7 @@ Two further owner answers (2026-11-06): the install takes **one UAC elevation**,
 | Model server | SGLang or `ragon-serve` in Docker | `ragon-serve.exe`, native, a child in a Job Object (§5) | Probes only |
 | Lifecycle | `ragon-admin server start`, systemd | `ragon server start/stop/status`; a supervisor as a Windows service that survives logoff (§4.2) | To build |
 | Model registry | Python `MATRIX` | JSON exported at release, read by Rust | To build |
-| Host safety | `check_host_safety`, PSI watchdog | DXGI budget, `GlobalMemoryStatusEx`, low-memory notification, `TerminateJobObject` (RAGON_WINDOWS_ARM §9) | Designed |
+| Host safety | `check_host_safety`, PSI watchdog | DXGI budget, `GlobalMemoryStatusEx`, low-memory notification, `TerminateJobObject` (RAGON_WINDOWS_ARM §9) | Built: the supervisor's watchdog (`GlobalMemoryStatusEx`, 8 GiB for 3 s, `TerminateJobObject`, restart held until memory is back; docs/dev/host-safety.md); the DXGI trigger and the low-memory notification are not built |
 | Identity | `~/.config/dreamference/node-id` | `%ProgramData%\Ragon\node-id`, ACLs | To build |
 | Advertisement | Avahi file, `_ragon-node._tcp` | `mdns-sd` responder in the supervisor, or `DnsServiceRegister`; firewall rules | Browse tested, advertise never |
 | Pairing | `NodePairing` over SSH | Same protocol, Win32-OpenSSH | To verify |
