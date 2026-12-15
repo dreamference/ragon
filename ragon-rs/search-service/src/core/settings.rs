@@ -63,14 +63,82 @@ impl Settings {
 /// Matches the other node sidecars: per-account, private secret files, never
 /// TOML (which the Admin page can display), command-line arguments or logs.
 pub fn keys() -> io::Result<BTreeMap<String, String>> {
-    let dir = std::env::var_os("RAGON_SEARCH_SECRETS_DIR")
+    let (mut keys, roots) = key_sources()?;
+    apply_provider_record(&roots, &mut keys)?;
+    Ok(keys)
+}
+
+pub(crate) type Keys = BTreeMap<String, String>;
+
+pub(crate) fn key_sources() -> io::Result<(Keys, Vec<PathBuf>)> {
+    let node = std::env::var_os("RAGON_NODE_DIR")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
+    #[cfg(windows)]
+    let node =
+        node.or_else(|| std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("Ragon")));
+    let home = ragon_airgapped::home_dir();
+    let shared = node.as_ref().map(|p| p.join("secrets"));
+    let user = home.map(|p| p.join(".config/dreamference/secrets"));
+    let legacy = std::env::var_os("RAGON_SEARCH_SECRETS_DIR")
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("RAGON_NODE_DIR")
-                .map(|p| PathBuf::from(p).join("search").join("secrets"))
-        });
+        .or_else(|| node.map(|p| p.join("search/secrets")));
     let mut keys = BTreeMap::new();
-    let Some(dir) = dir else { return Ok(keys) };
+    if let Some(dir) = legacy.filter(|p| Some(p) != shared.as_ref() && Some(p) != user.as_ref()) {
+        keys = private_engine_keys(&dir)?;
+    }
+    Ok((keys, shared.or(user).into_iter().collect()))
+}
+
+pub(crate) fn apply_provider_record(roots: &[PathBuf], keys: &mut Keys) -> io::Result<()> {
+    for dir in roots {
+        if load_provider_record(dir, keys)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+const RECORD: &str = "search-test-keys.json";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderKeys {
+    brave: String,
+    yep: String,
+    #[serde(rename = "google cse")]
+    google_key: String,
+    #[serde(rename = "google cse cx")]
+    google_id: String,
+}
+
+/// Open just the named record. The shared store also holds unrelated credentials.
+fn load_provider_record(dir: &Path, keys: &mut BTreeMap<String, String>) -> io::Result<bool> {
+    let raw = match read_private(&dir.join(RECORD), 16 * 1024) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let invalid = || io::Error::other("Invalid search provider credential record");
+    let values: ProviderKeys = serde_json::from_str(&raw).map_err(|_| invalid())?;
+    let fields = [
+        ("brave", values.brave),
+        ("yep", values.yep),
+        ("google cse", values.google_key),
+        ("google cse cx", values.google_id),
+    ];
+    if fields
+        .iter()
+        .any(|(_, v)| v.is_empty() || v.len() > 512 || !v.bytes().all(|b| b.is_ascii_graphic()))
+    {
+        return Err(invalid());
+    }
+    keys.extend(fields.map(|(name, value)| (name.to_owned(), value)));
+    Ok(true)
+}
+
+fn private_engine_keys(dir: &Path) -> io::Result<BTreeMap<String, String>> {
+    let mut keys = BTreeMap::new();
     let items = match fs::read_dir(dir) {
         Ok(items) => items,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(keys),
@@ -93,12 +161,12 @@ pub fn keys() -> io::Result<BTreeMap<String, String>> {
         {
             return Err(io::Error::other("Invalid credential inventory"));
         }
-        keys.insert(name, read_private(&e.path())?);
+        keys.insert(name, read_private(&e.path(), 4096)?);
     }
     Ok(keys)
 }
 
-fn read_private(path: &Path) -> io::Result<String> {
+fn read_private(path: &Path, limit: u64) -> io::Result<String> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -124,9 +192,55 @@ fn read_private(path: &Path) -> io::Result<String> {
         }
     }
     let mut raw = String::new();
-    f.take(4097).read_to_string(&mut raw)?;
-    if raw.len() > 4096 {
+    f.take(limit + 1).read_to_string(&mut raw)?;
+    if raw.len() as u64 > limit {
         return Err(io::Error::other("Credential too large"));
     }
     Ok(raw.trim().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    #[test]
+    fn only_the_named_record_is_read_and_errors_never_expose_its_contents() {
+        let dir = tempdir().unwrap();
+        let mut keys = BTreeMap::from([("another engine".into(), "fixture".into())]);
+        fs::write(dir.path().join("unrelated"), [0xff]).unwrap();
+        assert!(!load_provider_record(dir.path(), &mut keys).unwrap());
+        let path = dir.path().join(RECORD);
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).unwrap();
+        file.write_all(br#"{"brave":"b","yep":"y","google cse":"g","google cse cx":"cx"}"#)
+            .unwrap();
+        drop(file);
+        assert!(load_provider_record(dir.path(), &mut keys).unwrap());
+        assert_eq!(keys.len(), 5);
+        assert_eq!(keys["google cse cx"], "cx");
+        let before = keys.clone();
+        fs::write(&path, br#"{"brave":"fixture-to-redact"}"#).unwrap();
+        let err = load_provider_record(dir.path(), &mut keys).unwrap_err();
+        assert_eq!(err.to_string(), "Invalid search provider credential record");
+        assert_eq!(keys, before);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                load_provider_record(dir.path(), &mut keys)
+                    .unwrap_err()
+                    .to_string(),
+                "Credential file must be private"
+            );
+        }
+    }
 }

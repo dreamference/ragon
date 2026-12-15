@@ -40,7 +40,7 @@ impl Slot {
     }
 
     pub async fn run(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, String> {
-        if self.engine.needs_key() && ctx.key(self.engine.id()).is_none() {
+        if self.engine.needs_key() && !ctx.configured(self.engine.id()) {
             return Err("API key required".into());
         }
         // Serialise attempts per engine. No concurrent request can slip past a refusal.

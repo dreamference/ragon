@@ -16,8 +16,7 @@ struct Args {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     settings::Settings::read()?;
-    let ctx =
-        EngineCtx::new(settings::keys().map_err(|_| "Cannot read private search credentials")?)?;
+    let ctx = EngineCtx::from_node()?;
     let app = router(engines::engines(), ctx)?;
     let socket = tokio::net::TcpListener::bind(args.listen).await?;
     axum::serve(socket, app).await?;

@@ -27,6 +27,7 @@ struct CacheKey {
     query: Query,
     engines: Vec<&'static str>,
     ttl: u64,
+    credential_revision: u64,
 }
 type Cache = Mutex<HashMap<CacheKey, (Instant, Arc<Value>)>>;
 
@@ -123,6 +124,12 @@ impl Service {
                 "Invalid search configuration",
             );
         };
+        let Ok((ctx, credential_revision)) = self.ctx.snapshot() else {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Cannot read search credentials",
+            );
+        };
         let engines: Vec<_> = self
             .slots
             .iter()
@@ -146,6 +153,7 @@ impl Service {
             query: q,
             engines,
             ttl: cfg.cache_seconds.min(120),
+            credential_revision,
         };
         let cached = self
             .cache
@@ -170,7 +178,8 @@ impl Service {
         for &id in &key.engines {
             let slot = &self.slots[id];
             let query = &key.query;
-            requests.push(async move { (id, slot.run(query, &self.ctx).await) });
+            let ctx = &ctx;
+            requests.push(async move { (id, slot.run(query, ctx).await) });
         }
         let mut replies = stream::iter(requests).buffer_unordered(16);
         let mut groups = Vec::new();
@@ -278,6 +287,12 @@ async fn config(State(s): State<Arc<Service>>) -> Response {
             "Invalid search configuration",
         );
     };
+    let Ok((ctx, _)) = s.ctx.snapshot() else {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Cannot read search credentials",
+        );
+    };
     let engines = s
         .slots
         .iter()
@@ -285,7 +300,7 @@ async fn config(State(s): State<Arc<Service>>) -> Response {
             let on = enabled(slot, &cfg);
             let (state, reason) = if !on {
                 ("disabled", None)
-            } else if slot.engine.needs_key() && s.ctx.key(id).is_none() {
+            } else if slot.engine.needs_key() && !ctx.configured(id) {
                 ("missing key", Some("API key required"))
             } else {
                 slot.state()
@@ -293,5 +308,10 @@ async fn config(State(s): State<Arc<Service>>) -> Response {
             json!({"name":id,"categories":slot.engine.categories(),"enabled":on,"state":state,"reason":reason,"needs_key":slot.engine.needs_key()})
         })
         .collect::<Vec<_>>();
-    Json(json!({"engines":engines})).into_response()
+    Json(json!({"engines":engines, "configured":{
+        "brave": ctx.configured("brave"),
+        "yep": ctx.configured("yep"),
+        "google": ctx.configured("google cse"),
+    }}))
+    .into_response()
 }

@@ -221,6 +221,7 @@
 /ragon-rs/search-service/tests/fixtures/huggingface-datasets/@dreamference/web
 /ragon-rs/search-service/tests/fixtures/huggingface-spaces/  @dreamference/web
 /ragon-rs/search-service/tests/fixtures/hackernews/          @dreamference/web
+/ragon-rs/search-service/tools/                  @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
