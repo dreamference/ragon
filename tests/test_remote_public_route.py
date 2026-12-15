@@ -678,10 +678,56 @@ def test_the_haproxy_version_check_accepts_only_2_9_or_newer(tmp_path, banner, c
     fake.write_text(f"#!/bin/sh\nprintf '{banner}'\n")
     fake.chmod(0o755)
     result = subprocess.run(
-        ["sh", "-c", "set -eu\n" + HAPROXY_VERSION_CHECK],
+        ["sh", "-c", "set -eu\nstage=" + str(tmp_path / "stage") + "\n" + HAPROXY_VERSION_CHECK],
         env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == code, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+def test_a_refused_install_leaves_no_manifest_so_the_retry_still_opens_the_public_port(tmp_path):
+    """Runs the generated script up to its configuration check, with package stand-ins, twice."""
+    import tarfile
+
+    relay = tmp_path / "relay"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    folder = tmp_path / "up"
+    folder.mkdir()
+    with tarfile.open(folder / "stage.tgz", "w:gz"):
+        pass
+
+    def package(version):
+        # apt-get "installs" a haproxy of this version; the second line makes `command -v haproxy` true.
+        (bin_dir / "apt-get").write_text(
+            "#!/bin/sh\n"
+            '[ "$1" = install ] || exit 0\n'
+            f"printf '#!/bin/sh\\necho HAProxy version {version}\\n' > {bin_dir}/haproxy\n"
+            f"chmod 755 {bin_dir}/haproxy\n"
+        )
+        (bin_dir / "apt-get").chmod(0o755)
+
+    script = RemotePublicRoute.setup_script(str(folder))
+    head = script.split('haproxy -c -q -f "$stage"')[0].replace("/opt/ragon-relay", str(relay))
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "TMPDIR": str(tmp_path)}
+
+    package("2.8.30")
+    first = subprocess.run(["sh", "-c", head], env=env, capture_output=True, text=True, check=False)
+    assert first.returncode == 1
+    assert "2.9 or newer" in first.stderr
+    assert not (relay / "MANIFEST").exists(), "a refused install leaves no manifest behind"
+    assert not list(tmp_path.glob("tmp.*")), "the staged configuration is removed"
+
+    (bin_dir / "haproxy").unlink()
+    package("3.0.11")
+    second = subprocess.run(
+        ["sh", "-c", head], env=env, capture_output=True, text=True, check=False
+    )
+    assert second.returncode == 0, second.stderr
+    manifest = (relay / "MANIFEST").read_text()
+    assert "public_only=yes" in manifest and "haproxy=installed" in manifest, (
+        "the retry is a fresh box"
+    )

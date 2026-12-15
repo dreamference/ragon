@@ -1,15 +1,19 @@
 set -eu
 stage=$(mktemp -d)
 tar -xzf /tmp/ragon-remote-stage-x/stage.tgz -C "$stage" && rm -rf /tmp/ragon-remote-stage-x
-if command -v haproxy >/dev/null; then set -- $(haproxy -v 2>/dev/null | sed -n 's/^HA-\{0,1\}Proxy version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p'); if [ "${1:-0}" -lt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -lt 9 ]; }; then echo 'the public route needs haproxy 2.9 or newer on this box; its configuration was not changed' >&2; exit 1; fi; fi
+if command -v haproxy >/dev/null; then set -- $(haproxy -v 2>/dev/null | sed -n 's/^HA-\{0,1\}Proxy version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p'); if [ "${1:-0}" -lt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -lt 9 ]; }; then echo 'the public route needs haproxy 2.9 or newer on this box; its configuration was not changed' >&2; rm -rf "$stage"; exit 1; fi; fi
 manifest=/opt/ragon-relay/MANIFEST
-if [ -f "$manifest" ]; then fresh=no; else
-  fresh=yes; install -d -m 0755 /opt/ragon-relay; echo 'public_only=yes' > "$manifest"; fi
+if [ -f "$manifest" ]; then fresh=no; else fresh=yes; fi
+hp=present
 if ! command -v haproxy >/dev/null; then
   if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy; else dnf install -y -q haproxy; fi
-  echo 'haproxy=installed' >> "$manifest"
+  hp=installed
+fi
+set -- $(haproxy -v 2>/dev/null | sed -n 's/^HA-\{0,1\}Proxy version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p'); if [ "${1:-0}" -lt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -lt 9 ]; }; then echo 'the public route needs haproxy 2.9 or newer on this box; its configuration was not changed' >&2; rm -rf "$stage"; exit 1; fi
+if [ "$fresh" = yes ]; then
+  install -d -m 0755 /opt/ragon-relay; echo 'public_only=yes' > "$manifest"; fi
+if [ "$hp" = installed ]; then echo 'haproxy=installed' >> "$manifest"
 elif [ "$fresh" = yes ]; then echo 'haproxy=present' >> "$manifest"; fi
-set -- $(haproxy -v 2>/dev/null | sed -n 's/^HA-\{0,1\}Proxy version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p'); if [ "${1:-0}" -lt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -lt 9 ]; }; then echo 'the public route needs haproxy 2.9 or newer on this box; its configuration was not changed' >&2; exit 1; fi
 haproxy -c -q -f "$stage"/haproxy.cfg
 [ -f /etc/haproxy/haproxy.cfg.ragon-orig ] || cp /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-orig 2>/dev/null || true
 if ! grep -q 'ragon-public-route' /etc/haproxy/haproxy.cfg; then cp -p /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-prev; fi

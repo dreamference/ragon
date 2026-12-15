@@ -111,7 +111,8 @@ HAPROXY_VERSION_CHECK = (
     "set -- $(haproxy -v 2>/dev/null | "
     "sed -n 's/^HA-\\{0,1\\}Proxy version \\([0-9]*\\)\\.\\([0-9]*\\).*/\\1 \\2/p'); "
     'if [ "${1:-0}" -lt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -lt 9 ]; }; then '
-    "echo 'the public route needs haproxy 2.9 or newer on this box; its configuration was not changed' >&2; exit 1; fi"
+    "echo 'the public route needs haproxy 2.9 or newer on this box; its configuration was not changed' >&2; "
+    'rm -rf "$stage"; exit 1; fi'
 )
 
 
@@ -358,14 +359,20 @@ class RemotePublicRoute:
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
                 f"if command -v haproxy >/dev/null; then {HAPROXY_VERSION_CHECK}; fi",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
-                'if [ -f "$manifest" ]; then fresh=no; else',
-                f"  fresh=yes; install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
+                'if [ -f "$manifest" ]; then fresh=no; else fresh=yes; fi',
+                "hp=present",
                 "if ! command -v haproxy >/dev/null; then",
                 "  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && "
                 "DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy; else dnf install -y -q haproxy; fi",
-                "  echo 'haproxy=installed' >> \"$manifest\"",
-                'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
+                "  hp=installed",
+                "fi",
                 HAPROXY_VERSION_CHECK,
+                # The manifest is written only after the version check: a refused install leaves no
+                # record, so a retry on a supported haproxy still sees a fresh box and opens 443.
+                'if [ "$fresh" = yes ]; then',
+                f"  install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
+                'if [ "$hp" = installed ]; then echo \'haproxy=installed\' >> "$manifest"',
+                'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
                 'haproxy -c -q -f "$stage"/haproxy.cfg',
                 f"[ -f {cfg}.ragon-orig ] || cp {cfg} {cfg}.ragon-orig 2>/dev/null || true",
                 f"if ! grep -q '{ROUTE_MARK}' {cfg}; then cp -p {cfg} {cfg}{PREVIOUS_SUFFIX}; fi",
