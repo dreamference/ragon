@@ -66,3 +66,48 @@ restored credentials, both commits and the open pull request.
   After the nightly trigger completes, run
   `.\forge\windows\tests\forge-check.ps1 -Phase Collect -Bundle $newBundle -BackupRoot "$env:ProgramData\Ragon\forge\dumps"`.
   Copy the bundle to Linux and run `forge/windows/tests/forge-check.sh restore "$fromWindows"`.
+
+## Staged Windows unit binaries
+
+The Windows package inventory above also identifies every executable in the
+staged amd64 bundle. All 220 packages linked with Go 1.26.10, cgo, and port
+patches 0001 through 0005 at native build head `6c7d554d`. Zero packages
+need a compile fix. The three platform-specific test exclusions above still
+apply. Native execution supplies the runtime verdict.
+
+Extract the proof archive into an empty directory on the Windows runner.
+From the test branch, run each shard against the patched source checkout.
+Use the manifest digest from the proof row and a fresh results directory.
+
+```powershell
+foreach ($shard in 1..4) {
+    .\forge\windows\tests\staged-units.ps1 -Source $src -Stage $stage -Results $out -Shard $shard -ManifestSha256 $manifestSha
+}
+```
+
+Each shard covers 55 packages in their original working directories. Preserve
+the per-package exit table and logs for every failing package.
+
+## Failed SQLite snapshot
+
+On an owned box, run the retention drill with a known-good fixture set, a
+private scratch parent, and the shipped forge directory containing Forgejo.
+
+```powershell
+.\forge\windows\tests\backup-retention.ps1 -Manager $manager -Install $install -Set $set -ScratchParent $private
+```
+
+The drill restores the fixture, lets Forgejo complete a real dump, and removes
+the native snapshot's input only in the scratch copy. The backup must fail at
+the snapshot, leave the prior set byte-for-byte intact, remove any partial
+set or unpublished dump, and successfully restore-check the prior set again.
+
+For the recorded amd64 build, the SHA-256 digests are
+
+| Artifact | SHA-256 |
+|---|---|
+| Unit archive | `de692821ea2ba0256592f2eb2c2073235682a09ea1efd319cf7b0d311e79327a` |
+| Package-to-executable manifest (`units.tsv`) | `34db18cddf84b03e40bf9d43a8760ed9b00d55cfbe739203d9e99ff26b9a3b80` |
+| Source checkout kit with the five patches | `5c182195d6075093ebc35bd11bff0410ad998be54e7de8e1b343b2fe0ec0eefa` |
+
+On Linux the native manager at `6c7d554d` preserved and restored the last good set. Its parent `4d41064f` failed the same last-good-set assertion with identical input.
