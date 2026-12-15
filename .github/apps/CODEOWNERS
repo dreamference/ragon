@@ -466,3 +466,8 @@
 /tests/data/sidecar_conformance/image_search.json @dreamference/quality
 /tests/image_conformance.py                     @dreamference/quality
 /tests/test_sidecar_conformance_image.py        @dreamference/quality
+/forge/windows/tests/forge-check.ps1            @dreamference/quality
+/forge/windows/tests/forge-check.sh             @dreamference/quality
+/forge/windows/tests/linux_fixture.py           @dreamference/quality
+/forge/windows/tests/upstream-tests.ps1         @dreamference/quality
+/forge/windows/TRIAGE.md                        @dreamference/quality
