@@ -348,6 +348,7 @@
 /tests/test_auth_e2e_discord.py                  @dreamference/nodes @dreamference/security
 /dreamference/forge/                            @dreamference/nodes @dreamference/security
 /ragon-rs/node-locator/                          @dreamference/nodes
+/ragon-rs/node-package/                          @dreamference/release
 /ragon-rs/node-monitor/                          @dreamference/nodes
 /ragon-rs/node-monitor/src/child_probe.rs         @dreamference/nodes
 /ragon-rs/node-monitor/src/fleet.rs              @dreamference/nodes
