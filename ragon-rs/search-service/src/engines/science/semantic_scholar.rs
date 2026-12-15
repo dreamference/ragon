@@ -1,8 +1,8 @@
 //! Semantic Scholar Academic Graph API adapter (`https://api.semanticscholar.org/api-docs/graph`).
 
 use super::{
-    MAX_OFFSET, PAGE_SIZE, clean_doi, collapse_whitespace, page_offset, send_checked,
-    since_date_utc, valid_http_url,
+    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, clean_doi, collapse_whitespace, page_offset,
+    send_checked, since_date_utc, valid_http_url,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
@@ -32,7 +32,7 @@ impl Engine for SemanticScholar {
         let Some(request) = build_request(q, ctx, SystemTime::now())? else {
             return Ok(Vec::new());
         };
-        let bytes = send_checked(ctx, request, false).await?;
+        let bytes = send_checked(ctx, self.id(), request, ExpectedEnvelope::Json).await?;
         parse_response(&bytes)
     }
 }

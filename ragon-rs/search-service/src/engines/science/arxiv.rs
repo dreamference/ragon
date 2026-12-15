@@ -1,8 +1,8 @@
 //! arXiv Atom 1.0 API adapter (`https://info.arxiv.org/help/api/user-manual.html`).
 
 use super::{
-    MAX_OFFSET, PAGE_SIZE, clean_doi, page_offset, send_checked, since_date_utc, valid_http_url,
-    xml,
+    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, clean_doi, page_offset, send_checked, since_date_utc,
+    valid_http_url, xml,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
@@ -30,7 +30,7 @@ impl Engine for Arxiv {
         let Some(request) = build_request(q, ctx, SystemTime::now())? else {
             return Ok(Vec::new());
         };
-        let bytes = send_checked(ctx, request, true).await?;
+        let bytes = send_checked(ctx, self.id(), request, ExpectedEnvelope::AtomFeed).await?;
         parse_response(&bytes)
     }
 }
@@ -232,5 +232,27 @@ mod tests {
             parse_response(b"not xml at all"),
             Err(EngineError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn parses_atom_entry_whose_title_starts_with_captcha() {
+        let feed = br#"<?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>http://arxiv.org/abs/2402.12345v1</id>
+                <title>CAPTCHA: Automated Queries and Access Denied Robustness</title>
+                <link href="https://arxiv.org/abs/2402.12345v1" rel="alternate" type="text/html" />
+                <summary>Evaluates g-recaptcha and h-captcha resilience under rate limit exceeded workloads.</summary>
+                <published>2024-02-19T12:00:00Z</published>
+              </entry>
+            </feed>"#;
+        super::super::check_refusal_body(feed, ExpectedEnvelope::AtomFeed)
+            .expect("valid Atom envelope must not be treated as challenge");
+        let results = parse_response(feed).expect("parsed paper");
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].title,
+            "CAPTCHA: Automated Queries and Access Denied Robustness"
+        );
     }
 }

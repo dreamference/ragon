@@ -1,13 +1,16 @@
 //! NCBI PubMed E-utilities adapter (`https://www.ncbi.nlm.nih.gov/books/NBK25499/`).
+//!
+//! Dispatches `esearch.fcgi` and `efetch.fcgi` through the shared per-provider
+//! pacer so both requests honor the I4 ten-second minimum interval for `pubmed`.
 
 use super::{
-    MAX_OFFSET, PAGE_SIZE, clean_doi, collapse_whitespace, page_offset, send_checked,
-    since_date_utc, xml,
+    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, ProviderPacer, check_refusal_body, clean_doi,
+    collapse_whitespace, global_pacer, page_offset, since_date_utc, xml,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
 use serde::Deserialize;
-use std::{collections::BTreeMap, time::SystemTime};
+use std::{collections::BTreeMap, future::Future, time::SystemTime};
 
 const ESEARCH_ENDPOINT: &str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi";
 const EFETCH_ENDPOINT: &str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi";
@@ -29,19 +32,50 @@ impl Engine for PubMed {
     }
 
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(esearch_req) = build_esearch_request(q, ctx, SystemTime::now())? else {
-            return Ok(Vec::new());
-        };
-        let esearch_bytes = send_checked(ctx, esearch_req, false).await?;
-        let ids = parse_esearch_ids(&esearch_bytes)?;
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let efetch_req = build_efetch_request(&ids, ctx)?;
-        let efetch_bytes = send_checked(ctx, efetch_req, true).await?;
-        parse_efetch_xml(&efetch_bytes, &ids)
+        execute_paced_search(
+            q,
+            ctx,
+            global_pacer(),
+            SystemTime::now(),
+            |request| ctx.send(request),
+        )
+        .await
     }
+}
+
+pub(super) async fn execute_paced_search<F, Fut>(
+    q: &Query,
+    ctx: &EngineCtx,
+    pacer: &ProviderPacer,
+    now: SystemTime,
+    mut transport: F,
+) -> Result<Vec<RawResult>, EngineError>
+where
+    F: FnMut(RequestBuilder) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, EngineError>>,
+{
+    let Some(esearch_req) = build_esearch_request(q, ctx, now)? else {
+        return Ok(Vec::new());
+    };
+    if ctx.airgapped() {
+        return Err(EngineError::Refused { retry_after: None });
+    }
+    pacer.acquire("pubmed").await;
+    let esearch_bytes = transport(esearch_req).await?;
+    check_refusal_body(&esearch_bytes, ExpectedEnvelope::Json)?;
+    let ids = parse_esearch_ids(&esearch_bytes)?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let efetch_req = build_efetch_request(&ids, ctx)?;
+    if ctx.airgapped() {
+        return Err(EngineError::Refused { retry_after: None });
+    }
+    pacer.acquire("pubmed").await;
+    let efetch_bytes = transport(efetch_req).await?;
+    check_refusal_body(&efetch_bytes, ExpectedEnvelope::PubmedArticleSet)?;
+    parse_efetch_xml(&efetch_bytes, &ids)
 }
 
 pub(super) fn build_esearch_request(
@@ -327,12 +361,37 @@ fn extract_doi(article_xml: &str, article: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::{
+        pin::pin,
+        sync::{Arc, Mutex},
+        task::{Context, Poll, Wake, Waker},
+        thread::{self, Thread},
+        time::{Duration, Instant},
+    };
 
     const ESEARCH_FIXTURE: &[u8] =
         include_bytes!("../../../tests/fixtures/pubmed/esearch.json");
     const EFETCH_FIXTURE: &[u8] =
         include_bytes!("../../../tests/fixtures/pubmed/efetch.xml");
+
+    struct ThreadParkWaker(Thread);
+    impl Wake for ThreadParkWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    fn block_on<F: Future>(fut: F) -> F::Output {
+        let waker = Waker::from(Arc::new(ThreadParkWaker(thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let mut pinned = pin!(fut);
+        loop {
+            match pinned.as_mut().poll(&mut cx) {
+                Poll::Ready(val) => return val,
+                Poll::Pending => thread::park_timeout(Duration::from_millis(100)),
+            }
+        }
+    }
 
     #[test]
     fn metadata_matches_science_contract() {
@@ -381,6 +440,64 @@ mod tests {
         assert_eq!(
             parse_esearch_ids(rate_limited),
             Err(EngineError::Refused { retry_after: None })
+        );
+    }
+
+    #[test]
+    fn paces_esearch_and_efetch_requests_through_shared_provider_pacer() {
+        assert_eq!(global_pacer().interval(), Duration::from_secs(10));
+        if EngineCtx::new(BTreeMap::new())
+            .expect("ctx")
+            .airgapped()
+        {
+            return;
+        }
+
+        let ctx = EngineCtx::new(BTreeMap::new()).expect("context");
+        let q = Query {
+            q: "quantum error correction".into(),
+            categories: vec![Category::Science],
+            language: "auto".into(),
+            time_range: None,
+            pageno: 1,
+        };
+        let min_gap = Duration::from_millis(45);
+        let pacer = ProviderPacer::new(min_gap);
+        let dispatches: Arc<Mutex<Vec<(String, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&dispatches);
+
+        let results = block_on(execute_paced_search(
+            &q,
+            &ctx,
+            &pacer,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_800_000),
+            move |req_builder| {
+                let req = req_builder.build().expect("valid request");
+                let path = req.url().path().to_string();
+                recorded
+                    .lock()
+                    .expect("mutex")
+                    .push((path.clone(), Instant::now()));
+                async move {
+                    if path.ends_with("esearch.fcgi") {
+                        Ok(ESEARCH_FIXTURE.to_vec())
+                    } else {
+                        Ok(EFETCH_FIXTURE.to_vec())
+                    }
+                }
+            },
+        ))
+        .expect("paced two-step search succeeds");
+
+        assert_eq!(results.len(), 2);
+        let calls = dispatches.lock().expect("mutex");
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].0.ends_with("esearch.fcgi"));
+        assert!(calls[1].0.ends_with("efetch.fcgi"));
+        let elapsed = calls[1].1.saturating_duration_since(calls[0].1);
+        assert!(
+            elapsed >= min_gap,
+            "EFetch must wait for provider pacer interval (elapsed {elapsed:?} < {min_gap:?})"
         );
     }
 
