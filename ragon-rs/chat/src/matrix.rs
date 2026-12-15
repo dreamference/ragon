@@ -449,7 +449,7 @@ impl Syncer {
                                 let home = crate::bindings::home_of(&self.dir);
                                 match crate::bindings::pair(&self.dir, &home, "matrix", code, sender, &chat_key(room)).await {
                                     Ok((_, line)) => Some(format!("{line}. Send a message to start.")),
-                                    Err(crate::bindings::Refused::Invalid) => Some(crate::bindings::instruction("matrix")),
+                                    Err(crate::bindings::Refused::Invalid | crate::bindings::Refused::Rejected) => Some(crate::bindings::instruction("matrix")),
                                     Err(crate::bindings::Refused::Unreachable) => Some("I could not reach the accounts server to check that code; try again in a moment.".to_string()),
                                 }
                             } else if crate::bindings::hint_due(&self.dir, &chat_key(room), crate::store::now_secs()) {

@@ -558,7 +558,7 @@ impl Poller {
                     let _ = self.api.call("setChatMenuButton", menu_button(chat_id, self.mini_app_url.as_deref())).await;
                 }
             }
-            Err(crate::bindings::Refused::Invalid) => {
+            Err(crate::bindings::Refused::Invalid | crate::bindings::Refused::Rejected) => {
                 self.wrong_codes += 1;
                 self.reply(chat_id, &wrong()).await;
             }

@@ -692,7 +692,7 @@ async fn stand_in_primary(w: &World, slow: Duration) -> Arc<Mutex<Vec<Value>>> {
                 if fresh {
                     (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-kakao" })))
                 } else {
-                    (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": { "message": "wrong", "type": "invalid_request_error", "param": null, "code": "invalid_code" } })))
                 }
             }
         }),
