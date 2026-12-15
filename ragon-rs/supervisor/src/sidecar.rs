@@ -73,10 +73,15 @@ pub struct PortSpec {
     pub advertise: Option<String>,
 }
 
-/// Advertised keys whose port the record does not carry, so clients look for it at the fixed port
-/// (the forge's SSH, 2222 on every node, as the Linux forge's `SSH_PORT`): a setting that moves one
-/// is refused, never published wrong.
-pub const FIXED_PORT_KEYS: &[&str] = &["forge-ssh"];
+/// Advertised keys whose port the record does not carry, with the port clients look for (the
+/// forge's SSH, 2222 on every node, as the Linux forge's `SSH_PORT`): a descriptor that declares
+/// another port and a setting that moves it are refused, never published wrong.
+pub const FIXED_PORTS: &[(&str, u16)] = &[("forge-ssh", 2222)];
+
+/// The fixed port of an advertised key ([`FIXED_PORTS`]), if it has one.
+pub fn fixed_port(advertise: Option<&str>) -> Option<u16> {
+    FIXED_PORTS.iter().find(|(k, _)| Some(*k) == advertise).map(|(_, p)| *p)
+}
 
 /// How the supervisor tells that a sidecar is up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,9 +284,9 @@ impl Plan {
     }
 
     /// What a refusal over port `name` tells the user to do: move it in the settings, or, for a
-    /// port that cannot move ([`FIXED_PORT_KEYS`]), free it.
+    /// port that cannot move ([`FIXED_PORTS`]), free it.
     pub fn port_remedy(&self, name: &str) -> String {
-        let fixed = self.ports.iter().any(|p| p.name == name && p.advertise.as_deref().is_some_and(|k| FIXED_PORT_KEYS.contains(&k)));
+        let fixed = self.ports.iter().any(|p| p.name == name && fixed_port(p.advertise.as_deref()).is_some());
         if fixed {
             format!("free it: {}'s {name} port cannot move, as the node record carries no port for it", self.id)
         } else {
@@ -352,6 +357,12 @@ impl Descriptor {
                 let advertise = p.get("advertise").and_then(Value::as_str).map(str::to_string);
                 if advertise.is_some() && bind != Bind::Lan {
                     return Err(format!("{what}: port {name:?} is advertised but listens on loopback only"));
+                }
+                if let Some(fixed) = fixed_port(advertise.as_deref()).filter(|f| *f != port) {
+                    return Err(format!(
+                        "{what}: port {name:?} ({}) must be {fixed}: clients find it there, as the node record carries no port for it",
+                        port
+                    ));
                 }
                 ports.push(PortSpec { name, port, bind, advertise });
             }
@@ -431,7 +442,7 @@ impl Descriptor {
         let mut ports = self.ports.clone();
         for (name, port) in &choice.ports {
             match ports.iter_mut().find(|p| &p.name == name) {
-                Some(p) if p.port != *port && p.advertise.as_deref().is_some_and(|k| FIXED_PORT_KEYS.contains(&k)) => {
+                Some(p) if p.port != *port && fixed_port(p.advertise.as_deref()).is_some() => {
                     return Err(format!(
                         "{SETTINGS_FILE}: \"{}\".ports.\"{name}\" cannot move from {}: clients find it there, as the node record carries no port for it; remove the setting",
                         self.id, p.port
@@ -680,7 +691,8 @@ pub fn load_with(
             Ok(plan) => {
                 if loaded.plans.iter().any(|p| p.id == plan.id) {
                     loaded.refused.push(format!("{what}: sidecar {} is described twice", plan.id));
-                } else if let Some((other, mine)) = loaded.plans.iter().find_map(|p| {
+                } else if let Some((other, mine)) = loaded.plans.iter().filter(|p| p.enabled && plan.enabled).find_map(|p| {
+                    // Only listeners that run can collide: a switched-off sidecar holds no port.
                     plan.ports.iter().find(|r| p.ports.iter().any(|q| q.port == r.port)).map(|r| (p.id.clone(), r.clone()))
                 }) {
                     loaded.refused.push(format!(
@@ -955,6 +967,28 @@ mod tests {
         assert!(loaded.refused[0].contains("described twice"));
         assert!(loaded.refused[1].contains("port 8888 is also searxng's"));
         assert!(loaded.refused[2].starts_with("d-broken.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_switched_off_sidecar_holds_no_port_against_one_that_runs() {
+        let dir = std::env::temp_dir().join(format!("sidecar-off-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(POLICY_FILE), POLICY).unwrap();
+        std::fs::write(dir.join("a-search.json"), SEARCH).unwrap();
+        std::fs::write(dir.join("b-other.json"), SEARCH.replace("searxng", "other")).unwrap();
+        let settings = std::env::temp_dir().join(format!("sidecar-off-port-settings-{}.json", std::process::id()));
+        // The first in name order is off: the second, on the same port, still loads, and runs.
+        std::fs::write(&settings, r#"{"searxng": {"enabled": false}}"#).unwrap();
+        let loaded = load(&dir, &settings, Tier::Large, &folders()).unwrap();
+        assert_eq!(loaded.refused, Vec::<String>::new());
+        let on: Vec<(&str, bool)> = loaded.plans.iter().map(|p| (p.id.as_str(), p.enabled)).collect();
+        assert_eq!(on, [("searxng", false), ("other", true)]);
+        // Both on: the later one is refused, as before.
+        std::fs::remove_file(&settings).unwrap();
+        let loaded = load(&dir, &settings, Tier::Large, &folders()).unwrap();
+        assert!(loaded.refused[0].contains("port 8888 is also searxng's"), "{:?}", loaded.refused);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

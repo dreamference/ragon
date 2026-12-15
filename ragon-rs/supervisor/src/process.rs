@@ -155,6 +155,35 @@ impl Engine for ChildEngine {
 }
 
 impl ChildEngine {
+    /// Asks the running program to end in order: `SIGTERM` (to its process group when
+    /// [`ChildEngine::reap_tree`] is set) on Unix; on Windows a Ctrl-Break in its own console (it is
+    /// started with `CREATE_NO_WINDOW`, so it has one), which reaches it and its console children,
+    /// as a console program's Ctrl-Break handler expects. Returns whether the request went out; a
+    /// supervisor that has a console of its own (run by hand) cannot attach to another and sends
+    /// nothing, so the kill follows at once.
+    pub fn ask_to_end(&mut self) -> bool {
+        let Some(child) = self.child.as_ref() else { return false };
+        let pid = child.id();
+        #[cfg(unix)]
+        {
+            unsafe extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            const SIGTERM: i32 = 15;
+            #[cfg(target_os = "macos")]
+            let group = true;
+            #[cfg(not(target_os = "macos"))]
+            let group = self.reap_tree;
+            let target = if group { -(pid as i32) } else { pid as i32 };
+            // SAFETY: a plain system call.
+            unsafe { kill(target, SIGTERM) == 0 }
+        }
+        #[cfg(windows)]
+        {
+            ctrl_break(pid)
+        }
+    }
+
     /// After the program itself exited: ends whatever it left running ([`ChildEngine::reap_tree`]).
     /// Errors are ignored (nothing left is the usual case).
     fn end_leftovers(&mut self, pid: u32) {
@@ -185,6 +214,35 @@ impl ChildEngine {
 impl Drop for ChildEngine {
     fn drop(&mut self) {
         let _ = self.kill();
+    }
+}
+
+/// Sends Ctrl-Break to the console of `pid`: attach to it, send to every process on it, detach.
+/// The supervisor would get the event too, so a handler that swallows every console event is
+/// installed first; it stays (a supervisor that could attach has no console of its own, so it
+/// swallows nothing of a user's).
+#[cfg(windows)]
+fn ctrl_break(pid: u32) -> bool {
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::{BOOL, TRUE};
+    use windows_sys::Win32::System::Console::{AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler};
+    unsafe extern "system" fn swallow(_event: u32) -> BOOL {
+        TRUE
+    }
+    // One console at a time for the whole process.
+    static ATTACH: Mutex<bool> = Mutex::new(false);
+    let mut swallowing = ATTACH.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: plain Win32 calls; the handler only returns TRUE.
+    unsafe {
+        if AttachConsole(pid) == 0 {
+            return false;
+        }
+        if !*swallowing {
+            *swallowing = SetConsoleCtrlHandler(Some(swallow), TRUE) != 0;
+        }
+        let sent = *swallowing && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0) != 0;
+        FreeConsole();
+        sent
     }
 }
 

@@ -52,6 +52,10 @@ struct SidecarProcess {
     base_env: Vec<(String, String)>,
     airgapped: Arc<AtomicBool>,
     log: crate::sidecar_log::Shared,
+    /// The descriptor's `stop_grace_s`: how long an orderly end may take before the kill.
+    grace: Duration,
+    /// When the running process was asked to end, if it was.
+    asked_at: Option<Instant>,
 }
 
 impl crate::core::Engine for SidecarProcess {
@@ -59,6 +63,7 @@ impl crate::core::Engine for SidecarProcess {
         let mut env = self.base_env.clone();
         env.push(("RAGON_AIRGAPPED".into(), if self.airgapped.load(Ordering::SeqCst) { "1" } else { "0" }.into()));
         self.child.env = env;
+        self.asked_at = None;
         let pid = self.child.start()?;
         // Two threads copy stdout and stderr into the rotated log; they end with the process.
         if let Some((out, err)) = self.child.take_output() {
@@ -70,8 +75,24 @@ impl crate::core::Engine for SidecarProcess {
     fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
         self.child.try_wait()
     }
+    /// A stop is orderly first: the process is asked to end (unless `ask_to_end` already
+    /// did) and gets the rest of its grace to exit by itself; then it, and whatever it left, is killed.
     fn kill(&mut self) -> std::io::Result<()> {
+        crate::core::Engine::ask_to_end(self);
+        if let Some(asked) = self.asked_at.take() {
+            while asked.elapsed() < self.grace {
+                if self.child.try_wait()?.is_some() {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         self.child.kill()
+    }
+    fn ask_to_end(&mut self) {
+        if self.asked_at.is_none() && !self.grace.is_zero() && self.child.ask_to_end() {
+            self.asked_at = Some(Instant::now());
+        }
     }
 }
 
@@ -104,7 +125,8 @@ pub fn make(plan: &Plan, airgapped: &Arc<AtomicBool>) -> Made {
         Ok(mut child) => {
             child.capture = true;
             child.reap_tree = true;
-            (Box::new(SidecarProcess { child, base_env: base_env(plan), airgapped: airgapped.clone(), log }), probe)
+            let process = SidecarProcess { child, base_env: base_env(plan), airgapped: airgapped.clone(), log, grace: plan.stop_grace, asked_at: None };
+            (Box::new(process), probe)
         }
         Err(e) => (Box::new(Unstartable(format!("cannot prepare {}: {e}", plan.id))), probe),
     }
@@ -968,6 +990,68 @@ mod tests {
         assert_eq!(detail_from_answer(&exact).unwrap(), "a".repeat(DETAIL_MAX));
     }
 
+    /// A plan for `program args` with a process health check and a 2 s `stop_grace_s`, its log in `dir`.
+    fn graced(dir: &Path, id: &str, program: &str, args: &[&str]) -> Plan {
+        let args: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
+        let text = format!(
+            r#"{{"schema": 1, "id": "{id}", "program": {program:?}, "args": [{}], "health": {{"kind": "process"}}, "stop_grace_s": 2}}"#,
+            args.join(", ")
+        );
+        let folders = Folders { install: dir.to_path_buf(), data_root: dir.to_path_buf(), state: dir.to_path_buf() };
+        std::fs::create_dir_all(folders.logs()).unwrap();
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        Descriptor::parse(&text, id).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_is_orderly_within_the_grace_and_a_kill_once_it_expires() {
+        use crate::core::Engine;
+        let dir = std::env::temp_dir().join(format!("sidecar-grace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let flag = Arc::new(AtomicBool::new(false));
+        // Ends by itself on SIGTERM, leaving a word.
+        let bye = dir.join("bye");
+        let script = format!("trap 'echo bye > {}; exit 0' TERM; while :; do sleep 0.1; done", bye.display());
+        let (mut polite, _) = make(&graced(&dir, "polite", "/bin/sh", &["-c", &script]), &flag);
+        polite.start().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let asked = Instant::now();
+        polite.kill().unwrap();
+        assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
+        assert_eq!(std::fs::read_to_string(&bye).unwrap().trim(), "bye", "it ran its own shutdown");
+        // Ignores SIGTERM: killed when the 2 s grace is over, not before, not much after.
+        let (mut stubborn, _) = make(&graced(&dir, "stubborn", "/bin/sh", &["-c", "trap '' TERM; while :; do sleep 0.1; done"]), &flag);
+        let pid = stubborn.start().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let asked = Instant::now();
+        stubborn.kill().unwrap();
+        let took = asked.elapsed();
+        assert!(took >= Duration::from_secs(2) && took < Duration::from_millis(3500), "{took:?}");
+        assert!(!Path::new(&format!("/proc/{pid}")).exists(), "killed and reaped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_stop_ends_a_sidecar_within_its_grace() {
+        use crate::core::Engine;
+        let dir = std::env::temp_dir().join(format!("sidecar-grace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shell = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let plan = graced(&dir, "sleeper", &shell.display().to_string(), &["-NoProfile", "-Command", "Start-Sleep -Seconds 60"]);
+        let (mut sleeper, _) = make(&plan, &Arc::new(AtomicBool::new(false)));
+        sleeper.start().unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        let asked = Instant::now();
+        sleeper.kill().unwrap();
+        // Ctrl-Break ends it at once when the test runs without a console; with one, the kill
+        // comes at once instead. Either way never later than the grace and a little.
+        assert!(asked.elapsed() < Duration::from_millis(3500), "{:?}", asked.elapsed());
+        assert_eq!(sleeper.try_wait().unwrap(), Some(-1), "nothing left running");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_status_answer_that_drips_is_given_up_at_the_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1117,6 +1201,10 @@ mod tests {
         let kept = Settings::parse(r#"{"forge": {"ports": {"ssh": 2222, "http": 3300}}}"#, "s").unwrap();
         let plan = descriptor.plan(&policy, &kept, Tier::Large, &folders).unwrap();
         assert_eq!(plan.ports.iter().map(|p| p.port).collect::<Vec<_>>(), [3300, 2222]);
+        // A descriptor that declares another port for it is refused too.
+        let moved_text = text.replace("\"port\": 2222", "\"port\": 2223");
+        let why = Descriptor::parse(&moved_text, "forge").unwrap_err();
+        assert!(why.contains("port \"ssh\" (2223) must be 2222"), "{why}");
         // A refusal over the fixed port says to free it, never to move it.
         assert!(plan.port_remedy("ssh").starts_with("free it: forge's ssh port cannot move"));
         assert_eq!(plan.port_remedy("http"), "set sidecars.json: \"forge\".ports.\"http\" to another port");

@@ -80,6 +80,9 @@ impl Engine for Box<dyn Engine + Send> {
     fn kill(&mut self) -> std::io::Result<()> {
         (**self).kill()
     }
+    fn ask_to_end(&mut self) {
+        (**self).ask_to_end()
+    }
 }
 
 impl Probe for Box<dyn Probe + Send> {
@@ -142,6 +145,9 @@ impl Engine for Gate {
     }
     fn kill(&mut self) -> std::io::Result<()> {
         self.inner.kill()
+    }
+    fn ask_to_end(&mut self) {
+        self.inner.ask_to_end()
     }
 }
 
@@ -406,6 +412,10 @@ impl Fleet {
 
     /// Stops every sidecar (the supervisor is stopping).
     pub fn stop_all(&mut self) {
+        // Every running one is asked first, so their grace periods run at once, not one by one.
+        for m in self.members.iter_mut().filter(|m| m.running()) {
+            m.sup.engine().ask_to_end();
+        }
         for m in &mut self.members {
             m.sup.stop();
         }
