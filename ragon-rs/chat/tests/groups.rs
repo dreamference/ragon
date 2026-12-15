@@ -782,6 +782,9 @@ async fn a_burst_of_strangers_questions_gets_one_line_an_hour() {
     rig.say("99", true, "and another").await;
     let said = notices(&rig.shown());
     assert_eq!(said.len(), 1, "one line for the burst: {said:?}");
+    // GR-15: both refusals are on the audit list, though only the first was told.
+    let refused = |rig: &Rig| ragon_chat::grouplog::admin_lines(&rig.dir, GROUP).iter().filter(|l| l["kind"] == "rate-limit" && l["user"] == "99").count();
+    assert_eq!(refused(&rig), 2, "one record per refusal, one notice");
     // A named member's tasks are not counted against it.
     rig.say("42", true, "do it").await;
     assert_eq!(rig.texts("turn/start"), vec!["do it"]);

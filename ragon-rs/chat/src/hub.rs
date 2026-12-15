@@ -1071,8 +1071,9 @@ impl Hub {
         let role = self.task_role(chat, sender);
         if role != Role::Member {
             if let crate::grouplog::Admit::No { tell } = self.limiter.admit(chat, sender, now) {
+                // GR-15: every refusal is audited; only the line to the group is said once an hour.
+                crate::grouplog::refusal(&self.config.dir, now, chat, sender, "rate-limit");
                 if tell {
-                    crate::grouplog::refusal(&self.config.dir, now, chat, sender, "rate-limit");
                     self.notice(chat, crate::grouplog::RATE_LIMITED);
                 }
                 return;
