@@ -442,3 +442,4 @@
 /ragon-rs/search-service/tests/fixtures/searchch/  @dreamference/web
 /ragon-rs/search-service/tests/fixtures/seznam/    @dreamference/web
 /ragon-rs/search-service/tests/fixtures/startpage/ @dreamference/web
+/ragon-rs/supervisor/sidecars/search.json         @dreamference/web @dreamference/nodes

@@ -28,6 +28,7 @@ impl EngineCtx {
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .pool_max_idle_per_host(2)
             .build()?;
         Ok(Self {
@@ -66,13 +67,19 @@ impl EngineCtx {
         let mut res = self.client.execute(req).await.map_err(transport_error)?;
         let status = res.status();
         let retry = res.headers().get(reqwest::header::RETRY_AFTER);
-        if matches!(
-            status,
-            StatusCode::TOO_MANY_REQUESTS
-                | StatusCode::FORBIDDEN
-                | StatusCode::UNAUTHORIZED
-                | StatusCode::PAYMENT_REQUIRED
-        ) || (status.is_server_error() && retry.is_some())
+        // Fixed endpoints only. A redirect can lead to a sign-in or a challenge.
+        if status.is_redirection()
+            || matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS
+                    | StatusCode::FORBIDDEN
+                    | StatusCode::UNAUTHORIZED
+                    | StatusCode::PROXY_AUTHENTICATION_REQUIRED
+                    | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+                    | StatusCode::NETWORK_AUTHENTICATION_REQUIRED
+                    | StatusCode::PAYMENT_REQUIRED
+            )
+            || (status.is_server_error() && retry.is_some())
         {
             let retry_after = retry.and_then(|h| h.to_str().ok()).and_then(|v| {
                 v.parse::<u64>().ok().map(Duration::from_secs).or_else(|| {
@@ -84,15 +91,36 @@ impl EngineCtx {
             });
             return Err(EngineError::Refused { retry_after });
         }
-        if !status.is_success() {
-            return Err(EngineError::Http(status.as_u16()));
-        }
         let mut bytes = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(transport_error)? {
             if chunk.len() > MAX_BYTES - bytes.len() {
                 return Err(EngineError::Parse("provider response too large".into()));
             }
             bytes.extend_from_slice(&chunk);
+        }
+        // A provider can return an interactive challenge with HTTP 200.
+        // Look only at HTML, never at snippets in a valid JSON response.
+        let start = bytes.iter().position(|b| !b.is_ascii_whitespace());
+        if start.is_some_and(|i| bytes[i] == b'<') {
+            let lower = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+            if [
+                "anomaly-modal",
+                "cf-chl-",
+                "g-recaptcha",
+                "h-captcha",
+                "captcha-form",
+                "verify you are human",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle))
+            {
+                return Err(EngineError::Refused {
+                    retry_after: Some(Duration::from_secs(3600)),
+                });
+            }
+        }
+        if !status.is_success() {
+            return Err(EngineError::Http(status.as_u16()));
         }
         Ok(bytes)
     }
@@ -112,6 +140,7 @@ fn transport_error(err: reqwest::Error) -> EngineError {
     if err.is_timeout() {
         EngineError::Timeout
     } else {
-        EngineError::Parse("provider connection failed".into())
+        // The sidecar is the gateway to the provider. Keep its URL private.
+        EngineError::Http(StatusCode::BAD_GATEWAY.as_u16())
     }
 }
