@@ -317,8 +317,8 @@ fn is_snap_launcher(executable: &Path) -> bool {
         path.starts_with("/snap/bin")
             || path.starts_with("/var/lib/snapd/snap/bin")
             || path.starts_with("/usr/lib/snapd")
-            || path.file_name().is_some_and(|name| name == "snap")
-                && path.parent().is_some_and(|dir| dir.ends_with("bin"))
+            || path == Path::new("/usr/bin/snap")
+            || path == Path::new("/bin/snap")
     };
     if is_launcher_path(executable) {
         return true;
@@ -347,8 +347,8 @@ fn is_snap_launcher(executable: &Path) -> bool {
     read.is_ok()
         && head.starts_with(b"#!")
         && head
-            .windows(b"/snap/".len())
-            .any(|window| window == b"/snap/")
+            .windows(b"/snap/bin/".len())
+            .any(|window| window == b"/snap/bin/")
 }
 
 #[cfg(test)]
@@ -455,6 +455,42 @@ mod tests {
         assert!(is_snap_launcher(&link));
         assert!(is_snap_launcher(&outer));
         assert!(!is_snap_launcher(Path::new("/snap/chromium/3000/usr/lib/chromium-browser/chrome")));
+    }
+
+    #[test]
+    fn a_wrapper_for_the_inner_snap_binary_is_capped_and_one_for_the_launcher_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let script = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let systemd_run = script("systemd-run", "#!/bin/sh\nexit 0\n");
+        let cap = MemoryCap {
+            systemd_run: systemd_run.clone(),
+            memory_max_mib: 100,
+        };
+        let inner = script(
+            "inner",
+            "#!/bin/sh\nexec /snap/chromium/3000/usr/lib/chromium-browser/chrome \"$@\"\n",
+        );
+        let (command, status) = cap.command(&inner);
+        assert_eq!(command.get_program(), systemd_run.as_os_str());
+        assert_eq!(status, CapStatus::Capped(100));
+        let launcher = script("launcher", "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n");
+        let (command, status) = cap.command(&launcher);
+        assert_eq!(command.get_program(), launcher.as_os_str());
+        assert!(matches!(status, CapStatus::Failed(_)));
+        // An unrelated executable that happens to be called bin/snap is not snapd's.
+        std::fs::create_dir(dir.join("bin")).unwrap();
+        let unrelated = script("bin/snap", "#!/bin/sh\nexec /opt/browser/chrome \"$@\"\n");
+        assert!(!is_snap_launcher(&unrelated));
+        let (command, status) = cap.command(&unrelated);
+        assert_eq!(command.get_program(), systemd_run.as_os_str());
+        assert_eq!(status, CapStatus::Capped(100));
     }
 
     #[test]
