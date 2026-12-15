@@ -6,7 +6,7 @@
 use std::fs::OpenOptions;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 
 use crate::core::Engine;
 
@@ -16,6 +16,10 @@ pub struct ChildEngine {
     pub log_path: Option<PathBuf>,
     /// Variables set for the process on top of the supervisor's own (a sidecar's descriptor).
     pub env: Vec<(String, String)>,
+    /// Pipe stdout and stderr to the caller ([`ChildEngine::take_output`]) instead of `log_path`:
+    /// a sidecar's log is written by the supervisor, rotated (src/sidecar_log.rs).
+    pub capture: bool,
+    output: Option<(ChildStdout, ChildStderr)>,
     child: Option<Child>,
     #[cfg(windows)]
     job: crate::windows_job::Job,
@@ -30,6 +34,8 @@ impl ChildEngine {
             args,
             log_path,
             env: Vec::new(),
+            capture: false,
+            output: None,
             child: None,
             #[cfg(windows)]
             job: crate::windows_job::Job::new()?,
@@ -49,7 +55,15 @@ impl ChildEngine {
         self.job.duplicate()
     }
 
+    /// The last start's stdout and stderr, when [`ChildEngine::capture`] is set.
+    pub fn take_output(&mut self) -> Option<(ChildStdout, ChildStderr)> {
+        self.output.take()
+    }
+
     fn output(&self) -> io::Result<(Stdio, Stdio)> {
+        if self.capture {
+            return Ok((Stdio::piped(), Stdio::piped()));
+        }
         match &self.log_path {
             Some(path) => {
                 let file = OpenOptions::new().create(true).append(true).open(path)?;
@@ -84,6 +98,9 @@ impl Engine for ChildEngine {
             return Err(e);
         }
         let pid = child.id();
+        if let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) {
+            self.output = Some((out, err));
+        }
         #[cfg(target_os = "macos")]
         match crate::macos_guard::spawn(pid) {
             Ok(guard) => self.guard = Some(guard),

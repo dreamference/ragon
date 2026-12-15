@@ -23,6 +23,7 @@ pub mod macos_power;
 pub mod probe;
 pub mod process;
 pub mod sidecar;
+pub mod sidecar_log;
 pub mod sidecar_run;
 #[cfg(windows)]
 pub mod windows_job;

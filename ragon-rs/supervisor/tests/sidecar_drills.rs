@@ -90,7 +90,10 @@ fn a_described_sidecar_runs_on_the_set_port_is_restarted_after_a_kill_and_obeys_
     let (state, dir) = layout("run", port, &[("standin", DESCRIPTOR.to_string())]);
     let sup = run(&state, &dir);
     let running = wait_for(&state, "standin", 30, "running");
-    assert_eq!(running, format!("Stand-in (standin): running, port {port}"));
+    // Then its memory against its share (`, 3 MiB of 256 MiB`), read every 5 s.
+    assert!(running.starts_with(&format!("Stand-in (standin): running, port {port}")), "{running}");
+    // Its output goes to <data root>/logs/standin.log through the supervisor.
+    assert!(state.parent().unwrap().join("logs").is_dir());
     let cards = std::fs::read_to_string(state.join("sidecars-state.json")).unwrap();
     assert!(cards.contains("\"id\": \"standin\"") && cards.contains(&format!("\"port\": {port}")), "{cards}");
     assert!(cards.contains("\"state\": \"running\"") && cards.contains("\"pid\": "), "{cards}");
