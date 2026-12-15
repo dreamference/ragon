@@ -6,13 +6,18 @@ use super::{
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::RequestBuilder;
+use std::borrow::Cow;
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
-    vec![Box::new(GoogleNews), Box::new(BingNews)]
+    vec![Box::new(GoogleNews::new()), Box::new(BingNews::new())]
 }
 
-pub struct GoogleNews;
-pub struct BingNews;
+pub struct GoogleNews {
+    endpoint: Cow<'static, str>,
+}
+pub struct BingNews {
+    endpoint: Cow<'static, str>,
+}
 
 #[async_trait]
 impl Engine for GoogleNews {
@@ -26,7 +31,7 @@ impl Engine for GoogleNews {
         false
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx) else {
+        let Some(req) = self.request(q, ctx) else {
             return Ok(Vec::new());
         };
         Self::parse(&send_checked(ctx, req).await?)
@@ -34,7 +39,20 @@ impl Engine for GoogleNews {
 }
 
 impl GoogleNews {
-    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://news.google.com/rss/search"),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
         let term = q.q.trim();
         let page = q.pageno.max(1);
         if term.is_empty() || page > 1 {
@@ -51,7 +69,7 @@ impl GoogleNews {
         let hl = format!("{lang}-{region}");
         let ceid = format!("{region}:{lang}");
         Some(
-            ctx.get("https://news.google.com/rss/search").query(&[
+            ctx.get(self.endpoint.as_ref()).query(&[
                 ("q", search_expr.as_str()),
                 ("hl", hl.as_str()),
                 ("gl", region.as_str()),
@@ -138,7 +156,7 @@ impl Engine for BingNews {
         false
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx) else {
+        let Some(req) = self.request(q, ctx) else {
             return Ok(Vec::new());
         };
         Self::parse(&send_checked(ctx, req).await?)
@@ -146,14 +164,27 @@ impl Engine for BingNews {
 }
 
 impl BingNews {
-    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://www.bing.com/news/search"),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
         let term = q.q.trim();
         let page = q.pageno.max(1);
         if term.is_empty() || page > 1 {
             return None;
         }
         let mut req = ctx
-            .get("https://www.bing.com/news/search")
+            .get(self.endpoint.as_ref())
             .query(&[("q", term), ("format", "rss")]);
         if let Some(lang) = language_code(&q.language) {
             req = req.query(&[("setlang", lang)]);
@@ -356,8 +387,10 @@ mod tests {
         assert!(!hits[0].content.contains("<a "));
         assert!(!hits[0].content.contains("&nbsp;"));
 
+        let engine = GoogleNews::new();
         let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
-        let req = GoogleNews::request(&query("astronomy", 1), &ctx)
+        let req = engine
+            .request(&query("astronomy", 1), &ctx)
             .unwrap()
             .build()
             .unwrap();
@@ -365,7 +398,7 @@ mod tests {
         assert!(qs.contains("when%3A7d"));
         assert!(qs.contains("hl=pt-BR"));
         assert!(qs.contains("gl=BR"));
-        assert!(GoogleNews::request(&query("astronomy", 2), &ctx).is_none());
+        assert!(engine.request(&query("astronomy", 2), &ctx).is_none());
     }
 
     #[test]
@@ -406,5 +439,73 @@ mod tests {
         let hits = GoogleNews::parse(xml.as_bytes()).expect("multibyte RSS parses without panic");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "宇宙 & 観測 & カッシーニ探査機");
+    }
+}
+
+#[allow(unexpected_cfgs)]
+#[cfg(all(test, engine_media))]
+mod integrated_rss_router_tests {
+    use super::*;
+    use crate::core::router;
+    use axum::{http::StatusCode, routing::get};
+    use serde_json::Value;
+    use std::{collections::BTreeMap, net::Ipv4Addr};
+
+    #[tokio::test]
+    async fn rss_news_adapters_serve_recorded_feeds_through_core_router() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let app = router(
+            vec![
+                Box::new(GoogleNews::with_endpoint(format!("http://{addr}/gnews"))),
+                Box::new(BingNews::with_endpoint(format!("http://{addr}/bnews"))),
+            ],
+            EngineCtx::new(BTreeMap::new()).unwrap(),
+        )
+        .unwrap()
+        .route(
+            "/gnews",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    include_str!("../../../tests/fixtures/google-news/astronomy.xml"),
+                )
+            }),
+        )
+        .route(
+            "/bnews",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    include_str!("../../../tests/fixtures/bing-news/astronomy.xml"),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let reply: Value = client
+            .get(format!("http://{addr}/search"))
+            .query(&[
+                ("q", "astronomy"),
+                ("categories", "news"),
+                ("engines", "google news,bing news"),
+                ("format", "json"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let results = reply["results"].as_array().unwrap();
+        assert_eq!(results.len(), 4);
+        assert!(results.iter().all(|r| r["publishedDate"].as_str().is_some()));
+        server.abort();
     }
 }
