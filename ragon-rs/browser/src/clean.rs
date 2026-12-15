@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -44,9 +45,12 @@ impl CleanBrowser {
             ));
         }
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
-        profile.prepare()?;
-        let mut profile_arg = OsString::from("--user-data-dir=");
-        profile_arg.push(&profile.path);
+        let profile_dir = profile.prepare()?;
+        profile.verify_path(&profile_dir)?;
+        // Chromium starts inside the directory that prepare() verified and locked, so a rename
+        // of any ancestor after this point cannot select a different profile.
+        let profile_fd = profile_dir.as_raw_fd();
+        let profile_arg = OsString::from("--user-data-dir=.");
         let mut command = Command::new(executable);
         command
             .arg(profile_arg)
@@ -70,8 +74,8 @@ impl CleanBrowser {
 
         // SAFETY: setsid is async-signal-safe. The fresh child is not a process group leader.
         unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
+            command.pre_exec(move || {
+                if libc::fchdir(profile_fd) == -1 || libc::setsid() == -1 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
@@ -83,6 +87,7 @@ impl CleanBrowser {
             pipe: Some(pipe),
             profile: Some(profile),
         };
+        drop(profile_dir);
         browser.wait_for_devtools(Instant::now() + STARTUP_TIMEOUT).map_err(|error| {
             io::Error::new(error.kind(), format!(
                 "Clean Chromium failed to start its DevTools pipe ({error}). If the browser sandbox failed to start, run `ragon-admin host setup`."
@@ -364,7 +369,20 @@ impl Profile {
         }))
     }
 
-    fn prepare(&self) -> io::Result<()> {
+    /// Fails when the profile pathname no longer names the directory held open here.
+    fn verify_path(&self, profile_dir: &File) -> io::Result<()> {
+        let held = profile_dir.metadata()?;
+        let named = fs::symlink_metadata(&self.path)?;
+        if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The browser profile was replaced after it was prepared",
+            ));
+        }
+        Ok(())
+    }
+
+    fn prepare(&self) -> io::Result<File> {
         let profile =
             owned_dir(&self.root, "profile", true, 0o077)?.expect("profile creation requested");
         let default = owned_dir(&profile, "Default", true, 0o022)?
@@ -389,7 +407,7 @@ impl Profile {
                 "Could not verify clean Chromium preferences",
             ));
         }
-        Ok(())
+        Ok(profile)
     }
 
     fn clear(&self) -> io::Result<()> {
@@ -571,7 +589,7 @@ done
         let executable = scratch.executable(&format!(
             "{BROWSER}{}",
             r#"
-[[ "$profile" = */browser/profile && "$debugging_pipe" = true && "$default_profile" = true ]]
+[[ "$profile" = . && "$(pwd -P)" = */browser/profile && "$debugging_pipe" = true && "$default_profile" = true ]]
 # Capture the file before the first DevTools request, as Chromium would read it on startup.
 cp "$profile/Default/Preferences" "$profile/launch-preferences"
 printf '%s\n' "${headless:-false}" > "$profile/headless"
@@ -757,6 +775,28 @@ exit 0
         assert_eq!(
             clear_profile(&home).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn a_profile_replaced_before_spawn_is_refused() {
+        let scratch = Scratch::new();
+        let home = scratch.0.join("home");
+        let profile = Profile::acquire(&home, true).unwrap().unwrap();
+        let held = profile.prepare().unwrap();
+        profile.verify_path(&held).unwrap();
+
+        // An ancestor is swapped for a private fixture with its own profile directory.
+        let moved = scratch.0.join("moved");
+        fs::rename(home.join("browser"), &moved).unwrap();
+        DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(home.join("browser/profile"))
+            .unwrap();
+        assert_eq!(
+            profile.verify_path(&held).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
         );
     }
 
