@@ -237,3 +237,25 @@ def test_stage_lays_out_the_forge_with_busybox_as_sh_and_awk(tmp_path):
     sums = (out / "SHA256SUMS").read_text()
     assert "forge/forgejo.exe" in sums and "ragon-forge.exe" not in sums
     assert pin_values["FORGE_COMMIT"] in (out / "forge" / "SOURCE.txt").read_text()
+
+
+ANONYMITY_DIR = "C:/ProgramData/Ragon/forge/data/ragon"
+
+
+def test_the_native_anonymity_hook_and_patterns_are_pythons():
+    from dreamference.forge.forge_anonymity import ForgeAnonymity
+
+    fixtures = CRATE / "tests" / "fixtures"
+    exempt = ["tests/test_anonymity.py", "with space.txt"]
+    renders = {
+        "hook-full.sh": ForgeAnonymity.hook_script("full", exempt, True, ANONYMITY_DIR),
+        "hook-denylist.sh": ForgeAnonymity.hook_script("denylist", exempt, False, ANONYMITY_DIR),
+        "hook-off.sh": ForgeAnonymity.hook_script("off", [], False, ANONYMITY_DIR),
+        "hook-off-roots.sh": ForgeAnonymity.hook_script("off", [], True, ANONYMITY_DIR),
+    }
+    for name, text in renders.items():
+        assert (fixtures / name).read_text() == text, (
+            f"{name}: re-render it from forge_anonymity.py"
+        )
+    generic = (CRATE / "src" / "anonymity-generic.pcre").read_text()
+    assert generic == "\n".join(ForgeAnonymity.generic_patterns()) + "\n"

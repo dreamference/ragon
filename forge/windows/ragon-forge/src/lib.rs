@@ -8,6 +8,7 @@
 //! framework runs and restarts it; the scheduled tasks ([`tasks`]) run `ragon-forge backup` and
 //! `restore --check`.
 
+pub mod anonymity;
 pub mod app_ini;
 pub mod backup;
 pub mod forgejo;
