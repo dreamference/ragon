@@ -116,7 +116,14 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                 opts.engine = it.by_ref().cloned().collect();
                 break;
             }
-            "--name" => opts.name = value("--name")?,
+            "--name" => {
+                let name = value("--name")?;
+                // It names the service, its firewall rules and their cleanup prefix.
+                if !crate::firewall::service_name_ok(&name) {
+                    return Err(format!("--name {name:?}: letters, digits, '_' and '-' only, and no '-SC-'"));
+                }
+                opts.name = name;
+            }
             "--state-dir" => opts.state_dir = PathBuf::from(value("--state-dir")?),
             "--host" => opts.host = value("--host")?,
             "--port" => opts.port = value("--port")?.parse().map_err(|_| "--port needs a number".to_string())?,
@@ -911,14 +918,26 @@ fn install(opts: &Options) -> i32 {
         // port change in the settings, `server sidecar firewall` makes them again.
         if let Some(dir) = crate::sidecar_run::sidecars_dir(opts.sidecars_dir.as_deref()) {
             let plans = crate::sidecar_run::plans(&opts.state_dir, &dir);
-            // Each sidecar's own folder, private to the service (a bridge's keys live there).
+            // Each sidecar's own folder, private to the service (a bridge's keys live there), read
+            // back after it is set. A folder that is not private stops the install: the service is
+            // removed again before it ever runs, so no sidecar writes a key into an open folder.
             match plans.as_ref().map_err(String::clone).and_then(|p| crate::sidecar_run::make_private_dirs(&opts.state_dir, p, &account)) {
                 Ok(dirs) => {
                     for d in &dirs {
-                        println!("sidecar folder: {} (SYSTEM, Administrators, {account})", d.display());
+                        println!("sidecar folder: {} (SYSTEM, Administrators, {account}; checked)", d.display());
                     }
                 }
-                Err(e) => eprintln!("server install: sidecar folders: {e}"),
+                Err(e) => {
+                    eprintln!("server install: sidecar folders: {e}; the service is removed again");
+                    if opts.advertise.is_some() {
+                        let _ = crate::firewall::remove(&opts.name);
+                    }
+                    if virtual_account {
+                        let _ = crate::counters::revoke(&opts.name);
+                    }
+                    let _ = crate::windows_service::uninstall(&opts.name);
+                    return 1;
+                }
             }
             let rules = plans.map(|p| crate::sidecar_run::firewall_rules(&p));
             match rules.and_then(|rules| crate::firewall::apply_sidecars(&opts.name, &rules).map(|()| rules)) {

@@ -80,14 +80,23 @@ pub fn sidecar_rule_prefix(service: &str) -> String {
     format!("Ragon-Node-{service}-SC-")
 }
 
-/// Removes every sidecar rule of the service. `-Name` takes no wildcard, so the rules are matched
-/// on their name; the brackets of `-like` are escaped so a service name cannot widen the match.
+/// Whether `service` can name a node's rules: letters, digits, `_` and `-`, and no `-SC-` (which
+/// would make its sidecar prefix the start of another service's).
+pub fn service_name_ok(service: &str) -> bool {
+    !service.is_empty()
+        && service.len() <= 64
+        && service.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !service.to_ascii_uppercase().contains("-SC-")
+        && !service.to_ascii_uppercase().ends_with("-SC")
+}
+
+/// Removes every sidecar rule of the service: a literal, case-insensitive prefix of the rule's
+/// name (no wildcard, so no character of the service name can widen the match).
 fn remove_sidecar_rules(service: &str) -> String {
-    let pattern = sidecar_rule_prefix(service).replace('[', "`[").replace(']', "`]") + "*";
     format!(
-        "$sc = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like {} }}); \
+        "$sc = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Name.StartsWith({}, [System.StringComparison]::OrdinalIgnoreCase) }}); \
          if ($sc.Count -gt 0) {{ $sc | Remove-NetFirewallRule }}",
-        ps(&pattern)
+        ps(&sidecar_rule_prefix(service))
     )
 }
 
@@ -165,7 +174,13 @@ mod tests {
         let s = remove_script("n");
         assert!(s.contains("'Ragon-Node-n-mDNS','Ragon-Node-n-TCP'") && !s.contains("Ragon-mDNS-"));
         assert!(s.contains("if ($found.Count -gt 0)") && s.ends_with("exit 0"));
-        assert!(s.contains("$_.Name -like 'Ragon-Node-n-SC-*'"), "{s}");
+        assert!(s.contains("$_.Name.StartsWith('Ragon-Node-n-SC-', [System.StringComparison]::OrdinalIgnoreCase)"), "{s}");
+        // A wildcard in the name stays a literal character.
+        assert!(remove_script("a*").contains("StartsWith('Ragon-Node-a*-SC-',"));
+        assert!(service_name_ok("ragon-node") && service_name_ok("Ragon_2"));
+        for bad in ["", "a*", "a[b]", "x-SC-y", "x-sc", "a'b", "a b"] {
+            assert!(!service_name_ok(bad), "{bad}");
+        }
     }
 
     #[test]
@@ -179,7 +194,7 @@ mod tests {
         assert!(!s.contains("Public") && s.ends_with("exit 0"));
         // No sidecar on the LAN: the script only removes.
         assert!(!sidecar_script("ragon-node", &[]).contains("New-NetFirewallRule"));
-        assert!(sidecar_script("a[b]", &[]).contains("'Ragon-Node-a`[b`]-SC-*'"));
+        assert!(sidecar_script("a[b]", &[]).contains("StartsWith('Ragon-Node-a[b]-SC-',"));
     }
 
     // A service installed without --advertise has no rules; its uninstall must still succeed

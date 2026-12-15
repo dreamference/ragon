@@ -660,7 +660,57 @@ pub fn load(dir: &Path, settings_path: &Path, tier: Tier, folders: &Folders) -> 
             Err(e) => loaded.refused.push(e),
         }
     }
+    fit_budget(&mut loaded, &policy, &settings, tier);
     Ok(loaded)
+}
+
+/// What the plans may hold at once: every `always` share, and the largest `on_demand` one (one
+/// runs at a time, src/fleet.rs).
+pub fn shares_at_once(plans: &[Plan]) -> u64 {
+    let always: u64 = plans.iter().filter(|p| p.enabled && p.start == StartMode::Always).map(|p| p.share_bytes).sum();
+    let on_demand = plans.iter().filter(|p| p.enabled && p.start == StartMode::OnDemand).map(|p| p.share_bytes).max().unwrap_or(0);
+    always + on_demand
+}
+
+/// Keeps the plans' effective shares (the settings' `share_mb` and sidecars the policy does not
+/// name, at its default share) inside the tier's budget: a settings share that breaks it goes back
+/// to the policy's, and if that is not enough the lowest shed rank is refused first. Each change
+/// is a line in `refused`.
+fn fit_budget(loaded: &mut Loaded, policy: &Policy, settings: &Settings, tier: Tier) {
+    let budget = policy.budget_mb(tier) << 20;
+    let over = |plans: &[Plan]| shares_at_once(plans) > budget;
+    if !over(&loaded.plans) {
+        return;
+    }
+    let mut reset = Vec::new();
+    for plan in &mut loaded.plans {
+        let rule = policy.rule(&plan.id).share_mb << 20;
+        if settings.choices.get(&plan.id).and_then(|c| c.share_mb).is_some() && plan.share_bytes != rule {
+            plan.share_bytes = rule;
+            reset.push(plan.id.clone());
+        }
+    }
+    if !reset.is_empty() {
+        loaded.refused.push(format!(
+            "{SETTINGS_FILE}: share_mb of {} not taken: the shares would exceed the {} GB tier's {} MB; the policy's shares are used",
+            reset.join(", "),
+            tier.key(),
+            budget >> 20
+        ));
+    }
+    while over(&loaded.plans) {
+        let Some(i) = loaded.plans.iter().enumerate().filter(|(_, p)| p.enabled).min_by_key(|(i, p)| (p.shed_rank, usize::MAX - i)).map(|(i, _)| i) else {
+            break;
+        };
+        let plan = loaded.plans.remove(i);
+        loaded.refused.push(format!(
+            "{}: not started: with its {} MB share the sidecars would exceed the {} GB tier's {} MB",
+            plan.id,
+            plan.share_bytes >> 20,
+            tier.key(),
+            budget >> 20
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -677,6 +727,11 @@ mod tests {
         "sidecars": {"searxng": {"share_mb": 1024, "shed_rank": 4},
                      "voice": {"share_mb": 2048, "shed_rank": 2, "start": {"64": "on_demand"}}}}"#;
 
+    /// Arguments with Windows' joining `\` read as `/`, so one expectation holds on both.
+    fn slashed(args: &[String]) -> Vec<String> {
+        args.iter().map(|a| a.replace('\\', "/")).collect()
+    }
+
     fn folders() -> Folders {
         Folders { install: PathBuf::from("/opt/ragon"), data_root: PathBuf::from("/var/ragon"), state: PathBuf::from("/var/ragon/node") }
     }
@@ -689,7 +744,7 @@ mod tests {
         let settings = Settings::parse(r#"{"searxng": {"ports": {"http": 8890}}}"#, "s").unwrap();
         let plan = d.plan(&policy, &settings, Tier::Large, &folders()).unwrap();
         assert_eq!(plan.program, PathBuf::from("/opt/ragon/ragon-search.exe"));
-        assert_eq!(plan.args, ["serve", "--listen", "0.0.0.0:8890", "--data", "/var/ragon/searxng"]);
+        assert_eq!(slashed(&plan.args), ["serve", "--listen", "0.0.0.0:8890", "--data", "/var/ragon/searxng"]);
         assert_eq!(plan.env, [("X".to_string(), "8890".to_string())]);
         assert_eq!((plan.health_port(), plan.share_bytes, plan.shed_rank), (Some(8890), 1024 << 20, 4));
         assert_eq!(plan.log_path, PathBuf::from("/var/ragon/logs/searxng.log"));
@@ -721,7 +776,7 @@ mod tests {
         assert_eq!((d.program.as_str(), d.vram_reserve_mb, d.health_timeout), ("ragon-search.exe", Some(1536), Duration::from_secs(5)));
         assert_eq!(d.health, Health::Http { port: "http".into(), path: "/healthz".into() });
         let plan = d.plan(&Policy::parse(POLICY, "p").unwrap(), &Settings::default(), Tier::Large, &folders()).unwrap();
-        assert_eq!(plan.args, ["serve", "--listen", "8888", "/var/ragon/searxng", "/var/ragon/logs", "/var/ragon/node"]);
+        assert_eq!(slashed(&plan.args), ["serve", "--listen", "8888", "/var/ragon/searxng", "/var/ragon/logs", "/var/ragon/node"]);
         let both = SEARCH.replace("\"program\": \"ragon-search.exe\"", "\"program\": \"a\", \"binary\": \"b\"");
         assert!(Descriptor::parse(&both, "x").unwrap_err().contains("not both"));
     }
@@ -780,6 +835,39 @@ mod tests {
         for id in ["search", "forge"] {
             assert_eq!(policy.rule(id).start(Tier::Small), StartMode::Always);
         }
+    }
+
+    #[test]
+    fn effective_shares_over_the_budget_fall_back_to_the_policy_then_refuse_the_lowest_rank() {
+        let dir = std::env::temp_dir().join(format!("sidecar-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(POLICY_FILE), POLICY).unwrap();
+        std::fs::write(dir.join("a-search.json"), SEARCH).unwrap();
+        // Beside the folder, not in it: every *.json in it is a descriptor.
+        let settings = std::env::temp_dir().join(format!("sidecar-budget-settings-{}.json", std::process::id()));
+        // 7000: over the 64 GB tier's 6144 alone, so the policy's 1024 is used.
+        std::fs::write(&settings, r#"{"searxng": {"share_mb": 7000}}"#).unwrap();
+        let loaded = load(&dir, &settings, Tier::Small, &folders()).unwrap();
+        assert_eq!(loaded.plans[0].share_bytes, 1024 << 20);
+        assert!(loaded.refused[0].contains("share_mb of searxng not taken"), "{:?}", loaded.refused);
+        // A raise that fits is taken.
+        std::fs::write(&settings, r#"{"searxng": {"share_mb": 2048}}"#).unwrap();
+        let loaded = load(&dir, &settings, Tier::Small, &folders()).unwrap();
+        assert_eq!((loaded.plans[0].share_bytes, loaded.refused.len()), (2048 << 20, 0));
+        // Unnamed sidecars at the default 512 MB (rank 5): the lowest rank goes first, as in a
+        // shed, so search (rank 4) is refused and the twelve fit.
+        std::fs::remove_file(&settings).unwrap();
+        for i in 0..12 {
+            let text = SEARCH.replace("searxng", &format!("x{i:02}")).replace("8888", &(9000 + i).to_string());
+            std::fs::write(dir.join(format!("b-{i:02}.json")), text).unwrap();
+        }
+        let loaded = load(&dir, &settings, Tier::Small, &folders()).unwrap();
+        assert!(shares_at_once(&loaded.plans) <= 6144 << 20);
+        assert_eq!(loaded.plans.len(), 12, "{:?}", loaded.refused);
+        assert_eq!(loaded.refused.len(), 1);
+        assert!(loaded.refused[0].starts_with("searxng: not started"), "{:?}", loaded.refused);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

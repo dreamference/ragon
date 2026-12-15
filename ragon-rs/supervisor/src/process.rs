@@ -19,6 +19,10 @@ pub struct ChildEngine {
     /// Pipe stdout and stderr to the caller ([`ChildEngine::take_output`]) instead of `log_path`:
     /// a sidecar's log is written by the supervisor, rotated (src/sidecar_log.rs).
     pub capture: bool,
+    /// End every process the program left behind when it exits or is killed (a sidecar: a launcher
+    /// whose children would keep its port and memory). Windows: its Job Object is terminated; Unix:
+    /// it leads a process group, and the group is killed.
+    pub reap_tree: bool,
     output: Option<(ChildStdout, ChildStderr)>,
     child: Option<Child>,
     #[cfg(windows)]
@@ -35,6 +39,7 @@ impl ChildEngine {
             log_path,
             env: Vec::new(),
             capture: false,
+            reap_tree: false,
             output: None,
             child: None,
             #[cfg(windows)]
@@ -89,6 +94,11 @@ impl Engine for ChildEngine {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if self.reap_tree {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut child = command.spawn()?;
         #[cfg(windows)]
@@ -118,7 +128,11 @@ impl Engine for ChildEngine {
         let Some(child) = self.child.as_mut() else { return Ok(Some(-1)) };
         match child.try_wait()? {
             Some(status) => {
+                let pid = child.id();
                 self.child = None;
+                if self.reap_tree {
+                    self.end_leftovers(pid);
+                }
                 self.reap_guard();
                 Ok(Some(status.code().unwrap_or(-1)))
             }
@@ -133,7 +147,7 @@ impl Engine for ChildEngine {
         #[cfg(target_os = "macos")]
         let killed = crate::macos_guard::kill_group(child.id()).or_else(|_| child.kill());
         #[cfg(not(any(windows, target_os = "macos")))]
-        let killed = child.kill();
+        let killed = if self.reap_tree { kill_group(child.id()).or_else(|_| child.kill()) } else { child.kill() };
         let waited = child.wait().map(|_| ());
         self.reap_guard();
         killed.or(waited)
@@ -141,6 +155,24 @@ impl Engine for ChildEngine {
 }
 
 impl ChildEngine {
+    /// After the program itself exited: ends whatever it left running ([`ChildEngine::reap_tree`]).
+    /// Errors are ignored (nothing left is the usual case).
+    fn end_leftovers(&mut self, pid: u32) {
+        #[cfg(windows)]
+        {
+            let _ = pid;
+            let _ = self.job.terminate(1);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = crate::macos_guard::kill_group(pid);
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let _ = kill_group(pid);
+        }
+    }
+
     /// macOS: waits for the exited engine's guard (it exits with the engine), so none is left behind.
     fn reap_guard(&mut self) {
         #[cfg(target_os = "macos")]
@@ -153,5 +185,63 @@ impl ChildEngine {
 impl Drop for ChildEngine {
     fn drop(&mut self) {
         let _ = self.kill();
+    }
+}
+
+/// `SIGKILL` to a process group (its leader's pid).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn kill_group(leader: u32) -> io::Result<()> {
+    unsafe extern "C" {
+        fn killpg(pgrp: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    // SAFETY: a plain system call.
+    if unsafe { killpg(leader as i32, SIGKILL) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Gone, or a zombie waiting for its new parent.
+    fn gone(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+            Err(_) => true,
+        }
+    }
+
+    fn left_behind(reap_tree: bool) -> u32 {
+        let dir = std::env::temp_dir().join(format!("reap-tree-{}-{reap_tree}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pid");
+        let _ = std::fs::remove_file(&file);
+        let script = format!("sleep 300 & echo $! > {}; exit 1", file.display());
+        let mut child = ChildEngine::new("/bin/sh".into(), vec!["-c".into(), script], None).unwrap();
+        child.reap_tree = reap_tree;
+        child.start().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "the launcher did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid: u32 = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        pid
+    }
+
+    #[test]
+    fn a_launchers_leftover_child_ends_with_it_when_the_tree_is_reaped() {
+        let pid = left_behind(true);
+        let until = Instant::now() + Duration::from_secs(3);
+        while !gone(pid) {
+            assert!(Instant::now() < until, "leftover {pid} still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Without it (the engine's way) the child is left alone; end it here.
+        let pid = left_behind(false);
+        assert!(!gone(pid));
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
     }
 }
