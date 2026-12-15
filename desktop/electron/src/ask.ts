@@ -170,22 +170,30 @@ export class MessagePrompts implements PromptSource {
 
   /** Whether `requirements.toml` leaves `in_app_local_automation` enabled (AUTOMATIONS §1.1 row 2). */
   automationsEnabled(): boolean {
-    const codexHome = this.root ? path.dirname(this.root) : "";
-    const candidates = [
-      ...(codexHome ? [path.join(codexHome, "requirements.toml")] : []),
-      ...(process.platform !== "win32" ? ["/etc/codex/requirements.toml"] : []),
-    ];
-    for (const file of candidates) {
-      try {
-        const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-        const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
-        if (features && features.in_app_local_automation === false) return false;
-      } catch {
-        // Missing or unreadable requirements file leaves the default on.
-      }
-    }
-    return true;
+    return automationsEnabledByRequirements(this.root ? path.dirname(this.root) : "");
   }
+}
+
+/**
+ * Whether the requirements files (the user's `<codexHome>/requirements.toml`, then the system's
+ * `/etc/codex/requirements.toml` off Windows) leave `in_app_local_automation` enabled. A missing or
+ * unreadable file leaves the default, on.
+ */
+export function automationsEnabledByRequirements(codexHome: string): boolean {
+  const candidates = [
+    ...(codexHome ? [path.join(codexHome, "requirements.toml")] : []),
+    ...(process.platform !== "win32" ? ["/etc/codex/requirements.toml"] : []),
+  ];
+  for (const file of candidates) {
+    try {
+      const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+      const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
+      if (features && features.in_app_local_automation === false) return false;
+    } catch {
+      // Missing or unreadable requirements file leaves the default on.
+    }
+  }
+  return true;
 }
 
 /**

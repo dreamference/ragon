@@ -121,6 +121,27 @@ describe("the extension's policy", () => {
     }
   });
 
+  it("reads the live requirements gate: automation_update is offered by default and dropped when requirements.toml turns in_app_local_automation off", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-req-"));
+    try {
+      const askRoot = path.join(home, "ask");
+      fs.mkdirSync(askRoot);
+      const start = { id: 1, method: "thread/start", params: { cwd: "/work/repo", windowTools: ["automation_update"] } };
+      const offered = (): boolean => {
+        const answer = new PolicyFilter().fromPanel(start, new EditorPrompts({ prompt: null, airgapped: false, askRoot }));
+        const params = sent(answer).params as Record<string, unknown>;
+        return JSON.stringify(params.dynamicTools ?? []).includes("automation_update");
+      };
+      expect(offered()).toBe(true);
+      fs.writeFileSync(path.join(home, "requirements.toml"), "[features]\nin_app_local_automation = false\n");
+      expect(offered()).toBe(false);
+      fs.writeFileSync(path.join(home, "requirements.toml"), "[features]\nin_app_local_automation = true\n");
+      expect(offered()).toBe(true);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("answers a refusal the way the desktop app does", () => {
     expect(FAILED).toBe(DESKTOP_FAILED);
     const answer = new PolicyFilter().fromPanel({ id: 1, method: "fs/writeFile", params: { path: "/etc/x", dataBase64: "" } }, editor(false));
