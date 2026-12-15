@@ -360,21 +360,25 @@ impl NodeHost for CommandHost<'_> {
     }
 }
 
-/// The sidecars the running tree describes (`current\bin\sidecars\<id>.json`, the node policy
-/// aside): their ids and the wait their slowest start allows. None for a tree from before the
-/// sidecars, or one whose archive brought none.
+/// The sidecars a tree describes (`bin\sidecars\<id>.json`, the node policy aside): their ids and
+/// the wait their starts allow. None for a tree from before the sidecars (no such folder); a folder
+/// that cannot be read is an error, never an empty list.
 pub fn described_sidecars(bin: &Path) -> anyhow::Result<(Vec<String>, std::time::Duration)> {
     let dir = bin.join("sidecars");
     let mut found = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".json") || name == ragon_node_package::manifest::POLICY {
-                continue;
-            }
-            let text = std::fs::read_to_string(entry.path()).with_context(|| format!("could not read {}", entry.path().display()))?;
-            found.push(ragon_node_package::manifest::DescriptorRef::parse(&text, &name).map_err(anyhow::Error::msg)?);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("could not read the sidecar descriptors in {}", dir.display())),
+    };
+    for entry in entries.into_iter().flatten() {
+        let entry = entry.with_context(|| format!("could not read the sidecar descriptors in {}", dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".json") || name == ragon_node_package::manifest::POLICY {
+            continue;
         }
+        let text = std::fs::read_to_string(entry.path()).with_context(|| format!("could not read {}", entry.path().display()))?;
+        found.push(ragon_node_package::manifest::DescriptorRef::parse(&text, &name).map_err(anyhow::Error::msg)?);
     }
     found.sort_by(|a, b| a.id.cmp(&b.id));
     let limit = ragon_node_package::health::limit_for(&found);
@@ -433,6 +437,30 @@ pub fn sidecar_asset(tag: &str) -> String {
     ragon_node_package::manifest::archive_name(tag, "windows-x86_64")
 }
 
+/// Whether the update to `tag` takes the release's sidecar archive, decided before anything is
+/// downloaded or stopped: an archive the signed sums list must be in the release, an archive in the
+/// release must be in the sums, and a release with neither may not replace a tree that runs
+/// sidecars (the update would drop them with nothing left to prove healthy).
+pub fn sidecar_plan(install: &NodeInstall, tag: &str, carried: bool, listed: bool) -> anyhow::Result<bool> {
+    let asset = sidecar_asset(tag);
+    match (carried, listed) {
+        (true, true) => Ok(true),
+        (false, true) => bail!("SHA256SUMS lists {asset}, but release {tag} does not carry it; the node was not updated"),
+        (true, false) => bail!("SHA256SUMS has no checksum for {asset}; the node was not updated"),
+        (false, false) => {
+            let (running, _) = described_sidecars(&install.current().join("bin"))?;
+            if !running.is_empty() {
+                bail!(
+                    "release {tag} carries no sidecar archive ({asset}), and this node runs sidecars ({}): the update \
+                     would remove them, so the node was not updated",
+                    running.join(", ")
+                );
+            }
+            Ok(false)
+        }
+    }
+}
+
 /// Checks the sidecar archive (its bytes at `zip`) against the signed sums and unpacks it: programs
 /// and descriptors into `staging\bin`, new or changed models into the store's `.incoming`. On an
 /// error nothing but the staging tree has changed.
@@ -482,16 +510,19 @@ where
     if !assets.contains_key(asset.as_str()) {
         bail!("release {tag} carries no {asset}; the node was not updated");
     }
-    let expected = crate::update::parse_sums(&String::from_utf8_lossy(all_sums))
+    let mut sums = crate::update::parse_sums(&String::from_utf8_lossy(all_sums));
+    let sidecars = sidecar_asset(tag);
+    let with_sidecars = sidecar_plan(install, tag, assets.contains_key(sidecars.as_str()), sums.contains_key(&sidecars))?;
+    let expected = sums
         .remove(&asset)
         .with_context(|| format!("SHA256SUMS has no checksum for {asset}; the node was not updated"))?;
     let zip_bytes = download(asset.clone()).await?;
     if crate::update::hex_sha256(&zip_bytes) != expected {
         bail!("{asset} does not match its checksum in SHA256SUMS; the node was not updated");
     }
-    // A release from before the sidecars carries no archive: the node is updated without them.
-    let sidecars = sidecar_asset(tag);
-    let sidecar_bytes = match assets.contains_key(sidecars.as_str()) {
+    // A release from before the sidecars carries no archive: a node without sidecars is updated
+    // without them (sidecar_plan refused the rest).
+    let sidecar_bytes = match with_sidecars {
         true => Some(download(sidecars.clone()).await?),
         false => None,
     };
@@ -930,5 +961,93 @@ mod tests {
         assert!(!entries_safe("kernels\\..\\..\\evil.txt\n"));
         assert!(!entries_safe("/etc/passwd\n"));
         assert!(!entries_safe("C:/Windows/x.dll\n"));
+    }
+
+    /// Runs `update` itself, with a scripted download that records what it was asked for.
+    fn run_update(install: &NodeInstall, carried: &[&str], sums: &str) -> (anyhow::Result<()>, Vec<String>) {
+        let asked = RefCell::new(Vec::new());
+        let assets: std::collections::HashMap<&str, &str> = carried.iter().map(|name| (*name, "https://example.invalid/a")).collect();
+        let download = |name: String| {
+            asked.borrow_mut().push(name);
+            async { anyhow::Ok(b"zip bytes".to_vec()) }
+        };
+        let binaries = vec![("ragon.exe".to_string(), b"new".to_vec())];
+        let result = futures::executor::block_on(update(install, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries));
+        (result, asked.into_inner())
+    }
+
+    /// A node as `update` finds it: the running tree, no staging tree.
+    fn running_node(name: &str) -> NodeInstall {
+        let install = node(name);
+        std::fs::remove_dir_all(install.staging()).unwrap();
+        install
+    }
+
+    fn unchanged(install: &NodeInstall) {
+        assert!(!install.staging().exists(), "nothing was staged");
+        assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
+    }
+
+    const BOTH_LISTED: &str = "aa  ragon-engine-0.9.11-windows-gfx1151.zip\nbb  ragon-sidecars-0.9.11-windows-x86_64.zip\n";
+    const ENGINE_LISTED: &str = "aa  ragon-engine-0.9.11-windows-gfx1151.zip\n";
+
+    #[test]
+    fn a_sidecar_archive_the_signed_sums_list_but_the_release_lacks_stops_the_update_before_anything() {
+        let install = running_node("listed-missing");
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11")], BOTH_LISTED);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("SHA256SUMS lists ragon-sidecars-0.9.11-windows-x86_64.zip, but release v0.9.11 does not carry it"), "{error}");
+        assert!(asked.is_empty(), "nothing was downloaded: {asked:?}");
+        unchanged(&install);
+    }
+
+    #[test]
+    fn a_sidecar_archive_missing_from_the_signed_sums_stops_the_update_before_anything() {
+        let install = running_node("unlisted");
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11"), &sidecar_asset("v0.9.11")], ENGINE_LISTED);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("SHA256SUMS has no checksum for ragon-sidecars-0.9.11-windows-x86_64.zip"), "{error}");
+        assert!(asked.is_empty(), "{asked:?}");
+        unchanged(&install);
+    }
+
+    #[test]
+    fn a_release_without_sidecars_does_not_replace_a_node_that_runs_them() {
+        let install = running_node("drop-sidecars");
+        let described = install.current().join("bin/sidecars");
+        std::fs::create_dir_all(&described).unwrap();
+        std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        std::fs::write(described.join("policy.json"), "{}").unwrap();
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11")], ENGINE_LISTED);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("this node runs sidecars (voice)") && error.contains("the node was not updated"), "{error}");
+        assert!(asked.is_empty(), "{asked:?}");
+        unchanged(&install);
+    }
+
+    #[test]
+    fn a_release_without_sidecars_still_updates_a_node_without_them() {
+        // It goes on to the engine zip (which fails its checksum here, before anything is staged).
+        let install = running_node("legacy");
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11")], ENGINE_LISTED);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("does not match its checksum in SHA256SUMS"), "{error}");
+        assert_eq!(asked, vec![engine_asset("v0.9.11")]);
+        unchanged(&install);
+    }
+
+    #[test]
+    fn an_unreadable_descriptor_folder_is_an_error_not_a_node_without_sidecars() {
+        let install = running_node("unreadable");
+        // A file where the folder should be: reading it fails, and must not read as "no sidecars".
+        std::fs::write(install.current().join("bin/sidecars"), "not a folder").unwrap();
+        assert!(described_sidecars(&install.current().join("bin")).is_err());
+        let (result, asked) = run_update(&install, &[&engine_asset("v0.9.11")], ENGINE_LISTED);
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("could not read the sidecar descriptors"), "{error}");
+        assert!(asked.is_empty(), "{asked:?}");
+        unchanged(&install);
+        let empty = running_node("no-sidecar-folder");
+        assert!(described_sidecars(&empty.current().join("bin")).unwrap().0.is_empty());
     }
 }
