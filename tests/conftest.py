@@ -1051,14 +1051,13 @@ _DOCKER_STUB_MODULES = {
 
 @pytest.fixture(autouse=True)
 def _docker_stand_in_where_docker_is_absent(request, monkeypatch):
-    """Builds Docker launch commands on a host without docker (a Mac, a Linux box without it).
+    """Builds Docker launch commands on a host that is not Linux (a Mac has no docker).
 
-    The tests assert the command a node would run, never that a daemon answers. A host that has
-    docker keeps the real check; a test that wants "no docker" sets its own answer.
+    The tests assert the command a node would run, never that a daemon answers. Linux hosts keep
+    the real check whether or not docker is installed (it is itself under test); a test that
+    wants "no docker" sets its own answer.
     """
     if request.module.__name__.split(".")[-1] not in _DOCKER_STUB_MODULES:
         return
-    import shutil
-
-    if shutil.which("docker") is None:
+    if sys.platform != "linux":
         monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
