@@ -212,10 +212,53 @@ mod tests {
     use super::*;
     use std::{collections::BTreeMap, time::Duration};
 
-    const FIXTURE: &[u8] =
-        include_bytes!("../../../tests/fixtures/semantic-scholar/response.json");
     const REFUSED_429: &[u8] =
         include_bytes!("../../../tests/fixtures/semantic-scholar/refused_429.json");
+
+    // Official Semantic Scholar Academic Graph OpenAPI `/paper/search` response shape
+    // (`PaperRelevanceSearchBatch` / `BasePaper`), kept inline so `tests/fixtures/`
+    // holds only authentic wire-recorded provider responses.
+    const OPENAPI_DOC_SAMPLE: &[u8] = br#"{
+      "total": 1420,
+      "offset": 0,
+      "next": 2,
+      "data": [
+        {
+          "paperId": "5c5751d45e298cea054f32b392c12c61027d2fe7",
+          "url": "https://www.semanticscholar.org/paper/5c5751d45e298cea054f32b392c12c61027d2fe7",
+          "title": "Surface codes: Towards practical large-scale quantum computation",
+          "abstract": "Surface code quantum error correction achieves high fault-tolerance thresholds using nearest-neighbor two-qubit interactions on a two-dimensional lattice.",
+          "venue": "Physical Review A",
+          "year": 2012,
+          "publicationDate": "2012-09-18",
+          "authors": [
+            {"authorId": "1000001", "name": "Author 1A"},
+            {"authorId": "1000002", "name": "Author 1B"}
+          ],
+          "externalIds": {
+            "DOI": "10.1103/PhysRevA.86.032324",
+            "ArXiv": "1208.0928",
+            "CorpusId": 119268437
+          }
+        },
+        {
+          "paperId": "8f2a9c4b1d3e7f6051a2b3c4d5e6f708192a3b4c",
+          "url": "https://www.semanticscholar.org/paper/8f2a9c4b1d3e7f6051a2b3c4d5e6f708192a3b4c",
+          "title": "Suppressing quantum errors by scaling a surface code logical qubit",
+          "abstract": null,
+          "venue": "Nature",
+          "year": 2023,
+          "publicationDate": "2023-02-22",
+          "authors": [
+            {"authorId": "1000003", "name": "Quantum AI Collaboration"}
+          ],
+          "externalIds": {
+            "DOI": "10.1038/s41586-022-05434-1",
+            "PubMed": "36813892"
+          }
+        }
+      ]
+    }"#;
 
     #[test]
     fn metadata_matches_science_contract() {
@@ -227,7 +270,7 @@ mod tests {
 
     #[test]
     fn parses_paper_batch_and_venue_fallback() {
-        let results = parse_response(FIXTURE).expect("valid Semantic Scholar fixture");
+        let results = parse_response(OPENAPI_DOC_SAMPLE).expect("valid Semantic Scholar batch");
         assert_eq!(results.len(), 2);
 
         let first = &results[0];
