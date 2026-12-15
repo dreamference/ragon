@@ -7,18 +7,19 @@ use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::process::Child;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectAssociateCompletionPortInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectAssociateCompletionPortInformation, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject,
 };
-use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
 /// `CREATE_SUSPENDED | CREATE_NO_WINDOW`, the creation flags of the engine.
 pub const ENGINE_CREATION_FLAGS: u32 =
@@ -182,6 +183,51 @@ impl Job {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// A second handle to the same job, for the memory watchdog's thread (src/host_watch.rs). The
+    /// job dies when the last handle closes, and both are the supervisor's.
+    pub fn duplicate(&self) -> io::Result<Job> {
+        let mut copy: HANDLE = 0;
+        // SAFETY: valid job handle; the copy is owned by the returned Job and closed on drop.
+        let ok = unsafe {
+            let me = GetCurrentProcess();
+            DuplicateHandle(me, self.0, me, &mut copy, 0, 0, DUPLICATE_SAME_ACCESS)
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Job(copy))
+    }
+
+    /// How many processes run in the job.
+    pub fn active_processes(&self) -> io::Result<u32> {
+        // SAFETY: valid job handle and a buffer of the size passed.
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0,
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut _ as *mut _,
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.ActiveProcesses)
+    }
+}
+
+impl crate::host_watch::Kill for Job {
+    /// An unreadable job counts as running: the watchdog may then kill an empty job, which is harmless.
+    fn active(&self) -> bool {
+        self.active_processes().map_or(true, |n| n > 0)
+    }
+
+    fn kill(&self, exit_code: u32) -> io::Result<()> {
+        self.terminate(exit_code)
     }
 }
 

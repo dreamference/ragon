@@ -366,6 +366,29 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
             return 1;
         }
     };
+    // Windows: the memory watchdog kills the engine's job when memory runs short (src/host_watch.rs).
+    // It runs as long as this loop; without it the engine does not start.
+    #[cfg(windows)]
+    let _watchdog = match engine.watchdog_target().and_then(|job| {
+        crate::host_watch::Watchdog::spawn(
+            job,
+            Box::new(crate::host_watch::available_memory),
+            crate::host_watch::Thresholds::default(),
+            crate::host_watch::SAMPLE,
+            Box::new(|line| eprintln!("server run: {line}")),
+        )
+    }) {
+        Ok(watchdog) => watchdog,
+        Err(e) => {
+            eprintln!("server run: memory watchdog: {e}; the engine is not started without it");
+            return 1;
+        }
+    };
+    let engine = crate::host_watch::Guarded::new(
+        engine,
+        crate::host_watch::Thresholds::default(),
+        Box::new(crate::host_watch::available_memory),
+    );
     let probe = HttpProbe::models(&opts.host, opts.port);
     let url = probe.url();
     let mut policy = Policy::default();
