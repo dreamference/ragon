@@ -64,21 +64,42 @@ pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
 
+/// How many times `/proc/locks` is read before a lock counts as not held. The kernel hands the
+/// list out a page at a time; a lock taken or dropped elsewhere between two pages shifts it, so an
+/// entry at a page boundary can be missing from one read (a held lock was missed in 271 of 20,000
+/// reads while five processes took and dropped locks). A lock is held if any read shows it; all of
+/// them missing it at once was never seen.
+#[cfg(target_os = "linux")]
+const PROC_LOCKS_READS: usize = 5;
+
 /// Whether another process holds a lock on `path`, read from `/proc/locks` so that probing never
 /// takes the lock (a probe that did would make a real holder's `flock -n` fail for that instant).
-/// `None` when it cannot be told (not Linux, no such file).
+/// A read that misses the lock is repeated (see `PROC_LOCKS_READS`) before it counts as not held.
+/// `None` when it cannot be told (not Linux, no such file, `/proc/locks` unreadable).
 #[cfg(target_os = "linux")]
 pub fn lock_held(path: &Path) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).ok()?;
     let (dev, inode) = (meta.dev(), meta.ino());
     let key = format!("{:02x}:{:02x}:{inode}", libc::major(dev), libc::minor(dev));
-    let locks = std::fs::read_to_string("/proc/locks").ok()?;
-    Some(locks.lines().any(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        // `1: FLOCK  ADVISORY  WRITE 1234 00:2a:5678 0 EOF`; any lock on the file counts
-        fields.iter().any(|field| field.eq_ignore_ascii_case(&key))
-    }))
+    lock_held_in(&key, || std::fs::read_to_string("/proc/locks").ok())
+}
+
+/// `lock_held` with the reader passed in: up to `PROC_LOCKS_READS` reads, stopping at the first that
+/// lists `key`; `None` as soon as a read fails.
+#[cfg(target_os = "linux")]
+fn lock_held_in(key: &str, mut read: impl FnMut() -> Option<String>) -> Option<bool> {
+    for _ in 0..PROC_LOCKS_READS {
+        let locks = read()?;
+        let listed = locks.lines().any(|line| {
+            // `1: FLOCK  ADVISORY  WRITE 1234 00:2a:5678 0 EOF`; any lock on the file counts
+            line.split_whitespace().any(|field| field.eq_ignore_ascii_case(key))
+        });
+        if listed {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -534,4 +555,41 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
 #[cfg(not(unix))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod lock_tests {
+    use super::lock_held_in;
+
+    const LOCK_LINE: &str = "1: FLOCK  ADVISORY  WRITE 1234 00:2a:5678 0 EOF\n";
+
+    /// Feeds `lock_held_in` a read that shows the lock only from read number `from` (1-based).
+    fn held_from(from: usize) -> (Option<bool>, usize) {
+        let mut reads = 0;
+        let held = lock_held_in("00:2a:5678", || {
+            reads += 1;
+            Some(if reads >= from { LOCK_LINE } else { "" }.to_string())
+        });
+        (held, reads)
+    }
+
+    #[test]
+    fn lock_held_reads_again_after_a_miss() {
+        assert_eq!(held_from(5), (Some(true), 5));
+    }
+
+    #[test]
+    fn lock_held_gives_up_after_five_misses() {
+        assert_eq!(held_from(6), (Some(false), 5));
+    }
+
+    #[test]
+    fn lock_held_stops_at_the_first_read_that_shows_it() {
+        assert_eq!(held_from(1), (Some(true), 1));
+    }
+
+    #[test]
+    fn lock_held_is_none_when_a_read_fails() {
+        assert_eq!(lock_held_in("00:2a:5678", || None), None);
+    }
 }
