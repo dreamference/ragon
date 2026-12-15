@@ -71,6 +71,10 @@ jobs:
           for formula in cmake pkg-config nlohmann-json pcre2 icu4c; do
             brew list --formula "$formula" > /dev/null 2>&1 || brew install --quiet "$formula"
           done
+      # The Metal build links XGrammar (structured output, the engine's cmake/grammar.cmake): the
+      # engine's own script builds its pinned release under ~/ragon-deps/xgrammar, where CMake looks.
+      - name: XGrammar
+        run: JOBS="$(sysctl -n hw.ncpu)" engine-src/scripts/build_xgrammar.sh
       # Signed or not (scripts/macos/signing_gate.sh): signing asked for and all six Apple secrets
       # set. Before the build, so the tarball's files are signed as they are packed.
       - name: Apple signing
