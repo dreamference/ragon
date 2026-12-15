@@ -89,6 +89,7 @@ pub mod host_safety_macos;
 pub mod node_advertise_macos;
 pub mod node_advertise_windows;
 pub mod node_command;
+mod node_model_transfer;
 pub mod node_pairing;
 pub mod notice;
 pub mod plugins;
