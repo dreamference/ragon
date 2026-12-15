@@ -7,6 +7,7 @@ Below: no real `docker` command that changes something, no sudo and no systemd u
 """
 
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -1030,12 +1031,84 @@ LINUX_ONLY_TESTS = {
 
 def pytest_collection_modifyitems(config, items):
     """Skips the Linux-only tests (LINUX_ONLY_TESTS) when the suite runs on another platform."""
+    _skip_windows_posix_tests(items)
     if sys.platform == "linux":
         return
     for item in items:
         entry = LINUX_ONLY_TESTS.get(item.path.name)
         if entry and item.originalname in entry[1]:
             item.add_marker(pytest.mark.skip(reason=f"Linux only: {entry[0]}"))
+
+
+# --- Windows (rel11-d-windows-tests): what a native Windows node cannot do in a test ---
+# Windows is "not linux", so everything in LINUX_ONLY_TESTS is skipped there too. On top of it:
+# (1) a test module that imports a POSIX-only module (fcntl, pwd, ...) directly or through the
+#     package it tests fails at collection on Windows; the report is turned into a skip that
+#     names the module, so the rest of the suite still runs;
+# (2) a test function whose own source calls a POSIX-only API is skipped with the group's reason.
+# A test that fails on Windows for any other reason is NOT listed: it stays red and goes on the
+# box list (scratch/reports/rel11-win3-proofs.md). RAGON_TEST_SIMULATE_WINDOWS=1 applies (1) on
+# Linux with those modules blocked, which is how the collection fix was proved without a box.
+_POSIX_ONLY_MODULES = ("fcntl", "pwd", "grp", "termios", "resource", "pty", "tty", "syslog")
+_WINDOWS_ONLY_TEST_GROUPS = (
+    (
+        "user and group ids (os.getuid/chown/pwd/grp) do not exist on Windows",
+        re.compile(r"os\.(getuid|geteuid|getgid|getegid|setuid|chown|lchown)\b|\bpwd\.|\bgrp\."),
+    ),
+    (
+        "process groups, fork, fifos, ptys (os.fork/killpg/setsid/mkfifo/pty/fcntl) do not exist on Windows",
+        re.compile(
+            r"os\.(fork|killpg|setsid|getpgid|getpgrp|setpgid|mkfifo|openpty|forkpty)\b"
+            r"|\bpty\.|\btermios\b|\bresource\.|\bfcntl\."
+        ),
+    ),
+    (
+        "POSIX signals (SIGKILL/SIGHUP/SIGUSR1/SIGALRM...) do not exist on Windows",
+        re.compile(r"signal\.(SIGKILL|SIGHUP|SIGUSR1|SIGUSR2|SIGALRM|SIGSTOP|SIGCONT|SIGPIPE|SIGQUIT|alarm|setitimer)\b"),
+    ),
+)
+
+
+def _windows_like() -> bool:
+    return sys.platform == "win32" or os.environ.get("RAGON_TEST_SIMULATE_WINDOWS") == "1"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    outcome = yield
+    report = outcome.get_result()
+    if not report.failed or not isinstance(collector, pytest.Module) or not _windows_like():
+        return
+    text = str(report.longrepr)
+    for name in _POSIX_ONLY_MODULES:
+        if re.search(rf"No module named '{name}'|import of {name} halted", text):
+            report.outcome = "skipped"
+            report.longrepr = (
+                str(collector.path),
+                0,
+                f"Skipped: Windows: the module (or what it imports) needs POSIX-only {name}",
+            )
+            return
+
+
+def _skip_windows_posix_tests(items):
+    """Skips the tests whose own source calls a POSIX-only API (Windows only)."""
+    import inspect
+
+    if sys.platform != "win32":
+        return
+    for item in items:
+        func = getattr(item, "function", None)
+        if func is None:
+            continue
+        try:
+            source = inspect.getsource(func)
+        except (OSError, TypeError):
+            continue
+        for reason, pattern in _WINDOWS_ONLY_TEST_GROUPS:
+            if pattern.search(source):
+                item.add_marker(pytest.mark.skip(reason=f"Windows: {reason}"))
+                break
 
 
 _DOCKER_STUB_MODULES = {
