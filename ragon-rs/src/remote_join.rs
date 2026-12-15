@@ -1680,6 +1680,20 @@ mod tests {
     }
 
     #[test]
+    fn a_client_without_wintun_beside_it_gets_one() {
+        let dir = std::env::temp_dir().join(format!("ragon-wintun-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let client = dir.join("netbird.exe");
+        std::fs::write(&client, b"MZ").unwrap();
+        // Off Windows no System32 holds one, so only the client's own folder counts.
+        #[cfg(not(windows))]
+        assert!(lacks_wintun(&client));
+        std::fs::write(dir.join("wintun.dll"), b"MZ").unwrap();
+        assert!(!lacks_wintun(&client));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn wintun_goes_beside_the_client_it_serves() {
         let command = wintun_command(Path::new("/tmp/r/wintun.dll"), "/opt/NetBird/netbird.exe");
         assert_eq!(command, ["cmd", "/C", "copy", "/Y", "/tmp/r/wintun.dll", "/opt/NetBird/wintun.dll"]);
