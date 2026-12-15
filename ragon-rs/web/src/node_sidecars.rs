@@ -3,7 +3,7 @@
 //!
 //! On a Linux node `ragon web` reaches its sidecars on fixed loopback ports (sidecars.rs, forge.rs).
 //! On a node whose supervisor holds them, the supervisor passes `RAGON_NODE_DIR` to every sidecar
-//! and writes `<node dir>\state\sidecars.json` (id, port, state, pid); this server reads that file
+//! and writes `<node dir>\node\sidecars-state.json` (I2: id, state, port, ports, ...); this server reads that file
 //! and nothing else, so a port changed in the settings is followed, and it serves the same routes as
 //! on Linux: `/api/transcribe` to `voice`, `/forge/` to `forge`, image files from `image-search`'s
 //! store. A sidecar that starts on demand (voice and images on a 64 GB node) is started with
@@ -17,8 +17,8 @@ use serde_json::Value;
 
 /// The variable the supervisor sets for its sidecars: the node's state root (`%ProgramData%\Ragon`).
 pub const NODE_DIR_VAR: &str = "RAGON_NODE_DIR";
-/// The supervisor's state file, under the node dir.
-pub const STATE_FILE: &str = "state/sidecars.json";
+/// The supervisor's state file, under the node dir (I2: its state folder `node`).
+pub const STATE_FILE: &str = "node/sidecars-state.json";
 /// How long an on-demand sidecar may take to answer after its start request.
 pub const START_WAIT: Duration = Duration::from_secs(90);
 
@@ -43,7 +43,9 @@ pub fn read(node_dir: &Path) -> Vec<Sidecar> {
     };
     let entry = |id: Option<&str>, item: &Value| -> Option<Sidecar> {
         let id = id.or_else(|| item.get("id").and_then(Value::as_str))?.trim().to_string();
-        let port = u16::try_from(item.get("port").and_then(Value::as_u64)?).ok().filter(|port| *port != 0)?;
+        // I2: `ports` by name, `port` the first; the HTTP port is the one this server proxies to.
+        let port = item.pointer("/ports/http").and_then(Value::as_u64).or_else(|| item.get("port").and_then(Value::as_u64))?;
+        let port = u16::try_from(port).ok().filter(|port| *port != 0)?;
         let state = item.get("state").and_then(Value::as_str).unwrap_or("").to_string();
         (!id.is_empty()).then_some(Sidecar { id, port, state })
     };
@@ -118,7 +120,7 @@ mod tests {
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-node-sidecars-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("state")).unwrap();
+        std::fs::create_dir_all(dir.join("node")).unwrap();
         dir
     }
 
@@ -133,6 +135,9 @@ mod tests {
         assert_eq!(read(&dir), [Sidecar { id: "forge".into(), port: 3200, state: "stopped".into() }]);
         std::fs::write(&file, r#"{"voice":{"port":8101,"state":"healthy"}}"#).unwrap();
         assert_eq!(read(&dir), [Sidecar { id: "voice".into(), port: 8101, state: "healthy".into() }]);
+        // The supervisor's own card (rel11/w-shared fleet.rs): the named HTTP port wins.
+        std::fs::write(&file, r#"[{"id":"forge","label":"Forge","state":"running","running":true,"enabled":true,"pid":9,"port":2222,"ports":{"ssh":2222,"http":3000},"bind":"lan","memoryBytes":null,"reason":null,"line":"Forge (forge): running"}]"#).unwrap();
+        assert_eq!(read(&dir), [Sidecar { id: "forge".into(), port: 3000, state: "running".into() }]);
         std::fs::write(&file, r#"{"voice":{"port":70000}}"#).unwrap();
         assert_eq!(read(&dir), Vec::new(), "no port of 16 bits");
         std::fs::write(&file, "{half").unwrap();
@@ -181,8 +186,9 @@ mod tests {
             let addr = listener.local_addr().unwrap().to_string();
             assert!(start_and_wait(&fake, "voice", &addr, Duration::from_secs(5)).await);
             drop(listener);
-            // Accepted but nothing listens within the wait: no start.
-            assert!(!start_and_wait(&fake, "voice", &addr, Duration::from_millis(700)).await);
+            // Accepted but nothing listens within the wait (the discard port, which no test
+            // binds, rather than a freed ephemeral port another test may take): no start.
+            assert!(!start_and_wait(&fake, "voice", "127.0.0.1:9", Duration::from_millis(700)).await);
         }
     }
 }
