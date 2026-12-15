@@ -11,7 +11,7 @@
   "benchmarks.row.linux_amd": "Linux for AMD Ryzen AI Max (Strix Halo) · New wey dey 0.9.10",
   "benchmarks.linux_amd.speed_note": "New for 0.9.10: 45.8 tok/s decode, 450 tok/s 32K prompt read, 1.95 s warm load and 24.1 GiB idle memory at 32K for 128 GB Ubuntu 24.04 (dem measure am 6 December 2026).",
   "benchmarks.linux_amd.tasks_note": "Coding-task run dem and di full live node check dey inside final testing.",
-  "benchmarks.row.windows": "Windows 11 for AMD Ryzen AI Max (Strix Halo) · engine New for 0.9.10, node for 0.9.10.1",
+  "benchmarks.row.windows": "Windows 11 for AMD Ryzen AI Max (Strix Halo) · engine New for 0.9.10, node dey come for 0.9.10.1",
   "benchmarks.windows.speed_note": "New for 0.9.10: 41.9 tok/s one-stream decode (37.9 tok/s 400-token write, 58.4 tok/s across 2 stream), 507 tok/s 32K read, 5.63 s warm load and 24.74 GiB idle memory at 32K for 128 GB (dem measure am 6 December 2026).",
   "benchmarks.windows.tasks_note": "1.6 reach 2.0 times di read and write speed of general local runner for di same machine; overnight soak and memory re-check dey final testing.",
   "benchmarks.row.mac": "Apple silicon Mac (M5 Max and M5 Pro) · New wey dey 0.9.10",

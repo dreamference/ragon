@@ -23,7 +23,7 @@
   "top.d_node": "Run di model for DGX Spark, abi (New for 0.9.10) for Apple silicon Mac abi Linux wey get AMD Ryzen AI Max.",
   "top.d_linux": "Connect from any Linux PC, abi run Linux AMD Ryzen AI Max node wey dey (New for 0.9.10).",
   "top.d_mac": "Client and desktop app for macOS, abi Apple silicon node wey get full support (New for 0.9.10).",
-  "top.d_windows": "Client and desktop app for Windows 11; AMD Ryzen AI Max node go come for 0.9.10.1.",
+  "top.d_windows": "Client and desktop app for Windows 11; AMD Ryzen AI Max node dey come for 0.9.10.1.",
   "top.d_phone_platform": "Chat with your node from messenger app.",
   "top.d_install": "One command for each platform, inside di install section.",
   "top.d_docs": "Guides to install, use and run Ragon.",
