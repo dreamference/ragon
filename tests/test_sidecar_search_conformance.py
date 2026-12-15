@@ -519,3 +519,37 @@ def test_state_written_by_an_older_head_is_read_and_its_timestamp_kept(monkeypat
             same_run.before(SEARCH["cases"][1])
     else:
         same_run.before(SEARCH["cases"][1])
+
+
+def test_an_unexpected_403_over_the_real_request_path_stops_the_run(monkeypatch, tmp_path):
+    """The same through `request_full` (a faked connection), not a patched transport."""
+    sent = []
+
+    class Response:
+        status = 403
+
+        def getheaders(self):
+            return [("Content-Type", "application/json")]
+
+        def read(self, n):
+            return b'{"error": "Access denied"}'
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def request(self, *a, **k):
+            sent.append(1)
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sc, "HTTPConnection", Client)
+    pacer, case = _live(monkeypatch, tmp_path), SEARCH["cases"][1]
+    assert sc.paced_request(pacer, "http://127.0.0.1:1", case)[0] == 403
+    with pytest.raises(sc.LiveStoppedError, match="403"):
+        sc.paced_request(pacer, "http://127.0.0.1:1", case)
+    assert sent == [1]
