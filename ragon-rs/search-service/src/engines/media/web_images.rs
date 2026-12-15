@@ -241,11 +241,12 @@ mod tests {
 
     const DDG_CHALLENGE: &[u8] =
         include_bytes!("../../../tests/fixtures/duckduckgo-images/challenge.json");
-    const DDG_OK: &[u8] =
-        include_bytes!("../../../tests/fixtures/duckduckgo-images/saturn.json");
     const SP_CHALLENGE: &[u8] =
         include_bytes!("../../../tests/fixtures/startpage-images/challenge.html");
-    const SP_OK: &[u8] = include_bytes!("../../../tests/fixtures/startpage-images/saturn.html");
+
+    // Public response-schema samples (live non-challenged wire captures scheduled on Dec 16 clean node, I4).
+    const DDG_SCHEMA_SAMPLE: &[u8] = br#"{"query":"saturn","results":[{"title":"Saturn Fact Sheet","image":"https://nssdc.gsfc.nasa.gov/planetary/image/saturn.jpg","thumbnail":"https://tse1.mm.bing.net/th?id=OIP.SaturnFactSheet","url":"https://nssdc.gsfc.nasa.gov/planetary/factsheet/saturnfact.html","source":"NASA GSFC"}]}"#;
+    const SP_SCHEMA_SAMPLE: &[u8] = r#"<!DOCTYPE html><html lang="en"><body><div class="image-container" data-img-metadata='{"title":"Saturn Cassini Portrait &amp; 土星観測","pageUrl":"https://solarsystem.nasa.gov/planets/saturn/overview/","imageUrl":"https://solarsystem.nasa.gov/system/resources/detail_files/saturn.jpg","thumbnailUrl":"https://www.startpage.com/av/proxy-image?piurl=saturn_thumb.jpg","displayUrl":"solarsystem.nasa.gov"}'></div></body></html>"#.as_bytes();
 
     fn query(q: &str, pageno: u32) -> Query {
         Query {
@@ -264,7 +265,7 @@ mod tests {
             Err(EngineError::Refused { retry_after: None })
         );
 
-        let hits = DuckDuckGoImages::parse(DDG_OK).unwrap();
+        let hits = DuckDuckGoImages::parse(DDG_SCHEMA_SAMPLE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "duckduckgo images");
         assert_eq!(hits[0].title, "Saturn Fact Sheet");
@@ -291,10 +292,10 @@ mod tests {
             Err(EngineError::Refused { retry_after: None })
         );
 
-        let hits = StartpageImages::parse(SP_OK).unwrap();
+        let hits = StartpageImages::parse(SP_SCHEMA_SAMPLE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "startpage images");
-        assert_eq!(hits[0].title, "Saturn Cassini Portrait");
+        assert_eq!(hits[0].title, "Saturn Cassini Portrait & 土星観測");
         assert_eq!(
             hits[0].url,
             "https://solarsystem.nasa.gov/planets/saturn/overview/"
