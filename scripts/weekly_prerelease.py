@@ -6,11 +6,13 @@ Owner ruling 2026-12-15: each Friday when the full suite and a short quality che
 The coordinator's Friday timer runs this. It never tags, signs or publishes itself: it dispatches
 ``release.yml``, which does, exactly as a release is cut, with ``prerelease`` on.
 
-1. The candidate is the commit the short quality check ran on, ``--quality-sha`` (all 40 hex
-   digits): the Thursday night slice built from the head of ``--branch`` (``next/0.9.11``). What
-   landed on the branch after that night waits for next week. The commit must be on the branch.
-2. The check must have passed on it: ``--quality`` is the JSON of
-   ``scripts/swe_bench_verdict.py --json`` (``"passed": true``) for that night's slice.
+1. The candidate is ``--quality-sha`` (all 40 hex digits): the commit the Thursday night slice
+   was built from (the head of ``--branch``, ``next/0.9.11``, at that night). What landed on the
+   branch after that night waits for next week. The commit must be on the branch.
+2. The check must have passed on that very commit: ``--quality`` is the JSON of
+   ``scripts/swe_bench_verdict.py --json --candidate-commit <commit>`` (``"passed": true``), which
+   records the commit the candidate run was built from. A verdict that records no commit, or
+   another one, is refused before anything is written to GitHub.
 3. The version is ``<base>-beta.N`` (``0.9.11-beta.1``, ``-beta.2``, ...): N is one more than any
    ``v<base>-beta.*`` tag or ``release/<base>-beta.*`` branch. ``beta`` rather than ``pre``: PEP 440
    reads ``-pre.1`` as ``rc1``, the wheel version a later ``-rc.1`` carries. It sorts after every
@@ -73,7 +75,16 @@ DISPATCH_INPUTS: Final[dict[str, str]] = {
 }
 
 # Mirrors scripts/release_asset_check.py's Windows names: none may be in a Linux and Mac pre-release.
-WINDOWS_ASSET: Final = re.compile(r"pc-windows-msvc|-windows-|\.exe$|\.msi$")
+WINDOWS_ASSET: Final = re.compile(r"pc-windows-msvc|-windows-|\.exe$|\.msi$|\.ps1$")
+# What a Linux and Mac pre-release must carry besides SHA256SUMS: the installer and the ragon
+# binaries for the arm64 Linux node and the Apple silicon Mac.
+REQUIRED_ASSETS: Final = (
+    "SHA256SUMS",
+    "SHA256SUMS.sig",
+    "install.sh",
+    "ragon-aarch64-unknown-linux-gnu.gz",
+    "ragon-aarch64-apple-darwin.gz",
+)
 
 Runner = Callable[[Sequence[str]], str]
 
@@ -120,9 +131,18 @@ def already_released(
 
 
 def quality_problem(verdict: dict[str, object], candidate: str) -> str | None:
-    """Why the quality check does not clear ``candidate``, or None when it does."""
+    """Why the quality check does not clear ``candidate``, or None when it does.
+
+    The verdict must record the commit its candidate run was built from (``candidate_commit``,
+    written by ``swe_bench_verdict.py --candidate-commit``), and that commit must be ``candidate``.
+    """
     if not FULL_SHA.match(candidate):
-        return f"the quality check's commit {candidate!r} is not a full commit id"
+        return f"the candidate {candidate!r} is not a full commit id"
+    tested = verdict.get("candidate_commit")
+    if not isinstance(tested, str) or not FULL_SHA.match(tested):
+        return "the quality verdict records no full candidate_commit (swe_bench_verdict --candidate-commit)"
+    if tested != candidate:
+        return f"the quality verdict is for {tested}, not for the candidate {candidate}"
     if verdict.get("passed") is not True:
         return "the quality check did not pass (swe_bench_verdict: passed is not true)"
     return None
@@ -167,7 +187,7 @@ def verify_problems(release: dict[str, object], latest_tag: str, version: str) -
     windows = sorted(n for n in names if WINDOWS_ASSET.search(n))
     if windows:
         problems.append(f"Windows assets in a Linux and Mac pre-release: {', '.join(windows)}")
-    for needed in ("SHA256SUMS", "SHA256SUMS.sig", "install.sh"):
+    for needed in REQUIRED_ASSETS:
         if needed not in names:
             problems.append(f"{tag} lacks {needed}")
     return problems

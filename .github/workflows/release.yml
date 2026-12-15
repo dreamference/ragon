@@ -237,6 +237,20 @@ jobs:
       - name: Require release plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
         run: test -s artifacts/plugins-mirror.tar.zst
+      # A Linux and Mac pre-release (the weekly 0.9.11-beta.N) carries no Windows file: the Python
+      # distribution's PowerShell scripts (install.ps1, fit.ps1) are left out here, before anything
+      # is checksummed or signed, and the asset check below stops the release if any other Windows
+      # file is left (release_asset_check.py --without-windows).
+      - name: Leave the Windows scripts out of a Linux and Mac pre-release
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+        run: |
+          if [[ "$PRERELEASE" != "true" || "$BUILD_WINDOWS" == "true" ]]; then
+            echo "Windows is part of this release; nothing left out."
+            exit 0
+          fi
+          find artifacts -type f -name '*.ps1' -print -delete
       # Every build's own checksum file (ragon-<target>.sha256sums and the like, written where the
       # build ran, the self-hosted Windows runner among them) checked against the files downloaded
       # here, before anything is signed.
