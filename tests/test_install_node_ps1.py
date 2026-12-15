@@ -119,3 +119,23 @@ def test_no_path_leaves_the_machine_path_alone_for_the_node_too() -> None:
         "Install-RagonNode $NodePaths", override
     )
     assert "add $Dir to the machine PATH before pairing" in INSTALL
+
+
+def test_the_node_web_home_is_closed_before_its_advert_is_written() -> None:
+    """The web home holds the node's keys: closed like the night folders, then written."""
+    web = re.search(r"function Get-NodeWebCommands\(.*?\n}\n", INSTALL, re.S)
+    assert web is not None
+    body = web.group(0)
+    assert '"/inheritance:r"' in body and "S-1-5-18:(OI)(CI)(F)" in body and "S-1-5-32-544:(OI)(CI)(F)" in body
+    assert "RagonJob" not in body and "Sandbox" not in body
+    closed = INSTALL.index("foreach ($Command in (Get-NodeWebCommands $Paths $NodeServiceAccount))")
+    assert closed < INSTALL.index("Set-NodeWeb $Paths $Web | Out-Null") < INSTALL.index('Invoke-NodeNative $Tools.Sc @("start", $NodeServiceName)')
+
+
+def test_the_web_settings_are_checked_before_anything_is_placed() -> None:
+    for name in ("[switch]$NoWeb", '[string]$WebPrimary = ""', '[string]$WebPrimaryUrl = ""'):
+        assert name in INSTALL
+    checked = INSTALL.index("$WebProblem = Test-NodeWebSettings $NodeWeb")
+    assert checked < INSTALL.index("$Healthy = Install-RagonNode $NodePaths")
+    # The advert is the file `ragon web` reads on every platform.
+    assert 'web\\.config\\dreamference' in INSTALL and '"node-advertise.json"' in INSTALL
