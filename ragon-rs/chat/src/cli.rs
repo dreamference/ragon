@@ -92,6 +92,23 @@ impl Environment {
         roots
     }
 
+    /// Whether this command manages the supervised node sidecar (`bridge-telegram`).
+    pub fn is_supervised(&self) -> bool {
+        cfg!(windows) || self.node_dir.is_some() || self.state_dir.is_some()
+    }
+
+    /// Loads Telegram configuration according to supervision mode: secret-store only when
+    /// supervised, secret-store with legacy JSON fallback when unsupervised.
+    pub fn load_telegram(&self) -> Option<TelegramConfig> {
+        let dir = self.dir();
+        let roots = self.secret_roots();
+        if self.is_supervised() {
+            TelegramConfig::load_supervised(&dir, &roots)
+        } else {
+            TelegramConfig::load_from_roots(&dir, &roots)
+        }
+    }
+
     /// Whether chats pair through accounts on this node.
     pub fn accounts_mode(&self) -> bool {
         crate::bindings::accounts_mode(&self.dir(), self.accounts)
@@ -306,11 +323,15 @@ pub async fn run_cli_with_browse(
         Some("status") => status(&environment),
         Some("telegram") => match args.get(1).map(String::as_str) {
             Some("serve") => crate::sidecar::run_cli(&args[2..], &environment).await,
-            Some("setup") => telegram_setup(&dir, environment.node_dir.is_some()).await,
-            Some("pair") => telegram_pair(&dir, &secret_roots, environment.accounts_mode()),
-            Some("users") => telegram_users(&dir, &secret_roots),
+            Some("setup") => {
+                telegram_setup(&dir, environment.node_dir.as_deref(), environment.is_supervised()).await
+            }
+            Some("pair") => {
+                telegram_pair(&dir, &secret_roots, environment.accounts_mode(), environment.is_supervised())
+            }
+            Some("users") => telegram_users(&dir, &secret_roots, environment.is_supervised()),
             Some("remove") => match args.get(2) {
-                Some(which) => telegram_remove(&dir, &secret_roots, which),
+                Some(which) => telegram_remove(&dir, &secret_roots, which, environment.is_supervised()),
                 None => {
                     eprintln!("{USAGE}");
                     2
@@ -457,13 +478,12 @@ pub fn mode_line(gate: Option<bool>, accounts: bool) -> String {
 }
 
 fn uses_supervisor_sidecar(environment: &Environment) -> bool {
-    cfg!(windows) || environment.state_dir.is_some()
+    environment.is_supervised()
 }
 
 fn start(environment: &Environment) -> i32 {
     let dir = environment.dir();
-    let secret_roots = environment.secret_roots();
-    if TelegramConfig::load_from_roots(&dir, &secret_roots).is_none()
+    if environment.load_telegram().is_none()
         && MatrixConfig::load(&dir).is_none()
         && DiscordConfig::load(&dir).is_none()
     {
@@ -527,7 +547,6 @@ fn stop(environment: &Environment) -> i32 {
 
 fn status(environment: &Environment) -> i32 {
     let dir = environment.dir();
-    let secret_roots = environment.secret_roots();
     let running = if uses_supervisor_sidecar(environment) {
         environment
             .state_dir
@@ -541,7 +560,7 @@ fn status(environment: &Environment) -> i32 {
             .is_ok_and(|status| status.success())
     };
     println!("Bridge: {}", if running { "running" } else { "not running (`ragon chat start`)" });
-    match TelegramConfig::load_from_roots(&dir, &secret_roots) {
+    match environment.load_telegram() {
         Some(config) => println!(
             "Telegram: on (less private), {} paired user(s){}",
             config.users.len(),
@@ -649,7 +668,7 @@ fn read_line(prompt: &str, secret: bool) -> Option<String> {
     read.ok().filter(|n| *n > 0).map(|_| line.trim().to_string())
 }
 
-async fn telegram_setup(dir: &Path, use_secret_store: bool) -> i32 {
+async fn telegram_setup(dir: &Path, node_dir: Option<&Path>, use_secret_store: bool) -> i32 {
     if !stdin_is_terminal() {
         eprintln!("`ragon chat telegram setup` asks for your consent and the bot token at a terminal; run it in one.");
         return 1;
@@ -673,24 +692,21 @@ async fn telegram_setup(dir: &Path, use_secret_store: bool) -> i32 {
         }
     };
     if use_secret_store {
-        if let Err(err) = TelegramConfig::save_secret(dir, &token) {
+        let secret_base = node_dir.unwrap_or(dir);
+        if let Err(err) = TelegramConfig::save_secret(secret_base, &token) {
             eprintln!("Could not save the token to the secret store: {err}");
             return 1;
         }
         let mut metadata = TelegramConfig::new(String::new());
-        if let Some(previous) = TelegramConfig::load(dir) {
-            metadata.users = previous.users;
-        }
-        if let Err(err) = metadata.save(dir) {
+        metadata.users = TelegramConfig::users_in(dir);
+        if let Err(err) = metadata.save_metadata(dir) {
             eprintln!("Could not save Telegram metadata: {err}");
             return 1;
         }
     } else {
         // A new token (after /revoke) keeps the paired users.
         let mut config = TelegramConfig::new(token);
-        if let Some(previous) = TelegramConfig::load(dir) {
-            config.users = previous.users;
-        }
+        config.users = TelegramConfig::users_in(dir);
         if let Err(err) = config.save(dir) {
             eprintln!("Could not save the token: {err}");
             return 1;
@@ -701,9 +717,17 @@ async fn telegram_setup(dir: &Path, use_secret_store: bool) -> i32 {
     0
 }
 
-fn telegram_pair(dir: &Path, secret_roots: &[PathBuf], accounts: bool) -> i32 {
+fn load_telegram_for(dir: &Path, secret_roots: &[PathBuf], supervised: bool) -> Option<TelegramConfig> {
+    if supervised {
+        TelegramConfig::load_supervised(dir, secret_roots)
+    } else {
+        TelegramConfig::load_from_roots(dir, secret_roots)
+    }
+}
+
+fn telegram_pair(dir: &Path, secret_roots: &[PathBuf], accounts: bool, supervised: bool) -> i32 {
     if !accounts {
-        if TelegramConfig::load_from_roots(dir, secret_roots).is_none() {
+        if load_telegram_for(dir, secret_roots, supervised).is_none() {
             eprintln!("Telegram is off: run `ragon chat telegram setup` first.");
             return 1;
         }
@@ -722,8 +746,8 @@ fn telegram_pair(dir: &Path, secret_roots: &[PathBuf], accounts: bool) -> i32 {
     1
 }
 
-fn telegram_users(dir: &Path, secret_roots: &[PathBuf]) -> i32 {
-    match TelegramConfig::load_from_roots(dir, secret_roots) {
+fn telegram_users(dir: &Path, secret_roots: &[PathBuf], supervised: bool) -> i32 {
+    match load_telegram_for(dir, secret_roots, supervised) {
         Some(config) if !config.users.is_empty() => {
             for user in config.users {
                 println!("{user}");
@@ -741,8 +765,8 @@ fn telegram_users(dir: &Path, secret_roots: &[PathBuf]) -> i32 {
     }
 }
 
-fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str) -> i32 {
-    let Some(mut config) = TelegramConfig::load_from_roots(dir, secret_roots) else {
+fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str, supervised: bool) -> i32 {
+    let Some(mut config) = load_telegram_for(dir, secret_roots, supervised) else {
         eprintln!("Telegram is off.");
         return 1;
     };
@@ -756,7 +780,12 @@ fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str) -> i32 {
         eprintln!("{user} is not paired.");
         return 1;
     }
-    match config.save(dir) {
+    let saved = if supervised || !TelegramConfig::has_json_token(dir) {
+        config.save_metadata(dir)
+    } else {
+        config.save(dir)
+    };
+    match saved {
         Ok(()) => {
             println!("{user} can no longer use the bot.");
             0
@@ -953,10 +982,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         TelegramConfig::new("t".to_string()).save(&dir).unwrap();
         DiscordConfig::new("d".to_string(), "1".to_string()).save(&dir).unwrap();
-        assert_eq!(telegram_pair(&dir, &[], true), 1);
+        assert_eq!(telegram_pair(&dir, &[], true, false), 1);
         assert_eq!(discord_pair(&dir, true), 1);
         assert!(!dir.join("pairing").exists() && !dir.join("discord/pairing").exists());
-        assert_eq!(telegram_pair(&dir, &[], false), 0);
+        assert_eq!(telegram_pair(&dir, &[], false, false), 0);
         assert_eq!(discord_pair(&dir, false), 0);
         assert!(dir.join("pairing").is_dir() && dir.join("discord/pairing").is_dir());
         assert!(mode_line(Some(false), false).contains("`ragon chat <telegram|discord> pair`"));

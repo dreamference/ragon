@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "bridge-telegram",
   "label": "Telegram bridge",
-  "program": "bin/ragon.exe",
+  "program": "ragon.exe",
   "args": [
     "chat",
     "telegram",

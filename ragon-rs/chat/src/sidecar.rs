@@ -6,7 +6,7 @@
 //!   - `GET /healthz` answers `200 OK` `{"ok": true}` once ready;
 //!   - `GET /status` answers `200 OK` `{"detail": "..."}` using Linux status wording (Q32).
 //! - Stays alive with zero outbound network traffic (`detail = "off"`) when no bot token is
-//!   configured in `telegram.json` or the node's secret store (so Q43's "all sidecars on at
+//!   configured in the node's secret store (so Q43's "all sidecars on at
 //!   install" never triggers W9's 5-failure crash-loop), starting the Telegram adapter as soon as
 //!   a token is configured and stopping it at once when `ragon chat telegram off` deletes it.
 //! - Pauses all outbound Bot API traffic (`detail = "paused (air-gapped)"`) while `RAGON_AIRGAPPED=1`
@@ -26,7 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::{AgentHandle, WebTarget};
 use crate::bindings::Bindings;
-use crate::cli::{Environment, chat_flag, hub_config_in, mode_line, user_airgapped};
+use crate::cli::{Environment, chat_flag, hub_config_in, mode_line};
 use crate::hub::Hub;
 use crate::store::TelegramConfig;
 use crate::telegram::{self, RuntimeState, SupervisedTelegram};
@@ -124,6 +124,87 @@ impl SidecarOptions {
     }
 }
 
+/// Tracks live air-gap state for a long-running `"network": "local"` sidecar (I2 line 36).
+///
+/// The supervisor passes `RAGON_AIRGAPPED=1|0` at process start and leaves `local` sidecars
+/// running when the operator later changes the node's air-gap setting. [`AirgapWatch`] respects an
+/// inherited `RAGON_AIRGAPPED=1` at boot while no configuration file has changed since startup, and
+/// follows live `config.toml` / `DREAMFERENCE_RAGON_AIRGAPPED` transitions (`on -> off` and
+/// `off -> on`) thereafter.
+pub struct AirgapWatch {
+    paths: Vec<PathBuf>,
+    startup_sup_env: bool,
+    initial_files: Vec<(PathBuf, Option<std::time::SystemTime>, Option<String>)>,
+    config_changed: std::sync::atomic::AtomicBool,
+}
+
+impl AirgapWatch {
+    pub fn new(node_dir: Option<&Path>, home: &Path) -> Self {
+        let mut paths = Vec::new();
+        if let Some(explicit) = std::env::var_os("DREAMFERENCE_CONFIG_PATH")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+        {
+            paths.push(explicit);
+        }
+        if let Some(node) = node_dir {
+            let node_cfg = node.join("config.toml");
+            if !paths.contains(&node_cfg) {
+                paths.push(node_cfg);
+            }
+        }
+        let user_cfg = home.join(".config/dreamference/config.toml");
+        if !paths.contains(&user_cfg) {
+            paths.push(user_cfg);
+        }
+        let startup_sup_env =
+            supervisor_env_airgapped(std::env::var("RAGON_AIRGAPPED").ok().as_deref());
+        let initial_files = Self::snapshot(&paths);
+        Self {
+            paths,
+            startup_sup_env,
+            initial_files,
+            config_changed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn snapshot(
+        paths: &[PathBuf],
+    ) -> Vec<(PathBuf, Option<std::time::SystemTime>, Option<String>)> {
+        paths
+            .iter()
+            .map(|p| {
+                let mtime = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+                let text = std::fs::read_to_string(p).ok();
+                (p.clone(), mtime, text)
+            })
+            .collect()
+    }
+
+    pub fn is_airgapped(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        let current = Self::snapshot(&self.paths);
+        if !self.config_changed.load(Ordering::SeqCst) && current != self.initial_files {
+            self.config_changed.store(true, Ordering::SeqCst);
+        }
+        let configs: Vec<(PathBuf, String)> = current
+            .into_iter()
+            .filter_map(|(path, _, text)| text.map(|t| (path, t)))
+            .collect();
+        let env_override = std::env::var(ragon_airgapped::ENV_VAR).ok();
+        let resolved = ragon_airgapped::resolve_from(None, env_override.as_deref(), &configs);
+        if resolved.level == ragon_airgapped::Level::On {
+            return true;
+        }
+        if self.config_changed.load(Ordering::SeqCst)
+            && resolved.source != ragon_airgapped::Source::Default
+        {
+            return false;
+        }
+        self.startup_sup_env
+            && supervisor_env_airgapped(std::env::var("RAGON_AIRGAPPED").ok().as_deref())
+    }
+}
 /// Whether `RAGON_AIRGAPPED` from the supervisor environment marks this sidecar air-gapped (I2).
 pub fn supervisor_env_airgapped(raw: Option<&str>) -> bool {
     matches!(
@@ -197,49 +278,31 @@ fn extract_sidecar_running(doc: &Value, id: &str) -> Option<bool> {
     None
 }
 
-/// Writes a supervisor start/stop request file (`sidecar-<action>-<id>`) into `state_dir`.
-pub fn write_sidecar_request(state_dir: &Path, action: &str, id: &str) -> Result<PathBuf, String> {
-    if !matches!(action, "start" | "stop") {
-        return Err(format!("invalid sidecar action {action:?}"));
-    }
-    std::fs::create_dir_all(state_dir)
-        .map_err(|err| format!("could not create {}: {err}", state_dir.display()))?;
-    let path = state_dir.join(format!("sidecar-{action}-{id}"));
-    std::fs::write(&path, format!("{action}\n"))
-        .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-    Ok(path)
-}
-
-/// Requests `start` or `stop` of `id` through `ragon server sidecar <action> <id>`, falling back to
-/// writing the supervisor request file in `state_dir` when `ragon` is a non-existent test placeholder.
+/// Requests `start` or `stop` of `id` through `ragon server sidecar <action> <id>` (I2).
 pub fn control_sidecar(
     ragon: &Path,
     state_dir: Option<&Path>,
     action: &str,
     id: &str,
 ) -> Result<(), String> {
-    if ragon.is_file() {
-        let mut cmd = std::process::Command::new(ragon);
-        cmd.args(["server", "sidecar", action, id]);
-        if let Some(dir) = state_dir {
-            cmd.arg("--state-dir").arg(dir);
-        }
-        let status = cmd
-            .status()
-            .map_err(|err| format!("could not run {}: {err}", ragon.display()))?;
-        if status.success() {
-            return Ok(());
-        }
-        return Err(format!(
-            "`{} server sidecar {action} {id}` failed ({status})",
-            ragon.display()
-        ));
+    if !matches!(action, "start" | "stop") {
+        return Err(format!("invalid sidecar action {action:?}"));
     }
+    let mut cmd = std::process::Command::new(ragon);
+    cmd.args(["server", "sidecar", action, id]);
     if let Some(dir) = state_dir {
-        write_sidecar_request(dir, action, id).map(|_| ())
-    } else {
-        Err(format!("could not find {}", ragon.display()))
+        cmd.arg("--state-dir").arg(dir);
     }
+    let status = cmd
+        .status()
+        .map_err(|err| format!("could not run {}: {err}", ragon.display()))?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "`{} server sidecar {action} {id}` failed ({status})",
+        ragon.display()
+    ))
 }
 
 /// Formats the `/status` detail line for `bridge-telegram`, matching Linux wording (Q32).
@@ -388,20 +451,17 @@ pub async fn run_with_listener(
         node_dir.as_deref(),
         &environment.codex_home,
     );
-    let user_config = environment.user_config();
+    let airgap_watch = Arc::new(AirgapWatch::new(node_dir.as_deref(), &environment.home));
     let airgapped_fn: Arc<dyn Fn() -> bool + Send + Sync> = {
-        let cfg = user_config.clone();
-        Arc::new(move || {
-            supervisor_env_airgapped(std::env::var("RAGON_AIRGAPPED").ok().as_deref())
-                || user_airgapped(&cfg)
-        })
+        let watch = airgap_watch.clone();
+        Arc::new(move || watch.is_airgapped())
     };
 
     let secondary = matches!(
         ragon_node_locator::node_role(&environment.home),
         ragon_node_locator::NodeRole::Secondary { .. }
     );
-    let initial_config = TelegramConfig::load_from_roots(&data_dir, &secret_roots);
+    let initial_config = TelegramConfig::load_supervised(&data_dir, &secret_roots);
     let initial_accounts = crate::bindings::accounts_mode(&data_dir, environment.accounts);
     let initial_paired = initial_config
         .as_ref()
@@ -444,7 +504,7 @@ pub async fn run_with_listener(
                 let config = if is_secondary {
                     None
                 } else {
-                    TelegramConfig::load_from_roots(&data_dir, &secret_roots)
+                    TelegramConfig::load_supervised(&data_dir, &secret_roots)
                 };
 
                 let needs_restart = match (&active, &config) {
@@ -472,6 +532,7 @@ pub async fn run_with_listener(
                             &options,
                             &environment,
                             &data_dir,
+                            node_dir.as_deref(),
                             &secret_roots,
                             &web_state,
                             accounts,
@@ -506,6 +567,7 @@ async fn start_session(
     options: &SidecarOptions,
     environment: &Environment,
     data_dir: &Path,
+    node_dir: Option<&Path>,
     secret_roots: &[PathBuf],
     web_state: &Path,
     accounts: bool,
@@ -560,9 +622,12 @@ async fn start_session(
         mini_app_url: ragon_web_server::telegram_app::mini_app_url(&text),
         accounts,
     };
+    let node_roots: Vec<PathBuf> = node_dir.into_iter().map(Path::to_path_buf).collect();
     let supervised_tg = telegram::start_supervised(
         api,
         data_dir.to_path_buf(),
+        node_roots,
+        environment.home.clone(),
         secret_roots.to_vec(),
         inbound_tx,
         out_rx,
@@ -658,6 +723,28 @@ mod tests {
         .unwrap();
         assert_eq!(sidecar_running_in_state(&dir, SIDECAR_ID), Some(false));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn descriptor_program_resolves_adjacent_to_running_supervisor_executable() {
+        let raw = include_str!("../../supervisor/sidecars/bridge-telegram.json");
+        let doc: Value = serde_json::from_str(raw).unwrap();
+        let program = doc["program"].as_str().expect("program string");
+        assert_eq!(program, "ragon.exe");
+        assert!(!program.contains('/') && !program.contains('\\'));
+
+        let scratch = std::env::temp_dir().join(format!("ragon-tg-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let supervisor_exe = scratch.join("Program Files/Ragon/bin/ragon.exe");
+        let install_dir = supervisor_exe.parent().unwrap();
+        std::fs::create_dir_all(install_dir).unwrap();
+        std::fs::write(&supervisor_exe, b"MZ").unwrap();
+        assert!(!install_dir.join("bin/ragon.exe").exists());
+
+        let planned = install_dir.join(program);
+        assert_eq!(planned, supervisor_exe);
+        assert!(planned.is_file());
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[tokio::test]

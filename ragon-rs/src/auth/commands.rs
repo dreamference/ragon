@@ -957,6 +957,7 @@ pub async fn run_pair_for_platform(
     };
     let minutes = doc.get("expires_in").and_then(Value::as_u64).map_or(60, |secs| secs.div_ceil(60));
     ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), primary.ca_pem.as_deref())?;
+    let mut node_service_root = None;
     if kind == "telegram" {
         let node_root = std::env::var_os("RAGON_NODE_DIR")
             .filter(|d| !d.is_empty())
@@ -978,12 +979,22 @@ pub async fn run_pair_for_platform(
                 &primary.node_name(),
                 primary.ca_pem.as_deref(),
             );
+            node_service_root = Some(root);
         }
     }
     writeln!(io.out, "Pairing code for {kind}: {code}")?;
     writeln!(io.out, "Send it to the {kind} bot as a message (or /pair {code}); it works once, for {minutes} minutes.")?;
     let home = codex_home.parent().unwrap_or(codex_home);
-    if ragon_chat::bindings::service_key(home).is_none() {
+    let has_service_key = match &node_service_root {
+        Some(root) => ragon_chat::bindings::supervised_service_key(
+            &root.join(ragon_chat::sidecar::SIDECAR_ID),
+            std::slice::from_ref(root),
+            home,
+        )
+        .is_some(),
+        None => ragon_chat::bindings::service_key(home).is_some(),
+    };
+    if !has_service_key {
         writeln!(io.out, "Note: this machine has no service key (RAGON_API_KEY or ~/.config/dreamference/service-key); the bridge cannot redeem codes without it.")?;
     }
     Ok(Outcome::done(0))

@@ -22,7 +22,7 @@ def test_shipped_descriptor_satisfies_i1_and_i2_contract() -> None:
     descriptor = TelegramBridgeSidecar.load_descriptor()
     assert descriptor["schema"] == DESCRIPTOR_SCHEMA
     assert descriptor["id"] == SIDECAR_ID
-    assert descriptor["program"] == "bin/ragon.exe"
+    assert descriptor["program"] == "ragon.exe"
     assert descriptor["ports"] == [{"name": "http", "port": DEFAULT_PORT, "bind": "loopback"}]
     assert descriptor["network"] == "local"
     assert descriptor["gpu"] is None
@@ -34,6 +34,10 @@ def test_shipped_descriptor_satisfies_i1_and_i2_contract() -> None:
 def test_descriptor_validation_rejects_cli_secrets_and_lan_exposure() -> None:
     """Secrets on argv or non-loopback/advertised port definitions are rejected."""
     base = TelegramBridgeSidecar.load_descriptor()
+
+    with_nested = {**base, "program": "bin/ragon.exe"}
+    with pytest.raises(ValueError, match="adjacent to the supervisor executable"):
+        TelegramBridgeSidecar.validate_descriptor(with_nested)
 
     with_secret = {**base, "args": [*base["args"], "--bot-token", "123:secret"]}
     with pytest.raises(ValueError, match="never pass a secret flag"):
@@ -73,7 +77,7 @@ def test_windows_and_posix_command_expansion_uses_expected_folders() -> None:
         port_override=3299,
     )
     assert win_cmd == [
-        r"C:\Program Files\Ragon\bin\ragon.exe",
+        r"C:\Program Files\Ragon\ragon.exe",
         "chat",
         "telegram",
         "serve",
@@ -91,8 +95,25 @@ def test_windows_and_posix_command_expansion_uses_expected_folders() -> None:
         install_dir=PurePosixPath("/opt/ragon"),
         data_root=PurePosixPath("/var/lib/ragon"),
     )
-    assert unix_cmd[0] == "/opt/ragon/bin/ragon.exe"
+    assert unix_cmd[0] == "/opt/ragon/ragon.exe"
     assert "--port" in unix_cmd and str(DEFAULT_PORT) in unix_cmd
+
+
+def test_installed_layout_resolves_adjacent_ragon_exe_without_nested_bin(tmp_path: Path) -> None:
+    """When `ragon.exe` runs the supervisor, `install_dir = current_exe.parent` finds `ragon.exe`."""
+    descriptor = TelegramBridgeSidecar.load_descriptor()
+    supervisor_exe = tmp_path / "Ragon" / "bin" / "ragon.exe"
+    supervisor_exe.parent.mkdir(parents=True)
+    supervisor_exe.write_bytes(b"MZ")
+    assert not (supervisor_exe.parent / "bin" / "ragon.exe").exists()
+
+    expanded = TelegramBridgeSidecar.expand_command(
+        descriptor,
+        install_dir=supervisor_exe.parent,
+        data_root=tmp_path / "ProgramData" / "Ragon",
+    )
+    assert Path(expanded[0]) == supervisor_exe
+    assert Path(expanded[0]).is_file()
 
 
 def test_secret_store_and_supervisor_process_state_differences(tmp_path: Path) -> None:
@@ -143,6 +164,17 @@ def test_secret_store_and_supervisor_process_state_differences(tmp_path: Path) -
         platform_name="win32",
         unit_checker=_forbid_systemctl,
     )
+
+    # Conflicting legacy token in `telegram.json` must not keep the supervised sidecar active
+    # after the secret-store credential is removed.
+    (data_dir / "telegram.json").write_text(
+        json.dumps({"token": "999:legacy_json_token", "consented": 1, "users": [42]}),
+        encoding="utf-8",
+    )
+    secret_file.unlink()
+    assert not TelegramBridgeSidecar.has_configured_token(data_dir, (node_dir,))
+    assert TelegramBridgeSidecar.has_configured_token(data_dir, (node_dir,), allow_legacy_json=True)
+    secret_file.write_text("123456789:ABCDEF_secret_token\n", encoding="utf-8")
 
     # Supervisor marks sidecar stopped (e.g. crash loop or manual stop).
     (state_dir / "sidecars-state.json").write_text(

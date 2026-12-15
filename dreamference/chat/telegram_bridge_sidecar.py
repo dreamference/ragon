@@ -114,6 +114,13 @@ class TelegramBridgeSidecar:
         if has_program == has_binary:
             msg = "descriptor must specify either `program` or `binary`"
             raise ValueError(msg)
+        executable = str(descriptor.get("program") or descriptor.get("binary") or "")
+        if PureWindowsPath(executable).name != executable:
+            msg = (
+                "descriptor program must be adjacent to the supervisor executable "
+                f"(got nested path {executable!r})"
+            )
+            raise ValueError(msg)
         if descriptor.get("network") != EXPECTED_NETWORK:
             msg = f"bridge-telegram network must be {EXPECTED_NETWORK!r}"
             raise ValueError(msg)
@@ -208,7 +215,7 @@ class TelegramBridgeSidecar:
 
         Args:
             descriptor: Validated sidecar descriptor mapping.
-            install_dir: Node install root containing `bin/ragon.exe` (or `bin/ragon`).
+            install_dir: Directory containing the running supervisor executable (`ragon.exe`).
             data_root: Node data root (`C:\ProgramData\Ragon` on Windows).
             port_override: Optional user-configured port override (Q83).
 
@@ -262,24 +269,33 @@ class TelegramBridgeSidecar:
         return paths
 
     @classmethod
-    def has_configured_token(cls, data_dir: Path, secret_roots: Sequence[Path] = ()) -> bool:
-        """Check whether a syntactically valid bot token exists in `telegram.json` or secret store.
+    def has_configured_token(
+        cls,
+        data_dir: Path,
+        secret_roots: Sequence[Path] = (),
+        *,
+        allow_legacy_json: bool = False,
+    ) -> bool:
+        """Check whether a syntactically valid bot token is configured for the bridge.
 
-        Never returns or logs the token text itself.
+        For the supervised sidecar (`allow_legacy_json=False`, the default), only the secret store
+        is consulted so rotating or removing the secret never leaves a stale `telegram.json` token
+        active. Never returns or logs the token text itself.
 
         Args:
             data_dir: Bridge data directory.
             secret_roots: Additional node/home roots containing `secrets/telegram-bot-token`.
+            allow_legacy_json: Whether an unsupervised legacy `telegram.json` token counts.
 
         Returns:
             bool: True when a bot token (`<digits>:<secret>`) is present.
         """
-        if cls._json_has_bot_token(data_dir / TELEGRAM_CONFIG_FILE):
-            return True
-        return any(
+        if any(
             cls._file_has_bot_token(candidate)
             for candidate in cls.secret_candidates(data_dir, secret_roots)
-        )
+        ):
+            return True
+        return allow_legacy_json and cls._json_has_bot_token(data_dir / TELEGRAM_CONFIG_FILE)
 
     @classmethod
     def _json_has_bot_token(cls, path: Path) -> bool:

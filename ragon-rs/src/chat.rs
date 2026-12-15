@@ -150,7 +150,7 @@ pub struct NodeChatDirs {
     pub chat_dir: Option<PathBuf>,
     pub node_dir: Option<PathBuf>,
     pub state_dir: Option<PathBuf>,
-    pub note: Option<String>,
+    pub refusal: Option<String>,
 }
 
 /// Resolves the supervised Windows node folders for `ragon chat <args>`.
@@ -175,12 +175,37 @@ pub fn resolve_node_chat_dirs(
     explicit_node_dir: Option<&std::ffi::OsStr>,
     program_data: Option<&std::ffi::OsStr>,
 ) -> NodeChatDirs {
+    let bridge_accessible = |node_root: &Path, bridge_dir: &Path| {
+        if bridge_dir.exists() {
+            std::fs::read_dir(bridge_dir).is_ok()
+        } else {
+            std::fs::read_dir(node_root).is_ok()
+        }
+    };
+    resolve_node_chat_dirs_with_access(
+        args,
+        windows,
+        explicit_codex_home,
+        explicit_node_dir,
+        program_data,
+        &bridge_accessible,
+    )
+}
+
+pub fn resolve_node_chat_dirs_with_access(
+    args: &[String],
+    windows: bool,
+    explicit_codex_home: bool,
+    explicit_node_dir: Option<&std::ffi::OsStr>,
+    program_data: Option<&std::ffi::OsStr>,
+    bridge_accessible: &dyn Fn(&Path, &Path) -> bool,
+) -> NodeChatDirs {
     if let Some(dir) = explicit_node_dir.filter(|d| !d.is_empty()).map(PathBuf::from) {
         return NodeChatDirs {
             chat_dir: Some(dir.join(ragon_chat::sidecar::SIDECAR_ID)),
             state_dir: Some(default_node_state_dir(&dir)),
             node_dir: Some(dir),
-            note: None,
+            refusal: None,
         };
     }
     if !windows || explicit_codex_home {
@@ -195,30 +220,25 @@ pub fn resolve_node_chat_dirs(
         return NodeChatDirs::default();
     }
     let bridge_dir = node_root.join(ragon_chat::sidecar::SIDECAR_ID);
-    let accessible = if bridge_dir.exists() {
-        std::fs::read_dir(&bridge_dir).is_ok()
-    } else {
-        std::fs::read_dir(&node_root).is_ok()
-    };
-    if accessible {
+    if bridge_accessible(&node_root, &bridge_dir) {
         return NodeChatDirs {
             chat_dir: Some(bridge_dir),
             state_dir: Some(default_node_state_dir(&node_root)),
             node_dir: Some(node_root),
-            note: None,
+            refusal: None,
         };
     }
     let managing = matches!(
         args.first().map(String::as_str),
         Some("start" | "stop" | "status" | "telegram")
     );
-    let note = managing.then(|| {
+    let refusal = managing.then(|| {
         format!(
             "This PC is a Ragon node: its Telegram bridge runs under the node service ({}). Run this command from an elevated prompt (Run as administrator) to configure or inspect it.",
             bridge_dir.display()
         )
     });
-    NodeChatDirs { note, ..NodeChatDirs::default() }
+    NodeChatDirs { refusal, ..NodeChatDirs::default() }
 }
 
 /// `ragon chat …` from a shell. Returns the exit code.
@@ -248,12 +268,13 @@ pub async fn run_cli(args: &[String]) -> i32 {
     let node_dirs = resolve_node_chat_dirs(
         args,
         cfg!(windows),
-        std::env::var_os("CODEX_HOME").is_some_and(|v| !v.is_empty()),
+        crate::home::has_explicit_codex_home(&home),
         std::env::var_os("RAGON_NODE_DIR").as_deref(),
         std::env::var_os("ProgramData").as_deref(),
     );
-    if let Some(note) = &node_dirs.note {
-        eprintln!("{note}");
+    if let Some(refusal) = &node_dirs.refusal {
+        eprintln!("{refusal}");
+        return 1;
     }
     let accounts = node_accounts(args).await;
     ragon_chat::run_cli(
@@ -498,7 +519,20 @@ mod tests {
         assert_eq!(resolved.chat_dir, Some(ragon_dir.join("bridge-telegram")));
         assert_eq!(resolved.node_dir, Some(ragon_dir.clone()));
         assert_eq!(resolved.state_dir, Some(ragon_dir.join("node")));
-        assert_eq!(resolved.note, None);
+        assert_eq!(resolved.refusal, None);
+
+        // Inaccessible node bridge directory refuses management commands instead of falling back
+        // to the shell user's folder while the Windows service watches ProgramData.
+        let unpriv = resolve_node_chat_dirs_with_access(
+            &args,
+            true,
+            false,
+            None,
+            Some(pd.as_os_str()),
+            &|_, _| false,
+        );
+        assert_eq!(unpriv.chat_dir, None);
+        assert!(unpriv.refusal.as_deref().is_some_and(|msg| msg.contains("elevated prompt")));
 
         // Explicit `CODEX_HOME` keeps isolated callers/tests off `ProgramData`.
         assert_eq!(
@@ -510,6 +544,92 @@ mod tests {
         let sup = resolve_node_chat_dirs(&args, false, true, Some(ragon_dir.as_os_str()), None);
         assert_eq!(sup.chat_dir, Some(ragon_dir.join("bridge-telegram")));
         assert_eq!(sup.state_dir, Some(ragon_dir.join("node")));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn real_use_ragon_home_keeps_codex_home_implicit_so_windows_node_targets_programdata() {
+        const CHILD_ENV: &str = "RAGON_HOME_IMPLICIT_NODE_DIRS_CHILD";
+        if let Some(mode) = std::env::var_os(CHILD_ENV) {
+            crate::home::use_ragon_home_for_argv(
+                startup_command(),
+                ["ragon", "chat", "status"],
+                &|_| None,
+            );
+            let home = ragon_node_locator::home_dir().expect("home");
+            let explicit = crate::home::has_explicit_codex_home(&home);
+            let args = vec!["telegram".to_string(), "setup".to_string()];
+            let dirs = resolve_node_chat_dirs(
+                &args,
+                true,
+                explicit,
+                std::env::var_os("RAGON_NODE_DIR").as_deref(),
+                std::env::var_os("ProgramData").as_deref(),
+            );
+            if mode == "implicit" {
+                assert_eq!(
+                    std::env::var_os("CODEX_HOME"),
+                    Some(home.join(".ragon").into_os_string()),
+                    "use_ragon_home must populate default CODEX_HOME"
+                );
+                assert!(!explicit, "launcher-populated CODEX_HOME is not an explicit user override");
+                let pd = PathBuf::from(std::env::var_os("ProgramData").unwrap());
+                assert_eq!(dirs.chat_dir, Some(pd.join("Ragon/bridge-telegram")));
+                assert_eq!(dirs.node_dir, Some(pd.join("Ragon")));
+            } else {
+                assert!(explicit, "caller-supplied CODEX_HOME must remain explicit");
+                assert_eq!(dirs, NodeChatDirs::default());
+            }
+            std::process::exit(0);
+        }
+
+        let scratch = std::env::temp_dir().join(format!("ragon-home-win-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let home = scratch.join("home");
+        let pd = scratch.join("ProgramData");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(pd.join("Ragon")).unwrap();
+        std::fs::write(pd.join("Ragon/node-id"), "node-uuid\n").unwrap();
+
+        // 1. Default invocation without `CODEX_HOME` or `RAGON_NODE_DIR`: `use_ragon_home` sets
+        // `CODEX_HOME`, yet `chat` still targets `ProgramData\Ragon\bridge-telegram`.
+        let out_implicit = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("chat::tests::real_use_ragon_home_keeps_codex_home_implicit_so_windows_node_targets_programdata")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "implicit")
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("ProgramData", &pd)
+            .env_remove("CODEX_HOME")
+            .env_remove("RAGON_NODE_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            out_implicit.status.success(),
+            "implicit child failed: {}",
+            String::from_utf8_lossy(&out_implicit.stderr)
+        );
+
+        // 2. Caller-provided `CODEX_HOME` is respected as an explicit override.
+        let custom_codex = scratch.join("custom-codex-home");
+        let out_explicit = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("chat::tests::real_use_ragon_home_keeps_codex_home_implicit_so_windows_node_targets_programdata")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "explicit")
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("ProgramData", &pd)
+            .env("CODEX_HOME", &custom_codex)
+            .env_remove("RAGON_NODE_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            out_explicit.status.success(),
+            "explicit child failed: {}",
+            String::from_utf8_lossy(&out_explicit.stderr)
+        );
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }

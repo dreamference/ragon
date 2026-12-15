@@ -48,7 +48,7 @@ pub const LEGACY_UNPAIRED_REPLY: &str = "This is a private Ragon. Ask its owner 
 /// The Telegram users that may talk to the bot: the bound users on a node with accounts, the
 /// `users` list of telegram.json on a node without (0.9.7's pairing).
 fn paired_users(dir: &std::path::Path, accounts: bool) -> Vec<i64> {
-    if accounts { bound_users(dir) } else { TelegramConfig::load(dir).map(|config| config.users).unwrap_or_default() }
+    if accounts { bound_users(dir) } else { TelegramConfig::users_in(dir) }
 }
 
 /// The Telegram user ids with a binding.
@@ -370,6 +370,15 @@ async fn wait_for_stop(stop: &mut Option<watch::Receiver<bool>>) {
     }
 }
 
+async fn wait_for_airgap(airgapped: &Arc<dyn Fn() -> bool + Send + Sync>) {
+    loop {
+        if (airgapped)() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// Reads updates and hands paired users' messages to the hub.
 pub struct Poller {
     pub api: TelegramApi,
@@ -385,6 +394,9 @@ pub struct Poller {
     /// without, through `ragon chat telegram pair`'s local code as in 0.9.7.
     accounts: bool,
     unpaired_replied: HashMap<i64, Instant>,
+    supervised: bool,
+    node_roots: Vec<PathBuf>,
+    home: Option<PathBuf>,
     secret_roots: Vec<PathBuf>,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
     stop: Option<watch::Receiver<bool>>,
@@ -405,11 +417,25 @@ impl Poller {
             wrong_codes: 0,
             accounts: true,
             unpaired_replied: HashMap::new(),
+            supervised: false,
+            node_roots: Vec::new(),
+            home: None,
             secret_roots: Vec::new(),
             airgapped: Arc::new(|| false),
             stop: None,
             status: None,
         }
+    }
+
+    /// Marks this poller as running under the sidecar supervisor: bot tokens load exclusively from
+    /// the secret store, pairing metadata saves without a JSON token, and account pairing resolves
+    /// the machine service key from `node_roots`.
+    #[must_use]
+    pub fn with_supervised(mut self, node_roots: Vec<PathBuf>, home: PathBuf) -> Poller {
+        self.supervised = true;
+        self.node_roots = node_roots;
+        self.home = Some(home);
+        self
     }
 
     /// Sets whether the node has accounts (default: yes).
@@ -445,6 +471,14 @@ impl Poller {
     pub fn with_status(mut self, status: watch::Sender<RuntimeState>) -> Poller {
         self.status = Some(status);
         self
+    }
+
+    fn load_config(&self) -> Option<TelegramConfig> {
+        if self.supervised {
+            TelegramConfig::load_supervised(&self.dir, &self.secret_roots)
+        } else {
+            TelegramConfig::load_from_roots(&self.dir, &self.secret_roots)
+        }
     }
 
     fn set_status(&self, next: RuntimeState) {
@@ -515,7 +549,7 @@ impl Poller {
             if self.stop.as_ref().is_some_and(|rx| *rx.borrow()) {
                 return;
             }
-            if TelegramConfig::load_from_roots(&self.dir, &self.secret_roots).is_none() {
+            if self.load_config().is_none() {
                 return;
             }
             if (self.airgapped)() {
@@ -558,6 +592,10 @@ impl Poller {
             });
             let outcome = tokio::select! {
                 res = self.api.call("getUpdates", params) => res,
+                () = wait_for_airgap(&self.airgapped) => {
+                    self.set_status(RuntimeState::PausedAirgapped);
+                    continue;
+                }
                 () = wait_for_stop(&mut self.stop) => return,
             };
             match outcome {
@@ -703,8 +741,30 @@ impl Poller {
             self.reply(chat_id, &wrong()).await;
             return;
         }
-        let home = crate::bindings::home_of(&self.dir);
-        match crate::bindings::pair(&self.dir, &home, "telegram", code, &user.to_string(), &format!("telegram:{chat_id}")).await {
+        let home = self.home.clone().unwrap_or_else(|| crate::bindings::home_of(&self.dir));
+        let pair_result = if self.supervised {
+            crate::bindings::pair_supervised(
+                &self.dir,
+                &self.node_roots,
+                &home,
+                "telegram",
+                code,
+                &user.to_string(),
+                &format!("telegram:{chat_id}"),
+            )
+            .await
+        } else {
+            crate::bindings::pair(
+                &self.dir,
+                &home,
+                "telegram",
+                code,
+                &user.to_string(),
+                &format!("telegram:{chat_id}"),
+            )
+            .await
+        };
+        match pair_result {
             Ok((_, line)) => {
                 self.wrong_codes = 0;
                 self.reply(chat_id, &format!("{line}. Send a message to start.\n\n{HELP}")).await;
@@ -725,11 +785,21 @@ impl Poller {
     /// 0.9.7's pairing, on a node without accounts: a code from `ragon chat telegram pair` adds the
     /// user to telegram.json's `users`; too many wrong codes withdraw every pending one.
     async fn pair_locally(&mut self, chat_id: i64, user: i64, code: &str) {
+        let Some(mut config) = self.load_config() else {
+            self.reply(chat_id, "Pairing failed: Telegram is off on this node.").await;
+            return;
+        };
         if store::take_pairing_code(&self.dir, code) {
             self.wrong_codes = 0;
-            let Some(mut config) = TelegramConfig::load(&self.dir) else { return };
-            config.users.push(user);
-            if config.save(&self.dir).is_err() {
+            if !config.users.contains(&user) {
+                config.users.push(user);
+            }
+            let saved = if self.supervised || !TelegramConfig::has_json_token(&self.dir) {
+                config.save_metadata(&self.dir)
+            } else {
+                config.save(&self.dir)
+            };
+            if saved.is_err() {
                 self.reply(chat_id, "Pairing failed: the bridge could not save it.").await;
                 return;
             }
@@ -1135,6 +1205,8 @@ pub async fn start(
 pub async fn start_supervised(
     api: TelegramApi,
     dir: PathBuf,
+    node_roots: Vec<PathBuf>,
+    home: PathBuf,
     secret_roots: Vec<PathBuf>,
     hub: mpsc::UnboundedSender<Inbound>,
     outbound: mpsc::UnboundedReceiver<Outbound>,
@@ -1181,6 +1253,7 @@ pub async fn start_supervised(
     });
     let mut poller = Poller::new(api, dir, hub)
         .with_accounts(options.accounts)
+        .with_supervised(node_roots, home)
         .with_secret_roots(secret_roots)
         .with_airgapped(airgapped)
         .with_stop(stop_rx_poll)

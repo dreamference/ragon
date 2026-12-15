@@ -48,28 +48,68 @@ mod unix {
     }
 }
 
+fn standin_ragon(dir: &std::path::Path, log: &std::path::Path, fail_flag: &std::path::Path) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    #[cfg(windows)]
+    {
+        let path = dir.join("ragon.cmd");
+        std::fs::write(
+            &path,
+            format!(
+                "@echo off\r\necho %*>>\"{}\"\r\nif exist \"{}\" exit /b 1\r\nexit /b 0\r\n",
+                log.display(),
+                fail_flag.display()
+            ),
+        )
+        .unwrap();
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        let path = dir.join("ragon.exe");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ -e '{}' ]; then exit 1; fi\nexit 0\n",
+                log.display(),
+                fail_flag.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+}
+
 #[tokio::test]
-async fn supervised_start_stop_and_status_use_sidecar_state_instead_of_systemctl() {
+async fn supervised_start_stop_and_status_invoke_server_sidecar_command_and_propagate_failures() {
     let scratch = std::env::temp_dir().join(format!("ragon-chat-win-sup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     let node_dir = scratch.join("ProgramData/Ragon");
     let data_dir = node_dir.join("bridge-telegram");
-    let state_dir = node_dir.join("state");
+    let state_dir = node_dir.join("node");
     std::fs::create_dir_all(&state_dir).unwrap();
+    let log = scratch.join("ragon-sidecar.log");
+    let fail_flag = scratch.join("fail.flag");
+    let ragon = standin_ragon(&scratch.join("install"), &log, &fail_flag);
 
     let env = ragon_chat::Environment {
         codex_home: scratch.join("codex-home"),
         home: scratch.join("home"),
-        ragon: scratch.join("bin/ragon.exe"),
+        ragon,
         accounts: Some(false),
         chat_dir_override: Some(data_dir.clone()),
         node_dir: Some(node_dir.clone()),
         state_dir: Some(state_dir.clone()),
     };
 
-    // Unconfigured `start` refuses before writing a sidecar start request.
+    // Unconfigured `start` refuses before invoking `ragon server sidecar start`.
     assert_eq!(ragon_chat::run_cli(&["start".to_string()], env.clone()).await, 1);
-    assert!(!state_dir.join("sidecar-start-bridge-telegram").exists());
+    assert!(!log.exists());
 
     // Configure via node secret store (`ProgramData\Ragon\secrets\telegram-bot-token`).
     ragon_chat::store::write_private(
@@ -78,16 +118,38 @@ async fn supervised_start_stop_and_status_use_sidecar_state_instead_of_systemctl
     )
     .unwrap();
     assert_eq!(ragon_chat::run_cli(&["start".to_string()], env.clone()).await, 0);
-    assert!(state_dir.join("sidecar-start-bridge-telegram").is_file());
+    let expected_start = format!("server sidecar start bridge-telegram --state-dir {}", state_dir.display());
+    let expected_stop = format!("server sidecar stop bridge-telegram --state-dir {}", state_dir.display());
+    let lines = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(), vec![expected_start.clone()]);
 
     std::fs::write(
-        state_dir.join("sidecars.json"),
-        r#"[{"id":"bridge-telegram","port":3192,"state":"running","pid":1234}]"#,
+        state_dir.join("sidecars-state.json"),
+        r#"[{"id":"bridge-telegram","port":3192,"running":true,"state":"running","pid":1234}]"#,
     )
     .unwrap();
     assert_eq!(ragon_chat::run_cli(&["status".to_string()], env.clone()).await, 0);
 
-    assert_eq!(ragon_chat::run_cli(&["stop".to_string()], env).await, 0);
-    assert!(state_dir.join("sidecar-stop-bridge-telegram").is_file());
+    assert_eq!(ragon_chat::run_cli(&["stop".to_string()], env.clone()).await, 0);
+    assert_eq!(lines(), vec![expected_start, expected_stop]);
+
+    // Non-zero exit from `ragon server sidecar start|stop` propagates failure (exit 1).
+    std::fs::write(&fail_flag, "1\n").unwrap();
+    assert_eq!(ragon_chat::run_cli(&["start".to_string()], env.clone()).await, 1);
+    assert_eq!(ragon_chat::run_cli(&["stop".to_string()], env.clone()).await, 1);
+
+    // Missing executable also fails cleanly without writing any ad-hoc request files in `state_dir`.
+    let mut missing_env = env;
+    missing_env.ragon = scratch.join("missing/ragon.exe");
+    assert_eq!(ragon_chat::run_cli(&["start".to_string()], missing_env.clone()).await, 1);
+    assert_eq!(ragon_chat::run_cli(&["stop".to_string()], missing_env).await, 1);
+    assert!(!state_dir.join("sidecar-start-bridge-telegram").exists());
+    assert!(!state_dir.join("sidecar-stop-bridge-telegram").exists());
     let _ = std::fs::remove_dir_all(&scratch);
 }
