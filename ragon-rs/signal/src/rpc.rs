@@ -33,6 +33,12 @@ pub struct Launch {
 }
 
 impl Launch {
+    pub fn for_config(config: &crate::state::Config, state: &std::path::Path) -> Self {
+        let mut launch = Self::json_rpc(config.signal_cli.clone(), &state.join("signal-cli"), &config.account, config.signal_cli_env.clone());
+        launch.args.splice(..0, config.signal_cli_args.iter().cloned());
+        launch
+    }
+
     /// The daemon's command line: its data under `config`, the account, keys trusted on first use
     /// only (a changed key must be trusted by hand, §5.3), stories, avatars and stickers ignored.
     /// Attachments are downloaded in both modes: signal-cli cannot fetch one later
@@ -350,16 +356,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_stand_in_signal_cli_answers_and_delivers() {
-        // A shell script in signal-cli's place: it announces one message, then answers each
-        // request with its own id.
-        let script = r#"
-echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"o","timestamp":3,"dataMessage":{"message":"hi"}}}}'
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-  echo "{\"jsonrpc\":\"2.0\",\"result\":{\"timestamp\":$id},\"id\":$id}"
-done
-"#;
-        let launch = Launch { program: "sh".into(), args: vec!["-c".to_string(), script.to_string()], env: vec![] };
+        let messages = [json!({"jsonrpc":"2.0","method":"receive","params":{"envelope":{"dataMessage":{"message":"hi"}}}})];
+        let launch = Launch { program: crate::test_support::python(), args: crate::test_support::fixture(None, &messages, true), env: vec![] };
         let (cli, mut incoming) = SignalCli::spawn(&launch).unwrap();
         let params = incoming.recv().await.unwrap();
         assert_eq!(params.pointer("/envelope/dataMessage/message"), Some(&json!("hi")));

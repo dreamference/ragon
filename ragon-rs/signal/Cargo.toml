@@ -22,6 +22,7 @@ name = "ragon-signal"
 path = "src/main.rs"
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 # The OpenPGP check of the signal-cli release (`release_signature.rs`; spec §17 says why rpgp, not
 # gpgv or Sequoia). Default features off: no bzip2.
@@ -32,3 +33,6 @@ serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
+
+[target.'cfg(windows)'.dependencies]
+qrcodegen = "1.8"

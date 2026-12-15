@@ -41,6 +41,21 @@ pub struct Envelope {
     pub body: Body,
 }
 
+/// A leaf inside the bridge's attachment or outbox directory on either platform.
+pub(crate) fn file_leaf(name: &str) -> bool {
+    if name.is_empty() || name.ends_with(['.', ' '])
+        || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$")
+        && !stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|suffix| {
+            matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        })
+}
+
 fn attachments(message: &Value) -> Vec<Attachment> {
     message
         .get("attachments")
@@ -49,7 +64,7 @@ fn attachments(message: &Value) -> Vec<Attachment> {
             list.iter()
                 .filter_map(|a| {
                     Some(Attachment {
-                        id: a.get("id")?.as_str()?.to_string(),
+                        id: a.get("id")?.as_str().filter(|id| file_leaf(id))?.to_string(),
                         content_type: a.get("contentType").and_then(Value::as_str).unwrap_or("application/octet-stream").to_string(),
                         filename: a.get("filename").and_then(Value::as_str).map(str::to_string),
                         size: a.get("size").and_then(Value::as_u64),
@@ -67,7 +82,9 @@ pub fn attachment_ids(params: &Value) -> Vec<String> {
     fn walk(value: &Value, ids: &mut Vec<String>) {
         match value {
             Value::Object(object) => {
-                if let (Some(Value::String(id)), Some(Value::String(_))) = (object.get("id"), object.get("contentType")) {
+                if let (Some(Value::String(id)), Some(Value::String(_))) = (object.get("id"), object.get("contentType"))
+                    && file_leaf(id)
+                {
                     ids.push(id.clone());
                 }
                 object.values().for_each(|v| walk(v, ids));
@@ -187,6 +204,8 @@ mod tests {
             "previews": [{"url": "https://example.com", "image": {"contentType": "image/webp", "id": "p.webp"}}]
         }}});
         assert_eq!(attachment_ids(&params), ["a.jpg", "p.webp", "t.png"]);
+        assert!(file_leaf("photo 01.jpg"));
+        assert!(!file_leaf("NUL.txt") && !file_leaf(r"folder\photo.jpg"));
         assert!(attachment_ids(&json!({"envelope": {"timestamp": 1, "dataMessage": {"message": "hi"}}})).is_empty());
     }
 

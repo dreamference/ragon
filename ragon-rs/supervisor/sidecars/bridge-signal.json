@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "bridge-signal",
+  "label": "Ragon over Signal",
+  "program": "ragon-signal.exe",
+  "args": ["sidecar", "--state", "{data_dir}", "--port", "{port:http}"],
+  "env": {},
+  "ports": [{"name": "http", "port": 3191, "bind": "loopback"}],
+  "health": {"kind": "http", "port": "http", "path": "/healthz", "timeout_s": 2},
+  "start_timeout_s": 60,
+  "stop_grace_s": 5,
+  "network": "local",
+  "gpu": null
+}
