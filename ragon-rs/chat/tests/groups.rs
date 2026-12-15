@@ -745,6 +745,10 @@ async fn gr11_a_turn_the_backend_refused_costs_no_allowance() {
     assert!(!shown.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == ragon_chat::groups::USER_OVER_LIMIT)), "{shown:?}");
     let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap_or_default();
     assert!(!log.contains("refused-rate"), "{log}");
+    // GR-15: every capacity refusal is on the audit log with its chat and sender.
+    let capacity: Vec<serde_json::Value> = log.lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|v: &serde_json::Value| v["change"] == "refused-capacity").collect();
+    assert_eq!(capacity.len(), 10, "{log}");
+    assert!(capacity.iter().all(|v| v["user"] == "99" && v["chat"].as_str().is_some_and(|c| !c.is_empty())), "{log}");
 }
 
 async fn settle() {

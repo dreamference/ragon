@@ -1043,7 +1043,7 @@ impl Hub {
             };
             if kind.is_empty() {
                 // The count stays only when a turn started: a busy or unreachable backend costs nothing.
-                if !self.answers_turn(chat, text).await {
+                if !self.answers_turn(chat, sender, text).await {
                     self.rate.refund_answers(chat, sender, now);
                 }
             } else {
@@ -1090,9 +1090,11 @@ impl Hub {
     /// A stranger's tag (GR-9): a thread of its own on the answers-only link, so it shares nothing
     /// with the group's thread, the owner's threads or another stranger's tag (GR-10), and a
     /// request of its own is never run with a member's tools. Capped, so a flood is told to wait.
-    async fn answers_turn(&mut self, chat: &str, text: &str) -> bool {
+    async fn answers_turn(&mut self, chat: &str, sender: &str, text: &str) -> bool {
         let Some(link) = self.answers.clone() else { return false };
         if self.answers_threads.len() >= ANSWERS_RUNNING_MAX {
+            // A refusal for capacity is a refusal too (GR-15): audited, though the allowance is refunded.
+            crate::groups::log_refusal(&self.config.dir, "refused-capacity", chat, sender);
             self.notice(chat, "Too many questions are being answered right now: ask again in a minute.");
             return false;
         }
