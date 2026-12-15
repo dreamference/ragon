@@ -55,6 +55,12 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
     ("windows", "arm64", "3c7af395289b3027168727d32e0d585f65477ba77cd5a6051bef9b50569f202c"),
 ];
 
+/// wintun, the tunnel driver NetBird's Windows client loads from its own folder (or System32).
+/// NetBird's Windows archive holds only `netbird.exe`; its MSI adds wintun 0.14.1, so a join
+/// fetches the same release from wintun.net, checks it and puts the DLL beside the client.
+pub const WINTUN_URL: &str = "https://www.wintun.net/builds/wintun-0.14.1.zip";
+pub const WINTUN_SHA256: &str = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51";
+
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
        ragon node remote join --bundle-file <file>\n\
     On the node, on the same LAN: ragon-admin remote code\n\
@@ -361,6 +367,20 @@ pub fn client_archive(os: &str, arch: &str) -> Option<(String, &'static str)> {
             *sha,
         )
     })
+}
+
+/// Where the zip keeps the DLL for an architecture, as NetBird's archives name it.
+pub fn wintun_member(arch: &str) -> Option<String> {
+    matches!(arch, "amd64" | "arm64").then(|| format!("wintun/bin/{arch}/wintun.dll"))
+}
+
+/// One file out of a zip, by its full path. `None` when it is not there or does not inflate.
+pub fn file_from_zip(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
+    let mut file = archive.by_name(wanted).ok()?;
+    let mut out = Vec::new();
+    file.read_to_end(&mut out).ok()?;
+    Some(out)
 }
 
 /// One file out of a gzipped tar, by base name. `None` when it is not there.
@@ -680,7 +700,9 @@ fn sudo_prefix() -> Vec<String> {
 }
 
 /// The commands that install NetBird's client from a checked binary and start its service.
+/// On Windows the checked `wintun.dll` is staged beside the binary and goes in beside it too.
 pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
+    let wintun = staged.with_file_name("wintun.dll");
     let staged = staged.display().to_string();
     let run = |argv: &[&str]| argv.iter().map(|arg| arg.to_string()).collect::<Vec<String>>();
     if os == "windows" {
@@ -689,6 +711,7 @@ pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
         return vec![
             run(&["cmd", "/C", "mkdir", &folder]),
             run(&["cmd", "/C", "copy", "/Y", &staged, &target]),
+            wintun_command(&wintun, &target),
             run(&[&target, "service", "install"]),
             run(&[&target, "service", "start"]),
         ];
@@ -698,6 +721,50 @@ pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
         run(&["sudo", "/usr/local/bin/netbird", "service", "install"]),
         run(&["sudo", "/usr/local/bin/netbird", "service", "start"]),
     ]
+}
+
+/// The command that puts a checked `wintun.dll` beside a Windows client.
+pub fn wintun_command(staged: &Path, client: &str) -> Vec<String> {
+    let folder = client.rfind(['\\', '/']).map_or(0, |end| end + 1);
+    let target = format!("{}wintun.dll", &client[..folder]);
+    ["cmd", "/C", "copy", "/Y"].iter().map(|arg| arg.to_string()).chain([staged.display().to_string(), target]).collect()
+}
+
+/// A Windows client that cannot load wintun: none beside it and none in System32. A client a
+/// 0.9.x join installed is one (NetBird's archive leaves the DLL out).
+fn lacks_wintun(client: &Path) -> bool {
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    !client.with_file_name("wintun.dll").is_file() && !Path::new(&system).join("System32").join("wintun.dll").is_file()
+}
+
+/// Downloads a pinned file and checks its SHA-256 before anything uses it.
+async fn download_checked(client: &reqwest::Client, url: &str, sha: &str, what: &str) -> Result<Vec<u8>, String> {
+    let data = client
+        .get(url)
+        .timeout(Duration::from_secs(300))
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| format!("could not download {what}: {error}"))?
+        .bytes()
+        .await
+        .map_err(|error| error.to_string())?;
+    let digest = hex(&Sha256::digest(&data));
+    if digest != sha {
+        return Err(format!("{url} has SHA-256 {digest}, not the pinned {sha}; nothing was installed"));
+    }
+    Ok(data.to_vec())
+}
+
+/// Fetches wintun, checks it and stages this architecture's DLL in `folder`.
+async fn stage_wintun(client: &reqwest::Client, folder: &Path) -> Result<PathBuf, String> {
+    let member = wintun_member(arch_name()).ok_or(format!("wintun is not pinned for {}", arch_name()))?;
+    println!("⬇️  wintun 0.14.1 from {WINTUN_URL}");
+    let data = download_checked(client, WINTUN_URL, WINTUN_SHA256, "wintun").await?;
+    let dll = file_from_zip(&data, &member).ok_or(format!("{WINTUN_URL} holds no {member}"))?;
+    let staged = folder.join("wintun.dll");
+    std::fs::write(&staged, dll).map_err(|error| error.to_string())?;
+    Ok(staged)
 }
 
 fn windows_client_path() -> String {
@@ -1001,29 +1068,27 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
         None => {
             let (url, sha) = client_archive(os, arch_name()).ok_or(format!("NetBird's client is not pinned for {os}/{}", arch_name()))?;
             println!("⬇️  NetBird {NETBIRD_VERSION} from {url}");
-            let data = client
-                .get(&url)
-                .timeout(Duration::from_secs(300))
-                .send()
-                .await
-                .and_then(|response| response.error_for_status())
-                .map_err(|error| format!("could not download NetBird's client: {error}"))?
-                .bytes()
-                .await
-                .map_err(|error| error.to_string())?;
-            let digest = hex(&Sha256::digest(&data));
-            if digest != sha {
-                return Err(format!("{url} has SHA-256 {digest}, not the pinned {sha}; nothing was installed"));
-            }
+            let data = download_checked(client, &url, sha, "NetBird's client").await?;
             let name = if os == "windows" { "netbird.exe" } else { "netbird" };
             let binary = file_from_tar_gz(&data, name).ok_or(format!("{url} holds no {name}"))?;
+            let wintun = if os == "windows" { Some(stage_wintun(client, &folder).await?) } else { None };
             let staged = folder.join(name);
             std::fs::write(&staged, binary).map_err(|error| error.to_string())?;
-            run_steps("📦 NetBird's client is installed and its service started", &install_commands(os, &staged))?;
+            let installed = run_steps("📦 NetBird's client is installed and its service started", &install_commands(os, &staged));
             let _ = std::fs::remove_file(&staged);
+            if let Some(wintun) = wintun {
+                let _ = std::fs::remove_file(wintun);
+            }
+            installed?;
             installed_client().ok_or("NetBird's client is not where it was installed")?
         }
     };
+    if os == "windows" && lacks_wintun(Path::new(&netbird)) {
+        let staged = stage_wintun(client, &folder).await?;
+        let placed = run_steps("🧩 wintun, NetBird's tunnel driver, goes beside its client", &[wintun_command(&staged, &netbird)]);
+        let _ = std::fs::remove_file(&staged);
+        placed?;
+    }
     let key_file = write_key_file(home, &bundle.setup_key)?;
     let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up_command(&netbird, bundle, &key_file)])
         .map_err(|error| error.replace(&bundle.setup_key, "<setup key>"));
@@ -1582,7 +1647,44 @@ mod tests {
         assert_eq!(linux[1][1..], ["/usr/local/bin/netbird", "service", "install"]);
         let windows = install_commands("windows", Path::new("C:\\t\\netbird.exe"));
         assert!(windows[1].last().unwrap().ends_with("\\Ragon\\NetBird\\netbird.exe"));
-        assert_eq!(windows[2][1..], ["service", "install"]);
+        assert_eq!(windows[2][..4], ["cmd", "/C", "copy", "/Y"]);
+        assert!(windows[2][4].ends_with("wintun.dll"), "{:?}", windows[2]);
+        assert!(windows[2][5].ends_with("\\Ragon\\NetBird\\wintun.dll"), "{:?}", windows[2]);
+        assert_eq!(windows[3][1..], ["service", "install"]);
+        assert_eq!(windows[4][1..], ["service", "start"]);
+    }
+
+    #[test]
+    fn wintun_is_pinned_for_the_pinned_windows_clients() {
+        assert!(WINTUN_URL.starts_with("https://www.wintun.net/builds/wintun-0.14.1.zip"));
+        assert_eq!(WINTUN_SHA256.len(), 64);
+        for (os, arch, _) in CLIENT_ARCHIVES {
+            if os == "windows" {
+                assert_eq!(wintun_member(arch), Some(format!("wintun/bin/{arch}/wintun.dll")));
+            }
+        }
+        assert_eq!(wintun_member("386"), None);
+    }
+
+    #[test]
+    fn the_dll_comes_out_of_the_zip_by_its_path() {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, body) in [("wintun/bin/amd64/wintun.dll", &b"MZ amd64"[..]), ("wintun/bin/arm64/wintun.dll", &b"MZ arm64"[..])] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut writer, body).unwrap();
+        }
+        let data = writer.finish().unwrap().into_inner();
+        assert_eq!(file_from_zip(&data, "wintun/bin/arm64/wintun.dll"), Some(b"MZ arm64".to_vec()));
+        assert_eq!(file_from_zip(&data, "wintun/bin/x86/wintun.dll"), None);
+        assert_eq!(file_from_zip(b"not a zip", "wintun/bin/amd64/wintun.dll"), None);
+    }
+
+    #[test]
+    fn wintun_goes_beside_the_client_it_serves() {
+        let command = wintun_command(Path::new("/tmp/r/wintun.dll"), "/opt/NetBird/netbird.exe");
+        assert_eq!(command, ["cmd", "/C", "copy", "/Y", "/tmp/r/wintun.dll", "/opt/NetBird/wintun.dll"]);
+        let command = wintun_command(Path::new("C:\\r\\wintun.dll"), "C:\\Program Files\\Ragon\\NetBird\\netbird.exe");
+        assert_eq!(command[5], "C:\\Program Files\\Ragon\\NetBird\\wintun.dll");
     }
 
     #[test]
