@@ -10,7 +10,7 @@ import {
   browserElicitationReply,
   cleanPngBase64,
   parseBrowserElicitation,
-} from "./browserCard";
+} from "./browserCardModel";
 import { Icon } from "./icons";
 
 export interface BrowserCardProps {

@@ -130,7 +130,7 @@ import { connectAdmin, webAdminMessage } from "./admin/production";
 import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { BrowserCard } from "./BrowserCard";
-import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCard";
+import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCardModel";
 import { toolView, type ToolView } from "./toolitems";
 import { latestFindings } from "./findings";
 import { threadContext, withThreadContext } from "./tonight";

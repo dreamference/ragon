@@ -18,7 +18,7 @@ import {
   parseBrowserText,
   threadBrowserModes,
   vettedBrowserShotPath,
-} from "./browserCard";
+} from "./browserCardModel";
 import { ElicitationCard } from "./ElicitationCard";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import type { TurnView } from "./store";
