@@ -8,7 +8,8 @@
 #   <out>/ragon-forge.exe          the sidecar (ragon-rs/supervisor/sidecars/forge.json)
 #   <out>/forge/forgejo.exe        build.sh's binary
 #   <out>/forge/git/               MinGit's busybox flavour, unmodified (pinned, sum checked)
-#   <out>/forge/bin/sh.exe, awk.exe   busybox under the names git and the hooks call
+#   <out>/forge/bin/{sh,bash,env,awk}.exe   busybox under the names git and the hooks call
+#                                  (git runs a `#!/usr/bin/env bash` hook as env.exe bash ...)
 #   <out>/forge/SOURCE.txt         where the forge's corresponding source is (GPL): pin and patches
 #   <out>/forge/LICENSES/          Forgejo's and MinGit's licences
 #   <out>/SHA256SUMS               every staged file
@@ -44,8 +45,9 @@ unzip -q "$cache/$zip" -d "$out/forge/git"
 busybox="$(find "$out/forge/git" -path '*/bin/busybox.exe' | head -n 1)"
 [[ -n "$busybox" ]] || { echo "::error::$zip has no busybox.exe" >&2; exit 1; }
 # busybox picks the applet from its own file name.
-install -m 755 "$busybox" "$out/forge/bin/sh.exe"
-install -m 755 "$busybox" "$out/forge/bin/awk.exe"
+for name in sh bash env awk; do
+    install -m 755 "$busybox" "$out/forge/bin/$name.exe"
+done
 cp "$out/forge/git/LICENSE.txt" "$out/forge/LICENSES/MinGit-LICENSE.txt"
 if [[ -n "${FORGE_SOURCE_DIR:-}" && -f "$FORGE_SOURCE_DIR/LICENSE" ]]; then
     cp "$FORGE_SOURCE_DIR/LICENSE" "$out/forge/LICENSES/Forgejo-LICENSE.txt"

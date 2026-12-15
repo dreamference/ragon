@@ -230,7 +230,8 @@ def test_stage_lays_out_the_forge_with_busybox_as_sh_and_awk(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert (out / "forge" / "bin" / "sh.exe").read_text() == "busybox"
-    assert (out / "forge" / "bin" / "awk.exe").read_text() == "busybox"
+    for name in ("awk", "bash", "env"):
+        assert (out / "forge" / "bin" / f"{name}.exe").read_text() == "busybox"
     assert (out / "forge" / "git" / "cmd" / "git.exe").is_file()
     assert not (out / "ragon-forge.exe").exists()
     sums = (out / "SHA256SUMS").read_text()
