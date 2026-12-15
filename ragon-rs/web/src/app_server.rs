@@ -360,10 +360,22 @@ mod tests {
         assert!(theirs.starts_with(other.join("web").join("run")), "{theirs:?}");
     }
 
+    fn scratch_base_for(windows: bool, short_exists: bool, platform_tmp: PathBuf) -> PathBuf {
+        if !windows && short_exists { PathBuf::from("/tmp") } else { platform_tmp }
+    }
+
+    #[test]
+    fn scratch_base_falls_back_to_the_platform_temp_dir() {
+        let platform = PathBuf::from("platform-temp");
+        assert_eq!(scratch_base_for(true, true, platform.clone()), platform);
+        assert_eq!(scratch_base_for(false, false, platform.clone()), platform);
+        assert_eq!(scratch_base_for(false, true, platform), PathBuf::from("/tmp"));
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         // A UNIX socket path may hold 103 bytes on macOS, which a per-user TMPDIR under /var/folders
         // (canonicalised to /private/var) leaves too little room for, so the scratch sits in /tmp.
-        let base = if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") };
+        let base = scratch_base_for(cfg!(windows), Path::new("/tmp").is_dir(), std::env::temp_dir());
         let dir = base.join(format!("ragon-as-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

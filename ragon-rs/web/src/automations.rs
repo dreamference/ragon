@@ -1272,6 +1272,37 @@ enum OwnerSendError {
     Indeterminate,
 }
 
+/// The first of the vetted addresses that accepts a connection, tried in order.
+fn connect_first(addrs: &[SocketAddr]) -> Option<TcpStream> {
+    addrs.iter().find_map(|addr| TcpStream::connect_timeout(addr, CONNECT_TIMEOUT).ok())
+}
+
+#[cfg(test)]
+mod connect_first_tests {
+    use super::*;
+
+    #[test]
+    fn a_dead_first_address_falls_through_to_the_live_one() {
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+        let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let tcp = connect_first(&[dead_addr, live_addr]).expect("the second address connects");
+        assert_eq!(tcp.peer_addr().unwrap(), live_addr);
+        assert!(live.accept().is_ok());
+    }
+
+    #[test]
+    fn no_live_address_is_offline() {
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+        assert!(connect_first(&[dead_addr]).is_none());
+        assert!(connect_first(&[]).is_none());
+    }
+}
+
 fn send_owner_once(
     pairing: &VerifiedPairing,
     method: &str,
@@ -1285,10 +1316,7 @@ fn send_owner_once(
 
     // `localhost` may resolve to `::1` first while the owner listens on `127.0.0.1` only (macOS lists
     // `::1` first), so every vetted address is tried in order and the first that connects is used.
-    let mut tcp = addrs
-        .iter()
-        .find_map(|addr| TcpStream::connect_timeout(addr, CONNECT_TIMEOUT).ok())
-        .ok_or(OwnerSendError::Offline)?;
+    let mut tcp = connect_first(&addrs).ok_or(OwnerSendError::Offline)?;
     let peer = tcp.peer_addr().map_err(|_| OwnerSendError::DestinationAuth)?;
     if !is_allowed_node_ip(peer.ip()) || (!pairing.endpoint.https && !is_loopback_ip(peer.ip())) {
         return Err(OwnerSendError::DestinationAuth);

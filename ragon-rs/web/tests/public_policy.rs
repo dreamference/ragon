@@ -42,9 +42,19 @@ impl Drop for Scratch {
     }
 }
 
+/// Where scratch directories go: a short Unix path where one exists (a UNIX socket path holds 103
+/// bytes on macOS, which a per-user TMPDIR leaves too little room for), else the platform temp dir.
+fn scratch_base_for(windows: bool, short_exists: bool, platform_tmp: std::path::PathBuf) -> std::path::PathBuf {
+    if !windows && short_exists { std::path::PathBuf::from("/tmp") } else { platform_tmp }
+}
+
+fn scratch_base() -> std::path::PathBuf {
+    scratch_base_for(cfg!(windows), std::path::Path::new("/tmp").is_dir(), std::env::temp_dir())
+}
+
 fn scratch(tag: &str) -> Scratch {
-    let dir = std::path::PathBuf::from("/tmp").join(format!("pw8-{tag}-{}", auth::random_hex(16)));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = scratch_base().join(format!("pw8-{tag}-{}", auth::random_hex(16)));
+    std::fs::create_dir_all(&dir).unwrap();
     Scratch(dir)
 }
 
@@ -779,4 +789,14 @@ async fn real_public_signin_supplies_the_account_for_shared_admin_routes() {
     // The connector return still reaches its own one-use state check without a session cookie.
     let callback = request("GET", "/apps/callback?state=unknown&code=sample").body(Body::empty()).unwrap();
     assert_eq!(app.oneshot(callback).await.unwrap().status(), StatusCode::BAD_REQUEST);
+}
+
+#[test]
+fn scratch_base_ignores_a_drive_root_tmp_on_windows_and_a_missing_tmp_elsewhere() {
+    let platform = std::path::PathBuf::from("platform-temp");
+    assert_eq!(scratch_base_for(true, true, platform.clone()), platform);
+    assert_eq!(scratch_base_for(false, false, platform.clone()), platform);
+    assert_eq!(scratch_base_for(false, true, platform), std::path::PathBuf::from("/tmp"));
+    let dir = scratch("base");
+    assert!(dir.0.is_dir());
 }
