@@ -242,7 +242,8 @@ def test_a_dry_run_needs_no_preview_flag_and_a_real_install_does(tmp_path, relea
         tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64", env_extra=env
     )
     assert result.returncode == 1
-    assert "preview" in result.stderr and "Nothing was installed." in result.stderr
+    assert "the Mac node comes in Ragon 0.9.10.1" in result.stderr
+    assert "preview" not in result.stderr and "Nothing was installed." in result.stderr
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
