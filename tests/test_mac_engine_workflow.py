@@ -114,3 +114,9 @@ def test_a_signed_build_without_a_version_fails():
     run = step("Build and pack the engine")["run"]
     assert '"$SIGN" == "true" && -z "$INPUT_VERSION"' in run
     assert step("Build and pack the engine")["env"]["SIGN"] == "${{ inputs.sign }}"
+
+
+def test_the_hosted_fallback_has_the_macos_26_sdk():
+    # device.mm uses MTLLanguageVersion4_0 (Metal 4): macos-15's default Xcode cannot compile it.
+    job = load("mac-engine.yml")["jobs"]["build"]
+    assert "'\"macos-26\"'" in job["runs-on"]
