@@ -108,7 +108,7 @@ def test_platform_tiles_are_the_getting_started_platforms(tmp_path: Path) -> Non
         "NVIDIA DGX Spark node",
         "Linux client · AMD node (New in 0.9.10)",
         "Mac client · Mac node (New in 0.9.10)",
-        "Windows 11 client · AMD node (New in 0.9.10)",
+        "Windows 11 client · AMD node (0.9.10.1)",
     ]
 
 
