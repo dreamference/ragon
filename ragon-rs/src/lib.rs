@@ -955,8 +955,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // One MCP server per declared app (apps.rs).
     let args = apps::with_servers(args, &declared_apps);
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
-    let images_admin = images::offered(configured.level == airgapped::Level::On, host_is_local(&host));
-    let args = images::with_server(args, images_admin.as_deref());
+    let images_server = images::offered(configured.level == airgapped::Level::On, host_is_local(&host));
+    let args = images::with_server(args, images_server.as_ref());
     // Compaction at the end of a turn, when switched on, for sessions someone reads: not `exec` or
     // `review`, whose process ends with the turn (compaction.rs; compaction spec §4.3).
     let args = compaction::prepare_turn_end(args, &codex_home, model.max_model_len, !one_shot);

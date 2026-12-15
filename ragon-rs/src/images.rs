@@ -1,16 +1,21 @@
 //! The `image_search` tool in a session (specs/DREAMFERENCE_RAGON_ASK.md §6).
 //!
-//! The tool is served by `ragon-admin images mcp` (`dreamference/chat/image_search_mcp.py`), which
-//! asks the image search sidecar on loopback; this module only decides whether a session gets it
-//! and adds the `-c mcp_servers.ragon_images.…` arguments that make Codex start it. A session
+//! The tool is served by `ragon-admin images mcp` (`dreamference/chat/image_search_mcp.py`) on Linux
+//! and by the native sidecar's own `ragon-image-search mcp` on Windows (0.9.11 bar row W5, no
+//! Python there), either of which asks the image search sidecar on loopback; this module only decides
+//! whether a session gets it and adds the `-c mcp_servers.ragon_images.…` arguments that make Codex
+//! start it. A session
 //! gets it when all of these hold, none of which costs a connection (the egress audit counts one
 //! to the sidecar's port as a finding):
 //! - this machine is a node and the model server is local, as for `/apps`: the sidecar and its
 //!   store live there;
 //! - the configured air gap is not `on` (a session switched to `on` later still has the server,
 //!   and each call refuses, as `/apps`' calls do);
-//! - `ragon-admin images start` has run: it writes the secret file the server reads;
-//! - `ragon-admin` is linked where `ragon-admin codex build` and the installer put it;
+//! - `ragon-admin images start` has run: it writes the secret file the server reads (on Windows the
+//!   node's state folder `ProgramData\Ragon\node` exists and `sidecars.json` has not switched
+//!   `image-search` off, so an on-demand 64 GB node offers the tool before its first start too);
+//! - `ragon-admin` is linked where `ragon-admin codex build` and the installer put it (on Windows:
+//!   `ragon-image-search.exe` is installed beside `ragon.exe`);
 //! - `DREAMFERENCE_RAGON_IMAGES` is not off.
 
 use std::ffi::OsString;
@@ -31,6 +36,9 @@ const FORWARDED_ENV: &[&str] = &[
     "CODEX_HOME",
     "DREAMFERENCE_CONFIG_PATH",
     "DREAMFERENCE_RAGON_AIRGAPPED",
+    // Windows: where the native tool finds the sidecar's secret, store and moved port.
+    "ProgramData",
+    "RAGON_NODE_DIR",
 ];
 
 /// The sidecar's secret, relative to the home folder (`image_search_sidecar.py`).
@@ -38,6 +46,13 @@ const SECRET_FILE: &str = ".config/dreamference/image-search/secret";
 
 /// `ragon-admin`, relative to the home folder: the link `ragon-admin codex build` makes.
 const ADMIN_LINK: &str = ".local/bin/ragon-admin";
+
+/// The program Codex starts for the tool, and its arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
 
 /// The `ragon-admin` that serves the tool, when image search is set up in `home`.
 pub fn admin_for(home: &Path) -> Option<PathBuf> {
@@ -48,35 +63,68 @@ pub fn admin_for(home: &Path) -> Option<PathBuf> {
     admin.is_file().then_some(admin)
 }
 
+/// Whether `ProgramData\Ragon\sidecars.json` switches `image-search` off (Q43, I1).
+fn sidecar_disabled(node_root: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(node_root.join("sidecars.json")) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    value.pointer("/image-search/enabled").and_then(serde_json::Value::as_bool) == Some(false)
+}
+
+/// The native tool (Windows): `ragon-image-search.exe` beside `ragon` on an installed node whose
+/// `sidecars.json` has not disabled `image-search`. On a 64 GB node (`on_demand`, Q30) the sidecar
+/// writes its secret on its first start, triggered by the tool's first call.
+pub fn native_for(ragon: &Path, program_data: &Path) -> Option<Server> {
+    let node_root = program_data.join("Ragon");
+    let ready = node_root.join("node").is_dir() || node_root.join("image-search").join("secret").is_file();
+    if !ready || sidecar_disabled(&node_root) {
+        return None;
+    }
+    let tool = ragon.parent()?.join("ragon-image-search.exe");
+    tool.is_file().then(|| Server {
+        command: tool,
+        args: vec!["mcp".into(), "--ragon".into(), ragon.to_string_lossy().into_owned()],
+    })
+}
+
 /// Whether the switch turns the tool off.
 fn switched_off(value: Option<&str>) -> bool {
     value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
 }
 
-/// The `ragon-admin` to declare for this session, or None when the session does not get the tool.
-pub fn offered(air_gapped: bool, host_is_local: bool) -> Option<PathBuf> {
+/// The server to declare for this session, or None when the session does not get the tool.
+pub fn offered(air_gapped: bool, host_is_local: bool) -> Option<Server> {
     if air_gapped || !host_is_local || !ragon_apps::is_node() {
         return None;
     }
     if switched_off(std::env::var(ENV_SWITCH).ok().as_deref()) {
         return None;
     }
-    admin_for(&ragon_node_locator::home_dir()?)
+    if cfg!(windows) {
+        let program_data = std::env::var_os("ProgramData").map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
+        return native_for(&std::env::current_exe().ok()?, &program_data);
+    }
+    let admin = admin_for(&ragon_node_locator::home_dir()?)?;
+    Some(Server { command: admin, args: vec!["images".into(), "mcp".into()] })
 }
 
-/// Adds the arguments that make Codex start `ragon-admin images mcp` for the session. A
-/// declaration of the user's own for the same server wins: nothing is added.
-pub fn with_server(args: Vec<OsString>, admin: Option<&Path>) -> Vec<OsString> {
-    let Some(admin) = admin else { return args };
+/// Adds the arguments that make Codex start the tool's server for the session. A declaration of the
+/// user's own for the same server wins: nothing is added.
+pub fn with_server(args: Vec<OsString>, server: Option<&Server>) -> Vec<OsString> {
+    let Some(server) = server else { return args };
     let key = format!("mcp_servers.{MCP_SERVER}.");
     if args.iter().any(|arg| arg.to_string_lossy().contains(&key)) {
         return args;
     }
     let quoted = |text: &str| toml::Value::String(text.to_string()).to_string();
     let forwarded: Vec<String> = FORWARDED_ENV.iter().map(|name| quoted(name)).collect();
+    let server_args: Vec<String> = server.args.iter().map(|a| quoted(a)).collect();
     let settings = [
-        format!("{key}command={}", quoted(&admin.to_string_lossy())),
-        format!("{key}args=[\"images\", \"mcp\"]"),
+        format!("{key}command={}", quoted(&server.command.to_string_lossy())),
+        format!("{key}args=[{}]", server_args.join(", ")),
         format!("{key}env_vars=[{}]", forwarded.join(", ")),
     ];
     let mut args = args.into_iter();
@@ -92,6 +140,10 @@ pub fn with_server(args: Vec<OsString>, admin: Option<&Path>) -> Vec<OsString> {
 mod tests {
     use super::*;
 
+    fn admin(path: &str) -> Server {
+        Server { command: PathBuf::from(path), args: vec!["images".into(), "mcp".into()] }
+    }
+
     fn strings(args: &[OsString]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect()
     }
@@ -99,7 +151,7 @@ mod tests {
     #[test]
     fn the_server_is_declared_after_the_program_name() {
         let args: Vec<OsString> = vec!["ragon".into(), "exec".into(), "hi".into()];
-        let out = strings(&with_server(args, Some(Path::new("/home/u/.local/bin/ragon-admin"))));
+        let out = strings(&with_server(args, Some(&admin("/home/u/.local/bin/ragon-admin"))));
         assert_eq!(out[0], "ragon");
         assert_eq!(out[1], "-c");
         assert_eq!(out[2], "mcp_servers.ragon_images.command=\"/home/u/.local/bin/ragon-admin\"");
@@ -113,7 +165,7 @@ mod tests {
         let args: Vec<OsString> = vec!["ragon".into()];
         assert_eq!(with_server(args.clone(), None), args);
         let own: Vec<OsString> = vec!["ragon".into(), "-c".into(), "mcp_servers.ragon_images.enabled=false".into()];
-        assert_eq!(with_server(own.clone(), Some(Path::new("/x/ragon-admin"))), own);
+        assert_eq!(with_server(own.clone(), Some(&admin("/x/ragon-admin"))), own);
     }
 
     #[test]
@@ -192,7 +244,7 @@ mod tests {
     #[test]
     fn an_empty_command_line_gets_the_declaration_or_nothing() {
         assert!(with_server(Vec::new(), None).is_empty());
-        let out = strings(&with_server(Vec::new(), Some(Path::new("/x/ragon-admin"))));
+        let out = strings(&with_server(Vec::new(), Some(&admin("/x/ragon-admin"))));
         assert_eq!(out.len(), 6);
         assert_eq!(out.iter().filter(|arg| *arg == "-c").count(), 3);
     }
@@ -200,7 +252,7 @@ mod tests {
     #[test]
     fn a_path_with_quotes_and_backslashes_survives_as_toml() {
         let path = "/odd \"dir\\x/ragon-admin";
-        let out = strings(&with_server(vec!["ragon".into()], Some(Path::new(path))));
+        let out = strings(&with_server(vec!["ragon".into()], Some(&admin(path))));
         let value = out[2].strip_prefix("mcp_servers.ragon_images.command=").unwrap();
         let parsed: toml::Table = toml::from_str(&format!("v = {value}")).unwrap();
         assert_eq!(parsed["v"].as_str(), Some(path));
@@ -208,7 +260,7 @@ mod tests {
 
     #[test]
     fn every_forwarded_variable_is_named_in_the_declaration() {
-        let out = strings(&with_server(vec!["ragon".into()], Some(Path::new("/x/ragon-admin"))));
+        let out = strings(&with_server(vec!["ragon".into()], Some(&admin("/x/ragon-admin"))));
         for name in FORWARDED_ENV {
             assert!(out[6].contains(&format!("\"{name}\"")), "{name} in {}", out[6]);
         }
@@ -217,8 +269,30 @@ mod tests {
     #[test]
     fn another_servers_declaration_does_not_stop_this_one() {
         let other: Vec<OsString> = vec!["ragon".into(), "-c".into(), "mcp_servers.ragon_apps.enabled=false".into(), "exec".into()];
-        let out = with_server(other, Some(Path::new("/x/ragon-admin")));
+        let out = with_server(other, Some(&admin("/x/ragon-admin")));
         assert_eq!(out.len(), 4 + 6);
         assert_eq!(out.last().map(|a| a.to_string_lossy().into_owned()).as_deref(), Some("exec"));
+    }
+
+    #[test]
+    fn windows_declares_the_native_tool_on_an_enabled_node_including_on_demand() {
+        let root = scratch_home("native");
+        let (bin, data) = (root.join("bin"), root.join("pd"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let ragon = bin.join("ragon.exe");
+        std::fs::write(&ragon, "").unwrap();
+        std::fs::write(bin.join("ragon-image-search.exe"), "").unwrap();
+        assert_eq!(native_for(&ragon, &data), None, "not a node root yet");
+        // 64 GB on-demand node before its first start: `node/` exists, no `secret` yet.
+        std::fs::create_dir_all(data.join("Ragon").join("node")).unwrap();
+        let server = native_for(&ragon, &data).unwrap();
+        assert_eq!(server.command, bin.join("ragon-image-search.exe"));
+        assert_eq!(server.args, ["mcp".to_string(), "--ragon".into(), ragon.to_string_lossy().into_owned()]);
+        let out = strings(&with_server(vec!["ragon".into()], Some(&server)));
+        assert!(out[4].starts_with("mcp_servers.ragon_images.args=[\"mcp\", \"--ragon\", "), "{}", out[4]);
+        // Switched off in sidecars.json (Q43 / I1): not offered.
+        std::fs::write(data.join("Ragon").join("sidecars.json"), r#"{"image-search":{"enabled":false}}"#).unwrap();
+        assert_eq!(native_for(&ragon, &data), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
