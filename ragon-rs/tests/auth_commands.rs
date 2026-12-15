@@ -378,14 +378,18 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     {
         // A protected DACL of two entries, this account's and SYSTEM's, nothing inherited.
         let shell = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        // The path goes by the environment: powershell.exe joins arguments after -Command into the
+        // script text.
         let sddl = std::process::Command::new(shell)
-            .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $args[0]).Sddl"])
-            .arg(&file)
+            .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:RAGON_TEST_BINDING).Sddl"])
+            .env("RAGON_TEST_BINDING", &file)
             .output()
             .unwrap();
         let sddl = String::from_utf8_lossy(&sddl.stdout).trim().to_string();
         let dacl = &sddl[sddl.find("D:").unwrap_or_else(|| panic!("no DACL in {sddl}"))..];
-        assert!(dacl.starts_with("D:P("), "{sddl}");
+        // Flags between "D:" and the first entry (P, often PAI): protected.
+        let flags = &dacl[2..dacl.find('(').unwrap_or(2)];
+        assert!(flags.contains('P'), "{sddl}");
         assert_eq!(dacl.matches("(A;").count(), 2, "{sddl}");
         assert_eq!(dacl.matches('(').count(), 2, "{sddl}");
         assert!(dacl.contains("(A;;FA;;;SY)") && !dacl.contains(";ID;") && !dacl.contains("(A;ID"), "{sddl}");

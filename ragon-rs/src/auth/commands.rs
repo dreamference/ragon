@@ -852,16 +852,19 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         writeln!(io.out, "Could not get a pairing code: {} answered {}.", primary.primary_name(), status.as_u16())?;
         return Ok(Outcome::done(1));
     };
+    // The private file first: a file that cannot be made private never costs a redeemed key.
+    let mut file = create_secret_file(Path::new(&out)).with_context(|| format!("could not create {out}"))?;
     let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone() };
     let bound = match redeemer.redeem(code, SIGNAL_KIND, &identity).await {
         Ok(bound) => bound,
         Err(refused) => {
+            drop(file);
+            let _ = std::fs::remove_file(&out);
             writeln!(io.out, "{} did not bind Signal {identity} to {username} ({refused:?}): is the service key current?", primary.primary_name())?;
             return Ok(Outcome::done(1));
         }
     };
     let binding = json!({ "username": bound.username, "key": bound.key, "identity": identity }).to_string();
-    let mut file = create_secret_file(Path::new(&out)).with_context(|| format!("could not create {out}"))?;
     if let Err(err) = file.write_all(binding.as_bytes()) {
         drop(file);
         let _ = std::fs::remove_file(&out);
