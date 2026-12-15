@@ -1,8 +1,18 @@
 //! JSON news search adapters: Brave News, DuckDuckGo News, and Reuters.
+//!
+//! - `brave.news`: Official Brave News Search REST API (`X-Subscription-Token` keyed by
+//!   exact engine ID `"brave.news"` matching `core::gate`); live credentialed HTTP 200
+//!   verification is deferred to the owner's 12-16 credential batch (I9).
+//! - `duckduckgo news` and `reuters`: Both endpoints returned anti-bot blocks/challenges on
+//!   the single clean-room capture (`duckduckgo.com/news.js` HTTP 403 block;
+//!   `reuters.com/pf/api/v3/...` HTTP 401 DataDome interstitial). Per Q61 and I4, recorded
+//!   refusals return [`EngineError::Refused`] so `core::gate` suspends the engine, and
+//!   positive result parsers are explicitly deferred until an authorized clean-node HTTP 200
+//!   recording is captured (Dec 16 measurement, I4).
 
 use super::{
-    clean_html_text, decode_json, http_url, language_code, normalize_date, send_checked,
-    unix_to_iso8601,
+    check_not_challenged, clean_html_text, decode_json, http_url, language_code, normalize_date,
+    send_checked,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::RequestBuilder;
@@ -43,7 +53,6 @@ impl BraveNews {
     fn request(q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
         let key = ctx
             .key("brave.news")
-            .or_else(|| ctx.key("brave"))
             .ok_or(EngineError::Refused { retry_after: None })?;
         let term = q.q.trim();
         let page = q.pageno.max(1);
@@ -181,7 +190,7 @@ impl Engine for DuckDuckGoNews {
         let Some(req) = Self::request(q, ctx) else {
             return Ok(Vec::new());
         };
-        Self::parse(&send_checked(ctx, req).await?)
+        Self::classify_or_defer(&send_checked(ctx, req).await?)
     }
 }
 
@@ -210,47 +219,12 @@ impl DuckDuckGoNews {
         Some(req)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
-        let payload: DdgNewsResponse = decode_json(bytes, "duckduckgo news")?;
-        let mut out = Vec::with_capacity(payload.results.len());
-        for row in payload.results {
-            let Some(url) = row.url.as_deref().and_then(http_url) else {
-                continue;
-            };
-            let title = clean_html_text(row.title.as_deref().unwrap_or(""), 240);
-            if title.is_empty() {
-                continue;
-            }
-            let content = clean_html_text(row.excerpt.as_deref().unwrap_or(""), 400);
-            let mut item =
-                RawResult::new(url, title, content, "duckduckgo news", Category::News);
-            item.published = row.date.and_then(unix_to_iso8601);
-            item.thumbnail = row.image.as_deref().and_then(http_url);
-            item.author = row
-                .source
-                .as_deref()
-                .map(|s| clean_html_text(s, 120))
-                .filter(|s| !s.is_empty());
-            out.push(item);
-        }
-        Ok(out)
+    fn classify_or_defer(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        check_not_challenged(bytes)?;
+        Err(EngineError::Parse(
+            "duckduckgo news: positive parser deferred pending recorded HTTP 200 fixture".into(),
+        ))
     }
-}
-
-#[derive(Deserialize)]
-struct DdgNewsResponse {
-    #[serde(default)]
-    results: Vec<DdgNewsItem>,
-}
-
-#[derive(Deserialize)]
-struct DdgNewsItem {
-    date: Option<i64>,
-    excerpt: Option<String>,
-    image: Option<String>,
-    source: Option<String>,
-    title: Option<String>,
-    url: Option<String>,
 }
 
 #[async_trait]
@@ -268,7 +242,7 @@ impl Engine for ReutersNews {
         let Some(req) = Self::request(q, ctx) else {
             return Ok(Vec::new());
         };
-        Self::parse(&send_checked(ctx, req).await?)
+        Self::classify_or_defer(&send_checked(ctx, req).await?)
     }
 }
 
@@ -294,91 +268,12 @@ impl ReutersNews {
         )
     }
 
-    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
-        let payload: ReutersResponse = decode_json(bytes, "reuters")?;
-        let Some(result) = payload.result else {
-            if matches!(payload.status_code, Some(401 | 402 | 403 | 429)) {
-                return Err(EngineError::Refused { retry_after: None });
-            }
-            let detail = match payload.status_code {
-                Some(code) => format!("missing reuters result object (status {code})"),
-                None => "missing reuters result object".to_string(),
-            };
-            return Err(EngineError::Parse(detail));
-        };
-        let mut out = Vec::with_capacity(result.articles.len());
-        for row in result.articles {
-            let Some(raw_url) = row.canonical_url.as_deref() else {
-                continue;
-            };
-            let resolved = if raw_url.starts_with('/') {
-                format!("https://www.reuters.com{raw_url}")
-            } else {
-                raw_url.to_string()
-            };
-            let Some(url) = http_url(&resolved) else {
-                continue;
-            };
-            let title = clean_html_text(row.title.as_deref().unwrap_or(""), 240);
-            if title.is_empty() {
-                continue;
-            }
-            let content = clean_html_text(row.description.as_deref().unwrap_or(""), 400);
-            let mut item = RawResult::new(url, title, content, "reuters", Category::News);
-            item.published = row
-                .published_time
-                .as_deref()
-                .or(row.display_time.as_deref())
-                .and_then(normalize_date);
-            item.thumbnail = row
-                .thumbnail
-                .and_then(|t| t.url)
-                .and_then(|u| http_url(&u));
-            item.author = row
-                .authors
-                .into_iter()
-                .find_map(|a| a.name)
-                .map(|n| clean_html_text(&n, 120))
-                .filter(|n| !n.is_empty());
-            out.push(item);
-        }
-        Ok(out)
+    fn classify_or_defer(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        check_not_challenged(bytes)?;
+        Err(EngineError::Parse(
+            "reuters: positive parser deferred pending recorded HTTP 200 fixture".into(),
+        ))
     }
-}
-
-#[derive(Deserialize)]
-struct ReutersResponse {
-    #[serde(rename = "statusCode")]
-    status_code: Option<u16>,
-    result: Option<ReutersResult>,
-}
-
-#[derive(Deserialize)]
-struct ReutersResult {
-    #[serde(default)]
-    articles: Vec<ReutersArticle>,
-}
-
-#[derive(Deserialize)]
-struct ReutersArticle {
-    canonical_url: Option<String>,
-    title: Option<String>,
-    description: Option<String>,
-    published_time: Option<String>,
-    display_time: Option<String>,
-    #[serde(default)]
-    authors: Vec<ReutersAuthor>,
-    thumbnail: Option<ReutersThumb>,
-}
-
-#[derive(Deserialize)]
-struct ReutersAuthor {
-    name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ReutersThumb {
-    url: Option<String>,
 }
 
 #[cfg(test)]
@@ -394,10 +289,9 @@ mod tests {
     const REUTERS_CHALLENGE: &[u8] =
         include_bytes!("../../../tests/fixtures/reuters/challenge.html");
 
-    // Official/public API schema samples (live wire captures pending owner 12-16 credentials and Dec 16 clean-node check, I4/I9).
-    const BRAVE_NEWS_SCHEMA_SAMPLE: &[u8] = br#"{"type":"news","results":[{"type":"news_result","title":"Deep Space Observatory Maps Outer Ring Halo","url":"https://esa.int/Science_Exploration/Space_Science/Outer_Ring_Halo","description":"Infrared observations reveal fine dust transport across outer planetary rings.","age":"2 hours ago","page_age":"2026-12-15T12:30:00Z","meta_url":{"hostname":"esa.int"},"thumbnail":{"src":"https://imgs.search.brave.com/thumb/esa-ring-halo.jpg"}}]}"#;
-    const DDG_NEWS_SCHEMA_SAMPLE: &[u8] = br#"{"query":"astronomy","results":[{"date":1765800000,"excerpt":"Radio interferometer array completes wide-field survey of distant pulsars.","image":"https://tse2.mm.bing.net/th?id=ON.PulsarSurvey","source":"European Southern Observatory","title":"Wide-Field Radio Survey Catalogues New Millisecond Pulsars","url":"https://www.eso.org/public/news/eso2619/"}]}"#;
-    const REUTERS_SCHEMA_SAMPLE: &[u8] = br#"{"statusCode":200,"message":"OK","result":{"articles":[{"id":"RWSPACE20261215","canonical_url":"/science/orbital-telescope-captures-exoplanet-spectrum-2026-12-15/","title":"Orbital telescope captures high-resolution exoplanet spectrum","description":"Spectroscopic measurements detect water vapor and carbon dioxide bands in a temperate sub-Neptune atmosphere.","published_time":"2026-12-15T11:45:00Z","kicker":{"name":"Science"},"authors":[{"name":"Reuters Science Desk"}],"thumbnail":{"url":"https://cloudfront-us-east-2.images.arcpublishing.com/reuters/EXOPLANET.jpg"}}]}}"#;
+    // Documented Brave News Search API schema shape only; live credentialed HTTP 200
+    // verification is explicitly deferred to the owner's 12-16 credential batch (I9).
+    const BRAVE_NEWS_DOC_SPEC_DEFERRED_LIVE: &[u8] = br#"{"type":"news","results":[{"type":"news_result","title":"Deep Space Observatory Maps Outer Ring Halo","url":"https://esa.int/Science_Exploration/Space_Science/Outer_Ring_Halo","description":"Infrared observations reveal fine dust transport across outer planetary rings.","age":"2 hours ago","page_age":"2026-12-15T12:30:00Z","meta_url":{"hostname":"esa.int"},"thumbnail":{"src":"https://imgs.search.brave.com/thumb/esa-ring-halo.jpg"}}]}"#;
 
     fn query(q: &str, pageno: u32) -> Query {
         Query {
@@ -410,10 +304,15 @@ mod tests {
     }
 
     #[test]
-    fn brave_news_parses_results_and_uses_shared_brave_key_and_freshness() {
+    fn brave_news_requires_exact_engine_id_key_and_parses_doc_spec_deferred_live() {
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
             block_on_ready(BraveNews.search(&query("astronomy", 1), &empty_ctx)),
+            Err(EngineError::Refused { retry_after: None })
+        );
+        let shared_only = EngineCtx::new(BTreeMap::from([("brave".into(), "tok".into())])).unwrap();
+        assert_eq!(
+            block_on_ready(BraveNews.search(&query("astronomy", 1), &shared_only)),
             Err(EngineError::Refused { retry_after: None })
         );
         match BraveNews::parse(BRAVE_NEWS_ERR) {
@@ -425,7 +324,7 @@ mod tests {
             Err(EngineError::Refused { retry_after: None })
         );
 
-        let hits = BraveNews::parse(BRAVE_NEWS_SCHEMA_SAMPLE).unwrap();
+        let hits = BraveNews::parse(BRAVE_NEWS_DOC_SPEC_DEFERRED_LIVE).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "brave.news");
         assert_eq!(hits[0].category, Category::News);
@@ -436,7 +335,7 @@ mod tests {
         assert_eq!(hits[0].author.as_deref(), Some("esa.int"));
 
         let mut keys = BTreeMap::new();
-        keys.insert("brave".into(), "shared_token".into());
+        keys.insert("brave.news".into(), "brave_news_token".into());
         let ctx = EngineCtx::new(keys).unwrap();
         let req = BraveNews::request(&query("astronomy", 2), &ctx)
             .unwrap()
@@ -449,48 +348,149 @@ mod tests {
     }
 
     #[test]
-    fn ddg_news_refuses_recorded_text_block_and_converts_unix_timestamps() {
+    fn ddg_news_refuses_recorded_text_block_and_defers_unrecorded_positive_parse() {
         assert_eq!(
-            DuckDuckGoNews::parse(DDG_NEWS_REFUSED),
+            DuckDuckGoNews::classify_or_defer(DDG_NEWS_REFUSED),
             Err(EngineError::Refused { retry_after: None })
         );
-
-        let hits = DuckDuckGoNews::parse(DDG_NEWS_SCHEMA_SAMPLE).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].engine, "duckduckgo news");
-        assert_eq!(
-            hits[0].published.as_deref(),
-            Some("2025-12-15T12:00:00Z")
-        );
-        assert_eq!(
-            hits[0].author.as_deref(),
-            Some("European Southern Observatory")
-        );
+        match DuckDuckGoNews::classify_or_defer(br#"{"results":[]}"#) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
+            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
+        }
     }
 
     #[test]
-    fn reuters_refuses_recorded_datadome_challenge_and_resolves_canonical_paths() {
+    fn reuters_refuses_recorded_datadome_challenge_and_defers_unrecorded_positive_parse() {
         assert_eq!(
-            ReutersNews::parse(REUTERS_CHALLENGE),
+            ReutersNews::classify_or_defer(REUTERS_CHALLENGE),
             Err(EngineError::Refused { retry_after: None })
         );
+        match ReutersNews::classify_or_defer(br#"{"statusCode":200}"#) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
+            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
+        }
+    }
+}
 
-        assert_eq!(
-            ReutersNews::parse(br#"{"statusCode":429,"message":"Too Many Requests"}"#),
-            Err(EngineError::Refused { retry_after: None })
-        );
+#[allow(unexpected_cfgs)]
+#[cfg(all(test, engine_media))]
+mod integrated_news_gate_tests {
+    use super::*;
+    use crate::core::router;
+    use axum::{http::StatusCode, response::Html, routing::get};
+    use serde_json::{Value, json};
+    use std::{
+        collections::BTreeMap,
+        net::Ipv4Addr,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
-        let hits = ReutersNews::parse(REUTERS_SCHEMA_SAMPLE).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].engine, "reuters");
-        assert_eq!(
-            hits[0].url,
-            "https://www.reuters.com/science/orbital-telescope-captures-exoplanet-spectrum-2026-12-15/"
+    struct RecordedNewsChallenge {
+        id: &'static str,
+        endpoint: String,
+    }
+
+    #[async_trait]
+    impl Engine for RecordedNewsChallenge {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn categories(&self) -> &'static [Category] {
+            &[Category::News]
+        }
+        fn needs_key(&self) -> bool {
+            false
+        }
+        async fn search(&self, _: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+            send_checked(ctx, ctx.get(&self.endpoint)).await?;
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn news_key_gate_and_recorded_challenges_suspend_cleanly() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ddg_calls = Arc::new(AtomicUsize::new(0));
+        let reuters_calls = Arc::new(AtomicUsize::new(0));
+        let ddg_obs = ddg_calls.clone();
+        let reuters_obs = reuters_calls.clone();
+
+        // Shared "brave" key alone must be rejected by core::gate::Slot::run for "brave.news".
+        let ctx = EngineCtx::new(BTreeMap::from([("brave".into(), "shared_tok".into())])).unwrap();
+        let app = router(
+            vec![
+                Box::new(BraveNews),
+                Box::new(RecordedNewsChallenge {
+                    id: "duckduckgo news",
+                    endpoint: format!("http://{addr}/ddg-news"),
+                }),
+                Box::new(RecordedNewsChallenge {
+                    id: "reuters",
+                    endpoint: format!("http://{addr}/reuters"),
+                }),
+            ],
+            ctx,
+        )
+        .unwrap()
+        .route(
+            "/ddg-news",
+            get(move || async move {
+                ddg_obs.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::FORBIDDEN,
+                    include_str!("../../../tests/fixtures/duckduckgo-news/refused.txt"),
+                )
+            }),
+        )
+        .route(
+            "/reuters",
+            get(move || async move {
+                reuters_obs.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Html(include_str!(
+                        "../../../tests/fixtures/reuters/challenge.html"
+                    )),
+                )
+            }),
         );
-        assert_eq!(
-            hits[0].published.as_deref(),
-            Some("2026-12-15T11:45:00Z")
-        );
-        assert_eq!(hits[0].author.as_deref(), Some("Reuters Science Desk"));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        for term in ["astronomy", "cosmology"] {
+            let reply: Value = client
+                .get(format!("http://{addr}/search"))
+                .query(&[
+                    ("q", term),
+                    ("categories", "news"),
+                    ("engines", "brave.news,duckduckgo news,reuters"),
+                    ("format", "json"),
+                ])
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                reply["unresponsive_engines"],
+                json!([
+                    ["brave.news", "API key required"],
+                    ["duckduckgo news", "Suspended: access denied"],
+                    ["reuters", "Suspended: access denied"]
+                ])
+            );
+            assert_eq!(ddg_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(reuters_calls.load(Ordering::SeqCst), 1);
+        }
+        server.abort();
     }
 }
