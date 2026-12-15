@@ -1,8 +1,8 @@
 //! Crossref REST Works API adapter (`https://www.crossref.org/documentation/retrieve-metadata/rest-api/`).
 
 use super::{
-    MAX_OFFSET, PAGE_SIZE, clean_doi, collapse_whitespace, page_offset, send_checked,
-    since_date_utc, valid_http_url, xml,
+    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, clean_doi, collapse_whitespace, page_offset,
+    send_checked, since_date_utc, valid_http_url, xml,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
@@ -31,7 +31,7 @@ impl Engine for Crossref {
         let Some(request) = build_request(q, ctx, SystemTime::now())? else {
             return Ok(Vec::new());
         };
-        let bytes = send_checked(ctx, request, false).await?;
+        let bytes = send_checked(ctx, self.id(), request, ExpectedEnvelope::Json).await?;
         parse_response(&bytes)
     }
 }
