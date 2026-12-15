@@ -20,7 +20,6 @@ Everything the steps need from the world (the primary, the pairing, the settings
 sync, the check) arrives through `Any`, so tests need no ssh, mDNS or network.
 """
 
-import fcntl
 import hashlib
 import hmac
 import json
@@ -83,6 +82,8 @@ class JoinCode:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
+            import fcntl  # POSIX only; imported here so the module also loads on Windows
+
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
