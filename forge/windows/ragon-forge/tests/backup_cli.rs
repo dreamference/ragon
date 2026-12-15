@@ -1,0 +1,108 @@
+//! `ragon-forge backup` and `restore --check` end to end, with a stand-in for `forgejo dump` that
+//! packs a prepared folder: a dump without the sealing keys in its `app.ini` fails the backup and
+//! the previous set, which holds them, stays and still restores.
+#![cfg(unix)]
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use ragon_forge_native::settings::Paths;
+use ragon_forge_native::sqlite;
+
+const SEALED: &str = "[security]\nSECRET_KEY = sk-1\nINTERNAL_TOKEN = it-1\n[oauth2]\nJWT_SECRET = jwt-1\n[server]\nLFS_JWT_SECRET = lfs-1\n";
+
+/// `forgejo dump ... --file F` packs `<install>/dump-from` into F.
+const FAKE_FORGEJO: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--file" ]; then out=$2; fi
+  shift
+done
+exec tar -czf "$out" -C "$here/dump-from" .
+"#;
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@forge.invalid"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+fn forge(root: &Path, install: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ragon-forge"))
+        .args(args)
+        .arg("--root")
+        .arg(root)
+        .env("RAGON_FORGE_INSTALL", install)
+        .output()
+        .unwrap()
+}
+
+fn sets(paths: &Paths) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(paths.dumps())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != ".backup.lock")
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_backup_without_the_sealing_keys_keeps_the_set_that_has_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("forge");
+    let paths = Paths::at(&root);
+    std::fs::create_dir_all(paths.database().parent().unwrap()).unwrap();
+    sqlite::execute(&paths.database(), "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);").unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("a.txt"), "hi\n").unwrap();
+    git(&work, &["add", "a.txt"]);
+    git(&work, &["commit", "-q", "-m", "one"]);
+    let repo = paths.repositories().join("forge-admin").join("p1.git");
+    std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
+    git(dir.path(), &["clone", "-q", "--bare", work.to_str().unwrap(), repo.to_str().unwrap()]);
+
+    let install = dir.path().join("install");
+    let from = install.join("dump-from");
+    std::fs::create_dir_all(from.join("custom/conf")).unwrap();
+    std::fs::write(install.join("forgejo"), FAKE_FORGEJO).unwrap();
+    std::fs::set_permissions(install.join("forgejo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(from.join("forgejo-db.sql"), "CREATE TABLE t (x INTEGER);\n").unwrap();
+    std::fs::write(from.join("custom/conf/app.ini"), SEALED).unwrap();
+    let repos = from.join("repos/forge-admin");
+    std::fs::create_dir_all(&repos).unwrap();
+    git(dir.path(), &["clone", "-q", "--bare", work.to_str().unwrap(), repos.join("p1.git").to_str().unwrap()]);
+
+    let first = forge(&root, &install, &["backup", "--node-id", "n"]);
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let good = sets(&paths);
+    assert_eq!(good.len(), 1);
+    let check = forge(&root, &install, &["restore", "--check"]);
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    // The set named after the flags is the operand, not `--root`.
+    let named = paths.dumps().join(&good[0]);
+    let check = forge(&root, &install, &["restore", "--check", named.to_str().unwrap()]);
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+
+    // The next night's dump lost its app.ini (or kept it without the keys).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::remove_file(from.join("custom/conf/app.ini")).unwrap();
+    let second = forge(&root, &install, &["backup", "--node-id", "n"]);
+    let err = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(3), "{err}");
+    assert!(err.contains("sealing keys") && err.contains("previous set is unchanged"), "{err}");
+    assert_eq!(sets(&paths), good, "the set with the keys stays, nothing half-made is left");
+    let check = forge(&root, &install, &["restore", "--check"]);
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+}

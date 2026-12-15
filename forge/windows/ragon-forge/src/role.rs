@@ -22,7 +22,7 @@ pub struct Advertised {
 }
 
 /// Reads the browse result handed to `serve --found FILE`: a JSON list of `{node, name, role}`,
-/// every field a string and `node` and `role` not empty. An empty list is an answer (the browse
+/// every field a string, `node` not empty and `role` one of `record` and `mirror`. An empty list is an answer (the browse
 /// found no forge); anything else that is not such a list is an error, never an empty browse,
 /// so a malformed file cannot make a fresh node elect itself.
 pub fn parse_found(text: &str) -> Result<Vec<Advertised>, String> {
@@ -39,8 +39,12 @@ pub fn parse_found(text: &str) -> Result<Vec<Advertised>, String> {
                     .ok_or_else(|| format!("browse entry {i} has no string {k}"))
             };
             let a = Advertised { node: field("node")?, name: field("name")?, role: field("role")? };
-            if a.node.is_empty() || a.role.is_empty() {
-                return Err(format!("browse entry {i} has an empty node or role"));
+            if a.node.is_empty() {
+                return Err(format!("browse entry {i} has an empty node"));
+            }
+            // Only the two wire values: an unknown role (`recrod`, `record `) is not "no record".
+            if a.role != ROLE_RECORD && a.role != ROLE_MIRROR {
+                return Err(format!("browse entry {i} has the role {:?}, not record or mirror", a.role));
             }
             Ok(a)
         })
@@ -108,6 +112,9 @@ mod tests {
             r#"[{"name": "A", "role": "record"}]"#,
             r#"[{"node": "", "name": "A", "role": "record"}]"#,
             r#"[{"node": "a", "name": "A", "role": 1}]"#,
+            r#"[{"node": "a", "name": "A", "role": "recrod"}]"#,
+            r#"[{"node": "a", "name": "A", "role": "record "}]"#,
+            r#"[{"node": "a", "name": "A", "role": ""}]"#,
             r#"["a"]"#,
         ] {
             assert!(super::parse_found(bad).is_err(), "{bad:?} must not read as a browse");
