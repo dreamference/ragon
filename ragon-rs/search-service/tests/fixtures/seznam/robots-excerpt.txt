@@ -1,0 +1,11 @@
+User-Agent: *
+User-Agent: Twitterbot
+Disallow: /
+Disallow: /hint*
+Allow: /$
+Allow: /pridej-stranku$
+Allow: /kontrolni-formular$
+Allow: /wt/pridej-stranku$
+Allow: /wt/kontrolni-formular$
+Allow: /.well-known/assetlinks.json$
+Disallow: /.well-known/szn-cookies.json$

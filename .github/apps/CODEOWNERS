@@ -428,3 +428,7 @@
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
 /tests/data/sidecar_conformance/check.wav       @dreamference/quality
+/ragon-rs/search-service/tests/fixtures/gmx/       @dreamference/web
+/ragon-rs/search-service/tests/fixtures/searchch/  @dreamference/web
+/ragon-rs/search-service/tests/fixtures/seznam/    @dreamference/web
+/ragon-rs/search-service/tests/fixtures/startpage/ @dreamference/web

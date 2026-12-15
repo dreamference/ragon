@@ -1,0 +1,6 @@
+User-agent: *
+
+Disallow: /modules/
+Disallow: /assets/
+Disallow: /spamprotection
+Disallow: /web/result
