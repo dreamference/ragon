@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod json;
 pub mod probe;
 pub mod process;
+pub mod sidecar_search;
 #[cfg(windows)]
 pub mod windows_job;
 #[cfg(windows)]
