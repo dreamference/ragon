@@ -105,6 +105,21 @@ PER_SOURCE_CAP = (
 )
 
 
+# The route needs haproxy 2.9 or newer (the PROXY v2 TLV server option, PW-64). The script runs this before it
+# writes anything on a relay that already has haproxy, and again after it installed one.
+HAPROXY_VERSION_CHECK = (
+    "set -- $(haproxy -v 2>/dev/null | "
+    "sed -n 's/^HA-\\{0,1\\}Proxy version \\([0-9]*\\)\\.\\([0-9]*\\).*/\\1 \\2/p'); "
+    'if [ "${1:-0}" -lt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -lt 9 ]; }; then '
+    "echo 'the public route needs haproxy 2.9 or newer on this box; its configuration was not changed' >&2; "
+    # A package this run installed goes again, so a retry starts as a fresh install (and the manifest records it).
+    'if [ "${hp:-}" = installed ]; then '
+    "if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy >/dev/null; "
+    "else dnf remove -y -q haproxy >/dev/null; fi; hp=present; fi; "
+    'rm -rf "$stage"; exit 1; fi'
+)
+
+
 class RemotePublicRoute:
     """The generated half of the second route, and the strict reader of its PROXY header."""
 
@@ -222,9 +237,9 @@ class RemotePublicRoute:
             str: TCP only. 443: the box's name to the control tunnel port, the public name to the
             second port with `send-proxy-v2`, anything else (another name, no name, no TLS hello)
             refused. 80: everything to the third port with `send-proxy-v2`. Both public routes
-            add the route secret as PROXY v2 TLV 0xE0 (`tcp-request connection set-proxy-v2-tlv-fmt`
-            in both frontends, haproxy 2.7 or newer; only a server with `send-proxy-v2` gets
-            it): the node's listener refuses a header without it (PW-10).
+            add the route secret as PROXY v2 TLV 0xE0 (the server option `set-proxy-v2-tlv-fmt(0xE0)`
+            on the two public server lines after `send-proxy-v2`, haproxy 2.9 or newer as PW-64
+            says; only a server with `send-proxy-v2` gets it): the node's listener refuses a header without it (PW-10).
 
         Raises:
             PublicRouteError: A name is invalid, the names are equal or the secret is malformed.
@@ -236,6 +251,7 @@ class RemotePublicRoute:
         # Port 80 carries the PROXY header too (PW-10: the node's listeners refuse a connection without
         # it). The node's own port-80 listener must therefore answer the HTTP challenge itself
         # (rows PW2, PW3); a bare ACME client's own port-80 server could not read the header.
+        tlv = f"set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}"
         logging_lines = ["    log global", "    option tcplog"] if box_log else ["    no log"]
         return "\n".join(
             [
@@ -256,7 +272,6 @@ class RemotePublicRoute:
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
                 *PER_SOURCE_CAP,
-                f"    tcp-request connection set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
                 f"    use_backend node if {{ req.ssl_sni -i {control} }}",
@@ -265,16 +280,15 @@ class RemotePublicRoute:
                 "frontend ragon_http",
                 f"    bind :{BOX_HTTP_PORT}",
                 *PER_SOURCE_CAP,
-                f"    tcp-request connection set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
                 "    timeout client 30s",
                 "    default_backend public_http",
                 "backend node",
                 f"    server tunnel 127.0.0.1:{BOX_TUNNEL_PORT}",
                 "backend public",
-                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} send-proxy-v2",
+                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} send-proxy-v2 {tlv}",
                 "backend public_http",
                 "    timeout server 30s",
-                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} send-proxy-v2",
+                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} send-proxy-v2 {tlv}",
                 "backend refuse",
                 "    tcp-request content reject",
                 "",
@@ -347,14 +361,21 @@ class RemotePublicRoute:
                 "set -eu",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
+                "hp=present; ok=no",
+                # Whatever stops the script before its end puts back a package this run installed and
+                # removes the staged files: the manifest (written last) then never records a half setup.
+                'trap \'if [ "$ok" != yes ]; then if [ "$hp" = installed ]; then '
+                "if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy "
+                '>/dev/null 2>&1; else dnf remove -y -q haproxy >/dev/null 2>&1; fi; fi; rm -rf "$stage"; fi\' EXIT',
+                f"if command -v haproxy >/dev/null; then {HAPROXY_VERSION_CHECK}; fi",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
-                'if [ -f "$manifest" ]; then fresh=no; else',
-                f"  fresh=yes; install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
+                'if [ -f "$manifest" ]; then fresh=no; else fresh=yes; fi',
                 "if ! command -v haproxy >/dev/null; then",
                 "  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && "
                 "DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy; else dnf install -y -q haproxy; fi",
-                "  echo 'haproxy=installed' >> \"$manifest\"",
-                'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
+                "  hp=installed",
+                "fi",
+                HAPROXY_VERSION_CHECK,
                 'haproxy -c -q -f "$stage"/haproxy.cfg',
                 f"[ -f {cfg}.ragon-orig ] || cp {cfg} {cfg}.ragon-orig 2>/dev/null || true",
                 f"if ! grep -q '{ROUTE_MARK}' {cfg}; then cp -p {cfg} {cfg}{PREVIOUS_SUFFIX}; fi",
@@ -376,16 +397,24 @@ class RemotePublicRoute:
                 f"  cp -p {cfg}{PREVIOUS_SUFFIX} {cfg}; systemctl restart haproxy || true",
                 "  echo 'haproxy did not start with the public route; the previous one is back' >&2; exit 1; fi",
                 f'install -m 0600 -o {user} "$stage"/authorized_keys /var/lib/{user}/.ssh/authorized_keys',
+                'fw=""',
                 f'ports="{BOX_HTTP_PORT}/tcp"; [ "$fresh" = no ] || ports="{BOX_HTTP_PORT}/tcp {BOX_PUBLIC_PORT}/tcp"',
                 "if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then",
                 '  for rule in $ports; do ufw allow "$rule" >/dev/null; done',
-                "  echo 'public_firewall=ufw' >> \"$manifest\"",
+                "  fw=ufw",
                 "elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then",
                 '  for rule in $ports; do firewall-cmd --quiet --permanent --add-port="$rule"; done',
                 "  firewall-cmd --quiet --reload",
-                "  echo 'public_firewall=firewalld' >> \"$manifest\"",
+                "  fw=firewalld",
                 "fi",
-                'rm -rf "$stage"',
+                # The manifest comes last, in one step: a setup that stopped earlier left none, so the
+                # retry still counts as a first install and opens the HTTPS port.
+                'if [ "$fresh" = yes ]; then',
+                f"  install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
+                'if [ "$hp" = installed ]; then echo \'haproxy=installed\' >> "$manifest"',
+                'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
+                '[ -z "$fw" ] || echo "public_firewall=$fw" >> "$manifest"',
+                'ok=yes; rm -rf "$stage"',
                 f"echo {PUBLIC_READY_MARK}",
                 "",
             ]

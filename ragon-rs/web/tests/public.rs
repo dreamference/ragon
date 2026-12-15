@@ -98,6 +98,15 @@ fn proxy_v2_tlv(client: [u8; 4], port: u16, tlv: Option<(u8, &[u8])>) -> Vec<u8>
     out
 }
 
+/// The good header with `extra` bytes appended to the TLV area (the length field follows).
+fn proxy_v2_plus(extra: &[u8]) -> Vec<u8> {
+    let mut out = proxy_v2([203, 0, 113, 9], 1);
+    out.extend(extra);
+    let len = (out.len() - 16) as u16;
+    out[14..16].copy_from_slice(&len.to_be_bytes());
+    out
+}
+
 fn connector(f: &Fixture, versions: &[&'static rustls::SupportedProtocolVersion]) -> tokio_rustls::TlsConnector {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(f.ca.clone()).unwrap();
@@ -336,6 +345,10 @@ async fn a_header_without_the_route_secret_is_closed_unanswered() {
         ("the secret plus a byte", proxy_v2_tlv([203, 0, 113, 9], 1, Some((0xE0, &[SECRET, b"x"].concat())))),
         ("empty value", proxy_v2_tlv([203, 0, 113, 9], 1, Some((0xE0, b"")))),
         ("another tlv type", proxy_v2_tlv([203, 0, 113, 9], 1, Some((0xE1, SECRET)))),
+        ("the secret then stray bytes", proxy_v2_plus(&[0])),
+        ("the secret then a cut entry", proxy_v2_plus(&[0xE1, 0, 9, 1])),
+        ("the secret twice", proxy_v2_plus(&[vec![0xE0], (SECRET.len() as u16).to_be_bytes().to_vec(), SECRET.to_vec()].concat())),
+        ("the secret then another tag", proxy_v2_plus(&[0xE1, 0, 1, b'x'])),
     ];
     for (what, header) in cases {
         assert!(ask(&f, run.port, Some(header), &req).await.is_none(), "{what} was served");
@@ -464,6 +477,36 @@ async fn the_connection_cap_refuses_the_next_one_and_keeps_the_open_ones() {
     assert!(!closed_within(&mut second, Duration::from_millis(300)).await);
     // Closing one frees a slot.
     drop(second);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &get_request("/who", NAME, "")).await.is_some());
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_websocket_keeps_its_slot_under_the_connection_cap() {
+    use axum::extract::ws::WebSocketUpgrade;
+    let f = fixture();
+    let router = Router::new()
+        .route("/ws", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} }) }))
+        .route("/who", get(|| async { "ok" }));
+    let limits = ServeLimits { max_connections: 1, idle: Duration::from_secs(30), header_read: Duration::from_secs(30), ..quick() };
+    let run = start_with(&f, router, true, None, limits).await;
+    let mut ws = open(&f, run.port).await;
+    let handshake = format!(
+        "GET /ws HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: x3JJHMbDL1EzLkh9GBhXDw==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    ws.write_all(handshake.as_bytes()).await.unwrap();
+    let mut buf = [0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(5), ws.read(&mut buf)).await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 101"), "no upgrade");
+    // The HTTP driver is done now; the open WebSocket still counts against the cap of one.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &get_request("/who", NAME, "")).await.is_none(),
+        "a connection was served beside a live WebSocket at the cap"
+    );
+    // Closing the WebSocket frees the slot.
+    drop(ws);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &get_request("/who", NAME, "")).await.is_some());
     run.stop().await;

@@ -119,20 +119,18 @@ pub fn proxy_client(family: u8, body: &[u8]) -> Result<SocketAddr, ProxyError> {
     Ok(addr)
 }
 
-/// The value of the route TLV ([`ROUTE_TLV`]) in a header body (after the address block), None
-/// when it is absent or the TLV area is malformed (a truncated entry is never skipped over).
+/// The value of the route TLV ([`ROUTE_TLV`]) in a header body (after the address block): the whole
+/// TLV area must be exactly that one entry, as the Python reader requires. None when it is absent,
+/// repeated, followed by another entry or by stray bytes, or truncated (the area is validated in
+/// full before any tag is trusted).
 pub fn proxy_route_tag(family: u8, body: &[u8]) -> Option<&[u8]> {
-    let mut rest = body.get(if family == 0x11 { 12 } else { 36 }..)?;
-    while !rest.is_empty() {
-        let (head, tail) = rest.split_at_checked(3)?;
-        let len = usize::from(u16::from_be_bytes([head[1], head[2]]));
-        let (value, tail) = tail.split_at_checked(len)?;
-        if head[0] == ROUTE_TLV {
-            return Some(value);
-        }
-        rest = tail;
+    let area = body.get(if family == 0x11 { 12 } else { 36 }..)?;
+    let (head, tail) = area.split_at_checked(3)?;
+    let len = usize::from(u16::from_be_bytes([head[1], head[2]]));
+    if head[0] != ROUTE_TLV || tail.len() != len {
+        return None;
     }
-    None
+    Some(tail)
 }
 
 /// Equality of two byte strings without an early exit on the first difference.
@@ -431,11 +429,14 @@ struct TimedIo<S> {
     inner: S,
     idle: Duration,
     deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+    /// The connection slot: it lives exactly as long as the transport, so an HTTP upgrade (the
+    /// stream moves to the upgraded handler after the HTTP driver task has finished) keeps it.
+    _slot: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl<S> TimedIo<S> {
-    fn new(inner: S, idle: Duration) -> Self {
-        Self { inner, idle, deadline: None }
+    fn new(inner: S, idle: Duration, slot: tokio::sync::OwnedSemaphorePermit) -> Self {
+        Self { inner, idle, deadline: None, _slot: slot }
     }
 
     /// Progress was made: the deadline moves `idle` ahead (its waker stays registered).
@@ -551,8 +552,7 @@ pub async fn serve_public_with(
         }));
         let mut stopped = stopped.clone();
         connections.spawn(async move {
-            let _slot = slot;
-            let io = TokioIo::new(TimedIo::new(tls, limits.idle));
+            let io = TokioIo::new(TimedIo::new(tls, limits.idle, slot));
             let mut http = hyper::server::conn::http1::Builder::new();
             http.timer(TokioTimer::new()).header_read_timeout(limits.header_read);
             let connection = http.serve_connection(io, TowerToHyperService::new(app)).with_upgrades();
@@ -585,6 +585,34 @@ mod tests {
         out.extend(port.to_be_bytes());
         out.extend(443u16.to_be_bytes());
         out
+    }
+
+    fn v4_body_with(area: &[u8]) -> Vec<u8> {
+        let mut body = v4_header([203, 0, 113, 9], 5555)[16..].to_vec();
+        body.extend(area);
+        body
+    }
+
+    fn tlv(kind: u8, value: &[u8]) -> Vec<u8> {
+        [vec![kind], (value.len() as u16).to_be_bytes().to_vec(), value.to_vec()].concat()
+    }
+
+    #[test]
+    fn the_route_tag_is_the_one_whole_tlv_area_or_nothing() {
+        let tag = tlv(ROUTE_TLV, b"s3cret");
+        assert_eq!(proxy_route_tag(0x11, &v4_body_with(&tag)), Some(&b"s3cret"[..]));
+        // malformed trailing data after a good tag
+        for tail in [&[0u8][..], &[0xE1, 0][..], &[0xE1, 0, 5, 1][..]] {
+            assert_eq!(proxy_route_tag(0x11, &v4_body_with(&[tag.clone(), tail.to_vec()].concat())), None, "{tail:?}");
+        }
+        // a second entry, a duplicate tag (same or other value) or any other tlv after it
+        for second in [tlv(ROUTE_TLV, b"s3cret"), tlv(ROUTE_TLV, b"other"), tlv(0xE1, b"x")] {
+            assert_eq!(proxy_route_tag(0x11, &v4_body_with(&[tag.clone(), second].concat())), None);
+        }
+        // the tag is not first, truncated, or wrongly sized
+        assert_eq!(proxy_route_tag(0x11, &v4_body_with(&[tlv(0xE1, b"x"), tag.clone()].concat())), None);
+        assert_eq!(proxy_route_tag(0x11, &v4_body_with(&tag[..tag.len() - 1])), None);
+        assert_eq!(proxy_route_tag(0x11, &v4_body_with(&[])), None);
     }
 
     #[test]

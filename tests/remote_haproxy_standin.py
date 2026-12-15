@@ -29,13 +29,13 @@ class Frontend:
     stick_table: bool = False
     tracks_src: bool = False
     max_per_source: int | None = None
-    route_secret: str | None = None
 
 
 @dataclass
 class Backend:
     server: str = ""
     proxy_v2: bool = False
+    route_secret: str | None = None
     reject: bool = False
 
 
@@ -114,9 +114,18 @@ class StandInHaproxy:
         elif words[0] == "server":
             section.server = words[2]
             extra = words[3:]
-            if extra not in ([], ["send-proxy-v2"]):
+            if extra[:1] == ["send-proxy-v2"]:
+                section.proxy_v2 = True
+                extra = extra[1:]
+                # `set-proxy-v2-tlv-fmt(<id>) <fmt>` is a SERVER option (haproxy 2.2 or newer); it is
+                # only valid with send-proxy-v2, as haproxy's own parser requires.
+                if extra[:1] == ["set-proxy-v2-tlv-fmt(0xE0)"]:
+                    if len(extra) != 2:
+                        raise ValueError(f"set-proxy-v2-tlv-fmt needs one format: {line}")
+                    section.route_secret = extra[1]
+                    extra = []
+            if extra:
                 raise ValueError(f"unknown server option: {line}")
-            section.proxy_v2 = extra == ["send-proxy-v2"]
         elif line == "tcp-request content reject":
             section.reject = True
         else:
@@ -129,11 +138,6 @@ class StandInHaproxy:
         elif words[:2] == ["use_backend", words[1]] and words[2:4] == ["if", "{"]:
             assert words[4:6] == ["req.ssl_sni", "-i"] and words[7] == "}", line
             section.rules.append((words[1], words[6]))
-        elif (
-            words[:2] == ["tcp-request", "connection"] and words[2] == "set-proxy-v2-tlv-fmt(0xE0)"
-        ):
-            assert len(words) == 4, line
-            section.route_secret = words[3]
         elif words[0] == "default_backend":
             section.default = words[1]
         elif words[:2] == ["stick-table", "type"]:
@@ -163,7 +167,7 @@ class StandInHaproxy:
         if backend.reject or not backend.server:
             return Decision("refuse")
         prefix = (
-            RemotePublicRoute.proxy_v2(client, (dest[0], dest[1] or port), frontend.route_secret)
+            RemotePublicRoute.proxy_v2(client, (dest[0], dest[1] or port), backend.route_secret)
             if backend.proxy_v2
             else b""
         )
