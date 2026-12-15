@@ -11,7 +11,7 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -207,41 +207,67 @@ pub struct Live {
     pub store_dir: PathBuf,
     pub parent: Option<u32>,
     pub port: u16,
+    node_dir: Option<PathBuf>,
 }
 
 impl Live {
     pub fn new(ragon: PathBuf, home: PathBuf, parent: Option<u32>) -> Live {
         let store_dir = crate::config::default_data_dir(&home, cfg!(windows)).join("images");
-        Live { ragon, secret_file: home.join("secret"), store_dir, parent, port: SERVICE_PORT }
+        Live { ragon, secret_file: home.join("secret"), store_dir, parent, port: SERVICE_PORT, node_dir: None }
     }
 
     pub fn from_env(ragon: PathBuf, env: &std::collections::BTreeMap<String, String>, parent: Option<u32>) -> Live {
         let mut live = Live::new(ragon, crate::config::home_dir(env), parent);
-        if let Some(port) = crate::config::non_empty(env, crate::config::PORT_ENV).and_then(|v| v.parse().ok()).or_else(|| {
-            crate::config::node_dir(env).and_then(|n| crate::config::sidecar_http_port(&n, SIDECAR_ID))
-        }) {
+        if let Some(port) = crate::config::non_empty(env, crate::config::PORT_ENV).and_then(|v| v.parse().ok()) {
             live.port = port;
+        } else {
+            live.node_dir = crate::config::node_dir(env);
         }
         live
     }
 }
 
 impl Live {
-    fn post(&self, body: &Value) -> (u16, Value) {
+    fn post(&self, port: u16, body: &Value) -> (u16, Value) {
         let secret = std::fs::read_to_string(&self.secret_file).map(|s| s.trim().to_string()).unwrap_or_default();
         if secret.is_empty() {
             return (0, json!({"error": "image search is not set up on this machine: its service has no secret yet"}));
         }
         let agent = ureq::AgentBuilder::new().timeout(CALL_TIMEOUT).build();
-        match agent.post(&format!("http://127.0.0.1:{}/search", self.port)).set(AUTH_HEADER, &secret).send_json(body) {
+        match agent.post(&format!("http://127.0.0.1:{port}/search")).set(AUTH_HEADER, &secret).send_json(body) {
             Ok(r) => (r.status(), r.into_json().unwrap_or_else(|_| json!({}))),
             Err(ureq::Error::Status(code, r)) => (code, r.into_json().unwrap_or_else(|_| json!({"error": format!("HTTP {code}")}))),
             Err(e) => (0, json!({"error": format!("the image search service did not answer ({e})")})),
         }
     }
 
-    /// `ragon server sidecar start image-search`, which returns once the health check answers.
-    fn start_sidecar(&self) -> bool {
+    fn ready_port(&self) -> Option<u16> {
+        if let Some(dir) = &self.node_dir {
+            return crate::config::sidecar_port(dir, SIDECAR_ID, true);
+        }
+        let url = format!("http://127.0.0.1:{}/health", self.port);
+        ureq::get(&url).timeout(Duration::from_secs(1)).call().ok()
+            .filter(|r| r.status() == 200).map(|_| self.port)
+    }
+
+    fn search_when_ready(&self, body: &Value, deadline: Instant, start: impl FnOnce() -> bool) -> (u16, Value) {
+        if let Some(port) = self.ready_port() {
+            return self.post(port, body);
+        }
+        if !start() {
+            return (0, json!({"error": "could not request image search startup"}));
+        }
+        while Instant::now() < deadline {
+            if let Some(port) = self.ready_port() {
+                return self.post(port, body);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        (0, json!({"error": "image search did not become healthy before the startup deadline"}))
+    }
+
+    /// The supervisor acknowledges the request as soon as its request file is written.
+    fn start_sidecar(&self, deadline: Instant) -> bool {
         let child = Command::new(&self.ragon)
             .args(["server", "sidecar", "start", SIDECAR_ID])
             .stdin(Stdio::null())
@@ -249,13 +275,13 @@ impl Live {
             .stderr(Stdio::null())
             .spawn();
         let Ok(mut child) = child else { return false };
-        let deadline = std::time::Instant::now() + START_TIMEOUT;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return status.success(),
                 Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
                 _ => {
                     let _ = child.kill();
+                    let _ = child.wait();
                     return false;
                 }
             }
@@ -289,16 +315,8 @@ impl Machine for Live {
     }
 
     fn search(&self, body: &Value) -> (u16, Value) {
-        let first = self.post(body);
-        if first.0 != 0 {
-            return first;
-        }
-        // Not answering: on a 64 GB node the sidecar runs on demand (Q30), so ask the supervisor to
-        // start it (rel11-w-shared's start request, D1) and try once more.
-        if self.start_sidecar() {
-            return self.post(body);
-        }
-        first
+        let deadline = Instant::now() + START_TIMEOUT;
+        self.search_when_ready(body, deadline, || self.start_sidecar(deadline))
     }
 
     fn store_dir(&self) -> String {
@@ -336,6 +354,56 @@ mod tests {
 
     fn text(result: &Value) -> (&str, bool) {
         (result["content"][0]["text"].as_str().unwrap(), result["isError"].as_bool().unwrap())
+    }
+
+    #[test]
+    fn cold_search_waits_for_health_then_uses_the_current_port_and_secret() {
+        use std::{fs, io::{BufReader, Read}, net::TcpListener};
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join(crate::config::STATE_FILE);
+        fs::create_dir(state.parent().unwrap()).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let env = std::collections::BTreeMap::from([
+            (crate::config::NODE_DIR_ENV.to_owned(), tmp.path().to_str().unwrap().to_owned())
+        ]);
+        let live = Live::from_env(PathBuf::new(), &env, None);
+        let starting = json!([{"id": SIDECAR_ID, "state": "stopped", "running": true, "port": 1}]);
+        fs::write(&state, starting.to_string()).unwrap();
+        let home = tmp.path().join("image-search");
+        let (ack, requested) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            requested.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+            fs::create_dir(&home).unwrap();
+            fs::write(home.join("secret"), "test-secret").unwrap();
+            fs::write(state, json!([{"id": SIDECAR_ID, "state": "running", "ports": {"http": port}}]).to_string()).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let head = crate::http::read_head(&mut reader).ok().unwrap();
+            assert_eq!((head.method.as_str(), head.path()), ("POST", "/search"));
+            assert_eq!(head.header(AUTH_HEADER), Some("test-secret"));
+            let mut body = vec![0; head.header("Content-Length").unwrap().parse().unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"queries": ["cats"]}));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+        });
+        let (status, _) = live.search_when_ready(&json!({"queries": ["cats"]}), Instant::now() + Duration::from_secs(5), || {
+            ack.send(()).unwrap();
+            true
+        });
+        assert_eq!(status, 200);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn acknowledged_start_has_a_deadline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut live = Live::new(PathBuf::new(), tmp.path().to_owned(), None);
+        live.node_dir = Some(tmp.path().to_owned());
+        let (status, reply) = live.search_when_ready(&json!({}), Instant::now(), || true);
+        assert_eq!(status, 0);
+        assert!(reply["error"].as_str().unwrap().contains("deadline"));
     }
 
     #[test]
@@ -392,6 +460,6 @@ mod tests {
         }
         let missing = Live::new(PathBuf::from("/nonexistent/ragon"), PathBuf::from("/h"), Some(1));
         assert!(missing.air_gapped());
-        assert!(!missing.start_sidecar());
+        assert!(!missing.start_sidecar(Instant::now() + START_TIMEOUT));
     }
 }

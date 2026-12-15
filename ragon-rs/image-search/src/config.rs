@@ -64,9 +64,8 @@ pub fn home_dir(env: &BTreeMap<String, String>) -> PathBuf {
     if let Some(home) = non_empty(env, HOME_ENV) {
         return PathBuf::from(home);
     }
-    if cfg!(windows) {
-        let program_data = non_empty(env, "ProgramData").or_else(|| non_empty(env, "PROGRAMDATA")).unwrap_or_else(|| r"C:\ProgramData".into());
-        PathBuf::from(program_data).join("Ragon").join("image-search")
+    if let Some(node) = node_dir(env) {
+        node.join("image-search")
     } else {
         let home = non_empty(env, "HOME").unwrap_or_else(|| ".".into());
         PathBuf::from(home).join(".config").join("dreamference").join("image-search")
@@ -83,10 +82,19 @@ pub fn default_data_dir(home: &Path, windows: bool) -> PathBuf {
 /// Sidecar `id`'s HTTP port from `<node_dir>/node/sidecars-state.json` (I2), so a port moved in
 /// `sidecars.json` (Q83) is followed automatically.
 pub fn sidecar_http_port(node_dir: &Path, id: &str) -> Option<u16> {
+    sidecar_port(node_dir, id, false)
+}
+
+/// A supervised caller must wait for the health check. The separate `running` flag only
+/// means a process exists, including while its listener is still starting.
+pub(crate) fn sidecar_port(node_dir: &Path, id: &str, require_healthy: bool) -> Option<u16> {
     let text = std::fs::read_to_string(node_dir.join(STATE_FILE)).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     let items = value.as_array().or_else(|| value.get("sidecars").and_then(Value::as_array))?;
     let item = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id))?;
+    if require_healthy && item["state"] != "running" {
+        return None;
+    }
     let port = item.pointer("/ports/http").and_then(Value::as_u64).or_else(|| item.get("port").and_then(Value::as_u64))?;
     u16::try_from(port).ok().filter(|p| *p != 0)
 }
