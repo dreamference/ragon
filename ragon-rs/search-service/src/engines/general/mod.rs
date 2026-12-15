@@ -3,10 +3,13 @@ use crate::{Engine, EngineCtx, EngineError};
 use reqwest::RequestBuilder;
 use serde::de::DeserializeOwned;
 
+mod keyed;
 mod open;
 
 pub fn engines() -> Vec<Box<dyn Engine>> {
-    open::engines()
+    let mut engines = open::engines();
+    engines.extend(keyed::engines());
+    engines
 }
 
 // The API endpoints normally return JSON. A challenge can be HTML with status 200 or 202.

@@ -1,0 +1,6 @@
+{
+  "code": "unauthenticated",
+  "reason": "authentication_required",
+  "message": "authentication required",
+  "recovery": null
+}
