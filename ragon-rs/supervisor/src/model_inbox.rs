@@ -391,19 +391,19 @@ fn receive_with_inventory(input: impl Read, staging: &Path, wanted: &[Wanted], d
             return Err(refused());
         }
         let kind = entry.header().entry_type();
+        // PAX carries a large file's size in an extended header; the raw size field can be zero.
+        let size = entry.size();
         match (&parts[1..], kind) {
             ([], tar::EntryType::Directory) => {}
             ([BLOBS], tar::EntryType::Directory) => {}
             ([SNAPSHOTS, ..] | [REFS, ..], tar::EntryType::Directory) => {}
             ([skipped, ..], tar::EntryType::Directory | tar::EntryType::Regular | tar::EntryType::Continuous) if SKIPPED.contains(skipped) => {
-                let size = entry.header().size().map_err(|e| format!("the copy was malformed ({e})"))?;
                 carried = carried.saturating_add(size);
                 if carried > declared {
                     return Err(format!("the copy carried more than the {declared} bytes it declared"));
                 }
             }
             ([REFS, rest @ ..], tar::EntryType::Regular | tar::EntryType::Continuous) if !rest.is_empty() => {
-                let size = entry.header().size().map_err(|e| format!("the copy was malformed ({e})"))?;
                 if size > MAX_REF {
                     return Err(refused());
                 }
@@ -420,7 +420,6 @@ fn receive_with_inventory(input: impl Read, staging: &Path, wanted: &[Wanted], d
                 refs.insert((parts[0].to_string(), rest.join("/")), commit.to_string());
             }
             ([SNAPSHOTS, revision, rest @ ..], tar::EntryType::Regular | tar::EntryType::Continuous) if !rest.is_empty() => {
-                let size = entry.header().size().map_err(|e| format!("the copy was malformed ({e})"))?;
                 carried = carried.saturating_add(size);
                 if carried > declared {
                     return Err(format!("the copy carried more than the {declared} bytes it declared"));
@@ -434,7 +433,6 @@ fn receive_with_inventory(input: impl Read, staging: &Path, wanted: &[Wanted], d
             }
             ([BLOBS, blob], tar::EntryType::Regular | tar::EntryType::Continuous) => {
                 let Some(hash_kind) = blob_kind(blob) else { return Err(refused()) };
-                let size = entry.header().size().map_err(|e| format!("the copy was malformed ({e})"))?;
                 carried = carried.saturating_add(size);
                 if carried > declared {
                     return Err(format!("the copy carried more than the {declared} bytes it declared"));
@@ -1493,6 +1491,31 @@ mod tests {
         assert!(seen(&layout().bytes(), 0).line.contains("staged"));
         adopt_now().unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pax_payload_sizes_are_used_for_hashing_and_the_declared_budget() {
+        // The layout Python's tarfile emits for a shard above the octal size field's limit.
+        // A short payload with the same PAX size override exercises the wire format exactly.
+        let mut tar = Tar::new();
+        let hash = sha256(WEIGHTS);
+        let size = WEIGHTS.len().to_string();
+        tar.0.append_pax_extensions([("size", size.as_bytes())]).unwrap();
+        let mut header = tar::Header::new_ustar();
+        header.set_path(format!("models--Org--Model-A/blobs/{hash}")).unwrap();
+        header.set_mode(0o644);
+        header.set_size(0);
+        header.set_cksum();
+        tar.0.append(&header, WEIGHTS).unwrap();
+        let w = &wanted()[..1];
+        let stream = tar.link(&format!("{}/snapshots/{}/weights", w[0].cache_folder(), w[0].revision),
+                              &format!("../../blobs/{hash}")).bytes();
+        let dir = temp("pax-size");
+        assert!(receive(&stream[..], &dir, w, WEIGHTS.len() as u64 - 1).unwrap_err().contains("more than the"));
+        let manifest = receive(&stream[..], &dir, w, WEIGHTS.len() as u64).unwrap();
+        assert_eq!(manifest.entries[0].size, WEIGHTS.len() as u64);
+        assert_eq!(fs::read(dir.join(FILES).join(&hash)).unwrap(), WEIGHTS);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

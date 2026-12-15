@@ -875,6 +875,12 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn nodes_without_an_inventory_return_the_forced_command_refusal_code() {
+        assert_eq!(serve_model("the-key", None), 2);
+    }
+
     #[test]
     fn the_forced_command_takes_its_tag_from_its_own_arguments_only() {
         let tag = "0123456789abcdef";
