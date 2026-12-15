@@ -1,0 +1,262 @@
+//! NetBird's combined server (management, signal and private DNS) as a native process on the node.
+//!
+//! On the Linux primary it is the container `dreamference-remote` on an internal network, reached
+//! through a loopback proxy on 127.0.0.1:33443 (dreamference/remote/remote_control_plane.py). Here
+//! the same unpatched server (0.80.0, scripts/build_netbird_server.sh) listens on 127.0.0.1:33443
+//! itself, so no proxy is needed, and its other listeners are on loopback too where the server
+//! lets them be. Everything else is the Linux configuration: TLS served by the server from the
+//! files in its folder, the box's relay and STUN named so the embedded ones stay off, the identity
+//! provider configured and never used, the store's key fixed, no anonymous metrics and no
+//! GeoLite download.
+//!
+//! "No route out" (spec §14): the container's network is internal on Linux. On Windows the
+//! supervisor's firewall code gives `netbird-server.exe` an outbound block rule (asked of
+//! rel11-w-shared); loopback is exempt from Windows Firewall, so the tunnel and the node still
+//! reach it.
+//!
+//! One listener cannot be moved to loopback: the server's Prometheus metrics, which listen on every
+//! address at `metricsPort` (shared/metrics `NewServer` formats `:<port>`). It serves counters and
+//! no key. On Windows no inbound rule names the server, so the firewall's default refuses that port
+//! from the LAN; the box proof checks it (scratch/reports/rel11-win3-proofs.md).
+
+use std::path::{Path, PathBuf};
+
+use crate::paths::RemoteDirs;
+
+/// NetBird's version, the same as the Linux primary's image and the clients' archives
+/// (ragon-rs/src/remote_join.rs `NETBIRD_VERSION`).
+pub const NETBIRD_VERSION: &str = "0.80.0";
+/// Management and signal, TLS, on loopback: the tunnel's one target (spec §2).
+pub const CONTROL_PLANE_PORT: u16 = 33443;
+/// The server's own health endpoint (`GET /health`), on loopback.
+pub const HEALTH_PORT: u16 = 33446;
+/// The server's metrics port (every address; see the module's note).
+pub const METRICS_PORT: u16 = 33447;
+/// On the box: the public port, the relay's and STUN's (spec §2).
+pub const BOX_PUBLIC_PORT: u16 = 443;
+pub const RELAY_PORT: u16 = 33080;
+pub const STUN_PORT: u16 = 3478;
+/// The overlay's DNS domain: NetBird's default (the user's decision).
+pub const OVERLAY_DOMAIN: &str = "netbird.selfhosted";
+/// The environment switch that lets `/api/setup` hand out a token: set only for the first start,
+/// which `remote setup` makes itself; the supervised server never has it, so a wiped store behind
+/// a live tunnel can never give the world an owner's token (remote_control_plane.py `run_command`).
+pub const SETUP_PAT_ENV: (&str, &str) = ("NB_SETUP_PAT_ENABLED", "true");
+
+/// The server's program file name on this platform.
+pub fn program_name(windows: bool) -> &'static str {
+    if windows { "netbird-server.exe" } else { "netbird-server" }
+}
+
+/// Where every peer reaches management and signal: the box's name on 443.
+pub fn management_url(dns_name: &str) -> String {
+    format!("https://{dns_name}:{BOX_PUBLIC_PORT}")
+}
+
+/// The relay's address as NetBird writes it, under the relay's own name (spec §15.5) or the box's.
+pub fn relay_address(relay_name: &str) -> String {
+    format!("rels://{relay_name}:{RELAY_PORT}")
+}
+
+/// What goes into the configuration.
+#[derive(Clone, Debug)]
+pub struct ServerConfig<'a> {
+    /// The box's public DNS name.
+    pub dns_name: &'a str,
+    /// The relay's name: its own (spec §15.5) or the box's.
+    pub relay_name: &'a str,
+    /// The relay's shared secret.
+    pub secret: &'a str,
+    /// The store's encryption key (base64 of 32 bytes). Without it the server makes a new one at
+    /// every start and the node's token stops working after a restart.
+    pub store_key: &'a str,
+    /// The loopback port management and signal listen on.
+    pub listen_port: u16,
+    pub health_port: u16,
+    pub metrics_port: u16,
+}
+
+impl<'a> ServerConfig<'a> {
+    /// The node's configuration: the spec's ports.
+    pub fn new(dns_name: &'a str, relay_name: &'a str, secret: &'a str, store_key: &'a str) -> Self {
+        ServerConfig {
+            dns_name,
+            relay_name,
+            secret,
+            store_key,
+            listen_port: CONTROL_PLANE_PORT,
+            health_port: HEALTH_PORT,
+            metrics_port: METRICS_PORT,
+        }
+    }
+}
+
+/// Why a value cannot go into the configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+/// A YAML double-quoted scalar. Paths are written with `/`, which Go's file functions take on
+/// Windows too, so a Windows path needs no escapes; a value with a quote, a backslash or a control
+/// character is refused rather than escaped (none of the names, secrets or keys has one).
+fn quoted(what: &str, value: &str) -> Result<String, Refused> {
+    if value.is_empty() || value.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return Err(Refused(format!("{what} cannot be written into the control plane's configuration")));
+    }
+    Ok(format!("\"{value}\""))
+}
+
+/// A path as the configuration writes it: `/` separators.
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// The combined server's `config.yaml` (remote_control_plane.py `render_config`, with the native
+/// listeners and paths).
+pub fn render_config(config: &ServerConfig<'_>, dirs: &RemoteDirs) -> Result<String, Refused> {
+    let exposed = management_url(config.dns_name);
+    let lines = [
+        "# Written by `ragon node remote setup` (specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §2).".to_string(),
+        "server:".to_string(),
+        format!("  listenAddress: \"127.0.0.1:{}\"", config.listen_port),
+        format!("  exposedAddress: {}", quoted("the box's name", &exposed)?),
+        format!("  healthcheckAddress: \"127.0.0.1:{}\"", config.health_port),
+        format!("  metricsPort: {}", config.metrics_port),
+        "  logLevel: \"info\"".to_string(),
+        "  logFile: \"console\"".to_string(),
+        "  tls:".to_string(),
+        format!("    certFile: {}", quoted("the certificate's path", &slashed(&dirs.server_certificate()))?),
+        format!("    keyFile: {}", quoted("the key's path", &slashed(&dirs.server_key()))?),
+        format!("  authSecret: {}", quoted("the relay's secret", config.secret)?),
+        format!("  dataDir: {}", quoted("the store's path", &slashed(&dirs.server_data()))?),
+        "  disableAnonymousMetrics: true".to_string(),
+        "  disableGeoliteUpdate: true".to_string(),
+        "  # The box's STUN and relay; naming them switches the embedded ones off.".to_string(),
+        "  stuns:".to_string(),
+        format!("    - uri: {}", quoted("the box's name", &format!("stun:{}:{STUN_PORT}", config.dns_name))?),
+        "  relays:".to_string(),
+        "    addresses:".to_string(),
+        format!("      - {}", quoted("the relay's name", &relay_address(config.relay_name))?),
+        "    credentialsTTL: \"12h\"".to_string(),
+        format!("    secret: {}", quoted("the relay's secret", config.secret)?),
+        "  # Required by the server; no one signs in through it (peers enrol with setup keys).".to_string(),
+        "  auth:".to_string(),
+        format!("    issuer: {}", quoted("the box's name", &format!("{exposed}/oauth2"))?),
+        "    localAuthDisabled: false".to_string(),
+        "  store:".to_string(),
+        "    engine: \"sqlite\"".to_string(),
+        format!("    encryptionKey: {}", quoted("the store's key", config.store_key)?),
+        String::new(),
+    ];
+    Ok(lines.join("\n"))
+}
+
+/// One start of the server: program, arguments and the extra environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// The server's command line, the native `docker run` (remote_control_plane.py `run_command`).
+/// `setup_pat` is true only for the first start, which `remote setup` makes and stops itself; the
+/// supervised start (descriptor `netbird-server.json`) is the same command without it.
+pub fn server_command(install_dir: &Path, dirs: &RemoteDirs, windows: bool, setup_pat: bool) -> Command {
+    let env = if setup_pat {
+        vec![(SETUP_PAT_ENV.0.to_string(), SETUP_PAT_ENV.1.to_string())]
+    } else {
+        Vec::new()
+    };
+    Command {
+        program: install_dir.join(program_name(windows)),
+        args: vec!["--config".to_string(), dirs.server_config().to_string_lossy().into_owned()],
+        env,
+    }
+}
+
+/// The node's peer name and overlay name (spec §0.5): its id, so the name is the node's alone.
+pub fn node_peer_name(node_id: &str) -> String {
+    format!("ragon-{node_id}")
+}
+
+pub fn overlay_name(node_id: &str) -> String {
+    format!("{}.{OVERLAY_DOMAIN}", node_peer_name(node_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs() -> RemoteDirs {
+        RemoteDirs::windows(Path::new(r"C:\ProgramData\Ragon"))
+    }
+
+    #[test]
+    fn the_server_listens_on_loopback_only_where_it_can() {
+        let text = render_config(&ServerConfig::new("remote.example.org", "relay.example.org", "s3cret", "a2V5"), &dirs()).unwrap();
+        assert!(text.contains("  listenAddress: \"127.0.0.1:33443\"\n"));
+        assert!(text.contains("  healthcheckAddress: \"127.0.0.1:33446\"\n"));
+        assert!(text.contains("  metricsPort: 33447\n"));
+        assert!(!text.contains(":443\"\n  exposed"), "no listener on every address at 443");
+    }
+
+    #[test]
+    fn the_configuration_is_the_linux_one_apart_from_listeners_and_paths() {
+        let text = render_config(&ServerConfig::new("remote.example.org", "relay.example.org", "s3cret", "a2V5"), &dirs()).unwrap();
+        for line in [
+            "  exposedAddress: \"https://remote.example.org:443\"",
+            "    - uri: \"stun:remote.example.org:3478\"",
+            "      - \"rels://relay.example.org:33080\"",
+            "    credentialsTTL: \"12h\"",
+            "  authSecret: \"s3cret\"",
+            "    secret: \"s3cret\"",
+            "    issuer: \"https://remote.example.org:443/oauth2\"",
+            "    engine: \"sqlite\"",
+            "    encryptionKey: \"a2V5\"",
+            "  disableAnonymousMetrics: true",
+            "  disableGeoliteUpdate: true",
+        ] {
+            assert!(text.lines().any(|l| l == line), "missing {line:?} in\n{text}");
+        }
+    }
+
+    #[test]
+    fn windows_paths_are_written_with_forward_slashes() {
+        let text = render_config(&ServerConfig::new("remote.example.org", "remote.example.org", "s", "k"), &dirs()).unwrap();
+        assert!(text.contains("    certFile: \"C:/ProgramData/Ragon/netbird-server/tls.crt\"\n"), "{text}");
+        assert!(text.contains("    keyFile: \"C:/ProgramData/Ragon/netbird-server/tls.key\"\n"));
+        assert!(text.contains("  dataDir: \"C:/ProgramData/Ragon/netbird-server/data\"\n"));
+        assert!(!text.contains('\\'));
+    }
+
+    #[test]
+    fn a_value_that_would_break_out_of_its_quotes_is_refused() {
+        for bad in ["s\"ecret", "s\\ecret", "s\necret", ""] {
+            assert!(render_config(&ServerConfig::new("remote.example.org", "r.example.org", bad, "k"), &dirs()).is_err(), "{bad:?}");
+        }
+        assert!(render_config(&ServerConfig::new("evil\"\n  x: y", "r", "s", "k"), &dirs()).is_err());
+    }
+
+    #[test]
+    fn only_the_first_start_may_hand_out_a_setup_token() {
+        let first = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/home/n")), false, true);
+        assert_eq!(first.env, vec![("NB_SETUP_PAT_ENABLED".to_string(), "true".to_string())]);
+        assert_eq!(first.program, PathBuf::from("/opt/ragon/netbird-server"));
+        assert_eq!(first.args, vec!["--config", "/home/n/.config/dreamference/remote/server/config.yaml"]);
+        let later = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/home/n")), false, false);
+        assert!(later.env.is_empty());
+        assert_eq!(later.args, first.args);
+    }
+
+    #[test]
+    fn the_windows_program_is_the_descriptors() {
+        let command = server_command(Path::new(r"C:\Program Files\Ragon"), &dirs(), true, false);
+        assert!(command.program.to_string_lossy().ends_with("netbird-server.exe"));
+    }
+
+    #[test]
+    fn the_node_is_found_by_its_id_in_the_overlay() {
+        assert_eq!(node_peer_name("abc123"), "ragon-abc123");
+        assert_eq!(overlay_name("abc123"), "ragon-abc123.netbird.selfhosted");
+    }
+}

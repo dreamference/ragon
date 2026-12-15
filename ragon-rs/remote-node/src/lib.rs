@@ -1,0 +1,25 @@
+//! Remote access (NetBird) on a node with no Python and no Docker: the Windows node first (0.9.11
+//! bar row W7), then the Mac and Linux nodes from the same code (owner answers Q77, Q78).
+//!
+//! The Linux primary's orchestration (dreamference/remote/, specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md
+//! §2, §3) runs NetBird's combined server in a container, the reverse tunnel in a systemd user unit
+//! and keeps its state in `~/.config/dreamference/remote`. A Windows node has none of those. This
+//! crate is the portable replacement, and the native supervisor starts its processes from their
+//! descriptors:
+//!
+//! - [`paths`]: where the remote state and the control plane's files live on each platform.
+//! - [`control_plane`]: NetBird's combined server (management, signal and private DNS) as a native
+//!   process on loopback (`netbird-server`): its configuration and its command line.
+//! - [`tunnel`]: the reverse tunnel to the box (`ssh -N -R`) as a native process
+//!   (`netbird-tunnel`), on Windows' own OpenSSH client.
+//!
+//! What stays as it is: NetBird itself (0.80.0, unpatched, scripts/build_netbird_server.sh), the
+//! box (a Linux machine, deployed over SSH as today), the enrolment protocol (already in Rust on
+//! the client side, ragon-rs/src/remote_join.rs) and every name, port and file of the spec.
+//!
+//! Pure where it can be: the functions take the paths and names they need, so the tests run on
+//! every platform.
+
+pub mod control_plane;
+pub mod paths;
+pub mod tunnel;

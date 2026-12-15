@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "netbird",
+  "label": "Remote access",
+  "program": "ragon.exe",
+  "args": ["node", "remote", "watch", "--listen", "{addr:status}"],
+  "env": {},
+  "ports": [{"name": "status", "port": 33445, "bind": "loopback"}],
+  "health": {"kind": "http", "port": "status", "path": "/healthz"},
+  "start_timeout_s": 30,
+  "stop_grace_s": 5,
+  "network": "local",
+  "gpu": null
+}

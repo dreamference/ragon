@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "netbird-server",
+  "label": "Remote access control plane",
+  "program": "netbird-server.exe",
+  "args": ["--config", "{data}/config.yaml"],
+  "env": {},
+  "ports": [{"name": "control", "port": 33443, "bind": "loopback"}],
+  "health": {"kind": "tcp", "port": "control"},
+  "start_timeout_s": 120,
+  "stop_grace_s": 10,
+  "network": "local",
+  "gpu": null
+}

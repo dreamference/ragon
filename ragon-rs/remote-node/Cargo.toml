@@ -1,0 +1,18 @@
+# `ragon-remote-node`: remote access (NetBird) on a node that has no Python and no Docker, the
+# Windows node first (0.9.11 bar row W7, specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §0, §2). It is
+# the portable port of the Linux primary's orchestration in dreamference/remote/: where the state
+# lives, NetBird's combined server run as a native process instead of the `dreamference-remote`
+# container, and the reverse tunnel run as a supervised process instead of a systemd user unit.
+# The supervisor starts those processes from their descriptors (supervisor/sidecars/netbird*.json).
+# Standard library only, like the supervisor, so `cargo test` in a copy of this folder needs no
+# Codex workspace and the tests run on Linux.
+[package]
+name = "ragon-remote-node"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_remote_node"
+path = "src/lib.rs"
