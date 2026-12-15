@@ -213,9 +213,24 @@ pub(crate) fn browser_directory(home: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Opens with O_NOFOLLOW so a symlink swapped in after the metadata check is refused.
+fn read_without_following(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut text = String::new();
+    options.open(path)?.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 fn read_settings(path: &Path) -> io::Result<Option<String>> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => fs::read_to_string(path).map(Some).map_err(|error| {
+        Ok(meta) if meta.is_file() => read_without_following(path).map(Some).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("could not read {}: {error}", path.display()),
@@ -397,6 +412,19 @@ mod tests {
             )?);
             Ok(())
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn settings_are_opened_without_following_a_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.toml");
+        fs::write(&target, "submit = 'deny'\n").unwrap();
+        let link = dir.path().join("link.toml");
+        symlink(&target, &link).unwrap();
+        assert!(read_without_following(&link).is_err());
+        assert_eq!(read_without_following(&target).unwrap(), "submit = 'deny'\n");
     }
 
     #[test]
