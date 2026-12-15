@@ -312,13 +312,26 @@ fn printable(line: &str) -> String {
 
 /// Why a task cannot be queued on this machine, if it cannot: the runner is `ragon-admin night
 /// run`, which exists only on a node, so on a client a queued task would wait for a night that
-/// never comes (specs/DREAMFERENCE_RAGON_NODE.md §10). Reading the queue is not refused.
+/// never comes (specs/DREAMFERENCE_RAGON_NODE.md §10). Reading the queue is not refused. A task
+/// for `--on <node>` is refused too: the sender that hands it over is the same `ragon-admin night
+/// run` (§13.3), which a Windows client does not have yet, so the answer names the route that works.
 pub fn client_refusal(request: &Request, is_node: bool) -> Option<String> {
-    (!is_node && matches!(request, Request::Add { .. } | Request::Retry(_))).then(|| {
-        "Night Shift runs on a Ragon node, and this machine is a client: nothing here would run the task. \
-         Queue it on the node, in a checkout of the repository there."
-            .to_string()
-    })
+    if is_node {
+        return None;
+    }
+    match request {
+        Request::Add { on: Some(node), .. } => Some(format!(
+            "Handing a task to {node} needs Night Shift's sender, `ragon-admin night run`, which this machine \
+             does not have: a Windows client cannot hand tasks to a node yet. Queue it with \
+             `ragon night add --on {node}` from a Linux or macOS client where ragon-admin is installed."
+        )),
+        Request::Add { .. } | Request::Retry(_) => Some(
+            "Night Shift runs on a Ragon node, and this machine is a client: nothing here would run the task. \
+             Queue it on the node, in a checkout of the repository there."
+                .to_string(),
+        ),
+        _ => None,
+    }
 }
 
 /// Whether this machine can run a night: it is a node, or the Python half that holds the runner
@@ -1331,6 +1344,16 @@ mod tests {
         assert_eq!(client_refusal(&add, true), None);
         assert_eq!(client_refusal(&Request::List, false), None);
         assert_eq!(client_refusal(&Request::Report, false), None);
+    }
+
+    #[test]
+    fn on_a_client_without_the_sender_a_task_for_a_node_names_the_route_that_works() {
+        let add = Request::from_line("add --on win-node Fix the flaky test");
+        let text = client_refusal(&add, false).unwrap_or_default();
+        assert!(text.contains("Handing a task to win-node needs Night Shift's sender"), "{text}");
+        assert!(text.contains("ragon night add --on win-node"), "{text}");
+        assert!(!text.contains("Queue it on the node"), "{text}");
+        assert_eq!(client_refusal(&add, true), None);
     }
 
     #[test]
