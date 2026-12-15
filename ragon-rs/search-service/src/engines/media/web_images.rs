@@ -10,13 +10,21 @@
 use super::{check_not_challenged, language_code, send_checked};
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::RequestBuilder;
+use std::borrow::Cow;
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
-    vec![Box::new(DuckDuckGoImages), Box::new(StartpageImages)]
+    vec![
+        Box::new(DuckDuckGoImages::new()),
+        Box::new(StartpageImages::new()),
+    ]
 }
 
-pub struct DuckDuckGoImages;
-pub struct StartpageImages;
+pub struct DuckDuckGoImages {
+    endpoint: Cow<'static, str>,
+}
+pub struct StartpageImages {
+    endpoint: Cow<'static, str>,
+}
 
 #[async_trait]
 impl Engine for DuckDuckGoImages {
@@ -30,7 +38,7 @@ impl Engine for DuckDuckGoImages {
         false
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx) else {
+        let Some(req) = self.request(q, ctx) else {
             return Ok(Vec::new());
         };
         Self::classify_or_defer(&send_checked(ctx, req).await?)
@@ -38,7 +46,20 @@ impl Engine for DuckDuckGoImages {
 }
 
 impl DuckDuckGoImages {
-    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://duckduckgo.com/i.js"),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
         let term = q.q.trim();
         let page = q.pageno.max(1);
         if term.is_empty() || page > 10 {
@@ -46,7 +67,7 @@ impl DuckDuckGoImages {
         }
         let offset = (page - 1) * 100;
         let mut req = ctx
-            .get("https://duckduckgo.com/i.js")
+            .get(self.endpoint.as_ref())
             .query(&[("o", "json"), ("p", "-1"), ("q", term)])
             .query(&[("s", offset)]);
         let time_filter = match q.time_range.as_deref() {
@@ -82,7 +103,7 @@ impl Engine for StartpageImages {
         false
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx) else {
+        let Some(req) = self.request(q, ctx) else {
             return Ok(Vec::new());
         };
         Self::classify_or_defer(&send_checked(ctx, req).await?)
@@ -90,14 +111,27 @@ impl Engine for StartpageImages {
 }
 
 impl StartpageImages {
-    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://www.startpage.com/sp/search"),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
         let term = q.q.trim();
         let page = q.pageno.max(1);
         if term.is_empty() || page > 10 {
             return None;
         }
         let mut req = ctx
-            .get("https://www.startpage.com/sp/search")
+            .get(self.endpoint.as_ref())
             .query(&[("cat", "images"), ("query", term)])
             .query(&[("page", page)]);
         if let Some(lang) = language_code(&q.language) {
@@ -156,7 +190,8 @@ mod tests {
         }
 
         let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
-        let req = DuckDuckGoImages::request(&query("saturn", 2), &ctx)
+        let req = DuckDuckGoImages::new()
+            .request(&query("saturn", 2), &ctx)
             .unwrap()
             .build()
             .unwrap();
@@ -177,7 +212,8 @@ mod tests {
         }
 
         let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
-        let req = StartpageImages::request(&query("saturn", 3), &ctx)
+        let req = StartpageImages::new()
+            .request(&query("saturn", 3), &ctx)
             .unwrap()
             .build()
             .unwrap();
@@ -205,30 +241,8 @@ mod integrated_refusal_replay_tests {
         },
     };
 
-    struct RecordedWebChallenge {
-        id: &'static str,
-        endpoint: String,
-    }
-
-    #[async_trait]
-    impl Engine for RecordedWebChallenge {
-        fn id(&self) -> &'static str {
-            self.id
-        }
-        fn categories(&self) -> &'static [Category] {
-            &[Category::Images]
-        }
-        fn needs_key(&self) -> bool {
-            false
-        }
-        async fn search(&self, _: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-            send_checked(ctx, ctx.get(&self.endpoint)).await?;
-            Ok(Vec::new())
-        }
-    }
-
     #[tokio::test]
-    async fn recorded_ddg_and_startpage_challenges_suspend_engines_in_core_gate() {
+    async fn recorded_ddg_and_startpage_challenges_suspend_real_adapters_in_core_gate() {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -240,14 +254,8 @@ mod integrated_refusal_replay_tests {
 
         let app = router(
             vec![
-                Box::new(RecordedWebChallenge {
-                    id: "duckduckgo images",
-                    endpoint: format!("http://{addr}/ddg"),
-                }),
-                Box::new(RecordedWebChallenge {
-                    id: "startpage images",
-                    endpoint: format!("http://{addr}/sp"),
-                }),
+                Box::new(DuckDuckGoImages::with_endpoint(format!("http://{addr}/ddg"))),
+                Box::new(StartpageImages::with_endpoint(format!("http://{addr}/sp"))),
             ],
             EngineCtx::new(BTreeMap::new()).unwrap(),
         )
