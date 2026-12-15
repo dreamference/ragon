@@ -62,6 +62,10 @@ pub struct PortOwner {
 pub type PortCheck = Arc<dyn Fn(u16, Bind) -> Option<PortOwner> + Send + Sync>;
 /// A process's memory in bytes (its private commit on Windows, its resident set on Linux).
 pub type MemoryOf = Arc<dyn Fn(u32) -> Option<u64> + Send + Sync>;
+/// A healthy sidecar's own detail (its optional `GET /status` answer, interface page I2).
+pub type DetailOf = Arc<dyn Fn(&Plan) -> Option<String> + Send + Sync>;
+/// How often a healthy sidecar's detail is asked again.
+pub const DETAIL_SAMPLE: Duration = Duration::from_secs(30);
 
 /// The process a sidecar runs as, and its health check, made from its plan.
 pub type Made = (Box<dyn Engine + Send>, Box<dyn Probe + Send>);
@@ -152,6 +156,8 @@ pub struct Member {
     failures: VecDeque<Instant>,
     over_share: u32,
     memory: Option<u64>,
+    /// What the sidecar says of itself (`GET /status`), shown while it is healthy.
+    detail: Option<String>,
     /// Why it was last restarted by the fleet itself (over its share), shown while it runs.
     note: Option<String>,
 }
@@ -179,6 +185,7 @@ impl Member {
         self.sup.stop();
         self.pid = None;
         self.memory = None;
+        self.detail = None;
         self.over_share = 0;
         self.hold = hold;
     }
@@ -201,6 +208,8 @@ pub enum Answer {
 pub struct Fleet {
     members: Vec<Member>,
     memory_of: Option<MemoryOf>,
+    detail_of: Option<DetailOf>,
+    detail_at: Option<Instant>,
     available: Option<Box<dyn FnMut() -> Option<u64> + Send>>,
     airgapped: Option<bool>,
     /// Shared with the processes, which pass it as `RAGON_AIRGAPPED` at each start.
@@ -250,6 +259,7 @@ impl Fleet {
                     failures: VecDeque::new(),
                     over_share: 0,
                     memory: None,
+                    detail: None,
                     note: None,
                 }
             })
@@ -257,6 +267,8 @@ impl Fleet {
         Fleet {
             members,
             memory_of: None,
+            detail_of: None,
+            detail_at: None,
             available: None,
             airgapped: None,
             airgap_flag: Arc::new(AtomicBool::new(false)),
@@ -287,6 +299,12 @@ impl Fleet {
     pub fn with_memory(mut self, memory_of: MemoryOf, available: Box<dyn FnMut() -> Option<u64> + Send>) -> Fleet {
         self.memory_of = Some(memory_of);
         self.available = Some(available);
+        self
+    }
+
+    /// Asks each healthy sidecar for its detail every [`DETAIL_SAMPLE`].
+    pub fn with_detail(mut self, detail_of: DetailOf) -> Fleet {
+        self.detail_of = Some(detail_of);
         self
     }
 
@@ -377,6 +395,15 @@ impl Fleet {
         if self.sampled_at.is_none_or(|t| now.saturating_duration_since(t) >= MEMORY_SAMPLE) {
             self.sampled_at = Some(now);
             self.sample_memory(now);
+        }
+        if self.detail_at.is_none_or(|t| now.saturating_duration_since(t) >= DETAIL_SAMPLE) {
+            self.detail_at = Some(now);
+            if let Some(detail_of) = &self.detail_of {
+                for m in &mut self.members {
+                    let healthy = m.hold == Hold::None && m.sup.state() == State::Healthy;
+                    m.detail = if healthy { detail_of(&m.plan) } else { None };
+                }
+            }
         }
         wait
     }
@@ -552,6 +579,9 @@ fn status_line(m: &Member, now: Instant, airgapped: bool) -> String {
         }
         if let Some(note) = &m.note {
             line.push_str(&format!(", {note}"));
+        }
+        if let Some(detail) = m.detail.as_ref().filter(|_| m.sup.state() == State::Healthy) {
+            line.push_str(&format!(", {detail}"));
         }
     }
     if airgapped && m.plan.network == Network::Outbound {
@@ -851,6 +881,18 @@ mod tests {
         );
         let card = f.state(now).to_json();
         assert!(card.starts_with(r#"[{"id": "searxng", "label": "L-searxng", "state": "running", "running": true, "enabled": true, "pid": 1001, "port": 8888, "ports": {"http": 8888}, "bind": "loopback", "memoryBytes": 432013312, "airgapped": true, "reason": null, "line": "L-searxng (searxng): running"#), "{card}");
+    }
+
+    #[test]
+    fn a_healthy_sidecars_own_detail_ends_its_line_and_goes_when_it_stops() {
+        let mut f = fleet(vec![plan("netbird", 8833, Tier::Large, "")], &[healthy_script()], Arc::default())
+            .with_detail(Arc::new(|p: &Plan| Some(format!("overlay 100.64.0.7 ({})", p.id))));
+        let now = Instant::now();
+        f.tick(now);
+        f.tick(now + DETAIL_SAMPLE);
+        assert_eq!(f.status_lines(now)[0], "L-netbird (netbird): running, port 8833, overlay 100.64.0.7 (netbird)");
+        assert_eq!(f.request_stop("netbird"), Answer::Done);
+        assert_eq!(f.status_lines(now)[0], "L-netbird (netbird): stopped (stop request)");
     }
 
     #[test]

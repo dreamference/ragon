@@ -910,7 +910,17 @@ fn install(opts: &Options) -> i32 {
         // Domain only (Q16). The service account cannot make rules, so they are made here; after a
         // port change in the settings, `server sidecar firewall` makes them again.
         if let Some(dir) = crate::sidecar_run::sidecars_dir(opts.sidecars_dir.as_deref()) {
-            let rules = crate::sidecar_run::plans(&opts.state_dir, &dir).map(|p| crate::sidecar_run::firewall_rules(&p));
+            let plans = crate::sidecar_run::plans(&opts.state_dir, &dir);
+            // Each sidecar's own folder, private to the service (a bridge's keys live there).
+            match plans.as_ref().map_err(String::clone).and_then(|p| crate::sidecar_run::make_private_dirs(&opts.state_dir, p, &account)) {
+                Ok(dirs) => {
+                    for d in &dirs {
+                        println!("sidecar folder: {} (SYSTEM, Administrators, {account})", d.display());
+                    }
+                }
+                Err(e) => eprintln!("server install: sidecar folders: {e}"),
+            }
+            let rules = plans.map(|p| crate::sidecar_run::firewall_rules(&p));
             match rules.and_then(|rules| crate::firewall::apply_sidecars(&opts.name, &rules).map(|()| rules)) {
                 Ok(rules) => {
                     for r in &rules {
