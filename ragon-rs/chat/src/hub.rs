@@ -2367,6 +2367,8 @@ impl Hub {
             let payload = match method {
                 "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
                 "item/tool/requestUserInput" => json!({ "answers": {} }),
+                // The automation tool answers in the dynamic-tool shape, never as a command decision.
+                "item/tool/call" => ragon_web_server::automation_tool::tool_reply(false, "Automation changes are not available in a group chat."),
                 _ => json!({ "decision": "decline" }),
             };
             self.agent.respond(id, payload);
