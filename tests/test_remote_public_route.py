@@ -687,72 +687,161 @@ def test_the_haproxy_version_check_accepts_only_2_9_or_newer(tmp_path, banner, c
     assert result.returncode == code, result.stderr
 
 
-@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
-def test_a_refused_install_leaves_no_manifest_so_the_retry_still_opens_the_public_port(tmp_path):
-    """Runs the generated script up to its configuration check, with package stand-ins, twice."""
-    import tarfile
+class _Relay:
+    """The generated setup script, run whole in a private root with stand-ins for the system commands."""
 
-    relay = tmp_path / "relay"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    folder = tmp_path / "up"
-    folder.mkdir()
-    with tarfile.open(folder / "stage.tgz", "w:gz"):
-        pass
+    def __init__(self, tmp_path, with_package=None):
+        import re
 
-    def package(version):
-        # apt-get "installs" a haproxy of this version; the second line makes `command -v haproxy` true.
-        (bin_dir / "apt-get").write_text(
+        self.root = tmp_path / "root"
+        self.bin = tmp_path / "bin"
+        self.tmp = tmp_path / "tmp"
+        for d in (
+            self.root / "etc/haproxy",
+            self.root / "etc/ssh/sshd_config.d",
+            self.bin,
+            self.tmp,
+        ):
+            d.mkdir(parents=True)
+        (self.root / "etc/haproxy/haproxy.cfg").write_text("global\n")
+        self.ufw_log = tmp_path / "ufw.log"
+        self.n = 0
+        self.tmp_path = tmp_path
+        self._re = re
+        stubs = {
+            "systemctl": "exit 0",
+            "sshd": "exit 0",
+            "id": "exit 1",
+            "useradd": "exit 0",
+            "dnf": "exit 1",
+            # `install` without the owner options that need root.
+            "install": 'args=""; skip=0; for a in "$@"; do if [ $skip = 1 ]; then skip=0; continue; fi; '
+            'if [ "$a" = -o ]; then skip=1; continue; fi; args="$args $a"; done; exec /usr/bin/install $args',
+            "ufw": f'[ "$1" = status ] && echo "Status: active"; '
+            f'[ "$1" = allow ] && echo "$2" >> {self.ufw_log}; exit 0',
+        }
+        self.haproxy_body = (
             "#!/bin/sh\n"
-            f'[ "$1" = purge ] && {{ rm -f {bin_dir}/haproxy; exit 0; }}\n'
-            '[ "$1" = install ] || exit 0\n'
-            f"printf '#!/bin/sh\\necho HAProxy version {version}\\n' > {bin_dir}/haproxy\n"
-            f"chmod 755 {bin_dir}/haproxy\n"
+            f'[ "$1" = -v ] && {{ cat {tmp_path}/version; exit 0; }}\n'
+            '[ "$1" = -c ] && [ -s "$4" ] && exit 0\nexit 1\n'
         )
-        (bin_dir / "apt-get").chmod(0o755)
+        for name, body in stubs.items():
+            (self.bin / name).write_text("#!/bin/sh\n" + body + "\n")
+            (self.bin / name).chmod(0o755)
+        self.set_package(with_package)
 
-    script = RemotePublicRoute.setup_script(str(folder))
-    head = script.split('haproxy -c -q -f "$stage"')[0].replace("/opt/ragon-relay", str(relay))
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "TMPDIR": str(tmp_path)}
+    def set_package(self, version):
+        """The distribution package: apt-get installs the haproxy stand-in; `version` is what it reports.
 
-    package("2.8.30")
-    first = subprocess.run(["sh", "-c", head], env=env, capture_output=True, text=True, check=False)
-    assert first.returncode == 1
-    assert "2.9 or newer" in first.stderr
-    assert not (relay / "MANIFEST").exists(), "a refused install leaves no manifest behind"
-    assert not list(tmp_path.glob("tmp.*")), "the staged configuration is removed"
+        With `version` None the box has no haproxy yet; a string means it is installed already.
+        """
+        (self.tmp_path / "version").write_text(f"HAProxy version {version}\n" if version else "")
+        real = self.bin / "haproxy-real"
+        real.write_text(self.haproxy_body)
+        real.chmod(0o755)
+        apt = self.bin / "apt-get"
+        apt.write_text(
+            "#!/bin/sh\n"
+            f'[ "$1" = purge ] && {{ rm -f {self.bin}/haproxy; exit 0; }}\n'
+            f'[ "$1" = install ] && cp {real} {self.bin}/haproxy\nexit 0\n'
+        )
+        apt.chmod(0o755)
+        (self.bin / "haproxy").unlink(missing_ok=True)
+        if version:
+            (self.bin / "haproxy").write_bytes(real.read_bytes())
+            (self.bin / "haproxy").chmod(0o755)
 
-    assert not (bin_dir / "haproxy").exists(), (
-        "the package the refused run installed is removed again"
+    def run(self, with_config=True):
+        """One run with a fresh upload; returns the process."""
+        import tarfile
+
+        self.n += 1
+        folder = self.tmp_path / f"up{self.n}"
+        stage = self.tmp_path / f"stage{self.n}"
+        folder.mkdir()
+        stage.mkdir()
+        (stage / "sshd-tunnel.conf").write_text("Match User x\n")
+        (stage / "authorized_keys").write_text("key\n")
+        if with_config:
+            (stage / "haproxy.cfg").write_text("global\n")
+        with tarfile.open(folder / "stage.tgz", "w:gz") as tar:
+            for f in stage.iterdir():
+                tar.add(f, arcname=f.name)
+        script = RemotePublicRoute.setup_script(str(folder))
+        for path in ("/etc/", "/var/lib/", "/opt/ragon-relay"):
+            script = script.replace(path, str(self.root) + path)
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "TMPDIR": str(self.tmp)}
+        return subprocess.run(
+            ["sh", "-c", script], env=env, capture_output=True, text=True, check=False
+        )
+
+    @property
+    def manifest(self):
+        path = self.root / "opt/ragon-relay/MANIFEST"
+        return path.read_text() if path.exists() else None
+
+    @property
+    def ports(self):
+        return self.ufw_log.read_text().split() if self.ufw_log.exists() else []
+
+    @property
+    def package_present(self):
+        return (self.bin / "haproxy").exists()
+
+
+needs_sh = pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+
+
+@needs_sh
+def test_a_fresh_relay_that_refused_the_version_is_still_fresh_on_the_retry(tmp_path):
+    relay = _Relay(tmp_path)
+    relay.set_package(None)
+    (tmp_path / "version").write_text(
+        "HAProxy version 2.8.30\n"
+    )  # what apt installs the first time
+    first = relay.run()
+    assert first.returncode == 1 and "2.9 or newer" in first.stderr, first.stderr
+    assert relay.manifest is None and not relay.package_present, (
+        "no record, and the package is back"
     )
-    package("3.0.11")
-    second = subprocess.run(
-        ["sh", "-c", head], env=env, capture_output=True, text=True, check=False
-    )
+    assert not list(relay.tmp.glob("tmp.*")), "the staged files are removed"
+    (tmp_path / "version").write_text("HAProxy version 3.0.11\n")  # the upgraded repository
+    second = relay.run()
     assert second.returncode == 0, second.stderr
-    manifest = (relay / "MANIFEST").read_text()
-    assert "public_only=yes" in manifest and "haproxy=installed" in manifest, (
-        "the retry is a fresh box"
-    )
+    assert "public_only=yes" in relay.manifest and "haproxy=installed" in relay.manifest
+    assert sorted(relay.ports) == ["443/tcp", "80/tcp"], "the retry opens both ports"
+    assert "public_firewall=ufw" in relay.manifest
 
 
-@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
-def test_a_refused_install_keeps_a_package_the_box_already_had(tmp_path):
-    import tarfile
+@needs_sh
+def test_a_rejected_configuration_does_not_cost_the_retry_its_https_port(tmp_path):
+    relay = _Relay(tmp_path)
+    relay.set_package(None)
+    (tmp_path / "version").write_text("HAProxy version 3.0.11\n")
+    first = relay.run(with_config=False)  # the upload lacks the configuration: `haproxy -c` fails
+    assert first.returncode != 0
+    assert relay.manifest is None and not relay.package_present
+    assert relay.ports == [], "nothing was opened"
+    second = relay.run()
+    assert second.returncode == 0, second.stderr
+    assert sorted(relay.ports) == ["443/tcp", "80/tcp"]
+    assert "haproxy=installed" in relay.manifest
 
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    folder = tmp_path / "up"
-    folder.mkdir()
-    with tarfile.open(folder / "stage.tgz", "w:gz"):
-        pass
-    (bin_dir / "haproxy").write_text("#!/bin/sh\necho HAProxy version 2.4.1\n")
-    (bin_dir / "haproxy").chmod(0o755)
-    (bin_dir / "apt-get").write_text(f"#!/bin/sh\nrm -f {bin_dir}/haproxy\n")
-    (bin_dir / "apt-get").chmod(0o755)
-    head = RemotePublicRoute.setup_script(str(folder)).split('haproxy -c -q -f "$stage"')[0]
-    head = head.replace("/opt/ragon-relay", str(tmp_path / "relay"))
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "TMPDIR": str(tmp_path)}
-    done = subprocess.run(["sh", "-c", head], env=env, capture_output=True, text=True, check=False)
-    assert done.returncode == 1
-    assert (bin_dir / "haproxy").exists(), "an older package the operator installed is not purged"
+
+@needs_sh
+def test_a_refused_setup_keeps_a_package_the_box_already_had(tmp_path):
+    relay = _Relay(tmp_path, with_package="2.4.1")
+    done = relay.run()
+    assert done.returncode == 1 and "2.9 or newer" in done.stderr
+    assert relay.package_present and relay.manifest is None
+
+
+@needs_sh
+def test_a_box_that_remote_setup_made_opens_only_port_80(tmp_path):
+    relay = _Relay(tmp_path, with_package="3.0.11")
+    manifest = relay.root / "opt/ragon-relay/MANIFEST"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("haproxy=installed\n")
+    done = relay.run()
+    assert done.returncode == 0, done.stderr
+    assert relay.ports == ["80/tcp"]

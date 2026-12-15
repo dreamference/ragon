@@ -115,7 +115,7 @@ HAPROXY_VERSION_CHECK = (
     # A package this run installed goes again, so a retry starts as a fresh install (and the manifest records it).
     'if [ "${hp:-}" = installed ]; then '
     "if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy >/dev/null; "
-    "else dnf remove -y -q haproxy >/dev/null; fi; fi; "
+    "else dnf remove -y -q haproxy >/dev/null; fi; hp=present; fi; "
     'rm -rf "$stage"; exit 1; fi'
 )
 
@@ -361,7 +361,12 @@ class RemotePublicRoute:
                 "set -eu",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
-                "hp=present",
+                "hp=present; ok=no",
+                # Whatever stops the script before its end puts back a package this run installed and
+                # removes the staged files: the manifest (written last) then never records a half setup.
+                'trap \'if [ "$ok" != yes ]; then if [ "$hp" = installed ]; then '
+                "if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy "
+                '>/dev/null 2>&1; else dnf remove -y -q haproxy >/dev/null 2>&1; fi; fi; rm -rf "$stage"; fi\' EXIT',
                 f"if command -v haproxy >/dev/null; then {HAPROXY_VERSION_CHECK}; fi",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
                 'if [ -f "$manifest" ]; then fresh=no; else fresh=yes; fi',
@@ -371,12 +376,6 @@ class RemotePublicRoute:
                 "  hp=installed",
                 "fi",
                 HAPROXY_VERSION_CHECK,
-                # The manifest is written only after the version check: a refused install leaves no
-                # record, so a retry on a supported haproxy still sees a fresh box and opens 443.
-                'if [ "$fresh" = yes ]; then',
-                f"  install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
-                'if [ "$hp" = installed ]; then echo \'haproxy=installed\' >> "$manifest"',
-                'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
                 'haproxy -c -q -f "$stage"/haproxy.cfg',
                 f"[ -f {cfg}.ragon-orig ] || cp {cfg} {cfg}.ragon-orig 2>/dev/null || true",
                 f"if ! grep -q '{ROUTE_MARK}' {cfg}; then cp -p {cfg} {cfg}{PREVIOUS_SUFFIX}; fi",
@@ -398,16 +397,24 @@ class RemotePublicRoute:
                 f"  cp -p {cfg}{PREVIOUS_SUFFIX} {cfg}; systemctl restart haproxy || true",
                 "  echo 'haproxy did not start with the public route; the previous one is back' >&2; exit 1; fi",
                 f'install -m 0600 -o {user} "$stage"/authorized_keys /var/lib/{user}/.ssh/authorized_keys',
+                'fw=""',
                 f'ports="{BOX_HTTP_PORT}/tcp"; [ "$fresh" = no ] || ports="{BOX_HTTP_PORT}/tcp {BOX_PUBLIC_PORT}/tcp"',
                 "if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then",
                 '  for rule in $ports; do ufw allow "$rule" >/dev/null; done',
-                "  echo 'public_firewall=ufw' >> \"$manifest\"",
+                "  fw=ufw",
                 "elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then",
                 '  for rule in $ports; do firewall-cmd --quiet --permanent --add-port="$rule"; done',
                 "  firewall-cmd --quiet --reload",
-                "  echo 'public_firewall=firewalld' >> \"$manifest\"",
+                "  fw=firewalld",
                 "fi",
-                'rm -rf "$stage"',
+                # The manifest comes last, in one step: a setup that stopped earlier left none, so the
+                # retry still counts as a first install and opens the HTTPS port.
+                'if [ "$fresh" = yes ]; then',
+                f"  install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
+                'if [ "$hp" = installed ]; then echo \'haproxy=installed\' >> "$manifest"',
+                'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
+                '[ -z "$fw" ] || echo "public_firewall=$fw" >> "$manifest"',
+                'ok=yes; rm -rf "$stage"',
                 f"echo {PUBLIC_READY_MARK}",
                 "",
             ]
