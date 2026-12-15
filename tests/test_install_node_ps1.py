@@ -142,3 +142,38 @@ def test_the_default_engine_args_name_the_folders_a_model_copy_makes() -> None:
         in INSTALL
     )
     assert "not built yet" not in INSTALL[INSTALL.index('Say "Weights:') :][:300]
+
+
+def test_the_windows_node_is_refused_before_anything_is_fetched_until_0_9_10_1() -> None:
+    gate = INSTALL.index(
+        'if ($Role -eq "node" -and -not $Uninstall -and $env:RAGON_WINDOWS_NODE_EARLY'
+    )
+    refusal = INSTALL.index("the Windows node comes in Ragon 0.9.10.1", gate)
+    assert INSTALL[gate:refusal].count("\n") == 1 and "Fail " in INSTALL[gate:refusal]
+    assert "Nothing was installed." in INSTALL[refusal : INSTALL.index("\n", refusal)]
+    for later in ("# -- which machine", "$Work = Join-Path", "Invoke-RestMethod -Uri $ReleaseUrl"):
+        assert gate < INSTALL.index(later)
+
+
+def test_the_windows_node_override_is_named_for_developers_only() -> None:
+    header = INSTALL[: INSTALL.index("#>")]
+    assert "0.9.10.1" in header and "RAGON_WINDOWS_NODE_EARLY" not in header
+    dev = (ROOT / "docs" / "dev" / "install-modes.md").read_text(encoding="utf-8")
+    assert "RAGON_WINDOWS_NODE_EARLY=1" in dev
+    user_docs = [
+        path
+        for path in (ROOT / "docs").rglob("*.md")
+        if "dev" not in path.relative_to(ROOT / "docs").parts
+        and "RAGON_WINDOWS_NODE_EARLY" in path.read_text(encoding="utf-8")
+    ]
+    assert user_docs == []
+
+
+def test_the_entry_point_tests_cover_the_refusal_and_the_uninstall() -> None:
+    tests = (ROOT / "tests" / "windows" / "install-fit.tests.ps1").read_text(encoding="utf-8")
+    refused = tests.index('$env:RAGON_WINDOWS_NODE_EARLY = ""')
+    assert (
+        tests.index('"the Windows node comes in Ragon 0.9.10.1', refused)
+        < tests.index('@("uninstall") -FromFile -Uninstall', refused)
+        < tests.index('$env:RAGON_WINDOWS_NODE_EARLY = "1"', refused)
+    )

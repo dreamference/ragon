@@ -30,6 +30,10 @@ A GB10 is recognised by arm64 and `nvidia-smi` naming it, or the GPU's PCI id `1
 The `install.sh --role node` path on Ubuntu 24.04 x86-64 with a Ryzen AI Max (`gfx1151`). Differences from the
 GB10 node, the memory checks and the kernel floors: [Linux node on Strix Halo](amd-linux-node.md). Setup: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
 
+## The Windows node (0.9.10.1)
+
+0.9.10 ships the Windows client and the Windows engine zip but not the Windows node (owner ruling 2026-12-15): `install.ps1 -Role node` refuses with one line, "the Windows node comes in Ragon 0.9.10.1", before it fetches or places anything. `-Role node -Uninstall` still removes a node installed earlier. The node's own box proofs set `RAGON_WINDOWS_NODE_EARLY=1` in the PowerShell session that runs the installer; that variable is internal and named nowhere in the user docs. The refusal and the variable go when 0.9.10.1 ships the node. Tests: `tests/windows/install-fit.tests.ps1` (refusal, nothing fetched, uninstall), `tests/test_install_node_ps1.py`.
+
 ## The Mac node (preview)
 
 `install.sh --role node` on macOS is refused unless `RAGON_MAC_NODE_PREVIEW=1` is set, until the Mac node passes its gate (G1, `specs/DREAMFERENCE_MAC_NODE.md` §6); `--role node --dry-run` runs the checks and prints every step, needs no flag, no password and no network, and changes nothing. The checks come first and every refusal ends "Nothing was installed.": an Apple M5 or later (an M1 or M2 is refused, as the engine refuses it), macOS 26 or later (`MAC_MIN_MACOS`, equal to the `apple-m5` `min_os` in `scripts/fit/fit.sh`), memory by `ragon-rs/vectors/metal-recipes.json` (64 GB and more as they are, 36 and 48 GB with the recipes' `small_memory_warning`, less refused), the Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and cable or Wi-Fi are reported. The memory rule is the recipes', not the fit table's tier, so the fit's "client only" for a 36 or 48 GB Mac does not stop the node; `test_the_constants_equal_the_recipes_the_fit_table_and_the_registry` keeps the constants equal to their sources.
