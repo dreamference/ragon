@@ -22,9 +22,12 @@ import subprocess
 import sys
 import tarfile
 import time
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final
 
+GIT_HASH_LENGTH: Final[int] = 40
+FORCED_COMMAND_REFUSAL: Final[int] = 2
 GIB: Final[int] = 1024**3
 
 # Free space a copy leaves on the receiving disk.
@@ -136,16 +139,99 @@ class NodeModelSync:
             int: Bytes of the regular files in them that would be sent (links are free, and an
             unfinished download is not sent).
         """
-        total = 0
+        return sum(path.stat().st_size for path in cls._regular_files(paths))
+
+    @staticmethod
+    def _regular_files(paths: list[Path]) -> Iterator[Path]:
+        """Walk the same regular cache members used to size the archive."""
         for root in paths:
-            for path in [root, *root.rglob("*")] if root.is_dir() else [root]:
+            for path in root.rglob("*") if root.is_dir() else [root]:
                 if (
-                    path.is_file()
-                    and not path.is_symlink()
+                    not path.is_symlink()
+                    and path.is_file()
                     and not path.name.endswith(".incomplete")
                 ):
-                    total += path.stat().st_size
-        return total
+                    yield path
+
+    @classmethod
+    def _held_files(cls, paths: list[Path], hub: Path, have: dict[str, int]) -> dict[str, str]:
+        """Match local payloads to the receiver's hash and size, including plain snapshot assets."""
+        sizes = set(have.values())
+        held = {}
+        for path in paths:
+            size = path.stat().st_size
+            member = path.relative_to(hub)
+            parts = member.parts
+            if size not in sizes:
+                continue
+            if member.parent.name == BLOBS and have.get(path.name) == size:
+                if cls._file_digest(path, git_blob=len(path.name) == GIT_HASH_LENGTH) == path.name:
+                    held[str(member)] = path.name
+            elif parts[1] == SNAPSHOTS:
+                digest = cls._sha256(path)
+                if have.get(digest) == size:
+                    held[str(member)] = digest
+        return held
+
+    @staticmethod
+    def _send_remaining(
+        command: list[str], paths: list[Path], hub: Path, held: dict[str, str]
+    ) -> tuple[int, int]:
+        """Stream missing payloads and the full snapshot layout to a resume-capable receiver."""
+        with subprocess.Popen(command, stdin=subprocess.PIPE) as ssh:
+            assert ssh.stdin is not None
+            try:
+                with (
+                    ssh.stdin,
+                    tarfile.open(fileobj=ssh.stdin, mode="w|", bufsize=1024 * 1024) as archive,
+                ):
+                    NodeModelSync._write_remaining(archive, paths, hub, held)
+            except (OSError, tarfile.TarError) as error:
+                _warn(f"The remaining files could not be sent: {error}")
+                return ssh.wait(), 1
+            return ssh.wait(), 0
+
+    @staticmethod
+    def _write_remaining(
+        archive: tarfile.TarFile, paths: list[Path], hub: Path, held: dict[str, str]
+    ) -> None:
+        """Write regular payloads independently even if their source inodes are shared."""
+        for root in paths:
+            for path in [root, *root.rglob("*")] if root.is_dir() else [root]:
+                member = path.relative_to(hub)
+                if member.name.endswith(".incomplete"):
+                    continue
+                digest = held.get(str(member))
+                if not digest:
+                    archive.dereference = not path.is_symlink()
+                    archive.add(path, arcname=str(member), recursive=False)
+                elif member.parts[1] == SNAPSHOTS:
+                    # Reuse a plain snapshot file via the cache link the receiver already understands.
+                    info = tarfile.TarInfo(str(member))
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = "../" * (len(member.parts) - 2) + f"blobs/{digest}"
+                    archive.addfile(info)
+
+    @staticmethod
+    def _inventory(record: dict[str, Any], model_key: str) -> dict[str, int]:
+        """Ask the paired receiver for its content hashes. Older nodes refuse the word."""
+        from dreamference.node.node_pairing import NodePairing
+
+        probe = NodePairing.run(record, f"model-have {model_key}")
+        if probe.returncode == FORCED_COMMAND_REFUSAL:
+            return {}
+        if probe.returncode:
+            raise ValueError(
+                f"Could not check the model files on {record['name']}: {probe.stderr.strip()}"
+            )
+        reply = json.loads(probe.stdout)
+        have = reply.get("have") if isinstance(reply, dict) else None
+        if not isinstance(have, dict) or not all(
+            re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", key) and type(size) is int and size >= 0
+            for key, size in have.items()
+        ):
+            raise ValueError("Invalid model-have response")
+        return have
 
     # -- the sender ------------------------------------------------------------------------------
 
@@ -187,37 +273,49 @@ class NodeModelSync:
             )
             return 1
         paths = [path for repo in repos for path in found[repo] or []]
-        size = cls.size(paths)
         try:
+            have = cls._inventory(record, model_key)
+            files = list(cls._regular_files(paths))
+            held = cls._held_files(files, hub, have) if have else {}
+            kept = sum(have[digest] for digest in held.values())
+            size = sum(path.stat().st_size for path in files) - kept
             command = NodePairing.ssh_command(record, f"model-receive {model_key} {size}")
-        except LookupError as error:
+        except (ValueError, LookupError, OSError) as error:
             _say(f"❌ {error}")
             return 1
+        if held:
+            _say(
+                f"resuming: {len(held)} of {len(files)} files ({kept / GIB:.1f} GiB) already on {record['name']}"
+            )
         _say(
             f"📤 Copying {model_key} ({size / GIB:.1f} GiB, {len(repos)} folder(s)) to {record['name']} "
             f"at {command[-2].partition('@')[2]}..."
         )
         started = time.time()
-        tar = subprocess.Popen(
-            [
-                "tar",
-                "-C",
-                str(hub),
-                "-cf",
-                "-",
-                "--exclude=*.incomplete",
-                *[str(path.relative_to(hub)) for path in paths],
-            ],
-            stdout=subprocess.PIPE,
-        )
-        ssh = subprocess.Popen(command, stdin=tar.stdout)
-        if tar.stdout is not None:
-            tar.stdout.close()
-        code = ssh.wait()
-        tar.wait()
-        if code != 0 or tar.returncode not in (0, None):
+        if held:
+            code, tar_code = cls._send_remaining(command, paths, hub, held)
+        else:
+            tar = subprocess.Popen(
+                [
+                    "tar",
+                    "-C",
+                    str(hub),
+                    "-cf",
+                    "-",
+                    "--exclude=*.incomplete",
+                    *[str(path.relative_to(hub)) for path in paths],
+                ],
+                stdout=subprocess.PIPE,
+            )
+            ssh = subprocess.Popen(command, stdin=tar.stdout)
+            if tar.stdout is not None:
+                tar.stdout.close()
+            code = ssh.wait()
+            tar.wait()
+            tar_code = tar.returncode
+        if code != 0 or tar_code != 0:
             _say(
-                f"❌ The copy did not complete (node exit {code}, tar exit {tar.returncode}); "
+                f"❌ The copy did not complete (node exit {code}, tar exit {tar_code}); "
                 f"{record['name']}'s cache is as it was."
             )
             return 1
@@ -373,12 +471,21 @@ class NodeModelSync:
                 return f"{blob.relative_to(staging)} does not match its checksum"
         return None
 
+    @classmethod
+    def _sha256(cls, path: Path) -> str:
+        """SHA-256 of a file's contents."""
+        return cls._file_digest(path, git_blob=False)
+
     @staticmethod
-    def _sha256(path: Path) -> str:
-        """Hashes a file in chunks."""
-        digest = hashlib.sha256()
-        with Path(path).open("rb") as handle:
-            for chunk in iter(lambda: handle.read(16 * 1024 * 1024), b""):
+    def _file_digest(path: Path, *, git_blob: bool) -> str:
+        """Hash a payload using its hub identity (Git SHA-1 or SHA-256)."""
+        digest = (
+            hashlib.sha1(f"blob {path.stat().st_size}\0".encode(), usedforsecurity=False)
+            if git_blob
+            else hashlib.sha256()
+        )
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()
 
