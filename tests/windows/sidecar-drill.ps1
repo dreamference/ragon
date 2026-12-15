@@ -21,6 +21,13 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $Failures = 0
+# Windows PowerShell 5.1 turns a redirected native stderr line into an error, which "Stop" makes
+# fatal: native programs run with "Continue" and are judged by their exit code and output.
+function Invoke-Native([scriptblock]$Body) {
+    $Saved = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { return (& $Body | Out-String) } finally { $ErrorActionPreference = $Saved }
+}
 function Step([string]$Name, [bool]$Ok) {
     if ($Ok) { Write-Host "PASS $Name" } else { Write-Host "FAIL $Name" -ForegroundColor Red; $script:Failures++ }
 }
@@ -44,7 +51,7 @@ $Lines = Get-ChildItem -LiteralPath $Release -File | Sort-Object Name | ForEach-
 }
 $Sums = Join-Path $Release "SHA256SUMS"
 [IO.File]::WriteAllText($Sums, (($Lines -join "`n") + "`n"))
-& $Keygen -Y sign -n ragon-release -f $Key $Sums 2>&1 | Out-Null
+Invoke-Native { & $Keygen -Y sign -n ragon-release -f $Key $Sums 2>&1 } | Out-Null
 if (-not (Test-Path "$Sums.sig")) { throw "ssh-keygen did not sign SHA256SUMS" }
 
 # install.ps1, trusting the drill key alone.
@@ -55,9 +62,10 @@ $Swapped = [regex]::Replace($Text, "(?m)^\`$ReleaseKeys = @\(.*\)\r?$", "`$Relea
 if ($Swapped -eq $Text) { throw "install.ps1 has no `$ReleaseKeys line to replace" }
 [IO.File]::WriteAllText($Copy, $Swapped)
 function Install-Drill([string[]]$More) {
-    $Out = & powershell -NoProfile -ExecutionPolicy Bypass -File $Copy -Role node @More 2>&1 | Out-String
+    $Out = Invoke-Native { & powershell -NoProfile -ExecutionPolicy Bypass -File $Copy -Role node @More 2>&1 }
+    $Code = $LASTEXITCODE
     Write-Host $Out
-    return @{ Code = $LASTEXITCODE; Text = $Out }
+    return @{ Code = $Code; Text = $Out }
 }
 $Root = Join-Path $env:ProgramFiles "Ragon"
 $State = Join-Path $env:ProgramData "Ragon"
@@ -78,7 +86,7 @@ Step "the node installs offline from the folder" ($R.Text -match "copying $([reg
 $Described = @(Get-ChildItem -Path (Join-Path $Root "current\bin\sidecars") -Filter *.json -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "policy.json" })
 Step "the archive's descriptors are beside ragon.exe ($($Described.Count))" ($Described.Count -gt 0)
 Step "its models are in the model store, with no update half done" ((Test-Path (Join-Path $State "models")) -and -not (Test-Path (Join-Path $State "models\.incoming")) -and -not (Test-Path (Join-Path $State "models\.rollback")))
-& (Join-Path $Root "current\bin\ragon.exe") server status --name ragon-node --state-dir (Join-Path $State "node")
+Write-Host (Invoke-Native { & (Join-Path $Root "current\bin\ragon.exe") server status --name ragon-node --state-dir (Join-Path $State "node") 2>&1 })
 Step "ragon server status answers" ($LASTEXITCODE -eq 0)
 
 # 3. Uninstall keeps the data.
