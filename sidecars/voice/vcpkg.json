@@ -1,0 +1,12 @@
+{
+  "name": "ragon-voice",
+  "version-string": "1",
+  "builtin-baseline": "66c0373dc7fca549e5803087b9487edfe3aca0a1",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": ["avcodec", "avformat", "swresample"]
+    }
+  ]
+}
