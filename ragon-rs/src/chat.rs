@@ -148,7 +148,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("repos") {
         return run_repos_cli(args);
     }
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    let Some(home) = ragon_node_locator::home_dir() else {
         eprintln!("HOME is not set.");
         return 1;
     };
@@ -359,7 +359,8 @@ mod tests {
                 .arg("chat::tests::real_use_ragon_home_exits_2_on_secondary_chat_without_touching_disk_or_codex_home")
                 .arg("--nocapture")
                 .env(CHILD_ENV, "1")
-                .env("HOME", &home);
+                .env("HOME", &home)
+                .env("USERPROFILE", &home);
             if let Some(value) = codex_home {
                 child.env("CODEX_HOME", value);
             } else {

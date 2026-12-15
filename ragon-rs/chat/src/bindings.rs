@@ -320,10 +320,37 @@ pub fn write_primary(dir: &Path, gate: &str, node: &str, ca_pem: Option<&[u8]>) 
 
 /// The node's service key: `RAGON_API_KEY`, else `~/.config/dreamference/service-key`.
 pub fn service_key(home: &Path) -> Option<String> {
-    let from_env = std::env::var("RAGON_API_KEY").ok();
-    let key = from_env.or_else(|| std::fs::read_to_string(home.join(".config/dreamference/service-key")).ok())?;
-    let key = key.trim().to_string();
-    (!key.is_empty()).then_some(key)
+    service_key_in(home, home)
+}
+
+/// The node's service key, searching the bridge's folder, its parent node folder (`ProgramData\Ragon`),
+/// and the user's home folder.
+pub fn service_key_in(dir: &Path, home: &Path) -> Option<String> {
+    if let Ok(key) = std::env::var("RAGON_API_KEY") {
+        let key = key.trim().to_string();
+        if !key.is_empty() {
+            return Some(key);
+        }
+    }
+    let mut candidates = vec![
+        dir.join("secrets/service-key"),
+        dir.join("service-key"),
+    ];
+    if let Some(parent) = dir.parent() {
+        candidates.push(parent.join("secrets/service-key"));
+        candidates.push(parent.join("service-key"));
+    }
+    candidates.push(home.join("secrets/service-key"));
+    candidates.push(home.join(".config/dreamference/service-key"));
+    for path in candidates {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            let key = raw.trim().to_string();
+            if !key.is_empty() {
+                return Some(key);
+            }
+        }
+    }
+    None
 }
 
 impl Primary {
@@ -332,7 +359,7 @@ impl Primary {
         let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("primary.json")).ok()?).ok()?;
         let gate = value.get("gate")?.as_str()?.trim_end_matches('/').to_string();
         let node = value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string();
-        Some(Primary { gate, node, service_key: service_key(home).unwrap_or_default(), ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok() })
+        Some(Primary { gate, node, service_key: service_key_in(dir, home).unwrap_or_default(), ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok() })
     }
 
     fn client(&self) -> Result<reqwest::Client, Refused> {

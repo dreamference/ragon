@@ -302,7 +302,6 @@ async fn logout_all_deletes_the_sessions_then_hands_the_logout_to_codex() {
     assert!(!stub.seen.lock().unwrap().iter().any(|r| r.contains("/keys")), "API keys are kept");
 }
 
-#[cfg(unix)]
 async fn pair(args: &[&str], stub: &Stub, home: &PathBuf) -> (i32, String) {
     let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     let mut input = Cursor::new(Vec::new());
@@ -314,7 +313,6 @@ async fn pair(args: &[&str], stub: &Stub, home: &PathBuf) -> (i32, String) {
     (outcome.code, String::from_utf8(out).unwrap())
 }
 
-#[cfg(unix)]
 #[test]
 async fn pair_prints_a_code_for_the_signed_in_user_and_leaves_the_bridge_its_primary() {
     let (stub, home) = (stub(&[]), tempdir("pair"));
@@ -331,7 +329,6 @@ async fn pair_prints_a_code_for_the_signed_in_user_and_leaves_the_bridge_its_pri
     assert_eq!(code, 2, "{out}");
 }
 
-#[cfg(unix)]
 async fn pair_in(args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (i32, String) {
     let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     let mut input = Cursor::new(stdin.as_bytes().to_vec());
@@ -346,10 +343,8 @@ async fn pair_in(args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (i3
 /// `ragon signal setup` with accounts on: the signed-in user gives the password again, the code
 /// minted for that user is redeemed with the node's service key, and the binding goes to a 0600
 /// file for the bridge, never to the output.
-#[cfg(unix)]
 #[test]
 async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_bridge() {
-    use std::os::unix::fs::PermissionsExt;
     let stub = stub(&[]);
     let base = tempdir("pair-signal");
     let home = base.join(".ragon");
@@ -374,14 +369,17 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     assert!(out.contains("Signal +15550001 is bound to ann") && !out.contains("sk-ragon-bound"), "{out}");
     let binding: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(binding, json!({"username": "ann", "key": "sk-ragon-bound", "identity": "+15550001"}));
-    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     let seen = stub.seen.lock().unwrap();
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ") && r.ends_with("Bearer at")));
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));
 }
 
 /// A gate that answers 404 to everything: a node without accounts (0.9.8's default).
-#[cfg(unix)]
 fn no_accounts_gate() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let gate = format!("http://{}", listener.local_addr().unwrap());
@@ -401,7 +399,6 @@ fn no_accounts_gate() -> String {
 
 /// Against a node without accounts, `ragon pair` names the 0.9.7 way to pair instead of a sign-in
 /// that cannot happen; a gate that does not answer at all still gets the sign-in line.
-#[cfg(unix)]
 #[test]
 async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     let home = tempdir("pair-off");
@@ -423,22 +420,6 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     drop(closed);
     let (code, out) = pair(&["telegram"], &Stub { gate, seen: Arc::new(Mutex::new(Vec::new())) }, &home).await;
     assert_eq!((code, out.trim()), (1, "Not signed in. Run ragon login, then ragon pair telegram."));
-}
-
-#[cfg(not(unix))]
-#[test]
-async fn pair_says_it_is_not_available_on_windows_and_exits_two() {
-    let (stub, home) = (stub(&[]), tempdir("pair"));
-    let args = vec!["telegram".to_string()];
-    let mut input = Cursor::new(Vec::new());
-    let mut out = Vec::new();
-    let outcome = {
-        let mut io = Io { input: &mut input, out: &mut out, tty: false };
-        commands::run_pair(&args, &stub.gate, &home, &mut io).await.unwrap()
-    };
-    let out = String::from_utf8(out).unwrap();
-    assert_eq!(outcome.code, 2, "{out}");
-    assert!(out.contains("not available on Windows"), "{out}");
 }
 
 /// `ragon login status --json` against a node that needs its first account, after it is made, and
@@ -483,7 +464,6 @@ async fn status_json_of_an_unreachable_gate_is_still_a_document() {
 }
 
 /// A node without accounts (every route 404): `accounts` false, so the window shows nothing.
-#[cfg(unix)]
 #[test]
 async fn status_json_of_a_node_without_accounts_says_so() {
     let home = tempdir("status-json-off");
