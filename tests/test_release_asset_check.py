@@ -200,3 +200,25 @@ def test_the_release_requires_both_node_engines():
     text = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     assert '--require "ragon-engine-${VERSION}-windows-gfx1151.zip"' in text
     assert '--require "ragon-engine-macos-arm64-${VERSION}.tar.gz"' in text
+
+
+def test_a_weekly_beta_is_accepted_in_its_pep440_and_deb_spellings(check):
+    previous = ["dreamference-0.9.10.1-py3-none-any.whl", "ragon_0.9.10.1_arm64.deb"]
+    new = ["dreamference-0.9.11b1-py3-none-any.whl", "ragon_0.9.11.beta.1_arm64.deb"]
+    assert check.missing_assets(previous, new, "0.9.10.1", "0.9.11-beta.1") == []
+    assert check._deb("0.9.11-beta.1") == "0.9.11~beta.1"
+
+
+def test_without_windows_skips_only_the_windows_assets(check, tmp_path, capsys):
+    previous = [
+        "a-0.9.2.whl",
+        "ragon-x86_64-pc-windows-msvc.gz",
+        "Ragon-Setup-0.9.2-x64.exe",
+        "install.ps1",
+    ]
+    args = [*_setup(tmp_path, previous, ["a-0.9.3.whl"]), "--without-windows"]
+    assert check.main(args) == 1
+    assert "install.ps1" in capsys.readouterr().out
+    (tmp_path / "art" / "install.ps1").write_text("x")
+    assert check.main(args) == 0
+    assert check.main(args[:-1]) == 1
