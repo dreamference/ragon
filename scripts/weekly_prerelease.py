@@ -6,16 +6,17 @@ Owner ruling 2026-12-15: each Friday when the full suite and a short quality che
 The coordinator's Friday timer runs this. It never tags, signs or publishes itself: it dispatches
 ``release.yml``, which does, exactly as a release is cut, with ``prerelease`` on.
 
-1. The candidate is the head of ``--branch`` (``next/0.9.11``) on GitHub.
-2. The short quality check must have passed on that very commit: ``--quality`` is the JSON of
-   ``scripts/swe_bench_verdict.py --json`` (``"passed": true``) for the night slice built from it,
-   and ``--quality-sha`` the commit that night built. A verdict for another commit is refused.
+1. The candidate is the commit the short quality check ran on, ``--quality-sha`` (all 40 hex
+   digits): the Thursday night slice built from the head of ``--branch`` (``next/0.9.11``). What
+   landed on the branch after that night waits for next week. The commit must be on the branch.
+2. The check must have passed on it: ``--quality`` is the JSON of
+   ``scripts/swe_bench_verdict.py --json`` (``"passed": true``) for that night's slice.
 3. The version is ``<base>-beta.N`` (``0.9.11-beta.1``, ``-beta.2``, ...): N is one more than any
    ``v<base>-beta.*`` tag or ``release/<base>-beta.*`` branch. ``beta`` rather than ``pre``: PEP 440
    reads ``-pre.1`` as ``rc1``, the wheel version a later ``-rc.1`` carries. It sorts after every
    0.9.10.x and before every ``<base>-rc.M`` and ``<base>`` (semver, PEP 440 and deb alike).
-4. A head that an earlier beta already carries is not released again (exit 0, nothing done).
-5. With ``--go``: the branch ``release/<version>`` is created at the head (the ``release``
+4. A commit that an earlier beta already carries is not released again (exit 0, nothing done).
+5. With ``--go``: the branch ``release/<version>`` is created at the commit (the ``release``
    environment, which holds the signing key, admits only ``main`` and ``release/*``; a new branch
    each week, so nothing is ever moved or forced), then ``release.yml`` is dispatched on it with
    ``prerelease`` (never Latest, never offered by ``ragon update``), GitHub's generated notes, and
@@ -51,8 +52,10 @@ WORKFLOW: Final = "release.yml"
 LABEL: Final = "beta"
 # A pre-release version carries a suffix after this; a full one never does.
 SUFFIX: Final = "-"
-# The shortest commit prefix the quality check may name the head by.
-MIN_SHA: Final = 12
+# The candidate is named by its full commit id, never a prefix.
+FULL_SHA: Final = re.compile(r"^[0-9a-f]{40}$")
+# GitHub's compare status when the candidate is the branch head or one of its ancestors.
+ON_BRANCH: Final = frozenset({"identical", "behind"})
 
 # release.yml's inputs for the weekly pre-release: Linux (arm64 node binaries, .deb, the x86-64
 # client) and Mac (clients, dmgs, engine); no Windows; the suite gates the builds.
@@ -105,32 +108,40 @@ def next_number(refs: Sequence[str], base: str, label: str = LABEL) -> int:
     return max(numbers, default=0) + 1
 
 
-def already_released(refs: dict[str, str], head: str, base: str, label: str = LABEL) -> str | None:
-    """The tag of an earlier pre-release built from ``head``, if one was."""
+def already_released(
+    refs: dict[str, str], commit: str, base: str, label: str = LABEL
+) -> str | None:
+    """The tag of an earlier pre-release built from ``commit``, if one was."""
     prefix = f"refs/tags/v{base}-{label}."
     for ref, sha in sorted(refs.items()):
-        if ref.startswith(prefix) and sha == head:
+        if ref.startswith(prefix) and sha == commit:
             return ref.removeprefix("refs/tags/")
     return None
 
 
-def quality_problem(verdict: dict[str, object], verdict_sha: str, head: str) -> str | None:
-    """Why the quality check does not clear ``head``, or None when it does."""
-    if len(verdict_sha) < MIN_SHA:
-        return f"the quality check's commit {verdict_sha!r} is too short to identify the head"
-    if not head.startswith(verdict_sha):
-        return f"the quality check ran on {verdict_sha}, not on the head {head}"
+def quality_problem(verdict: dict[str, object], candidate: str) -> str | None:
+    """Why the quality check does not clear ``candidate``, or None when it does."""
+    if not FULL_SHA.match(candidate):
+        return f"the quality check's commit {candidate!r} is not a full commit id"
     if verdict.get("passed") is not True:
         return "the quality check did not pass (swe_bench_verdict: passed is not true)"
     return None
 
 
-def dispatch_commands(repo: str, version: str, head: str) -> list[list[str]]:
-    """The two GitHub calls of ``--go``: create the release branch at ``head``, dispatch release.yml on it."""
+def on_branch(repo: str, candidate: str, branch: str, runner: Runner = run) -> bool:
+    """Whether ``candidate`` is the head of ``branch`` on GitHub or one of its ancestors."""
+    status = runner(
+        ["gh", "api", f"repos/{repo}/compare/{branch}...{candidate}", "--jq", ".status"]
+    ).strip()
+    return status in ON_BRANCH
+
+
+def dispatch_commands(repo: str, version: str, commit: str) -> list[list[str]]:
+    """The two GitHub calls of ``--go``: the release branch at ``commit``, then release.yml on it."""
     branch = f"release/{version}"
     create = [
         "gh", "api", "--method", "POST", f"repos/{repo}/git/refs",
-        "-f", f"ref=refs/heads/{branch}", "-f", f"sha={head}",
+        "-f", f"ref=refs/heads/{branch}", "-f", f"sha={commit}",
     ]  # fmt: skip
     dispatch = ["gh", "workflow", "run", WORKFLOW, "--repo", repo, "--ref", branch]
     dispatch += ["-f", f"version={version}"]
@@ -185,30 +196,26 @@ def say(line: str) -> None:
 
 
 def release_head(args: argparse.Namespace, runner: Runner) -> int:
-    """Gate the head of the next branch and plan, or with --go dispatch, its pre-release."""
+    """Gate the commit the quality check ran on and plan, or with --go dispatch, its pre-release."""
     base = args.base_version
-    patterns = [
-        f"refs/heads/{args.branch}",
-        f"refs/tags/v{base}-{LABEL}.*",
-        f"refs/heads/release/{base}-{LABEL}.*",
-    ]
-    refs = remote_refs(args.repo, patterns, runner)
-    head = refs.get(f"refs/heads/{args.branch}")
-    if not head:
-        say(f"ERROR no branch {args.branch} in {args.repo}")
-        return 2
-    earlier = already_released(refs, head, base)
-    if earlier:
-        say(f"NOTHING {args.branch} is still at {head[:12]}, released as {earlier}")
-        return 0
+    candidate = args.quality_sha.strip().lower()
     verdict = json.loads(args.quality.read_text(encoding="utf-8"))
-    problem = quality_problem(verdict, args.quality_sha.strip(), head)
+    problem = quality_problem(verdict, candidate)
     if problem:
         say(f"GATE {problem}; no pre-release this week")
         return 1
+    patterns = [f"refs/tags/v{base}-{LABEL}.*", f"refs/heads/release/{base}-{LABEL}.*"]
+    refs = remote_refs(args.repo, patterns, runner)
+    earlier = already_released(refs, candidate, base)
+    if earlier:
+        say(f"NOTHING {candidate[:12]} was released as {earlier}")
+        return 0
+    if not on_branch(args.repo, candidate, args.branch, runner):
+        say(f"GATE {candidate[:12]} is not on {args.branch}; no pre-release this week")
+        return 1
     version = f"{base}-{LABEL}.{next_number(list(refs), base)}"
-    commands = dispatch_commands(args.repo, version, head)
-    say(f"PLAN v{version} from {args.branch} at {head}")
+    commands = dispatch_commands(args.repo, version, candidate)
+    say(f"PLAN v{version} from {args.branch} at {candidate}")
     for command in commands:
         say("  " + " ".join(command))
     if not args.go:
@@ -228,7 +235,7 @@ def main(argv: list[str] | None = None, runner: Runner = run) -> int:
     parser.add_argument("--branch", default=BRANCH)
     parser.add_argument("--base-version", default=BASE_VERSION)
     parser.add_argument("--quality", type=Path, help="swe_bench_verdict.py --json output")
-    parser.add_argument("--quality-sha", default="", help="the commit the quality night built")
+    parser.add_argument("--quality-sha", default="", help="the full commit the quality night built")
     parser.add_argument("--go", action="store_true", help="create the branch and dispatch")
     parser.add_argument("--verify", metavar="VERSION", help="check a published pre-release")
     args = parser.parse_args(argv)
