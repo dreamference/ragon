@@ -344,19 +344,29 @@ fn is_snap_launcher(executable: &Path) -> bool {
     let mut head = Vec::new();
     let read =
         std::fs::File::open(executable).and_then(|file| file.take(4096).read_to_end(&mut head));
-    read.is_ok()
-        && head.starts_with(b"#!")
-        && (head
-            .windows(b"/snap/bin/".len())
-            .any(|window| window == b"/snap/bin/")
-            || [&b"/usr/bin/snap"[..], b"/bin/snap"].iter().any(|launcher| {
-                head.windows(launcher.len() + 1).any(|window| {
-                    window.starts_with(launcher)
-                        && !window[launcher.len()].is_ascii_alphanumeric()
-                        && window[launcher.len()] != b'-'
-                        && window[launcher.len()] != b'_'
-                })
-            }))
+    if read.is_err() || !head.starts_with(b"#!") {
+        return false;
+    }
+    // Only what the shell would run counts: a comment that mentions snap does not make a
+    // native browser's wrapper a launcher.
+    let mut code = Vec::new();
+    for line in head.split(|byte| *byte == b'\n').skip(1) {
+        let end = (0..line.len())
+            .find(|&at| line[at] == b'#' && (at == 0 || line[at - 1].is_ascii_whitespace()))
+            .unwrap_or(line.len());
+        code.extend_from_slice(&line[..end]);
+        code.push(b'\n');
+    }
+    code.windows(b"/snap/bin/".len())
+        .any(|window| window == b"/snap/bin/")
+        || [&b"/usr/bin/snap"[..], b"/bin/snap"].iter().any(|launcher| {
+            code.windows(launcher.len() + 1).any(|window| {
+                window.starts_with(launcher)
+                    && !window[launcher.len()].is_ascii_alphanumeric()
+                    && window[launcher.len()] != b'-'
+                    && window[launcher.len()] != b'_'
+            })
+        })
 }
 
 #[cfg(test)]
@@ -502,6 +512,15 @@ mod tests {
             assert_eq!(command.get_program(), direct.as_os_str());
             assert!(matches!(status, CapStatus::Failed(_)), "{body}");
         }
+        // Mentions of snap in comments (own line or trailing) do not change a native wrapper.
+        let commented = script(
+            "commented",
+            "#!/bin/sh\n# not /usr/bin/snap run chromium, and not /snap/bin/chromium\nexec /opt/browser/chrome \"$@\" # /bin/snap\n",
+        );
+        assert!(!is_snap_launcher(&commented));
+        let (command, status) = cap.command(&commented);
+        assert_eq!(command.get_program(), systemd_run.as_os_str());
+        assert_eq!(status, CapStatus::Capped(100));
         let lookalike = script("lookalike", "#!/bin/sh\nexec /usr/bin/snapshot-tool\n");
         assert!(!is_snap_launcher(&lookalike));
         // An unrelated executable that happens to be called bin/snap is not snapd's.
