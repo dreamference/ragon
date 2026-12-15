@@ -38,4 +38,5 @@ libc = "0.2"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [dev-dependencies]
+roxmltree = "0.20"
 tempfile = "3"

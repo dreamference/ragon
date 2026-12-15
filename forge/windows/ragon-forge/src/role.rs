@@ -21,6 +21,32 @@ pub struct Advertised {
     pub role: String,
 }
 
+/// Reads the browse result handed to `serve --found FILE`: a JSON list of `{node, name, role}`,
+/// every field a string and `node` and `role` not empty. An empty list is an answer (the browse
+/// found no forge); anything else that is not such a list is an error, never an empty browse,
+/// so a malformed file cannot make a fresh node elect itself.
+pub fn parse_found(text: &str) -> Result<Vec<Advertised>, String> {
+    let value: Value = serde_json::from_str(text).map_err(|e| format!("the browse result is not JSON: {e}"))?;
+    let list = value.as_array().ok_or("the browse result is not a list of {node, name, role}")?;
+    list.iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let field = |k: &str| {
+                entry
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("browse entry {i} has no string {k}"))
+            };
+            let a = Advertised { node: field("node")?, name: field("name")?, role: field("role")? };
+            if a.node.is_empty() || a.role.is_empty() {
+                return Err(format!("browse entry {i} has an empty node or role"));
+            }
+            Ok(a)
+        })
+        .collect()
+}
+
 /// The role kept in `state.json`, if any.
 pub fn kept(state: &Path) -> Option<String> {
     let value: Value = serde_json::from_str(&std::fs::read_to_string(state).ok()?).ok()?;
@@ -68,6 +94,26 @@ pub fn may_start(role: &str, state: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_malformed_browse_is_an_error_and_an_empty_list_an_answer() {
+        assert_eq!(super::parse_found("[]").unwrap(), []);
+        let ok = super::parse_found(r#"[{"node": "a", "name": "A", "role": "record"}]"#).unwrap();
+        assert_eq!(ok[0].role, "record");
+        for bad in [
+            "",
+            "{}",
+            r#"{"node": "a"}"#,
+            "null",
+            r#"[{"node": "a", "role": "record"}]"#,
+            r#"[{"name": "A", "role": "record"}]"#,
+            r#"[{"node": "", "name": "A", "role": "record"}]"#,
+            r#"[{"node": "a", "name": "A", "role": 1}]"#,
+            r#"["a"]"#,
+        ] {
+            assert!(super::parse_found(bad).is_err(), "{bad:?} must not read as a browse");
+        }
+    }
+
     #[test]
     fn without_a_browse_a_fresh_node_refuses_and_a_kept_role_stays() {
         let dir = tempfile::tempdir().unwrap();

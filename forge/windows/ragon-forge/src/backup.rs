@@ -104,13 +104,41 @@ fn size(path: &Path) -> u64 {
     fs::read_dir(path).into_iter().flatten().flatten().map(|e| size(&e.path())).sum()
 }
 
-/// Takes a set of this node's forge into `paths.dumps()`, keeping only the newest set there.
+/// Holds the node's backup lock (`<dumps>/.backup.lock`, an OS file lock, so it covers every
+/// process: the nightly task, a manual `ragon-forge backup`, a restore check); released on drop.
+#[derive(Debug)]
+pub struct BackupLock {
+    _file: fs::File,
+}
+
+/// Takes the backup lock, or says that another backup holds it (this one then takes nothing).
+pub fn lock(dumps: &Path) -> Result<BackupLock, String> {
+    fs::create_dir_all(dumps).map_err(|e| e.to_string())?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dumps.join(".backup.lock"))
+        .map_err(|e| format!("the backup lock: {e}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(BackupLock { _file: file }),
+        Err(fs::TryLockError::WouldBlock) => {
+            Err("another backup is running on this node, so this one took nothing".into())
+        }
+        Err(fs::TryLockError::Error(e)) => Err(format!("the backup lock: {e}")),
+    }
+}
+
+/// Takes a set of this node's forge into `paths.dumps()`, keeping only the newest set there. One
+/// backup at a time on the node (`lock`); every file it stages carries its process id.
 pub fn take(forgejo: &Forgejo, git: &Path, node_id: &str) -> Result<PathBuf, String> {
     let paths = &forgejo.paths;
+    let _lock = lock(&paths.dumps())?;
     let name = set_name(now());
     let scratch = paths.data().join("dumps");
     fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-    let produced = scratch.join(format!("{name}.tar.gz"));
+    let produced = scratch.join(format!("{name}-{}.tar.gz", std::process::id()));
     // The refs before and after the dump must agree, or the manifest would not be the dump's.
     let before = repository_refs(&paths.repositories(), git);
     let file = produced.to_string_lossy().into_owned();
@@ -135,7 +163,7 @@ pub fn take(forgejo: &Forgejo, git: &Path, node_id: &str) -> Result<PathBuf, Str
         let _ = fs::remove_file(&produced);
         return Err("a push landed during the dump, so no set was kept; the next run takes one".into());
     }
-    publish(&paths.dumps(), &name, &produced, &paths.database(), |folder| {
+    publish(&paths.dumps(), &name, &produced, &paths.database(), git, |folder| {
         let manifest = json!({"set": name, "node": node_id, "taken": now(), "refs": refs});
         fs::write(folder.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap_or_default())
             .map_err(|e| e.to_string())?;
@@ -164,34 +192,33 @@ pub fn take(forgejo: &Forgejo, git: &Path, node_id: &str) -> Result<PathBuf, Str
     })
 }
 
-/// Builds the set in a hidden folder beside the kept one: the dump, a database snapshot that
-/// passes SQLite's integrity check, then what `fill` writes (manifest, secrets, bundles). Only
-/// a set that `unpack` would accept is renamed into place, and only then are the older sets
-/// removed, so a failed step fails the backup and leaves the previous good set as it was.
+/// Builds the set in a hidden folder beside the kept one: the dump, a database snapshot, then what
+/// `fill` writes (manifest, secrets, bundles). The staged set must pass the restore check (`check`:
+/// the archive unpacked as a restore does, the database's integrity, the refs against the
+/// manifest) before it is renamed into place; only then are the sets older than it removed (never
+/// a newer one). A failed step fails the backup and leaves the previous good set as it was.
+/// The caller holds the backup lock.
 fn publish(
     dumps: &Path,
     name: &str,
     produced: &Path,
     database: &Path,
+    git: &Path,
     fill: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    let partial = dumps.join(format!(".{name}.partial"));
+    let partial = dumps.join(format!(".{name}-{}.partial", std::process::id()));
     let folder = dumps.join(name);
     let built = (|| {
+        if folder.exists() {
+            return Err(format!("a set named {name} is already there"));
+        }
         let _ = fs::remove_dir_all(&partial);
         fs::create_dir_all(partial.join("bundles")).map_err(|e| e.to_string())?;
         fs::rename(produced, partial.join("dump.tar.gz")).map_err(|e| e.to_string())?;
-        let db = partial.join("forgejo.db");
-        sqlite::snapshot(database, &db).map_err(|e| format!("the database snapshot failed: {e}"))?;
-        match sqlite::integrity(&db)? {
-            ok if ok == "ok" => {}
-            bad => return Err(format!("the database snapshot fails its integrity check: {bad}")),
-        }
+        sqlite::snapshot(database, &partial.join("forgejo.db"))
+            .map_err(|e| format!("the database snapshot failed: {e}"))?;
         fill(&partial)?;
-        manifest(&partial)?;
-        if !partial.join("secrets.json").is_file() {
-            return Err("the set has no secrets file".into());
-        }
+        check(&partial, dumps, git).map_err(|e| format!("the new set does not restore: {e}"))?;
         fs::rename(&partial, &folder).map_err(|e| e.to_string())
     })();
     if let Err(why) = built {
@@ -201,7 +228,7 @@ fn publish(
     }
     for older in fs::read_dir(dumps).into_iter().flatten().flatten() {
         let n = older.file_name().to_string_lossy().into_owned();
-        if older.path().is_dir() && n != name && is_set_name(&n) {
+        if older.path().is_dir() && is_set_name(&n) && n.as_str() < name {
             let _ = fs::remove_dir_all(older.path());
         }
     }
@@ -365,62 +392,156 @@ mod tests {
         assert!(!is_set_name("forge-2026121-063000x") && !is_set_name("other-20261215-063000"));
     }
 
-    fn good_fill(folder: &Path) -> Result<(), String> {
-        fs::write(folder.join("manifest.json"), r#"{"set": "x", "refs": {"a/b": {"refs/heads/main": "0"}}}"#)
-            .map_err(|e| e.to_string())?;
-        fs::write(folder.join("secrets.json"), "{}").map_err(|e| e.to_string())
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@forge.invalid"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
-    fn previous_set(dumps: &Path) -> PathBuf {
-        let old = dumps.join("forge-20261214-063000");
-        fs::create_dir_all(&old).unwrap();
-        fs::write(old.join("manifest.json"), "kept").unwrap();
-        old
+    /// A live database and a repository of record with one commit, as a forge has them.
+    fn forge(dir: &Path) -> (PathBuf, PathBuf) {
+        let db = dir.join("live.db");
+        sqlite::execute(&db, "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);").unwrap();
+        let work = dir.join("work");
+        fs::create_dir_all(&work).unwrap();
+        git(&work, &["init", "-q", "-b", "main"]);
+        fs::write(work.join("a.txt"), "hi\n").unwrap();
+        git(&work, &["add", "a.txt"]);
+        git(&work, &["commit", "-q", "-m", "one"]);
+        let repos = dir.join("repositories");
+        fs::create_dir_all(repos.join("forge-admin")).unwrap();
+        git(dir, &["clone", "-q", "--bare", "work", "repositories/forge-admin/p1.git"]);
+        (db, repos)
+    }
+
+    /// A real `forgejo dump` layout: the SQL, the data folder and the repositories, gzipped.
+    fn dump(path: &Path, repos: &Path) {
+        let file = fs::File::create(path).unwrap();
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(file, flate2::Compression::fast()));
+        let sql = b"CREATE TABLE t (x INTEGER);\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(sql.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, "forgejo-db.sql", &sql[..]).unwrap();
+        tar.append_dir_all("repos", repos).unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+    }
+
+    fn fill(refs: Refs) -> impl FnOnce(&Path) -> Result<(), String> {
+        move |folder: &Path| {
+            let manifest = json!({"set": "x", "node": "n", "refs": refs});
+            fs::write(folder.join("manifest.json"), manifest.to_string()).map_err(|e| e.to_string())?;
+            fs::write(folder.join("secrets.json"), "{}").map_err(|e| e.to_string())
+        }
+    }
+
+    const OLD: &str = "forge-20261214-063000";
+    const NEW: &str = "forge-20261215-063000";
+
+    /// A forge and a previous set taken from it that passes the restore check.
+    fn with_good_set(dir: &Path) -> (PathBuf, PathBuf, PathBuf, Refs) {
+        let (db, repos) = forge(dir);
+        let refs = repository_refs(&repos, Path::new("git")).unwrap();
+        assert_eq!(refs.len(), 1);
+        let dumps = dir.join("dumps");
+        let produced = dir.join("old.tar.gz");
+        dump(&produced, &repos);
+        let old = publish(&dumps, OLD, &produced, &db, Path::new("git"), fill(refs.clone())).unwrap();
+        check(&old, &dumps, Path::new("git")).unwrap();
+        (db, repos, dumps, refs)
+    }
+
+    fn only_old_left(dumps: &Path) {
+        let left: Vec<_> = fs::read_dir(dumps)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ".backup.lock")
+            .collect();
+        assert_eq!(left, [OLD], "no new, partial or check folder is left");
+        check(&dumps.join(OLD), dumps, Path::new("git")).unwrap();
     }
 
     #[test]
-    fn a_failed_snapshot_fails_the_backup_and_keeps_the_previous_set() {
+    fn a_restorable_set_replaces_the_previous_one() {
         let dir = tempfile::tempdir().unwrap();
-        let dumps = dir.path().join("dumps");
-        let old = previous_set(&dumps);
+        let (db, repos, dumps, refs) = with_good_set(dir.path());
+        let produced = dir.path().join("new.tar.gz");
+        dump(&produced, &repos);
+        let set = publish(&dumps, NEW, &produced, &db, Path::new("git"), fill(refs)).unwrap();
+        check(&set, &dumps, Path::new("git")).unwrap();
+        assert!(!dumps.join(OLD).exists(), "the older set goes only after the new one restores");
+    }
+
+    #[test]
+    fn a_bad_archive_fails_the_backup_and_keeps_the_good_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, repos, dumps, refs) = with_good_set(dir.path());
         let produced = dir.path().join("new.tar.gz");
         fs::write(&produced, "dump").unwrap();
-        let missing_db = dir.path().join("no-such.db");
-        let err = publish(&dumps, "forge-20261215-063000", &produced, &missing_db, good_fill).unwrap_err();
-        assert!(err.contains("snapshot") && err.contains("previous set is unchanged"), "{err}");
-        assert_eq!(fs::read_to_string(old.join("manifest.json")).unwrap(), "kept");
-        let left: Vec<_> = fs::read_dir(&dumps).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(left, vec![old.file_name().unwrap().to_owned()], "no new or partial set is left");
+        let err = publish(&dumps, NEW, &produced, &db, Path::new("git"), fill(refs.clone())).unwrap_err();
+        assert!(err.contains("does not restore") && err.contains("previous set is unchanged"), "{err}");
+        only_old_left(&dumps);
         assert!(!produced.exists());
+        // A real archive whose repositories are not the manifest's (a push between dump and refs).
+        dump(&produced, &repos);
+        let mut moved = refs;
+        moved.values_mut().for_each(|r| r.values_mut().for_each(|o| *o = "0".repeat(40)));
+        let err = publish(&dumps, NEW, &produced, &db, Path::new("git"), fill(moved)).unwrap_err();
+        assert!(err.contains("refs differ"), "{err}");
+        only_old_left(&dumps);
     }
 
     #[test]
-    fn a_set_without_refs_is_not_published_either() {
+    fn a_failed_snapshot_fails_the_backup_and_keeps_the_good_set() {
         let dir = tempfile::tempdir().unwrap();
-        let dumps = dir.path().join("dumps");
-        let old = previous_set(&dumps);
-        let db = dir.path().join("live.db");
-        sqlite::execute(&db, "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);").unwrap();
+        let (_, repos, dumps, refs) = with_good_set(dir.path());
         let produced = dir.path().join("new.tar.gz");
-        fs::write(&produced, "dump").unwrap();
-        let no_refs = |f: &Path| fs::write(f.join("manifest.json"), "{}").map_err(|e| e.to_string());
-        assert!(publish(&dumps, "forge-20261215-063000", &produced, &db, no_refs).is_err());
-        assert!(old.is_dir() && !dumps.join("forge-20261215-063000").exists());
+        dump(&produced, &repos);
+        let missing = dir.path().join("no-such.db");
+        let err = publish(&dumps, NEW, &produced, &missing, Path::new("git"), fill(refs)).unwrap_err();
+        assert!(err.contains("snapshot") && err.contains("previous set is unchanged"), "{err}");
+        only_old_left(&dumps);
     }
 
     #[test]
-    fn a_validated_set_replaces_the_previous_one() {
+    fn a_newer_set_is_never_pruned_and_a_taken_name_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let dumps = dir.path().join("dumps");
-        let old = previous_set(&dumps);
-        let db = dir.path().join("live.db");
-        sqlite::execute(&db, "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);").unwrap();
+        let (db, repos, dumps, refs) = with_good_set(dir.path());
+        let newer = dumps.join("forge-20261216-063000");
+        fs::create_dir_all(&newer).unwrap();
         let produced = dir.path().join("new.tar.gz");
-        fs::write(&produced, "dump").unwrap();
-        let set = publish(&dumps, "forge-20261215-063000", &produced, &db, good_fill).unwrap();
-        assert!(set.join("forgejo.db").is_file() && set.join("dump.tar.gz").is_file());
-        assert_eq!(sqlite::integrity(&set.join("forgejo.db")).unwrap(), "ok");
-        assert!(!old.exists(), "the older set goes only after the new one is in place");
-        assert!(!dumps.join(".forge-20261215-063000.partial").exists());
+        dump(&produced, &repos);
+        publish(&dumps, NEW, &produced, &db, Path::new("git"), fill(refs.clone())).unwrap();
+        assert!(newer.is_dir() && dumps.join(NEW).is_dir() && !dumps.join(OLD).exists());
+        dump(&produced, &repos);
+        let err = publish(&dumps, NEW, &produced, &db, Path::new("git"), fill(refs)).unwrap_err();
+        assert!(err.contains("already there"), "{err}");
+        check(&dumps.join(NEW), &dumps, Path::new("git")).unwrap();
+    }
+
+    #[test]
+    fn overlapping_backups_take_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path().join("forge"));
+        let held = lock(&paths.dumps()).unwrap();
+        // A second process opens the lock file on its own handle: the same as a second open here.
+        assert!(lock(&paths.dumps()).unwrap_err().contains("another backup"));
+        let forgejo = Forgejo::new(&paths, &dir.path().join("install"));
+        let err = take(&forgejo, Path::new("git"), "n").unwrap_err();
+        assert!(err.contains("another backup"), "{err}");
+        assert!(!paths.data().join("dumps").exists(), "the refused backup staged nothing");
+        drop(held);
+        let again = std::thread::spawn({
+            let dumps = paths.dumps();
+            move || lock(&dumps).is_ok()
+        });
+        assert!(again.join().unwrap());
     }
 }
