@@ -193,6 +193,8 @@
 /ragon-rs/search-service/tests/fixtures/duckduckgo-web/ @dreamference/web
 /ragon-rs/search-service/tests/fixtures/brave/    @dreamference/web
 /ragon-rs/search-service/tests/fixtures/yep/      @dreamference/web
+/ragon-rs/search-service/tests/fixtures/google-cse/ @dreamference/web
+/ragon-rs/search-service/tests/fixtures/ddg-definitions/ @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
