@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn the_windows_program_is_the_descriptors() {
-        let command = server_command(Path::new(r"C:\Program Files\Ragon"), &dirs(), true, false);
+        let command = server_command(Path::new(r"C:\Program Files\Ragon"), &dirs(), true, None);
         assert!(command.program.to_string_lossy().ends_with("netbird-server.exe"));
     }
 
