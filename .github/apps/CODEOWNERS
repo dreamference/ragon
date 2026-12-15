@@ -58,8 +58,6 @@
 
 # Quality
 /tests/                                         @dreamference/quality
-/forge/windows/TRIAGE.md                        @dreamference/quality
-/forge/windows/tests/forge-check.ps1            @dreamference/quality
 /tests/desk/                                    @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
@@ -200,6 +198,29 @@
 /ragon-rs/search-service/tests/fixtures/yep/      @dreamference/web
 /ragon-rs/search-service/tests/fixtures/google-cse/ @dreamference/web
 /ragon-rs/search-service/tests/fixtures/ddg-definitions/ @dreamference/web
+/ragon-rs/search-service/src/engines/code/                   @dreamference/web
+/ragon-rs/search-service/tests/fixtures/github/              @dreamference/web
+/ragon-rs/search-service/tests/fixtures/github-code/         @dreamference/web
+/ragon-rs/search-service/tests/fixtures/github-issues/       @dreamference/web
+/ragon-rs/search-service/tests/fixtures/gitlab/              @dreamference/web
+/ragon-rs/search-service/tests/fixtures/codeberg/            @dreamference/web
+/ragon-rs/search-service/tests/fixtures/sourcehut/           @dreamference/web
+/ragon-rs/search-service/tests/fixtures/stackoverflow/       @dreamference/web
+/ragon-rs/search-service/tests/fixtures/askubuntu/           @dreamference/web
+/ragon-rs/search-service/tests/fixtures/superuser/           @dreamference/web
+/ragon-rs/search-service/tests/fixtures/mdn/                 @dreamference/web
+/ragon-rs/search-service/tests/fixtures/microsoft-learn/     @dreamference/web
+/ragon-rs/search-service/tests/fixtures/pypi/                @dreamference/web
+/ragon-rs/search-service/tests/fixtures/npm/                 @dreamference/web
+/ragon-rs/search-service/tests/fixtures/crates.io/           @dreamference/web
+/ragon-rs/search-service/tests/fixtures/lib.rs/              @dreamference/web
+/ragon-rs/search-service/tests/fixtures/packagist/           @dreamference/web
+/ragon-rs/search-service/tests/fixtures/hex/                 @dreamference/web
+/ragon-rs/search-service/tests/fixtures/docker-hub/          @dreamference/web
+/ragon-rs/search-service/tests/fixtures/huggingface-models/  @dreamference/web
+/ragon-rs/search-service/tests/fixtures/huggingface-datasets/@dreamference/web
+/ragon-rs/search-service/tests/fixtures/huggingface-spaces/  @dreamference/web
+/ragon-rs/search-service/tests/fixtures/hackernews/          @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
