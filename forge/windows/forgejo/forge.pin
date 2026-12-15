@@ -1,0 +1,25 @@
+# The forge every native (non-container) node runs: the same Forgejo release as the Linux nodes'
+# image (dreamference/forge/forge_settings.py FORGE_IMAGE; a test keeps the two equal), built by
+# the project with the patches in patches/ (specs/DREAMFERENCE_RAGON_NODE_SIDECARS.md, owner Q7).
+# Sourced by build.sh; change the tag, the commit, the toolchains and the sums together.
+FORGE_REPO=https://codeberg.org/forgejo/forgejo.git
+FORGE_TAG=v15.0.11
+FORGE_COMMIT=753f7edc775a97e66cd13d410404d5edc99b6b04
+# The tags of the Linux image's binary (`forgejo --version` in the container).
+FORGE_TAGS="bindata timetzdata sqlite sqlite_unlock_notify"
+# Go as the release's go.mod asks (toolchain go1.26.10), for the build host.
+GO_VERSION=1.26.10
+GO_LINUX_AMD64_SHA256=ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5
+GO_LINUX_ARM64_SHA256=3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797
+# zig cc is the C compiler of the cgo SQLite driver for Windows targets (cross-build, no MSYS2).
+ZIG_VERSION=0.15.1
+ZIG_X86_64_LINUX_SHA256=c61c5da6edeea14ca51ecd5e4520c6f4189ef5250383db33d01848293bfafe05
+ZIG_AARCH64_LINUX_SHA256=bb4a8d2ad735e7fba764c497ddf4243cb129fece4148da3222a7046d3f1f19fe
+# The frontend is built with this Node major (Forgejo's package.json engines).
+NODE_MAJOR=24
+# The git a Windows forge runs: MinGit's busybox flavour, the one with a shell and awk for the
+# repository hooks (plain MinGit has neither).
+MINGIT_VERSION=2.56.1.2
+MINGIT_TAG=v2.56.1.windows.2
+MINGIT_BUSYBOX_64_SHA256=5384d777e7254568dc79a137e7d04e2b6070076af399d574bff06c3f3ffa53f0
+MINGIT_BUSYBOX_ARM64_SHA256=48e35f581a2d9d79d815665cee289f9f7036f37399a010de82f31555b2e454db
