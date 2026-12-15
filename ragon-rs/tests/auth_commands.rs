@@ -374,6 +374,29 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     }
+    #[cfg(windows)]
+    {
+        // A protected DACL of two entries, this account's and SYSTEM's, nothing inherited.
+        let shell = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let sddl = std::process::Command::new(shell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $args[0]).Sddl"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let sddl = String::from_utf8_lossy(&sddl.stdout).trim().to_string();
+        let dacl = &sddl[sddl.find("D:").unwrap_or_else(|| panic!("no DACL in {sddl}"))..];
+        assert!(dacl.starts_with("D:P("), "{sddl}");
+        assert_eq!(dacl.matches("(A;").count(), 2, "{sddl}");
+        assert_eq!(dacl.matches('(').count(), 2, "{sddl}");
+        assert!(dacl.contains("(A;;FA;;;SY)") && !dacl.contains(";ID;") && !dacl.contains("(A;ID"), "{sddl}");
+    }
+    let before = std::fs::read_to_string(&file).unwrap();
+    let again: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+    let mut input = Cursor::new(b"right\n".to_vec());
+    let mut sink = Vec::new();
+    let mut io = Io { input: &mut input, out: &mut sink, tty: false };
+    assert!(commands::run_pair(&again, &stub.gate, &home, &mut io).await.is_err(), "an existing binding file is never reused");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     let seen = stub.seen.lock().unwrap();
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ") && r.ends_with("Bearer at")));
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));

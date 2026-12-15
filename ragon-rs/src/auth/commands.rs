@@ -814,8 +814,8 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 /// `ragon pair signal --identity +NUMBER --out FILE`, what `ragon signal setup` runs once the QR
 /// link is done (AUTH §14.1): the signed-in user gives the password again, the primary mints a
 /// pairing code for that user, and this machine redeems it at once with the node's service key for
-/// the Signal account. The binding (`{username, key, identity}`) goes to FILE (created `0600`, never
-/// stdout, so the prompts stay on the terminal and the key in no pipe or log), from which setup
+/// the Signal account. The binding (`{username, key, identity}`) goes to FILE (created private:
+/// [`create_secret_file`]; never stdout, so the prompts stay on the terminal and the key in no pipe or log), from which setup
 /// hands it to the bridge. Exit [`PAIR_NO_ACCOUNTS`] when the node has no accounts.
 ///
 /// # Errors
@@ -861,17 +861,95 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         }
     };
     let binding = json!({ "username": bound.username, "key": bound.key, "identity": identity }).to_string();
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
+    let mut file = create_secret_file(Path::new(&out)).with_context(|| format!("could not create {out}"))?;
+    if let Err(err) = file.write_all(binding.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&out);
+        return Err(err).with_context(|| format!("could not write {out}"));
+    }
+    writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
+    Ok(Outcome::done(0))
+}
+
+/// Creates FILE for a secret, refusing one that exists: mode `0600` on Unix. On Windows the file is
+/// held unshared while its DACL becomes a protected one (nothing inherited) that gives full control
+/// to this account's token SID and SYSTEM only, before a byte is written; when that fails the file
+/// is removed and the error returned, so a key never lands in a file with inherited permissions.
+///
+/// # Errors
+/// FILE exists or cannot be created, or (Windows) its DACL cannot be set.
+pub fn create_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        options.mode(0o600);
     }
-    let mut file = opts.open(&out).with_context(|| format!("could not create {out}"))?;
-    file.write_all(binding.as_bytes())?;
-    writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
-    Ok(Outcome::done(0))
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options
+            .access_mode(windows_sys::Win32::Foundation::GENERIC_WRITE | windows_sys::Win32::Storage::FileSystem::WRITE_DAC)
+            .share_mode(0);
+    }
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    if let Err(err) = secret_dacl::protect(&file) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(file)
+}
+
+/// The protected DACL [`create_secret_file`] gives a secret on Windows.
+#[cfg(windows)]
+mod secret_dacl {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::{BOOL, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+
+    /// Full control for `sid` and SYSTEM, nothing inherited.
+    pub fn sddl(sid: &str) -> String {
+        format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)")
+    }
+
+    /// Sets the secret DACL on an open handle (opened with `WRITE_DAC`), for the token's own user.
+    pub fn protect(file: &std::fs::File) -> std::io::Result<()> {
+        let sid = ragon_supervisor::windows_service::current_user_sid()?;
+        let wide: Vec<u16> = sddl(&sid).encode_utf16().chain(Some(0)).collect();
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `wide` is NUL-terminated; the descriptor the conversion allocates is freed with
+        // LocalFree below, after SetSecurityInfo has copied the DACL that points into it; the handle
+        // is the open file's.
+        unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide.as_ptr(), SDDL_REVISION_1, &raw mut descriptor, std::ptr::null_mut()) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let (mut present, mut defaulted): (BOOL, BOOL) = (0, 0);
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let result = if GetSecurityDescriptorDacl(descriptor, &raw mut present, &raw mut dacl, &raw mut defaulted) == 0 {
+                Err(std::io::Error::last_os_error())
+            } else if present == 0 || dacl.is_null() {
+                Err(std::io::Error::other("the secret descriptor has no DACL"))
+            } else {
+                let info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+                match SetSecurityInfo(file.as_raw_handle() as HANDLE, SE_FILE_OBJECT, info, std::ptr::null_mut(), std::ptr::null_mut(), dacl, std::ptr::null()) {
+                    0 => Ok(()),
+                    code => Err(std::io::Error::from_raw_os_error(code as i32)),
+                }
+            };
+            let _ = LocalFree(descriptor);
+            result
+        }
+    }
 }
 
 /// The `login` commands that prompt for a password.
