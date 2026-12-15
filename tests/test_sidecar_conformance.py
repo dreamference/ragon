@@ -50,8 +50,7 @@ def platform(request):
 @pytest.mark.parametrize(("sidecar", "case"), CASES, ids=[f"{n}-{c['name']}" for n, c in CASES])
 def test_c1_recorded_request_gets_the_recorded_shape(platform, sidecar, case):
     status, body = sc.request(platform.base(sidecar), case, platform.headers(case))
-    assert status == case["status"]
-    assert sc.shape_errors(body, case["shape"]) == []
+    assert sc.case_errors(case, status, body) == []
 
 
 def test_c1_the_shape_checker_catches_a_drifted_answer():

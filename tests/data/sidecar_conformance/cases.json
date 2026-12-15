@@ -2,9 +2,31 @@
   "sidecars": {
     "search": {
       "port": 8888,
+      "shapes": {
+        "web": {"query": "str", "unresponsive_engines": {"$list": ["str"]}, "answers": "list", "corrections": "list",
+                "suggestions": {"$list": "str"},
+                "results": {"$list": {"url": "str", "title": "str", "content": "str", "engine": "str",
+                                      "engines": {"$list": "str"}, "publishedDate": "str?"}},
+                "infoboxes": {"$list": {"infobox": "str", "id": "str", "engine": "str", "engines": {"$list": "str"},
+                                        "content": "str", "urls": {"$list": {"url": "str"}}}}},
+        "images": {"query": "str", "unresponsive_engines": {"$list": ["str"]},
+                   "results": {"$list": {"url": "str", "title": "str", "img_src": "str", "thumbnail_src?": "str?"}}}
+      },
       "cases": [
-        {"name": "search json", "method": "GET", "path": "/search?q=conformance&format=json", "status": 200,
-         "shape": {"query": "str", "results": [{"url": "str", "title": "str", "content": "str"}]}}
+        {"name": "search json", "method": "GET", "path": "/search?q=conformance&format=json", "status": 200, "timeout": 30, "shape": {"query": "str", "results": "list"}, "properties": ["results_or_failures", "query_echoed", "failure_pairs"]},
+        {"name": "client general", "method": "GET", "path": "/search?q=lisbon&format=json&categories=general&language=auto", "status": 200, "timeout": 30, "shape": "#web", "properties": ["results_or_failures", "query_echoed", "http_urls", "engine_in_engines", "failure_pairs"]},
+        {"name": "client time range", "method": "GET", "path": "/search?q=lisbon&format=json&categories=news&language=auto&time_range=week", "status": 200, "timeout": 30, "shape": "#web", "properties": ["results_or_failures", "query_echoed", "http_urls", "engine_in_engines", "failure_pairs"]},
+        {"name": "client language", "method": "GET", "path": "/search?q=lisbon&format=json&categories=general&language=pt", "status": 200, "timeout": 30, "shape": "#web", "properties": ["results_or_failures", "query_echoed", "http_urls", "engine_in_engines", "failure_pairs"]},
+        {"name": "client social media", "method": "GET", "path": "/search?q=lisbon&format=json&categories=social+media&language=auto", "status": 200, "timeout": 30, "shape": "#web", "properties": ["results_or_failures", "query_echoed", "http_urls", "engine_in_engines", "failure_pairs"]},
+        {"name": "image service", "method": "GET", "path": "/search?q=lisbon&categories=images&format=json", "status": 200, "timeout": 30, "shape": "#images", "properties": ["results_or_failures", "query_echoed", "image_sources", "failure_pairs"]},
+        {"name": "node probe", "method": "GET", "path": "/search?q=ragon&format=json", "status": 200, "timeout": 30, "shape": {"query": "str", "results": "list"}, "properties": ["results_or_failures", "query_echoed"]},
+        {"name": "no query", "method": "GET", "path": "/search?format=json", "status": 400, "shape": {"error": "str"}},
+        {"name": "empty query", "method": "GET", "path": "/search?q=&format=json", "status": 400, "shape": {"error": "str"}},
+        {"name": "bad language", "method": "GET", "path": "/search?q=lisbon&format=json&language=xx-invalid", "status": 400, "shape": {"error": "str"}},
+        {"name": "bad time range", "method": "GET", "path": "/search?q=lisbon&format=json&time_range=bogus", "status": 400, "shape": {"error": "str"}},
+        {"name": "bad page", "method": "GET", "path": "/search?q=lisbon&format=json&pageno=0", "status": 400, "shape": {"error": "str"}},
+        {"name": "format not served", "method": "GET", "path": "/search?q=lisbon&format=csv", "status": 403, "json": false},
+        {"name": "health", "method": "GET", "path": "/healthz", "status": 200, "json": false, "text": "OK"}
       ]
     },
     "image": {

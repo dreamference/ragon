@@ -1,0 +1,140 @@
+"""Web search conformance (NODE_SIDECARS SC11, C1): the same requests, the same answers.
+
+The cases in `tests/data/sidecar_conformance/cases.json` (`sidecars.search`) are the requests the
+node's clients send to port 8888: `ragon-search` (`ragon-web-rs/src/backend.rs`: q, format=json,
+categories, language, time_range), the image service (categories=images) and the node probe,
+plus SearXNG's refusals. Where the answer depends on the engines upstream, a case names the
+properties that must hold (`sidecar_conformance.PROPERTIES`) instead of values.
+
+They run against the stand-in node in `test_sidecar_conformance.py` and here against one live
+search service, given by `RAGON_SIDECAR_SEARCH_URL` (a loopback base URL): the Linux node's
+SearXNG (`http://127.0.0.1:8888`) or the native Windows service. From another machine, forward
+the node's port first: `ssh -L 8888:127.0.0.1:8888 <node>`.
+"""
+
+import os
+
+import pytest
+import sidecar_conformance as sc
+
+DATA = sc.load()
+SEARCH = DATA["sidecars"]["search"]
+URL = os.environ.get("RAGON_SIDECAR_SEARCH_URL", "")
+LIVE_ONLY = pytest.mark.skipif(not URL, reason="RAGON_SIDECAR_SEARCH_URL not set")
+
+
+@LIVE_ONLY
+@pytest.mark.parametrize("case", SEARCH["cases"], ids=[c["name"] for c in SEARCH["cases"]])
+def test_live_search_answers_every_recorded_case(case):
+    endpoint = sc.SearchEndpoint(URL)
+    status, body = sc.request(endpoint.base("search"), case, endpoint.headers(case))
+    assert sc.case_errors(case, status, body) == []
+
+
+def test_the_cases_cover_every_request_the_clients_send():
+    paths = [c["path"] for c in SEARCH["cases"]]
+    for needle in ("categories=general", "language=pt", "time_range=week", "social+media"):
+        assert any(needle in p for p in paths), needle
+    assert any("categories=images" in p for p in paths)
+    assert {c["status"] for c in SEARCH["cases"]} == {200, 400, 403}
+
+
+def test_named_shapes_are_resolved_on_load():
+    shapes = {c["name"]: c["shape"] for c in SEARCH["cases"] if "shape" in c}
+    assert shapes["client general"] == SEARCH["shapes"]["web"]
+    assert shapes["image service"] == SEARCH["shapes"]["images"]
+
+
+def test_optional_lists_and_nullable_fields():
+    shape = {"r": {"$list": {"u": "str", "d": "str?", "t?": "str"}}}
+    assert sc.shape_errors({"r": []}, shape) == []
+    assert sc.shape_errors({"r": [{"u": "a", "d": None, "t": 1}]}, shape) == [
+        "$.r[0].t: expected str, got int"
+    ]
+    assert sc.shape_errors({"r": [{"d": None}]}, shape) == ["$.r[0].u: missing"]
+    assert sc.shape_errors({"r": [{"u": "a", "d": None}, {"u": "b", "d": "2026"}]}, shape) == []
+    assert sc.shape_errors({"r": [{"u": "a", "d": 3}]}, shape) == [
+        "$.r[0].d: expected str, got int"
+    ]
+    assert sc.shape_errors({"r": {}}, shape) == ["$.r: expected a list, got dict"]
+
+
+def _web(case_name):
+    return next(c for c in SEARCH["cases"] if c["name"] == case_name)
+
+
+def test_properties_catch_a_drifted_answer():
+    case = _web("client general")
+    good = {"query": "lisbon", "results": [{"url": "https://a", "engine": "x", "engines": ["x"]}]}
+    assert sc.case_errors({**case, "shape": {}}, 200, good) == []
+    assert sc.case_errors({**case, "shape": {}}, 200, {"query": "lisbon", "results": []}) == [
+        "no results and no unresponsive engine named"
+    ]
+    drifted = {
+        "query": "other",
+        "results": [{"url": "ftp://a", "engine": "y", "engines": ["x"]}],
+        "unresponsive_engines": [["brave"]],
+    }
+    assert sc.case_errors({**case, "shape": {}}, 500, drifted) == [
+        "status 500, expected 200",
+        "query 'other' is not 'lisbon'",
+        "results[0].url is not http(s): 'ftp://a'",
+        "results[0].engine 'y' is not among its engines",
+        "unresponsive_engines[0] is not [engine, reason]: ['brave']",
+    ]
+
+
+def test_every_engine_failing_still_conforms_when_the_failures_are_named():
+    # A hosted runner's address may be refused by every engine: the answer must then say so.
+    case = _web("client general")
+    body = {
+        "query": "lisbon",
+        "results": [],
+        "answers": [],
+        "corrections": [],
+        "suggestions": [],
+        "infoboxes": [],
+        "unresponsive_engines": [["brave", "Suspended: too many requests"]],
+    }
+    assert sc.case_errors(case, 200, body) == []
+
+
+def test_image_answers_need_one_http_image():
+    case = next(c for c in SEARCH["cases"] if c["name"] == "image service")
+    body = {
+        "query": "lisbon",
+        "unresponsive_engines": [],
+        "results": [{"url": "u", "title": "t", "img_src": "//i.example/x"}],
+    }
+    assert sc.case_errors(case, 200, body) == ["no image result has an http(s) img_src"]
+    body["results"].append({"url": "u", "title": "t", "img_src": "https://i.example/y"})
+    assert sc.case_errors(case, 200, body) == []
+
+
+def test_text_cases_compare_the_text():
+    case = _web("health")
+    assert sc.case_errors(case, 200, "OK\n") == []
+    assert sc.case_errors(case, 200, "{}") == ["text '{}', expected 'OK'"]
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [
+        ("/search?q=a&format=json&language=de-CH", 200),
+        ("/search?q=a&format=json&categories=images", 200),
+        ("/search?q=a&format=rss", 403),
+        ("/search?q=a&format=xml", 200),
+        ("/search?q=a&format=json&pageno=x", 400),
+        ("/nothing", 404),
+    ],
+)
+def test_the_stand_in_follows_searxngs_rules(path, status):
+    assert sc.search_answer(path)[0] == status
+
+
+def test_the_search_endpoint_serves_only_search():
+    endpoint = sc.SearchEndpoint("http://127.0.0.1:8888/")
+    assert endpoint.base("search") == "http://127.0.0.1:8888"
+    assert endpoint.headers({"auth": "authorized"}) == {}
+    with pytest.raises(ValueError, match="only the search"):
+        endpoint.base("image")

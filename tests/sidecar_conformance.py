@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import threading
 import wave
 from email import policy
@@ -26,7 +27,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 DATA = Path(__file__).parent / "data" / "sidecar_conformance" / "cases.json"
 LOOPBACK = "127.0.0.1"
@@ -36,15 +37,23 @@ _TYPES = {"str": str, "int": int, "float": (int, float), "bool": bool, "list": l
 
 
 def load() -> dict[str, Any]:
-    """Reads the recorded cases and the registry's caps."""
-    return json.loads(DATA.read_text(encoding="utf-8"))
+    """Reads the recorded cases and the registry's caps; a case's `"#name"` shape is the sidecar's."""
+    data = json.loads(DATA.read_text(encoding="utf-8"))
+    for sidecar in data["sidecars"].values():
+        named = sidecar.get("shapes", {})
+        for case in sidecar["cases"]:
+            if isinstance(case.get("shape"), str) and case["shape"].startswith("#"):
+                case["shape"] = named[case["shape"][1:]]
+    return data
 
 
-def _list_shape_errors(value: Any, shape: list[Any], where: str) -> list[str]:
-    """Compares an answer that must be a non-empty list with the recorded one-element shape."""
+def _list_shape_errors(
+    value: Any, shape: list[Any], where: str, may_be_empty: bool = False
+) -> list[str]:
+    """Compares an answer that must be a list (non-empty unless allowed) with a one-element shape."""
     if not isinstance(value, list):
         return [f"{where}: expected a list, got {type(value).__name__}"]
-    if not value:
+    if not value and not may_be_empty:
         return [f"{where}: empty list"]
     return [
         e for i, item in enumerate(value) for e in shape_errors(item, shape[0], f"{where}[{i}]")
@@ -57,24 +66,40 @@ def shape_errors(value: Any, shape: Any, where: str = "$") -> list[str]:
     Args:
         value (Any): The decoded JSON answer.
         shape (Any): A dict of key to shape, a one-element list (a non-empty list of that shape),
-            or a type name.
+            `{"$list": shape}` (a list, possibly empty, of that shape), or a type name (`"str?"`
+            also allows null). A key ending in `?` may be absent.
         where (str): The path, for messages.
 
     Returns:
         list[str]: What differs; empty when the shape matches. Extra keys are allowed.
     """
+    if isinstance(shape, dict) and set(shape) == {"$list"}:
+        return _list_shape_errors(value, [shape["$list"]], where, may_be_empty=True)
     if isinstance(shape, dict):
-        if not isinstance(value, dict):
-            return [f"{where}: expected an object, got {type(value).__name__}"]
-        errors: list[str] = []
-        for key, sub in shape.items():
-            if key not in value:
-                errors.append(f"{where}.{key}: missing")
-            else:
-                errors += shape_errors(value[key], sub, f"{where}.{key}")
-        return errors
+        return _dict_shape_errors(value, shape, where)
     if isinstance(shape, list):
         return _list_shape_errors(value, shape, where)
+    return _type_errors(value, shape, where)
+
+
+def _dict_shape_errors(value: Any, shape: dict[str, Any], where: str) -> list[str]:
+    """Compares an object with a dict shape; a key ending in `?` may be absent."""
+    if not isinstance(value, dict):
+        return [f"{where}: expected an object, got {type(value).__name__}"]
+    errors: list[str] = []
+    for name, sub in shape.items():
+        key = name.removesuffix("?")
+        if key in value:
+            errors += shape_errors(value[key], sub, f"{where}.{key}")
+        elif key == name:
+            errors.append(f"{where}.{key}: missing")
+    return errors
+
+
+def _type_errors(value: Any, shape: str, where: str) -> list[str]:
+    """Compares a value with a type name; `"str?"` also allows null."""
+    if shape.endswith("?"):
+        return [] if value is None else _type_errors(value, shape[:-1], where)
     expected = _TYPES[shape]
     if isinstance(value, bool) and shape != "bool":
         return [f"{where}: expected {shape}, got bool"]
@@ -137,10 +162,12 @@ def valid_audio(content_type: str, raw: bytes) -> bool:
         return False
 
 
-def decode_response(response):
+def decode_response(response, as_json=True):
     body = response.read(MAX_BODY + 1)
     if len(body) > MAX_BODY:
         raise ValueError("sidecar response exceeds the byte limit")
+    if not as_json:
+        return response.status, body.decode("utf-8", "replace")
     return response.status, json.loads(body or b"{}")
 
 
@@ -158,12 +185,103 @@ def request(base: str, case: dict[str, Any], headers=None) -> tuple[int, Any]:
         headers["Content-Type"], data = _audio_form()
     elif "raw_body" in case:
         data = case["raw_body"].encode()
-    client = HTTPConnection(dest.hostname, dest.port, timeout=5)
+    # A search waits on the engines upstream (measured up to 10 s): such cases carry their own.
+    client = HTTPConnection(dest.hostname, dest.port, timeout=case.get("timeout", 5))
     try:
         client.request(case["method"], case["path"], body=data, headers=headers)
-        return decode_response(client.getresponse())
+        return decode_response(client.getresponse(), case.get("json", True))
     finally:
         client.close()
+
+
+def _query_of(case: dict[str, Any]) -> str:
+    return parse_qs(urlsplit(case["path"]).query).get("q", [""])[0]
+
+
+def _results(body: Any) -> list[Any]:
+    results = body.get("results") if isinstance(body, dict) else None
+    return results if isinstance(results, list) else []
+
+
+def _failures(body: Any) -> list[Any]:
+    failed = body.get("unresponsive_engines") if isinstance(body, dict) else None
+    return failed if isinstance(failed, list) else []
+
+
+def _results_or_failures(case, body):
+    # Live engines may all refuse an address; then the client must be told why (search.rs).
+    if _results(body) or _failures(body):
+        return []
+    return ["no results and no unresponsive engine named"]
+
+
+def _query_echoed(case, body):
+    query = body.get("query") if isinstance(body, dict) else None
+    return [] if query == _query_of(case) else [f"query {query!r} is not {_query_of(case)!r}"]
+
+
+def _http_urls(case, body):
+    return [
+        f"results[{i}].url is not http(s): {r.get('url')!r}"
+        for i, r in enumerate(_results(body))
+        if not str(r.get("url", "")).startswith(("http://", "https://"))
+    ]
+
+
+def _engine_in_engines(case, body):
+    return [
+        f"results[{i}].engine {r.get('engine')!r} is not among its engines"
+        for i, r in enumerate(_results(body))
+        if r.get("engines") and r.get("engine") not in r["engines"]
+    ]
+
+
+def _failure_pairs(case, body):
+    # The client splits each entry into an engine and a reason (search.rs, `Cause::of`).
+    return [
+        f"unresponsive_engines[{i}] is not [engine, reason]: {f!r}"
+        for i, f in enumerate(_failures(body))
+        if not (isinstance(f, list) and len(f) == 2 and all(isinstance(x, str) and x for x in f))
+    ]
+
+
+def _image_sources(case, body):
+    # The image service keeps only results whose img_src is an http(s) address.
+    results = _results(body)
+    if not results or any(str(r.get("img_src", "")).startswith("http") for r in results):
+        return []
+    return ["no image result has an http(s) img_src"]
+
+
+PROPERTIES = {
+    "results_or_failures": _results_or_failures,
+    "query_echoed": _query_echoed,
+    "http_urls": _http_urls,
+    "engine_in_engines": _engine_in_engines,
+    "failure_pairs": _failure_pairs,
+    "image_sources": _image_sources,
+}
+
+
+def case_errors(case: dict[str, Any], status: int, body: Any) -> list[str]:
+    """Everything a recorded case expects of an answer: status, shape or text, and properties.
+
+    Args:
+        case (dict[str, Any]): The recorded case.
+        status (int): The answer's HTTP status.
+        body (Any): The decoded JSON answer, or the text when the case says `"json": false`.
+
+    Returns:
+        list[str]: What differs; empty when the answer conforms.
+    """
+    errors = [] if status == case["status"] else [f"status {status}, expected {case['status']}"]
+    if "shape" in case:
+        errors += shape_errors(body, case["shape"])
+    if "text" in case and body.strip() != case["text"]:
+        errors.append(f"text {body[:80]!r}, expected {case['text']!r}")
+    for name in case.get("properties", ()):
+        errors += PROPERTIES[name](case, body)
+    return errors
 
 
 def image_headers(case, token):
@@ -185,27 +303,76 @@ def non_loopback(
     return [(a, p) for a, p in sockets if a not in (LOOPBACK, "::1") and p not in declared]
 
 
+ANSWERS = DATA.with_name("search_answers.json")
+_LANGUAGE = re.compile(r"^(auto|all|[a-z]{2,3}(-[A-Z]{2})?)$")
+_TIME_RANGES = ("", "day", "week", "month", "year")
+
+
+def _search_refusal(args: dict[str, str]) -> tuple[int, Any] | None:
+    """SearXNG's refusals of a search's arguments, or None for arguments it accepts."""
+    if args.get("format", "html") in ("csv", "rss"):
+        return 403, "<!doctype html><title>403 Forbidden</title>"
+    if not args.get("q"):
+        return 400, {"error": "No query"}
+    page = args.get("pageno", "1")
+    for name, ok in (
+        ("language", _LANGUAGE.match(args.get("language", "auto"))),
+        ("time_range", args.get("time_range", "") in _TIME_RANGES),
+        ("pageno", page.isdigit() and int(page) >= 1),
+    ):
+        if not ok:
+            return 400, {"error": f"Invalid value {args[name]} for parameter {name}"}
+    return None
+
+
+def search_answer(path: str) -> tuple[int, Any]:
+    """What the Linux node's SearXNG answers a GET of `path`, from recorded answers.
+
+    The stand-in's search and the reference the native service is held to: SearXNG's checks of
+    `q`, `language`, `time_range` and `pageno`, its formats (json served, csv and rss refused with
+    403, anything else falls back to HTML) and the recorded answers for a valid query.
+
+    Args:
+        path (str): The request's path and query string.
+
+    Returns:
+        tuple[int, Any]: The status and the JSON answer, or the text for a non-JSON answer.
+    """
+    url = urlsplit(path)
+    if url.path == "/healthz":
+        return 200, "OK"
+    if url.path != "/search":
+        return 404, {"error": "not found"}
+    args = {k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
+    refusal = _search_refusal(args)
+    if refusal is not None:
+        return refusal
+    form = args.get("format", "html")
+    if form != "json":
+        return 200, "<!DOCTYPE html><html></html>"
+    recorded = json.loads(ANSWERS.read_text(encoding="utf-8"))
+    kind = "images" if "images" in args.get("categories", "").split(",") else "general"
+    return 200, {**recorded[kind], "query": args["q"]}
+
+
 class _Handler(BaseHTTPRequestHandler):
     """Answers like the Linux sidecar named by `server.kind`, in the recorded shapes."""
 
     def _reply(self, status: int, body: Any) -> None:
-        raw = json.dumps(body).encode()
+        if isinstance(body, str):
+            raw, kind = body.encode(), "text/plain; charset=utf-8"
+        else:
+            raw, kind = json.dumps(body).encode(), "application/json"
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
         kind = self.server.kind  # type: ignore[attr-defined]
-        if kind == "search" and self.path.startswith("/search"):
-            self._reply(
-                200,
-                {
-                    "query": "conformance",
-                    "results": [{"url": "https://example.test/", "title": "t", "content": "c"}],
-                },
-            )
+        if kind == "search":
+            self._reply(*search_answer(self.path))
         elif kind == "image" and self.path == "/health":
             self._reply(200, {"status": "ok"})
         elif kind == "forge" and self.path == "/api/v1/version":
@@ -394,3 +561,26 @@ class LivePlatform:
         if self.data["sidecars"][sidecar]["port"] not in {port for _, port in sockets}:
             raise ValueError("configured process does not own the sidecar listener")
         return sockets
+
+
+class SearchEndpoint:
+    """One search service on a loopback address (`RAGON_SIDECAR_SEARCH_URL`), the others absent.
+
+    The search-only live run: the Linux node's SearXNG, or the native Windows service on a hosted
+    runner that has no image, speech or forge sidecar. A client on another machine reaches a node's
+    service through a forwarded loopback port (`ssh -L 8888:127.0.0.1:8888 <node>`).
+    """
+
+    def __init__(self, url: str) -> None:
+        self.url = url.rstrip("/")
+        self.name = f"search at {self.url}"
+
+    def base(self, sidecar: str) -> str:
+        """The service's base URL; only the search sidecar is here."""
+        if sidecar != "search":
+            raise ValueError("a search endpoint serves only the search cases")
+        return self.url
+
+    def headers(self, case):
+        """Search sends no credential."""
+        return {}
