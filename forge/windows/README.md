@@ -64,14 +64,15 @@ backup restores across platforms both ways). Written to serve macOS and Linux la
   runs `forgejo admin regenerate hooks`.
   One backup at a time per node (an OS lock on `dumps/.backup.lock`); a new set is staged under a
   hidden name, must pass the restore check (archive unpacked, database integrity, refs against the
-  manifest, and the dump's `app.ini` with all four sealing keys, which a restore needs to open the
+  manifest, `git fsck --full` on every restored repository, and the dump's `app.ini` with all four sealing keys, which a restore needs to open the
   database's sealed values) before it is renamed into place, and only then are older sets removed
   (never a newer one). A failed backup keeps the previous set.
 - `task-xml backup|check --account A`: the Task Scheduler XML (nobody signed in, the engine's
   account, Q28). A service identity (`NT SERVICE\ragon-node`, SYSTEM) gets a principal with no
   `LogonType`, as Task Scheduler writes SYSTEM's; any other account `S4U`. The file is UTF-16LE
   with a byte-order mark, as declared: write it with `--out FILE` (Windows PowerShell 5.1
-  re-encodes a redirect). `--start YYYY-MM-DDTHH:MM:SS` moves the first run for a drill.
+  re-encodes a redirect). `--start YYYY-MM-DDTHH:MM:SS` is a drill: the backup's daily trigger starts
+  there; the check's monthly trigger becomes one run there.
 
 Cargo runs on the build host only (`rsync` the crate there, then `cargo test -j 8 --locked`). The
 crate is outside every workspace and keeps its own `Cargo.lock`; the release build is

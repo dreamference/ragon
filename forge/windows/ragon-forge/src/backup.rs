@@ -61,8 +61,8 @@ fn now() -> u64 {
 
 /// Every repository's refs below `root` (`<owner>/<name>.git`), or None when git could not read
 /// one (its refs would read as none, like a repository with no commit).
-pub fn repository_refs(root: &Path, git: &Path) -> Option<Refs> {
-    let mut found = Refs::new();
+/// The `<owner>/<name>.git` folders under `root`, sorted.
+fn repository_dirs(root: &Path) -> Vec<PathBuf> {
     let mut repos: Vec<PathBuf> = Vec::new();
     for owner in fs::read_dir(root).into_iter().flatten().flatten() {
         if owner.path().is_dir() {
@@ -74,7 +74,32 @@ pub fn repository_refs(root: &Path, git: &Path) -> Option<Refs> {
         }
     }
     repos.sort();
-    for repo in repos {
+    repos
+}
+
+/// Every object every ref reaches is present and reads back to its id (`git fsck --full`, no
+/// dangling report): refs that match the manifest prove nothing about the blobs behind them.
+pub fn repositories_sound(root: &Path, git: &Path) -> Result<(), String> {
+    for repo in repository_dirs(root) {
+        let out = Command::new(git)
+            .arg("-C")
+            .arg(&repo)
+            .args(["fsck", "--full", "--no-dangling", "--no-progress"])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .map_err(|e| format!("git fsck did not run: {e}"))?;
+        if !out.status.success() {
+            let why = String::from_utf8_lossy(&out.stderr);
+            let first = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("no detail");
+            return Err(format!("{} has missing or damaged objects: {first}", repo.display()));
+        }
+    }
+    Ok(())
+}
+
+pub fn repository_refs(root: &Path, git: &Path) -> Option<Refs> {
+    let mut found = Refs::new();
+    for repo in repository_dirs(root) {
         let out = Command::new(git)
             .arg("-C")
             .arg(&repo)
@@ -178,14 +203,21 @@ pub fn take(forgejo: &Forgejo, git: &Path, node_id: &str) -> Result<PathBuf, Str
             let Some((owner, repo)) = full.split_once('/') else { continue };
             let dir = paths.repositories().join(owner).join(format!("{repo}.git"));
             if !repo_refs.is_empty() && size(&dir) < BUNDLE_LIMIT_BYTES {
-                let _ = Command::new(git)
+                let out = Command::new(git)
                     .arg("-C")
                     .arg(&dir)
                     .args(["bundle", "create", "--quiet"])
                     .arg(folder.join("bundles").join(format!("{owner}__{repo}.bundle")))
                     .arg("--all")
                     .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .output();
+                    .output()
+                    .map_err(|e| format!("git bundle did not run: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "the bundle of {full} failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
             }
         }
         Ok(())
@@ -334,7 +366,7 @@ pub fn unpack(set: &Path, target: &Path) -> Result<Value, String> {
 }
 
 /// Whether a set restores, touching nothing running: restored into a scratch folder, the database
-/// checked, every ref compared with the manifest.
+/// checked, every ref compared with the manifest, every object the refs reach present and sound.
 pub fn check(set: &Path, scratch_parent: &Path, git: &Path) -> Result<(), String> {
     let target = scratch_parent.join(format!(".forge-check-{}-{}", std::process::id(), now()));
     let result = (|| {
@@ -351,7 +383,7 @@ pub fn check(set: &Path, scratch_parent: &Path, git: &Path) -> Result<(), String
                 want.keys().chain(refs.keys()).filter(|k| want.get(*k) != refs.get(*k)).collect();
             return Err(format!("the refs differ from the manifest for {differ:?}"));
         }
-        Ok(())
+        repositories_sound(&target.join(REPOSITORIES_RELATIVE), git)
     })();
     let _ = fs::remove_dir_all(&target);
     result
@@ -522,6 +554,32 @@ mod tests {
         let err = publish(&dumps, NEW, &produced, &db, Path::new("git"), fill(moved)).unwrap_err();
         assert!(err.contains("refs differ"), "{err}");
         only_old_left(&dumps);
+    }
+
+    #[test]
+    fn a_missing_blob_fails_the_backup_and_the_kept_set_still_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, repos, dumps, refs) = with_good_set(dir.path());
+        let repo = repos.join("forge-admin/p1.git");
+        let blob = Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "main:a.txt"]).output().unwrap();
+        let blob = String::from_utf8_lossy(&blob.stdout).trim().to_string();
+        fs::remove_file(repo.join("objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+        // The refs are untouched, so only the object check can tell; no bundle is made here.
+        assert_eq!(repository_refs(&repos, Path::new("git")).unwrap(), refs);
+        let produced = dir.path().join("new.tar.gz");
+        dump(&produced, &repos);
+        let err = publish(&dumps, NEW, &produced, &db, Path::new("git"), fill(refs)).unwrap_err();
+        assert!(err.contains("missing or damaged") && err.contains("previous set is unchanged"), "{err}");
+        only_old_left(&dumps);
+        let out = dir.path().join("from-kept");
+        unpack(&dumps.join(OLD), &out).unwrap();
+        let show = Command::new("git")
+            .arg("--git-dir")
+            .arg(out.join(REPOSITORIES_RELATIVE).join("forge-admin/p1.git"))
+            .args(["show", "main:a.txt"])
+            .output()
+            .unwrap();
+        assert_eq!(show.stdout, b"hi\n", "{}", String::from_utf8_lossy(&show.stderr));
     }
 
     #[test]

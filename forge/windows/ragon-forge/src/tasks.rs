@@ -73,17 +73,24 @@ fn is_local_time(start: &str) -> bool {
         })
 }
 
-/// As `xml`, with the trigger's first run moved to `start` (a drill: the same task, run on its own
-/// trigger minutes from now instead of at 06:30). Ok(None) for an unknown task name.
+/// As `xml`, for a drill at `start` (minutes from now): the backup's daily trigger with its first
+/// run moved there, the check's monthly trigger replaced by one run there. Ok(None) for an unknown
+/// task name.
 pub fn xml_from(name: &str, program: &Path, account: &str, start: Option<&str>) -> Result<Option<String>, String> {
     if let Some(start) = start.filter(|s| !is_local_time(s)) {
         return Err(format!("--start {start:?} is not a local time YYYY-MM-DDTHH:MM:SS"));
     }
     let Some(trigger) = trigger(name) else { return Ok(None) };
     let trigger = match start {
-        Some(start) => {
+        // The daily backup keeps its own trigger, first run at `start`.
+        Some(start) if name == "backup" => {
             let at = trigger.find("<StartBoundary>").unwrap_or(0) + "<StartBoundary>".len();
             format!("{}{start}{}", &trigger[..at], &trigger[at + 19..])
+        }
+        // The monthly check runs on the 1st only, so a drill on any other day gets one run at
+        // `start` instead.
+        Some(start) => {
+            format!("<TimeTrigger><StartBoundary>{start}</StartBoundary><Enabled>true</Enabled></TimeTrigger>")
         }
         None => trigger.to_string(),
     };
@@ -204,6 +211,20 @@ mod tests {
         assert!(x.contains("<StartBoundary>2026-12-16T10:05:00</StartBoundary><Enabled>true</Enabled>"));
         assert!(x.contains("<DaysInterval>1</DaysInterval>"));
         assert!(xml_from("backup", Path::new("r.exe"), "a", Some("10:05")).is_err());
+        // The check's drill on a mid-month day runs that day, once, not on the 1st.
+        let c = xml_from("check", Path::new("r.exe"), "NT SERVICE\\ragon-node", Some("2026-12-16T10:05:00"))
+            .unwrap()
+            .unwrap();
+        validate(&c);
+        let doc = roxmltree::Document::parse(&c).unwrap();
+        let triggers = doc.descendants().find(|n| n.has_tag_name("Triggers")).unwrap();
+        let kinds: Vec<&str> = triggers.children().filter(|n| n.is_element()).map(|n| n.tag_name().name()).collect();
+        assert_eq!(kinds, ["TimeTrigger"]);
+        let start = doc.descendants().find(|n| n.has_tag_name("StartBoundary")).and_then(|n| n.text());
+        assert_eq!(start, Some("2026-12-16T10:05:00"));
+        assert!(!c.contains("ScheduleByMonth") && !c.contains("<Day>"));
+        let monthly = xml("check", Path::new("r.exe"), "a").unwrap();
+        assert!(monthly.contains("<Day>1</Day>"), "without --start the check stays monthly");
         let bytes = file_bytes("<a/>");
         assert_eq!(bytes, [0xFF, 0xFE, b'<', 0, b'a', 0, b'/', 0, b'>', 0]);
     }
