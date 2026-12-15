@@ -1408,7 +1408,7 @@ if ($Role -eq "node") {
     }
     if ($Healthy) { Say "The ragon-node service is running and healthy." }
     else { Say "The ragon-node service is installed but not healthy yet: ragon server status --name ragon-node" }
-    Say "Weights: ragon model pull, or sync-model from another node, into $($NodePaths.Models)."
+    Say "Weights: copy the model's folders into $($NodePaths.Models) and name them in -EngineArgs, then Restart-Service ragon-node (sync-model to a Windows node is not built yet)."
     # The job account's password: the first pairing's ssh login asks for it once. Shown here only.
     if ($script:NodeJobPassword) {
         Say "Pairing: on the primary, ragon node add asks once for the password of $NodeJobAccount on this PC:"
