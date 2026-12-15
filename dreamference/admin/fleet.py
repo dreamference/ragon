@@ -14,7 +14,6 @@ The wire is a `FleetTransport` the primary hands in; nothing here opens a connec
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -68,6 +67,8 @@ class Fleet:
         AdminJobs.private_dir(path.parent)
         descriptor = AdminJobs.private_open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT)
         try:
+            import fcntl  # POSIX only; imported here so the module also loads on Windows
+
             fcntl.flock(descriptor, fcntl.LOCK_EX)
             yield
         finally:
