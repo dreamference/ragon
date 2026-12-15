@@ -5,6 +5,7 @@
   "program": "ragon-image-search.exe",
   "args": ["serve", "--port", "{port:http}", "--home", "{data_dir}"],
   "env": {
+    "RAGON_ENGINE_STATUS_FILE": "{state_dir}/status.txt",
     "RAGON_SIGLIP_MODEL_DIR": "{models}/siglip-base-patch16-224"
   },
   "ports": [
