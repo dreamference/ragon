@@ -1060,6 +1060,15 @@ fn next_window_line_from(codex_home: Option<&Path>, home: Option<&Path>, config:
                 .and_then(|text| window_from_toml(&text))
         })
         .unwrap_or_else(|| DEFAULT_WINDOW.to_string());
+    not_enabled_line(&window, cfg!(windows))
+}
+
+/// The line for a machine whose own queue no timer runs. A Windows client has no `ragon-admin` and
+/// no runner of its own: only tasks queued with `--on <node>` run, on that node.
+fn not_enabled_line(window: &str, windows: bool) -> String {
+    if windows {
+        return "This machine does not run Night Shift itself: tasks queued with `--on <node>` run on that node, in its window.".into();
+    }
     format!("Night Shift is not enabled; `ragon-admin night enable` runs the queue every night, {window}.")
 }
 
@@ -1854,6 +1863,15 @@ mod tests {
         assert_eq!(window_from_toml("[night]\nbest_of = 3\n"), None, "no window key");
         assert_eq!(window_from_toml("[other]\nwindow = \"x\"\n"), None, "wrong table");
         assert_eq!(window_from_toml("this is = = not toml"), None);
+    }
+
+    #[test]
+    fn a_windows_client_is_not_told_to_run_ragon_admin() {
+        let windows = not_enabled_line("01:00-07:00", true);
+        assert!(!windows.contains("ragon-admin"), "{windows}");
+        assert!(windows.contains("--on <node>"), "{windows}");
+        let linux = not_enabled_line("01:00-07:00", false);
+        assert_eq!(linux, "Night Shift is not enabled; `ragon-admin night enable` runs the queue every night, 01:00-07:00.");
     }
 
     #[test]

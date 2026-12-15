@@ -601,7 +601,7 @@ impl Transport for Real {
 }
 
 /// `child`'s output, its stdout and stderr read while it runs; killed after `timeout`.
-fn wait_bounded(mut child: std::process::Child, timeout: Duration) -> std::io::Result<std::process::Output> {
+pub(crate) fn wait_bounded(mut child: std::process::Child, timeout: Duration) -> std::io::Result<std::process::Output> {
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
