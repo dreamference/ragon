@@ -1033,7 +1033,7 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() {
     let scratch = scratch("ws-answers");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = config(&scratch.dir, port, Vec::new());
     let mut app_server = fake_app_server(&config.socket).await;
@@ -1046,13 +1046,13 @@ async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() 
     let cookie = ragon_web_server::ask_client::sign_in_answers(&server.config.state_dir, port).await.unwrap();
     // No HTTP route opens for it.
     for uri in ["/", "/api/threads/files", "/api/night/status", "/api/airgapped"] {
-        let get = Request::builder().uri(uri).header(header::HOST, format!("127.0.0.1:{port}")).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        let get = Request::builder().uri(uri).header(header::HOST, format!("{}:{port}", std::net::Ipv4Addr::LOCALHOST)).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
         let status = call(&server, get).await.0;
         assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN || status == StatusCode::SEE_OTHER, "{uri}: {status}");
     }
 
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut upgrade = format!("ws://{}:{port}/ws", std::net::Ipv4Addr::LOCALHOST).into_client_request_with_origin(port);
     upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
     let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
     let (sink, stream) = websocket.split();
@@ -1314,7 +1314,7 @@ async fn a_watch_device_is_refused_everything_but_a_read_at_the_router() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closed_tab_lets_go_of_the_server() {
     let scratch = scratch("ws-closed");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = config(&scratch.dir, port, Vec::new());
     let _app_server = fake_app_server(&config.socket).await;
@@ -1327,8 +1327,8 @@ async fn a_closed_tab_lets_go_of_the_server() {
     let before = Arc::strong_count(&server);
 
     let (_, token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut upgrade = format!("ws://{}:{port}/ws", std::net::Ipv4Addr::LOCALHOST).into_client_request_with_origin(port);
     upgrade.headers_mut().insert(header::COOKIE, format!("{}={token}", auth::DEVICE_COOKIE).parse().unwrap());
     let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
     let (mut sink, stream) = websocket.split();
@@ -1353,7 +1353,7 @@ async fn a_closed_tab_lets_go_of_the_server() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_next_message() {
     let scratch = scratch("ws-revoke");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = config(&scratch.dir, port, Vec::new());
     let mut app_server = fake_app_server(&config.socket).await;
@@ -1366,8 +1366,8 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
     let state = server.config.state_dir.clone();
     let (_, token) = auth::add_device(&state, "phone").unwrap();
     let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut upgrade = format!("ws://{}:{port}/ws", std::net::Ipv4Addr::LOCALHOST).into_client_request_with_origin(port);
     upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
     let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
     let (sink, stream) = websocket.split();
@@ -1401,7 +1401,7 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
 #[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
 async fn with_nothing_listening_the_server_starts_the_app_server_and_reports_why_it_failed() {
     let scratch = scratch("spawn");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = Server::new(config(&scratch.dir, port, Vec::new())).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -1409,8 +1409,8 @@ async fn with_nothing_listening_the_server_starts_the_app_server_and_reports_why
         let _ = stopped.await;
     }));
     let cookie = sign_in(&server).await;
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut upgrade = format!("ws://{}:{port}/ws", std::net::Ipv4Addr::LOCALHOST).into_client_request_with_origin(port);
     upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
     let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
     let (sink, stream) = websocket.split();
@@ -1436,7 +1436,7 @@ async fn with_nothing_listening_the_server_starts_the_app_server_and_reports_why
 #[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
 async fn ragon_web_ask_signs_in_like_a_browser_and_runs_one_ask_thread() {
     let scratch = scratch("askcli");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = config(&scratch.dir, port, Vec::new());
     let mut app_server = fake_app_server(&config.socket).await;
@@ -1563,7 +1563,7 @@ async fn stored_images_are_served_by_their_names_and_nothing_else() {
 #[tokio::test]
 async fn a_recording_is_passed_to_speech_to_text_and_the_text_comes_back() {
     let scratch = scratch("speech");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let mut settings = config(&scratch.dir, 3100, Vec::new());
     settings.speech_addr = listener.local_addr().unwrap().to_string();
     let server = Server::new(settings).unwrap();
@@ -1715,7 +1715,7 @@ async fn discords_front_is_a_public_name_but_never_serves_telegrams_launch_pairi
 async fn git_through_the_front_is_not_passed_on_whatever_host_the_front_forwards() {
     let scratch = scratch("gitfront");
     // A stand-in forge that answers every connection, never the machine's own.
-    let forge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let forge = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let forge_url = format!("http://{}", forge.local_addr().unwrap());
     tokio::spawn(async move {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2309,7 +2309,7 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     let ca = node_certificate(&folder);
     let config_tls = tls::load(&folder).unwrap().expect("the node's certificate");
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = Server::new(config(&scratch.dir, port, Vec::new())).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -2318,8 +2318,8 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     }));
 
     // A silent client and a broken handshake hold up nobody.
-    let _silent = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut broken = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let _silent = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut broken = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
     broken.write_all(b"\x16\x03\x01\x00\x05hello").await.unwrap();
 
     // HTTPS, verified against the node's CA only.
@@ -2332,7 +2332,7 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
         .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
     for name in ["localhost", "127.0.0.1"] {
-        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
         let name = rustls::pki_types::ServerName::try_from(name.to_string()).unwrap();
         let secure = tokio::time::timeout(Duration::from_secs(10), connector.connect(name, tcp)).await.unwrap().unwrap();
         let line = tokio::time::timeout(Duration::from_secs(10), status_line(secure)).await.unwrap();
@@ -2340,7 +2340,7 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     }
 
     // Plain HTTP on the same port, as an older client speaks it.
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
     let line = tokio::time::timeout(Duration::from_secs(10), status_line(tcp)).await.unwrap();
     assert!(line.starts_with("HTTP/1.1 "), "{line}");
 
