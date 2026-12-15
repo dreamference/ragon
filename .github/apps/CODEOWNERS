@@ -349,6 +349,7 @@
 /ragon-rs/supervisor/sidecars/voice.json        @dreamference/web
 /ragon-rs/image-search/                          @dreamference/web
 /ragon-rs/supervisor/sidecars/bridge-signal.json  @dreamference/messengers
+/ragon-rs/supervisor/sidecars/web.json            @dreamference/web
 /ragon-rs/src/supervisor_macos.rs                @dreamference/nodes
 /ragon-rs/src/supervisor_windows.rs              @dreamference/nodes
 /ragon-rs/src/node_job_windows.rs                @dreamference/nodes

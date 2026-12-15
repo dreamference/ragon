@@ -123,6 +123,19 @@ try {
     Check "three night folders closed" $Night.Count 3
     Check "a task's homes: SYSTEM, Administrators and the service alone, not inherited" ($Night[0] -join " ") ("$(Join-Path $Paths.State 'night\homes') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r NT SERVICE\ragon-node:(OI)(CI)(F)")
     Check "logs and reports likewise, never the job account" ((($Night[1] + $Night[2]) -join " ") -match "RagonJob|Sandbox") $false
+    $Web = @(Get-NodeWebCommands $Paths 'NT SERVICE\ragon-node')
+    Check "one web home closed" $Web.Count 1
+    Check "the web home: SYSTEM, Administrators and the service alone, not inherited" ($Web[0] -join " ") ("$(Join-Path $Paths.State 'web') /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) /grant:r NT SERVICE\ragon-node:(OI)(CI)(F)")
+    Check "never the job or sandbox accounts" (($Web[0] -join " ") -match "RagonJob|Sandbox") $false
+
+    # --- the web home's advert ---
+    Check "web on by default" (Get-NodeWebAdvert @{}) '{"advertise":true,"web":true}'
+    Check "-NoWeb turns it off" (Get-NodeWebAdvert @{ Off = $true }) '{"advertise":true,"web":false}'
+    Check "the primary and its address" (Get-NodeWebAdvert @{ Primary = "node-p1"; PrimaryUrl = "https://spark.local:8000" }) '{"advertise":true,"web":true,"primary":"node-p1","primary_url":"https://spark.local:8000"}'
+    Check "no primary: nothing to check" (Test-NodeWebSettings @{}) ""
+    Check "a node id of letters, digits and hyphens" ((Test-NodeWebSettings @{ Primary = "..\x"; PrimaryUrl = "https://a:8000" }) -match "-WebPrimary") $true
+    Check "an https address only" ((Test-NodeWebSettings @{ Primary = "p1"; PrimaryUrl = "http://a:8000" }) -match "-WebPrimaryUrl") $true
+    Check "a good pair passes" (Test-NodeWebSettings @{ Primary = "p1"; PrimaryUrl = "https://spark.local:8000" }) ""
 
     # --- the host check ---
     Check "elevated Windows 11 x64 has no problem" (Test-NodeHost 26100 "x86_64" $true).Count 0
@@ -194,7 +207,10 @@ try {
     Check "the junction gives the job account a space-free ragon.exe" (Test-Path (Join-Path $P.LinkBin "ragon.exe")) $true
     Check "and its path is on the machine PATH" ($Calls -contains "addpath $($P.LinkBin)") $true
     Check "sshd was restarted for the block" ($Calls -contains "restartsshd") $true
-    Check "icacls took over the link folder and the state folder (owner, reset, ACL), set the five state items and closed the three night folders" (@($Lines | Where-Object { $_ -like "icacls*" }).Count) 14
+    Check "icacls took over the link folder and the state folder (owner, reset, ACL), set the five state items, closed the three night folders and the web home" (@($Lines | Where-Object { $_ -like "icacls*" }).Count) 15
+    $WebAdvert = Join-Path $P.State "web\.config\dreamference\node-advertise.json"
+    Check "the web home says the node shares its web UI" ((Get-Content -Raw $WebAdvert | ConvertFrom-Json).web) $true
+    Check "the web home is closed before the advert is written in it" ((@($Lines | Where-Object { $_ -like "icacls*" })[-1]) -like "icacls $(Join-Path $P.State 'web') /inheritance:r*") $true
     Check "the night folders are made before they are closed" (@("homes", "logs", "reports" | Where-Object { Test-Path (Join-Path $P.State "night\$_") }).Count) 3
     Check "the state folder's owner is set before anything is written in it" (@($Lines | Where-Object { $_ -like "icacls*" })[0]) "icacls $($P.State) /setowner *S-1-5-32-544 /T /Q "
     Check "and its ACL is reset, then closed" ((@($Lines | Where-Object { $_ -like "icacls*" })[1..2]) -join "|") "icacls $($P.State) /reset /T /Q |icacls $($P.State) /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) "
