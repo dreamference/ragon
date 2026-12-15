@@ -18,7 +18,10 @@
 //!   egress audit (ask_client.rs).
 //!
 //! `--lan` is refused unless this machine is an advertised node (`ragon-admin node enable`), the
-//! one case in which Ragon offers anything to the network.
+//! one case in which Ragon offers anything to the network. On a Windows node the supervisor
+//! service runs `serve --lan` from the node's web home (`--node-home`, the launcher's src/web.rs),
+//! whose `node-advertise.json` says the node shares its web UI, and the server makes the node's
+//! certificate itself (node_tls.rs): a Windows node has no gate that would.
 
 use std::io::IsTerminal;
 use std::io::Read;
@@ -110,12 +113,12 @@ pub fn advertised_web(home: &Path) -> bool {
     value.get("advertise") == Some(&Value::Bool(true)) && value.get("web") != Some(&Value::Bool(false))
 }
 
-/// Why `--lan` is refused on a machine that is not an advertised node, and what to do. A Windows
-/// node has no `ragon-admin` and does not serve its web UI to the network yet (the port is open
-/// in specs/DREAMFERENCE_WINDOWS_NODE.md, gate G14), so it is not sent to a step it cannot run.
+/// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
+/// no `ragon-admin`: there the node's service serves the LAN (from the node's web home, at boot),
+/// so a user's own `ragon web` is sent to the node install, not to a step it cannot run.
 pub fn lan_refusal(windows: bool) -> &'static str {
     if windows {
-        "--lan serves the web UI to the network, which a Windows node does not do yet."
+        "--lan serves the web UI to the network, which on Windows only the node's service does: install the node (install.ps1 -Role node) and its service serves the web UI at boot."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
@@ -146,6 +149,20 @@ fn carries_node_id(name: &str, home: &Path) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && label.ends_with(&format!("-{id}"))
 }
 
+/// The node's name as one DNS label: the computer's name, lower case, letters, digits and hyphens
+/// only (`ragon-node` when nothing is left). A Windows node advertises itself under it
+/// (`supervisor_windows::mdns_host_name`), its certificate covers it (node_tls.rs) and its server
+/// answers to it, so the three can never differ.
+pub fn host_label(computer_name: &str) -> String {
+    let name: String = computer_name
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let name = name.trim_matches('-');
+    if name.is_empty() { "ragon-node".to_string() } else { name.to_string() }
+}
+
 /// This machine's addresses and names on the network: what a device on the LAN may put in `Host`.
 pub fn lan_names() -> Vec<String> {
     let mut names = Vec::new();
@@ -170,8 +187,9 @@ pub fn lan_names() -> Vec<String> {
     }
     #[cfg(windows)]
     names.extend(windows_lan_address());
+    // The label the node advertises and its certificate covers, not the raw NetBIOS name.
     #[cfg(windows)]
-    let hostname = std::env::var("COMPUTERNAME");
+    let hostname = std::env::var("COMPUTERNAME").map(|name| host_label(&name));
     #[cfg(not(windows))]
     let hostname = std::fs::read_to_string("/etc/hostname");
     if let Ok(host) = hostname {
@@ -609,6 +627,38 @@ pub async fn run_cli_with_runner_gate(
     }
 }
 
+/// The sign-in back end of a Windows node: the loopback accounts port forwarded to the pinned
+/// primary (accounts_forward.rs). Without a primary, its address or its pinned CA the server runs
+/// on and says why: browsers then sign in by pairing or the one-time link only.
+async fn start_accounts_forward(environment: &Environment) {
+    let upstream = match crate::accounts_forward::upstream(&environment.home, &environment.codex_home) {
+        Ok(upstream) => upstream,
+        Err(why) => {
+            eprintln!("Sign-in with a Ragon account is off on this node: {why}.");
+            return;
+        }
+    };
+    let listener = match tokio::net::TcpListener::bind(crate::accounts_forward::ACCOUNTS_ADDR).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!("Sign-in with a Ragon account is off on this node: port {} is taken ({err}).", crate::accounts_forward::ACCOUNTS_ADDR);
+            return;
+        }
+    };
+    eprintln!("Sign-in through the primary {} at https://{}:{}/", upstream.node_id, upstream.host, upstream.port);
+    tokio::spawn(async move {
+        if let Err(err) = crate::accounts_forward::serve(listener, upstream).await {
+            eprintln!("Sign-in with a Ragon account stopped: {err}.");
+        }
+    });
+}
+
+/// Whether `serve` makes the node's CA and certificate itself: on a Windows node serving the LAN,
+/// where no gate makes them; a Linux node's come from `ragon-admin`, a Mac's from nobody yet.
+pub fn makes_own_certificate(windows: bool, lan: bool) -> bool {
+    windows && lan
+}
+
 /// The listeners a server binds: loopback alone, or every interface on an advertised node.
 pub async fn bind(port: u16, lan: bool) -> std::io::Result<Vec<tokio::net::TcpListener>> {
     if lan {
@@ -646,6 +696,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         }
     };
     let state = environment.state_dir();
+    // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports come from its state file.
+    let node_dir = crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR));
+    let node_routes = node_dir.as_deref().map(crate::node_sidecars::routes);
     let config = Config {
         codex_home: environment.codex_home.clone(),
         state_dir: state.clone(),
@@ -657,19 +710,29 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             .unwrap_or_default(),
         socket: app_server::socket_for(&environment.codex_home, &environment.home, &state),
         launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: state.join("app-server.log") },
-        images_dir: environment.home.join(crate::sidecars::IMAGE_STORE),
-        speech_addr: crate::sidecars::SPEECH_ADDR.to_string(),
+        images_dir: node_routes
+            .as_ref()
+            .and_then(|routes| routes.images_dir.clone())
+            .unwrap_or_else(|| environment.home.join(crate::sidecars::IMAGE_STORE)),
+        speech_addr: node_routes.as_ref().map_or_else(|| crate::sidecars::SPEECH_ADDR.to_string(), |routes| routes.speech_addr.clone()),
         accounts_addr: crate::web_login::ACCOUNTS_ADDR.to_string(),
         user_config: ragon_airgapped::user_config_file(),
-        forge_url: None,
+        forge_url: node_routes.as_ref().and_then(|routes| routes.forge_url.clone()),
         phone_admin: overlay_name(&environment.home).map(|_| environment.home.join(".local/bin/ragon-admin")),
         monitor: Some(environment.home.join(".local/bin/ragon-node-monitor")),
         #[cfg(target_os = "linux")]
         monitor_store: Some(environment.home.join(ragon_node_monitor::store::DB_PATH)),
         #[cfg(not(target_os = "linux"))]
         monitor_store: None,
-        accounts_url: std::env::var("RAGON_ACCOUNTS_URL").ok(),
+        accounts_url: std::env::var("RAGON_ACCOUNTS_URL").ok().or_else(|| {
+            // The Account page reaches the primary through this server's own forwarder, never the
+            // engine that port 8000 is on a Windows node.
+            crate::accounts_forward::wanted(cfg!(windows), lan).then(|| format!("http://{}", crate::accounts_forward::ACCOUNTS_ADDR))
+        }),
     };
+    if crate::accounts_forward::wanted(cfg!(windows), lan) {
+        start_accounts_forward(environment).await;
+    }
     let server = match Server::new(config.clone()) {
         Ok(server) => server,
         Err(err) => {
@@ -678,6 +741,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         }
     };
     crate::admin::runtime::install(&server, &environment.home);
+    if node_dir.is_some() {
+        server.set_supervised();
+    }
     let listeners = match bind(port, lan).await {
         Ok(listeners) => listeners,
         Err(err) => {
@@ -685,7 +751,15 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 1;
         }
     };
-    let tls = match crate::tls::load(&environment.home.join(crate::tls::TLS_DIR)) {
+    let tls_dir = environment.home.join(crate::tls::TLS_DIR);
+    if makes_own_certificate(cfg!(windows), lan) {
+        let label = host_label(&std::env::var("COMPUTERNAME").unwrap_or_default());
+        let names = crate::node_tls::names(&label, overlay_name(&environment.home).as_deref());
+        if let Err(err) = crate::node_tls::ensure(&tls_dir, &label, &names) {
+            eprintln!("The node's certificate could not be made in {} ({err}).", tls_dir.display());
+        }
+    }
+    let tls = match crate::tls::load(&tls_dir) {
         Ok(tls) => tls,
         Err(err) => {
             eprintln!("The node's certificate could not be read ({err}); serving plain HTTP only.");
@@ -695,6 +769,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let urls: Vec<String> = std::iter::once(format!("http://127.0.0.1:{port}/"))
         .chain(config.lan_names.iter().map(|name| format!("http://{name}:{port}/")))
         .collect();
+    if tls.is_some() {
+        server.set_node_ca_dir(tls_dir.clone());
+    }
     let https_urls = if tls.is_some() { https_urls(port, lan) } else { Vec::new() };
     let _ = auth::write_private(
         &server_file(&state),
@@ -1051,7 +1128,27 @@ mod tests {
         assert!(lan_refusal(false).contains("ragon-admin node enable"));
         let windows = lan_refusal(true);
         assert!(!windows.contains("ragon-admin"), "{windows}");
-        assert!(windows.contains("a Windows node does not do yet"), "{windows}");
+        assert!(windows.contains("only the node's service") && windows.contains("-Role node"), "{windows}");
+        assert!(!windows.contains("does not do yet"), "a Windows node serves the LAN now: {windows}");
+    }
+
+    #[test]
+    fn the_node_label_is_one_dns_label_for_the_record_the_certificate_and_the_host_check() {
+        assert_eq!(host_label("OFFICE_PC 3"), "office-pc-3");
+        assert_eq!(host_label("  DESKTOP-AB12CD  "), "desktop-ab12cd");
+        assert_eq!(host_label(""), "ragon-node");
+        assert_eq!(host_label("--"), "ragon-node");
+        // The certificate covers exactly what the server answers to.
+        let names = crate::node_tls::names(&host_label("OFFICE_PC"), None);
+        assert_eq!(names, ["office-pc.local", "office-pc", "localhost"]);
+    }
+
+    #[test]
+    fn only_a_windows_node_serving_the_lan_makes_its_own_certificate() {
+        assert!(makes_own_certificate(true, true));
+        assert!(!makes_own_certificate(true, false), "loopback alone needs none");
+        assert!(!makes_own_certificate(false, true), "a Linux node's comes from ragon-admin");
+        assert!(!makes_own_certificate(false, false));
     }
 
     #[test]
