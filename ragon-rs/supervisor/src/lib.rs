@@ -9,6 +9,7 @@ pub mod core;
 pub mod counters;
 pub mod firewall;
 pub mod host;
+pub mod host_watch;
 pub mod job_cli;
 pub mod job_exec;
 pub mod job_runner;

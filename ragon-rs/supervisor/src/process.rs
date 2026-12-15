@@ -39,6 +39,13 @@ impl ChildEngine {
         self.child.as_ref().map(Child::id)
     }
 
+    /// A handle to the engine's Job Object for the memory watchdog (src/host_watch.rs). The job
+    /// outlives each engine process, so one handle serves every restart.
+    #[cfg(windows)]
+    pub fn watchdog_target(&self) -> io::Result<crate::windows_job::Job> {
+        self.job.duplicate()
+    }
+
     fn output(&self) -> io::Result<(Stdio, Stdio)> {
         match &self.log_path {
             Some(path) => {
