@@ -23,6 +23,11 @@
 //!
 //! HMAC-SHA256 keyed with the code's eight ASCII digits, lowercase hex.
 
+#[path = "remote_enrol.rs"]
+mod enrol_server;
+#[path = "remote_primary.rs"]
+mod primary;
+
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
@@ -57,6 +62,8 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
 
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
        ragon node remote join --bundle-file <file>\n\
+       ragon node remote code | peers | revoke <peer>\n\
+       ragon node remote tunnel\n\
     On the node, on the same LAN: ragon-admin remote code\n\
        ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store; Windows and macOS: in your own store)
        ragon node remote attach-check <wss://host:port/>   (can this client attach: pinned CA, then the session dial)";
@@ -827,6 +834,7 @@ pub enum Request {
     TrustCa { remove: bool },
     /// `attach-check <address>`: the RS8 checks and one session dial under the pin.
     AttachCheck { address: String },
+    Primary(primary::Command),
     Usage,
 }
 
@@ -854,7 +862,7 @@ impl Request {
                     _ => Request::Usage,
                 };
             }
-            _ => return Request::Usage,
+            _ => return primary::Command::parse(args).map(Request::Primary).unwrap_or(Request::Usage),
         }
         while let Some(arg) = rest.next() {
             match arg.as_str() {
@@ -919,6 +927,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
                 }
             };
         }
+        Request::Primary(command) => return primary::run(command.clone()).await,
         Request::TrustCa { remove } => {
             return match trust_ca(*remove) {
                 Ok((code, lines)) => {
