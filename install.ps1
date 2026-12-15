@@ -701,10 +701,11 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
-        # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
+        # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules),
+        # the sidecars' LAN ports among them (Ragon-Node-<service>-SC-<id>-<port>).
         if (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue) {
             try {
-                Get-NetFirewallRule -Name "Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-TCP" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+                Get-NetFirewallRule -Name "Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-TCP", "Ragon-Node-$NodeServiceName-SC-*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
             } catch { }
         }
         & $Hooks.RevokeCounters $NodeServiceName
