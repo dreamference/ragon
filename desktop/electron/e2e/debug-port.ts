@@ -189,6 +189,22 @@ export function credentials(dir: string): { user: string; password: string } {
 }
 
 /** One checked statement for the machine-readable result. */
+/**
+ * Why a Nodes row's model cell does not show `model` served (null when it does). The cell is
+ * SettingsDialog's: `<model>[ (N tokens)][ · not a coding model][ · Ragon <version>]` while the node
+ * serves, and the node's state instead of the model (`loading`, `stopped`, `not answering`) while it
+ * serves none, so a loading or stopped node with the right version never passes.
+ */
+export function servingProblem(cell: string, model: string, nodeVersion = ""): string | null {
+  if (!model) return "no expected model was given (RAGON_GATE_NODE_MODEL)";
+  const text = cell.replace(/\s+/g, " ").trim();
+  const parts = text.split(" · ");
+  const shown = parts[0].replace(/ \([\d,. ]+ tokens\)$/, "");
+  if (shown !== model) return `the node shows "${text}", not ${model} served`;
+  if (nodeVersion && !parts.includes(`Ragon ${nodeVersion}`)) return `the node does not report Ragon ${nodeVersion}: "${text}"`;
+  return null;
+}
+
 export interface Assertion {
   name: string;
   ok: boolean;

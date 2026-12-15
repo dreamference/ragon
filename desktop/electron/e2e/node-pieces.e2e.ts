@@ -9,12 +9,13 @@
 // Skipped unless RAGON_GATE_E7_DIR (a mode-700 folder holding `user` and `pass`) and
 // RAGON_GATE_PIECES=1 are set.
 //   RAGON_GATE_NODE          the node's name (required)
+//   RAGON_GATE_NODE_MODEL    the model the node must be serving, as the Nodes table shows it (required)
 //   RAGON_GATE_VERSION       the version the app must report (required)
 //   RAGON_GATE_NODE_VERSION  the version the node must report (optional)
 //   RAGON_GATE_RESULT        where the JSON result goes (optional)
 //   RAGON_GATE_APP           the packaged executable (default: the installed app)
 import { expect, test, type Page } from "@playwright/test";
-import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, writeResult, type Assertion, type DrivenApp } from "./debug-port";
+import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, servingProblem, writeResult, type Assertion, type DrivenApp } from "./debug-port";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir || process.env.RAGON_GATE_PIECES !== "1", "the Windows node's desktop row only (RAGON_GATE_E7_DIR and RAGON_GATE_PIECES=1)");
@@ -33,7 +34,9 @@ test("W19: the packaged app signs in, sees the Windows node serving, and signs o
   const node = process.env.RAGON_GATE_NODE ?? "";
   const version = process.env.RAGON_GATE_VERSION ?? "";
   const nodeVersion = process.env.RAGON_GATE_NODE_VERSION ?? "";
+  const model = process.env.RAGON_GATE_NODE_MODEL ?? "";
   expect(node, "RAGON_GATE_NODE").not.toBe("");
+  expect(model, "RAGON_GATE_NODE_MODEL").not.toBe("");
   expect(version, "RAGON_GATE_VERSION").not.toBe("");
   const { user, password } = credentials(dir);
   const exe = packagedApp();
@@ -65,10 +68,10 @@ test("W19: the packaged app signs in, sees the Windows node serving, and signs o
       const row = page.getByRole("table", { name: "Nodes" }).locator("tr.node.in-use").filter({ hasText: node });
       await expect(row).toHaveCount(1, { timeout: 60_000 });
       await expect(row).toContainText("in use");
-      // The node answered: its served model is shown, not "not answering".
-      await expect(row).not.toContainText("not answering");
-      await expect(row).not.toContainText("did not answer");
-      if (nodeVersion) await expect(row).toContainText(`Ragon ${nodeVersion}`);
+      // The node serves the expected model: a loading, stopped or silent node shows its state
+      // there instead, and fails (node-row.e2e.ts checks this against the real table).
+      const cell = row.locator("td.planned-note");
+      await expect.poll(async () => servingProblem(await cell.innerText(), model, nodeVersion), { timeout: 120_000 }).toBeNull();
       await page.keyboard.press("Escape");
     });
     await step("sign out", async () => {
