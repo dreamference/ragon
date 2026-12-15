@@ -76,3 +76,25 @@ arrives. The release's longest job is the x86-64 macOS client on `macos-15-intel
 minutes), so moving only the Apple silicon build does not shorten a release: that needs the
 x86-64 build cross-compiled on the Mac, which the builder cannot do yet (it takes its target and
 its prebuilt V8 from the host).
+
+## The 0.9.11 Windows sidecar runner
+
+The native Windows sidecars of 0.9.11 (search, voice, forge, image search, the bridges) are tested
+on our own Windows box, never on hosted runners. `rel11-windows-sidecars.yml` runs
+`cargo test --release` in each sidecar crate that builds without the Codex workspace, on a push to a
+`rel11/` branch or by hand (`gh workflow run rel11-windows-sidecars.yml --ref rel11/<branch>`), on
+the runner labelled `rel11-win` (labels `self-hosted, Windows, X64, rel11-win`; no repository
+variable routes anything else to it). Its job-started hook refuses every event but push and
+workflow_dispatch, every ref outside `refs/heads/rel11/`, and every workflow but this one; it runs
+as the hidden non-administrator account `ghrunner` and takes `C:\ci-lock\box.lock`, the lock a box
+proof run over ssh takes too. Proofs that need an administrator (services, firewall rules,
+`ProgramData`) are run over ssh, not by the runner.
+
+`scripts/windows/ci-runner/setup.ps1` sets a box up, idempotent, as the box's administrator; its
+header has the command, which passes the registration token on stdin only. `-DryRun` lists what it
+would change. It checks the runner's SHA-256 against the release notes, cuts inheritance on the hooks
+folder and the runner's `.env` (a folder created under `C:\` is otherwise writable by every
+signed-in user), and refuses an account that is an administrator.
+
+To pause the runner for a gate night: `Stop-Service actions.runner.dreamference-ragon.<name>` in an
+administrator's PowerShell on the box; `Start-Service` resumes it. A job queued meanwhile waits.
