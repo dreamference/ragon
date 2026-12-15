@@ -181,7 +181,12 @@ def decode_response(response, as_json=True):
         raise ValueError("sidecar response exceeds the byte limit")
     if not as_json:
         return response.status, body.decode("utf-8", "replace")
-    return response.status, json.loads(body or b"{}")
+    try:
+        return response.status, json.loads(body or b"{}")
+    except ValueError:
+        if response.status >= 400:  # an error page or a throttle notice: keep the status
+            return response.status, body.decode("utf-8", "replace")
+        raise
 
 
 def request(base: str, case: dict[str, Any], headers=None) -> tuple[int, Any]:
@@ -755,7 +760,20 @@ class LivePlatform:
 # so a live run sends one search per 10 s, stops at the first named refusal, never retries, and
 # runs only where `RAGON_SIDECAR_LIVE_SEARCH_OK=1` is set (a box whose engines are not throttled).
 PACE_SECONDS = 10.0
-REFUSAL_WORDS = ("access denied", "too many requests", "captcha", "suspended", "403", "429")
+# What an engine's reason may say; a superset of what the client reads (search.rs, `Cause::of`).
+REFUSAL_WORDS = (
+    "access denied",
+    "blocked",
+    "captcha",
+    "forbidden",
+    "rate",
+    "suspended",
+    "throttl",
+    "too many requests",
+    "403",
+    "429",
+)
+THROTTLE_STATUSES = (429, 503)
 
 
 class LiveStoppedError(Exception):
@@ -803,12 +821,40 @@ def _file_lock(path: Path):
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-class SearchPacer:
-    """Paces live searches and stops the run at the first refusal named by an engine.
+def run_id() -> str:
+    """The measurement run: one id for every runner and worker started together.
 
-    One state (the time of the last search and the first refusal) is shared by every runner and
-    every pytest worker through a locked file, so the ten seconds and the stop hold for the whole
-    run. `state=None` keeps the state in memory (the offline stand-in and unit tests).
+    `RAGON_SIDECAR_RUN_ID` names it explicitly; else pytest-xdist's run id (shared by its workers);
+    else the process (a single pytest process). A refusal stops its own run only: a later run,
+    started on purpose, may execute. The ten seconds between searches hold across runs.
+    """
+    return (
+        os.environ.get("RAGON_SIDECAR_RUN_ID")
+        or os.environ.get("PYTEST_XDIST_TESTRUNUID")
+        or f"pid-{os.getpid()}"
+    )
+
+
+def throttled(case: dict[str, Any], status: int, body: Any, headers: dict[str, str]) -> str | None:
+    """Names a refusal the answer carries: the HTTP status, Retry-After, or an engine's reason."""
+    if not _reaches_engines(case):
+        return None
+    if status in THROTTLE_STATUSES or (status >= 400 and "retry-after" in headers):
+        return f"HTTP {status}"
+    for failure in _failures(body):
+        reason = " ".join(map(str, failure)).lower()
+        if any(word in reason for word in REFUSAL_WORDS):
+            return str(failure[0]) if failure else "engine"
+    return None
+
+
+class SearchPacer:
+    """The one run state of live searches: the interval, the refusal, the permission.
+
+    Every live request goes through `session`, which owns the state exclusively (a thread lock in
+    this process, a file lock across processes) from the check through the recorded answer, so a
+    refusal is known before the next request, whichever runner, thread or worker sends it.
+    `state=None` keeps the state in memory (the offline stand-in and unit tests).
     """
 
     def __init__(
@@ -818,11 +864,17 @@ class SearchPacer:
         sleep=time.sleep,
         live: bool = True,
         state: Path | None = None,
+        run: str | None = None,
     ):
         self.interval, self.clock, self.sleep, self.live = interval, clock, sleep, live
         self.state = state
+        self.run = run
         self._memory: dict[str, Any] = {}
-        self._held = False
+        self._thread_lock = threading.RLock()
+        self._local = threading.local()
+
+    def _run(self) -> str:
+        return self.run or run_id()
 
     def _read(self) -> dict[str, Any]:
         if self.state is None:
@@ -839,27 +891,29 @@ class SearchPacer:
             self.state.write_text(json.dumps(data), encoding="utf-8")
 
     @contextlib.contextmanager
-    def session(self, case: dict[str, Any]):
-        """One live request, from the check to the recorded answer, under one lock.
-
-        Another worker waits for the lock, then sees a refusal this request recorded.
-        """
-        with self._guard():
-            self._held = True
-            try:
-                self.before(case)
-                yield
-            finally:
-                self._held = False
-
-    def _guard(self):
-        if self.state is None or self._held:
-            return contextlib.nullcontext()
-        return _file_lock(self.state.with_name(self.state.name + ".lock"))
+    def _own(self):
+        """The state, exclusively: re-entrant for the thread inside a session, else waits."""
+        if getattr(self._local, "held", False):
+            yield
+            return
+        with self._thread_lock:
+            guard = (
+                contextlib.nullcontext()
+                if self.state is None
+                else _file_lock(self.state.with_name(self.state.name + ".lock"))
+            )
+            with guard:
+                self._local.held = True
+                try:
+                    yield
+                finally:
+                    self._local.held = False
 
     @property
     def refused(self) -> str | None:
-        return self._read().get("refused")
+        """The refusal of this run, if one was recorded."""
+        data = self._read().get("refused") or {}
+        return data.get("engine") if data.get("run") == self._run() else None
 
     def before(self, case: dict[str, Any]) -> None:
         """Checks permission, refusal and time before any transport; raises LiveStoppedError."""
@@ -872,27 +926,33 @@ class SearchPacer:
             )
         if self.live and os.environ.get("RAGON_SIDECAR_LIVE_SEARCH_OK") != "1":
             raise LiveStoppedError("live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box")
-        with self._guard():
+        with self._own():
             data = self._read()
-            if data.get("refused"):
-                raise LiveStoppedError(f"stopped after a refusal: {data['refused']}")
+            if self.refused:
+                raise LiveStoppedError(f"stopped after a refusal: {self.refused}")
             if "last" in data:
                 self.sleep(max(0.0, self.interval - (self.clock() - data["last"])))
             data["last"] = self.clock()
             self._write(data)
 
-    def after(self, case: dict[str, Any], body: Any) -> None:
-        """Remembers the first refusal an answer names; no live search runs after it."""
-        if not _reaches_engines(case):
-            return
-        for failure in _failures(body):
-            reason = " ".join(map(str, failure)).lower()
-            if any(word in reason for word in REFUSAL_WORDS):
-                with self._guard():
-                    data = self._read()
-                    data.setdefault("refused", f"{failure[0] if failure else 'engine'}")
-                    self._write(data)
-                return
+    def after(
+        self, case: dict[str, Any], body: Any, status: int = 200, headers: dict | None = None
+    ) -> None:
+        """Records the first refusal an answer carries; no live search of this run follows it."""
+        engine = throttled(case, status, body, headers or {})
+        if engine:
+            with self._own():
+                data = self._read()
+                if not self.refused:
+                    data["refused"] = {"run": self._run(), "engine": engine}
+                self._write(data)
+
+    @contextlib.contextmanager
+    def session(self, case: dict[str, Any]):
+        """One live request, from the check to the recorded answer, under exclusive ownership."""
+        with self._own():
+            self.before(case)
+            yield
 
 
 # The one pacer every live runner uses (its state file is shared by all processes of a run).
@@ -908,7 +968,7 @@ def paced_request(pacer: SearchPacer, base: str, case: dict[str, Any], headers=N
     """`request_full` for a live node: paced, and the run stops after a refusal."""
     with pacer.session(case):
         status, body, got = request_full(base, case, headers)
-        pacer.after(case, body)
+        pacer.after(case, body, status, got)
     return status, body, got
 
 

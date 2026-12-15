@@ -306,3 +306,120 @@ def test_a_live_image_search_never_reaches_the_transport(monkeypatch):
 )
 def test_the_checker_flags_image_sources_with_an_unusable_port(src):
     assert sc.PROPERTIES["image_sources"]({}, {"results": [{"img_src": src}]})
+
+
+def _live(monkeypatch, tmp_path, run="r1", **kw):
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
+    return sc.SearchPacer(
+        interval=0, sleep=lambda s: None, state=tmp_path / "pacer.json", run=run, **kw
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "headers"),
+    [
+        (429, {"error": "slow down"}, {"retry-after": "30"}),
+        (429, "<html>busy</html>", {}),
+        (503, "unavailable", {"retry-after": "5"}),
+        (200, {"unresponsive_engines": [["brave", "rate limited"]]}, {}),
+    ],
+    ids=["429-json", "429-undecodable", "503-retry-after", "200-rate-limited"],
+)
+def test_explicit_throttling_stops_the_next_request(monkeypatch, tmp_path, status, body, headers):
+    pacer, calls = _live(monkeypatch, tmp_path), []
+    case = SEARCH["cases"][1]
+
+    def transport(*_):
+        calls.append(1)
+        return status, body, headers
+
+    monkeypatch.setattr(sc, "request_full", transport)
+    sc.paced_request(pacer, "http://127.0.0.1:1", case)
+    with pytest.raises(sc.LiveStoppedError):
+        sc.paced_request(pacer, "http://127.0.0.1:1", case)
+    assert calls == [1]
+
+
+def test_the_expected_unsupported_format_403_is_not_a_refusal(monkeypatch, tmp_path):
+    pacer = _live(monkeypatch, tmp_path)
+    forbidden = next(c for c in SEARCH["cases"] if c["status"] == 403)
+    monkeypatch.setattr(sc, "request_full", lambda *a: (403, {"error": "x"}, {}))
+    sc.paced_request(pacer, "http://127.0.0.1:1", forbidden)
+    assert pacer.refused is None
+
+
+def test_an_undecodable_error_answer_keeps_its_status():
+    class Response:
+        status = 429
+
+        def read(self, n):
+            return b"<html>busy</html>"
+
+    assert sc.decode_response(Response()) == (429, "<html>busy</html>")
+
+
+def test_threads_sharing_one_pacer_cannot_dispatch_after_a_refusal(monkeypatch, tmp_path):
+    import threading
+
+    pacer = _live(monkeypatch, tmp_path)
+    case, sent = SEARCH["cases"][1], []
+    first_in, release = threading.Event(), threading.Event()
+
+    def transport(*_):
+        sent.append(threading.current_thread().name)
+        if len(sent) == 1:
+            first_in.set()
+            release.wait(5)
+            return 200, {"unresponsive_engines": [["brave", "Too many requests"]]}, {}
+        return 200, {"results": []}, {}
+
+    monkeypatch.setattr(sc, "request_full", transport)
+    outcome = {}
+
+    def run(name):
+        try:
+            sc.paced_request(pacer, "http://127.0.0.1:1", case)
+            outcome[name] = "sent"
+        except sc.LiveStoppedError:
+            outcome[name] = "stopped"
+
+    one = threading.Thread(target=run, args=("one",), name="one", daemon=True)
+    two = threading.Thread(target=run, args=("two",), name="two", daemon=True)
+    one.start()
+    first_in.wait(5)
+    two.start()
+    release.set()
+    one.join(5)
+    two.join(5)
+    assert outcome == {"one": "sent", "two": "stopped"}
+    assert sent == ["one"]
+
+
+def test_a_refusal_ends_its_run_only_and_the_interval_spans_runs(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
+    now, waits, state = [1000.0], [], tmp_path / "pacer.json"
+
+    def pacer(run):
+        return sc.SearchPacer(clock=lambda: now[0], sleep=waits.append, state=state, run=run)
+
+    case = SEARCH["cases"][1]
+    old = pacer("old")
+    old.before(case)
+    old.after(case, {"unresponsive_engines": [["brave", "Suspended"]]})
+    with pytest.raises(sc.LiveStoppedError):
+        pacer("old").before(case)  # a worker of the same run
+    now[0] += 3
+    pacer("new").before(case)  # a later run, started on purpose, executes
+    assert waits == [pytest.approx(7.0)]  # but the ten seconds still hold
+    with pytest.raises(sc.LiveStoppedError):
+        old.before(case)
+
+
+def test_the_run_is_named_by_the_environment(monkeypatch):
+    monkeypatch.delenv("PYTEST_XDIST_TESTRUNUID", raising=False)
+    monkeypatch.delenv("RAGON_SIDECAR_RUN_ID", raising=False)
+    assert sc.run_id().startswith("pid-")
+    monkeypatch.setenv("PYTEST_XDIST_TESTRUNUID", "x1")
+    assert sc.run_id() == "x1"
+    monkeypatch.setenv("RAGON_SIDECAR_RUN_ID", "night")
+    assert sc.run_id() == "night"
