@@ -739,6 +739,66 @@ def test_node_model_sync_sync_fails_when_the_node_refuses_the_copy(monkeypatch, 
     monkeypatch.setattr(NodeModelSync, "repos", classmethod(lambda cls, key: ["org/model"]))
     monkeypatch.setattr(NodeModelSync, "members", classmethod(lambda cls, hub, repo: []))
     monkeypatch.setattr(NodeModelSync, "size", classmethod(lambda cls, paths: 1024**3))
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        classmethod(lambda cls, record, request: subprocess.CompletedProcess([], 2, "", "refused")),
+    )
     monkeypatch.setattr(nms.subprocess, "Popen", fake_popen)
     assert NodeModelSync.sync("house-2", a_matrix_key()) == 1
     assert "The copy did not complete (node exit 3, tar exit 0)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("old_node", [True, False])
+def test_model_sync_accounts_for_the_actual_tar_payload(monkeypatch, tmp_path, capsys, old_node):
+    import hashlib
+    import sys
+    import tarfile
+
+    hub = tmp_path / "hub"
+    folder = hub / "models--org--model"
+    blobs = folder / "blobs"
+    blobs.mkdir(parents=True)
+    snapshot = folder / "snapshots" / "rev"
+    snapshot.mkdir(parents=True)
+    key = hashlib.sha256(b"weights").hexdigest()
+    (blobs / key).write_bytes(b"weights")
+    (snapshot / "weights").symlink_to("../../blobs/" + key)
+    (snapshot / "head").write_bytes(b"head")
+    (snapshot / "missing").write_bytes(b"more")
+    (snapshot / "ignored.incomplete").write_bytes(b"x")
+    requests = []
+    archive = tmp_path / "received.tar"
+
+    def probe(cls, record, request):
+        requests.append(request)
+        held = {key: 7, hashlib.sha256(b"head").hexdigest(): 4}
+        return subprocess.CompletedProcess([], 2 if old_node else 0, json.dumps({"have": held}), "")
+
+    def transfer(cls, record, request):
+        requests.append(request)
+        return [
+            sys.executable,
+            "-c",
+            "import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())",
+            str(archive),
+        ]
+
+    monkeypatch.setattr(NodePairing, "find", classmethod(lambda cls, name: PAIRED))
+    monkeypatch.setattr(NodePairing, "run", classmethod(probe))
+    monkeypatch.setattr(NodePairing, "ssh_command", classmethod(transfer))
+    monkeypatch.setattr(NodeModelSync, "hub", classmethod(lambda cls: hub))
+    monkeypatch.setattr(NodeModelSync, "repos", classmethod(lambda cls, key: ["org/model"]))
+    monkeypatch.setattr(NodeModelSync, "members", classmethod(lambda cls, hub, repo: [folder]))
+    model = a_matrix_key()
+    assert NodeModelSync.sync("house-2", model) == 0
+    size = 15 if old_node else 4
+    assert requests == [f"model-have {model}", f"model-receive {model} {size}"]
+    with tarfile.open(archive) as stream:
+        assert sum(entry.size for entry in stream if entry.isfile()) == size
+        assert stream.getmember("models--org--model/snapshots/rev/weights").issym()
+        head = stream.getmember("models--org--model/snapshots/rev/head")
+        assert head.isfile() == old_node
+        if not old_node:
+            assert head.linkname == "../../blobs/" + hashlib.sha256(b"head").hexdigest()
+            assert "resuming: 2 of 3 files" in capsys.readouterr().out
