@@ -5,8 +5,12 @@
 
 use std::path::Path;
 
-/// Well-known service accounts log on as such; any other account through S4U (no stored password).
-fn logon_type(account: &str) -> &'static str {
+/// The principal's `LogonType`: none for a service identity (SYSTEM, LocalService, NetworkService
+/// and the per-service `NT SERVICE\<name>` accounts the engine runs as, I2), whose principal is
+/// the account alone, as Task Scheduler writes it for SYSTEM; `S4U` (no stored password) for any
+/// other account. The schema's `logonType` has no value for a service account (S4U, Password,
+/// InteractiveToken only).
+fn logon_type(account: &str) -> Option<&'static str> {
     let a = account.to_ascii_uppercase();
     let service = [
         "S-1-5-18",
@@ -16,8 +20,10 @@ fn logon_type(account: &str) -> &'static str {
         "NT AUTHORITY\\SYSTEM",
         "NT AUTHORITY\\LOCALSERVICE",
         "NT AUTHORITY\\NETWORKSERVICE",
+        "NT AUTHORITY\\LOCAL SERVICE",
+        "NT AUTHORITY\\NETWORK SERVICE",
     ];
-    if service.contains(&a.as_str()) || a.starts_with("NT SERVICE\\") { "ServiceAccount" } else { "S4U" }
+    if service.contains(&a.as_str()) || a.starts_with("NT SERVICE\\") { None } else { Some("S4U") }
 }
 
 fn xml_escape(text: &str) -> String {
@@ -59,7 +65,7 @@ pub fn xml(name: &str, program: &Path, account: &str) -> Option<String> {
 <Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
   <RegistrationInfo><Description>Ragon forge: {desc}</Description><URI>\\Ragon\\forge-{name}</URI></RegistrationInfo>\n\
   <Triggers>{trigger}</Triggers>\n\
-  <Principals><Principal id=\"Author\"><UserId>{user}</UserId><LogonType>{logon}</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n\
+  <Principals><Principal id=\"Author\"><UserId>{user}</UserId>{logon}<RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n\
   <Settings>\n\
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n\
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n\
@@ -74,7 +80,7 @@ pub fn xml(name: &str, program: &Path, account: &str) -> Option<String> {
 </Task>\n",
         desc = if name == "backup" { "nightly backup" } else { "monthly restore check" },
         user = xml_escape(account),
-        logon = logon_type(account),
+        logon = logon_type(account).map(|t| format!("<LogonType>{t}</LogonType>")).unwrap_or_default(),
         program = xml_escape(&program.to_string_lossy()),
     ))
 }
@@ -83,20 +89,82 @@ pub fn xml(name: &str, program: &Path, account: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    const LOGON_TYPES: [&str; 3] = ["S4U", "Password", "InteractiveToken"];
+    const PRINCIPAL: [&str; 7] =
+        ["UserId", "LogonType", "GroupId", "DisplayName", "RunLevel", "ProcessTokenSidType", "RequiredPrivileges"];
+    const SETTINGS: [&str; 8] = [
+        "MultipleInstancesPolicy",
+        "DisallowStartIfOnBatteries",
+        "StopIfGoingOnBatteries",
+        "StartWhenAvailable",
+        "RunOnlyIfNetworkAvailable",
+        "WakeToRun",
+        "ExecutionTimeLimit",
+        "Enabled",
+    ];
+
+    /// Checks a task against the Task Scheduler schema's rules that this XML exercises: well
+    /// formed, in the task namespace, one principal whose children come in the schema's order with
+    /// a `LogonType` from its enumeration, known settings, one Exec action. Returns the principal's
+    /// children.
+    fn validate(xml: &str) -> Vec<(String, String)> {
+        let doc = roxmltree::Document::parse(xml).expect("well-formed XML");
+        let ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+        let task = doc.root_element();
+        assert_eq!((task.tag_name().namespace(), task.tag_name().name()), (Some(ns), "Task"));
+        let child = |n: roxmltree::Node<'_, '_>, name: &str| n.children().filter(|c| c.has_tag_name(name)).count();
+        for name in ["RegistrationInfo", "Triggers", "Principals", "Settings", "Actions"] {
+            assert_eq!(child(task, name), 1, "{name}");
+        }
+        let principals = task.children().find(|c| c.has_tag_name("Principals")).unwrap();
+        assert_eq!(child(principals, "Principal"), 1);
+        let principal = principals.children().find(|c| c.has_tag_name("Principal")).unwrap();
+        let parts: Vec<(String, String)> = principal
+            .children()
+            .filter(|c| c.is_element())
+            .map(|c| (c.tag_name().name().to_string(), c.text().unwrap_or_default().to_string()))
+            .collect();
+        let order: Vec<usize> =
+            parts.iter().map(|(n, _)| PRINCIPAL.iter().position(|p| p == n).expect("a principal element")).collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "principal order {parts:?}");
+        for (name, value) in &parts {
+            if name == "LogonType" {
+                assert!(LOGON_TYPES.contains(&value.as_str()), "LogonType {value} is not in the schema");
+            }
+            if name == "RunLevel" {
+                assert!(["LeastPrivilege", "HighestAvailable"].contains(&value.as_str()));
+            }
+        }
+        let settings = task.children().find(|c| c.has_tag_name("Settings")).unwrap();
+        for s in settings.children().filter(|c| c.is_element()) {
+            assert!(SETTINGS.contains(&s.tag_name().name()), "setting {}", s.tag_name().name());
+        }
+        let actions = task.children().find(|c| c.has_tag_name("Actions")).unwrap();
+        assert_eq!(child(actions, "Exec"), 1);
+        parts
+    }
+
     #[test]
-    fn the_nightly_backup_runs_with_nobody_signed_in_under_the_engines_account() {
+    fn the_nightly_backup_runs_under_the_engines_service_identity() {
         let x = xml("backup", Path::new(r"C:\Program Files\Ragon\ragon-forge.exe"), "NT SERVICE\\ragon-node").unwrap();
-        assert!(x.contains("<LogonType>ServiceAccount</LogonType>"));
+        let principal = validate(&x);
+        assert_eq!(principal[0], ("UserId".to_string(), "NT SERVICE\\ragon-node".to_string()));
+        assert!(principal.iter().all(|(n, _)| n != "LogonType"), "a service identity has no LogonType");
         assert!(x.contains("<StartBoundary>2026-01-01T06:30:00</StartBoundary>"));
         assert!(x.contains("<Arguments>backup</Arguments>"));
         assert!(x.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"));
         assert!(x.contains(r"<Command>C:\Program Files\Ragon\ragon-forge.exe</Command>"));
+        for system in ["S-1-5-18", "NT AUTHORITY\\SYSTEM", "nt authority\\local service"] {
+            assert!(validate(&xml("check", Path::new("r.exe"), system).unwrap()).iter().all(|(n, _)| n != "LogonType"));
+        }
     }
 
     #[test]
     fn an_ordinary_account_logs_on_without_a_stored_password() {
         let x = xml("check", Path::new("r.exe"), "box\\ragon<x>").unwrap();
-        assert!(x.contains("<LogonType>S4U</LogonType>") && x.contains("ragon&lt;x&gt;"));
+        let principal = validate(&x);
+        assert!(principal.contains(&("LogonType".to_string(), "S4U".to_string())));
+        assert!(x.contains("ragon&lt;x&gt;"));
         assert!(x.contains("<Arguments>restore --check</Arguments>"));
         assert!(xml("tick", Path::new("r.exe"), "a").is_none());
     }

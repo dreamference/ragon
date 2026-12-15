@@ -23,7 +23,7 @@ use std::time::Duration;
 use ragon_forge_native::app_ini::Ports;
 use ragon_forge_native::backup;
 use ragon_forge_native::forgejo::{Forgejo, ensure_accounts};
-use ragon_forge_native::role::Advertised;
+use ragon_forge_native::role::{self, Advertised};
 use ragon_forge_native::serve::{self, REFUSED, Serve};
 use ragon_forge_native::settings::{HTTP_PORT, Paths, SSH_PORT};
 use ragon_forge_native::tasks;
@@ -60,16 +60,7 @@ fn git(install: &Path) -> PathBuf {
 fn found(args: &[String]) -> Result<Option<Vec<Advertised>>, String> {
     let Some(file) = flag(args, "--found") else { return Ok(None) };
     let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {file}: {e}"))?;
-    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
-    let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
-    Ok(Some(
-        value
-            .as_array()
-            .map(|a| {
-                a.iter().map(|v| Advertised { node: s(v, "node"), name: s(v, "name"), role: s(v, "role") }).collect()
-            })
-            .unwrap_or_default(),
-    ))
+    role::parse_found(&text).map(Some).map_err(|e| format!("{file}: {e}"))
 }
 
 fn newest_set(paths: &Paths) -> Option<PathBuf> {
