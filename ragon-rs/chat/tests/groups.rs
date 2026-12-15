@@ -250,13 +250,33 @@ async fn a_group_turn_asks_nobody_and_declines_what_the_agent_requests() {
 }
 
 #[tokio::test]
+async fn a_group_turn_answers_an_automation_tool_call_in_the_tool_shape() {
+    // The landed tool-reply schema is { success, contentItems }; a command-style decision would not
+    // satisfy the agent's dynamic-tool call.
+    let mut rig = rig("approval", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "schedule a daily report").await;
+    rig.hub
+        .on_event(json!({ "id": 6, "method": "item/tool/call", "params": { "threadId": "th1", "tool": "automation_update", "arguments": { "mode": "create" } } }))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let responses = rig.responses.lock().unwrap().clone();
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].0, json!(6));
+    assert_eq!(responses[0].1["success"], json!(false));
+    assert!(responses[0].1.get("decision").is_none());
+    assert_eq!(responses[0].1["contentItems"][0]["type"], json!("inputText"));
+    assert!(!rig.shown().iter().any(|out| matches!(out, Outbound::Approval { .. })));
+}
+
+#[tokio::test]
 async fn the_one_to_one_chat_is_unchanged_with_groups_allowed() {
     // 0.9.10: a bound owner's chat starts a thread with the chat prompt and turns with exactly the
     // text. Allowed groups, even on the same messenger, change nothing there.
     let mut rig = rig("dm", false);
     rig.allow(&["42"]);
     rig.hub.on_inbound(Inbound::Text { chat: "telegram:7".into(), text: "What is the weather?".into() }).await;
-    assert_eq!(rig.params("thread/start"), vec![json!({ "prompt": "chat" })]);
+    assert_eq!(rig.params("thread/start"), vec![json!({ "prompt": "chat", "windowTools": ["automation_update"] })]);
     assert_eq!(rig.params("thread/name/set"), vec![json!({ "threadId": "th1", "name": "What is the weather?" })]);
     assert_eq!(rig.params("turn/start"), vec![json!({ "threadId": "th1", "input": [{ "type": "text", "text": "What is the weather?", "text_elements": [] }] })]);
     assert_eq!(rig.hub.turn_role("th1"), None);
