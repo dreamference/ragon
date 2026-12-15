@@ -12,7 +12,8 @@ pub(super) fn decode_entities(input: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let after = &rest[amp + 1..];
-        if let Some(semi) = after.find(';') {
+        let scan_len = after.len().min(16);
+        if let Some(semi) = after.as_bytes()[..scan_len].iter().position(|&b| b == b';') {
             let entity = &after[..semi];
             if let Some(decoded) = resolve_entity(entity) {
                 out.push(decoded);
@@ -251,4 +252,17 @@ pub(super) fn attr_value(attrs: &str, target_attr: &str) -> Option<String> {
         rest = val_rest[close + quote.len_utf8()..].trim_start();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescapes_entities_across_multibyte_utf8_boundaries() {
+        // Place multibyte UTF-8 characters (`€` = 3 bytes, `漢` = 3 bytes) straddling byte 16 after `&`.
+        let raw = "Cost & €€€€€€; &amp; &#x03B1; &#946; &unknown€€€€€;";
+        let decoded = decode_entities(raw);
+        assert_eq!(decoded, "Cost & €€€€€€; & α β &unknown€€€€€;");
+    }
 }
