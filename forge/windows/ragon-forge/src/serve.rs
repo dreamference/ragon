@@ -14,8 +14,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::anonymity;
 use crate::app_ini::{self, Ports};
-use crate::forgejo::{Forgejo, ensure_accounts};
+use crate::forgejo::{Forgejo, ensure_accounts, read_secret};
 use crate::role::{self, Advertised};
 use crate::settings::{self, Paths};
 
@@ -60,20 +61,57 @@ pub fn web_command(forgejo: &Forgejo) -> Command {
     cmd
 }
 
-/// True when `GET /api/healthz` on the forge's HTTP port answers 200 with `"status": "pass"`.
-pub fn healthy(port: u16, timeout: Duration) -> bool {
+/// One `GET` on the forge's loopback port: the status code and the body.
+pub fn get(port: u16, path: &str, token: Option<&str>, timeout: Duration) -> Option<(u16, String)> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else { return false };
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
-    let request = format!("GET /api/healthz HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(request.as_bytes()).is_err() {
-        return false;
-    }
+    let auth = token.map(|t| format!("Authorization: token {t}\r\n")).unwrap_or_default();
+    let request = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{auth}Connection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
     let mut answer = Vec::new();
-    let _ = stream.take(64 * 1024).read_to_end(&mut answer);
-    health_passes(&String::from_utf8_lossy(&answer))
+    let _ = stream.take(64 * 1024 * 1024).read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    let (head, body) = answer.split_once("\r\n\r\n")?;
+    let status = head.lines().next()?.split_whitespace().nth(1)?.parse().ok()?;
+    Some((status, body.to_string()))
 }
+
+/// True when `GET /api/healthz` on the forge's HTTP port answers 200 with `"status": "pass"`.
+pub fn healthy(port: u16, timeout: Duration) -> bool {
+    get(port, "/api/healthz", None, timeout)
+        .is_some_and(|(status, body)| health_passes(&format!("HTTP/1.1 {status} -\r\n\r\n{body}")))
+}
+
+/// Every repository on the forge, private ones included (forge-admin's token), or None.
+pub fn repositories(port: u16, token: &str) -> Option<Vec<serde_json::Value>> {
+    let mut found = Vec::new();
+    for page in 1..=1000 {
+        let path = format!("/api/v1/repos/search?limit=50&page={page}");
+        let (status, body) = get(port, &path, Some(token), Duration::from_secs(10))?;
+        if status != 200 {
+            return None;
+        }
+        let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+        let data = value.get("data")?.as_array()?.clone();
+        if data.is_empty() {
+            break;
+        }
+        found.extend(data);
+    }
+    Some(found)
+}
+
+/// The anonymity hook into every repository (as `ragon-admin forge` does at start and on its tick).
+pub fn install_hooks(paths: &Paths, port: u16) -> Result<usize, String> {
+    let token = read_secret(paths, "admin-token").ok_or("no forge-admin token yet")?;
+    let repos = repositories(port, &token).ok_or("the forge did not list its repositories")?;
+    anonymity::install_all(paths, &repos).map_err(|e| e.to_string())
+}
+
+/// How often the hooks are written again, so new repositories get theirs (Linux: the tick).
+pub const HOOK_INTERVAL: Duration = Duration::from_secs(600);
 
 /// The health answer's rule: status 200 and a JSON body whose `status` is `pass`.
 pub fn health_passes(answer: &str) -> bool {
@@ -89,18 +127,24 @@ pub fn health_passes(answer: &str) -> bool {
 /// Waits for the health check, then makes the accounts (idempotent: done once per data folder).
 fn accounts_when_ready(forgejo: &Forgejo, port: u16, within: Duration) {
     let start = Instant::now();
-    while start.elapsed() < within {
-        if healthy(port, Duration::from_secs(2)) {
-            match ensure_accounts(forgejo) {
-                Ok(Some(_)) => eprintln!("forge: accounts made; the owner's password is in the forge's secrets folder"),
-                Ok(None) => {}
-                Err(why) => eprintln!("forge: accounts: {why}"),
-            }
+    while !healthy(port, Duration::from_secs(2)) {
+        if start.elapsed() >= within {
+            eprintln!("forge: no healthy answer within {} s; the accounts wait for the next start", within.as_secs());
             return;
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    eprintln!("forge: no healthy answer within {} s; the accounts wait for the next start", within.as_secs());
+    match ensure_accounts(forgejo) {
+        Ok(Some(_)) => eprintln!("forge: accounts made; the owner's password is in the forge's secrets folder"),
+        Ok(None) => {}
+        Err(why) => eprintln!("forge: accounts: {why}"),
+    }
+    loop {
+        if let Err(why) = install_hooks(&forgejo.paths, port) {
+            eprintln!("forge: anonymity hooks: {why}");
+        }
+        std::thread::sleep(HOOK_INTERVAL);
+    }
 }
 
 /// Forgejo's pid while it runs, for the stop handler.

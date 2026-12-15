@@ -46,6 +46,10 @@ backup restores across platforms both ways). Written to serve macOS and Linux la
   (`NATIVE_KEYS`, `NATIVE_ADDED`), checked by `tests/app_ini_parity.rs` against the recorded Linux
   renders, which `tests/test_forge_native.py` keeps equal to Python's.
 - `setup` (`serve` runs it once healthy): `forge-admin` with its token, then `owner`, as on Linux.
+- `hooks` (and `serve` once healthy, then every 10 minutes): the anonymity check, as on Linux:
+  the pattern files from the denylist secret and `pre-receive.d/ragon-anonymity` in every repository
+  (private and never-mirrored ones get the freeze check only). The hook is Python's render but for
+  its folder (`tests/fixtures/hook-*.sh`, kept equal by `tests/test_forge_native.py`).
 - `backup`, `restore --check [SET]`, `restore SET`: the Linux set format (`dump.tar.gz`,
   `forgejo.db` snapshot through SQLite's backup API, `manifest.json`, `secrets.json`, `bundles/`).
   A restore keeps the dump's `app.ini` only for its sealing secrets, re-renders it for this node and

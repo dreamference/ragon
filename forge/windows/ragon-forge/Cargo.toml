@@ -23,6 +23,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22"
+fancy-regex = "0.14"
 flate2 = "1"
 getrandom = "0.3"
 # SQLite's backup API for the database snapshot in a set (the Linux nodes use Python's sqlite3).

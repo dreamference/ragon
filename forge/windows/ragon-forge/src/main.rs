@@ -5,6 +5,7 @@
 //!                                               the sidecar: prepare, run Forgejo, accounts once
 //!   ragon-forge prepare [same flags]            the steps before Forgejo starts, alone
 //!   ragon-forge setup                           the accounts (Forgejo running)
+//!   ragon-forge hooks [--http P]                the anonymity hook into every repository
 //!   ragon-forge backup [--node-id N]            take a set (the nightly task)
 //!   ragon-forge restore --check [SET]           check the newest (or the named) set restores
 //!   ragon-forge restore SET [--host H]          replace the data with a set (forge stopped)
@@ -109,6 +110,11 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("forge accounts ready");
             Ok(())
         }
+        Some("hooks") => {
+            let count = serve::install_hooks(&paths, port(args, "--http", HTTP_PORT)?)?;
+            println!("anonymity hook in {count} repositories");
+            Ok(())
+        }
         Some("backup") => {
             let set = backup::take(&forgejo, &git(&install), &node_id(args))?;
             println!("forge backup: {}", set.display());
@@ -141,7 +147,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => {
-            Err("usage: ragon-forge serve|prepare|setup|backup|restore [--check] [SET]|task-xml NAME --account A"
+            Err("usage: ragon-forge serve|prepare|setup|hooks|backup|restore [--check] [SET]|task-xml NAME --account A"
                 .into())
         }
     }
