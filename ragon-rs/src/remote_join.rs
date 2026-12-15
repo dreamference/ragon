@@ -59,6 +59,7 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
 ];
 
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
+       ragon node remote watch --listen <loopback-address:port>\n\
        ragon node remote join --bundle-file <file>\n\
     On the node, on the same LAN: ragon-admin remote code\n\
        ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store; Windows and macOS: in your own store)
@@ -825,6 +826,7 @@ fn run_steps(purpose: &str, steps: &[Vec<String>]) -> Result<(), String> {
 /// What `ragon node remote …` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    Watch(std::net::SocketAddr),
     Join { code: String, node: Option<String> },
     BundleFile(PathBuf),
     TrustCa { remove: bool },
@@ -839,6 +841,13 @@ impl Request {
         let mut node = None;
         let mut rest = args.iter();
         match rest.next().map(String::as_str) {
+            Some("watch") => {
+                return match rest.as_slice() {
+                    [flag, address] if flag == "--listen" => address.parse::<std::net::SocketAddr>().ok()
+                        .filter(|addr| addr.ip().is_loopback()).map(Request::Watch).unwrap_or(Request::Usage),
+                    _ => Request::Usage,
+                };
+            }
             Some("join") => {
                 if let [flag, file] = rest.as_slice() {
                     if flag == "--bundle-file" && !file.is_empty() { return Request::BundleFile(PathBuf::from(file)); }
@@ -909,6 +918,20 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
 pub async fn run_cli(args: &[String]) -> i32 {
     let request = Request::from_args(args);
     match &request {
+        Request::Watch(listen) => {
+            use ragon_remote_node::watch;
+            let listen = *listen;
+            let result = tokio::task::spawn_blocking(move || {
+                let programs = std::env::var_os("ProgramFiles").map(PathBuf::from);
+                let client = watch::client_path(cfg!(windows), programs.as_deref(), installed_client().map(PathBuf::from));
+                watch::serve(listen, move || watch::ask_client(&client))
+            }).await;
+            return match result {
+                Ok(Ok(())) => 0,
+                Ok(Err(reason)) => { eprintln!("{reason}"); 1 }
+                Err(_) => { eprintln!("Remote access watcher stopped unexpectedly."); 1 }
+            };
+        }
         Request::Join { .. } | Request::BundleFile(_) => (),
         Request::AttachCheck { address } => {
             return match attach_check(address).await {

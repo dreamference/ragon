@@ -5,11 +5,33 @@ use std::time::{Duration, Instant};
 
 use super::Bundle;
 
-/// Both operations use the node's local control plane. A failed or malformed inventory is
-/// an error, never an empty inventory. Only a definitely absent peer may be enrolled again.
-pub trait Management {
-    fn one_use_key(&mut self, name: &str) -> Result<String, String>;
-    fn peer_names(&mut self) -> Result<Vec<(String, String)>, String>;
+struct LocalInventory<'a, T> {
+    transport: &'a mut T,
+    token: &'a str,
+}
+
+impl<T: ragon_remote_node::management::Transport> LocalInventory<'_, T> {
+    fn one_use_key(&mut self, name: &str) -> Result<String, String> {
+        use ragon_remote_node::management::{SETUP_KEY_MINUTES, setup_key};
+        setup_key(self.transport, self.token, name, SETUP_KEY_MINUTES, false)
+            .map_err(|_| "Could not mint the node's one-time setup key.".into())
+    }
+
+    fn peer_names(&mut self) -> Result<Vec<(String, String)>, String> {
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            name: String,
+            dns_label: String,
+        }
+        // The display inventory skips malformed rows. An ownership decision must see a
+        // complete inventory; dropping one row could turn an uncertain answer into absence.
+        let (status, json) = self.transport.request("GET", "/api/peers", None, Some(self.token));
+        if status != 200 {
+            return Err("Management did not answer the peer inventory.".into());
+        }
+        let entries: Vec<Entry> = serde_json::from_str(&json).map_err(|_| "Incomplete management peer inventory.")?;
+        Ok(entries.into_iter().map(|p| (p.name, p.dns_label)).collect())
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,7 +72,11 @@ fn assignment(peers: &[(String, String)], wanted: &str) -> Assignment {
     found.map_or(Assignment::Absent, Assignment::Named)
 }
 
-fn poll(management: &mut impl Management, name: &str, wait: Duration) -> Assignment {
+fn poll(
+    management: &mut LocalInventory<'_, impl ragon_remote_node::management::Transport>,
+    name: &str,
+    wait: Duration,
+) -> Assignment {
     let deadline = Instant::now() + wait;
     loop {
         let answer = management.peer_names().map(|p| assignment(&p, name));
@@ -76,7 +102,8 @@ pub enum Confirmation {
 /// node ID and intended overlay name (the retained name on a repeat setup). The control
 /// plane mints the one-time key only if the peer needs to join. Existing keys are preserved.
 pub fn ensure(
-    management: &mut impl Management,
+    transport: &mut impl ragon_remote_node::management::Transport,
+    token: &str,
     state: &Path,
     bundle: &Bundle,
     previously_enrolled: bool,
@@ -85,7 +112,7 @@ pub fn ensure(
 ) -> Result<Confirmation, String> {
     let runtime = tokio::runtime::Handle::current();
     ensure_with(
-        management,
+        &mut LocalInventory { transport, token },
         bundle,
         previously_enrolled,
         check_pending,
@@ -95,7 +122,7 @@ pub fn ensure(
 }
 
 fn ensure_with(
-    management: &mut impl Management,
+    management: &mut LocalInventory<'_, impl ragon_remote_node::management::Transport>,
     bundle: &Bundle,
     previously_enrolled: bool,
     check_pending: bool,
@@ -155,15 +182,23 @@ mod tests {
     fn primary_spends_one_local_key_then_retains_the_confirmed_peer_on_rerun() {
         struct Inventory {
             keys: u8,
-            reads: VecDeque<Vec<(String, String)>>,
+            reads: VecDeque<String>,
         }
-        impl Management for Inventory {
-            fn one_use_key(&mut self, _: &str) -> Result<String, String> {
-                self.keys += 1;
-                Ok("fixture-key".into())
-            }
-            fn peer_names(&mut self) -> Result<Vec<(String, String)>, String> {
-                self.reads.pop_front().ok_or("unavailable".into())
+        impl ragon_remote_node::management::Transport for Inventory {
+            fn request(&mut self, method: &str, path: &str, body: Option<&str>, token: Option<&str>) -> (u16, String) {
+                assert_eq!(token, Some("fixture"));
+                match (method, path) {
+                    ("POST", "/api/setup-keys") => {
+                        let body: serde_json::Value = serde_json::from_str(body.unwrap()).unwrap();
+                        assert_eq!(body["type"], "one-off");
+                        assert_eq!(body["usage_limit"], 1);
+                        assert_eq!(body["expires_in"], 600);
+                        self.keys += 1;
+                        (200, serde_json::json!({"key":"fixture-key"}).to_string())
+                    }
+                    ("GET", "/api/peers") => (200, self.reads.pop_front().unwrap()),
+                    _ => panic!("unexpected management request"),
+                }
             }
         }
         let id = "46ee56d8-a3cf-4455-9cb4-e8cdccf57d6a";
@@ -176,10 +211,14 @@ mod tests {
             overlay_domain: domain.into(),
             ..Default::default()
         };
-        let row = vec![(name, label.clone())];
-        let mut inventory = Inventory {
+        let row = serde_json::json!([{"name":name, "dns_label":label}]).to_string();
+        let mut transport = Inventory {
             keys: 0,
-            reads: VecDeque::from([row.clone(), row]),
+            reads: VecDeque::from([row.clone(), row, "[{}]".into()]),
+        };
+        let mut inventory = LocalInventory {
+            transport: &mut transport,
+            token: "fixture",
         };
         let confirm = ensure_with(&mut inventory, &bundle, false, false, Duration::ZERO, |joined| {
             assert_eq!(joined.setup_key, "fixture-key");
@@ -198,6 +237,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(unknown, Confirmation::Unavailable);
-        assert_eq!(inventory.keys, 1);
+        assert_eq!(transport.keys, 1);
     }
 }
