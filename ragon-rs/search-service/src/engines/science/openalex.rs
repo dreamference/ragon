@@ -1,8 +1,8 @@
 //! OpenAlex Works API adapter (`https://docs.openalex.org/api-entities/works/search-works`).
 
 use super::{
-    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, clean_doi, collapse_whitespace, page_offset,
-    send_checked, since_date_utc, valid_http_url,
+    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, classify_api_error_message, clean_doi,
+    collapse_whitespace, page_offset, send_checked, since_date_utc, valid_http_url,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
@@ -78,8 +78,9 @@ pub(super) fn build_request(
 
 #[derive(Deserialize)]
 struct OpenAlexResponse {
-    #[serde(default)]
-    results: Vec<OpenAlexWork>,
+    error: Option<String>,
+    message: Option<String>,
+    results: Option<Vec<OpenAlexWork>>,
 }
 
 #[derive(Deserialize)]
@@ -121,8 +122,21 @@ pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError
     let parsed: OpenAlexResponse = serde_json::from_slice(bytes)
         .map_err(|_| EngineError::Parse("invalid OpenAlex JSON".into()))?;
 
+    if parsed.error.is_some() || (parsed.results.is_none() && parsed.message.is_some()) {
+        let detail = match (parsed.error, parsed.message) {
+            (Some(e), Some(m)) => format!("{e}: {m}"),
+            (Some(e), None) => e,
+            (None, Some(m)) => m,
+            (None, None) => "OpenAlex API error".into(),
+        };
+        return Err(classify_api_error_message(&detail));
+    }
+    let Some(works) = parsed.results else {
+        return Err(EngineError::Parse("missing OpenAlex results array".into()));
+    };
+
     let mut out = Vec::new();
-    for work in parsed.results {
+    for work in works {
         let doi = work.doi.as_deref().and_then(clean_doi);
         let landing = work
             .primary_location
@@ -130,7 +144,10 @@ pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError
             .and_then(|loc| loc.landing_page_url.as_deref())
             .and_then(valid_http_url);
         let url = landing
-            .or_else(|| doi.as_deref().map(|d| format!("https://doi.org/{d}")))
+            .or_else(|| {
+                doi.as_deref()
+                    .and_then(|d| valid_http_url(&format!("https://doi.org/{d}")))
+            })
             .or_else(|| work.id.as_deref().and_then(valid_http_url));
         let Some(url) = url else {
             continue;
@@ -285,5 +302,20 @@ mod tests {
                 .get("filter")
                 .is_some_and(|f| f.starts_with("from_publication_date:"))
         );
+    }
+
+    #[test]
+    fn classifies_openalex_http_200_error_envelopes() {
+        let refused = br#"{"error":"Rate limit exceeded","message":"Too many requests per day"}"#;
+        assert_eq!(
+            parse_response(refused),
+            Err(EngineError::Refused { retry_after: None })
+        );
+
+        let bad_query = br#"{"error":"Invalid query parameters","message":"Unknown filter field"}"#;
+        assert!(matches!(
+            parse_response(bad_query),
+            Err(EngineError::Parse(msg)) if msg.contains("Unknown filter field")
+        ));
     }
 }
