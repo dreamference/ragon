@@ -103,6 +103,7 @@ pub fn make(plan: &Plan, airgapped: &Arc<AtomicBool>) -> Made {
     match ChildEngine::new(plan.program.clone(), plan.args.clone(), None) {
         Ok(mut child) => {
             child.capture = true;
+            child.reap_tree = true;
             (Box::new(SidecarProcess { child, base_env: base_env(plan), airgapped: airgapped.clone(), log }), probe)
         }
         Err(e) => (Box::new(Unstartable(format!("cannot prepare {}: {e}", plan.id))), probe),
@@ -343,6 +344,104 @@ mod win {
         }
     }
 
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// A SID as `S-1-...`.
+    unsafe fn sid_string(sid: windows_sys::Win32::Foundation::PSID) -> Option<String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: a valid SID in; the string out is freed with LocalFree.
+        unsafe {
+            if ConvertSidToStringSidW(sid, &mut text) == 0 || text.is_null() {
+                return None;
+            }
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            Some(out)
+        }
+    }
+
+    /// The SID of an account name (`NT SERVICE\ragon-node`).
+    pub fn account_sid(account: &str) -> Result<String, String> {
+        use windows_sys::Win32::Security::{LookupAccountNameW, SID_NAME_USE};
+        let name = wide(account);
+        let mut sid = vec![0u8; 256];
+        let mut sid_len = sid.len() as u32;
+        let mut domain = vec![0u16; 256];
+        let mut domain_len = domain.len() as u32;
+        let mut kind: SID_NAME_USE = 0;
+        // SAFETY: sized buffers with their sizes.
+        unsafe {
+            if LookupAccountNameW(std::ptr::null(), name.as_ptr(), sid.as_mut_ptr().cast(), &mut sid_len, domain.as_mut_ptr(), &mut domain_len, &mut kind) == 0 {
+                return Err(format!("{account}: {}", std::io::Error::last_os_error()));
+            }
+            sid_string(sid.as_mut_ptr().cast()).ok_or_else(|| format!("{account}: its SID cannot be read"))
+        }
+    }
+
+    /// A folder's DACL: whether it is protected from inheritance, and each entry's
+    /// `(ace_type, SID string)`.
+    pub fn dacl(path: &std::path::Path) -> Result<(bool, Vec<(u8, String)>), String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+        use windows_sys::Win32::Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION, GetAce,
+            GetAclInformation, GetSecurityDescriptorControl, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+        };
+        let name = wide(&path.display().to_string());
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: out-pointers filled by the call; the descriptor is freed with LocalFree; ACEs are
+        // read inside the ACL the descriptor holds, by their headers' types.
+        unsafe {
+            let code = GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut acl,
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            if code != 0 {
+                return Err(format!("{}: {}", path.display(), std::io::Error::from_raw_os_error(code as i32)));
+            }
+            let mut control: u16 = 0;
+            let mut revision: u32 = 0;
+            let protected = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
+            let mut aces = Vec::new();
+            let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+            if !acl.is_null()
+                && GetAclInformation(acl, (&mut info as *mut ACL_SIZE_INFORMATION).cast(), std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) != 0
+            {
+                for i in 0..info.AceCount {
+                    let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                    if GetAce(acl, i, &mut ace) == 0 {
+                        continue;
+                    }
+                    let header = &*(ace as *const ACE_HEADER);
+                    // Allowed (0) and denied (1) entries share the layout: the SID starts at SidStart.
+                    let sid = if header.AceType <= 1 {
+                        sid_string((&(*(ace as *const ACCESS_ALLOWED_ACE)).SidStart as *const u32).cast_mut().cast())
+                    } else {
+                        None
+                    };
+                    aces.push((header.AceType, sid.unwrap_or_default()));
+                }
+            }
+            LocalFree(sd.cast());
+            if acl.is_null() {
+                return Err(format!("{}: no DACL (everyone admitted)", path.display()));
+            }
+            Ok((protected, aces))
+        }
+    }
+
     /// Every process's `(pid, parent pid)` from a process snapshot.
     pub fn parents() -> Vec<(u32, u32)> {
         let mut out = Vec::new();
@@ -506,6 +605,26 @@ pub fn private_dir_args(dir: &Path, account: &str) -> Vec<String> {
     ]
 }
 
+/// SYSTEM and the Administrators group, the two besides the service that a private folder admits.
+pub const SID_SYSTEM: &str = "S-1-5-18";
+pub const SID_ADMINISTRATORS: &str = "S-1-5-32-544";
+
+/// Whether a folder's DACL is private to the service: protected from inheritance (nothing from
+/// `ProgramData`, whose Users may read), every allowing entry (`ace_type` 0) for SYSTEM,
+/// Administrators or `service_sid`, and one for the service. `aces` are `(ace_type, SID string)`.
+pub fn dacl_is_private(protected: bool, aces: &[(u8, String)], service_sid: &str) -> Result<(), String> {
+    if !protected {
+        return Err("it still inherits from its parent".into());
+    }
+    if let Some((_, sid)) = aces.iter().find(|(t, sid)| *t == 0 && ![SID_SYSTEM, SID_ADMINISTRATORS, service_sid].contains(&sid.as_str())) {
+        return Err(format!("it also admits {sid}"));
+    }
+    if !aces.iter().any(|(t, sid)| *t == 0 && sid == service_sid) {
+        return Err(format!("the service ({service_sid}) is not admitted"));
+    }
+    Ok(())
+}
+
 /// Makes each installed sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to
 /// the service's account, SYSTEM and Administrators (a bridge keeps its keys there); switched-off
 /// ones too, so one switched on later finds its folder ready. Run by the elevated install; returns
@@ -523,6 +642,13 @@ pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Res
                 .map_err(|e| format!("icacls: {e}"))?;
             if !out.status.success() {
                 return Err(format!("icacls {}: {}", dir.display(), String::from_utf8_lossy(&out.stdout).trim()));
+            }
+            // Read back what the folder now has (an existing folder too), not what was asked.
+            #[cfg(windows)]
+            {
+                let service = win::account_sid(account)?;
+                let (protected, aces) = win::dacl(&dir)?;
+                dacl_is_private(protected, &aces, &service).map_err(|why| format!("{}: not private: {why}", dir.display()))?;
             }
         }
         made.push(dir);
@@ -600,20 +726,34 @@ pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String,
         .with_detail(Arc::new(status_detail))
 }
 
-/// The longest detail a status line carries.
+/// The longest detail a status line carries, its `...` included.
 pub const DETAIL_MAX: usize = 120;
+/// The whole of one `GET /status`, connect to last byte, by the wall clock.
+pub const DETAIL_DEADLINE: Duration = Duration::from_secs(1);
+/// The most of a `/status` answer that is read.
+const DETAIL_READ_MAX: usize = 16 * 1024;
 
 /// A healthy http sidecar's own detail: its optional `GET /status` on the health port answering
-/// `{"detail": "..."}` (interface page I2). None for anything else, quickly (one second at most).
+/// `{"detail": "..."}` (interface page I2). None for anything else, and never later than
+/// [`DETAIL_DEADLINE`] after the call, however slowly the sidecar answers.
 pub fn status_detail(plan: &Plan) -> Option<String> {
     let (Health::Http { .. }, Some(port)) = (&plan.health, plan.health_port()) else { return None };
-    let mut stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(1)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
-    stream.set_write_timeout(Some(Duration::from_secs(1))).ok()?;
+    let deadline = Instant::now() + DETAIL_DEADLINE;
+    let left = || deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
+    let mut stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), left()?).ok()?;
+    stream.set_write_timeout(left()).ok()?;
     let request = format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).ok()?;
     let mut raw = Vec::new();
-    let _ = (&mut stream).take(16 * 1024).read_to_end(&mut raw);
+    let mut chunk = [0u8; 4096];
+    while raw.len() < DETAIL_READ_MAX {
+        let Some(wait) = left() else { break };
+        stream.set_read_timeout(Some(wait)).ok()?;
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n.min(DETAIL_READ_MAX - raw.len())]),
+        }
+    }
     detail_from_answer(&String::from_utf8_lossy(&raw))
 }
 
@@ -635,10 +775,11 @@ pub fn detail_from_answer(raw: &str) -> Option<String> {
     if text.is_empty() {
         return None;
     }
-    Some(match text.char_indices().nth(DETAIL_MAX) {
-        Some((cut, _)) => format!("{}...", &text[..cut]),
-        None => text,
-    })
+    if text.chars().count() <= DETAIL_MAX {
+        return Some(text);
+    }
+    let cut = text.char_indices().nth(DETAIL_MAX - 3).map_or(text.len(), |(i, _)| i);
+    Some(format!("{}...", &text[..cut]))
 }
 
 /// The requests waiting in the state directory, oldest first, removed as they are read:
@@ -696,6 +837,10 @@ pub fn request_cli(args: &[String], default_state_dir: PathBuf) -> i32 {
         }
     }
     if words == ["firewall"] {
+        if !crate::firewall::service_name_ok(&name) {
+            eprintln!("--name {name:?}: letters, digits, '_' and '-' only, and no '-SC-'");
+            return 2;
+        }
         return firewall_cli(&name, &state_dir, dir.as_deref());
     }
     let (verb, id) = match words.as_slice() {
@@ -789,8 +934,8 @@ mod tests {
 
     #[test]
     fn a_status_answer_gives_one_short_line_and_anything_else_none() {
-        let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"detail\": \"overlay 100.64.0.7\\nup\"}";
-        assert_eq!(detail_from_answer(ok).as_deref(), Some("overlay 100.64.0.7 up"));
+        let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"detail\": \"overlay 100.64.0.1\\nup\"}";
+        assert_eq!(detail_from_answer(ok).as_deref(), Some("overlay 100.64.0.1 up"));
         let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1c\r\n{\"detail\": \"3 engines paused\"}\r\n0\r\n\r\n";
         assert_eq!(detail_from_answer(chunked).as_deref(), Some("3 engines paused"));
         assert_eq!(detail_from_answer("HTTP/1.1 404 Not Found\r\n\r\n{\"detail\": \"x\"}"), None);
@@ -799,7 +944,50 @@ mod tests {
         assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n}{"), None);
         assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n{\"detail\": \"  \"}"), None);
         let long = format!("HTTP/1.1 200 OK\r\n\r\n{{\"detail\": \"{}\"}}", "\u{e9}".repeat(300));
-        assert_eq!(detail_from_answer(&long).unwrap().chars().count(), DETAIL_MAX + 3);
+        assert_eq!(detail_from_answer(&long).unwrap().chars().count(), DETAIL_MAX);
+        let exact = format!("HTTP/1.1 200 OK\r\n\r\n{{\"detail\": \"{}\"}}", "a".repeat(DETAIL_MAX));
+        assert_eq!(detail_from_answer(&exact).unwrap(), "a".repeat(DETAIL_MAX));
+    }
+
+    #[test]
+    fn a_status_answer_that_drips_is_given_up_at_the_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let text = format!(r#"{{"schema": 1, "id": "slow", "program": "x", "ports": [{{"name": "http", "port": {port}}}],
+            "health": {{"kind": "http", "port": "http"}}}}"#);
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let plan = Descriptor::parse(&text, "slow").unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            // One byte every 100 ms for 3 s: each read is quick, the whole is not.
+            for _ in 0..30 {
+                if conn.write_all(b" ").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let started = Instant::now();
+        assert_eq!(status_detail(&plan), None);
+        assert!(started.elapsed() < DETAIL_DEADLINE + Duration::from_millis(400), "{:?}", started.elapsed());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_private_only_when_protected_and_for_the_three() {
+        let svc = "S-1-5-80-1-2-3-4-5";
+        let ok = [(0u8, SID_SYSTEM.to_string()), (0, SID_ADMINISTRATORS.to_string()), (0, svc.to_string())];
+        assert_eq!(dacl_is_private(true, &ok, svc), Ok(()));
+        assert!(dacl_is_private(false, &ok, svc).unwrap_err().contains("inherits"));
+        let mut users = ok.to_vec();
+        users.push((0, "S-1-5-32-545".into()));
+        assert!(dacl_is_private(true, &users, svc).unwrap_err().contains("S-1-5-32-545"));
+        // A deny entry for anyone is no admission.
+        let mut deny = ok.to_vec();
+        deny.push((1, "S-1-1-0".into()));
+        assert_eq!(dacl_is_private(true, &deny, svc), Ok(()));
+        assert!(dacl_is_private(true, &ok[..2], svc).unwrap_err().contains("not admitted"));
     }
 
     #[test]
@@ -853,7 +1041,10 @@ mod tests {
     fn this_process_has_memory_and_the_machine_has_some_available() {
         if cfg!(any(windows, target_os = "linux")) {
             assert!(memory_of(std::process::id()).is_some_and(|b| b > 0));
-            assert!(memory_of(std::process::id()) >= process_memory(std::process::id()));
+            // Read a moment apart while other tests allocate: the tree's total is not below the
+            // process's own reading by more than that drift.
+            let (tree, own) = (memory_of(std::process::id()).unwrap(), process_memory(std::process::id()).unwrap());
+            assert!(tree + (64 << 20) >= own, "{tree} < {own}");
             assert!(available_memory().is_some_and(|b| b > 0));
         }
     }
@@ -869,7 +1060,7 @@ mod tests {
         let plan = Descriptor::parse(text, "forge").unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
         let rules = firewall_rules(std::slice::from_ref(&plan));
         assert_eq!(rules.len(), 1);
-        assert_eq!((rules[0].port_name.as_str(), rules[0].port, rules[0].program.as_str()), ("ssh", 2222, "/i/forgejo.exe"));
+        assert_eq!((rules[0].port_name.as_str(), rules[0].port, rules[0].program.replace('\\', "/").as_str()), ("ssh", 2222, "/i/forgejo.exe"));
         let off = Plan { enabled: false, ..plan };
         assert!(firewall_rules(&[off]).is_empty());
     }

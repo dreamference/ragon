@@ -238,7 +238,10 @@ impl Fleet {
                     last_pid: None,
                     attempts: 0,
                 };
-                let policy = core::Policy { start_timeout: plan.start_timeout, ..core::Policy::default() };
+                // A sidecar has no "do not restart me" exit (the engine's 3): every exit but an on-demand
+                // idle 0 is a failure, under backoff and the five-in-ten-minutes rule.
+                let policy =
+                    core::Policy { start_timeout: plan.start_timeout, no_retry_exit_codes: Vec::new(), ..core::Policy::default() };
                 let mut sup = Supervisor::new(gate, probe, policy);
                 let hold = if !plan.enabled {
                     Hold::Off
@@ -346,9 +349,20 @@ impl Fleet {
     /// A start request: a sidecar held for demand, a stop request, a crash loop or a shed starts
     /// again (the operator's call); one switched off in the settings does not.
     pub fn request_start(&mut self, id: &str) -> Answer {
-        let Some(m) = self.members.iter_mut().find(|m| m.plan.id == id) else {
+        let Some(i) = self.members.iter().position(|m| m.plan.id == id) else {
             return Answer::Refused(format!("no sidecar {id:?} on this node"));
         };
+        // One on-demand sidecar at a time (the small tier's budget holds one): starting one stops
+        // any other, which waits for its next request as after an idle exit.
+        if self.members[i].plan.start == StartMode::OnDemand && self.members[i].hold != Hold::Off {
+            for (j, other) in self.members.iter_mut().enumerate() {
+                if j != i && other.plan.start == StartMode::OnDemand && other.hold == Hold::None {
+                    other.hold_with(Hold::Demand);
+                    other.failures_seen = other.failures_total();
+                }
+            }
+        }
+        let m = &mut self.members[i];
         match &m.hold {
             Hold::Off => Answer::Refused(format!("{id} is switched off in the settings")),
             Hold::PortTaken(why, _) => Answer::Refused(why.clone()),
@@ -399,9 +413,22 @@ impl Fleet {
         if self.detail_at.is_none_or(|t| now.saturating_duration_since(t) >= DETAIL_SAMPLE) {
             self.detail_at = Some(now);
             if let Some(detail_of) = &self.detail_of {
-                for m in &mut self.members {
-                    let healthy = m.hold == Hold::None && m.sup.state() == State::Healthy;
-                    m.detail = if healthy { detail_of(&m.plan) } else { None };
+                // All asked at once, so one sample holds this loop for one answer's deadline at most.
+                let answers: Vec<Option<String>> = std::thread::scope(|scope| {
+                    let asks: Vec<_> = self
+                        .members
+                        .iter()
+                        .map(|m| {
+                            let healthy = m.hold == Hold::None && m.sup.state() == State::Healthy;
+                            // Only the plan goes to the thread: the process handles stay here.
+                            let plan = &m.plan;
+                            healthy.then(|| scope.spawn(move || detail_of(plan)))
+                        })
+                        .collect();
+                    asks.into_iter().map(|ask| ask.and_then(|h| h.join().ok().flatten())).collect()
+                });
+                for (m, detail) in self.members.iter_mut().zip(answers) {
+                    m.detail = detail;
                 }
             }
         }
@@ -504,7 +531,13 @@ impl Fleet {
         if now.saturating_duration_since(since) >= UNSHED_HOLD && settled {
             let back = self.members.iter_mut().filter(|m| matches!(m.hold, Hold::Shed(_))).max_by_key(|m| m.plan.shed_rank);
             if let Some(m) = back {
-                m.release();
+                if m.plan.start == StartMode::OnDemand {
+                    // Its session ended with the shed: it waits for the next request, so two
+                    // on-demand sidecars never come back at once.
+                    m.hold = Hold::Demand;
+                } else {
+                    m.release();
+                }
                 self.last_shed_change = Some(now);
             }
         }
@@ -680,6 +713,7 @@ mod tests {
 
     const POLICY: &str = r#"{"budget_mb": {"64": 6144, "128": 8192}, "default": {"share_mb": 512, "shed_rank": 5},
         "sidecars": {"images": {"share_mb": 1024, "shed_rank": 1, "start": {"64": "on_demand"}},
+                     "voice": {"share_mb": 1024, "shed_rank": 2, "start": {"64": "on_demand"}},
                      "searxng": {"share_mb": 1024, "shed_rank": 4}}}"#;
 
     fn plan(id: &str, port: u16, tier: Tier, settings: &str) -> Plan {
@@ -715,6 +749,26 @@ mod tests {
         let s = Script::default();
         s.0.lock().unwrap().healthy = true;
         s
+    }
+
+    #[test]
+    fn exit_3_is_an_ordinary_failure_for_a_sidecar_and_is_restarted() {
+        let s = healthy_script();
+        let mut f = fleet(vec![plan("images", 8768, Tier::Large, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert_eq!(f.member("images").unwrap().state(), State::Healthy);
+        s.0.lock().unwrap().exit_next = Some(crate::core::EXIT_REFUSED);
+        now += Duration::from_secs(2);
+        f.tick(now);
+        let m = f.member("images").unwrap();
+        assert_eq!(m.state(), State::Waiting, "backoff, not refused");
+        assert!(f.status_lines(now)[0].contains("restarting in"), "{}", f.status_lines(now)[0]);
+        now += Duration::from_secs(2);
+        f.tick(now);
+        assert_eq!(s.0.lock().unwrap().starts, 2);
     }
 
     #[test]
@@ -818,6 +872,35 @@ mod tests {
     }
 
     #[test]
+    fn on_the_small_tier_one_on_demand_sidecar_runs_at_a_time_and_a_shed_one_waits_for_a_request() {
+        let (images, voice) = (healthy_script(), healthy_script());
+        let mut f = fleet(vec![plan("images", 8768, Tier::Small, ""), plan("voice", 8100, Tier::Small, "")], &[images.clone(), voice.clone()], Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        assert_eq!(f.request_start("images"), Answer::Done);
+        f.tick(now);
+        assert!(f.member("images").unwrap().running());
+        // Voice asked for: images stops (not a failure) and waits for its next request.
+        assert_eq!(f.request_start("voice"), Answer::Done);
+        f.tick(now);
+        assert!(f.member("voice").unwrap().running());
+        assert_eq!(f.member("images").unwrap().hold(), &Hold::Demand);
+        assert!(f.member("images").unwrap().failures.is_empty());
+        // Voice is shed; when memory is plenty again it does not come back on its own.
+        f.shed_step(now, 0);
+        now += SHED_HOLD;
+        f.shed_step(now, 0);
+        assert!(matches!(f.member("voice").unwrap().hold(), Hold::Shed(_)));
+        now += SHED_SETTLE;
+        f.shed_step(now, u64::MAX);
+        now += UNSHED_HOLD;
+        f.shed_step(now, u64::MAX);
+        f.tick(now);
+        assert_eq!(f.member("voice").unwrap().hold(), &Hold::Demand);
+        assert!(!f.member("voice").unwrap().running() && !f.member("images").unwrap().running());
+    }
+
+    #[test]
     fn switched_off_stays_off_and_a_start_request_says_why() {
         let mut f = fleet(vec![plan("images", 8768, Tier::Large, r#"{"images": {"enabled": false}}"#)], &[healthy_script()], Arc::default());
         let now = Instant::now();
@@ -886,11 +969,11 @@ mod tests {
     #[test]
     fn a_healthy_sidecars_own_detail_ends_its_line_and_goes_when_it_stops() {
         let mut f = fleet(vec![plan("netbird", 8833, Tier::Large, "")], &[healthy_script()], Arc::default())
-            .with_detail(Arc::new(|p: &Plan| Some(format!("overlay 100.64.0.7 ({})", p.id))));
+            .with_detail(Arc::new(|p: &Plan| Some(format!("overlay 100.64.0.1 ({})", p.id))));
         let now = Instant::now();
         f.tick(now);
         f.tick(now + DETAIL_SAMPLE);
-        assert_eq!(f.status_lines(now)[0], "L-netbird (netbird): running, port 8833, overlay 100.64.0.7 (netbird)");
+        assert_eq!(f.status_lines(now)[0], "L-netbird (netbird): running, port 8833, overlay 100.64.0.1 (netbird)");
         assert_eq!(f.request_stop("netbird"), Answer::Done);
         assert_eq!(f.status_lines(now)[0], "L-netbird (netbird): stopped (stop request)");
     }

@@ -138,6 +138,35 @@ impl Log {
     }
 }
 
+/// Reads one line (through its `\n`) into `buf`, keeping at most `cap` bytes of it and draining
+/// the rest, so a line with no end does not grow the supervisor's memory. Returns the bytes taken
+/// from the reader, 0 at its end.
+pub fn read_line_capped<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>, cap: usize) -> io::Result<usize> {
+    let mut taken = 0;
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if chunk.is_empty() {
+            return Ok(taken);
+        }
+        let (part, done) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(i) => (&chunk[..=i], true),
+            None => (chunk, false),
+        };
+        let room = cap.saturating_sub(buf.len());
+        buf.extend_from_slice(&part[..part.len().min(room)]);
+        let n = part.len();
+        reader.consume(n);
+        taken += n;
+        if done {
+            return Ok(taken);
+        }
+    }
+}
+
 /// Copies a pipe into the log, line by line, until the pipe closes (the process ended).
 pub fn pump<R: Read + Send + 'static>(pipe: R, log: Shared) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -145,7 +174,7 @@ pub fn pump<R: Read + Send + 'static>(pipe: R, log: Shared) -> std::thread::Join
         let mut buf = Vec::new();
         loop {
             buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
+            match read_line_capped(&mut reader, &mut buf, LINE_CAP) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     if let Ok(mut log) = log.lock() {
@@ -175,6 +204,21 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn an_endless_line_is_kept_to_its_cap_and_the_next_line_still_comes() {
+        let mut long = vec![b'x'; 100_000];
+        long.extend_from_slice(b"\nnext\n");
+        let mut reader = std::io::BufReader::with_capacity(1024, &long[..]);
+        let mut buf = Vec::new();
+        assert_eq!(read_line_capped(&mut reader, &mut buf, 64).unwrap(), 100_001);
+        assert_eq!(buf, vec![b'x'; 64]);
+        buf.clear();
+        assert_eq!(read_line_capped(&mut reader, &mut buf, 64).unwrap(), 5);
+        assert_eq!(buf, b"next\n");
+        buf.clear();
+        assert_eq!(read_line_capped(&mut reader, &mut buf, 64).unwrap(), 0);
     }
 
     #[test]
