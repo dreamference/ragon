@@ -107,7 +107,7 @@ def test_platform_tiles_are_the_getting_started_platforms(tmp_path: Path) -> Non
     assert labels == [
         "NVIDIA DGX Spark node",
         "Linux client · AMD node (New in 0.9.10)",
-        "Mac client · Mac node (New in 0.9.10)",
+        "Mac client · Mac node (0.9.10.1)",
         "Windows 11 client · AMD node (0.9.10.1)",
     ]
 
