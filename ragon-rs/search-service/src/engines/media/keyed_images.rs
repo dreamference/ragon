@@ -1,24 +1,33 @@
 //! Keyed official image search APIs: Brave Images, Google CSE Images, and Unsplash.
 //!
-//! Live credentialed HTTP 200 verification is deferred to the owner's 12-16 credential batch (I9);
-//! recorded wire evidence today covers unauthenticated provider error payloads and key-gate refusal.
+//! Each adapter authenticates strictly via HTTP headers using its exact engine-ID key in
+//! `EngineCtx` (matching `core::gate`), classifies recorded unauthenticated/refusal wire
+//! responses, and explicitly defers positive HTTP 200 result parsing until authorized
+//! credentialed recordings arrive in the owner's 12-16 batch (I9).
 
-use super::{clean_html_text, decode_json, http_url, language_code, normalize_date, send_checked};
+use super::{decode_json, language_code, send_checked};
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::RequestBuilder;
 use serde::Deserialize;
+use std::borrow::Cow;
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
     vec![
-        Box::new(BraveImages),
-        Box::new(GoogleCseImages),
-        Box::new(UnsplashImages),
+        Box::new(BraveImages::new()),
+        Box::new(GoogleCseImages::new()),
+        Box::new(UnsplashImages::new()),
     ]
 }
 
-pub struct BraveImages;
-pub struct GoogleCseImages;
-pub struct UnsplashImages;
+pub struct BraveImages {
+    endpoint: Cow<'static, str>,
+}
+pub struct GoogleCseImages {
+    endpoint: Cow<'static, str>,
+}
+pub struct UnsplashImages {
+    endpoint: Cow<'static, str>,
+}
 
 #[async_trait]
 impl Engine for BraveImages {
@@ -32,15 +41,28 @@ impl Engine for BraveImages {
         true
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx)? else {
+        let Some(req) = self.request(q, ctx)? else {
             return Ok(Vec::new());
         };
-        Self::parse(&send_checked(ctx, req).await?)
+        Self::classify_or_defer(&send_checked(ctx, req).await?)
     }
 }
 
 impl BraveImages {
-    fn request(q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://api.search.brave.com/res/v1/images/search"),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
         let key = ctx
             .key("brave.images")
             .ok_or(EngineError::Refused { retry_after: None })?;
@@ -50,7 +72,7 @@ impl BraveImages {
             return Ok(None);
         }
         let mut req = ctx
-            .get("https://api.search.brave.com/res/v1/images/search")
+            .get(self.endpoint.as_ref())
             .header("X-Subscription-Token", key)
             .query(&[("q", term), ("count", "20"), ("safesearch", "off")]);
         if let Some(lang) = language_code(&q.language) {
@@ -59,51 +81,20 @@ impl BraveImages {
         Ok(Some(req))
     }
 
-    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
-        let payload: BraveImagesResponse = decode_json(bytes, "brave.images")?;
+    fn classify_or_defer(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        let payload: BraveErrorEnvelope = decode_json(bytes, "brave.images")?;
         if let Some(err) = payload.error.as_ref() {
             return Err(classify_brave_error(err, "brave.images"));
         }
-        let mut out = Vec::with_capacity(payload.results.len());
-        for row in payload.results {
-            let Some(img_src) = row
-                .properties
-                .as_ref()
-                .and_then(|p| p.url.as_deref())
-                .and_then(http_url)
-            else {
-                continue;
-            };
-            let url = row
-                .url
-                .as_deref()
-                .and_then(http_url)
-                .unwrap_or_else(|| img_src.clone());
-            let thumbnail = row
-                .thumbnail
-                .as_ref()
-                .and_then(|t| t.src.as_deref())
-                .and_then(http_url)
-                .or_else(|| Some(img_src.clone()));
-            let title = clean_html_text(row.title.as_deref().unwrap_or(""), 200);
-            if title.is_empty() {
-                continue;
-            }
-            let content = clean_html_text(row.source.as_deref().unwrap_or(""), 200);
-            let mut item = RawResult::new(url, title, content, "brave.images", Category::Images);
-            item.img_src = Some(img_src);
-            item.thumbnail = thumbnail;
-            item.published = row.page_fetched.as_deref().and_then(normalize_date);
-            out.push(item);
-        }
-        Ok(out)
+        Err(EngineError::Parse(
+            "brave.images: positive parser deferred pending authorized credentialed HTTP 200 recording"
+                .into(),
+        ))
     }
 }
 
 #[derive(Deserialize)]
-struct BraveImagesResponse {
-    #[serde(default)]
-    results: Vec<BraveImageItem>,
+struct BraveErrorEnvelope {
     error: Option<BraveApiError>,
 }
 
@@ -144,26 +135,6 @@ fn classify_brave_error(err: &BraveApiError, label: &str) -> EngineError {
     }
 }
 
-#[derive(Deserialize)]
-struct BraveImageItem {
-    title: Option<String>,
-    url: Option<String>,
-    source: Option<String>,
-    page_fetched: Option<String>,
-    thumbnail: Option<BraveThumb>,
-    properties: Option<BraveImageProps>,
-}
-
-#[derive(Deserialize)]
-struct BraveThumb {
-    src: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct BraveImageProps {
-    url: Option<String>,
-}
-
 #[async_trait]
 impl Engine for GoogleCseImages {
     fn id(&self) -> &'static str {
@@ -176,14 +147,27 @@ impl Engine for GoogleCseImages {
         true
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx)? else {
+        let Some(req) = self.request(q, ctx)? else {
             return Ok(Vec::new());
         };
-        Self::parse(&send_checked(ctx, req).await?)
+        Self::classify_or_defer(&send_checked(ctx, req).await?)
     }
 }
 
 impl GoogleCseImages {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://customsearch.googleapis.com/customsearch/v1"),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
     fn credentials<'a>(ctx: &'a EngineCtx) -> Result<(&'a str, &'a str), EngineError> {
         let raw = ctx
             .key("google cse images")
@@ -203,7 +187,7 @@ impl GoogleCseImages {
         Ok((raw, cx))
     }
 
-    fn request(q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
         let (api_key, cx) = Self::credentials(ctx)?;
         let term = q.q.trim();
         let page = q.pageno.max(1);
@@ -213,7 +197,7 @@ impl GoogleCseImages {
         }
         let start = (page - 1) * 10 + 1;
         let mut req = ctx
-            .get("https://customsearch.googleapis.com/customsearch/v1")
+            .get(self.endpoint.as_ref())
             .header("X-Goog-Api-Key", api_key)
             .query(&[
                 ("cx", cx),
@@ -240,8 +224,8 @@ impl GoogleCseImages {
         Ok(Some(req))
     }
 
-    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
-        let payload: GoogleCseResponse = decode_json(bytes, "google cse images")?;
+    fn classify_or_defer(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        let payload: GoogleErrorEnvelope = decode_json(bytes, "google cse images")?;
         if let Some(err) = payload.error.as_ref() {
             let status = err.status.as_deref().map(str::trim).unwrap_or("");
             let is_refused = matches!(err.code, Some(401 | 402 | 403 | 429))
@@ -263,50 +247,15 @@ impl GoogleCseImages {
                 "google cse images API error ({code_label})"
             )));
         }
-        let mut out = Vec::with_capacity(payload.items.len());
-        for row in payload.items {
-            let Some(img_src) = row.link.as_deref().and_then(http_url) else {
-                continue;
-            };
-            let url = row
-                .image
-                .as_ref()
-                .and_then(|i| i.context_link.as_deref())
-                .and_then(http_url)
-                .unwrap_or_else(|| img_src.clone());
-            let thumbnail = row
-                .image
-                .as_ref()
-                .and_then(|i| i.thumbnail_link.as_deref())
-                .and_then(http_url)
-                .or_else(|| Some(img_src.clone()));
-            let title = clean_html_text(row.title.as_deref().unwrap_or(""), 200);
-            if title.is_empty() {
-                continue;
-            }
-            let mut content = clean_html_text(row.snippet.as_deref().unwrap_or(""), 400);
-            if content.is_empty() {
-                content = clean_html_text(row.display_link.as_deref().unwrap_or(""), 120);
-            }
-            let mut item = RawResult::new(
-                url,
-                title,
-                content,
-                "google cse images",
-                Category::Images,
-            );
-            item.img_src = Some(img_src);
-            item.thumbnail = thumbnail;
-            out.push(item);
-        }
-        Ok(out)
+        Err(EngineError::Parse(
+            "google cse images: positive parser deferred pending authorized credentialed HTTP 200 recording"
+                .into(),
+        ))
     }
 }
 
 #[derive(Deserialize)]
-struct GoogleCseResponse {
-    #[serde(default)]
-    items: Vec<GoogleCseItem>,
+struct GoogleErrorEnvelope {
     error: Option<GoogleApiError>,
 }
 
@@ -314,24 +263,6 @@ struct GoogleCseResponse {
 struct GoogleApiError {
     code: Option<u16>,
     status: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct GoogleCseItem {
-    title: Option<String>,
-    link: Option<String>,
-    snippet: Option<String>,
-    #[serde(rename = "displayLink")]
-    display_link: Option<String>,
-    image: Option<GoogleCseImageMeta>,
-}
-
-#[derive(Deserialize)]
-struct GoogleCseImageMeta {
-    #[serde(rename = "contextLink")]
-    context_link: Option<String>,
-    #[serde(rename = "thumbnailLink")]
-    thumbnail_link: Option<String>,
 }
 
 #[async_trait]
@@ -346,15 +277,28 @@ impl Engine for UnsplashImages {
         true
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx)? else {
+        let Some(req) = self.request(q, ctx)? else {
             return Ok(Vec::new());
         };
-        Self::parse(&send_checked(ctx, req).await?)
+        Self::classify_or_defer(&send_checked(ctx, req).await?)
     }
 }
 
 impl UnsplashImages {
-    fn request(q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://api.unsplash.com/search/photos"),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Result<Option<RequestBuilder>, EngineError> {
         let key = ctx
             .key("unsplash")
             .ok_or(EngineError::Refused { retry_after: None })?;
@@ -365,7 +309,7 @@ impl UnsplashImages {
         }
         let auth = format!("Client-ID {key}");
         Ok(Some(
-            ctx.get("https://api.unsplash.com/search/photos")
+            ctx.get(self.endpoint.as_ref())
                 .header(reqwest::header::AUTHORIZATION, auth)
                 .header("Accept-Version", "v1")
                 .query(&[("query", term), ("per_page", "20")])
@@ -373,8 +317,8 @@ impl UnsplashImages {
         ))
     }
 
-    fn parse(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
-        let payload: UnsplashResponse = decode_json(bytes, "unsplash")?;
+    fn classify_or_defer(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError> {
+        let payload: UnsplashErrorEnvelope = decode_json(bytes, "unsplash")?;
         if let Some(errors) = payload.errors.as_ref() {
             let summary = errors.to_string();
             let lower = summary.to_ascii_lowercase();
@@ -388,91 +332,16 @@ impl UnsplashImages {
             }
             return Err(EngineError::Parse(format!("unsplash API error: {summary}")));
         }
-        let Some(results) = payload.results else {
-            return Err(EngineError::Parse("missing unsplash results array".into()));
-        };
-        let mut out = Vec::with_capacity(results.len());
-        for row in results {
-            let Some(urls) = row.urls else {
-                continue;
-            };
-            let Some(img_src) = urls
-                .regular
-                .as_deref()
-                .or(urls.full.as_deref())
-                .or(urls.small.as_deref())
-                .and_then(http_url)
-            else {
-                continue;
-            };
-            let url = row
-                .links
-                .as_ref()
-                .and_then(|l| l.html.as_deref())
-                .and_then(http_url)
-                .unwrap_or_else(|| img_src.clone());
-            let thumbnail = urls
-                .thumb
-                .as_deref()
-                .or(urls.small.as_deref())
-                .and_then(http_url)
-                .or_else(|| Some(img_src.clone()));
-            let alt = clean_html_text(row.alt_description.as_deref().unwrap_or(""), 200);
-            let desc = clean_html_text(row.description.as_deref().unwrap_or(""), 400);
-            let title = if !alt.is_empty() {
-                alt
-            } else if !desc.is_empty() {
-                desc.chars().take(120).collect()
-            } else {
-                "Unsplash photo".to_string()
-            };
-            let mut item = RawResult::new(url, title, desc, "unsplash", Category::Images);
-            item.img_src = Some(img_src);
-            item.thumbnail = thumbnail;
-            item.author = row
-                .user
-                .and_then(|u| u.name)
-                .map(|n| clean_html_text(&n, 120))
-                .filter(|n| !n.is_empty());
-            item.published = row.created_at.as_deref().and_then(normalize_date);
-            out.push(item);
-        }
-        Ok(out)
+        Err(EngineError::Parse(
+            "unsplash: positive parser deferred pending authorized credentialed HTTP 200 recording"
+                .into(),
+        ))
     }
 }
 
 #[derive(Deserialize)]
-struct UnsplashResponse {
-    results: Option<Vec<UnsplashPhoto>>,
+struct UnsplashErrorEnvelope {
     errors: Option<serde_json::Value>,
-}
-
-#[derive(Deserialize)]
-struct UnsplashPhoto {
-    created_at: Option<String>,
-    description: Option<String>,
-    alt_description: Option<String>,
-    urls: Option<UnsplashUrls>,
-    links: Option<UnsplashLinks>,
-    user: Option<UnsplashUser>,
-}
-
-#[derive(Deserialize)]
-struct UnsplashUrls {
-    full: Option<String>,
-    regular: Option<String>,
-    small: Option<String>,
-    thumb: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct UnsplashLinks {
-    html: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct UnsplashUser {
-    name: Option<String>,
 }
 
 #[cfg(test)]
@@ -488,12 +357,6 @@ mod tests {
     const UNSPLASH_ERR: &[u8] =
         include_bytes!("../../../tests/fixtures/unsplash/unauthorized.json");
 
-    // Documented REST API schema shapes only; live credentialed HTTP 200 verification is
-    // explicitly deferred to the owner's 12-16 credential batch (I9).
-    const BRAVE_DOC_SPEC_DEFERRED_LIVE: &[u8] = br#"{"type":"images","query":{"original":"saturn"},"results":[{"type":"image_result","title":"Saturn Ring System Overview","url":"https://science.nasa.gov/saturn/rings/","source":"science.nasa.gov","page_fetched":"2026-11-20T10:15:00Z","thumbnail":{"src":"https://imgs.search.brave.com/thumb/saturn-rings.jpg"},"properties":{"url":"https://science.nasa.gov/wp-content/uploads/saturn-rings.jpg"}},{"type":"image_result","title":"Cassini Equinox Mosaic","url":"https://photojournal.jpl.nasa.gov/catalog/PIA11667","source":"photojournal.jpl.nasa.gov","thumbnail":{"src":"https://imgs.search.brave.com/thumb/pia11667.jpg"},"properties":{"url":"https://photojournal.jpl.nasa.gov/jpeg/PIA11667.jpg"}}]}"#;
-    const GCSE_DOC_SPEC_DEFERRED_LIVE: &[u8] = br#"{"kind":"customsearch#search","items":[{"kind":"customsearch#result","title":"Saturn - NASA Science","link":"https://science.nasa.gov/wp-content/uploads/2023/09/saturn-globe.jpg","displayLink":"science.nasa.gov","snippet":"Cassini natural-color view of Saturn and its main ring system.","mime":"image/jpeg","image":{"contextLink":"https://science.nasa.gov/saturn/","height":1080,"width":1920,"thumbnailLink":"https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSaturn01"}}]}"#;
-    const UNSPLASH_DOC_SPEC_DEFERRED_LIVE: &[u8] = br#"{"total":1,"total_pages":1,"results":[{"id":"planet-saturn-01","created_at":"2025-08-14T21:30:00Z","description":"Telescope capture of Saturn and its rings against dark sky","alt_description":"planet Saturn with visible rings","urls":{"regular":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=1080","small":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=400","thumb":"https://images.unsplash.com/photo-1614732414444-096e5f1122d5?w=200"},"links":{"html":"https://unsplash.com/photos/planet-saturn-01"},"user":{"name":"Observatory Archive"}}]}"#;
-
     fn query(q: &str, pageno: u32) -> Query {
         Query {
             q: q.to_string(),
@@ -505,43 +368,38 @@ mod tests {
     }
 
     #[test]
-    fn brave_images_requires_exact_engine_id_key_and_parses_doc_spec_deferred_live() {
+    fn brave_images_requires_exact_engine_id_key_and_defers_unrecorded_positive_parse() {
+        let engine = BraveImages::new();
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
-            block_on_ready(BraveImages.search(&query("saturn", 1), &empty_ctx)),
+            block_on_ready(engine.search(&query("saturn", 1), &empty_ctx)),
             Err(EngineError::Refused { retry_after: None })
         );
         let shared_only = EngineCtx::new(BTreeMap::from([("brave".into(), "tok".into())])).unwrap();
         assert_eq!(
-            block_on_ready(BraveImages.search(&query("saturn", 1), &shared_only)),
+            block_on_ready(engine.search(&query("saturn", 1), &shared_only)),
             Err(EngineError::Refused { retry_after: None })
         );
-        match BraveImages::parse(BRAVE_ERR) {
+        match BraveImages::classify_or_defer(BRAVE_ERR) {
             Err(EngineError::Parse(msg)) => assert!(msg.contains("VALIDATION"), "got: {msg}"),
             other => panic!("expected validation Parse error preserving code, got {other:?}"),
         }
         assert_eq!(
-            BraveImages::parse(br#"{"error":{"code":"RATE_LIMITED","status":429}}"#),
+            BraveImages::classify_or_defer(br#"{"error":{"code":"RATE_LIMITED","status":429}}"#),
             Err(EngineError::Refused { retry_after: None })
         );
+        match BraveImages::classify_or_defer(br#"{"results":[]}"#) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
+            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
+        }
 
-        let hits = BraveImages::parse(BRAVE_DOC_SPEC_DEFERRED_LIVE).unwrap();
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].engine, "brave.images");
-        assert_eq!(hits[0].url, "https://science.nasa.gov/saturn/rings/");
-        assert_eq!(
-            hits[0].img_src.as_deref(),
-            Some("https://science.nasa.gov/wp-content/uploads/saturn-rings.jpg")
-        );
-        assert_eq!(
-            hits[0].published.as_deref(),
-            Some("2026-11-20T10:15:00Z")
-        );
-
-        let mut keys = BTreeMap::new();
-        keys.insert("brave.images".into(), "brave_images_token".into());
-        let ctx = EngineCtx::new(keys).unwrap();
-        let req = BraveImages::request(&query("saturn", 1), &ctx)
+        let ctx = EngineCtx::new(BTreeMap::from([(
+            "brave.images".into(),
+            "brave_images_token".into(),
+        )]))
+        .unwrap();
+        let req = engine
+            .request(&query("saturn", 1), &ctx)
             .unwrap()
             .unwrap()
             .build()
@@ -555,10 +413,11 @@ mod tests {
     }
 
     #[test]
-    fn google_cse_images_requires_exact_engine_id_key_and_sends_header_auth() {
+    fn google_cse_images_requires_exact_engine_id_key_and_defers_unrecorded_positive_parse() {
+        let engine = GoogleCseImages::new();
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
-            block_on_ready(GoogleCseImages.search(&query("saturn", 1), &empty_ctx)),
+            block_on_ready(engine.search(&query("saturn", 1), &empty_ctx)),
             Err(EngineError::Refused { retry_after: None })
         );
         let shared_only = EngineCtx::new(BTreeMap::from([(
@@ -567,29 +426,25 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(
-            block_on_ready(GoogleCseImages.search(&query("saturn", 1), &shared_only)),
+            block_on_ready(engine.search(&query("saturn", 1), &shared_only)),
             Err(EngineError::Refused { retry_after: None })
         );
         assert_eq!(
-            GoogleCseImages::parse(GCSE_ERR),
+            GoogleCseImages::classify_or_defer(GCSE_ERR),
             Err(EngineError::Refused { retry_after: None })
         );
+        match GoogleCseImages::classify_or_defer(br#"{"items":[]}"#) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
+            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
+        }
 
-        let hits = GoogleCseImages::parse(GCSE_DOC_SPEC_DEFERRED_LIVE).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].engine, "google cse images");
-        assert_eq!(hits[0].url, "https://science.nasa.gov/saturn/");
-        assert_eq!(
-            hits[0].img_src.as_deref(),
-            Some("https://science.nasa.gov/wp-content/uploads/2023/09/saturn-globe.jpg")
-        );
-        assert!(hits[0].thumbnail.is_some());
-
-        let mut keys = BTreeMap::new();
-        keys.insert("google cse images".into(), "AIzaTestKey".into());
-        keys.insert("google cse images cx".into(), "cx_engine_01".into());
-        let ctx = EngineCtx::new(keys).unwrap();
-        let req = GoogleCseImages::request(&query("saturn", 2), &ctx)
+        let ctx = EngineCtx::new(BTreeMap::from([
+            ("google cse images".into(), "AIzaTestKey".into()),
+            ("google cse images cx".into(), "cx_engine_01".into()),
+        ]))
+        .unwrap();
+        let req = engine
+            .request(&query("saturn", 2), &ctx)
             .unwrap()
             .unwrap()
             .build()
@@ -606,39 +461,33 @@ mod tests {
         assert!(qs.contains("cx=cx_engine_01"));
         assert!(qs.contains("start=11"));
         assert!(qs.contains("dateRestrict=m1"));
-        assert!(
-            GoogleCseImages::request(&query("saturn", 11), &ctx)
-                .unwrap()
-                .is_none()
-        );
+        assert!(engine.request(&query("saturn", 11), &ctx).unwrap().is_none());
     }
 
     #[test]
-    fn unsplash_parses_photos_and_sends_client_id_header() {
+    fn unsplash_sends_client_id_header_and_defers_unrecorded_positive_parse() {
+        let engine = UnsplashImages::new();
         let empty_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         assert_eq!(
-            block_on_ready(UnsplashImages.search(&query("saturn", 1), &empty_ctx)),
+            block_on_ready(engine.search(&query("saturn", 1), &empty_ctx)),
             Err(EngineError::Refused { retry_after: None })
         );
         assert_eq!(
-            UnsplashImages::parse(UNSPLASH_ERR),
+            UnsplashImages::classify_or_defer(UNSPLASH_ERR),
             Err(EngineError::Refused { retry_after: None })
         );
+        match UnsplashImages::classify_or_defer(br#"{"results":[]}"#) {
+            Err(EngineError::Parse(msg)) => assert!(msg.contains("deferred"), "got: {msg}"),
+            other => panic!("expected deferred Parse diagnostic, got {other:?}"),
+        }
 
-        let hits = UnsplashImages::parse(UNSPLASH_DOC_SPEC_DEFERRED_LIVE).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].engine, "unsplash");
-        assert_eq!(hits[0].url, "https://unsplash.com/photos/planet-saturn-01");
-        assert_eq!(hits[0].author.as_deref(), Some("Observatory Archive"));
-        assert_eq!(
-            hits[0].published.as_deref(),
-            Some("2025-08-14T21:30:00Z")
-        );
-
-        let mut keys = BTreeMap::new();
-        keys.insert("unsplash".into(), "access_key_123".into());
-        let ctx = EngineCtx::new(keys).unwrap();
-        let req = UnsplashImages::request(&query("saturn", 1), &ctx)
+        let ctx = EngineCtx::new(BTreeMap::from([(
+            "unsplash".into(),
+            "access_key_123".into(),
+        )]))
+        .unwrap();
+        let req = engine
+            .request(&query("saturn", 1), &ctx)
             .unwrap()
             .unwrap()
             .build()
@@ -657,28 +506,39 @@ mod tests {
 mod integrated_key_gate_tests {
     use super::*;
     use crate::core::router;
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        routing::get,
+    };
     use serde_json::{Value, json};
-    use std::{collections::BTreeMap, net::Ipv4Addr};
+    use std::{
+        collections::BTreeMap,
+        net::Ipv4Addr,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
     #[tokio::test]
-    async fn keyed_image_engines_match_core_gate_key_resolution() {
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+    async fn keyed_image_engines_enforce_exact_gate_keys_and_replay_recorded_refusals_on_real_path() {
+        // 1. Shared-only keys ("brave", "google cse") must be refused identically at core::gate::Slot::run.
+        let gate_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
-        let addr = listener.local_addr().unwrap();
-        // Shared-only keys ("brave", "google cse") without engine-id keys must be refused
-        // identically by core::gate::Slot::run ("API key required").
+        let gate_addr = gate_listener.local_addr().unwrap();
         let shared_only_ctx = EngineCtx::new(BTreeMap::from([
             ("brave".into(), "shared_tok".into()),
             ("google cse".into(), "shared_key:cx1".into()),
         ]))
         .unwrap();
-        let app = router(engines(), shared_only_ctx).unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let gate_app = router(engines(), shared_only_ctx).unwrap();
+        let gate_server =
+            tokio::spawn(async move { axum::serve(gate_listener, gate_app).await.unwrap() });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-        let reply: Value = client
-            .get(format!("http://{addr}/search"))
+        let gate_reply: Value = client
+            .get(format!("http://{gate_addr}/search"))
             .query(&[
                 ("q", "saturn"),
                 ("categories", "images"),
@@ -694,13 +554,125 @@ mod integrated_key_gate_tests {
             .await
             .unwrap();
         assert_eq!(
-            reply["unresponsive_engines"],
+            gate_reply["unresponsive_engines"],
             json!([
                 ["brave.images", "API key required"],
                 ["google cse images", "API key required"],
                 ["unsplash", "API key required"]
             ])
         );
+        gate_server.abort();
+
+        // 2. Exact engine-ID keys pass core::gate::Slot::run, invoke real Engine::search with
+        //    HTTP header credentials, and suspend on recorded 403/401 refusal fixtures.
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let gcse_calls = Arc::new(AtomicUsize::new(0));
+        let unsplash_calls = Arc::new(AtomicUsize::new(0));
+        let gcse_obs = gcse_calls.clone();
+        let unsplash_obs = unsplash_calls.clone();
+
+        let keyed_ctx = EngineCtx::new(BTreeMap::from([
+            ("brave.images".into(), "brv_img_tok".into()),
+            ("google cse images".into(), "AIzaImgKey".into()),
+            ("google cse images cx".into(), "cx_img_01".into()),
+            ("unsplash".into(), "uns_key_01".into()),
+        ]))
+        .unwrap();
+        let app = router(
+            vec![
+                Box::new(BraveImages::with_endpoint(format!("http://{addr}/brave"))),
+                Box::new(GoogleCseImages::with_endpoint(format!("http://{addr}/gcse"))),
+                Box::new(UnsplashImages::with_endpoint(format!(
+                    "http://{addr}/unsplash"
+                ))),
+            ],
+            keyed_ctx,
+        )
+        .unwrap()
+        .route(
+            "/brave",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get("X-Subscription-Token")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("brv_img_tok")
+                );
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    include_str!("../../../tests/fixtures/brave.images/missing-key.json"),
+                )
+            }),
+        )
+        .route(
+            "/gcse",
+            get(move |headers: HeaderMap| {
+                let gcse_obs = gcse_obs.clone();
+                async move {
+                    assert_eq!(
+                        headers.get("X-Goog-Api-Key").and_then(|v| v.to_str().ok()),
+                        Some("AIzaImgKey")
+                    );
+                    gcse_obs.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::FORBIDDEN,
+                        include_str!("../../../tests/fixtures/google-cse-images/forbidden.json"),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/unsplash",
+            get(move |headers: HeaderMap| {
+                let unsplash_obs = unsplash_obs.clone();
+                async move {
+                    assert_eq!(
+                        headers
+                            .get(reqwest::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok()),
+                        Some("Client-ID uns_key_01")
+                    );
+                    unsplash_obs.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        include_str!("../../../tests/fixtures/unsplash/unauthorized.json"),
+                    )
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for term in ["saturn", "titan"] {
+            let reply: Value = client
+                .get(format!("http://{addr}/search"))
+                .query(&[
+                    ("q", term),
+                    ("categories", "images"),
+                    ("engines", "brave.images,google cse images,unsplash"),
+                    ("format", "json"),
+                ])
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                reply["unresponsive_engines"],
+                json!([
+                    ["brave.images", "HTTP 422"],
+                    ["google cse images", "Suspended: access denied"],
+                    ["unsplash", "Suspended: access denied"]
+                ])
+            );
+            assert_eq!(gcse_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(unsplash_calls.load(Ordering::SeqCst), 1);
+        }
         server.abort();
     }
 }
