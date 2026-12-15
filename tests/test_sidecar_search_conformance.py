@@ -20,7 +20,6 @@ import sidecar_conformance as sc
 DATA = sc.load()
 SEARCH = DATA["sidecars"]["search"]
 URL = os.environ.get("RAGON_SIDECAR_SEARCH_URL", "")
-PACER = sc.SearchPacer()
 LIVE_ONLY = pytest.mark.skipif(not URL, reason="RAGON_SIDECAR_SEARCH_URL not set")
 
 
@@ -30,7 +29,7 @@ def test_live_search_answers_every_recorded_case(case):
     endpoint = sc.SearchEndpoint(URL)
     try:
         status, body, got = sc.paced_request(
-            PACER, endpoint.base("search"), case, endpoint.headers(case)
+            sc.LIVE_PACER, endpoint.base("search"), case, endpoint.headers(case)
         )
     except sc.LiveStoppedError as why:
         pytest.skip(str(why))
@@ -54,7 +53,7 @@ def test_the_pacer_waits_ten_seconds_and_stops_after_a_refusal(monkeypatch):
 
 def test_the_pacer_ignores_what_is_not_a_search_and_calm_answers():
     pacer = sc.SearchPacer(sleep=lambda s: pytest.fail("waited"), live=False)
-    other = {"method": "POST", "path": "/search"}
+    other = {"method": "GET", "path": "/health"}
     pacer.before(other)
     pacer.before(other)
     case = SEARCH["cases"][1]
@@ -175,3 +174,63 @@ def test_the_search_endpoint_serves_only_search():
     assert endpoint.headers({"auth": "authorized"}) == {}
     with pytest.raises(ValueError, match="only the search"):
         endpoint.base("image")
+
+
+def _refused_pacer(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
+    state = tmp_path / "pacer.json"
+    first = sc.SearchPacer(sleep=lambda s: None, state=state)
+    first.before(SEARCH["cases"][1])
+    first.after(SEARCH["cases"][1], {"unresponsive_engines": [["brave", "Too many requests"]]})
+    return state
+
+
+def test_one_refusal_stops_every_runner_sharing_the_state(tmp_path, monkeypatch):
+    state = _refused_pacer(tmp_path, monkeypatch)
+    other_runner = sc.SearchPacer(sleep=lambda s: pytest.fail("slept"), state=state)
+    with pytest.raises(sc.LiveStoppedError, match="brave"):
+        other_runner.before(SEARCH["cases"][2])
+
+
+def test_the_interval_holds_across_runners_sharing_the_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
+    now, waits, state = [100.0], [], tmp_path / "pacer.json"
+    one = sc.SearchPacer(clock=lambda: now[0], sleep=waits.append, state=state)
+    two = sc.SearchPacer(clock=lambda: now[0], sleep=waits.append, state=state)
+    one.before(SEARCH["cases"][1])
+    now[0] = 103.0
+    two.before(SEARCH["cases"][2])
+    assert waits == [pytest.approx(7.0)]
+
+
+def test_the_shared_pacer_is_the_one_both_runners_use():
+    import test_sidecar_conformance as all_runner
+
+    assert all_runner.sc.LIVE_PACER is sc.LIVE_PACER
+
+
+def test_the_image_post_is_gated_before_any_transport(tmp_path, monkeypatch):
+    state = _refused_pacer(tmp_path, monkeypatch)
+    post = {"method": "POST", "path": "/search", "body": {"queries": ["x"]}}
+    with pytest.raises(sc.LiveStoppedError, match="refusal"):
+        sc.SearchPacer(state=state).before(post)
+    monkeypatch.delenv("RAGON_SIDECAR_LIVE_SEARCH_OK")
+    with pytest.raises(sc.LiveStoppedError, match="LIVE_SEARCH_OK"):
+        sc.SearchPacer(state=tmp_path / "fresh.json").before(post)
+    health = {"method": "GET", "path": "/health"}
+    sc.SearchPacer(state=state).before(health)
+
+
+def test_the_checker_flags_an_empty_engines_list():
+    case = {"properties": ["engine_in_engines"]}
+    body = {"results": [{"engine": "brave", "engines": []}]}
+    assert sc.PROPERTIES["engine_in_engines"](case, body)
+    ok = {"results": [{"engine": "brave", "engines": ["brave", "x"]}]}
+    assert sc.PROPERTIES["engine_in_engines"](case, ok) == []
+
+
+@pytest.mark.parametrize("src", ["http-invalid", "http://", "ftp://h/x", "", None, 5])
+def test_the_checker_flags_invalid_image_sources(src):
+    assert sc.PROPERTIES["image_sources"]({}, {"results": [{"img_src": src}]})
+    good = {"results": [{"img_src": "x"}, {"img_src": "https://example.test/a.jpg"}]}
+    assert sc.PROPERTIES["image_sources"]({}, good) == []

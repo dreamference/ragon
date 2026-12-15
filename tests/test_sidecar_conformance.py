@@ -21,7 +21,6 @@ from dreamference.forge.forge_settings import HTTP_PORT, SSH_PORT
 from dreamference.node.node_settings import NodeSettings
 
 DATA = sc.load()
-LIVE_PACER = sc.SearchPacer()
 LIVE = os.environ.get("RAGON_SIDECAR_LIVE", "")
 CASES = [(n, c) for n, s in DATA["sidecars"].items() for c in s["cases"]]
 
@@ -50,7 +49,7 @@ def platform(request):
 
 @pytest.mark.parametrize(("sidecar", "case"), CASES, ids=[f"{n}-{c['name']}" for n, c in CASES])
 def test_c1_recorded_request_gets_the_recorded_shape(platform, sidecar, case):
-    pacer = sc.SearchPacer(interval=0, live=False) if platform.name == "stand-in" else LIVE_PACER
+    pacer = sc.SearchPacer(interval=0, live=False) if platform.name == "stand-in" else sc.LIVE_PACER
     try:
         status, body, got = sc.paced_request(
             pacer, platform.base(sidecar), case, platform.headers(case)

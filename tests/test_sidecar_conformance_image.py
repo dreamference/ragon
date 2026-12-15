@@ -27,8 +27,24 @@ def target(request):
     service.close()
 
 
+def _request(target, case, headers):
+    """The funnel and live cases' POST /search; a running node's is paced and can be stopped."""
+    request = {"method": "POST", "path": "/search", "body": case["body"]}
+    if target.upstreams is None:  # a node's own upstreams: the public engines
+        try:
+            sc.LIVE_PACER.before(request)
+        except sc.LiveStoppedError as why:
+            pytest.skip(str(why))
+    return ic.request_json(target.base, request, headers, ic.SEARCH_TIMEOUT_S)
+
+
 @pytest.mark.parametrize("case", DATA["http"], ids=[c["name"] for c in DATA["http"]])
 def test_http_case_gets_the_recorded_answer(target, case):
+    if target.upstreams is None:
+        try:
+            sc.LIVE_PACER.before(case)
+        except sc.LiveStoppedError as why:
+            pytest.skip(str(why))
     status, body = ic.request_json(
         target.base, case, ic.auth_headers(case, target.token, DATA["auth_header"])
     )
@@ -46,12 +62,7 @@ def test_funnel_case_asks_the_upstreams_and_answers_as_recorded(target, case):
         )
     target.upstreams.script(case)
     headers = {DATA["auth_header"]: target.token}
-    status, body = ic.request_json(
-        target.base,
-        {"method": "POST", "path": "/search", "body": case["body"]},
-        headers,
-        ic.SEARCH_TIMEOUT_S,
-    )
+    status, body = _request(target, case, headers)
     assert ic.funnel_errors(target, case, status, body, CONSTANTS) == []
 
 
@@ -60,12 +71,7 @@ def test_live_search_answer_holds_the_properties(target, case):
     if target.upstreams is not None:
         target.upstreams.script({"searxng": {"results": []}})
     headers = {DATA["auth_header"]: target.token}
-    status, body = ic.request_json(
-        target.base,
-        {"method": "POST", "path": "/search", "body": case["body"]},
-        headers,
-        ic.SEARCH_TIMEOUT_S,
-    )
+    status, body = _request(target, case, headers)
     count = case["body"].get("count", CONSTANTS["default_count"])
     assert ic.live_errors(target, status, body, count, CONSTANTS, DATA["auth_header"]) == []
 

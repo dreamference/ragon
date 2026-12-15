@@ -15,10 +15,12 @@ Support code only: pytest collects `test_sidecar_conformance.py`.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import wave
@@ -256,10 +258,12 @@ def _http_urls(case, body):
 
 
 def _engine_in_engines(case, body):
+    # A result that names its engines must list at least its own engine among them.
     return [
         f"results[{i}].engine {r.get('engine')!r} is not among its engines"
         for i, r in enumerate(_results(body))
-        if r.get("engines") and r.get("engine") not in r["engines"]
+        if "engines" in r
+        and not (isinstance(r["engines"], list) and r.get("engine") in r["engines"])
     ]
 
 
@@ -272,10 +276,18 @@ def _failure_pairs(case, body):
     ]
 
 
+def _usable_http_url(value: Any) -> bool:
+    try:
+        parts = urlsplit(value) if isinstance(value, str) else None
+    except ValueError:
+        return False
+    return bool(parts and parts.scheme in ("http", "https") and parts.hostname)
+
+
 def _image_sources(case, body):
     # The image service keeps only results whose img_src is an http(s) address.
     results = _results(body)
-    if not results or any(str(r.get("img_src", "")).startswith("http") for r in results):
+    if not results or any(_usable_http_url(r.get("img_src")) for r in results):
         return []
     return ["no image result has an http(s) img_src"]
 
@@ -749,40 +761,116 @@ class LiveStoppedError(Exception):
     """A live search run must end: an engine refused, or the host may not run it."""
 
 
+def _reaches_engines(case: dict[str, Any]) -> bool:
+    """A live search: the metasearch GET, or the image service's POST that forwards queries."""
+    path = case["path"].split("?")[0]
+    return path == "/search" and case["method"] in ("GET", "POST")
+
+
+@contextlib.contextmanager
+def _file_lock(path: Path):
+    """An exclusive lock across processes (pytest workers, both runners), on any platform."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 class SearchPacer:
-    """Paces live searches and stops the run at the first refusal named by an engine."""
+    """Paces live searches and stops the run at the first refusal named by an engine.
+
+    One state (the time of the last search and the first refusal) is shared by every runner and
+    every pytest worker through a locked file, so the ten seconds and the stop hold for the whole
+    run. `state=None` keeps the state in memory (the offline stand-in and unit tests).
+    """
 
     def __init__(
         self,
         interval: float = PACE_SECONDS,
-        clock=time.monotonic,
+        clock=time.time,
         sleep=time.sleep,
         live: bool = True,
+        state: Path | None = None,
     ):
         self.interval, self.clock, self.sleep, self.live = interval, clock, sleep, live
-        self.last: float | None = None
-        self.refused: str | None = None
+        self.state = state
+        self._memory: dict[str, Any] = {}
+
+    def _read(self) -> dict[str, Any]:
+        if self.state is None:
+            return self._memory
+        try:
+            return json.loads(self.state.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _write(self, data: dict[str, Any]) -> None:
+        if self.state is None:
+            self._memory = data
+        else:
+            self.state.write_text(json.dumps(data), encoding="utf-8")
+
+    def _guard(self):
+        if self.state is None:
+            return contextlib.nullcontext()
+        return _file_lock(self.state.with_name(self.state.name + ".lock"))
+
+    @property
+    def refused(self) -> str | None:
+        return self._read().get("refused")
 
     def before(self, case: dict[str, Any]) -> None:
-        """Waits out the interval before a live search; raises LiveStoppedError when it must not run."""
-        if case["method"] != "GET" or not case["path"].startswith("/search?"):
+        """Checks permission, refusal and time before any transport; raises LiveStoppedError."""
+        if not _reaches_engines(case):
             return
         if self.live and os.environ.get("RAGON_SIDECAR_LIVE_SEARCH_OK") != "1":
             raise LiveStoppedError("live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box")
-        if self.refused:
-            raise LiveStoppedError(f"stopped after a refusal: {self.refused}")
-        if self.last is not None:
-            self.sleep(max(0.0, self.interval - (self.clock() - self.last)))
-        self.last = self.clock()
+        with self._guard():
+            data = self._read()
+            if data.get("refused"):
+                raise LiveStoppedError(f"stopped after a refusal: {data['refused']}")
+            if "last" in data:
+                self.sleep(max(0.0, self.interval - (self.clock() - data["last"])))
+            data["last"] = self.clock()
+            self._write(data)
 
     def after(self, case: dict[str, Any], body: Any) -> None:
-        """Remembers the first refusal an answer names; the next live search will not run."""
-        if case["method"] != "GET" or not case["path"].startswith("/search?"):
+        """Remembers the first refusal an answer names; no live search runs after it."""
+        if not _reaches_engines(case):
             return
         for failure in _failures(body):
             reason = " ".join(map(str, failure)).lower()
-            if any(word in reason for word in REFUSAL_WORDS) and not self.refused:
-                self.refused = f"{failure[0] if failure else 'engine'}"
+            if any(word in reason for word in REFUSAL_WORDS):
+                with self._guard():
+                    data = self._read()
+                    data.setdefault("refused", f"{failure[0] if failure else 'engine'}")
+                    self._write(data)
+                return
+
+
+# The one pacer every live runner uses (its state file is shared by all processes of a run).
+LIVE_PACER = SearchPacer(
+    state=Path(
+        os.environ.get("RAGON_SIDECAR_PACER_STATE")
+        or Path(tempfile.gettempdir()) / "ragon-sidecar-live-pacer.json"
+    )
+)
 
 
 def paced_request(pacer: SearchPacer, base: str, case: dict[str, Any], headers=None):
