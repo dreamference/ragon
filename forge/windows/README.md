@@ -41,9 +41,13 @@ backup restores across platforms both ways). Written to serve macOS and Linux la
   Forgejo (Ctrl-Break to its process group, SIGTERM elsewhere), and Forgejo's exit code as its
   own. A refusal (the role rule, the folders, `app.ini`) exits 3 with the reason on the last line.
 - The role rule needs the forges the LAN advertises (`--found FILE`, JSON list of `{node, name,
-  role}`). Without it the forge runs as the record for that start and keeps no role, so a later
-  start with the list can still become a mirror (a refusal until mirrors are ported).
-- `prepare` (also alone): folders closed to others, the role decided once (`state.json`; a
+  role}`; an empty list means the browse found none). Without it a node that kept a role keeps it
+  and a fresh node refuses (exit 3): electing itself beside a running forge of record would split
+  the pushes between two records.
+- `secure --account A` (the elevated installer, once): the forge's folders closed to SYSTEM, the
+  Administrators and the node's service account A (Modify, `icacls`). `serve` changes no ACL: the
+  service account cannot change permissions there, and its folders inherit the root's.
+- `prepare` (also alone): the folders, the role decided once (`state.json`; a
   node that finds another node's forge of record does not start its forge: a mirror forge is not
   ported yet), `app.ini` rendered. The file is the Linux one but for a closed list of keys
   (`NATIVE_KEYS`, `NATIVE_ADDED`), checked by `tests/app_ini_parity.rs` against the recorded Linux

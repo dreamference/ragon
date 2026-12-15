@@ -104,37 +104,58 @@ pub fn ini_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// Creates the forge's folders, closed to everyone but the account the node runs as and the
-/// administrators (Q20, Q28). On Windows the inheritance is cut and only SYSTEM, Administrators and
-/// the current account keep access (`icacls`); elsewhere the root is 0700.
-pub fn make_private(paths: &Paths) -> std::io::Result<()> {
+/// Creates the forge's folders. `serve` runs this under the node's account and changes no ACL:
+/// on Windows that account holds Modify on the root, not the right to change permissions, and
+/// the folders inherit the root's ACL that the elevated installer set (`make_private`).
+/// Elsewhere the root is also made 0700, which its owner may always do.
+pub fn make_folders(paths: &Paths) -> std::io::Result<()> {
     for dir in [paths.data(), paths.secrets(), paths.dumps()] {
         std::fs::create_dir_all(dir)?;
     }
-    close_to_others(&paths.root)
+    #[cfg(unix)]
+    close_to_others(&paths.root, "")?;
+    Ok(())
+}
+
+/// The installer's step, run elevated once (`ragon-forge secure --account A`): the folders, then
+/// the root closed to everyone but SYSTEM, the Administrators and `account` (Q20, Q28). On
+/// Windows the inheritance is cut and `account` (the node's service account, `NT SERVICE\...`)
+/// gets Modify (`icacls`); elsewhere the root is 0700 and `account` is not used.
+pub fn make_private(paths: &Paths, account: &str) -> std::io::Result<()> {
+    for dir in [paths.data(), paths.secrets(), paths.dumps()] {
+        std::fs::create_dir_all(dir)?;
+    }
+    close_to_others(&paths.root, account)
 }
 
 #[cfg(unix)]
-fn close_to_others(root: &Path) -> std::io::Result<()> {
+fn close_to_others(root: &Path, _account: &str) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
 }
 
-#[cfg(windows)]
-fn close_to_others(root: &Path) -> std::io::Result<()> {
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    let mut args: Vec<String> = vec![
+/// The `icacls` arguments that close `root` to everyone but SYSTEM, the Administrators and
+/// `account` (Modify), with the inherited entries removed.
+pub fn acl_args(root: &Path, account: &str) -> Result<Vec<String>, String> {
+    let account = account.trim();
+    if account.is_empty() || account.ends_with('$') {
+        return Err("name the node's service account (for example NT SERVICE\\ragon-node)".into());
+    }
+    Ok(vec![
         root.to_string_lossy().into_owned(),
         "/inheritance:r".into(),
         "/grant:r".into(),
         "*S-1-5-18:(OI)(CI)F".into(),
         "/grant:r".into(),
         "*S-1-5-32-544:(OI)(CI)F".into(),
-    ];
-    if !user.is_empty() && !user.ends_with('$') {
-        args.push("/grant:r".into());
-        args.push(format!("{user}:(OI)(CI)F"));
-    }
+        "/grant:r".into(),
+        format!("{account}:(OI)(CI)M"),
+    ])
+}
+
+#[cfg(windows)]
+fn close_to_others(root: &Path, account: &str) -> std::io::Result<()> {
+    let args = acl_args(root, account).map_err(std::io::Error::other)?;
     let out = std::process::Command::new("icacls").args(&args).output()?;
     if out.status.success() {
         Ok(())
@@ -190,7 +211,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path().join("forge"));
-        make_private(&paths).unwrap();
+        make_private(&paths, "").unwrap();
         let mode = std::fs::metadata(&paths.root).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         assert!(paths.secrets().is_dir() && paths.dumps().is_dir() && paths.data().is_dir());
@@ -207,5 +228,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read_dir(dir.path().join("a")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_installer_grants_the_service_account_modify_and_serve_changes_no_acl() {
+        let args = acl_args(Path::new("C:/ProgramData/Ragon/forge"), "NT SERVICE\\ragon-node").unwrap();
+        assert_eq!(args.last().unwrap(), "NT SERVICE\\ragon-node:(OI)(CI)M");
+        assert!(args.contains(&"/inheritance:r".to_string()));
+        assert!(acl_args(Path::new("x"), " ").is_err() && acl_args(Path::new("x"), "BOX$").is_err());
+        let serve = include_str!("serve.rs");
+        assert!(!serve.contains("make_private") && !serve.contains("icacls"));
     }
 }

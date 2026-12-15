@@ -5,6 +5,8 @@
 //!                                               the sidecar: prepare, run Forgejo, accounts once
 //!   ragon-forge prepare [same flags]            the steps before Forgejo starts, alone
 //!   ragon-forge setup                           the accounts (Forgejo running)
+//!   ragon-forge secure --account A [--root DIR] the installer's step, elevated: the folders closed
+//!                                               to SYSTEM, Administrators and A (Modify)
 //!   ragon-forge hooks [--http P]                the anonymity hook into every repository
 //!   ragon-forge backup [--node-id N]            take a set (the nightly task)
 //!   ragon-forge restore --check [SET]           check the newest (or the named) set restores
@@ -107,6 +109,13 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("prepare") => {
             let role = serve::prepare(&paths, &serve_args(args)?)?;
             println!("forge prepared: {role}");
+            Ok(())
+        }
+        Some("secure") => {
+            let account = flag(args, "--account").ok_or("secure needs --account (the node's service account)")?;
+            ragon_forge_native::settings::make_private(&paths, &account)
+                .map_err(|e| format!("the forge's folders: {e}"))?;
+            println!("forge folders closed to SYSTEM, Administrators and {account}");
             Ok(())
         }
         Some("setup") => {

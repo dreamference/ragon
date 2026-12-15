@@ -28,7 +28,7 @@ pub struct Serve {
     pub run_user: String,
     pub ports: Ports,
     /// The forges other nodes advertise (`_ragon-forge._tcp`), for the role rule; None when no
-    /// browse result was handed over (the role is then not kept, src/role.rs).
+    /// browse result was handed over (a node with no kept role then refuses, src/role.rs).
     pub found: Option<Vec<Advertised>>,
     /// How long the accounts wait for the health check after Forgejo starts.
     pub ready_within: Duration,
@@ -40,7 +40,7 @@ pub const REFUSED: i32 = 3;
 
 /// Steps before Forgejo starts. Returns the role, or why the forge must not start.
 pub fn prepare(paths: &Paths, s: &Serve) -> Result<String, String> {
-    settings::make_private(paths).map_err(|e| format!("the forge's folders: {e}"))?;
+    settings::make_folders(paths).map_err(|e| format!("the forge's folders: {e}"))?;
     let role = role::decide(&paths.state(), &s.node_id, s.found.as_deref()).map_err(|e| e.to_string())?;
     role::may_start(&role, &paths.state())?;
     app_ini::write_with(paths, &s.host, &role, &s.run_user, s.ports).map_err(|e| format!("app.ini: {e}"))?;
@@ -290,7 +290,7 @@ mod tests {
             node_id: "winnode".into(),
             run_user: "ragon".into(),
             ports: Ports { http: 3300, ssh: 2322 },
-            found: None,
+            found: Some(Vec::new()),
             ready_within: Duration::from_secs(1),
         };
         prepare(&paths, &s).unwrap();
