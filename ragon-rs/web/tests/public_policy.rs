@@ -43,7 +43,7 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("pw8-{tag}-{}", auth::random_hex(16)));
+    let dir = std::path::PathBuf::from("/tmp").join(format!("pw8-{tag}-{}", auth::random_hex(16)));
     std::fs::create_dir(&dir).unwrap();
     Scratch(dir)
 }

@@ -441,7 +441,9 @@ def _narrowed(tmp_path):
     keys.write_text(RemotePublicRoute.authorized_line(KEY) + "\n")
     script = RemotePublicRoute.remove_script()
     sed = next(line for line in _lines(script) if "sed -i -E" in line)
-    command = sed.replace("/var/lib/ragon-tunnel/.ssh/authorized_keys", str(keys))
+    command = sed.replace("/var/lib/ragon-tunnel/.ssh/authorized_keys", str(keys)).replace(
+        "sed -i -E", "sed -i.bak -E"
+    )
     subprocess.run(["bash", "-c", command], check=True)
     return keys.read_text()
 
