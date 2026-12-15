@@ -1,0 +1,193 @@
+{
+  "meta": {
+    "count": 403172,
+    "page": 1,
+    "per_page": 2
+  },
+  "results": [
+    {
+      "id": "https://openalex.org/W2097527197",
+      "doi": "https://doi.org/10.1088/0034-4885/76/7/076001",
+      "title": "Quantum error correction for beginners",
+      "display_name": "Quantum error correction for beginners",
+      "publication_date": "2013-06-20",
+      "primary_location": {
+        "is_oa": false,
+        "landing_page_url": "https://doi.org/10.1088/0034-4885/76/7/076001",
+        "source": {
+          "display_name": "Reports on Progress in Physics"
+        }
+      },
+      "authorships": [
+        {
+          "author_position": "first",
+          "author": {
+            "id": "https://openalex.org/A0000000001",
+            "display_name": "Researcher 1A"
+          }
+        }
+      ],
+      "abstract_inverted_index": {
+        "Quantum": [
+          0
+        ],
+        "error": [
+          1
+        ],
+        "correction": [
+          2
+        ],
+        "(QEC)": [
+          3
+        ],
+        "and": [
+          4
+        ],
+        "fault-tolerant": [
+          5
+        ],
+        "quantum": [
+          6,
+          17
+        ],
+        "computation": [
+          7
+        ],
+        "represent": [
+          8
+        ],
+        "one": [
+          9
+        ],
+        "of": [
+          10,
+          16
+        ],
+        "the": [
+          11
+        ],
+        "most": [
+          12
+        ],
+        "vital": [
+          13
+        ],
+        "theoretical": [
+          14
+        ],
+        "aspects": [
+          15
+        ],
+        "information": [
+          18
+        ],
+        "processing.": [
+          19
+        ],
+        "It": [
+          20
+        ],
+        "was": [
+          21
+        ],
+        "well": [
+          22
+        ],
+        "known": [
+          23
+        ]
+      }
+    },
+    {
+      "id": "https://openalex.org/W4301287831",
+      "doi": "https://doi.org/10.1017/cbo9781139034807",
+      "title": "Quantum Error Correction",
+      "display_name": "Quantum Error Correction",
+      "publication_date": "2013-09-05",
+      "primary_location": {
+        "is_oa": false,
+        "landing_page_url": "https://doi.org/10.1017/cbo9781139034807",
+        "source": {
+          "display_name": "Cambridge University Press eBooks"
+        }
+      },
+      "authorships": [
+        {
+          "author_position": "first",
+          "author": {
+            "id": "https://openalex.org/A0000000002",
+            "display_name": "Researcher 2A"
+          }
+        }
+      ],
+      "abstract_inverted_index": {
+        "Quantum": [
+          0
+        ],
+        "computation": [
+          1
+        ],
+        "and": [
+          2,
+          13
+        ],
+        "information": [
+          3
+        ],
+        "is": [
+          4
+        ],
+        "one": [
+          5
+        ],
+        "of": [
+          6,
+          15
+        ],
+        "the": [
+          7,
+          16
+        ],
+        "most": [
+          8
+        ],
+        "exciting": [
+          9
+        ],
+        "developments": [
+          10
+        ],
+        "in": [
+          11
+        ],
+        "science": [
+          12
+        ],
+        "technology": [
+          14
+        ],
+        "last": [
+          17
+        ],
+        "twenty": [
+          18
+        ],
+        "years.": [
+          19
+        ],
+        "To": [
+          20
+        ],
+        "achieve": [
+          21
+        ],
+        "large": [
+          22
+        ],
+        "scale": [
+          23
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "status": "ok",
+  "message-type": "work-list",
+  "message-version": "1.0.0",
+  "message": {
+    "total-results": 1359563,
+    "items-per-page": 2,
+    "query": {
+      "start-index": 0,
+      "search-terms": "quantum error correction"
+    },
+    "items": [
+      {
+        "DOI": "10.1017/cbo9781139034807.023",
+        "URL": "https://doi.org/10.1017/cbo9781139034807.023",
+        "title": [
+          "Experimental quantum error correction"
+        ],
+        "container-title": [
+          "Quantum Error Correction"
+        ],
+        "publisher": "Cambridge University Press",
+        "type": "book-chapter",
+        "published": {
+          "date-parts": [
+            [
+              2013,
+              9,
+              12
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2013,
+              9,
+              12
+            ]
+          ]
+        },
+        "author": [
+          {
+            "given": "Author",
+            "family": "Group1A",
+            "sequence": "first"
+          },
+          {
+            "given": "Contributor",
+            "family": "Group1B",
+            "sequence": "additional"
+          }
+        ]
+      },
+      {
+        "DOI": "10.1016/b978-0-12-385491-9.00007-1",
+        "URL": "https://doi.org/10.1016/b978-0-12-385491-9.00007-1",
+        "title": [
+          "Quantum Error Correction"
+        ],
+        "container-title": [
+          "Quantum Information Processing and Quantum Error Correction"
+        ],
+        "publisher": "Elsevier",
+        "type": "book-chapter",
+        "published": {
+          "date-parts": [
+            [
+              2012
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2012
+            ]
+          ]
+        },
+        "author": [
+          {
+            "given": "Author",
+            "family": "Group2A",
+            "sequence": "first"
+          },
+          {
+            "given": "Contributor",
+            "family": "Group2B",
+            "sequence": "additional"
+          }
+        ],
+        "abstract": "<jats:p>Fault-tolerant threshold bounds for quantum error-correcting codes under depolarizing noise.</jats:p>"
+      }
+    ]
+  }
+}
