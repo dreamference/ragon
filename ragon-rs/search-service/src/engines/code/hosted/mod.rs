@@ -47,10 +47,13 @@ impl Provider for Search {
                 ("per_page", "10"),
                 ("page", &page(q).to_string()),
             ]);
-        if let Some(key) = ctx.key(Provider::id(self)) {
+        // Only code search requires authentication. The node serves a shared
+        // result set, so keep the two public endpoints anonymous.
+        if matches!(self, Self::Code) {
+            let Some(key) = ctx.key("github-code") else {
+                return Ok(None);
+            };
             request = request.bearer_auth(key);
-        } else if Provider::needs_key(self) {
-            return Ok(None);
         }
         Ok(Some(request))
     }
@@ -59,6 +62,11 @@ impl Provider for Search {
         Ok(rows(&response, "items")?
             .iter()
             .filter_map(|row| {
+                if matches!(self, Self::Code)
+                    && row["repository"]["private"].as_bool() != Some(false)
+                {
+                    return None;
+                }
                 let (title, content) = match self {
                     Self::Repositories => (field(row, "full_name"), field(row, "description")),
                     Self::Code => (field(row, "path"), field(&row["repository"], "full_name")),
@@ -73,6 +81,15 @@ impl Provider for Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn code_visibility_must_be_explicitly_public() {
+        let body = fixture!("github-code/response.json");
+        let mut data = json(body).unwrap();
+        for flag in [Value::Bool(true), Value::Null] {
+            data["items"][0]["repository"]["private"] = flag;
+            assert!(Search::Code.parse(&data.to_string()).unwrap().is_empty());
+        }
+    }
     #[test]
     fn code_requires_a_key_and_keeps_it_out_of_the_url() {
         let query = test_query("a+b & c", 2);
