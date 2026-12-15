@@ -47,17 +47,67 @@ pub fn install_script(service: &str, supervisor: &str, engine: &str, port: u16) 
     )
 }
 
-/// The script that removes them (no error when they are not there: a lookup that finds nothing
-/// leaves `$?` false, and `powershell -Command` would exit 1 on it, so the script collects what it
-/// found, removes that and exits 0 unless a removal failed).
+/// The script that removes them, and every sidecar's rule (no error when they are not there: a
+/// lookup that finds nothing leaves `$?` false, and `powershell -Command` would exit 1 on it, so the
+/// script collects what it found, removes that and exits 0 unless a removal failed).
 pub fn remove_script(service: &str) -> String {
     format!(
         "$ErrorActionPreference = 'Stop'; \
          $found = @(Get-NetFirewallRule -Name {},{} -ErrorAction SilentlyContinue); \
-         if ($found.Count -gt 0) {{ $found | Remove-NetFirewallRule }}; exit 0",
+         if ($found.Count -gt 0) {{ $found | Remove-NetFirewallRule }}; {}; exit 0",
         ps(&mdns_rule_name(service)),
-        ps(&tcp_rule_name(service))
+        ps(&tcp_rule_name(service)),
+        remove_sidecar_rules(service)
     )
+}
+
+/// One sidecar port reached from the LAN (a descriptor's `bind: lan` port, src/sidecar.rs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidecarRule {
+    pub id: String,
+    pub port_name: String,
+    pub program: String,
+    pub port: u16,
+}
+
+/// `Ragon-Node-<service>-SC-<id>-<port name>`: all of a node's sidecar rules share the prefix
+/// [`sidecar_rule_prefix`], so the next install and the uninstall find every one.
+pub fn sidecar_rule_name(service: &str, id: &str, port_name: &str) -> String {
+    format!("{}{id}-{port_name}", sidecar_rule_prefix(service))
+}
+
+pub fn sidecar_rule_prefix(service: &str) -> String {
+    format!("Ragon-Node-{service}-SC-")
+}
+
+/// Removes every sidecar rule of the service. `-Name` takes no wildcard, so the rules are matched
+/// on their name; the brackets of `-like` are escaped so a service name cannot widen the match.
+fn remove_sidecar_rules(service: &str) -> String {
+    let pattern = sidecar_rule_prefix(service).replace('[', "`[").replace(']', "`]") + "*";
+    format!(
+        "$sc = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like {} }}); \
+         if ($sc.Count -gt 0) {{ $sc | Remove-NetFirewallRule }}",
+        ps(&pattern)
+    )
+}
+
+/// The script that makes the sidecars' rules afresh: the old ones go first, so a sidecar removed
+/// or moved to another port keeps no rule. TCP, per program and port, Private and Domain only.
+pub fn sidecar_script(service: &str, rules: &[SidecarRule]) -> String {
+    let mut script = format!("$ErrorActionPreference = 'Stop'; {}", remove_sidecar_rules(service));
+    for r in rules {
+        script.push_str(&format!(
+            "; New-NetFirewallRule -Name {n} -DisplayName {d} -Direction Inbound -Action Allow -Protocol TCP \
+             -LocalPort {port} -Program {p} -Profile {profiles} -ErrorAction Stop | Out-Null",
+            n = ps(&sidecar_rule_name(service, &r.id, &r.port_name)),
+            d = ps(&format!("Ragon node sidecar {} ({} TCP {}, {service})", r.id, r.port_name, r.port)),
+            port = r.port,
+            p = ps(&r.program),
+            profiles = PROFILES.join(","),
+        ));
+    }
+    script.push_str("; exit 0");
+    script
 }
 
 #[cfg(windows)]
@@ -86,6 +136,12 @@ pub fn remove(service: &str) -> Result<(), String> {
     powershell(&remove_script(service))
 }
 
+/// Makes the sidecars' rules afresh (administrator).
+#[cfg(windows)]
+pub fn apply_sidecars(service: &str, rules: &[SidecarRule]) -> Result<(), String> {
+    powershell(&sidecar_script(service, rules))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +165,21 @@ mod tests {
         let s = remove_script("n");
         assert!(s.contains("'Ragon-Node-n-mDNS','Ragon-Node-n-TCP'") && !s.contains("Ragon-mDNS-"));
         assert!(s.contains("if ($found.Count -gt 0)") && s.ends_with("exit 0"));
+        assert!(s.contains("$_.Name -like 'Ragon-Node-n-SC-*'"), "{s}");
+    }
+
+    #[test]
+    fn sidecar_rules_are_remade_per_program_and_port_on_private_and_domain_only() {
+        let rules = [SidecarRule { id: "web".into(), port_name: "https".into(), program: r"C:\R\ragon.exe".into(), port: 3100 }];
+        let s = sidecar_script("ragon-node", &rules);
+        let remove = s.find("Remove-NetFirewallRule").unwrap();
+        let add = s.find("New-NetFirewallRule -Name 'Ragon-Node-ragon-node-SC-web-https'").unwrap();
+        assert!(remove < add, "old rules go first");
+        assert!(s.contains("-Protocol TCP -LocalPort 3100 -Program 'C:\\R\\ragon.exe' -Profile Private,Domain"), "{s}");
+        assert!(!s.contains("Public") && s.ends_with("exit 0"));
+        // No sidecar on the LAN: the script only removes.
+        assert!(!sidecar_script("ragon-node", &[]).contains("New-NetFirewallRule"));
+        assert!(sidecar_script("a[b]", &[]).contains("'Ragon-Node-a`[b`]-SC-*'"));
     }
 
     // A service installed without --advertise has no rules; its uninstall must still succeed
