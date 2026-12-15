@@ -12,6 +12,8 @@
 //! owner never set it up (spec §0.6).
 //!
 //! - [`paths`]: where the remote state and the control plane's files live on each platform.
+//! - [`ca`]: the node's certificate authority (EC P-256, name-constrained, `pathlen:0`) and the
+//!   control plane's and the relay's certificates it issues, made in Rust instead of with `openssl`.
 //! - [`confine`]: the proof, required before the control plane's first start, that no other host
 //!   can reach it (a Windows Firewall block rule, or a loopback-only network namespace).
 //! - [`control_plane`]: NetBird's combined server (management, signal and private DNS) as a native
@@ -30,6 +32,7 @@
 //! Pure where it can be: the functions take the paths and names they need, so the tests run on
 //! every platform.
 
+pub mod ca;
 pub mod confine;
 pub mod control_plane;
 pub mod management;
