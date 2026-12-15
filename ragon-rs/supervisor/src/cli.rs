@@ -368,14 +368,23 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
     };
     // Windows: the memory watchdog kills the engine's job when memory runs short (src/host_watch.rs).
     // It runs as long as this loop; without it the engine does not start.
+    // Its lines go to supervisor.log: a service's stderr goes nowhere.
+    let tripped = crate::host_watch::Tripped::default();
     #[cfg(windows)]
     let _watchdog = match engine.watchdog_target().and_then(|job| {
+        let log = opts.state_dir.join(SUPERVISOR_LOG);
         crate::host_watch::Watchdog::spawn(
             job,
             Box::new(crate::host_watch::available_memory),
             crate::host_watch::Thresholds::default(),
             crate::host_watch::SAMPLE,
-            Box::new(|line| eprintln!("server run: {line}")),
+            tripped.clone(),
+            Box::new(move |line| {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                    let _ = writeln!(f, "server run: {line}");
+                }
+            }),
         )
     }) {
         Ok(watchdog) => watchdog,
@@ -388,6 +397,7 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
         engine,
         crate::host_watch::Thresholds::default(),
         Box::new(crate::host_watch::available_memory),
+        tripped,
     );
     let probe = HttpProbe::models(&opts.host, opts.port);
     let url = probe.url();

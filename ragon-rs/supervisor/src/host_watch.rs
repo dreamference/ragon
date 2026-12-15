@@ -10,7 +10,11 @@
 //! job runner have Job Objects of their own, and the supervisor stays). The supervisor then
 //! restarts the engine with its usual backoff, but [`Guarded`] holds every start until the
 //! available memory is back above the floor plus a margin, so a shortage that something else
-//! caused is not met by loading the model into it again.
+//! caused is not met by loading the model into it again. Past that mark the engine's own check
+//! decides: it refuses (exit 3) a start that does not fit, which the supervisor takes as final; after
+//! a memory kill [`Guarded`] reports such a refusal as the kill's instead, so the start is tried
+//! again with the backoff until the memory is back, and only a refusal [`Thresholds::settle`] after
+//! an engine that ran is final again.
 //!
 //! The rule, the start gate and one sampling step are plain code, tested on every platform; the
 //! reader ([`available_memory`]) and the kill (the engine's Job Object, src/windows_job.rs) are
@@ -24,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::core::Engine;
+use crate::core::{EXIT_REFUSED, Engine};
 
 /// Available physical memory under this, for [`HOLD`], kills the engine (§9.3: 8 GB).
 pub const FLOOR_BYTES: u64 = 8 << 30;
@@ -37,6 +41,8 @@ pub const SAMPLE: Duration = Duration::from_millis(500);
 /// The exit code the engine's processes get from the watchdog's kill ("MW"), so `server status`'s
 /// `last_exit` tells a memory kill from a crash.
 pub const EXIT_MEMORY: u32 = 0x4D57;
+/// An engine that has run this long since its start has passed its own memory check.
+pub const SETTLE: Duration = Duration::from_secs(120);
 
 /// Where the watchdog trips and where a held start may go ahead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,11 +50,12 @@ pub struct Thresholds {
     pub floor: u64,
     pub resume: u64,
     pub hold: Duration,
+    pub settle: Duration,
 }
 
 impl Default for Thresholds {
     fn default() -> Self {
-        Self { floor: FLOOR_BYTES, resume: FLOOR_BYTES + RESUME_MARGIN_BYTES, hold: HOLD }
+        Self { floor: FLOOR_BYTES, resume: FLOOR_BYTES + RESUME_MARGIN_BYTES, hold: HOLD, settle: SETTLE }
     }
 }
 
@@ -111,17 +118,24 @@ pub fn start_refusal(available: Option<u64>, thresholds: &Thresholds) -> Option<
 /// What reads the available physical memory: [`available_memory`] in production.
 pub type Reader = Box<dyn Fn() -> Option<u64> + Send>;
 
+/// Set by the watchdog's kill, cleared by an engine that ran [`Thresholds::settle`].
+pub type Tripped = Arc<AtomicBool>;
+
 /// The engine, with every start held while memory is short. A held start is an error to the
-/// supervisor, which keeps the reason as `last_error` and tries again after its backoff.
+/// supervisor, which keeps the reason as `last_error` and tries again after its backoff. After a
+/// memory kill, the engine's refusal to start ([`EXIT_REFUSED`]) is reported as [`EXIT_MEMORY`],
+/// which the supervisor retries, until an engine has run `settle`.
 pub struct Guarded<E: Engine> {
     pub inner: E,
     thresholds: Thresholds,
     read: Reader,
+    tripped: Tripped,
+    started: Option<Instant>,
 }
 
 impl<E: Engine> Guarded<E> {
-    pub fn new(inner: E, thresholds: Thresholds, read: Reader) -> Self {
-        Self { inner, thresholds, read }
+    pub fn new(inner: E, thresholds: Thresholds, read: Reader, tripped: Tripped) -> Self {
+        Self { inner, thresholds, read, tripped, started: None }
     }
 }
 
@@ -130,11 +144,22 @@ impl<E: Engine> Engine for Guarded<E> {
         if let Some(why) = start_refusal((self.read)(), &self.thresholds) {
             return Err(io::Error::other(why));
         }
-        self.inner.start()
+        let pid = self.inner.start()?;
+        self.started = Some(Instant::now());
+        Ok(pid)
     }
 
     fn try_wait(&mut self) -> io::Result<Option<i32>> {
-        self.inner.try_wait()
+        let exit = self.inner.try_wait()?;
+        let tripped = self.tripped.load(Ordering::SeqCst);
+        match exit {
+            Some(EXIT_REFUSED) if tripped => return Ok(Some(EXIT_MEMORY as i32)),
+            None if tripped && self.started.is_some_and(|at| at.elapsed() >= self.thresholds.settle) => {
+                self.tripped.store(false, Ordering::SeqCst);
+            }
+            _ => {}
+        }
+        Ok(exit)
     }
 
     fn kill(&mut self) -> io::Result<()> {
@@ -150,16 +175,25 @@ pub trait Kill: Send {
     fn kill(&self, exit_code: u32) -> io::Result<()>;
 }
 
-/// One sampling step: reads, applies the rule while the engine runs, kills on a trip. Returns the
-/// line to log, if any.
-pub fn sample(watch: &mut Watch, now: Instant, read: &dyn Fn() -> Option<u64>, target: &dyn Kill) -> Option<String> {
+/// One sampling step: reads, applies the rule while the engine runs, kills on a trip and then sets
+/// `tripped`. Returns the line to log, if any.
+pub fn sample(
+    watch: &mut Watch,
+    now: Instant,
+    read: &dyn Fn() -> Option<u64>,
+    target: &dyn Kill,
+    tripped: &AtomicBool,
+) -> Option<String> {
     if !target.active() {
         watch.reset();
         return None;
     }
     let why = watch.step(now, read()?)?;
     Some(match target.kill(EXIT_MEMORY) {
-        Ok(()) => format!("memory watchdog: killed the engine: {why}"),
+        Ok(()) => {
+            tripped.store(true, Ordering::SeqCst);
+            format!("memory watchdog: killed the engine: {why}")
+        }
         Err(e) => format!("memory watchdog: {why}, and the engine's kill failed: {e}"),
     })
 }
@@ -177,6 +211,7 @@ impl Watchdog {
         read: Reader,
         thresholds: Thresholds,
         every: Duration,
+        tripped: Tripped,
         say: Box<dyn Fn(&str) + Send>,
     ) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -185,7 +220,7 @@ impl Watchdog {
             raise_priority();
             let mut watch = Watch::new(thresholds);
             while !flag.load(Ordering::SeqCst) {
-                if let Some(line) = sample(&mut watch, Instant::now(), &*read, &target) {
+                if let Some(line) = sample(&mut watch, Instant::now(), &*read, &target, &tripped) {
                     say(&line);
                 }
                 std::thread::sleep(every);
@@ -296,22 +331,25 @@ mod tests {
     fn the_watchdog_kills_the_engine_only_while_it_runs() {
         let t = Thresholds { hold: Duration::ZERO, ..Thresholds::default() };
         let short = || Some(7 * GIB);
+        let flag = AtomicBool::new(false);
         let idle = FakeTarget { active: false, kills: Mutex::new(Vec::new()), fail: false };
         let mut watch = Watch::new(t);
-        assert_eq!(sample(&mut watch, Instant::now(), &short, &idle), None);
+        assert_eq!(sample(&mut watch, Instant::now(), &short, &idle, &flag), None);
         assert!(idle.kills.lock().unwrap().is_empty());
 
         let running = FakeTarget { active: true, kills: Mutex::new(Vec::new()), fail: false };
-        let line = sample(&mut watch, Instant::now(), &short, &running).unwrap_or_default();
+        let line = sample(&mut watch, Instant::now(), &short, &running, &flag).unwrap_or_default();
         assert_eq!(line, "memory watchdog: killed the engine: available memory 7.0 GiB under 8.0 GiB for 0 s");
         assert_eq!(*running.kills.lock().unwrap(), vec![EXIT_MEMORY]);
+        assert!(flag.swap(false, Ordering::SeqCst), "a kill sets the trip flag");
 
-        assert_eq!(sample(&mut watch, Instant::now(), &|| None, &running), None, "an unreadable figure kills nothing");
-        assert_eq!(sample(&mut watch, Instant::now(), &|| Some(20 * GIB), &running), None);
+        assert_eq!(sample(&mut watch, Instant::now(), &|| None, &running, &flag), None, "an unreadable figure kills nothing");
+        assert_eq!(sample(&mut watch, Instant::now(), &|| Some(20 * GIB), &running, &flag), None);
 
         let stuck = FakeTarget { active: true, kills: Mutex::new(Vec::new()), fail: true };
-        let line = sample(&mut watch, Instant::now(), &short, &stuck).unwrap_or_default();
+        let line = sample(&mut watch, Instant::now(), &short, &stuck, &flag).unwrap_or_default();
         assert!(line.ends_with("and the engine's kill failed: access denied"), "{line}");
+        assert!(!flag.load(Ordering::SeqCst), "a failed kill sets no flag");
     }
 
     #[test]
@@ -321,16 +359,22 @@ mod tests {
         let idle = FakeTarget { active: false, kills: Mutex::new(Vec::new()), fail: false };
         let t0 = Instant::now();
         let short = || Some(7 * GIB);
-        assert_eq!(sample(&mut watch, at(t0, 0), &short, &running), None);
-        assert_eq!(sample(&mut watch, at(t0, 2_000), &short, &idle), None);
-        assert_eq!(sample(&mut watch, at(t0, 3_500), &short, &running), None, "the engine restarted: a new count");
-        assert!(sample(&mut watch, at(t0, 6_500), &short, &running).is_some());
+        let flag = AtomicBool::new(false);
+        assert_eq!(sample(&mut watch, at(t0, 0), &short, &running, &flag), None);
+        assert_eq!(sample(&mut watch, at(t0, 2_000), &short, &idle, &flag), None);
+        assert_eq!(sample(&mut watch, at(t0, 3_500), &short, &running, &flag), None, "the engine restarted: a new count");
+        assert!(sample(&mut watch, at(t0, 6_500), &short, &running, &flag).is_some());
     }
 
+    /// The engine as the drill met it: it refuses (exit 3) a start while less than `need` is
+    /// available, and its job dies by the watchdog's kill.
     #[derive(Clone, Default)]
     struct World {
         starts: Arc<AtomicU64>,
         running: Arc<AtomicBool>,
+        refused: Arc<AtomicBool>,
+        available: Arc<AtomicU64>,
+        need: u64,
     }
 
     struct FakeEngine(World);
@@ -338,10 +382,17 @@ mod tests {
     impl Engine for FakeEngine {
         fn start(&mut self) -> io::Result<u32> {
             self.0.starts.fetch_add(1, Ordering::SeqCst);
-            self.0.running.store(true, Ordering::SeqCst);
+            if self.0.available.load(Ordering::SeqCst) < self.0.need {
+                self.0.refused.store(true, Ordering::SeqCst);
+            } else {
+                self.0.running.store(true, Ordering::SeqCst);
+            }
             Ok(42)
         }
         fn try_wait(&mut self) -> io::Result<Option<i32>> {
+            if self.0.refused.swap(false, Ordering::SeqCst) {
+                return Ok(Some(EXIT_REFUSED));
+            }
             Ok((!self.0.running.load(Ordering::SeqCst)).then_some(EXIT_MEMORY as i32))
         }
         fn kill(&mut self) -> io::Result<()> {
@@ -358,45 +409,73 @@ mod tests {
         }
     }
 
-    #[test]
-    fn after_a_memory_kill_the_supervisor_restarts_the_engine_only_when_memory_is_back() {
-        let world = World::default();
-        let available = Arc::new(AtomicU64::new(40 * GIB));
-        let reading = available.clone();
+    fn guarded(world: &World, tripped: &Tripped) -> Supervisor<Guarded<FakeEngine>, Answers> {
+        let reading = world.available.clone();
         let engine = Guarded::new(
             FakeEngine(world.clone()),
-            Thresholds::default(),
+            Thresholds { settle: Duration::ZERO, ..Thresholds::default() },
             Box::new(move || Some(reading.load(Ordering::SeqCst))),
+            tripped.clone(),
         );
-        let mut sup = Supervisor::new(engine, Answers, Policy::default());
+        Supervisor::new(engine, Answers, Policy::default())
+    }
+
+    /// Ticks once a second from `from` s to `to` s after `t0`.
+    fn run(sup: &mut Supervisor<Guarded<FakeEngine>, Answers>, t0: Instant, from: u64, to: u64) {
+        for second in from..=to {
+            sup.tick(at(t0, second * 1_000));
+            assert_ne!(sup.state(), State::Refused, "at {second} s");
+        }
+    }
+
+    #[test]
+    fn after_a_memory_kill_the_engine_starts_again_only_when_memory_is_back() {
+        let world = World { need: 70 * GIB, ..World::default() };
+        world.available.store(80 * GIB, Ordering::SeqCst);
+        let tripped = Tripped::default();
+        let mut sup = guarded(&world, &tripped);
+        let t0 = Instant::now();
+        run(&mut sup, t0, 0, 1);
+        assert_eq!(sup.state(), State::Healthy);
+
+        // The watchdog's kill: the engine's job is gone, the flag is set and memory is short.
+        tripped.store(true, Ordering::SeqCst);
+        world.running.store(false, Ordering::SeqCst);
+        world.available.store(6 * GIB, Ordering::SeqCst);
+        run(&mut sup, t0, 2, 2);
+        let snap = sup.snapshot(at(t0, 2_000));
+        assert_eq!((snap.state, snap.last_exit), (State::Waiting, Some(EXIT_MEMORY as i32)));
+
+        // Under the resume mark every start is held, with the reason in last_error.
+        run(&mut sup, t0, 3, 60);
+        assert_eq!(world.starts.load(Ordering::SeqCst), 1);
+        let snap = sup.snapshot(at(t0, 60_000));
+        assert!(snap.last_error.unwrap_or_default().starts_with("start: memory: 6.0 GiB available"));
+
+        // Past the mark but short of what the engine needs (the drill: the other process still
+        // held 50 GB): the engine refuses, and the refusal is retried, not final.
+        world.available.store(20 * GIB, Ordering::SeqCst);
+        run(&mut sup, t0, 61, 180);
+        let refusals = world.starts.load(Ordering::SeqCst) - 1;
+        assert!(refusals >= 3, "{refusals}");
+
+        // Memory back: the next due start goes ahead and the engine is healthy.
+        world.available.store(80 * GIB, Ordering::SeqCst);
+        run(&mut sup, t0, 181, 240);
+        assert_eq!(sup.state(), State::Healthy);
+        assert!(!tripped.load(Ordering::SeqCst), "an engine that ran its settle time clears the flag");
+    }
+
+    #[test]
+    fn without_a_memory_kill_a_refusal_stays_final() {
+        let world = World { need: 70 * GIB, ..World::default() };
+        world.available.store(20 * GIB, Ordering::SeqCst);
+        let mut sup = guarded(&world, &Tripped::default());
         let t0 = Instant::now();
         sup.tick(t0);
         sup.tick(at(t0, 100));
-        assert_eq!(sup.state(), State::Healthy);
-
-        // The watchdog's kill: the engine's job is gone and memory is short.
-        available.store(6 * GIB, Ordering::SeqCst);
-        world.running.store(false, Ordering::SeqCst);
-        sup.tick(at(t0, 200));
-        let snap = sup.snapshot(at(t0, 200));
-        assert_eq!((snap.state, snap.last_exit), (State::Waiting, Some(EXIT_MEMORY as i32)));
-
-        // Every start while short is held, with the reason in last_error.
-        for second in 1..=60 {
-            sup.tick(at(t0, 200 + second * 1_000));
-        }
-        assert_eq!(world.starts.load(Ordering::SeqCst), 1);
-        let snap = sup.snapshot(at(t0, 60_200));
-        assert_eq!(snap.state, State::Waiting);
-        assert!(snap.last_error.unwrap_or_default().starts_with("start: memory: 6.0 GiB available"));
-
-        // Memory back: the next due start goes ahead.
-        available.store(12 * GIB, Ordering::SeqCst);
-        for second in 61..=100 {
-            sup.tick(at(t0, 200 + second * 1_000));
-        }
-        assert_eq!(world.starts.load(Ordering::SeqCst), 2);
-        assert_eq!(sup.state(), State::Healthy);
+        let snap = sup.snapshot(at(t0, 100));
+        assert_eq!((snap.state, snap.last_exit), (State::Refused, Some(EXIT_REFUSED)));
     }
 
     /// The real kill path: the watchdog's handle terminates the engine's job with [`EXIT_MEMORY`],
@@ -442,7 +521,14 @@ mod tests {
                 Ok(())
             }
         }
-        let dog = Watchdog::spawn(Idle, Box::new(|| Some(0)), Thresholds::default(), Duration::from_millis(5), Box::new(|_| {}));
+        let dog = Watchdog::spawn(
+            Idle,
+            Box::new(|| Some(0)),
+            Thresholds::default(),
+            Duration::from_millis(5),
+            Arc::default(),
+            Box::new(|_| {}),
+        );
         let started = Instant::now();
         drop(dog.expect("spawn"));
         assert!(started.elapsed() < Duration::from_secs(2));
