@@ -431,3 +431,4 @@
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
 /tests/data/sidecar_conformance/check.wav       @dreamference/quality
+/tests/data/sidecar_conformance/w3/librispeech-test-clean-manifest.json @dreamference/quality
