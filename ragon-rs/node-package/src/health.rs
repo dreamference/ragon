@@ -61,11 +61,19 @@ fn classify(entry: Option<&Value>, id: &str) -> Seen {
     Seen::Waiting(if line.is_empty() { format!("{id}: {}", text("state")) } else { line.to_string() })
 }
 
-/// Waits until every sidecar in `expected` has been seen healthy (or switched off), for at most
-/// `limit`. `since` is when the service was started; an older state file is not believed. The error
-/// names each sidecar not yet proven with its status line.
+/// Waits until every sidecar in `expected` is healthy (or switched off), for at most `limit`.
+/// `since` is when the service was started; an older state file is not believed. The error names
+/// each sidecar not yet proven with its status line.
+///
+/// An always-on sidecar must be healthy in the snapshot the wait ends on: one that answered once
+/// and then stopped is not healthy. Only an on-demand sidecar (one the wait saw held on demand) is
+/// remembered once it answered, because the 64 GB policy runs one at a time: the supervisor may
+/// stop it again to give the next one its slot.
 pub fn wait_healthy(probe: &dyn Probe, expected: &[String], since: SystemTime, limit: Duration) -> Result<(), String> {
+    // On-demand sidecars seen answering: they may yield their slot afterwards.
     let mut proven = std::collections::BTreeSet::new();
+    // Sidecars this wait saw held on demand.
+    let mut demand = std::collections::BTreeSet::new();
     // The on-demand sidecar asked to start and not yet seen answering: at most one at a time.
     let mut turn: Option<String> = None;
     loop {
@@ -86,20 +94,25 @@ pub fn wait_healthy(probe: &dyn Probe, expected: &[String], since: SystemTime, l
                     let entry = list.iter().find(|e| e.get("id").and_then(Value::as_str) == Some(id));
                     match classify(entry, id) {
                         Seen::Healthy | Seen::Off => {
-                            proven.insert(id.clone());
+                            if demand.contains(id) {
+                                proven.insert(id.clone());
+                            }
                             if turn.as_deref() == Some(id.as_str()) {
                                 turn = None;
                             }
                         }
-                        Seen::OnDemand => match &turn {
-                            None => {
-                                probe.request_start(id)?;
-                                turn = Some(id.clone());
-                                waiting.push(format!("{id}: started on demand, not answering yet"));
+                        Seen::OnDemand => {
+                            demand.insert(id.clone());
+                            match &turn {
+                                None => {
+                                    probe.request_start(id)?;
+                                    turn = Some(id.clone());
+                                    waiting.push(format!("{id}: started on demand, not answering yet"));
+                                }
+                                Some(other) if other == id => waiting.push(format!("{id}: started on demand, not answering yet")),
+                                Some(other) => waiting.push(format!("{id}: on demand, waits for {other} to answer first")),
                             }
-                            Some(other) if other == id => waiting.push(format!("{id}: started on demand, not answering yet")),
-                            Some(other) => waiting.push(format!("{id}: on demand, waits for {other} to answer first")),
-                        },
+                        }
                         Seen::Waiting(line) => waiting.push(line),
                     }
                 }
@@ -257,6 +270,39 @@ mod tests {
         assert_eq!(*probe.starts.borrow(), ids(&["voice", "image-search"]), "one start request each");
         // image-search is asked for only on the poll that saw voice answer, never beside it.
         assert_eq!(*probe.asked_at.borrow(), vec![0, 2]);
+    }
+
+    const SEARCH_DOWN: &str = r#"{"id":"search","state":"stopped","running":false,"enabled":true,"reason":"exited with code 1","line":"Web search (search): exited with code 1"}"#;
+
+    #[test]
+    fn an_always_on_sidecar_that_answered_once_and_then_stopped_is_not_healthy() {
+        // Review rv3: search answers on the first poll and dies while voice starts on demand. The
+        // snapshot the wait ends on shows search stopped, so the update is not healthy.
+        let t = SystemTime::now();
+        let first = format!("[{SEARCH_UP},{VOICE_DEMAND}]");
+        let search_died = format!("[{SEARCH_DOWN},{VOICE_UP}]");
+        let probe = Script::new(vec![Some((t, &first)), Some((t, &search_died))]);
+        let err = wait_healthy(&probe, &ids(&["search", "voice"]), t, Duration::from_secs(5)).unwrap_err();
+        assert!(err.contains("Web search (search): exited with code 1"), "{err}");
+        assert!(!err.contains("voice"), "voice answered on demand and stays proven: {err}");
+        // Search back up: healthy, and voice is not asked for twice.
+        let back = format!("[{SEARCH_UP},{VOICE_DEMAND}]");
+        let probe = Script::new(vec![Some((t, &first)), Some((t, &search_died)), Some((t, &back))]);
+        wait_healthy(&probe, &ids(&["search", "voice"]), t, Duration::from_secs(5)).unwrap();
+        assert_eq!(*probe.starts.borrow(), ids(&["voice"]));
+    }
+
+    #[test]
+    fn on_a_64_gb_node_an_always_on_sidecar_must_still_run_when_the_on_demand_ones_are_done() {
+        // Both 64 GB on-demand sidecars proven in turn, but search stopped meanwhile: not healthy.
+        let t = SystemTime::now();
+        let both_idle = format!("[{SEARCH_UP},{VOICE_DEMAND},{IMAGES_DEMAND}]");
+        let voice_up = format!("[{SEARCH_UP},{VOICE_UP},{IMAGES_DEMAND}]");
+        let images_up_search_down = format!("[{SEARCH_DOWN},{VOICE_DEMAND},{IMAGES_UP}]");
+        let probe = Script::new(vec![Some((t, &both_idle)), Some((t, &voice_up)), Some((t, &images_up_search_down))]);
+        let err = wait_healthy(&probe, &ids(&["search", "voice", "image-search"]), t, Duration::from_secs(6)).unwrap_err();
+        assert_eq!(err, "not healthy after 6 s: Web search (search): exited with code 1");
+        assert_eq!(*probe.starts.borrow(), ids(&["voice", "image-search"]));
     }
 
     #[test]
