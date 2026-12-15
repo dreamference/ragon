@@ -7,19 +7,25 @@ use super::{
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::RequestBuilder;
 use serde::Deserialize;
-use std::{collections::BTreeMap, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 
 pub(super) fn engines() -> Vec<Box<dyn Engine>> {
     vec![
-        Box::new(WikimediaCommonsImages),
-        Box::new(OpenverseImages),
-        Box::new(BingImages),
+        Box::new(WikimediaCommonsImages::new()),
+        Box::new(OpenverseImages::new()),
+        Box::new(BingImages::new()),
     ]
 }
 
-pub struct WikimediaCommonsImages;
-pub struct OpenverseImages;
-pub struct BingImages;
+pub struct WikimediaCommonsImages {
+    endpoint: Cow<'static, str>,
+}
+pub struct OpenverseImages {
+    endpoint: Cow<'static, str>,
+}
+pub struct BingImages {
+    endpoint: Cow<'static, str>,
+}
 
 #[async_trait]
 impl Engine for WikimediaCommonsImages {
@@ -33,7 +39,7 @@ impl Engine for WikimediaCommonsImages {
         false
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx) else {
+        let Some(req) = self.request(q, ctx) else {
             return Ok(Vec::new());
         };
         Self::parse(&send_checked(ctx, req).await?)
@@ -41,11 +47,20 @@ impl Engine for WikimediaCommonsImages {
 }
 
 impl WikimediaCommonsImages {
-    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
-        Self::request_at("https://commons.wikimedia.org/w/api.php", q, ctx)
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://commons.wikimedia.org/w/api.php"),
+        }
     }
 
-    fn request_at(endpoint: &str, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
         let term = q.q.trim();
         let page = q.pageno.max(1);
         if term.is_empty() || page > 50 {
@@ -53,7 +68,7 @@ impl WikimediaCommonsImages {
         }
         let offset = (page - 1) * 20;
         Some(
-            ctx.get(endpoint)
+            ctx.get(self.endpoint.as_ref())
                 .query(&[
                     ("action", "query"),
                     ("format", "json"),
@@ -310,7 +325,7 @@ impl Engine for OpenverseImages {
         false
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx) else {
+        let Some(req) = self.request(q, ctx) else {
             return Ok(Vec::new());
         };
         Self::parse(&send_checked(ctx, req).await?)
@@ -318,11 +333,20 @@ impl Engine for OpenverseImages {
 }
 
 impl OpenverseImages {
-    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
-        Self::request_at("https://api.openverse.org/v1/images/", q, ctx)
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://api.openverse.org/v1/images/"),
+        }
     }
 
-    fn request_at(endpoint: &str, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
         let term = q.q.trim();
         let page = q.pageno.max(1);
         let token = ctx.key("openverse");
@@ -330,7 +354,7 @@ impl OpenverseImages {
             return None;
         }
         let mut req = ctx
-            .get(endpoint)
+            .get(self.endpoint.as_ref())
             .query(&[("q", term)])
             .query(&[("page", page)]);
         if let Some(bearer) = token {
@@ -448,7 +472,7 @@ impl Engine for BingImages {
         false
     }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        let Some(req) = Self::request(q, ctx) else {
+        let Some(req) = self.request(q, ctx) else {
             return Ok(Vec::new());
         };
         Self::parse(&send_checked(ctx, req).await?)
@@ -456,11 +480,20 @@ impl Engine for BingImages {
 }
 
 impl BingImages {
-    fn request(q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
-        Self::request_at("https://www.bing.com/images/async", q, ctx)
+    pub const fn new() -> Self {
+        Self {
+            endpoint: Cow::Borrowed("https://www.bing.com/images/async"),
+        }
     }
 
-    fn request_at(endpoint: &str, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
+    #[cfg(test)]
+    fn with_endpoint(url: String) -> Self {
+        Self {
+            endpoint: Cow::Owned(url),
+        }
+    }
+
+    fn request(&self, q: &Query, ctx: &EngineCtx) -> Option<RequestBuilder> {
         let term = q.q.trim();
         let page = q.pageno.max(1);
         if term.is_empty() || page > 15 {
@@ -468,7 +501,7 @@ impl BingImages {
         }
         let first = (page - 1) * 35 + 1;
         let mut req = ctx
-            .get(endpoint)
+            .get(self.endpoint.as_ref())
             .query(&[("q", term), ("count", "35"), ("adlt", "off")])
             .query(&[("first", first)]);
         let qft = match q.time_range.as_deref() {
@@ -623,7 +656,9 @@ mod tests {
         assert!(WikimediaCommonsImages::parse(empty).unwrap().is_empty());
 
         let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
-        let req = WikimediaCommonsImages::request(&sample_query("saturn", 3), &ctx)
+        let engine = WikimediaCommonsImages::new();
+        let req = engine
+            .request(&sample_query("saturn", 3), &ctx)
             .unwrap()
             .build()
             .unwrap();
@@ -631,7 +666,7 @@ mod tests {
         let qs = req.url().query().unwrap_or_default();
         assert!(qs.contains("gsrnamespace=6"));
         assert!(qs.contains("gsroffset=40"));
-        assert!(WikimediaCommonsImages::request(&sample_query("saturn", 51), &ctx).is_none());
+        assert!(engine.request(&sample_query("saturn", 51), &ctx).is_none());
     }
 
     #[test]
@@ -697,17 +732,19 @@ mod tests {
         assert!(hits[0].published.is_none());
         assert!(hits[1].published.is_none());
 
+        let engine = OpenverseImages::new();
         let anon_ctx = EngineCtx::new(BTreeMap::new()).unwrap();
-        assert!(OpenverseImages::request(&sample_query("saturn", 1), &anon_ctx).is_some());
+        assert!(engine.request(&sample_query("saturn", 1), &anon_ctx).is_some());
         // Page 2 without OAuth token short-circuits offline without network call.
-        let page2 = block_on_ready(OpenverseImages.search(&sample_query("saturn", 2), &anon_ctx))
+        let page2 = block_on_ready(engine.search(&sample_query("saturn", 2), &anon_ctx))
             .expect("anonymous page 2 returns empty");
         assert!(page2.is_empty());
 
         let mut keys = BTreeMap::new();
         keys.insert("openverse".into(), "ov_test_token".into());
         let authed_ctx = EngineCtx::new(keys).unwrap();
-        let authed_req = OpenverseImages::request(&sample_query("saturn", 2), &authed_ctx)
+        let authed_req = engine
+            .request(&sample_query("saturn", 2), &authed_ctx)
             .unwrap()
             .build()
             .unwrap();
@@ -750,7 +787,7 @@ mod tests {
         let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
         let mut q = sample_query("saturn", 2);
         q.time_range = Some("week".into());
-        let req = BingImages::request(&q, &ctx).unwrap().build().unwrap();
+        let req = BingImages::new().request(&q, &ctx).unwrap().build().unwrap();
         let qs = req.url().query().unwrap_or_default();
         assert!(qs.contains("first=36"));
         assert!(qs.contains("age-lt10080"));
@@ -772,43 +809,23 @@ mod integrated_send_tests {
         },
     };
 
-    struct LoopbackBing {
-        endpoint: String,
-    }
-
-    #[async_trait]
-    impl Engine for LoopbackBing {
-        fn id(&self) -> &'static str {
-            "bing images"
-        }
-        fn categories(&self) -> &'static [Category] {
-            &[Category::Images]
-        }
-        fn needs_key(&self) -> bool {
-            false
-        }
-        async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-            let Some(req) = BingImages::request_at(&self.endpoint, q, ctx) else {
-                return Ok(Vec::new());
-            };
-            BingImages::parse(&send_checked(ctx, req).await?)
-        }
-    }
-
     #[tokio::test]
-    async fn replays_recorded_open_image_fixtures_and_challenge_suspension_through_ctx_send() {
+    async fn open_image_adapters_serve_recorded_fixtures_through_router_without_openverse_published_date() {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
         let addr = listener.local_addr().unwrap();
-        let challenge_calls = Arc::new(AtomicUsize::new(0));
-        let observed = challenge_calls.clone();
 
-        let challenge_engine = LoopbackBing {
-            endpoint: format!("http://{addr}/bing-challenge"),
-        };
         let app = router(
-            vec![Box::new(challenge_engine)],
+            vec![
+                Box::new(WikimediaCommonsImages::with_endpoint(format!(
+                    "http://{addr}/commons"
+                ))),
+                Box::new(OpenverseImages::with_endpoint(format!(
+                    "http://{addr}/openverse"
+                ))),
+                Box::new(BingImages::with_endpoint(format!("http://{addr}/bing-ok"))),
+            ],
             EngineCtx::new(BTreeMap::new()).unwrap(),
         )
         .unwrap()
@@ -838,7 +855,97 @@ mod integrated_send_tests {
                     Html(include_str!("../../../tests/fixtures/bing-images/saturn.html")),
                 )
             }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // Exercise real OpenverseImages::search -> EngineCtx::send -> core::rank JSON output.
+        let ov_reply: Value = client
+            .get(format!("http://{addr}/search"))
+            .query(&[
+                ("q", "saturn"),
+                ("categories", "images"),
+                ("engines", "openverse"),
+                ("format", "json"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let ov_results = ov_reply["results"].as_array().unwrap();
+        assert_eq!(ov_results.len(), 2);
+        for item in ov_results {
+            assert!(
+                item["publishedDate"].is_null(),
+                "Openverse indexed_on must not be serialized as publishedDate: {item}"
+            );
+        }
+
+        // Wikimedia Commons genuinely carries EXIF DateTimeOriginal -> publishedDate present.
+        let commons_reply: Value = client
+            .get(format!("http://{addr}/search"))
+            .query(&[
+                ("q", "saturn"),
+                ("categories", "images"),
+                ("engines", "wikicommons.images"),
+                ("format", "json"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let commons_results = commons_reply["results"].as_array().unwrap();
+        assert_eq!(commons_results.len(), 2);
+        assert_eq!(
+            commons_results[0]["publishedDate"],
+            json!("2013-10-27T23:26:53")
+        );
+
+        // Bing Images traverses real BingImages::search -> EngineCtx::send HTML scan -> BingImages::parse.
+        let bing_reply: Value = client
+            .get(format!("http://{addr}/search"))
+            .query(&[
+                ("q", "saturn"),
+                ("categories", "images"),
+                ("engines", "bing images"),
+                ("format", "json"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bing_reply["results"].as_array().unwrap().len(), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn bing_images_suspends_in_core_gate_when_html_challenge_arrives_over_ctx_send() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let challenge_calls = Arc::new(AtomicUsize::new(0));
+        let observed = challenge_calls.clone();
+
+        let app = router(
+            vec![Box::new(BingImages::with_endpoint(format!(
+                "http://{addr}/bing-challenge"
+            )))],
+            EngineCtx::new(BTreeMap::new()).unwrap(),
         )
+        .unwrap()
         .route(
             "/bing-challenge",
             get(move || async move {
@@ -850,35 +957,8 @@ mod integrated_send_tests {
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
-        let q = Query {
-            q: "saturn".into(),
-            categories: vec![Category::Images],
-            language: "en".into(),
-            time_range: None,
-            pageno: 1,
-        };
-
-        let commons_req =
-            WikimediaCommonsImages::request_at(&format!("http://{addr}/commons"), &q, &ctx)
-                .unwrap();
-        let commons_hits =
-            WikimediaCommonsImages::parse(&send_checked(&ctx, commons_req).await.unwrap()).unwrap();
-        assert_eq!(commons_hits.len(), 2);
-
-        let ov_req =
-            OpenverseImages::request_at(&format!("http://{addr}/openverse"), &q, &ctx).unwrap();
-        let ov_hits = OpenverseImages::parse(&send_checked(&ctx, ov_req).await.unwrap()).unwrap();
-        assert_eq!(ov_hits.len(), 2);
-        assert!(ov_hits[0].published.is_none());
-
-        let bing_req =
-            BingImages::request_at(&format!("http://{addr}/bing-ok"), &q, &ctx).unwrap();
-        let bing_hits = BingImages::parse(&send_checked(&ctx, bing_req).await.unwrap()).unwrap();
-        assert_eq!(bing_hits.len(), 2);
-
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
         for term in ["saturn", "jupiter"] {
             let reply: Value = client
                 .get(format!("http://{addr}/search"))
