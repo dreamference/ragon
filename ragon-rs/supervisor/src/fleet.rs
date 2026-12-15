@@ -483,6 +483,17 @@ impl Fleet {
         }
     }
 
+    /// The node-record entries of the running sidecars (interface page I1: a `lan` port's
+    /// `advertise` key and its port), in descriptor order. Only a sidecar whose health check
+    /// answered is advertised.
+    pub fn advertised(&self) -> Vec<(String, u16)> {
+        self.members
+            .iter()
+            .filter(|m| m.hold == Hold::None && m.sup.state() == State::Healthy)
+            .flat_map(|m| m.plan.ports.iter().filter(|p| p.bind == Bind::Lan).filter_map(|p| Some((p.advertise.clone()?, p.port))))
+            .collect()
+    }
+
     /// One status line per sidecar, in the Linux node's form: `<Label> (<id>): <state>[, detail]`.
     pub fn status_lines(&self, now: Instant) -> Vec<String> {
         self.members.iter().map(|m| status_line(m, now, self.is_airgapped())).collect()

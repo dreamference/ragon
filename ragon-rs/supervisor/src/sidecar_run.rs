@@ -347,18 +347,73 @@ fn meminfo_kib(key: &str) -> Option<u64> {
     text.lines().find_map(|l| l.strip_prefix(key)?.trim().strip_suffix("kB")?.trim().parse().ok())
 }
 
+/// The ports a node record carries from its sidecars (the Linux record's keys: `web`, `search`,
+/// and the forge's own record's HTTP and SSH ports).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordPorts {
+    pub web: Option<u16>,
+    pub search: Option<u16>,
+    pub forge: Option<u16>,
+    pub forge_ssh: Option<u16>,
+}
+
+/// [`RecordPorts`] from [`Fleet::advertised`]; a key the record does not know is left out.
+pub fn record_ports(advertised: &[(String, u16)]) -> RecordPorts {
+    let find = |key: &str| advertised.iter().find(|(k, _)| k == key).map(|(_, p)| *p);
+    RecordPorts { web: find("web"), search: find("search"), forge: find("forge"), forge_ssh: find("forge-ssh") }
+}
+
+/// The installed descriptors' folder: `--sidecars-dir`, or `sidecars` beside the running program
+/// when it holds a `policy.json` (what the installer lays down), or none.
+pub fn sidecars_dir(given: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = given {
+        return Some(dir.to_path_buf());
+    }
+    let beside = std::env::current_exe().ok()?.parent()?.join("sidecars");
+    beside.join(sidecar::POLICY_FILE).is_file().then_some(beside)
+}
+
+/// The plans of the installed descriptors, as `server run` would make them (refusals dropped).
+pub fn plans(state_dir: &Path, dir: &Path) -> Result<Vec<Plan>, String> {
+    let (folders, tier) = here(state_dir);
+    sidecar::load(dir, &folders.data_root.join(sidecar::SETTINGS_FILE), tier, &folders).map(|l| l.plans)
+}
+
+/// The folders and memory tier of this node: data root = the state folder's parent.
+fn here(state_dir: &Path) -> (Folders, Tier) {
+    let data_root = state_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| state_dir.to_path_buf());
+    let install = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let folders = Folders { install, data_root, state: state_dir.to_path_buf() };
+    (folders, physical_memory().map(Tier::of).unwrap_or(Tier::Large))
+}
+
+/// The firewall rules of the plans' `lan` ports (switched-off sidecars get none).
+pub fn firewall_rules(plans: &[Plan]) -> Vec<crate::firewall::SidecarRule> {
+    plans
+        .iter()
+        .filter(|p| p.enabled)
+        .flat_map(|p| {
+            p.ports.iter().filter(|q| q.bind == Bind::Lan).map(|q| crate::firewall::SidecarRule {
+                id: p.id.clone(),
+                port_name: q.name.clone(),
+                program: p.program.display().to_string(),
+                port: q.port,
+            })
+        })
+        .collect()
+}
+
 /// The fleet `server run` holds: the descriptors in `sidecars_dir` (the installed pieces) and the
 /// processes the launcher's hooks hand over (`(name, command line)`, up while they run). A
 /// descriptor that cannot be read is skipped with a line through `say`; the others still run.
 pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String, Vec<String>)>, say: &dyn Fn(&str)) -> Fleet {
-    let data_root = state_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| state_dir.to_path_buf());
-    let install = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
-    let folders = Folders { install, data_root: data_root.clone(), state: state_dir.to_path_buf() };
-    let tier = physical_memory().map(Tier::of).unwrap_or(Tier::Large);
+    let (folders, tier) = here(state_dir);
+    let data_root = folders.data_root.clone();
     let settings_path = data_root.join(sidecar::SETTINGS_FILE);
     let mut plans = Vec::new();
     let mut policy = None;
-    if let Some(dir) = sidecars_dir {
+    let sidecars_dir = self::sidecars_dir(sidecars_dir);
+    if let Some(dir) = sidecars_dir.as_deref() {
         match sidecar::load(dir, &settings_path, tier, &folders) {
             Ok(loaded) => {
                 for refused in &loaded.refused {
@@ -427,22 +482,36 @@ pub fn take_requests(state_dir: &Path) -> Vec<(bool, String)> {
 
 /// `server sidecar <start|stop> <id> [--state-dir D]`: leaves the request for the running
 /// supervisor, which picks it up within two seconds.
+///
+/// `server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]` (administrator): makes
+/// the `lan` ports' firewall rules afresh after a port changed in the settings.
 pub fn request_cli(args: &[String], default_state_dir: PathBuf) -> i32 {
-    let usage = "usage: server sidecar <start|stop> <id> [--state-dir D]";
+    let usage = "usage: server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]";
     let mut state_dir = default_state_dir;
+    let mut name = crate::cli::DEFAULT_SERVICE_NAME.to_string();
+    let mut dir = None;
     let mut words = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--state-dir" => match it.next() {
-                Some(d) => state_dir = PathBuf::from(d),
-                None => {
-                    eprintln!("{usage}");
-                    return 2;
-                }
-            },
-            _ => words.push(a.as_str()),
+        let target = match a.as_str() {
+            "--state-dir" | "--name" | "--sidecars-dir" => a.as_str(),
+            _ => {
+                words.push(a.as_str());
+                continue;
+            }
+        };
+        let Some(value) = it.next() else {
+            eprintln!("{usage}");
+            return 2;
+        };
+        match target {
+            "--state-dir" => state_dir = PathBuf::from(value),
+            "--name" => name = value.clone(),
+            _ => dir = Some(PathBuf::from(value)),
         }
+    }
+    if words == ["firewall"] {
+        return firewall_cli(&name, &state_dir, dir.as_deref());
     }
     let (verb, id) = match words.as_slice() {
         [verb @ ("start" | "stop"), id] if sidecar::id_ok(id) => (*verb, *id),
@@ -461,6 +530,39 @@ pub fn request_cli(args: &[String], default_state_dir: PathBuf) -> i32 {
             eprintln!("cannot leave the request at {}: {e}", path.display());
             1
         }
+    }
+}
+
+fn firewall_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
+    let Some(dir) = sidecars_dir(dir) else {
+        eprintln!("no sidecars folder: pass --sidecars-dir");
+        return 2;
+    };
+    let rules = match plans(state_dir, &dir) {
+        Ok(plans) => firewall_rules(&plans),
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    #[cfg(windows)]
+    {
+        if let Err(e) = crate::firewall::apply_sidecars(name, &rules) {
+            eprintln!("{e} (run it as an administrator)");
+            return 1;
+        }
+        for r in &rules {
+            println!("firewall: {} (TCP {}, {}), Private and Domain only", crate::firewall::sidecar_rule_name(name, &r.id, &r.port_name), r.port, r.program);
+        }
+        0
+    }
+    #[cfg(not(windows))]
+    {
+        // The Linux and Mac nodes keep their own firewall handling; the rules are shown, not made.
+        for r in &rules {
+            println!("would allow {} TCP {} for {} ({name})", r.id, r.port, r.program);
+        }
+        0
     }
 }
 
@@ -528,6 +630,22 @@ mod tests {
             assert!(memory_of(std::process::id()).is_some_and(|b| b > 0));
             assert!(available_memory().is_some_and(|b| b > 0));
         }
+    }
+
+    #[test]
+    fn the_record_carries_the_linux_keys_and_only_lan_ports_get_rules() {
+        let ports = record_ports(&[("web".into(), 3100), ("forge-ssh".into(), 2222), ("other".into(), 1)]);
+        assert_eq!(ports, RecordPorts { web: Some(3100), search: None, forge: None, forge_ssh: Some(2222) });
+        let text = r#"{"schema": 1, "id": "forge", "program": "forgejo.exe",
+            "ports": [{"name": "http", "port": 3000}, {"name": "ssh", "port": 2222, "bind": "lan", "advertise": "forge-ssh"}]}"#;
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let plan = Descriptor::parse(text, "forge").unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
+        let rules = firewall_rules(std::slice::from_ref(&plan));
+        assert_eq!(rules.len(), 1);
+        assert_eq!((rules[0].port_name.as_str(), rules[0].port, rules[0].program.as_str()), ("ssh", 2222, "/i/forgejo.exe"));
+        let off = Plan { enabled: false, ..plan };
+        assert!(firewall_rules(&[off]).is_empty());
     }
 
     #[test]

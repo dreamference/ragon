@@ -185,6 +185,10 @@ pub trait NodeHooks {
     fn airgapped(&self) -> Option<bool> {
         None
     }
+    /// The node-record entries of the running sidecars (`(key, port)`: `web`, `search`, `forge`,
+    /// `forge-ssh`; [`crate::sidecar_run::record_ports`]), on each change; [`NodeHooks::on_state`]
+    /// is called right after, so the record follows at once.
+    fn on_sidecars(&mut self, _advertised: &[(String, u16)]) {}
 }
 
 /// How often the sidecars' air-gap state is asked again.
@@ -437,6 +441,7 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
     };
     let mut fleet = crate::sidecar_run::build(&opts.state_dir, opts.sidecars_dir.as_deref(), hooks.sidecars(), &say);
     let mut fleet_lines = String::new();
+    let mut advertised: Vec<(String, u16)> = Vec::new();
     let mut airgap_read_at: Option<Instant> = None;
     let mut reported = (String::new(), true);
     let mut told_at = Instant::now();
@@ -466,6 +471,13 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
             }
         }
         wait = wait.min(fleet.tick(Instant::now()));
+        let now_advertised = fleet.advertised();
+        if now_advertised != advertised {
+            advertised = now_advertised;
+            hooks.on_sidecars(&advertised);
+            // Heard again below, with the new ports.
+            reported = (String::new(), true);
+        }
         // A sidecar's change of state goes to supervisor.log once (the service's stderr goes nowhere).
         for line in fleet.changes(Instant::now()) {
             say(&format!("sidecar: {line}"));
@@ -893,6 +905,22 @@ fn install(opts: &Options) -> i32 {
             }
             println!("firewall: {} (UDP 5353, ragon) and {} (TCP {}, the engine), Private and Domain only",
                 crate::firewall::mdns_rule_name(&opts.name), crate::firewall::tcp_rule_name(&opts.name), opts.port);
+        }
+        // The sidecars' LAN ports (a descriptor's `bind: lan`), for their own programs, Private and
+        // Domain only (Q16). The service account cannot make rules, so they are made here; after a
+        // port change in the settings, `server sidecar firewall` makes them again.
+        if let Some(dir) = crate::sidecar_run::sidecars_dir(opts.sidecars_dir.as_deref()) {
+            let rules = crate::sidecar_run::plans(&opts.state_dir, &dir).map(|p| crate::sidecar_run::firewall_rules(&p));
+            match rules.and_then(|rules| crate::firewall::apply_sidecars(&opts.name, &rules).map(|()| rules)) {
+                Ok(rules) => {
+                    for r in &rules {
+                        println!("firewall: {} (TCP {}, {}), Private and Domain only",
+                            crate::firewall::sidecar_rule_name(&opts.name, &r.id, &r.port_name), r.port, r.program);
+                    }
+                }
+                // The node runs without them: its sidecars stay on loopback-only reach.
+                Err(e) => eprintln!("server install: sidecar firewall rules: {e}; `ragon server sidecar firewall` (administrator) tries again"),
+            }
         }
         0
     }
