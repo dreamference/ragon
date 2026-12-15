@@ -1,0 +1,59 @@
+name: rel11 Windows sidecars
+
+# The 0.9.11 Windows node's sidecar tests on our own box (owner Q45, Q49), never on hosted runners:
+# the self-hosted runner labelled rel11-win (scripts/windows/ci-runner/, docs/dev/ci-runners.md).
+# A push to a rel11/ branch or a manual run only. The repository is public, so there is no pull
+# request trigger, and the runner's job-started hook refuses every other event, ref and workflow
+# whatever this file says. Box proofs that need an administrator (services, firewall rules,
+# ProgramData) do not run here: they run over ssh under the same box lock.
+# Pause for a gate night: stop the runner's service on the box (docs/dev/ci-runners.md).
+
+on:
+  push:
+    branches: ["rel11/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rel11-windows-sidecars-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sidecars:
+    runs-on: [self-hosted, windows, rel11-win]
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+      # Sidecar crates that build without the Codex workspace; one missing on the branch is skipped.
+      # A piece adds its crate here (ask rel11-w-win3) once `cargo test` passes in it on Linux.
+      SIDECAR_CRATES: ragon-rs/supervisor ragon-rs/search-service
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - name: Box
+        shell: powershell
+        run: |
+          $o = Get-CimInstance Win32_OperatingSystem
+          "$($o.Caption) build $($o.BuildNumber), $([int]($o.TotalVisibleMemorySize / 1MB)) GB"
+          Get-CimInstance Win32_VideoController | ForEach-Object { "GPU: $($_.Name), driver $($_.DriverVersion)" }
+          rustc --version
+          cargo --version
+      - name: Sidecar crates
+        shell: powershell
+        env:
+          # Kept between runs (outside the checkout), so a run after the first builds incrementally.
+          CARGO_TARGET_DIR: ${{ runner.workspace }}\..\target-rel11
+        run: |
+          $failed = @()
+          foreach ($crate in $env:SIDECAR_CRATES -split ' ') {
+            if (-not (Test-Path "$crate/Cargo.toml")) { "skip $crate (not on this branch)"; continue }
+            "::group::cargo test $crate"
+            cargo test --release --manifest-path "$crate/Cargo.toml"
+            if ($LASTEXITCODE -ne 0) { $failed += $crate }
+            "::endgroup::"
+          }
+          if ($failed) { throw "cargo test failed in: $($failed -join ', ')" }
