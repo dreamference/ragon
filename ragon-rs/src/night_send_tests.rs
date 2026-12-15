@@ -520,3 +520,16 @@ fn send_all_hands_over_and_then_asks_about_the_task_it_just_sent() {
     assert_eq!(calls.last().map(String::as_str), Some(format!("node night-status {ID}").as_str()));
     assert_eq!(task(&dir)["status"], "sent");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_node_that_never_answers_is_given_up_on() {
+    let quick = Command::new("sh").args(["-c", "echo answered; echo said >&2"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let output = wait_bounded(quick, Duration::from_secs(10)).unwrap();
+    assert_eq!((String::from_utf8_lossy(&output.stdout).as_ref(), String::from_utf8_lossy(&output.stderr).as_ref()), ("answered\n", "said\n"));
+    let hung = Command::new("sleep").arg("30").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let started = std::time::Instant::now();
+    let error = wait_bounded(hung, Duration::from_millis(300)).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
