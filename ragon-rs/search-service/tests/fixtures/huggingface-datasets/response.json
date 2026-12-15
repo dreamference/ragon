@@ -1,0 +1,10 @@
+[
+  {
+    "id": "HuggingFaceFW/fineweb",
+    "tags": [
+      "task_categories:text-generation",
+      "language:en",
+      "license:odc-by"
+    ]
+  }
+]

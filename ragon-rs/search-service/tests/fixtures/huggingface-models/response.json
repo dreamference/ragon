@@ -1,0 +1,6 @@
+[
+  {
+    "id": "google-bert/bert-base-uncased",
+    "pipeline_tag": "fill-mask"
+  }
+]
