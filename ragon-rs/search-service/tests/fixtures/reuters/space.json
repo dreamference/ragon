@@ -1,0 +1,26 @@
+{
+  "statusCode": 200,
+  "message": "OK",
+  "result": {
+    "articles": [
+      {
+        "id": "RWSPACE20261215",
+        "canonical_url": "/science/orbital-telescope-captures-exoplanet-spectrum-2026-12-15/",
+        "title": "Orbital telescope captures high-resolution exoplanet spectrum",
+        "description": "Spectroscopic measurements detect water vapor and carbon dioxide bands in a temperate sub-Neptune atmosphere.",
+        "published_time": "2026-12-15T11:45:00Z",
+        "kicker": {
+          "name": "Science"
+        },
+        "authors": [
+          {
+            "name": "Reuters Science Desk"
+          }
+        ],
+        "thumbnail": {
+          "url": "https://cloudfront-us-east-2.images.arcpublishing.com/reuters/EXOPLANET.jpg"
+        }
+      }
+    ]
+  }
+}
