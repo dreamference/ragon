@@ -1,12 +1,11 @@
 """The release workflow's Mac engine job: it builds, signs and lists the Mac node's engine tarball.
 
 The workflow is read, never run (docs/dev/macos-signing.md has what is not verified without a Mac
-runner, the engine token and the Apple secrets).
+runner and the Apple secrets).
 """
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import yaml
@@ -44,29 +43,27 @@ def test_the_release_build_calls_the_engine_job_with_the_version_runner_and_sign
     assert inputs["engine_ref"]["default"] == ""
 
 
-def test_the_engine_is_the_pinned_submodule_commit_fetched_with_a_read_token():
-    token = step("Engine read token")
-    assert "git ls-tree HEAD ragon-engine" in token["run"]
-    assert token["env"]["ENGINE_TOKEN"] == "${{ secrets.RAGON_ENGINE_READ_TOKEN }}"
+def test_the_engine_is_the_pinned_submodule_commit_fetched_without_a_token():
+    # dreamference/ragon-engine is public: a token that GitHub rejects fails the checkout even of a
+    # public repository (run 49659246036), so none is sent.
+    engine = step("Engine commit")
+    assert "git ls-tree HEAD ragon-engine" in engine["run"]
+    assert engine["env"] == {"ENGINE_REF": "${{ inputs.engine_ref }}"}
     checkout = step("Check out the engine")
     assert checkout["with"]["repository"] == "dreamference/ragon-engine"
-    assert checkout["with"]["token"] == "${{ secrets.RAGON_ENGINE_READ_TOKEN }}"
     assert checkout["with"]["ref"] == "${{ steps.engine.outputs.ref }}"
-    # A release without the token fails; a dry run warns and builds nothing.
-    assert re.search(r'"\$SIGN" == "true" \]\]; then\s+echo "::error::', token["run"])
-    assert "::warning::" in token["run"] and "build=false" in token["run"]
+    assert "token" not in checkout["with"]
+    # Every step builds: nothing waits on a token any more.
+    assert not any("outputs.build" in str(s.get("if", "")) for s in steps())
 
 
-def test_the_read_token_is_passed_on_every_workflow_call_hop():
-    # A called workflow sees a repository secret only when its caller names it: without these the
-    # release fails "not set" with the secret in place.
-    passed = {"RAGON_ENGINE_READ_TOKEN": "${{ secrets.RAGON_ENGINE_READ_TOKEN }}"}
-    for called in ("mac-engine.yml", "release-build.yml"):
-        declared = load(called)[True]["workflow_call"]["secrets"]["RAGON_ENGINE_READ_TOKEN"]
-        assert declared["required"] is False
-    assert load("release-build.yml")["jobs"]["mac-engine"]["secrets"] == passed
-    assert load("release.yml")["jobs"]["build"]["secrets"] == passed
-    # The dry run stays secret-free (test_release_dry_run.py): it warns and builds no tarball.
+def test_no_workflow_passes_an_engine_token():
+    for name in ("mac-engine.yml", "release-build.yml", "release.yml", "release-dry-run.yml"):
+        assert "RAGON_ENGINE_READ_TOKEN" not in (WORKFLOWS / name).read_text()
+    assert "secrets" not in load("mac-engine.yml")[True]["workflow_call"]
+    assert "secrets" not in load("release-build.yml")[True]["workflow_call"]
+    assert "secrets" not in load("release-build.yml")["jobs"]["mac-engine"]
+    assert "secrets" not in load("release.yml")["jobs"]["build"]
     assert "secrets" not in load("release-dry-run.yml")["jobs"]["build"]
 
 
