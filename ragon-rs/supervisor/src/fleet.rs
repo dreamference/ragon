@@ -181,6 +181,11 @@ impl Member {
         self.sup.engine().attempts.saturating_sub(running)
     }
 
+    /// Runs, or waits only for its port to free (a retry is pending).
+    fn wants_to_run(&self) -> bool {
+        matches!(self.hold, Hold::None | Hold::PortTaken(..))
+    }
+
     fn hold_with(&mut self, hold: Hold) {
         self.sup.stop();
         self.pid = None;
@@ -319,6 +324,11 @@ impl Fleet {
         self.members.iter().find(|m| m.plan.id == id)
     }
 
+    #[cfg(test)]
+    fn member_mut(&mut self, id: &str) -> &mut Member {
+        self.members.iter_mut().find(|m| m.plan.id == id).expect("a member")
+    }
+
     /// The flag the processes read at each start for `RAGON_AIRGAPPED` (src/sidecar_run.rs).
     pub fn with_airgap_flag(mut self, flag: Arc<AtomicBool>) -> Fleet {
         self.airgap_flag = flag;
@@ -353,10 +363,11 @@ impl Fleet {
             return Answer::Refused(format!("no sidecar {id:?} on this node"));
         };
         // One on-demand sidecar at a time (the small tier's budget holds one): starting one stops
-        // any other, which waits for its next request as after an idle exit.
+        // any other that runs or waits to (a port retry included), which then waits for its next
+        // request as after an idle exit.
         if self.members[i].plan.start == StartMode::OnDemand && self.members[i].hold != Hold::Off {
             for (j, other) in self.members.iter_mut().enumerate() {
-                if j != i && other.plan.start == StartMode::OnDemand && other.hold == Hold::None {
+                if j != i && other.plan.start == StartMode::OnDemand && other.wants_to_run() {
                     other.hold_with(Hold::Demand);
                     other.failures_seen = other.failures_total();
                 }
@@ -403,8 +414,20 @@ impl Fleet {
     /// Advances every sidecar to `now`; returns how long the caller may sleep.
     pub fn tick(&mut self, now: Instant) -> Duration {
         let mut wait = Duration::from_secs(2);
-        for m in &mut self.members {
-            wait = wait.min(Self::tick_member(m, now));
+        for i in 0..self.members.len() {
+            // The same admission as a request: an on-demand port retry does not start beside another
+            // on-demand sidecar that runs; it waits for its next request instead.
+            let m = &self.members[i];
+            let retry_due = matches!(&m.hold, Hold::PortTaken(_, at) if now >= *at);
+            if retry_due
+                && m.plan.start == StartMode::OnDemand
+                && self.members.iter().enumerate().any(|(j, o)| j != i && o.plan.start == StartMode::OnDemand && o.hold == Hold::None)
+            {
+                let m = &mut self.members[i];
+                m.hold_with(Hold::Demand);
+                m.failures_seen = m.failures_total();
+            }
+            wait = wait.min(Self::tick_member(&mut self.members[i], now));
         }
         if self.sampled_at.is_none_or(|t| now.saturating_duration_since(t) >= MEMORY_SAMPLE) {
             self.sampled_at = Some(now);
@@ -898,6 +921,36 @@ mod tests {
         f.tick(now);
         assert_eq!(f.member("voice").unwrap().hold(), &Hold::Demand);
         assert!(!f.member("voice").unwrap().running() && !f.member("images").unwrap().running());
+    }
+
+    #[test]
+    fn on_the_small_tier_a_port_retry_never_starts_a_second_on_demand_sidecar() {
+        let (images, voice) = (healthy_script(), healthy_script());
+        let taken: Arc<Mutex<Vec<u16>>> = Arc::new(Mutex::new(vec![8100]));
+        let plans = vec![plan("images", 8768, Tier::Small, ""), plan("voice", 8100, Tier::Small, "")];
+        let mut f = fleet(plans, &[images.clone(), voice.clone()], taken.clone());
+        let now = Instant::now();
+        f.tick(now);
+        // Voice asked for while its port is taken: refused, with a retry pending.
+        f.request_start("voice");
+        f.tick(now);
+        assert!(matches!(f.member("voice").unwrap().hold(), Hold::PortTaken(..)));
+        // Images asked for: the waiting voice is withdrawn as a running one would be.
+        assert_eq!(f.request_start("images"), Answer::Done);
+        f.tick(now);
+        assert!(f.member("images").unwrap().running());
+        assert_eq!(f.member("voice").unwrap().hold(), &Hold::Demand);
+        // The port frees and the retry time passes: voice stays down, images runs alone.
+        taken.lock().unwrap().clear();
+        f.tick(now + PORT_RECHECK);
+        assert!(f.member("images").unwrap().running());
+        assert!(!f.member("voice").unwrap().running());
+        assert_eq!(voice.0.lock().unwrap().starts, 0);
+        // A retry that comes due beside a running on-demand sidecar yields the same way.
+        f.member_mut("voice").hold_with(Hold::PortTaken("port 8100 is taken".into(), now));
+        f.tick(now + PORT_RECHECK * 2);
+        assert_eq!(f.member("voice").unwrap().hold(), &Hold::Demand);
+        assert!(f.member("images").unwrap().running() && voice.0.lock().unwrap().starts == 0);
     }
 
     #[test]

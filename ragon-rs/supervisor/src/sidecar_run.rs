@@ -414,31 +414,37 @@ mod win {
             let mut control: u16 = 0;
             let mut revision: u32 = 0;
             let protected = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
-            let mut aces = Vec::new();
-            let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
-            if !acl.is_null()
-                && GetAclInformation(acl, (&mut info as *mut ACL_SIZE_INFORMATION).cast(), std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) != 0
-            {
+            // Fail closed: an entry that cannot be enumerated or whose SID cannot be read is an error,
+            // never skipped; entries of other types go to `dacl_is_private`, which refuses them.
+            let read = || -> Result<Vec<(u8, String)>, String> {
+                if acl.is_null() {
+                    return Err("no DACL (everyone admitted)".into());
+                }
+                let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+                if GetAclInformation(acl, (&mut info as *mut ACL_SIZE_INFORMATION).cast(), std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) == 0 {
+                    return Err(format!("its DACL cannot be read: {}", std::io::Error::last_os_error()));
+                }
+                let mut aces = Vec::new();
                 for i in 0..info.AceCount {
                     let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
-                    if GetAce(acl, i, &mut ace) == 0 {
-                        continue;
+                    if GetAce(acl, i, &mut ace) == 0 || ace.is_null() {
+                        return Err(format!("entry {i} of its DACL cannot be read"));
                     }
                     let header = &*(ace as *const ACE_HEADER);
                     // Allowed (0) and denied (1) entries share the layout: the SID starts at SidStart.
                     let sid = if header.AceType <= 1 {
                         sid_string((&(*(ace as *const ACCESS_ALLOWED_ACE)).SidStart as *const u32).cast_mut().cast())
+                            .ok_or_else(|| format!("the SID of entry {i} of its DACL cannot be read"))?
                     } else {
-                        None
+                        String::new()
                     };
-                    aces.push((header.AceType, sid.unwrap_or_default()));
+                    aces.push((header.AceType, sid));
                 }
-            }
+                Ok(aces)
+            };
+            let aces = read();
             LocalFree(sd.cast());
-            if acl.is_null() {
-                return Err(format!("{}: no DACL (everyone admitted)", path.display()));
-            }
-            Ok((protected, aces))
+            aces.map(|aces| (protected, aces)).map_err(|why| format!("{}: {why}", path.display()))
         }
     }
 
@@ -612,9 +618,14 @@ pub const SID_ADMINISTRATORS: &str = "S-1-5-32-544";
 /// Whether a folder's DACL is private to the service: protected from inheritance (nothing from
 /// `ProgramData`, whose Users may read), every allowing entry (`ace_type` 0) for SYSTEM,
 /// Administrators or `service_sid`, and one for the service. `aces` are `(ace_type, SID string)`.
+/// Fails closed: an entry other than a plain allow (0) or deny (1) one (object, callback or
+/// conditional entries, which may grant) is refused, as the check cannot say whom it admits.
 pub fn dacl_is_private(protected: bool, aces: &[(u8, String)], service_sid: &str) -> Result<(), String> {
     if !protected {
         return Err("it still inherits from its parent".into());
+    }
+    if let Some((kind, _)) = aces.iter().find(|(t, _)| *t > 1) {
+        return Err(format!("it has an entry of type {kind}, which this check does not read"));
     }
     if let Some((_, sid)) = aces.iter().find(|(t, sid)| *t == 0 && ![SID_SYSTEM, SID_ADMINISTRATORS, service_sid].contains(&sid.as_str())) {
         return Err(format!("it also admits {sid}"));
@@ -679,22 +690,20 @@ pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String,
     let (folders, tier) = here(state_dir);
     let data_root = folders.data_root.clone();
     let settings_path = data_root.join(sidecar::SETTINGS_FILE);
-    let mut plans = Vec::new();
-    let mut policy = None;
-    let sidecars_dir = self::sidecars_dir(sidecars_dir);
-    if let Some(dir) = sidecars_dir.as_deref() {
-        match sidecar::load(dir, &settings_path, tier, &folders) {
-            Ok(loaded) => {
-                for refused in &loaded.refused {
-                    say(&format!("sidecar not started: {refused}"));
-                }
-                plans = loaded.plans;
-            }
-            Err(e) => say(&format!("no sidecars started: {e}")),
-        }
-        policy = std::fs::read_to_string(dir.join(sidecar::POLICY_FILE)).ok().and_then(|t| Policy::parse(&t, "policy").ok());
-    }
-    let policy = policy.unwrap_or_else(|| Policy {
+    // The handed-over processes keep the logs where they always were: the state directory. Their
+    // plans come from the same policy and settings as the descriptors', and count in its budget.
+    let handed_folders = Folders { install: PathBuf::new(), data_root: state_dir.to_path_buf(), state: state_dir.to_path_buf() };
+    let handed_plans = |policy: &Policy, settings: &Settings| -> Vec<Plan> {
+        handed
+            .iter()
+            .filter_map(|(name, argv)| {
+                let mut plan = Descriptor::process(name, argv).and_then(|d| d.plan(policy, settings, tier, &handed_folders).ok())?;
+                plan.log_path = state_dir.join(format!("{name}.log"));
+                Some(plan)
+            })
+            .collect()
+    };
+    let unbounded = || Policy {
         budget_small_mb: u64::MAX >> 21,
         budget_large_mb: u64::MAX >> 21,
         rules: Default::default(),
@@ -704,20 +713,21 @@ pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String,
             start_small: sidecar::StartMode::Always,
             start_large: sidecar::StartMode::Always,
         },
-    });
-    // The handed-over processes keep the logs where they always were: the state directory.
-    let handed_folders = Folders { install: PathBuf::new(), data_root: state_dir.to_path_buf(), state: state_dir.to_path_buf() };
-    for (name, argv) in handed {
-        if plans.iter().any(|p| p.id == name) {
-            continue;
-        }
-        if let Some(mut plan) =
-            Descriptor::process(&name, &argv).and_then(|d| d.plan(&policy, &Settings::default(), tier, &handed_folders).ok())
-        {
-            plan.log_path = state_dir.join(format!("{name}.log"));
-            plans.push(plan);
+    };
+    let mut plans = None;
+    if let Some(dir) = self::sidecars_dir(sidecars_dir).as_deref() {
+        match sidecar::load_with(dir, &settings_path, tier, &folders, handed_plans) {
+            Ok(loaded) => {
+                for refused in &loaded.refused {
+                    say(&format!("sidecar not started: {refused}"));
+                }
+                plans = Some(loaded.plans);
+            }
+            Err(e) => say(&format!("no sidecars started: {e}")),
         }
     }
+    // No descriptors (or none readable): the handed-over processes alone, with no budget to keep.
+    let plans = plans.unwrap_or_else(|| handed_plans(&unbounded(), &Settings::default()));
     let check: PortCheck = Arc::new(check_port);
     let flag = Arc::new(AtomicBool::new(false));
     Fleet::new(plans, |plan| make(plan, &flag), check)
@@ -896,18 +906,21 @@ fn firewall_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
     }
 }
 
-/// Writes the status lines and the cards when they changed; `last` holds what was written.
+/// Writes the status lines and the cards when either changed; `last` holds what was written (empty
+/// before the first write, which therefore always happens: a run with no sidecars replaces the
+/// previous run's files with its empty snapshot).
 pub fn write_status(state_dir: &Path, fleet: &Fleet, now: Instant, last: &mut String) {
     let mut lines = fleet.status_lines(now).join("\n");
     if !lines.is_empty() {
         lines.push('\n');
     }
-    if lines == *last {
+    let state = fleet.state(now).to_json_pretty();
+    let written = format!("{lines}\u{0}{state}");
+    if written == *last {
         return;
     }
-    let state = fleet.state(now).to_json_pretty();
     if write_replace(&state_dir.join(STATUS_LINES), &lines).is_ok() && write_replace(&state_dir.join(STATE), &state).is_ok() {
-        *last = lines;
+        *last = written;
     }
 }
 
@@ -988,6 +1001,13 @@ mod tests {
         deny.push((1, "S-1-1-0".into()));
         assert_eq!(dacl_is_private(true, &deny, svc), Ok(()));
         assert!(dacl_is_private(true, &ok[..2], svc).unwrap_err().contains("not admitted"));
+        // Object (5), callback (9) and callback-object (11) allow entries can grant: refused, as is
+        // any type the check does not read, even beside a complete set of the three.
+        for kind in [5u8, 6, 9, 11, 17] {
+            let mut odd = ok.to_vec();
+            odd.push((kind, String::new()));
+            assert!(dacl_is_private(true, &odd, svc).unwrap_err().contains(&format!("type {kind}")), "{kind}");
+        }
     }
 
     #[test]
@@ -1050,6 +1070,25 @@ mod tests {
     }
 
     #[test]
+    fn a_run_with_no_sidecars_replaces_the_last_runs_status_files() {
+        let state = std::env::temp_dir().join(format!("sidecar-empty-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join(STATUS_LINES), "Web (web): running\n").unwrap();
+        std::fs::write(state.join(STATE), "[{\"id\": \"web\"}]").unwrap();
+        let fleet = build(&state, Some(&state.join("no-such-dir")), Vec::new(), &|_| {});
+        let mut last = String::new();
+        write_status(&state, &fleet, Instant::now(), &mut last);
+        assert_eq!(std::fs::read_to_string(state.join(STATUS_LINES)).unwrap(), "");
+        assert_eq!(std::fs::read_to_string(state.join(STATE)).unwrap().trim(), "[]");
+        // Unchanged: not written again.
+        std::fs::write(state.join(STATE), "touched").unwrap();
+        write_status(&state, &fleet, Instant::now(), &mut last);
+        assert_eq!(std::fs::read_to_string(state.join(STATE)).unwrap(), "touched");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
     fn the_record_carries_the_linux_keys_and_only_lan_ports_get_rules() {
         let ports = record_ports(&[("web".into(), 3100), ("forge-ssh".into(), 2222), ("other".into(), 1)]);
         assert_eq!(ports, RecordPorts { web: Some(3100), search: None, forge: None, forge_ssh: Some(2222) });
@@ -1063,6 +1102,15 @@ mod tests {
         assert_eq!((rules[0].port_name.as_str(), rules[0].port, rules[0].program.replace('\\', "/").as_str()), ("ssh", 2222, "/i/forgejo.exe"));
         let off = Plan { enabled: false, ..plan };
         assert!(firewall_rules(&[off]).is_empty());
+        // The record carries no SSH port, so clients look at 2222: moving it is refused, and the
+        // same setting kept at 2222 (or moving the HTTP port the record does carry) is taken.
+        let descriptor = Descriptor::parse(text, "forge").unwrap();
+        let moved = Settings::parse(r#"{"forge": {"ports": {"ssh": 2223}}}"#, "s").unwrap();
+        let why = descriptor.plan(&policy, &moved, Tier::Large, &folders).unwrap_err();
+        assert!(why.contains("\"forge\".ports.\"ssh\" cannot move from 2222"), "{why}");
+        let kept = Settings::parse(r#"{"forge": {"ports": {"ssh": 2222, "http": 3300}}}"#, "s").unwrap();
+        let plan = descriptor.plan(&policy, &kept, Tier::Large, &folders).unwrap();
+        assert_eq!(plan.ports.iter().map(|p| p.port).collect::<Vec<_>>(), [3300, 2222]);
     }
 
     #[test]
