@@ -86,11 +86,11 @@ pub fn images_dir(node_dir: &Path) -> PathBuf {
     node_dir.join("image-search").join("images")
 }
 
-/// The forge's base URL on a supervised node, from the state file now. Empty when the node has
-/// no forge: forge.rs then refuses, and nothing goes to the Linux default port, which another
-/// program may hold here.
+/// The forge's base URL on a supervised node, from the state file now. Empty unless the
+/// supervisor reports the forge running: with no record, stopped, failed or a port conflict (its
+/// port may then be another program's) forge.rs refuses, and no sign-in or request goes anywhere.
 pub fn forge_url(node_dir: &Path) -> String {
-    find(node_dir, "forge").map(|sidecar| format!("http://{}", sidecar.addr())).unwrap_or_default()
+    find(node_dir, "forge").filter(Sidecar::running).map(|sidecar| format!("http://{}", sidecar.addr())).unwrap_or_default()
 }
 
 /// The command that asks the supervisor to start an on-demand sidecar (rel11-w-shared's D1).
@@ -172,6 +172,12 @@ mod tests {
         // A port moved in the settings is followed at the next read, without a restart.
         std::fs::write(&file, r#"[{"id":"forge","port":3211,"state":"running"}]"#).unwrap();
         assert_eq!(forge_url(&dir), "http://127.0.0.1:3211");
+        // Stopped, failed, starting or a port conflict: no forge, so nothing is sent to a port
+        // another program may hold (rel11-rv3-x-webui finding 2).
+        for state in [r#""state":"stopped""#, r#""state":"failed""#, r#""state":"starting""#, r#""state":"stopped","reason":"port 3211 is taken""#] {
+            std::fs::write(&file, format!(r#"[{{"id":"forge","port":3211,{state}}}]"#)).unwrap();
+            assert_eq!(forge_url(&dir), "", "{state}");
+        }
     }
 
     #[test]

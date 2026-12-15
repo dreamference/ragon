@@ -123,7 +123,8 @@ pub struct Launch {
     pub ragon: PathBuf,
     /// Environment added to the child's.
     pub env: Vec<(String, String)>,
-    /// Where its stderr is kept.
+    /// Where its stderr is kept; an empty path is this process's own stderr (under a node's
+    /// supervisor, which keeps it in its rotated log; cli.rs `app_server_log`).
     pub log: PathBuf,
 }
 
@@ -307,30 +308,7 @@ impl AppServer {
             .kill_on_drop(true);
         let mut child =
             command.spawn().map_err(|err| format!("could not start {} app-server: {err}", self.launch.ragon.display()))?;
-        let stderr = child.stderr.take().map(|stderr| {
-            let sender = self.stderr.clone();
-            let log = self.launch.log.clone();
-            tokio::spawn(async move {
-                let mut file = tokio::fs::OpenOptions::new().create(true).append(true).open(&log).await.ok();
-                let redactor = ragon_log::Redactor::new(ragon_log::SECRETS_TXT, ragon_log::Env::from_system());
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                let mut last = None;
-                while let Ok(Some(line)) = lines.next_line().await {
-                    // Redaction at the writer (specs/DREAMFERENCE_LOGGING.md §7): the file, every
-                    // tab and the exit message only ever see the masked line.
-                    let line = redactor.redact(&line, true);
-                    if let Some(file) = file.as_mut() {
-                        let _ = file.write_all(format!("{line}\n").as_bytes()).await;
-                    }
-                    let _ = sender.send(line.clone());
-                    last = Some(line);
-                }
-                if let Some(file) = file.as_mut() {
-                    let _ = file.flush().await;
-                }
-                last
-            })
-        });
+        let stderr = child.stderr.take().map(|stderr| tokio::spawn(keep_stderr(stderr, self.launch.log.clone(), self.stderr.clone())));
         Ok(Running { child, stderr })
     }
 
@@ -342,12 +320,69 @@ impl AppServer {
     }
 }
 
+/// Keeps the child's stderr, redacted at the writer (specs/DREAMFERENCE_LOGGING.md §7: the file,
+/// every tab and the exit message only ever see the masked line): appended to `log`, or written to
+/// this process's stderr when `log` is empty (supervised). Returns the last line.
+pub async fn keep_stderr<R: tokio::io::AsyncRead + Unpin>(stderr: R, log: PathBuf, sender: broadcast::Sender<String>) -> Option<String> {
+    let to_stderr = log.as_os_str().is_empty();
+    let mut file = if to_stderr { None } else { tokio::fs::OpenOptions::new().create(true).append(true).open(&log).await.ok() };
+    let redactor = ragon_log::Redactor::new(ragon_log::SECRETS_TXT, ragon_log::Env::from_system());
+    let mut lines = tokio::io::BufReader::new(stderr).lines();
+    let mut last = None;
+    while let Ok(Some(line)) = lines.next_line().await {
+        let line = redactor.redact(&line, true);
+        if to_stderr {
+            eprintln!("app-server: {line}");
+        } else if let Some(file) = file.as_mut() {
+            let _ = file.write_all(format!("{line}\n").as_bytes()).await;
+        }
+        let _ = sender.send(line.clone());
+        last = Some(line);
+    }
+    if let Some(file) = file.as_mut() {
+        let _ = file.flush().await;
+    }
+    last
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
 
     static ENV: StdMutex<()> = StdMutex::new(());
+
+    /// rel11-rv3-x-webui (I2): a real child's stderr under a node's supervisor goes to this
+    /// server's stderr, which the supervisor keeps in its rotated log; no app-server.log is made.
+    /// Unsupervised it is appended to app-server.log as before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_supervised_child_writes_its_stderr_to_no_file_of_its_own() {
+        let state = std::env::temp_dir().join(format!("ragon-web-stderr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        for supervised in [true, false] {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "echo first line >&2; echo last line >&2"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let (sender, mut tab) = broadcast::channel(8);
+            let log = crate::cli::app_server_log(&state, supervised);
+            let last = keep_stderr(child.stderr.take().unwrap(), log, sender).await;
+            let _ = child.wait().await;
+            assert_eq!(last.as_deref(), Some("last line"));
+            assert_eq!(tab.recv().await.unwrap(), "first line", "the tabs see it either way");
+            let files: Vec<_> = std::fs::read_dir(&state).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            if supervised {
+                assert!(files.is_empty(), "supervised: no log file of its own, {files:?}");
+            } else {
+                assert_eq!(std::fs::read_to_string(state.join("app-server.log")).unwrap(), "first line\nlast line\n");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&state);
+    }
 
     #[test]
     fn a_second_home_never_shares_the_owners_socket() {

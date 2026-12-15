@@ -337,3 +337,41 @@ async fn a_node_without_a_forge_or_with_a_wrong_password_says_so() {
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(body.contains("not answering"), "{body}");
 }
+
+/// rel11-rv3-x-webui finding 2: on a supervised node the route follows the supervisor's state at
+/// each request. Stopped or in a port conflict, the port in the record may be another program's
+/// (here the stand-in holds it): no sign-in and no request reach it. Running: the route works.
+#[tokio::test]
+async fn a_supervised_node_reaches_its_forge_only_while_the_supervisor_says_running() {
+    let scratch = scratch("supervised");
+    let (url, seen) = start_stand_in().await;
+    let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+    write_password(&scratch.dir);
+    // The configured URL would reach the stand-in; a supervised node never uses it.
+    let server = Server::new(config(&scratch.dir, &url, Vec::new())).unwrap();
+    let node_dir = scratch.dir.join("node-dir");
+    std::fs::create_dir_all(node_dir.join("node")).unwrap();
+    let state = node_dir.join("node").join("sidecars-state.json");
+    server.set_supervised(node_dir);
+    let (_, cookie) = device(&server);
+
+    for record in [
+        String::new(),
+        format!(r#"{{"id":"forge","port":{port},"state":"stopped"}}"#),
+        format!(r#"{{"id":"forge","port":{port},"state":"stopped","reason":"port {port} is taken by another program"}}"#),
+        format!(r#"{{"id":"forge","port":{port},"state":"failed"}}"#),
+        format!(r#"{{"id":"forge","port":{port},"state":"starting"}}"#),
+    ] {
+        std::fs::write(&state, format!("[{record}]")).unwrap();
+        let (status, _, body) = call(&server, get("/forge/dreamference/ragon", &cookie)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{record}: {body}");
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen.sign_ins, seen.requests.len()), (0, 0), "{record}: nothing reaches the port");
+    }
+
+    std::fs::write(&state, format!(r#"[{{"id":"forge","port":{port},"state":"running"}}]"#)).unwrap();
+    let (status, _, body) = call(&server, get("/forge/dreamference/ragon", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "page /dreamference/ragon ");
+    assert_eq!(seen.lock().unwrap().sign_ins, 1);
+}

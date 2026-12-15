@@ -3,7 +3,7 @@
   "id": "web",
   "label": "Web UI",
   "program": "ragon.exe",
-  "args": ["web", "serve", "--lan", "--port", "{port:http}", "--node-home", "{data_dir}"],
+  "args": ["web", "serve", "--lan", "--port", "{port:http}", "--node-home", "{data_dir}", "--accounts-port", "{port:accounts}"],
   "env": {},
   "ports": [
     {"name": "http", "port": 3100, "bind": "lan", "advertise": "web"},
