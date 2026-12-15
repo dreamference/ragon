@@ -506,13 +506,14 @@ pub fn private_dir_args(dir: &Path, account: &str) -> Vec<String> {
     ]
 }
 
-/// Makes each enabled sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to
-/// the service's account, SYSTEM and Administrators (a bridge keeps its keys there). Run by the
-/// elevated install; returns the folders made.
+/// Makes each installed sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to
+/// the service's account, SYSTEM and Administrators (a bridge keeps its keys there); switched-off
+/// ones too, so one switched on later finds its folder ready. Run by the elevated install; returns
+/// the folders made.
 pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
     let (folders, _) = here(state_dir);
     let mut made = Vec::new();
-    for plan in plans.iter().filter(|p| p.enabled) {
+    for plan in plans {
         let dir = folders.data(&plan.id);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if cfg!(windows) {
@@ -623,7 +624,11 @@ pub fn detail_from_answer(raw: &str) -> Option<String> {
     if crate::probe::parse_status_line(head.as_bytes())? != 200 {
         return None;
     }
-    let json = &body[body.find('{')?..=body.rfind('}')?];
+    let (open, close) = (body.find('{')?, body.rfind('}')?);
+    if close < open {
+        return None;
+    }
+    let json = &body[open..=close];
     let value = crate::json::parse(json).ok()?;
     let text: String = value.get("detail")?.as_str()?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -790,6 +795,8 @@ mod tests {
         assert_eq!(detail_from_answer(chunked).as_deref(), Some("3 engines paused"));
         assert_eq!(detail_from_answer("HTTP/1.1 404 Not Found\r\n\r\n{\"detail\": \"x\"}"), None);
         assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n{\"other\": 1}"), None);
+        assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n} nothing here {"), None);
+        assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n}{"), None);
         assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n{\"detail\": \"  \"}"), None);
         let long = format!("HTTP/1.1 200 OK\r\n\r\n{{\"detail\": \"{}\"}}", "\u{e9}".repeat(300));
         assert_eq!(detail_from_answer(&long).unwrap().chars().count(), DETAIL_MAX + 3);

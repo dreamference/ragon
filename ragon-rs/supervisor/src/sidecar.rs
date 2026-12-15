@@ -698,6 +698,19 @@ mod tests {
     }
 
     #[test]
+    fn a_portless_process_with_an_absolute_program_loads_as_the_memory_drill_uses_it() {
+        let text = r#"{"schema": 1, "id": "memhog", "label": "Memory hog", "program": "/bin/sh",
+            "args": ["-c", "sleep 3600"], "network": "local"}"#;
+        let d = Descriptor::parse(text, "memhog.json").unwrap();
+        assert_eq!(d.health, Health::Process);
+        let settings = Settings::parse(r#"{"memhog": {"share_mb": 64}}"#, "sidecars.json").unwrap();
+        let plan = d.plan(&Policy::parse(POLICY, "p").unwrap(), &settings, Tier::Large, &folders()).unwrap();
+        assert_eq!(plan.program, PathBuf::from("/bin/sh"));
+        assert!(plan.ports.is_empty() && plan.health_port().is_none());
+        assert_eq!(plan.share_bytes, 64 << 20);
+    }
+
+    #[test]
     fn the_interface_pages_names_are_read_too() {
         let text = SEARCH
             .replace("\"program\"", "\"binary\"")
