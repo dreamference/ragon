@@ -19,6 +19,10 @@ It runs beside the model gate, not in it: the user unit `ragon-accounts.service`
 
 `accounts_error.py` fixes the error shapes: `/oauth/*` uses RFC 6749's, `/ragon/v1/*` the vendor's. The node's service account and its key file live in `dreamference/node/service_key.py`.
 
+## Lockout and rate limits
+
+`accounts_limiter.py` (in memory; a restart clears it) holds every limit of the enterprise sign-in specification §6.1; `accounts_limit_routes.py` wires it to the routes and `accounts_source.py` says where a request came from. The service sits behind the gate, so the address is never the peer: the gate drops a client's copies and sets `X-Ragon-Local` for a caller on the node, else `X-Ragon-Source`; `ragon web` names its browser in `X-Ragon-Peer`. A secondary adds the address it saw and its node key (`X-Ragon-Client-Address`, `X-Ragon-Node-Key`); the primary counts by it only for a node it has paired whose key is live, else by the secondary's own address. The primary's own loopback is never refused a password. `ragon-admin accounts unlock <user>` writes a count in the store that the running service sees; `GET`/`DELETE /internal/admin/locks` is the Admin screen's view. The enterprise sign-in start and callback call `limiter.enterprise_wait(headers[":source"])` and answer `limits.too_many(wait)`.
+
 ## The launcher half (Rust, `ragon-rs/src/auth/`)
 
 `mod.rs::start` runs at every start: it asks the gate who it is (`/ragon/v1/info`), pins the node's CA at first contact (`pin.rs`), marks the primary's entry active (`switcher.rs`) and sets the environment every Codex process inherits. Against a node with no gate it does nothing. `screen.rs` is the sign-in screen, `commands.rs` the `login`, `logout` and `sessions` forms, `slash.rs` the account slash commands, `signin_rpc.rs` the app-server request, `strings.rs` the five-language table. It writes `auth.json` only through Codex's `save_auth`; the `active` marker is the one thing it edits directly.
