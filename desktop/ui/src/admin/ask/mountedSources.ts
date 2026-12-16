@@ -28,6 +28,25 @@ export function mounted(): string[] {
   return Array.from(seen).sort();
 }
 
+/**
+ * The form controls of mounted page modules that carry no Ask anchor, as `path:line <tag>`. The Ask box itself
+ * (`../ask/`) is not a page, and `exempt` lists the shell's own controls (file, text inside the tag).
+ */
+export function unregisteredControls(files: Record<string, string>, exempt: readonly (readonly [string, string])[]): string[] {
+  const missing: string[] = [];
+  for (const [path, text] of Object.entries(files)) {
+    if (!path.endsWith(".tsx") || path.startsWith("../ask/")) continue;
+    for (const match of text.matchAll(/<(input|select|textarea)\b([^>]*?)(\/?>)/gs)) {
+      const tag = match[2];
+      const shell = exempt.some(([file, inside]) => path === file && tag.includes(inside));
+      if (!shell && !/askAnchor\(|\{\.\.\.anchor\}|data-ask-part=/.test(tag)) {
+        missing.push(`${path}:${text.slice(0, match.index).split("\n").length} <${match[1]}>`);
+      }
+    }
+  }
+  return missing;
+}
+
 /** The source text of the mounted modules only: a page the shell never mounts registers nothing. */
 export const mountedSources = (): Record<string, string> =>
   Object.fromEntries(mounted().map(path => [path, sources[path]]));

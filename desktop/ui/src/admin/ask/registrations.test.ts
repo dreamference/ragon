@@ -9,7 +9,7 @@ import { AdminPage } from "../AdminShell";
 import { areas, type Area } from "../english";
 import { presentedActions } from "../production";
 import { mockPrimary, previewActions, type Session } from "../transport";
-import { mounted, mountedSources, sources } from "./mountedSources";
+import { mounted, mountedSources, sources, unregisteredControls } from "./mountedSources";
 import { classify, CUSTOM_FORMS, literalAnchors, pageRegistrations } from "./registrations";
 
 const registrations = pageRegistrations(mountedSources(), [...presentedActions(), ...previewActions()]);
@@ -23,6 +23,7 @@ const admin: Session = { reachable: true, accounts: true, local: false, signedIn
 const SHELL_CONTROLS: [string, string][] = [
   ["../AdminShell.tsx", "value={node.id}"],
   ["../ActionForm.tsx", "value={proof}"],
+  ["../ActionForm.tsx", "value={typed}"],
 ];
 
 describe("the Ask reference's page side", () => {
@@ -36,20 +37,21 @@ describe("the Ask reference's page side", () => {
   });
 
   it("anchors every form control of every mounted page", () => {
-    const files = mounted().filter(path => path.endsWith(".tsx"));
-    expect(files).toContain("../pages/accounts/AccountsPage.tsx");
-    const missing: string[] = [];
-    for (const path of files) {
-      for (const match of sources[path].matchAll(/<(input|select|textarea)\b([^>]*?)(\/?>)/gs)) {
-        const tag = match[2];
-        const exempt = SHELL_CONTROLS.some(([file, text]) => path === file && tag.includes(text));
-        if (!exempt && !/askAnchor\(|\{\.\.\.anchor\}|data-ask-part=/.test(tag)) {
-          const line = sources[path].slice(0, match.index).split("\n").length;
-          missing.push(`${path}:${line} <${match[1]}>`);
-        }
-      }
-    }
-    expect(missing, "register each control with askAnchor(page, id), or data-ask-part for a piece of one").toEqual([]);
+    expect(mounted()).toContain("../pages/accounts/AccountsPage.tsx");
+    expect(unregisteredControls(mountedSources(), SHELL_CONTROLS), "register each control with askAnchor(page, id), or data-ask-part for a piece of one")
+      .toEqual([]);
+  });
+
+  it("leaves the Ask box and the shell's confirmation out of the page scan, and still finds a bare page control", () => {
+    // Once the shell mounts the Ask box (rel11/ask-ui-panel), its own question box and search, and the typed
+    // phrase of the confirmation, are not page controls: they are no destination.
+    const files = {
+      "../ask/AskBox.tsx": `<textarea value={draft} onChange={edit} />`,
+      "../ask/ReferenceSearch.tsx": `<input type="search" value={query} />`,
+      "../ActionForm.tsx": `<input value={typed} onChange={type} /><input value={proof} />`,
+      "../pages/x/XPage.tsx": `<input {...askAnchor("x", "x.name")} /><input value={bare} />`,
+    };
+    expect(unregisteredControls(files, SHELL_CONTROLS)).toEqual(["../pages/x/XPage.tsx:1 <input>"]);
   });
 
   it("names a registered control in every data-ask-part", () => {
