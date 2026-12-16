@@ -9,8 +9,8 @@ export const areas = {
 // Catalogue identifiers also appear in the documented API. Keep the labels shared by both hosts.
 export const catalogueText = {
   mailSections: [
-    { prefix: "gmail.", heading: "Mail", empty: "No mail actions are available on this node." },
-    { prefix: "index.", heading: "Indexing", empty: "No indexing actions are available on this node." },
+    { namespace: "gmail", heading: "Mail", empty: "No mail actions are available on this node." },
+    { namespace: "index", heading: "Indexing", empty: "No indexing actions are available on this node." },
   ],
   action: (id: string) => id.replace(/[.-]/g, " ").replace(/^./, c => c.toUpperCase()),
   field: (name: string) => name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()),
