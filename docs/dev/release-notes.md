@@ -6,6 +6,8 @@ nothing. The text is the part of `specs/DREAMFERENCE_RELEASE_<version>.md` betwe
 `---` alone, and `scripts/release_notes.py --version <version>` checks it (it refuses one that still holds `{{TBD`
 or `VARIANT`).
 
+The translations and the full draft that must come a day before a planned tag: [release-runbook.md](release-runbook.md).
+
 ## The rules
 
 1. **One line per change, the benefit first.** "A long conversation answers again in 0.4 s after an hour away",
