@@ -118,7 +118,7 @@ Without SCIM the primary asks the provider itself, once per linked person per in
 
 ### 6.1 Lockout and rate limits
 
-One limiter in the primary's accounts service counts failures by account and by source. The accounts service sits behind the node's own gate, so the source is the client address the gate forwards (the gate strips any such header arriving from outside); a pinned secondary forwards the client address it saw the same way. Requests the gate marks as coming from the node's own loopback count as local. Counters live in memory and reset on restart; every refusal is audited.
+One limiter in the primary's accounts service counts failures by account and by source. The accounts service sits behind the node's own gate, so the source is the client address the gate forwards (the gate strips any such header arriving from outside); a secondary forwards the client address it saw, which the primary uses only when the request carries the live service key of a node it has paired, otherwise it counts the secondary itself as one source; a forwarded loopback never counts as local. The gate strips header copies sent by clients (including bare CR or LF line breaks) and marks requests from the node's own loopback; a call with no gate stamp at all comes from the primary's own console. Counters live in memory and reset on restart; every refusal is audited.
 
 | Entry point | Per source | Per account or code | Answer |
 |---|---|---|---|
