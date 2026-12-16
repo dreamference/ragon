@@ -496,13 +496,13 @@ it("renders each offered catalogue family and retains conditional risk and targe
     expect(render(h(AdminPage, { area: area as Area, node: transport.nodes[0], transport, session: admin, openJob: noop }))).toContain(action!.label);
   }
   expect(transport.catalogue("n").find(a => a.id === "adapter.install")?.when?.({ thirdParty: true })).toBe("risky");
-  expect(transport.catalogue("n").find(a => a.id === "adapter.install")?.effect("Primary", { name: "adapter" })).toContain("on Primary");
+  expect(transport.catalogue("n").find(a => a.id === "adapter.install")?.effect("Primary", { name: "adapter" })).toContain("Name: adapter");
   expect(transport.catalogue("n").some(a => a.id === "node.remove")).toBe(false);
 });
 
 it.each([
   ["index.status", "Index status"],
-  ["index", "Index"],
+  ["index", "Build the index"],
 ])("labels mail and indexing separately when only %s is offered", async (id, label) => {
   const { POLICY } = await import("../../../shared/policy");
   const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
@@ -512,4 +512,29 @@ it.each([
   expect(html).toMatch(/<h2>Mail<\/h2><p>No mail actions are available on this node\.<\/p>/);
   expect(html).toContain("<h2>Indexing</h2>");
   expect(html).toContain(`>${label}</button>`);
+});
+
+it("binds catalogue objects and destructive options into the confirmation and validates resolved inputs", async () => {
+  const { POLICY } = await import("../../../shared/policy");
+  const ids = ["node.remove", "node.balancer.add", "adapter.install"];
+  const actions = Object.fromEntries(ids.map(id => [id, POLICY.adminActions.actions[id]]));
+  const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
+    { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
+    { status: 200, body: { actions } }, true);
+  const offered = transport.catalogue("n"), node = transport.nodes[0];
+  const remove = offered.find(a => a.id === "node.remove")!;
+  expect(remove.catalogueForm?.target(node, { name: "member", wipe: true })).toBe("member");
+  const { TypedActionConfirmation } = await import("./pages/developer/DeveloperPage");
+  const dialog = render(h(TypedActionConfirmation, { action: remove, node, inputs: { name: "member", wipe: true },
+    accounts: false, close: noop, confirm: noop }));
+  expect(dialog).toContain("Name: member. Erase node data: Yes.");
+  expect(dialog).toContain("Type member to confirm.");
+  expect(dialog).not.toContain("Type Primary to confirm.");
+  const adapter = offered.find(a => a.id === "adapter.install")!;
+  expect(adapter.effect(node.name, { repo: "org/model", hfToken: "private-value" })).not.toContain("private-value");
+  expect(adapter.catalogueForm?.validate({}, () => [])).toContain("Choose exactly one");
+  expect(adapter.catalogueForm?.validate({ repo: "org/model", thirdParty: true }, () => [])).toBeNull();
+  const view = render(h(AdminPage, { area: "nodes", node, session: admin, transport, openJob: noop }));
+  expect(view).toContain('data-admin-control="node.balancer.add" disabled=""');
+  expect(view).not.toContain("Show command");
 });
