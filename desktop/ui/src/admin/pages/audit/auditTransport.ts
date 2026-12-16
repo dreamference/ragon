@@ -1,3 +1,4 @@
+import { POLICY } from "../../../../../shared/policy";
 import type { AdminTransport } from "../../transport";
 import type { AuditLine, AuditQuery, AuditSource } from "./auditSource";
 
@@ -22,9 +23,12 @@ export function transportAudit(transport: AdminTransport, node: string): AuditSo
     async search(query: AuditQuery) {
       const args: Record<string, string> = { from: query.from, to: query.to, result: query.result };
       if (query.who) args.who = query.who;
-      if (query.action) args.action = query.action;
+      const action = query.action;
+      const fragment = action && !Object.hasOwn(POLICY.adminActions.actions, action) ? action : undefined;
+      if (action && !fragment) args.action = action;
       if (query.node) args.node = query.node;
-      return lines(await transport.read(node, "audit.search", args));
+      const rows = lines(await transport.read(node, "audit.search", args));
+      return fragment ? rows.filter(row => row.what.includes(fragment)) : rows;
     },
     async exportLines(from, to) { return lines(await transport.read(node, "audit.export", { from, to })); },
   };
