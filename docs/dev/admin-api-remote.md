@@ -17,6 +17,8 @@ How `ragon-admin` commands aimed at another node, and every node-to-node call, m
 | `peer` | A step the target runs that no catalogue action names (`info`, job submit, Night Shift, Forge move steps, power plug, wipe) | Needs a named node-to-node operation. *Proposed:* one `peer.<verb>` action per row, which the target's API carries out by the same `serve-job` code, so there is still one implementation. |
 | `stream` | Bytes in or out (git packs, model and adapter files, Forge backup, job results) | Needs an upload or download operation with the same checks. |
 
+The map's `commands` section goes the other way: every catalogue action that names another node, with the operations it uses today. `no-cli` actions have no command in this release, so there is nothing to route; the test fails when one appears.
+
 ## Who serves an operation
 
 Linux nodes answer with `ragon-admin node serve-job` (Python). Windows and Mac nodes answer with `ragon node serve-job` (Rust), which carries a smaller table: no `admin-action`, no `admin-job`, no model-adapter, Forge, power or wipe operations. `served_by` in the map records this. The Admin runner on Windows and Mac has to close the hop rows before those members are on the API.
