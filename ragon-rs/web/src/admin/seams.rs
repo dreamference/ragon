@@ -46,12 +46,22 @@ pub enum RunAnswer {
     Unavailable,
 }
 
+/// What the primary's durable receipts say about a request.
+pub enum Receipt {
+    /// No job is bound to it.
+    Miss,
+    /// It already started this job.
+    Job(String),
+    /// Its ID already names another action or other inputs.
+    IntentChanged,
+}
+
 /// Carries an action to its node and runs it (the primary's runner and the member hop).
 pub trait Runner: Send + Sync {
     /// Finds the job a durable receipt on the primary binds this request to (its node and its
     /// action) after a lost reply or a Web restart, and restores a member binding the index lost.
-    fn local_receipt(&self, _request: &RunRequest) -> Boxed<Option<String>> {
-        Box::pin(async { None })
+    fn local_receipt(&self, _request: &RunRequest) -> Boxed<Receipt> {
+        Box::pin(async { Receipt::Miss })
     }
 
     /// Reconciles an in-memory cached job answer against durable receipt and index state.

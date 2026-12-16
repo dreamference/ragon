@@ -1111,7 +1111,7 @@ class AdminRunner:
         if not answer["ok"]:
             return answer
         if answer["claimed"]:
-            return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+            return cls._refused(cls._text("intent_changed"), refused="intent_changed")
         return None
 
     @classmethod
@@ -1474,12 +1474,13 @@ class AdminRunner:
             return cls._refused(cls._text("bad_request"), refused="request")
         with AdminJobs.request_receipts() as db:
             # A request reserved for (or bound to) a member, or to another action, starts nothing.
-            previous = cls._read_receipt(db, request_key, node, job_request["action"])
             intent = AdminJobs.intent(job_request["action"], job_request["inputs"])
+            # Before the destination is compared: the same ID for something else is a conflict.
+            if not AdminJobs.same_intent(db, request_key, intent):
+                why = cls._text("intent_changed")
+                return cls._refused(why, refused="intent_changed")
+            previous = cls._read_receipt(db, request_key, node, job_request["action"])
             if previous is not None:
-                if not AdminJobs.same_intent(db, request_key, intent):
-                    why = cls._text("intent_changed")
-                    return cls._refused(why, refused="intent_changed")
                 return previous
 
             guard = cls._node_exclusive() if changing else contextlib.nullcontext(None)
@@ -1566,7 +1567,7 @@ class AdminRunner:
         try:
             with AdminJobs.request_receipts() as db:
                 if inline is True and AdminJobs.has_job_claim(db, key):
-                    raise ValueError("request belongs to a job")
+                    return cls._refused(cls._text("intent_changed"), refused="intent_changed")
                 intent = None if inputs is None else AdminJobs.intent(action, inputs)
                 if intent is not None and not AdminJobs.same_intent(db, key, intent):
                     why = cls._text("intent_changed")

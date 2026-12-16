@@ -85,6 +85,7 @@ pub use seams::RunAnswer;
 pub use seams::RunRequest;
 pub use seams::SoleNode;
 pub use seams::Runner;
+pub use seams::Receipt;
 pub use seams::StepUp;
 pub use seams::StepUpFail;
 
@@ -490,6 +491,17 @@ fn is_json(headers: &HeaderMap) -> bool {
     header_str(headers, header::CONTENT_TYPE)
         .and_then(|value| value.split(';').next())
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+}
+
+const INTENT_CHANGED_REASON: &str = "This request id was already used for different inputs.";
+
+/// The 409 for a request ID that already names something else; the page reads `error`.
+fn intent_changed(reason: Value, page: bool) -> Response {
+    let mut body = json!({ "ok": false, "refused": "intent_changed", "error_description": reason });
+    if page {
+        body["error"] = reason;
+    }
+    answer(StatusCode::CONFLICT, body)
 }
 
 fn client_kind(headers: &HeaderMap, key: bool) -> &'static str {
@@ -2085,13 +2097,21 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         lock::Claim::Running => return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({})),
         lock::Claim::Fresh => {}
     }
-    if (effective.root == "none" || action == "host.setup") && request.job
-        && let Some(job) = parts.runner.local_receipt(&request).await
-    {
-        if submission.is_some() {
-            admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "replayed".into(), job: Some(&job) });
+    // Asked before the step-up: a retry, or a reused ID, must not spend the password proof.
+    if (effective.root == "none" || action == "host.setup") && request.job {
+        match parts.runner.local_receipt(&request).await {
+            Receipt::Job(job) => {
+                if submission.is_some() {
+                    admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "replayed".into(), job: Some(&job) });
+                }
+                return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
+            }
+            Receipt::IntentChanged => {
+                admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: intent changed".into(), job: None });
+                return intent_changed(json!(INTENT_CHANGED_REASON), submission.is_none());
+            }
+            Receipt::Miss => {}
         }
-        return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
     }
     let mut stepped = false;
     if needs_step_up && !confirmed_key {
@@ -2236,11 +2256,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             if !ok && result.get("refused").and_then(Value::as_str) == Some("intent_changed") {
                 admin.state().forget(&receipt_actor, &nonce);
                 write("refused: intent changed", None);
-                let mut body = json!({ "ok": false, "refused": "intent_changed", "error_description": result["summary"] });
-                if submission.is_none() {
-                    body["error"] = result["summary"].clone();
-                }
-                return answer(StatusCode::CONFLICT, body);
+                return intent_changed(result["summary"].clone(), submission.is_none());
             }
             write(if ok { "ok" } else { "failed" }, None);
             let mut result = scrub(&action, &inputs, &result);

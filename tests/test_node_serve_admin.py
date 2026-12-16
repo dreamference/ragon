@@ -1179,7 +1179,7 @@ def test_member_inline_action_reusing_job_request_key_runs_nothing(member, units
     units.active.clear()
     AdminJobs.finish(started["job"], "done")
     reused = _envelope("chat.stop", nonce="n-inline-1", request_key=key)
-    assert _answer(reused)["refused"] == "changed"
+    assert _answer(reused)["refused"] == "intent_changed"
     assert member == []
     fresh = _envelope("chat.stop", nonce="n-inline-2", request_key="d" * 64)
     assert _answer(fresh) == {"ok": True, "summary": "done"}
