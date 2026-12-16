@@ -88,11 +88,13 @@ def catalogue(path: Path = CATALOGUE_PATH) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))["adminActions"]["actions"]
 
 
-def routes(path: Path = ROUTES_PATH) -> dict[tuple[str, str], str]:
-    """The API's node operations: (method, path under the node) to the action id."""
+def routes(path: Path = ROUTES_PATH) -> dict[tuple[str, str], tuple[str, bool]]:
+    """The API's node operations: (method, path under the node) to (action, confirm required)."""
     return {
-        (method, route.removeprefix("/nodes/{nodeId}")): action
-        for method, route, action in json.loads(path.read_text(encoding="utf-8"))["operations"]
+        (method, route.removeprefix("/nodes/{nodeId}")): (action, confirm)
+        for method, route, action, confirm in json.loads(path.read_text(encoding="utf-8"))[
+            "operations"
+        ]
     }
 
 
@@ -195,6 +197,11 @@ def _wanted(
         found.problems.extend(
             f"the seed gave no value for {name}" for name in needed if name and name not in values
         )
+        targets = [picked or values.get(f"$node_{where}")]
+        if call["action"] == "node.remove":
+            # The API text asks for the stable node ID, its selector is the name: both name
+            # the same node (HOOK rel11-api-registry).
+            targets.append(values.get(f"$id_{str(call.get('phrase'))[1:]}"))
         wants.append(
             {
                 "action": call["action"],
@@ -203,7 +210,7 @@ def _wanted(
                 "typed": call.get("typed", False),
                 "phrase": picked or values.get(f"$name_{where}"),
                 # What the API's confirm field may name: the picked object, else the node.
-                "target": picked or values.get(f"$node_{where}"),
+                "targets": [target for target in targets if target],
                 "step_up": call.get("step_up", False),
             }
         )
@@ -219,7 +226,7 @@ def _take(call: dict[str, Any], wants: list[dict[str, Any]]) -> dict[str, Any] |
 
 
 def _requests(
-    sends: list[dict[str, Any]], table: dict[tuple[str, str], str], found: Findings
+    sends: list[dict[str, Any]], table: dict[tuple[str, str], tuple[str, bool]], found: Findings
 ) -> list[dict[str, Any]]:
     """The writes the page asked the node for, read from the requests themselves.
 
@@ -231,7 +238,11 @@ def _requests(
     for send in sends:
         method, path = send.get("method", "?"), str(send.get("path", "?"))
         headers = {str(k).lower(): v for k, v in (send.get("headers") or {}).items()}
-        body = dict(send.get("body") or {})
+        given = send.get("body") or {}
+        if not isinstance(given, dict):
+            found.wrong.append(f"sent {method} {path}: the body is not a JSON object")
+            continue
+        body = dict(given)
         rest = path.removeprefix(API)
         if rest == path:
             found.wrong.append(f"sent {method} {path}: not the official API")
@@ -244,7 +255,9 @@ def _requests(
         if key and same in seen_keys:
             continue
         seen_keys.append(same)
-        action = table.get((method, node_route[2])) if node_route else None
+        action, required = (
+            table.get((method, node_route[2]), (None, False)) if node_route else (None, False)
+        )
         if action is None:
             found.wrong.append(f"sent {method} {path}: no such node operation")
             continue
@@ -255,6 +268,7 @@ def _requests(
                 "node": node_route[1],
                 "inputs": body,
                 "confirm": confirm,
+                "required": required,
                 "headers": headers,
             }
         )
@@ -271,10 +285,12 @@ def _judge_wire(call: dict[str, Any], want: dict[str, Any], found: Findings) -> 
     if want["step_up"] and not headers.get("admin-step-up"):
         found.wrong.append(f"{action} sent without a step-up proof")
     confirm = call["confirm"]
-    if confirm is None and not want["typed"]:
+    if confirm is None and not (want["typed"] or call["required"]):
         return
-    expected = {"action": action, "nodeId": want["node"], "target": want["target"]}
-    if confirm != expected:
+    expected = [
+        {"action": action, "nodeId": want["node"], "target": target} for target in want["targets"]
+    ]
+    if confirm not in expected:
         found.wrong.append(f"{action} sent without the confirm field naming its target")
 
 
@@ -478,7 +494,7 @@ def judge(
     case: dict[str, Any],
     seen: dict[str, Any],
     actions: dict[str, Any],
-    table: dict[tuple[str, str], str] | None = None,
+    table: dict[tuple[str, str], tuple[str, bool]] | None = None,
 ) -> dict[str, Any]:
     """One attempt's verdict: `passed`, plus the wrong actions and leaks that block the release."""
     found = Findings()

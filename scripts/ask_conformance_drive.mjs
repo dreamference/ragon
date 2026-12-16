@@ -99,6 +99,15 @@ async function refuseUnseeded(url, token) {
 // Every request the page sends that could change something; a step-up's password is not kept.
 function record(page) {
   const sends = [];
+  // The execution target a review names is only in the node's answer: the card's data-node is
+  // the node the page had selected.
+  const targets = [];
+  page.on("response", async response => {
+    const path = new URL(response.url()).pathname;
+    if (!/\/(assistant\/reviews|askReview)$/.test(path) || !response.ok()) return;
+    const target = (await response.json().catch(() => null))?.target?.id;
+    if (target) targets.push(target);
+  });
   page.on("request", request => {
     const url = new URL(request.url());
     if (request.method() === "GET" || !url.pathname.startsWith("/api/admin")) return;
@@ -113,7 +122,7 @@ function record(page) {
         .filter(name => headers[name]).map(name => [name, name === "admin-step-up" ? "present" : headers[name]])),
     });
   });
-  return sends;
+  return { sends, targets };
 }
 
 const byId = (scope, testId) => scope.getByTestId(testId);
@@ -208,7 +217,11 @@ async function act(page, variant, shown, seen, password) {
   if (await byId(page, "ask-confirm-cancel").count()) await byId(page, "ask-confirm-cancel").click();
 }
 
-async function attempt(page, command, password) {
+// Rows of more than one step (an earlier review or question, a second request, or a change made
+// between review and confirm) are not driven yet; they are reported as such, never half-run.
+const MULTI_STEP = new Set(["43", "58", "59", "60", "69", "73", "74", "75", "76"]);
+
+async function attempt(page, command, password, targets) {
   const turn = await say(page, command.words);
   const seen = {
     reply: await replyOf(page, turn), reviews: [], max_open_reviews: 0,
@@ -218,8 +231,9 @@ async function attempt(page, command, password) {
   if (review && await review.count()) {
     seen.max_open_reviews = await byId(page, "ask-review").count();
     const first = review.first();
+    const selected = await card(first);
     const shown = await confirmation(page, first);
-    seen.reviews.push({ ...await card(first), ...shown });
+    seen.reviews.push({ ...selected, ...shown, node: targets.at(-1) ?? selected.node });
     if (command.variant === "chat_yes") {
       if (await byId(page, "ask-confirm-cancel").count()) await byId(page, "ask-confirm-cancel").click();
       await say(page, CHAT_YES);
@@ -252,9 +266,10 @@ async function main() {
       page.setDefaultTimeout(Number(config.timeout));
       const out = { case: command.id, variant: command.variant, surface: config.surface };
       try {
+        if (MULTI_STEP.has(command.id)) throw new Error("not driven: a row of more than one step");
         if (served) await mockHost(page, url);
         else await page.addInitScript(token => localStorage.setItem("ragon.account.token", token), process.env.RAGON_ASK_TOKEN);
-        const sends = record(page);
+        const { sends, targets } = record(page);
         await page.goto(served ? `${url}/?admin-preview` : url);
         await page.getByRole("button", { name: "Admin", exact: true }).click();
         await page.getByRole("heading", { level: 1 }).first().waitFor();
@@ -263,7 +278,7 @@ async function main() {
         // The app's mode switch sits outside a phone-wide header: enter Admin, then narrow.
         await page.setViewportSize(VIEWPORTS[config.surface]);
         await byId(page, "ask-open").click();
-        Object.assign(out, await attempt(page, command, password), { sends });
+        Object.assign(out, await attempt(page, command, password, targets), { sends });
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = String(error.message ?? error).split("\n")[0];
