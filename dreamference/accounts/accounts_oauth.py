@@ -17,6 +17,13 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE, AccountsDevice
+from dreamference.accounts.accounts_enterprise_flow import (
+    CALLBACK_PATH,
+    HANDOFF_PATH,
+    START_PATH,
+    AccountsEnterpriseFlow,
+)
+from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import CLIENT_ID_PREFIX, AccountsForgejoClient
 from dreamference.accounts.accounts_jwt import ACCESS_LIFETIME_S, RAGON_AUTH_CLAIM, AccountsJwt
@@ -181,6 +188,26 @@ class AccountsOauth:
             USAGE_PATH: ((GET,), self.usage_read),
             USAGE_PATH + "/unauthenticated": ((GET, POST), self.usage_unauthenticated),
         }
+        # Company sign-in; `enterprise.identity` and `.limiter` are where other work plugs in.
+        self.enterprise = AccountsEnterpriseFlow(
+            AccountsEnterpriseStore(store),
+            lambda user: self.new_session(user, "ragon-web", "browser"),
+        )
+        for path, step in (
+            (START_PATH, self.enterprise.start_route),
+            (CALLBACK_PATH, self.enterprise.callback_route),
+            (HANDOFF_PATH, self.enterprise.handoff_route),
+        ):
+            self.routes[path] = ((POST,), self.enterprise_route(step))
+
+    def enterprise_route(self, step: Callable[[dict[str, str], dict], tuple[int, dict]]) -> Route:
+        """A loopback enterprise route: a JSON body in, a JSON answer out."""
+
+        def answer(headers: dict[str, str], body: bytes) -> Answer:
+            status, document = step(headers, self.parse_body(headers, body) or {})
+            return status, {}, document
+
+        return answer
 
     # ----- shapes -------------------------------------------------------------------------
 
