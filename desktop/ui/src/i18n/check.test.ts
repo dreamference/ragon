@@ -79,6 +79,19 @@ describe("Admin translation rows (T18)", () => {
     expect(checkTranslationRow("en", row)).toEqual([{ key, issue: "hidden-value" }]);
   });
 
+  it("fails a planted plural case that covers several counts but prints none", () => {
+    const key = "admin.dashboard.dashboardText.showingNodes";
+    const arabic = rows["../../i18n/ar.json"] as Record<string, string>;
+    const keep = (shared as Record<string, AdminMessage[]>).ar ?? [];
+    expect(arabic[key]).toContain("many {# ");
+    expect(checkTranslationRow("ar", arabic, keep)).toEqual([]);
+    // "many" covers 11 to 99 in Arabic: without "#" the total 23 would vanish from "Showing 2 of 23".
+    const planted = { ...arabic, [key]: arabic[key].replace("many {# ", "many {") };
+    expect(checkTranslationRow("ar", planted, keep)).toEqual([{ key, issue: "hidden-value" }]);
+    // A case that stands for one count may name it in words.
+    expect(arabic[key]).toMatch(/one \{[^#}]+\}/u);
+  });
+
   it("leaves no sentence of the public pages in English", () => {
     const tables = import.meta.glob<Record<string, string>>("../../../../ragon-rs/web/static/i18n/*.json", { eager: true, import: "default" });
     const source = tables["../../../../ragon-rs/web/static/i18n/en.json"];

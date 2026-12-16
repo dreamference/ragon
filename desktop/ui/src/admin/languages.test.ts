@@ -208,4 +208,3 @@ describe("Admin in the reader's language", () => {
     }
   });
 });
-

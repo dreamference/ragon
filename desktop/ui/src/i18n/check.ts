@@ -1,5 +1,5 @@
 import english from "../../i18n/en.json";
-import { messageArguments, parseMessage, pluralCases, shownArguments, visibleText } from "./format";
+import { countlessPluralArguments, messageArguments, parseMessage, pluralCases, shownArguments, visibleText } from "./format";
 import type { AdminLocale, AdminMessage } from "./index";
 
 export type TranslationIssue = {
@@ -82,8 +82,10 @@ export function checkTranslationRow(
     }
     parseMessage(message);
     // A count or value the English prints ("Showing {shown} of # nodes") is printed in every language.
+    // Every case that stands for several counts prints the number too ("many {# عقدة}", not "many {عقدة}").
     const shown = shownArguments(message);
-    if ([...shownArguments(source[key])].some((name) => !shown.has(name))) {
+    const countless = countlessPluralArguments(message, locale);
+    if ([...shownArguments(source[key])].some((name) => !shown.has(name) || countless.has(name))) {
       issues.push({ key, issue: "hidden-value" });
       continue;
     }

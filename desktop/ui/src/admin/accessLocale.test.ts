@@ -220,10 +220,10 @@ describe("public Account page in French (findings 1 and 3)", () => {
     }
   });
 
-  it("says an API failure in French and keeps the service's words in the console only", async () => {
+  it.each(["store_unavailable", "toString", "__proto__", "constructor"])("says an API failure with code %s in French and keeps the service's words in the console only", async code => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { byId } = page(accountJs, "/account", url => url === "/ragon/v1/users/me"
-      ? [500, { error: { code: "store_unavailable", message: "fixture backend diagnostic" } }] : [404, {}], { "ragon.account.token": "sample-token" });
+      ? [500, { error: { code, message: "fixture backend diagnostic" } }] : [404, {}], { "ragon.account.token": "sample-token" });
     await settle();
     expect(byId("status").textContent).toBe(fr("access.js.requestFailed").replace("{status}", "500"));
     expect(byId("status").textContent).not.toContain("fixture backend diagnostic");
