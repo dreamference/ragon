@@ -478,7 +478,7 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
     finally { if (active.current) setBusy(false); }
   }
   const base = `admin-field-${node.id}-${action.id}`.replace(/[^A-Za-z0-9_-]/g, "-");
-  return <section className="admin-action">
+  return <section className="admin-action" data-admin-action={action.id}>
     <form ref={form} noValidate onSubmit={event => {
       event.preventDefault();
       if (busy || greyed) return;

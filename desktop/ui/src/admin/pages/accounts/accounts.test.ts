@@ -148,7 +148,7 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     expect(memberHtml).toContain("<h1>Accounts on Member</h1>");
     expect(memberHtml).toContain("Reading accounts from the primary node.");
     const offHtml = render(h(AdminPage, { area: "accounts", node: transport.nodes[1], session: { ...adminSession, accounts: false }, transport, openJob: () => {} }));
-    expect(offHtml).toContain("This node offers no actions in this area.");
+    expect(offHtml).toContain("Area unavailable");
 
     // With Member selected, account requests and picks are still addressed to the primary.
     const snap = await loadAccounts(transport, MEMBER);
