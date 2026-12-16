@@ -935,6 +935,7 @@ async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, o
 /// bound to this session, this administrator, the node, the action, its inputs and the words; the page
 /// confirms it with its own typed confirmation. Nothing runs here.
 async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> ask::Reply {
+    let deadline = tokio::time::Instant::now() + ask::ANSWER_BUDGET;
     let (node, page, control, words) = match ask::question_of(bytes) {
         Ok(fields) => fields,
         Err(refused) => return refused,
@@ -973,6 +974,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
     let model = ask::LoopbackModel {
         addr: Some(server.admin.parts().ask_model),
         bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
+        deadline: Some(deadline),
     };
     let mut reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
     if reply.status == 200 {
@@ -1005,8 +1007,8 @@ async fn status_facts(server: &Arc<Server>, caller: &Caller, question: &ask::Que
     let mut reads: Vec<(String, &'static str)> = ask::NODE_READS.iter().map(|action| (in_view.clone(), *action)).collect();
     reads.push((in_view.clone(), ask::FLEET_READ));
     reads.extend(question.fleet.iter().filter(|node| node.id != in_view).take(ask::READ_NODES_MAX - 1).map(|node| (node.id.clone(), ask::FLEET_READ)));
-    // Three at a time; a read still waiting when the budget is spent counts as unanswered, so the
-    // reads, the model list and the answer stay inside the desktop forwarder's 30 s.
+    // Three at a time, all within `READS_BUDGET`: a read cut by the budget counts as unanswered; one
+    // that never got its turn was never asked, so it says nothing.
     let gate = Arc::new(tokio::sync::Semaphore::new(3));
     let deadline = tokio::time::Instant::now() + ask::READS_BUDGET;
     let pending: Vec<_> = reads
@@ -1025,14 +1027,17 @@ async fn status_facts(server: &Arc<Server>, caller: &Caller, question: &ask::Que
                 admin_name: caller.username.clone(),
             };
             async move {
-                let answered = tokio::time::timeout_at(deadline, async {
-                    let _turn = gate.acquire_owned().await;
-                    tokio::time::timeout(ask::READ_TIMEOUT, runner.run(request)).await.ok()
-                })
-                .await;
-                let read = match answered {
-                    Ok(Some(RunAnswer::Done { result })) => ask::Read::Answer(result),
-                    Ok(Some(RunAnswer::Failed { reason })) => ask::Read::Refused(reason),
+                let Ok(Ok(_turn)) = tokio::time::timeout_at(deadline, gate.acquire_owned()).await else {
+                    return Vec::new();
+                };
+                // The turn can come as the budget ends (the turns free up at the deadline itself).
+                if tokio::time::Instant::now() >= deadline {
+                    return Vec::new();
+                }
+                let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
+                let read = match tokio::time::timeout_at(limit, runner.run(request)).await {
+                    Ok(RunAnswer::Done { result }) => ask::Read::Answer(result),
+                    Ok(RunAnswer::Failed { reason }) => ask::Read::Refused(reason),
                     _ => ask::Read::Unanswered,
                 };
                 ask::status_facts(&node, action, &read, &audit::stamp(server.admin.clock.now()))
@@ -1041,7 +1046,7 @@ async fn status_facts(server: &Arc<Server>, caller: &Caller, question: &ask::Que
         .collect();
     let mut facts: Vec<ask::Fact> = futures::future::join_all(pending).await.into_iter().flatten().collect();
     facts.extend(ask::standing_facts(&audit::stamp(server.admin.clock.now())));
-    facts
+    ask::ranked(facts, &in_view)
 }
 
 async fn check_password(server: &Server, headers: &HeaderMap, typed: &str) -> Typed {

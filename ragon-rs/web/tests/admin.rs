@@ -71,16 +71,22 @@ impl AuditSink for Memory {
 struct Recorder {
     runs: Arc<Mutex<Vec<RunRequest>>>,
     answer: Arc<Mutex<RunAnswer>>,
-    /// Answers for one "<node> <action>", before `answer`.
-    reads: Arc<Mutex<HashMap<String, RunAnswer>>>,
+    /// Answers for one "<node> <action>", before `answer`; None never answers.
+    reads: Arc<Mutex<HashMap<String, Option<RunAnswer>>>>,
 }
 
 impl Runner for Recorder {
     fn run(&self, request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
         let read = self.reads.lock().unwrap().get(&format!("{} {}", request.node, request.action)).cloned();
         self.runs.lock().unwrap().push(request);
-        let answer = read.unwrap_or_else(|| self.answer.lock().unwrap().clone());
-        Box::pin(async move { answer })
+        match read {
+            Some(None) => Box::pin(std::future::pending()),
+            Some(Some(answer)) => Box::pin(async move { answer }),
+            None => {
+                let answer = self.answer.lock().unwrap().clone();
+                Box::pin(async move { answer })
+            }
+        }
     }
 }
 
@@ -151,7 +157,7 @@ struct Env {
     accounts_requests: Arc<Mutex<Vec<String>>>,
     runs: Arc<Mutex<Vec<RunRequest>>>,
     answer: Arc<Mutex<RunAnswer>>,
-    reads: Arc<Mutex<HashMap<String, RunAnswer>>>,
+    reads: Arc<Mutex<HashMap<String, Option<RunAnswer>>>>,
     audit: Arc<Memory>,
     tokens: Arc<Tokens>,
 }
@@ -284,7 +290,7 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
     let server = Server::new(config).unwrap();
     let runs: Arc<Mutex<Vec<RunRequest>>> = Arc::default();
     let answer = Arc::new(Mutex::new(RunAnswer::Done { result: json!({ "ok": true, "summary": "done" }) }));
-    let reads: Arc<Mutex<HashMap<String, RunAnswer>>> = Arc::default();
+    let reads: Arc<Mutex<HashMap<String, Option<RunAnswer>>>> = Arc::default();
     let audit = Arc::new(Memory::default());
     let tokens = Arc::new(Tokens { asked: Mutex::default(), password: true });
     {
@@ -2575,8 +2581,8 @@ async fn ask_cites_the_node_s_own_status_read_with_its_node_and_time() {
     let red = json!({ "ok": true, "fields": { "version": "0.9.11", "disk": { "freeGb": 300, "totalGb": 500 }, "up": true,
         "lastBackup": { "state": "failed", "when": "2026-12-16T03:00:00Z", "detail": "the share did not answer" },
         "problems": [{ "kind": "backup-failed", "detail": "the share did not answer" }] } });
-    env.reads.lock().unwrap().insert(format!("{N1} dashboard.summary"), RunAnswer::Done { result: healthy });
-    env.reads.lock().unwrap().insert(format!("{N2} dashboard.summary"), RunAnswer::Done { result: red });
+    env.reads.lock().unwrap().insert(format!("{N1} dashboard.summary"), Some(RunAnswer::Done { result: healthy }));
+    env.reads.lock().unwrap().insert(format!("{N2} dashboard.summary"), Some(RunAnswer::Done { result: red }));
     let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "dashboard", "question": "Why is the second node red?" }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let reply = json_of(&body);
@@ -2657,6 +2663,40 @@ async fn every_ask_answer_is_the_declared_proposal() {
     let every: std::collections::BTreeSet<String> =
         ["summary", "referenceIds", "review", "citations", "destination", "clarify", "needs", "withheld"].into_iter().map(String::from).collect();
     assert_eq!(keys, every, "each body key the box writes was exercised");
+}
+
+#[tokio::test]
+async fn ask_reads_within_its_budget_and_a_read_never_asked_says_nothing() {
+    let others: Vec<String> = (3..=8).map(|n: u32| format!("{0}{0}{0}{0}{0}{0}{0}{0}-{0}{0}{0}{0}-4{0}{0}{0}-8{0}{0}{0}-{1}", n, n.to_string().repeat(12))).collect();
+    let cite: Vec<String> = std::iter::once(N2.to_string()).chain(others.clone()).map(|node| format!("fact.dashboard.state@{node}")).collect();
+    let output = json!({ "answer": "The nodes are slow to answer.", "cite": cite }).to_string();
+    let (model, _) = local_model(Box::leak(output.into_boxed_str())).await;
+    let env = env_with_model("ask-hang", true, &[], Some(model)).await;
+    let mut fleet = vec![NodeInfo { id: N1.into(), name: "studio".into() }, NodeInfo { id: N2.into(), name: "attic".into() }];
+    fleet.extend(others.iter().enumerate().map(|(n, id)| NodeInfo { id: id.clone(), name: format!("box {}", n + 3) }));
+    env.server.admin.set_parts(move |parts| parts.fleet = Arc::new(Nodes(fleet.clone())));
+    {
+        let mut reads = env.reads.lock().unwrap();
+        for node in [N1.to_string(), N2.to_string()].into_iter().chain(others.clone()) {
+            reads.insert(format!("{node} dashboard.summary"), None);
+        }
+        for action in ["backup.status", "forge.status", "airgap.status"] {
+            reads.insert(format!("{N1} {action}"), None);
+        }
+    }
+    let start = std::time::Instant::now();
+    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "dashboard", "question": "Why are the nodes slow?" }))).await;
+    let spent = start.elapsed();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(spent >= std::time::Duration::from_millis(4500) && spent < std::time::Duration::from_secs(10), "{spent:?}");
+    // Three at a time, 3 s each, 5 s in all: the node in view's three reads, then its own, N2's and the
+    // third node's summaries were asked; the other five never were.
+    assert_eq!(only_status_reads(&env).len(), 6);
+    let reply = json_of(&body);
+    let citations = reply["citations"].as_array().unwrap();
+    let cited: Vec<&str> = citations.iter().filter_map(|citation| citation["node"].as_str()).collect();
+    assert_eq!(cited, vec![N2, others[0].as_str()], "{reply}");
+    assert!(citations.iter().all(|citation| citation["value"] == "the node gave no answer to the status read in time; the cause is unknown"), "{reply}");
 }
 
 #[tokio::test]
