@@ -2276,3 +2276,21 @@ async fn an_ended_or_uncancellable_operation_is_never_told_to_stop_and_a_bundle_
     assert_eq!(status, StatusCode::OK);
     assert_eq!(send(&env, &artifact.as_token(BO)).await.0, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn an_accepted_v1_command_answers_its_operation_and_so_does_the_retry() {
+    let (env, _board) = with_board("operation-accepted").await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "ffffffffffffffff".into(), member: false };
+    let mut start = Spec::post(&format!("v1/nodes/{N1}/backups:now"), json!({}));
+    start.headers.push(("idempotency-key", Box::leak(uuid(91).into_boxed_str())));
+    let (status, body) = send(&env, &start).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let first = json_of(&body);
+    assert_eq!((first["action"].as_str(), first["node"].as_str(), first["state"].as_str()), (Some("backup.now"), Some(N1), Some("queued")));
+    assert!(first["id"].as_str().is_some_and(|id| id.len() == 16), "{body}");
+    assert!(first.get("job").is_none(), "{body}");
+    let started = runs(&env);
+    let (status, body) = send(&env, &start).await;
+    assert_eq!((status, json_of(&body)["id"].clone()), (StatusCode::ACCEPTED, first["id"].clone()), "{body}");
+    assert_eq!(runs(&env), started, "the retry starts nothing");
+}

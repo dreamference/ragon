@@ -12,6 +12,7 @@ use axum::extract::Query;
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::Uri;
+use axum::http::header;
 use axum::response::Response;
 use serde_json::Value;
 use serde_json::json;
@@ -134,6 +135,24 @@ fn project(job: &Value) -> Value {
         "error": error,
         "children": [],
     })
+}
+
+/// What an accepted v1 command answers, first or retried: 202, where to follow it, and the job's
+/// record. A record that cannot be read yet is an operation still queued.
+pub(super) async fn accepted(server: &Arc<Server>, caller: &Caller, node: &str, action: &str, job: &str) -> Response {
+    let record = match server.admin.jobs.read_one(server, job, caller).await {
+        Ok(record) if record["node"] == node && record["action"] == action => record,
+        _ => {
+            let now = super::audit::stamp(server.admin.clock.now());
+            json!({"id": job, "node": node, "action": action, "state": "queued", "started": now})
+        }
+    };
+    let mut reply = answer(StatusCode::ACCEPTED, project(&record));
+    let location = format!("{}/nodes/{node}/operations/{job}", super::registry::PREFIX);
+    if let Ok(location) = location.parse() {
+        reply.headers_mut().insert(header::LOCATION, location);
+    }
+    reply
 }
 
 /// The query's pairs when every name is one of `allowed` and none repeats.

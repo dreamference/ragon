@@ -1904,6 +1904,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             if submission.is_some() {
                 admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "replayed".into(), job: first["job"].as_str() });
+                if let Some(job) = first["job"].as_str() {
+                    return operations::accepted(server, caller, &node, &action, job).await;
+                }
             }
             return answer(StatusCode::OK, first);
         }
@@ -1916,6 +1919,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     {
         if submission.is_some() {
             admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "replayed".into(), job: Some(&job) });
+            return operations::accepted(server, caller, &node, &action, &job).await;
         }
         return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
     }
@@ -2036,6 +2040,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             write("ok", Some(&job));
             let first = json!({ "ok": true, "job": job, "risk": risk });
             admin.state().answer(&receipt_actor, &nonce, first.clone());
+            if submission.is_some() {
+                return operations::accepted(server, caller, &node, &action, &job).await;
+            }
             answer(StatusCode::ACCEPTED, first)
         }
         RunAnswer::Done { result } => {
