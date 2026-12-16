@@ -169,6 +169,13 @@ impl State {
         }
     }
 
+    /// Gives a claimed nonce back unless it got its answer (the request ended without one).
+    pub fn forget_unanswered(&mut self, user_id: &str, nonce: &str) {
+        if let Some(list) = self.nonces.get_mut(user_id) {
+            list.retain(|entry| entry.nonce != nonce || entry.answer.is_some());
+        }
+    }
+
     /// Gives a claimed nonce back (the request ran nothing).
     pub fn forget(&mut self, user_id: &str, nonce: &str) {
         if let Some(list) = self.nonces.get_mut(user_id) {

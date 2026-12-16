@@ -26,6 +26,7 @@ pub const ASK_PAGE_INPUT: &str = "admin.askPageInput";
 pub const ASK_STALE: &str = "admin.askStale";
 pub const ASK_MISMATCH: &str = "admin.askMismatch";
 pub const ASK_USED: &str = "admin.askUsed";
+pub const OUTCOME_UNCONFIRMED: &str = "admin.outcomeUnconfirmed";
 pub const ASK_CONFIRM: &str = "admin.askConfirm";
 
 /// The English text of a key.
@@ -56,6 +57,7 @@ pub fn english(key: &str) -> &'static str {
         ASK_STALE => "That review is no longer valid. Nothing ran. Ask again for a fresh review.",
         ASK_MISMATCH => "That submission does not match its review. Nothing ran. Ask again for a fresh review.",
         ASK_USED => "That review was already used. Nothing ran again.",
+        OUTCOME_UNCONFIRMED => "That request was already handed to the node and its answer was lost, so it was not run again. Check Jobs and Audit before sending a new request.",
         ASK_CONFIRM => "Type the confirmation shown in the review to continue.",
         _ => "",
     }

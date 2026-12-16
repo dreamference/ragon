@@ -273,37 +273,149 @@ impl AuditSink for NoAudit {
     }
 }
 
+/// Where a v1 replay key stands (the design table in the Ask actions report): `Reserved` sent nothing,
+/// `Dispatched` was handed to the runner without a recorded answer, `Retryable` got an ambiguous
+/// failure the spec lets an identical retry repeat, `Answered` holds the first answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ClaimPhase {
+    #[default]
+    Reserved,
+    Dispatched,
+    Retryable,
+    Answered,
+}
+
+/// What a reviewed submission's ticket fixed, kept with its claim so a restart (which loses the
+/// in-memory tickets) can rebuild the exact runner request: pinned fleet members, the fleet snapshot
+/// the confirmation names, and the member the review was made from.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct AskBinding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    members: Vec<(String, String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot: Option<String>,
+}
+
+impl AskBinding {
+    fn members(&self) -> Vec<ask_actions::FleetMember> {
+        self.members
+            .iter()
+            .map(|(id, name, revision)| ask_actions::FleetMember { id: id.clone(), name: name.clone(), revision: revision.clone() })
+            .collect()
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct DurableV1Claim {
     at: u64,
     intent: String,
+    #[serde(default)]
+    phase: ClaimPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answer: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ask: Option<AskBinding>,
 }
 
-fn write_private_file(dir: &Path, name: &str, bytes: &[u8]) {
+/// A review ticket that was handed to the runner, keyed by a digest of (administrator, ticket), so
+/// neither a restart nor a second card can make the page say "Nothing ran" about it.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct DurableTicket {
+    at: u64,
+    key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job: Option<String>,
+}
+
+/// The contents of `admin-v1-intents.json`.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct V1Store {
+    #[serde(default)]
+    claims: std::collections::HashMap<String, DurableV1Claim>,
+    #[serde(default)]
+    tickets: std::collections::HashMap<String, DurableTicket>,
+}
+
+/// A change to a dispatched-ticket record, written with its claim's phase.
+enum TicketChange {
+    /// Insert unless a record exists (a ticket handed over under another key keeps that key).
+    Insert(DurableTicket),
+    /// Name the job the ticket started.
+    SetJob(String),
+    /// Remove the record this request inserted (nothing was sent).
+    Remove,
+}
+
+/// The fallback `Operation` of a job whose board record cannot be read yet.
+fn queued_operation(job: &str, node: &str, action: &str, now: u64) -> Value {
+    json!({
+        "id": job,
+        "node": node,
+        "action": action,
+        "state": "queued",
+        "cancellable": !jobs::NO_CANCEL.contains(&action),
+        "submittedAt": audit::stamp(now),
+        "startedAt": Value::Null,
+        "endedAt": Value::Null,
+        "result": Value::Null,
+        "error": Value::Null,
+        "children": [],
+    })
+}
+
+/// How binding a replay key went.
+enum V1Bind {
+    /// No claim existed: this request created it (`Reserved`).
+    Created,
+    /// The same intent was already bound; its phase and binding are unchanged.
+    Existing(DurableV1Claim),
+    /// Another intent holds the key.
+    Conflict,
+}
+
+/// Whether `admin-v1-intents.json` was read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreLoad {
+    NotYet,
+    Loaded,
+    /// Present but unreadable or corrupt: never overwritten, and every v1 change is refused.
+    Broken,
+}
+
+fn ticket_digest(user_id: &str, ticket: &str) -> String {
+    crate::auth::sha256_hex(&json!(["admin-v1-ticket", user_id, ticket]).to_string())
+}
+
+/// Writes `name` in `dir` through a private temporary file, fsync and rename (and a directory fsync
+/// on Unix), so a claim is on disk before the action it guards is handed to the runner.
+fn write_private_file_synced(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{name}.{}", hop::fresh_nonce()));
-    let wrote = {
+    let wrote = (|| {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)
-                .and_then(|mut f| f.write_all(bytes))
+            options.mode(0o600);
         }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&tmp, bytes)
-        }
-    };
-    if wrote.is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join(name));
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, dir.join(name))?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    })();
+    if wrote.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    let _ = std::fs::remove_file(&tmp);
+    wrote
 }
 
 /// Admin mode's state on the primary.
@@ -317,8 +429,9 @@ pub struct Admin {
     ask: Mutex<ask_actions::Desk>,
     /// Cached 32-byte node-private HMAC key loaded from `state_dir/admin-v1-intent.key`.
     v1_key: std::sync::OnceLock<[u8; 32]>,
-    /// 24-hour v1 `(request_key -> DurableV1Claim)` claims persisted in `state_dir/admin-v1-intents.json`.
-    v1_intents: Mutex<(bool, std::collections::HashMap<String, DurableV1Claim>)>,
+    /// 24-hour v1 `(request_key -> DurableV1Claim)` claims and dispatched tickets persisted in
+    /// `state_dir/admin-v1-intents.json`.
+    v1_intents: Mutex<(StoreLoad, V1Store)>,
 }
 
 impl Admin {
@@ -342,7 +455,7 @@ impl Admin {
             state: Arc::new(Mutex::new(lock::State::default())),
             ask: Mutex::new(ask_actions::Desk::default()),
             v1_key: std::sync::OnceLock::new(),
-            v1_intents: Mutex::new((false, std::collections::HashMap::new())),
+            v1_intents: Mutex::new((StoreLoad::NotYet, V1Store::default())),
             clock,
         }
     }
@@ -398,70 +511,105 @@ impl Admin {
         })
     }
 
-    fn load_v1_intents_locked(
-        guard: &mut (bool, std::collections::HashMap<String, DurableV1Claim>),
+    /// Runs `change` on the loaded store and writes it before returning; the in-memory copy changes only
+    /// when the write succeeded. `Err` when the file is unreadable or the write failed: the caller sends nothing.
+    fn v1_store<R>(&self, state_dir: &Path, now: u64, change: impl FnOnce(&mut V1Store) -> (R, bool)) -> Result<R, ()> {
+        let mut guard = self.v1_intents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.0 == StoreLoad::NotYet {
+            match std::fs::read(state_dir.join("admin-v1-intents.json")) {
+                Ok(raw) => match serde_json::from_slice::<V1Store>(&raw) {
+                    Ok(disk) => {
+                        guard.1 = disk;
+                        guard.0 = StoreLoad::Loaded;
+                    }
+                    Err(_) => guard.0 = StoreLoad::Broken,
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => guard.0 = StoreLoad::Loaded,
+                Err(_) => guard.0 = StoreLoad::Broken,
+            }
+        }
+        if guard.0 == StoreLoad::Broken {
+            eprintln!("ragon web: admin-v1-intents.json cannot be read, so v1 changes are refused until it is repaired or removed");
+            return Err(());
+        }
+        let mut next = guard.1.clone();
+        let before = next.claims.len() + next.tickets.len();
+        next.claims.retain(|_, claim| now.saturating_sub(claim.at) < lock::REST_RECEIPT_KEEP);
+        next.tickets.retain(|_, ticket| now.saturating_sub(ticket.at) < lock::REST_RECEIPT_KEEP);
+        let expired = next.claims.len() + next.tickets.len() != before;
+        let (result, dirty) = change(&mut next);
+        if dirty || expired {
+            let bytes = serde_json::to_vec(&next).map_err(|_| ())?;
+            write_private_file_synced(state_dir, "admin-v1-intents.json", &bytes).map_err(|_| ())?;
+        }
+        guard.1 = next;
+        Ok(result)
+    }
+
+    fn v1_claim(&self, state_dir: &Path, request_key: &str, now: u64) -> Result<Option<DurableV1Claim>, ()> {
+        self.v1_store(state_dir, now, |store| (store.claims.get(request_key).cloned(), false))
+    }
+
+    /// Binds `request_key` to `intent` (`Reserved`) unless a claim exists: the same intent keeps its
+    /// phase, another intent is a conflict. A bound claim is never removed before it expires.
+    fn bind_v1_intent(&self, state_dir: &Path, request_key: &str, intent: &str, ask: Option<AskBinding>, now: u64) -> Result<V1Bind, ()> {
+        self.v1_store(state_dir, now, |store| match store.claims.get(request_key) {
+            Some(claim) if claim.intent == intent => (V1Bind::Existing(claim.clone()), false),
+            Some(_) => (V1Bind::Conflict, false),
+            None => {
+                store.claims.insert(
+                    request_key.to_owned(),
+                    DurableV1Claim { at: now, intent: intent.to_owned(), phase: ClaimPhase::Reserved, answer: None, ask },
+                );
+                (V1Bind::Created, true)
+            }
+        })
+    }
+
+    /// Moves a bound claim to `phase` (keeping an answer unless one is given); with `ticket`, also
+    /// changes the dispatched-ticket record in the same write. `Ok(true)` when a ticket record was inserted.
+    fn set_v1_phase(
+        &self,
         state_dir: &Path,
+        request_key: &str,
+        phase: ClaimPhase,
+        answer: Option<Value>,
+        ticket: Option<(String, TicketChange)>,
         now: u64,
-    ) {
-        if !guard.0 {
-            if let Ok(raw) = std::fs::read(state_dir.join("admin-v1-intents.json"))
-                && let Ok(disk) = serde_json::from_slice::<std::collections::HashMap<String, DurableV1Claim>>(&raw)
-            {
-                for (k, v) in disk {
-                    guard.1.entry(k).or_insert(v);
+    ) -> Result<bool, ()> {
+        self.v1_store(state_dir, now, |store| {
+            if let Some(claim) = store.claims.get_mut(request_key) {
+                claim.phase = phase;
+                if answer.is_some() {
+                    claim.answer = answer;
                 }
             }
-            guard.0 = true;
-        }
-        guard.1.retain(|_, claim| now.saturating_sub(claim.at) < lock::REST_RECEIPT_KEEP);
+            let mut inserted = false;
+            match ticket {
+                Some((digest, TicketChange::Insert(record))) => {
+                    if !store.tickets.contains_key(&digest) {
+                        store.tickets.insert(digest, record);
+                        inserted = true;
+                    }
+                }
+                Some((digest, TicketChange::SetJob(job))) => {
+                    if let Some(record) = store.tickets.get_mut(&digest) {
+                        record.job = Some(job);
+                    }
+                }
+                Some((digest, TicketChange::Remove)) => {
+                    store.tickets.remove(&digest);
+                }
+                None => {}
+            }
+            (inserted, true)
+        })
     }
 
-    fn persist_v1_intents(map: &std::collections::HashMap<String, DurableV1Claim>, state_dir: &Path) {
-        if let Ok(bytes) = serde_json::to_vec(map) {
-            write_private_file(state_dir, "admin-v1-intents.json", &bytes);
-        }
-    }
-
-    fn v1_claim(&self, state_dir: &Path, request_key: &str, now: u64) -> Option<DurableV1Claim> {
-        let mut guard = self.v1_intents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::load_v1_intents_locked(&mut guard, state_dir, now);
-        guard.1.get(request_key).cloned()
-    }
-
-    fn remember_v1_intent(&self, state_dir: &Path, request_key: &str, intent: &str, now: u64) {
-        let mut guard = self.v1_intents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::load_v1_intents_locked(&mut guard, state_dir, now);
-        let prev_answer = guard
-            .1
-            .get(request_key)
-            .filter(|c| c.intent == intent)
-            .and_then(|c| c.answer.clone());
-        guard.1.insert(
-            request_key.to_owned(),
-            DurableV1Claim {
-                at: now,
-                intent: intent.to_owned(),
-                answer: prev_answer,
-            },
-        );
-        Self::persist_v1_intents(&guard.1, state_dir);
-    }
-
-    fn answer_v1_claim(&self, state_dir: &Path, request_key: &str, answer: Value, now: u64) {
-        let mut guard = self.v1_intents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::load_v1_intents_locked(&mut guard, state_dir, now);
-        if let Some(entry) = guard.1.get_mut(request_key) {
-            entry.answer = Some(answer);
-            Self::persist_v1_intents(&guard.1, state_dir);
-        }
-    }
-
-    fn forget_v1_intent(&self, state_dir: &Path, request_key: &str, now: u64) {
-        let mut guard = self.v1_intents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::load_v1_intents_locked(&mut guard, state_dir, now);
-        if guard.1.remove(request_key).is_some() {
-            Self::persist_v1_intents(&guard.1, state_dir);
-        }
+    /// The dispatched-ticket record of `ticket` for this administrator, if any (`Err`: store unreadable).
+    fn v1_ticket(&self, state_dir: &Path, user_id: &str, ticket: &str, now: u64) -> Result<Option<DurableTicket>, ()> {
+        let digest = ticket_digest(user_id, ticket);
+        self.v1_store(state_dir, now, |store| (store.tickets.get(&digest).cloned(), false))
     }
 
     /// The current parts.
@@ -818,6 +966,20 @@ struct AskRunning<'a> {
 impl Drop for AskRunning<'_> {
     fn drop(&mut self) {
         self.admin.ask().end(&self.user_id);
+    }
+}
+
+/// Gives back a v1 memory claim that never got its answer when the request ends (also when its
+/// connection drops mid-run); the durable phase then answers an identical retry.
+struct UnansweredNonce<'a> {
+    admin: &'a Admin,
+    actor: String,
+    nonce: String,
+}
+
+impl Drop for UnansweredNonce<'_> {
+    fn drop(&mut self) {
+        self.admin.state().forget_unanswered(&self.actor, &self.nonce);
     }
 }
 
@@ -2378,80 +2540,10 @@ async fn run(
     if risk != "read" && lock::group_wide(&action, &inputs) && !admin.jobs.board().recovers_group_locks() {
         return refuse_with_selected(selected_owned.as_deref(), StatusCode::NOT_IMPLEMENTED, text::NOT_READY, "group lock needs a job board", json!({}));
     }
-    // The box's review (§18.2): the ticket must be this admin's, in this session, for exactly this
-    // node, action, box-carried inputs, target and resolved risk, and the page's typed confirmation
-    // must match. A mismatch or a stale review is burnt; nothing is taken from the model.
-    let ask = match ask_id.as_deref() {
-        None => None,
-        Some(id) => {
-            let ticket = match admin.ask().lookup(&caller.user_id, &session, id) {
-                ask_actions::Lookup::Found(ticket) => ticket,
-                ask_actions::Lookup::Unknown => {
-                    return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: unknown review", json!({ "refused": "ask_unknown" }));
-                }
-            };
-            let target_name = parts.fleet.nodes().into_iter().find(|known| known.id == target_node).map(|known| known.name).unwrap_or_default();
-            let node_ok = ticket.node == node || (is_accounts_action(&action) && ticket.target == node);
-            if node_ok && ticket.action == action && ticket.target == target_node && ticket.node != target_node {
-                selected_owned = Some(ticket.node.clone());
-            }
-            if !node_ok || ticket.action != action || ticket.hash != ask_actions::inputs_hash(catalogue, &action, &inputs) {
-                admin.ask().burn(&caller.user_id, id);
-                return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_MISMATCH, "ask: wrong target", json!({ "refused": "ask_mismatch" }));
-            }
-            // If this ticket was already spent by another nonce, refuse replay immediately.
-            if ticket.used.as_deref().is_some_and(|used| used != nonce) {
-                return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
-            }
-            if ticket.used.is_none() {
-                if action == "fleet.run" {
-                    if ask_actions::fleet_selector(&inputs) != ticket.selector {
-                        admin.ask().burn(&caller.user_id, id);
-                        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_MISMATCH, "ask: wrong fleet selector", json!({ "refused": "ask_mismatch" }));
-                    }
-                    let Ok(live_members) = ask_actions::resolve_fleet_members(server, parts.fleet.as_ref(), &inputs) else {
-                        admin.ask().burn(&caller.user_id, id);
-                        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale fleet targets", json!({ "refused": "ask_stale" }));
-                    };
-                    if live_members != ticket.members {
-                        admin.ask().burn(&caller.user_id, id);
-                        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale fleet targets", json!({ "refused": "ask_stale" }));
-                    }
-                }
-                let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
-                if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
-                    admin.ask().burn(&caller.user_id, id);
-                    return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
-                }
-            }
-            if let Some(phrase) = ticket.confirm.as_deref() {
-                let typed = body.get("confirm").and_then(Value::as_str).unwrap_or_default();
-                if !crate::auth::same_secret(typed.trim(), phrase) {
-                    admin.ask().wrong_confirm(id);
-                    return refuse_with_selected(selected_owned.as_deref(), StatusCode::PRECONDITION_REQUIRED, text::ASK_CONFIRM, "ask: confirmation", json!({ "refused": "ask_confirm", "confirm": "required" }));
-                }
-            }
-            Some((id.to_string(), ticket))
-        }
-    };
-    let selected_audit = selected_owned.as_deref();
-    let refuse = |status: StatusCode, key: &str, why: &'static str, extra: Value| {
-        admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
-        failure(status, key, extra)
-    };
-    if let Some(s) = submission {
-        if destructive && !s.confirmation_supplied() {
-            return refuse(StatusCode::PRECONDITION_REQUIRED, text::BAD_REQUEST, "confirmation_required", json!({ "code": "confirmation_required" }));
-        }
-        let fleet_snapshot = ask.as_ref().and_then(|(_, ticket)| ticket.snapshot.as_deref());
-        if s.confirmation_supplied() && !s.confirmed(&node, &inputs, fleet_snapshot) {
-            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_confirmation", json!({ "code": "invalid_confirmation" }));
-        }
-    }
     // Bind replay to `(principal, credential_id, target_node, Idempotency-Key)` across 24h retention,
     // comparing the stored canonical intent before any durable receipt replay or runner dispatch.
     let canonical = rest::canonical_inputs(catalogue, &action, &inputs);
-    let remember = submission.is_none_or(|s| s.operation.method != "GET") || ask.is_some();
+    let remember = submission.is_none_or(|s| s.operation.method != "GET") || ask_id.is_some();
     let credential_id = if caller.owner {
         format!("owner:{session}")
     } else if caller.key.is_some() {
@@ -2465,13 +2557,6 @@ async fn run(
         crate::auth::sha256_hex(&json!(["admin-actor-legacy", caller.user_id, credential_id]).to_string())
     };
     let confirm_meta = submission.and_then(|s| s.confirmation_tuple());
-    let members_meta = ask.as_ref().map(|(_, ticket)| {
-        ticket
-            .members
-            .iter()
-            .map(|member| (&member.id, &member.revision))
-            .collect::<Vec<_>>()
-    });
     let route_kind = if submission.is_some() { "v1" } else { "legacy" };
     let intent_payload = json!([
         route_kind,
@@ -2481,7 +2566,6 @@ async fn run(
         ask_id,
         body.get("confirm").and_then(Value::as_str).map(str::trim),
         confirm_meta,
-        members_meta,
     ]);
     let intent = if submission.is_some() {
         let key = admin.v1_intent_key(&server.config.state_dir);
@@ -2501,30 +2585,141 @@ async fn run(
     };
     let runs_as_job =
         (effective.long || effective.cuts) && !matches!(action.as_str(), "cert.renew" | "cert.revoke");
-    let exec_inputs = match &ask {
-        Some((_, ticket)) if action == "fleet.run" => ask_actions::pinned_fleet_inputs(&inputs, &ticket.members),
-        _ => inputs.clone(),
-    };
-    let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: exec_inputs, risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let now = admin.clock.now();
-    let durable_claim = if submission.is_some() && remember {
-        admin.v1_claim(&server.config.state_dir, &request.request_key, now)
+    let state_dir = server.config.state_dir.as_path();
+    // The durable claim of this replay key (see the Ask actions design table): a changed intent is
+    // refused before anything else, and every later step reads where the key stands.
+    let v1_durable = submission.is_some() && remember;
+    let durable_claim = if v1_durable {
+        match admin.v1_claim(state_dir, &request_key, now) {
+            Ok(claim) => claim,
+            Err(()) => {
+                return refuse_with_selected(selected_owned.as_deref(), StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, "intent store", json!({ "code": "intent_store_unavailable" }));
+            }
+        }
     } else {
         None
     };
-    if let Some(ref prev) = durable_claim
-        && prev.intent != intent
-    {
-        return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({}));
+    if durable_claim.as_ref().is_some_and(|prev| prev.intent != intent) {
+        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({}));
     }
+    let mut recovered: Option<AskBinding> = None;
+    // The box's review (§18.2): the ticket must be this admin's, in this session, for exactly this
+    // node, action, box-carried inputs, target and resolved risk, and the page's typed confirmation
+    // must match. A mismatch or a stale review is burnt; nothing is taken from the model.
+    let ask = match ask_id.as_deref() {
+        None => None,
+        Some(id) => {
+            let ticket = match admin.ask().lookup(&caller.user_id, &session, id) {
+                ask_actions::Lookup::Found(ticket) => Some(ticket),
+                ask_actions::Lookup::Unknown => match durable_claim.as_ref() {
+                    // The same reviewed request was handed to the runner before the tickets were lost
+                    // (a restart): it may only be recovered below, never run again.
+                    Some(claim) if claim.phase != ClaimPhase::Reserved => {
+                        recovered = Some(claim.ask.clone().unwrap_or_default());
+                        None
+                    }
+                    _ => {
+                        // A ticket handed to the runner under another key (a second card, a new key)
+                        // was used; only a ticket that never ran is "no longer valid, nothing ran".
+                        let dispatched = admin.v1_ticket(state_dir, &caller.user_id, id, now).map_or(true, |found| found.is_some());
+                        if dispatched {
+                            return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
+                        }
+                        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: unknown review", json!({ "refused": "ask_unknown" }));
+                    }
+                },
+            };
+            match ticket {
+                None => None,
+                Some(ticket) => {
+                    let target_name = parts.fleet.nodes().into_iter().find(|known| known.id == target_node).map(|known| known.name).unwrap_or_default();
+                    let node_ok = ticket.node == node || (is_accounts_action(&action) && ticket.target == node);
+                    if node_ok && ticket.action == action && ticket.target == target_node && ticket.node != target_node {
+                        selected_owned = Some(ticket.node.clone());
+                    }
+                    if !node_ok || ticket.action != action || ticket.hash != ask_actions::inputs_hash(catalogue, &action, &inputs) {
+                        admin.ask().burn(&caller.user_id, id);
+                        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_MISMATCH, "ask: wrong target", json!({ "refused": "ask_mismatch" }));
+                    }
+                    // If this ticket was already spent by another nonce, refuse replay immediately.
+                    if ticket.used.as_deref().is_some_and(|used| used != nonce) {
+                        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
+                    }
+                    if ticket.used.is_none() {
+                        if action == "fleet.run" {
+                            if ask_actions::fleet_selector(&inputs) != ticket.selector {
+                                admin.ask().burn(&caller.user_id, id);
+                                return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_MISMATCH, "ask: wrong fleet selector", json!({ "refused": "ask_mismatch" }));
+                            }
+                            let Ok(live_members) = ask_actions::resolve_fleet_members(server, parts.fleet.as_ref(), &inputs) else {
+                                admin.ask().burn(&caller.user_id, id);
+                                return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale fleet targets", json!({ "refused": "ask_stale" }));
+                            };
+                            if live_members != ticket.members {
+                                admin.ask().burn(&caller.user_id, id);
+                                return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale fleet targets", json!({ "refused": "ask_stale" }));
+                            }
+                        }
+                        let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
+                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
+                            admin.ask().burn(&caller.user_id, id);
+                            return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
+                        }
+                    }
+                    if let Some(phrase) = ticket.confirm.as_deref() {
+                        let typed = body.get("confirm").and_then(Value::as_str).unwrap_or_default();
+                        if !crate::auth::same_secret(typed.trim(), phrase) {
+                            admin.ask().wrong_confirm(id);
+                            return refuse_with_selected(selected_owned.as_deref(), StatusCode::PRECONDITION_REQUIRED, text::ASK_CONFIRM, "ask: confirmation", json!({ "refused": "ask_confirm", "confirm": "required" }));
+                        }
+                    }
+                    Some((id.to_string(), ticket))
+                }
+            }
+        }
+    };
+    let recovered_receipt = match (&recovered, ask_id.as_deref()) {
+        (Some(_), Some(id)) => Some(ask_actions::ask_receipt_id(id, &nonce)),
+        _ => None,
+    };
+    let receipt_id = recovered_receipt.as_deref().or(receipt_id);
+    if let Some(selected) = recovered.as_ref().and_then(|binding| binding.selected.clone()) {
+        selected_owned = Some(selected);
+    }
+    let selected_audit = selected_owned.as_deref();
+    let refuse = |status: StatusCode, key: &str, why: &'static str, extra: Value| {
+        admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
+        failure(status, key, extra)
+    };
+    if let Some(s) = submission {
+        if destructive && !s.confirmation_supplied() {
+            return refuse(StatusCode::PRECONDITION_REQUIRED, text::BAD_REQUEST, "confirmation_required", json!({ "code": "confirmation_required" }));
+        }
+        let fleet_snapshot = match (&ask, &recovered) {
+            (Some((_, ticket)), _) => ticket.snapshot.as_deref(),
+            (None, Some(binding)) => binding.snapshot.as_deref(),
+            _ => None,
+        };
+        if s.confirmation_supplied() && !s.confirmed(&node, &inputs, fleet_snapshot) {
+            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_confirmation", json!({ "code": "invalid_confirmation" }));
+        }
+    }
+    // A ticket lost by a restart is replaced by what its claim kept (the intent digest proves the same
+    // ticket, inputs, target and typed confirmation): pinned members, snapshot and the selected member.
+    let exec_inputs = match (&ask, &recovered) {
+        (Some((_, ticket)), _) if action == "fleet.run" => ask_actions::pinned_fleet_inputs(&inputs, &ticket.members),
+        (None, Some(binding)) if action == "fleet.run" => ask_actions::pinned_fleet_inputs(&inputs, &binding.members()),
+        _ => inputs.clone(),
+    };
+    let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: exec_inputs, risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let mut claimed = if remember {
         admin.state().peek_for(&receipt_actor, &nonce, &node, &intent, request.job, now, keep)
     } else {
         lock::Claim::Fresh
     };
     if matches!(claimed, lock::Claim::Fresh)
-        && !request.job
-        && let Some(cached) = durable_claim.and_then(|c| c.answer)
+        && let Some(cached) = durable_claim.as_ref().and_then(|c| c.answer.clone())
     {
         claimed = lock::Claim::Answered(cached);
     }
@@ -2566,6 +2761,35 @@ async fn run(
         lock::Claim::Conflict => return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({})),
         lock::Claim::Running => return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({})),
         lock::Claim::Fresh => {}
+    }
+    // Handed to the runner before, with no answer kept (a restart, or a dropped connection): reconcile
+    // against the job store, and otherwise refuse; never send it again (spec :232).
+    let durable_phase = durable_claim.as_ref().map(|claim| claim.phase);
+    if recovered.is_some() || durable_phase == Some(ClaimPhase::Dispatched) {
+        if request.job && (effective.root == "none" || action == "host.setup") {
+            match parts.runner.durable_receipt(&request).await {
+                seams::DurableReceipt::Conflict => {
+                    return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({}));
+                }
+                seams::DurableReceipt::Replay(job) => {
+                    admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "replayed".to_string(), job: Some(&job) });
+                    let board_rec = admin.jobs.board().job(&job).await.ok();
+                    let op_body = project_v1_operation(&job, &target_node, &action, now, board_rec.as_ref())
+                        .unwrap_or_else(|_| queued_operation(&job, &target_node, &action, now));
+                    let ticket = ask_id.as_deref().map(|id| (ticket_digest(&caller.user_id, id), TicketChange::SetJob(job.clone())));
+                    if admin.set_v1_phase(state_dir, &request.request_key, ClaimPhase::Answered, Some(op_body.clone()), ticket, now).is_err() {
+                        eprintln!("ragon web: a recovered operation's receipt could not be written");
+                    }
+                    let location = format!("/api/admin/v1/nodes/{target_node}/operations/{job}");
+                    return answer_with_location(StatusCode::ACCEPTED, &location, op_body);
+                }
+                seams::DurableReceipt::None => {}
+            }
+        }
+        if recovered.is_some() {
+            return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
+        }
+        return refuse(StatusCode::CONFLICT, text::OUTCOME_UNCONFIRMED, "outcome unconfirmed", json!({ "code": "outcome_unconfirmed" }));
     }
     if (effective.root == "none" || action == "host.setup") && request.job {
         if submission.is_some() {
@@ -2655,8 +2879,36 @@ async fn run(
             return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({}));
         }
     }
-    if submission.is_some() && remember {
-        admin.remember_v1_intent(&server.config.state_dir, &request.request_key, &intent, now);
+    // From here an unanswered memory claim must not outlive this request: a dropped connection leaves
+    // the durable `Dispatched` phase to answer an identical retry instead of "still running" forever.
+    let _unanswered = v1_durable.then(|| UnansweredNonce { admin, actor: receipt_actor.clone(), nonce: nonce.clone() });
+    let mut prior_phase = ClaimPhase::Reserved;
+    if v1_durable {
+        let binding = ask.as_ref().map(|(_, ticket)| AskBinding {
+            selected: selected_owned.clone(),
+            members: if action == "fleet.run" {
+                ticket.members.iter().map(|member| (member.id.clone(), member.name.clone(), member.revision.clone())).collect()
+            } else {
+                Vec::new()
+            },
+            snapshot: ticket.snapshot.clone(),
+        });
+        match admin.bind_v1_intent(state_dir, &request.request_key, &intent, binding, now) {
+            Ok(V1Bind::Created) => {}
+            Ok(V1Bind::Existing(claim)) if matches!(claim.phase, ClaimPhase::Reserved | ClaimPhase::Retryable) => prior_phase = claim.phase,
+            Ok(V1Bind::Existing(_)) => {
+                admin.state().forget(&receipt_actor, &nonce);
+                return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({}));
+            }
+            Ok(V1Bind::Conflict) => {
+                admin.state().forget(&receipt_actor, &nonce);
+                return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({}));
+            }
+            Err(()) => {
+                admin.state().forget(&receipt_actor, &nonce);
+                return refuse(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, "intent store", json!({ "code": "intent_store_unavailable" }));
+            }
+        }
     }
     // One changing action per node at a time; reads never wait for it and never take it (RQ-24.1, RQ-24.2).
     let changing = risk != "read";
@@ -2689,9 +2941,10 @@ async fn run(
         let holder = lock::Holder { user_id: caller.user_id.clone(), username: caller.username.clone(), action: action.clone(), since: now, job: None };
         let taken = admin.state().take_all(&locked, holder);
         if let Err((busy, held)) = taken {
+            // Nothing was sent: the memory claim goes so an identical retry can run, while the durable
+            // claim stays bound (to this intent and phase) so a changed request under the key is refused.
             if remember {
                 admin.state().forget(&receipt_actor, &nonce);
-                admin.forget_v1_intent(&server.config.state_dir, &request.request_key, now);
             }
             let message = text::say(text::BUSY, &[("admin", &held.username), ("action", &held.action), ("node", &busy), ("since", &audit::stamp(held.since))]);
             admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: "refused: busy".to_string(), job: None });
@@ -2704,6 +2957,20 @@ async fn run(
             state.release(each, None);
         }
     };
+    // On disk before anything is handed to the runner: this key (and, for the box, this ticket) may have run.
+    let ticket_key = ask.as_ref().map(|(id, _)| ticket_digest(&caller.user_id, id));
+    let mut ticket_inserted = false;
+    if v1_durable {
+        let ticket = ticket_key.clone().map(|digest| (digest, TicketChange::Insert(DurableTicket { at: now, key: nonce.clone(), job: None })));
+        match admin.set_v1_phase(state_dir, &request.request_key, ClaimPhase::Dispatched, None, ticket, now) {
+            Ok(inserted) => ticket_inserted = inserted,
+            Err(()) => {
+                release();
+                admin.state().forget(&receipt_actor, &nonce);
+                return refuse(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, "intent store", json!({ "code": "intent_store_unavailable" }));
+            }
+        }
+    }
     let spent = match &ask {
         Some((id, _)) => admin.ask().spend(&caller.user_id, id, &nonce),
         None => true,
@@ -2712,12 +2979,30 @@ async fn run(
         release();
         if remember {
             admin.state().forget(&receipt_actor, &nonce);
-            admin.forget_v1_intent(&server.config.state_dir, &request.request_key, now);
+        }
+        if v1_durable {
+            // Nothing was sent: back to the phase the key had, and the ticket record only if this request wrote it.
+            let ticket = ticket_key.clone().filter(|_| ticket_inserted).map(|digest| (digest, TicketChange::Remove));
+            if admin.set_v1_phase(state_dir, &request.request_key, prior_phase, None, ticket, now).is_err() {
+                eprintln!("ragon web: a refused submission's claim could not be written back");
+            }
         }
         return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
     }
+    // After the hand-over: a failed write is reported, never undone.
+    let recorded_key_for_settle = request.request_key.clone();
+    let settle = |phase: ClaimPhase, answer: Option<Value>, job: Option<&str>| {
+        if v1_durable {
+            let ticket = match (&ticket_key, job) {
+                (Some(digest), Some(job)) => Some((digest.clone(), TicketChange::SetJob(job.to_string()))),
+                _ => None,
+            };
+            if admin.set_v1_phase(state_dir, &recorded_key_for_settle, phase, answer, ticket, now).is_err() {
+                eprintln!("ragon web: an operation's receipt could not be written");
+            }
+        }
+    };
     request.step_up = stepped || confirmed_key;
-    let recorded_request_key = request.request_key.clone();
     let outcome = if action.starts_with("admin.key.") {
         match parts.runner.allow_inline(&request).await {
             Ok(()) => key_actions::run(server, caller, headers, &action, &inputs).await,
@@ -2767,31 +3052,17 @@ async fn run(
             if submission.is_some() {
                 let board_rec = admin.jobs.board().job(&job).await.ok();
                 let op_body = project_v1_operation(&job, &target_node, &action, now, board_rec.as_ref())
-                    .unwrap_or_else(|_| json!({
-                        "id": job,
-                        "node": target_node,
-                        "action": action,
-                        "state": "queued",
-                        "cancellable": !jobs::NO_CANCEL.contains(&action.as_str()),
-                        "submittedAt": audit::stamp(now),
-                        "startedAt": Value::Null,
-                        "endedAt": Value::Null,
-                        "result": Value::Null,
-                        "error": Value::Null,
-                        "children": [],
-                    }));
+                    .unwrap_or_else(|_| queued_operation(&job, &target_node, &action, now));
                 if remember {
                     admin.state().answer(&receipt_actor, &nonce, op_body.clone());
                 }
+                settle(ClaimPhase::Answered, Some(op_body.clone()), Some(&job));
                 let location = format!("/api/admin/v1/nodes/{target_node}/operations/{job}");
                 return answer_with_location(StatusCode::ACCEPTED, &location, op_body);
             }
             let first = json!({ "ok": true, "job": job, "risk": risk });
             if remember {
                 admin.state().answer(&receipt_actor, &nonce, first.clone());
-                if submission.is_some() {
-                    admin.answer_v1_claim(&server.config.state_dir, &recorded_request_key, first.clone(), now);
-                }
             }
             answer(StatusCode::ACCEPTED, first)
         }
@@ -2803,10 +3074,11 @@ async fn run(
                 Some(_) => false,
             };
             if !ok && result.get("refused").and_then(Value::as_str) == Some("no_source") {
+                // The runner ran nothing; the key stays bound to this intent and an identical retry may run.
                 if remember {
                     admin.state().forget(&receipt_actor, &nonce);
-                    admin.forget_v1_intent(&server.config.state_dir, &recorded_request_key, now);
                 }
+                settle(ClaimPhase::Retryable, None, None);
                 let reason = result
                     .get("summary")
                     .and_then(Value::as_str)
@@ -2848,10 +3120,8 @@ async fn run(
             }
             if remember {
                 admin.state().answer(&receipt_actor, &nonce, first.clone());
-                if submission.is_some() {
-                    admin.answer_v1_claim(&server.config.state_dir, &recorded_request_key, first.clone(), now);
-                }
             }
+            settle(ClaimPhase::Answered, Some(first.clone()), None);
             if ok && action == "forge.status" {
                 project_forge_status(server, caller, headers, &node, &mut first);
             }
@@ -2863,10 +3133,11 @@ async fn run(
         RunAnswer::Failed { reason } => {
             release();
             // Release the running slot so an identical retry of the same accepted intent can retry (REST_API:229),
-            // while keeping `recorded_request_key` bound in `v1_intents` so any changed intent under that key 409s.
+            // while the durable claim stays bound (`Retryable`) so any changed intent under that key 409s.
             if remember {
                 admin.state().forget(&receipt_actor, &nonce);
             }
+            settle(ClaimPhase::Retryable, None, None);
             if let Some((id, _)) = &ask {
                 admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: reason.clone() });
             }
@@ -2878,6 +3149,7 @@ async fn run(
             if remember {
                 admin.state().forget(&receipt_actor, &nonce);
             }
+            settle(ClaimPhase::Retryable, None, None);
             if let Some((id, _)) = &ask {
                 admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: String::new() });
             }
