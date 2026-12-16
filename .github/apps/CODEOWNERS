@@ -187,6 +187,7 @@
 /sidecars/voice/ARCHIVE.md                      @dreamference/web
 /sidecars/voice/checks/Cargo.toml               @dreamference/web
 /sidecars/voice/checks/admission.rs             @dreamference/web
+/sidecars/voice/checks/tests/placement.rs        @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /ragon-rs/search-service/                        @dreamference/web
 /ragon-rs/search-service/src/engines/general/    @dreamference/web
