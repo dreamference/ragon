@@ -313,15 +313,7 @@ def test_paginate_rejects_bad_cursor_and_bounds() -> None:
         AdminResultAdapters.paginate(items, page_token="offset:99")
 
 
-def test_adapters_reject_failed_refused_unwired_and_unavailable_envelopes(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from datetime import UTC, datetime
-
-    from dreamference.admin.backups import AdminBackups
-    from dreamference.vllm_server.host_safety_setup import HostSafetySetup
-
+def test_adapters_reject_failed_refused_unwired_and_unavailable_envelopes() -> None:
     ctx = AdaptContext(node_id="node-a", node_name="Primary")
 
     # 1. Failed / refused / greyed envelopes raise AdminAdapterError instead of empty collections.
@@ -361,6 +353,53 @@ def test_adapters_reject_failed_refused_unwired_and_unavailable_envelopes(
         with pytest.raises(AdminAdapterError) as nl_exc:
             AdminResultAdapters.adapt("Nodes", node_list_env, ctx)
         assert nl_exc.value.status in (400, 403, 503)
+
+    # 5. Certificates with certificatesUnavailable=True fails closed with 503.
+    with pytest.raises(AdminAdapterError) as cert_exc:
+        AdminResultAdapters.adapt(
+            "Certificates",
+            {
+                "ok": True,
+                "summary": "Certificate inventory is unavailable for this node.",
+                "fields": {
+                    "certificatesUnavailable": True,
+                    "certificatesReason": "not_configured",
+                    "certificates": [],
+                },
+            },
+            ctx,
+        )
+    assert cert_exc.value.code == "certificates_unavailable"
+    assert cert_exc.value.status == 503
+
+    with pytest.raises(AdminAdapterError) as keys_exc:
+        AdminResultAdapters.adapt(
+            "Keys",
+            {
+                "ok": True,
+                "summary": "API key inventory is unavailable for this node.",
+                "fields": {
+                    "regularKeysUnavailable": True,
+                    "regularKeys": [],
+                    "certificates": [],
+                },
+            },
+            ctx,
+        )
+    assert keys_exc.value.code == "keys_unavailable"
+    assert keys_exc.value.status == 503
+
+
+def test_adapters_project_real_root_helper_and_backup_results(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime
+
+    from dreamference.admin.backups import AdminBackups
+    from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+
+    ctx = AdaptContext(node_id="node-a", node_name="Primary")
 
     # 3. Root helper reads `works` from HostSafetySetup.root_helper_summary() via AdminRunner.
     monkeypatch.setattr(
@@ -417,41 +456,8 @@ def test_adapters_reject_failed_refused_unwired_and_unavailable_envelopes(
         "needsPassphrase": False,
     }
 
-    # 5. Certificates with certificatesUnavailable=True fails closed with 503.
-    with pytest.raises(AdminAdapterError) as cert_exc:
-        AdminResultAdapters.adapt(
-            "Certificates",
-            {
-                "ok": True,
-                "summary": "Certificate inventory is unavailable for this node.",
-                "fields": {
-                    "certificatesUnavailable": True,
-                    "certificatesReason": "not_configured",
-                    "certificates": [],
-                },
-            },
-            ctx,
-        )
-    assert cert_exc.value.code == "certificates_unavailable"
-    assert cert_exc.value.status == 503
 
-    with pytest.raises(AdminAdapterError) as keys_exc:
-        AdminResultAdapters.adapt(
-            "Keys",
-            {
-                "ok": True,
-                "summary": "API key inventory is unavailable for this node.",
-                "fields": {
-                    "regularKeysUnavailable": True,
-                    "regularKeys": [],
-                    "certificates": [],
-                },
-            },
-            ctx,
-        )
-    assert keys_exc.value.code == "keys_unavailable"
-    assert keys_exc.value.status == 503
-
+def test_min_scope_rules_and_python_runner_platforms() -> None:
     # 6. Conditional danger rules keep base min_scope="operate" matching admin-rest.json.
     cat_actions = catalogue.load_catalogue()["actions"]
     for act in ("node.power-cycle", "swe-bench.clean", "fleet.export"):
