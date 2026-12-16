@@ -230,8 +230,9 @@ pub fn resolve_node_chat_dirs_with_access(
     }
     let managing = matches!(
         args.first().map(String::as_str),
-        Some("start" | "stop" | "status" | "telegram")
-    );
+        Some("start" | "stop" | "status" | "telegram" | "discord")
+    ) || args == ["serve"]
+        || args.get(1).map(String::as_str) == Some("group");
     let refusal = managing.then(|| {
         format!(
             "This PC is a Ragon node: its Telegram bridge runs under the node service ({}). Run this command from an elevated prompt (Run as administrator) to configure or inspect it.",
@@ -525,16 +526,33 @@ mod tests {
 
         // Inaccessible node bridge directory refuses management commands instead of falling back
         // to the shell user's folder while the Windows service watches ProgramData.
-        let unpriv = resolve_node_chat_dirs_with_access(
-            &args,
-            true,
-            false,
-            None,
-            Some(pd.as_os_str()),
-            &|_, _| false,
+        for managed in [
+            &["telegram", "setup"][..],
+            &["serve"],
+            &["discord", "setup"],
+            &["telegram", "group", "allow", "-100"],
+        ] {
+            let cmd: Vec<String> = managed.iter().map(|s| (*s).to_string()).collect();
+            let unpriv = resolve_node_chat_dirs_with_access(
+                &cmd,
+                true,
+                false,
+                None,
+                Some(pd.as_os_str()),
+                &|_, _| false,
+            );
+            assert_eq!(unpriv.chat_dir, None, "{managed:?}");
+            assert!(
+                unpriv.refusal.as_deref().is_some_and(|msg| msg.contains("elevated prompt")),
+                "{managed:?}"
+            );
+        }
+        // Matrix node/sidecar internal `serve --matrix-*` flags carry their own explicit paths.
+        let matrix_cmd = ["serve", "--matrix-sidecar", "6168", "C:\\data", "127.0.0.1"].map(str::to_string);
+        assert_eq!(
+            resolve_node_chat_dirs_with_access(&matrix_cmd, true, false, None, Some(pd.as_os_str()), &|_, _| false).refusal,
+            None
         );
-        assert_eq!(unpriv.chat_dir, None);
-        assert!(unpriv.refusal.as_deref().is_some_and(|msg| msg.contains("elevated prompt")));
 
         // Explicit `CODEX_HOME` keeps isolated callers/tests off `ProgramData`.
         assert_eq!(

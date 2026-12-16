@@ -404,7 +404,7 @@ pub async fn run_cli_with_browse_supervised(
                 2
             }
         },
-        Some("serve") => serve(&environment, None).await,
+        Some("serve") => serve_with_dirs(&environment, &dirs, None, telegram::API_ROOT).await,
         Some("start") => start(&environment, &dirs),
         // Disabled as well as stopped, so it stays off across a reboot until `ragon chat start`.
         Some("stop") => stop(&environment, &dirs),
@@ -456,7 +456,16 @@ pub async fn run_cli_with_browse_supervised(
 }
 
 pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidecar>) -> i32 {
-    let dir = sidecar.as_ref().map_or_else(|| environment.dir(), |matrix| matrix.data_dir.clone());
+    serve_with_dirs(environment, &SupervisedDirs::default(), sidecar, telegram::API_ROOT).await
+}
+
+pub async fn serve_with_dirs(
+    environment: &Environment,
+    dirs: &SupervisedDirs,
+    sidecar: Option<MatrixSidecar>,
+    telegram_api_root: &str,
+) -> i32 {
+    let dir = sidecar.as_ref().map_or_else(|| dirs.dir_for(environment), |matrix| matrix.data_dir.clone());
     let matrix_config = MatrixConfig::load(&dir);
     if sidecar.is_some() && matrix_config.is_none() && matches!(MatrixConfig::path(&dir).try_exists(), Ok(false)) {
         eprintln!("Matrix bridge is not configured");
@@ -466,7 +475,7 @@ pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidec
         (None, None, None)
     } else {
         (
-            TelegramConfig::load_from_roots(&dir, std::slice::from_ref(&environment.home)),
+            dirs.load_telegram_for(environment),
             DiscordConfig::load(&dir),
             crate::hooks::HooksConfig::load(&environment.home),
         )
@@ -483,16 +492,32 @@ pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidec
     let (agent, commands) = AgentHandle::channel();
     let (events_tx, events) = mpsc::unbounded_channel();
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
-    let user_config = environment.user_config();
+    let supervised_node = sidecar.is_none() && dirs.is_supervised();
+    let user_config = if sidecar.is_some() {
+        environment.user_config()
+    } else {
+        dirs.user_config_for(environment)
+    };
     let web_home = environment.codex_home.clone();
-    let web_state = ragon_web_server::auth::state_dir(&web_home);
-    let web_program = sidecar.is_none().then(|| environment.ragon.clone());
+    let web_state = if supervised_node {
+        crate::sidecar::resolve_web_state(None, dirs.node_dir.as_deref(), &web_home)
+    } else {
+        ragon_web_server::auth::state_dir(&web_home)
+    };
+    let web_program = (sidecar.is_none() && !supervised_node).then(|| environment.ragon.clone());
     let state_for_users = web_state.clone();
     let ragon_for_users = web_program.clone();
     let events_for_users = events_tx.clone();
-    let mut settings = hub_config(environment);
-    settings.dir = dir.clone();
-    let mut hub = Hub::new(settings, agent, Box::new(move || user_airgapped(&user_config)));
+    let settings = hub_config_in(&user_config, &dir);
+    let airgapped_fn: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = if supervised_node {
+        let watch = crate::sidecar::AirgapWatch::new(dirs.node_dir.as_deref(), &environment.home);
+        std::sync::Arc::new(move || watch.is_airgapped())
+    } else {
+        let cfg = user_config.clone();
+        std::sync::Arc::new(move || user_airgapped(&cfg))
+    };
+    let hub_airgap = airgapped_fn.clone();
+    let mut hub = Hub::new(settings, agent, Box::new(move || (hub_airgap)()));
     if accounts {
         let codex_home = web_home;
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
@@ -504,10 +529,11 @@ pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidec
         }));
     }
     let mut adapters = 0;
+    let mut supervised_telegram = None;
     if let Some(config) = telegram_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
-        let api = telegram::TelegramApi::new(telegram::API_ROOT, &config.token);
-        let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+        let api = telegram::TelegramApi::new(telegram_api_root, &config.token);
+        let text = std::fs::read_to_string(&user_config).unwrap_or_default();
         let defaults = telegram::Options::default();
         let options = telegram::Options {
             topics: chat_flag(&text, "telegram_topics").unwrap_or(defaults.topics),
@@ -518,12 +544,31 @@ pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidec
         if options.mini_app_url.is_none() && text.contains("telegram_mini_app_url") {
             eprintln!("ragon chat: Telegram: `telegram_mini_app_url` is not a plain https:// address; no app is offered.");
         }
-        match telegram::start(api, dir.clone(), inbound_tx.clone(), out_rx, options).await {
-            Ok(username) => eprintln!("ragon chat: Telegram: answering as @{username}"),
-            Err(err) if err.description.contains("Unauthorized") => {
-                eprintln!("ragon chat: Telegram refused the bot token ({err}); run `ragon chat telegram setup` again.")
+        if supervised_node {
+            let node_roots: Vec<PathBuf> = dirs.node_dir.iter().cloned().collect();
+            let secret_roots = dirs.secret_roots_for(environment);
+            supervised_telegram = Some(
+                telegram::start_supervised(
+                    api,
+                    dir.clone(),
+                    node_roots,
+                    environment.home.clone(),
+                    secret_roots,
+                    inbound_tx.clone(),
+                    out_rx,
+                    options,
+                    airgapped_fn.clone(),
+                )
+                .await,
+            );
+        } else {
+            match telegram::start(api, dir.clone(), inbound_tx.clone(), out_rx, options).await {
+                Ok(username) => eprintln!("ragon chat: Telegram: answering as @{username}"),
+                Err(err) if err.description.contains("Unauthorized") => {
+                    eprintln!("ragon chat: Telegram refused the bot token ({err}); run `ragon chat telegram setup` again.")
+                }
+                Err(err) => eprintln!("ragon chat: Telegram is not answering yet ({err}); retrying."),
             }
-            Err(err) => eprintln!("ragon chat: Telegram is not answering yet ({err}); retrying."),
         }
         hub.add_adapter("telegram", out_tx);
         adapters += 1;
@@ -550,7 +595,7 @@ pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidec
     if let Some(config) = discord_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let api = discord::DiscordApi::new(discord::API_ROOT, &config.token);
-        let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+        let text = std::fs::read_to_string(&user_config).unwrap_or_default();
         let options = discord::Options { accounts, ..discord_options(&text) };
         if options.front_url.is_none() && text.contains("discord_web_url") {
             eprintln!("ragon chat: Discord: `discord_web_url` is not a plain https:// address; no links are offered.");
@@ -588,15 +633,18 @@ pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidec
     let target = WebTarget { state: web_state, ragon: web_program, key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
-    tokio::select! {
+    let exit_code = tokio::select! {
         Err(error) = crate::matrix_sidecar::health(matrix_health) => {
             eprintln!("Matrix bridge health listener: {error}");
-            return 1;
+            1
         }
-        () = hub.run(inbound, events) => {}
-        _ = tokio::signal::ctrl_c() => {}
+        () = hub.run(inbound, events) => 0,
+        _ = tokio::signal::ctrl_c() => 0,
+    };
+    if let Some(tg) = supervised_telegram {
+        tg.stop();
     }
-    0
+    exit_code
 }
 
 /// The one line `serve` prints about how chats pair here.
@@ -1386,5 +1434,244 @@ approval_timeout_s = 81
         assert_eq!(run(&["telegram", "group", "allow", "-200"]).await, 1);
         assert!(!crate::groups::Groups::load(&env.dir()).is_allowed("telegram:-200"));
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[tokio::test]
+    async fn supervised_serve_reads_node_secret_store_and_pauses_on_node_airgap_via_run_cli_supervised() {
+        let root = std::env::temp_dir().join(format!("ragon-chat-sup-serve-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, node) = (root.join("home"), root.join("node"));
+        for dir in [
+            home.join(".ragon"),
+            home.join(".config/dreamference"),
+            node.join("secrets"),
+            node.join("bridge-telegram"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // User home explicitly says air-gap `off`; node `config.toml` says `on` and must win.
+        std::fs::write(home.join(".config/dreamference/config.toml"), "ragon_airgapped = \"off\"\n").unwrap();
+        std::fs::write(node.join("config.toml"), "ragon_airgapped = \"on\"\n").unwrap();
+
+        let env = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: root.join("ragon"),
+            accounts: Some(false),
+        };
+        let dirs = SupervisedDirs {
+            chat_dir: Some(node.join("bridge-telegram")),
+            node_dir: Some(node.clone()),
+            state_dir: Some(node.join("state")),
+        };
+
+        // Legacy JSON token without a secret-store credential must not start a supervised `serve`.
+        store::write_private(
+            &TelegramConfig::path(&node.join("bridge-telegram")),
+            r#"{"token":"111:legacy-json","consented":1,"users":[42]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_cli_supervised(&["serve".to_string()], env.clone(), dirs.clone()).await,
+            1,
+            "supervised serve must ignore legacy JSON tokens when the secret store has none"
+        );
+
+        // Once the machine secret store holds the bot token, `run_cli_supervised(["serve"])` finds it,
+        // honors `node/config.toml`'s air-gap (`on`) with zero live Bot API traffic, and stays running.
+        store::write_private(&node.join("secrets/telegram-bot-token"), "123456:node-secret\n").unwrap();
+        assert!(dirs.load_telegram_for(&env).is_some());
+        let running = tokio::spawn(async move {
+            let args = ["serve".to_string()];
+            run_cli_supervised(&args, env, dirs).await
+        });
+        let finished = tokio::time::timeout(Duration::from_millis(300), async {
+            while !running.is_finished() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        running.abort();
+        let _ = running.await;
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(finished.is_err(), "supervised `ragon chat serve` exited early instead of staying up");
+    }
+
+    #[tokio::test]
+    async fn supervised_serve_uses_node_bridge_dir_secret_roots_node_config_and_group_policy() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        use serde_json::{Value, json};
+
+        #[derive(Default)]
+        struct Standin {
+            calls: Vec<(String, String)>,
+            updates: VecDeque<Value>,
+            sent: Vec<(i64, String)>,
+        }
+
+        let root = std::env::temp_dir().join(format!("ragon-chat-sup-serve-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, node) = (root.join("home"), root.join("node"));
+        let bridge_dir = node.join("bridge-telegram");
+        for dir in [
+            home.join(".ragon/chat"),
+            home.join(".config/dreamference"),
+            node.join("secrets"),
+            bridge_dir.clone(),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // Per-user files carry decoy values that supervised `serve` must not use.
+        std::fs::write(
+            home.join(".config/dreamference/config.toml"),
+            "ragon_airgapped = \"off\"\n[chat]\napproval_timeout_s = 30\n",
+        )
+        .unwrap();
+        store::write_private(
+            &TelegramConfig::path(&home.join(".ragon/chat")),
+            r#"{"token":"000:wrong-home-token","consented":1,"users":[]}"#,
+        )
+        .unwrap();
+        // Node config starts air-gapped with distinct `[chat]` settings; `bridge-telegram` has a stale
+        // legacy JSON token alongside paired user 4242, while the real token lives in `node/secrets/`.
+        std::fs::write(
+            node.join("config.toml"),
+            "ragon_airgapped = \"on\"\n[chat]\napproval_timeout_s = 95\ntelegram_topics = false\n",
+        )
+        .unwrap();
+        store::write_private(
+            &TelegramConfig::path(&bridge_dir),
+            r#"{"token":"111:stale-json-token","consented":7,"users":[4242]}"#,
+        )
+        .unwrap();
+        store::write_private(&node.join("secrets/telegram-bot-token"), "777:node-secret-token\n").unwrap();
+
+        let env = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: root.join("ragon"),
+            accounts: Some(false),
+        };
+        let dirs = SupervisedDirs {
+            chat_dir: Some(bridge_dir.clone()),
+            node_dir: Some(node.clone()),
+            state_dir: Some(node.join("state")),
+        };
+
+        // Group commands write to `node/bridge-telegram`, matching what `serve_with_dirs` loads.
+        assert_eq!(
+            run_cli_supervised(
+                &["telegram", "group", "allow", "-500", "Ops"].map(str::to_string),
+                env.clone(),
+                dirs.clone(),
+            )
+            .await,
+            0
+        );
+        assert!(crate::groups::Groups::load(&bridge_dir).is_allowed("telegram:-500"));
+        assert!(!crate::groups::Groups::load(&env.dir()).is_allowed("telegram:-500"));
+        assert_eq!(
+            hub_config_in(&dirs.user_config_for(&env), &dirs.dir_for(&env)).approval_timeout,
+            Duration::from_secs(95)
+        );
+
+        let state = Arc::new(Mutex::new(Standin::default()));
+        let state_srv = state.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_root = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let bot_srv = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/{bot}/{method}",
+                axum::routing::post(
+                    move |axum::extract::Path((bot, method)): axum::extract::Path<(String, String)>,
+                          axum::Json(body): axum::Json<Value>| {
+                        let st = state_srv.clone();
+                        async move {
+                            st.lock().unwrap().calls.push((bot, method.clone()));
+                            match method.as_str() {
+                                "getMe" => axum::Json(json!({
+                                    "ok": true,
+                                    "result": { "id": 9, "is_bot": true, "username": "node_serve_bot" }
+                                })),
+                                "getUpdates" => {
+                                    let next = st.lock().unwrap().updates.pop_front();
+                                    if let Some(upd) = next {
+                                        axum::Json(json!({ "ok": true, "result": [upd] }))
+                                    } else {
+                                        tokio::time::sleep(Duration::from_millis(50)).await;
+                                        axum::Json(json!({ "ok": true, "result": [] }))
+                                    }
+                                }
+                                "sendMessage" => {
+                                    let cid = body["chat_id"].as_i64().unwrap_or_default();
+                                    let text = body["text"].as_str().unwrap_or_default().to_string();
+                                    st.lock().unwrap().sent.push((cid, text));
+                                    axum::Json(json!({ "ok": true, "result": { "message_id": 1 } }))
+                                }
+                                _ => axum::Json(json!({ "ok": true, "result": true })),
+                            }
+                        }
+                    },
+                ),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let env_run = env.clone();
+        let dirs_run = dirs.clone();
+        let root_url = api_root.clone();
+        let serve_task = tokio::spawn(async move {
+            serve_with_dirs(&env_run, &dirs_run, None, &root_url).await
+        });
+
+        // 1. Node `config.toml` has `ragon_airgapped = "on"` (despite user `off`): zero Bot API calls.
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        assert!(!serve_task.is_finished(), "serve exited prematurely");
+        assert!(
+            state.lock().unwrap().calls.is_empty(),
+            "node config.toml air-gap must block Bot API calls even when user config is off"
+        );
+
+        // 2. Lift node air-gap and push `/help` from paired user 4242 (stored in `node/bridge-telegram`).
+        state.lock().unwrap().updates.push_back(json!({
+            "update_id": 1,
+            "message": {
+                "message_id": 1,
+                "chat": { "id": 4242, "type": "private" },
+                "from": { "id": 4242 },
+                "text": "/help",
+            }
+        }));
+        std::fs::write(
+            node.join("config.toml"),
+            "ragon_airgapped = \"off\"\n[chat]\napproval_timeout_s = 95\ntelegram_topics = false\n",
+        )
+        .unwrap();
+
+        let mut got_help = false;
+        for _ in 0..80 {
+            {
+                let st = state.lock().unwrap();
+                if !st.calls.is_empty() {
+                    assert!(
+                        st.calls.iter().all(|(bot, _)| bot == "bot777:node-secret-token"),
+                        "serve must use node secret-store token, got {:?}",
+                        st.calls
+                    );
+                }
+                got_help = st.sent.iter().any(|(cid, text)| *cid == 4242 && text.contains("/new"));
+            }
+            if got_help {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(got_help, "expected Hub reply to paired user 4242 from node/bridge-telegram");
+
+        serve_task.abort();
+        let _ = serve_task.await;
+        bot_srv.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
