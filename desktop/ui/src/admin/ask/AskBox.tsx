@@ -345,7 +345,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
 
 /**
  * The reply's outcome in the conformance vocabulary (rel11-ask-conf): answer, navigate, propose, clarify,
- * refuse, unavailable (a place or action that does not resolve), busy, down (the model) or dismiss (a proposal a later question superseded). `data-reply` keeps the raw kind.
+ * refuse, unavailable (a place or action that does not resolve), busy, down (the model) or dismiss (a proposal a newer proposal superseded or the administrator dropped). `data-reply` keeps the raw kind.
  */
 function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, transport: AdminTransport): string {
   const reply = turn.reply as AskReply | { kind: "failed" } | undefined;
