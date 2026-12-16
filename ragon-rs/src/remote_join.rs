@@ -1867,6 +1867,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The real status path: `netbird service status` is run as a program and its answer decides the
+    /// steps, for a running, a stopped and a missing service. The scripts stand in for the client.
+    #[cfg(unix)]
+    #[test]
+    fn the_service_steps_follow_what_the_clients_own_status_command_says() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ragon-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let client = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.display().to_string()
+        };
+        // A forked child of another test may still hold a script open for writing (ETXTBSY).
+        let status = |path: &str| {
+            for _ in 0..100 {
+                match Command::new(path).arg("--version").output() {
+                    Err(error) if error.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    _ => break,
+                }
+            }
+            service_status(path)
+        };
+        let running = client("running", "echo 'NetBird service status: Running'");
+        let stopped = client("stopped", "echo 'NetBird service status: Stopped'");
+        let missing = client("missing", "echo 'service not installed' >&2; exit 1");
+        let step = |netbird: &str, verb: &str| vec![netbird.to_string(), "service".to_string(), verb.to_string()];
+        assert!(service_steps("windows", &running, true, status(&running).as_deref()).unwrap().is_empty());
+        assert_eq!(service_steps("windows", &stopped, true, status(&stopped).as_deref()).unwrap(), vec![step(&stopped, "start")]);
+        assert_eq!(status(&missing), None);
+        assert_eq!(service_steps("windows", &missing, true, status(&missing).as_deref()).unwrap(), vec![step(&missing, "install"), step(&missing, "start")]);
+        // Not this system's installed client: never a privileged step, whatever it answers.
+        assert!(!installs_here("linux", &stopped));
+        assert!(service_steps("linux", &stopped, installs_here("linux", &stopped), status(&stopped).as_deref()).is_err());
+        assert!(service_steps("linux", &running, installs_here("linux", &running), status(&running).as_deref()).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_client_architecture_comes_from_its_pe_header() {
         let header = |machine: u16| {
