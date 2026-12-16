@@ -267,6 +267,8 @@
 
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
 /desktop/ui/src/admin/restRequest.test.ts        @dreamference/desktop
+/desktop/ui/src/admin/v1Send.ts                  @dreamference/desktop
+/desktop/ui/src/admin/v1Send.test.ts             @dreamference/desktop
 /desktop/ui/src/admin/generated/                 @dreamference/desktop
 /desktop/ui/src/admin/pages/server/ServerPage.tsx @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/LabsPage.tsx     @dreamference/desktop

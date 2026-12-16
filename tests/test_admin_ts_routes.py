@@ -21,3 +21,18 @@ def test_the_builder_may_treat_every_delete_as_bodyless():
     operations = json.loads((ROOT / "ragon-rs/web/admin-rest.json").read_text())
 
     assert [o["id"] for o in operations if o["method"] == "DELETE" and "requestBody" in o] == []
+
+
+def test_no_read_takes_a_secret_that_would_end_up_in_its_address():
+    operations = json.loads((ROOT / "ragon-rs/web/admin-rest.json").read_text())
+    policy = json.loads((ROOT / "ragon-rs/web/policy.json").read_text())
+    actions = policy["adminActions"]["actions"]
+
+    assert [
+        o["id"]
+        for o in operations
+        if o["method"] == "GET"
+        and any(
+            "secret" in str(kind) for kind in actions.get(o["id"], {}).get("inputs", {}).values()
+        )
+    ] == []
