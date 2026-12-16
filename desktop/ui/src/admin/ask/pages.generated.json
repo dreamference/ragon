@@ -1546,6 +1546,44 @@
     "perNode": false
   },
   {
+    "page": "nodes",
+    "id": "node.drain",
+    "kind": "action",
+    "action": "node.drain",
+    "perNode": false,
+    "perRow": true
+  },
+  {
+    "page": "nodes",
+    "id": "node.primary",
+    "kind": "action",
+    "action": "node.primary",
+    "perNode": false
+  },
+  {
+    "page": "nodes",
+    "id": "node.undrain",
+    "kind": "action",
+    "action": "node.undrain",
+    "perNode": false,
+    "perRow": true
+  },
+  {
+    "page": "nodes",
+    "id": "placement.set",
+    "kind": "action",
+    "action": "placement.set",
+    "perNode": false,
+    "perRow": true
+  },
+  {
+    "page": "nodes",
+    "id": "placement.show",
+    "kind": "action",
+    "action": "placement.show",
+    "perNode": false
+  },
+  {
     "page": "server",
     "id": "server.start",
     "kind": "action",
