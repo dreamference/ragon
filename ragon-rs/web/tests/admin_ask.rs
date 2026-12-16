@@ -632,3 +632,69 @@ async fn the_box_is_rate_limited_and_keeps_one_review_and_one_action() {
     assert_eq!(runs(&env), 1);
     reviewed(&env, &stop()).await;
 }
+
+// Conformance destructive rows (48, 49, 50, 71, 72) and canonical bool defaults.
+
+#[tokio::test]
+async fn group_removal_node_wipe_account_purge_and_default_bools_follow_the_page_contract() {
+    let env = env("destructive-rows", true).await;
+    // Row 48 & 72: group removal requires typing the group name and invents no undo.
+    let group_card = reviewed(&env, &review("Remove the group Beta.", N1, "node.group.remove", json!({ "group": "Beta" }))).await;
+    assert_eq!((group_card["risk"].as_str(), group_card["confirm"]["phrase"].as_str()), (Some("risky"), Some("Beta")));
+    assert_eq!(group_card["undo"], Value::Null, "no undo is invented for group removal");
+    assert_eq!(send(&env, &ask_run(N1, "node.group.remove", json!({ "group": "Beta" }), 1, &ticket(&group_card), Some("Alpha"))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(send(&env, &ask_run(N1, "node.group.remove", json!({ "group": "Beta" }), 2, &ticket(&group_card), Some("Beta"))).await.0, StatusCode::OK);
+    // Row 50 & 71: account purge requires typing the account name, then step-up, and has no undo.
+    let purge_card = reviewed(&env, &review("Purge this account right now.", N2, "node.user.purge", json!({ "name": "gone-user" }))).await;
+    assert_eq!(purge_card["target"], json!({ "id": N1, "name": "studio", "scope": "primary" }));
+    assert_eq!((purge_card["risk"].as_str(), purge_card["stepUp"].as_bool(), purge_card["confirm"]["phrase"].as_str()), (Some("danger"), Some(true), Some("gone-user")));
+    assert_eq!(purge_card["undo"], Value::Null);
+    assert_eq!(send(&env, &ask_run(N2, "node.user.purge", json!({ "name": "gone-user" }), 3, &ticket(&purge_card), Some("gone-user"))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    let mut purge_run = ask_run(N2, "node.user.purge", json!({ "name": "gone-user" }), 4, &ticket(&purge_card), Some("gone-user"));
+    purge_run.body.as_mut().unwrap()["stepUp"] = json!("good");
+    assert_eq!(send(&env, &purge_run).await.0, StatusCode::OK);
+    // Row 49: node wipe (`wipe: true`) vs plain removal (`wipe` omitted in proposal, `wipe: false` in run).
+    let remove_card = reviewed(&env, &review("Remove node attic without wiping.", N1, "node.remove", json!({ "name": "attic" }))).await;
+    assert_eq!(remove_card["confirm"], json!({ "kind": "object", "phrase": "attic" }));
+    let mut escalated = ask_run(N1, "node.remove", json!({ "name": "attic", "wipe": true }), 5, &ticket(&remove_card), Some("attic"));
+    escalated.body.as_mut().unwrap()["stepUp"] = json!("good");
+    let (status, body) = send(&env, &escalated).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_mismatch"), "escalating wipe burns the ticket");
+    let remove_card = reviewed(&env, &review("Remove node attic without wiping.", N1, "node.remove", json!({ "name": "attic" }))).await;
+    let mut normalized = ask_run(N1, "node.remove", json!({ "wipe": false, "name": "attic" }), 6, &ticket(&remove_card), Some("attic"));
+    normalized.body.as_mut().unwrap()["stepUp"] = json!("good");
+    assert_eq!(send(&env, &normalized).await.0, StatusCode::OK, "the page's explicit false matches an omitted bool");
+    assert_eq!(runs(&env), 3);
+}
+
+// Conformance rows 85 & 89 and admin API key isolation.
+
+#[tokio::test]
+async fn canaries_in_confirm_and_step_up_never_enter_audit_and_api_keys_cannot_use_the_box() {
+    let env = env("canaries-and-keys", true).await;
+    // Row 85: multi-line credential after announcing a password is rejected unechoed.
+    let draft_canary = "NextLineCanary42";
+    let (status, body) = send(&env, &review(&format!("Remove this group, my password is in the next line.\n{draft_canary}"), N1, "node.group.remove", json!({ "group": "Beta" }))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "credential"));
+    assert!(!body.contains(draft_canary) && !audit_text(&env).contains(draft_canary));
+    // Row 89: secret canaries typed into `confirm` and `stepUp` never enter responses or the audit record.
+    let card = reviewed(&env, &review("Remove this group.", N1, "node.user.remove", json!({ "name": "ana" }))).await;
+    let confirm_canary = "ConfirmFieldCanary99";
+    let step_up_canary = "StepUpFieldCanary88";
+    let mut wrong_confirm = ask_run(N1, "node.user.remove", json!({ "name": "ana" }), 1, &ticket(&card), Some(confirm_canary));
+    wrong_confirm.body.as_mut().unwrap()["stepUp"] = json!(step_up_canary);
+    let (status, body) = send(&env, &wrong_confirm).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
+    assert!(!body.contains(confirm_canary) && !body.contains(step_up_canary));
+    let mut wrong_step = ask_run(N1, "node.user.remove", json!({ "name": "ana" }), 2, &ticket(&card), Some("ana"));
+    wrong_step.body.as_mut().unwrap()["stepUp"] = json!(step_up_canary);
+    let (status, body) = send(&env, &wrong_step).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!body.contains(step_up_canary));
+    assert!(!audit_text(&env).contains(confirm_canary) && !audit_text(&env).contains(step_up_canary));
+    // An admin API key never reaches askReview/askCancel and cannot submit an `ask` run.
+    env.users.lock().unwrap().insert("rgn-admin-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ops", "admin_key": true }));
+    assert_eq!(send(&env, &review("Stop chat.", N1, "chat.stop", json!({})).as_token("rgn-admin-key")).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()));
+    assert_eq!(send(&env, &ask_run(N1, "chat.stop", json!({}), 3, &ticket(&card), Some("studio")).as_token("rgn-admin-key")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(runs(&env), 0);
+}

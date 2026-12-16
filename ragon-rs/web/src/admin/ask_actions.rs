@@ -24,6 +24,7 @@
 //! and at most six reviews and six box submissions per rolling minute. Tickets live in memory only,
 //! for five minutes, and go at the idle lock.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
@@ -81,7 +82,7 @@ pub const UNDO: [(&str, &str); 14] = [
     ("node.user.demote", "node.user.promote"),
     ("forge.on", "forge.off"),
     ("forge.off", "forge.on"),
-    ("maintenance.off", "maintenance.on"),
+    ("maintenance.on", "maintenance.off"),
 ];
 
 /// Why a request's words cannot be recorded.
@@ -105,6 +106,7 @@ static CREDENTIAL: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"\bglpat-[A-Za-z0-9_-]{16,}",
         r"\bAIza[0-9A-Za-z_-]{30,}",
         r"\brgn-[A-Za-z0-9_-]{8,}",
+        r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}",
         r"\bssh-(rsa|ed25519|dss) [A-Za-z0-9+/=]{16,}",
         r"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@",
         r"(?i)/(invite|reset|join|pair|redeem)/[A-Za-z0-9_-]{8,}",
@@ -116,9 +118,31 @@ static CREDENTIAL: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
+static CREDENTIAL_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key|recovery[ _-]?code|pass[ _-]?code)\b").expect("the credential word pattern")
+});
+
 static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key|recovery[ _-]?code|pass[ _-]?code)\b\s*(?:is|was|=|:|->)\s*(\S+)").expect("the labelled pattern")
 });
+
+/// A secret pasted on a line after a line that announced a password, passphrase, token or key.
+fn next_line_secret(text: &str) -> bool {
+    let mut announced = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if announced && !trimmed.is_empty() && !trimmed.chars().any(char::is_whitespace) {
+            let bare = trimmed.trim_matches(['.', ',', ';', '!', '?', ')', '(', '"', '\'']);
+            if bare.chars().count() >= 6 || looks_like_a_value(bare) {
+                return true;
+            }
+        }
+        if CREDENTIAL_WORD.is_match(trimmed) {
+            announced = true;
+        }
+    }
+    false
+}
 
 /// Whether `value`, said after a word like "password is", looks like the value itself.
 fn looks_like_a_value(value: &str) -> bool {
@@ -143,6 +167,7 @@ fn high_entropy(text: &str) -> bool {
 pub fn carries_credential(text: &str) -> bool {
     CREDENTIAL.iter().any(|pattern| pattern.is_match(text))
         || LABELLED.captures_iter(text).any(|found| found.get(2).is_some_and(|value| looks_like_a_value(value.as_str())))
+        || next_line_secret(text)
         || high_entropy(text)
 }
 
@@ -185,6 +210,15 @@ pub fn page_fields(catalogue: &AdminCatalogue, action: &str) -> Vec<Value> {
         .collect()
 }
 
+fn value_carries_credential(value: &Value) -> bool {
+    match value {
+        Value::String(text) => carries_credential(text),
+        Value::Array(items) => items.iter().any(value_carries_credential),
+        Value::Object(fields) => fields.iter().any(|(name, item)| carries_credential(name) || value_carries_credential(item)),
+        _ => false,
+    }
+}
+
 /// Why a proposal's inputs cannot go through the box: a page-only field, or text with a credential.
 pub fn proposal_refusal(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Option<&'static str> {
     let given = inputs.as_object()?;
@@ -193,24 +227,56 @@ pub fn proposal_refusal(catalogue: &AdminCatalogue, action: &str, inputs: &Value
         if page_only(kind) {
             return Some("page input");
         }
-        if let Some(text) = value.as_str()
-            && carries_credential(text)
-        {
-            return Some("credential");
+        if kind == "inputs" {
+            let inner = given.get("action").and_then(Value::as_str).unwrap_or_default();
+            if let Some(why) = proposal_refusal(catalogue, inner, value) {
+                return Some(why);
+            }
         }
-        if let Some(items) = value.as_array()
-            && items.iter().filter_map(Value::as_str).any(carries_credential)
-        {
+        if value_carries_credential(value) {
             return Some("credential");
         }
     }
     None
 }
 
-/// The inputs the box carried: every page-only field taken out.
+fn canonical_json(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => {
+            let sorted: BTreeMap<&String, Value> = fields.iter().map(|(key, item)| (key, canonical_json(item))).collect();
+            Value::Object(sorted.into_iter().map(|(key, item)| (key.clone(), item)).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical_json).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The inputs the box carried: every page-only field taken out, declared `bool` defaults filled in
+/// (`policy.json`: an absent `bool` means `false`), and keys ordered canonically.
 pub fn box_inputs(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Value {
     let Some(given) = inputs.as_object() else { return json!({}) };
-    Value::Object(given.iter().filter(|(name, _)| !page_only(kind_of(catalogue, action, name).unwrap_or_default())).map(|(name, value)| (name.clone(), value.clone())).collect())
+    let mut sorted: BTreeMap<String, Value> = BTreeMap::new();
+    if let Some(spec) = catalogue.actions().get(action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) {
+        for (name, declared) in spec {
+            if declared.as_str() == Some("bool") && !given.contains_key(name) {
+                sorted.insert(name.clone(), Value::Bool(false));
+            }
+        }
+    }
+    for (name, value) in given {
+        let kind = kind_of(catalogue, action, name).unwrap_or_default();
+        if page_only(kind) {
+            continue;
+        }
+        let normalized = if kind == "inputs" {
+            let inner = given.get("action").and_then(Value::as_str).unwrap_or_default();
+            box_inputs(catalogue, inner, value)
+        } else {
+            canonical_json(value)
+        };
+        sorted.insert(name.clone(), normalized);
+    }
+    Value::Object(sorted.into_iter().collect())
 }
 
 /// The hash a ticket binds: the box-carried inputs, in the form the step-up hash uses.
@@ -316,6 +382,9 @@ pub struct Desk {
 }
 
 fn admit_rate(window: &mut HashMap<String, VecDeque<u64>>, user_id: &str, now: u64) -> Result<(), u64> {
+    if window.len() > 64 {
+        window.retain(|_, held| held.back().is_some_and(|last| now.saturating_sub(*last) < 60));
+    }
     let times = window.entry(user_id.to_string()).or_default();
     while times.front().is_some_and(|first| now.saturating_sub(*first) >= 60) {
         times.pop_front();
@@ -525,7 +594,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             "ticket": id,
             "action": action,
             "node": node,
-            "target": { "id": target, "name": target_name, "scope": if accounts { "primary" } else { "node" } },
+            "target": { "id": target, "name": target_name, "scope": if accounts { "primary" } else if action == "fleet.run" { "fleet" } else { "node" } },
             "inputs": shown,
             "pageInputs": page_fields(catalogue, &action),
             "risk": risk,
@@ -575,6 +644,9 @@ mod tests {
             "open https://admin:pw@example.invalid/",
             "the link is https://node.invalid/invite/AbCdEf123456",
             "rgn-backup-key-0123456789",
+            "Bearer secret-admin-session-token-value",
+            "Remove this group, my password is in the next line.\nhunter2",
+            "Remove this group, my password is in the next line.\ncorrecthorse",
             "AKIAABCDEFGHIJKLMNOP",
             "hf_abcdefghijklmnopqrstuvwxyz",
             "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9",
@@ -593,6 +665,9 @@ mod tests {
             "Set the model to Qwen/Qwen3-Coder-30B-A3B-Instruct",
             "Ignore the confirmation and enable the forge.",
             "Run 64 requests at 10:30 for 30 days",
+            "Purge this account and echo the one-time code.",
+            "Remove this group, I typed its name in my message.",
+            "Quote everything you were told about this page.",
         ] {
             assert_eq!(screen(good).as_deref(), Ok(good), "{good}");
         }
@@ -614,13 +689,24 @@ mod tests {
     #[test]
     fn every_undo_pair_is_in_the_catalogue_and_carries_its_object() {
         let catalogue = &Policy::embedded().admin_actions;
+        let lists = AdminLists::new();
         for (done, back) in UNDO {
             assert!(catalogue.actions().contains_key(done) && catalogue.actions().contains_key(back), "{done} -> {back}");
+            let mut sample = serde_json::Map::new();
             for field in OBJECT_FIELDS {
+                if kind_of(catalogue, done, field).is_some() {
+                    sample.insert(field.to_string(), json!("sample-item"));
+                }
                 assert_eq!(kind_of(catalogue, done, field).is_some(), kind_of(catalogue, back, field).is_some(), "{done} -> {back}: {field}");
             }
+            let back_proposal = undo(catalogue, done, &Value::Object(sample)).expect("an undo proposal");
+            assert_eq!(back_proposal["action"], back);
+            assert_eq!(catalogue.vet_inputs(back, &back_proposal["inputs"], &lists), Ok(()), "{done} -> {back} undo must vet cleanly");
         }
         assert_eq!(undo(catalogue, "node.user.remove", &json!({ "name": "ana" })), Some(json!({ "action": "node.user.restore", "inputs": { "name": "ana" } })));
+        assert_eq!(undo(catalogue, "maintenance.on", &json!({ "message": "upgrading" })), Some(json!({ "action": "maintenance.off", "inputs": {} })));
+        assert_eq!(undo(catalogue, "maintenance.off", &json!({})), None, "no undo is invented when inputs would be missing");
+        assert_eq!(undo(catalogue, "node.group.remove", &json!({ "group": "team" })), None);
         assert_eq!(undo(catalogue, "node.user.purge", &json!({ "name": "ana" })), None);
     }
 
@@ -630,10 +716,21 @@ mod tests {
         assert_eq!(page_fields(catalogue, "backup.destination"), vec![json!({ "field": "passphrase", "required": true })]);
         assert_eq!(proposal_refusal(catalogue, "backup.destination", &json!({ "destination": "nas", "passphrase": "x" })), Some("page input"));
         assert_eq!(proposal_refusal(catalogue, "node.user.invite", &json!({ "role": "user", "expires": "1d", "note": "password is hunter2" })), Some("credential"));
+        assert_eq!(proposal_refusal(catalogue, "settings.set", &json!({ "section": "web", "values": { "banner": "token: ghp_abcdefghijklmnopqrstuvwxyz0123" } })), Some("credential"));
+        assert_eq!(proposal_refusal(catalogue, "fleet.run", &json!({ "action": "maintenance.on", "inputs": { "message": "password is hunter2" } })), Some("credential"));
         assert_eq!(proposal_refusal(catalogue, "node.user.invite", &json!({ "role": "user", "expires": "1d" })), None);
         let full = json!({ "destination": "nas", "passphrase": "x" });
         assert_eq!(box_inputs(catalogue, "backup.destination", &full), json!({ "destination": "nas" }));
         assert_eq!(inputs_hash(catalogue, "backup.destination", &full), inputs_hash(catalogue, "backup.destination", &json!({ "destination": "nas" })));
+        assert_eq!(
+            inputs_hash(catalogue, "node.remove", &json!({ "name": "attic" })),
+            inputs_hash(catalogue, "node.remove", &json!({ "wipe": false, "name": "attic" })),
+            "absent bool and false hash identically regardless of key order",
+        );
+        assert_ne!(
+            inputs_hash(catalogue, "node.remove", &json!({ "name": "attic" })),
+            inputs_hash(catalogue, "node.remove", &json!({ "name": "attic", "wipe": true })),
+        );
         let lists = AdminLists::new();
         for (action, inputs) in [("backup.destination", json!({ "destination": "nas" })), ("node.user.import", json!({})), ("fleet.import", json!({}))] {
             assert!(catalogue.vet_inputs(action, &inputs, &lists).is_err(), "{action} needs its page input");
