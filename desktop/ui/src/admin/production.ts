@@ -328,11 +328,14 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const known = (node: string) => {
     if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
   };
+  // Accounts and groups live on the primary, and v1 (the web page's route) takes them only there.
+  const home = (name: string, node: string) =>
+    send === webAdminMessage && /^node\.(user|group)\./.test(name) ? inventory.primary ?? node : node;
   const submit = async ({ action, node, inputs }: Request, stepUp?: string) => {
     known(node);
     if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
-    return send({ type: "admin/run", action, node, inputs: await encodeInputs(withBools(action, inputs)), nonce: nonce(), ...(stepUp && { stepUp }) });
+    return send({ type: "admin/run", action, node: home(action, node), inputs: await encodeInputs(withBools(action, inputs)), nonce: nonce(), ...(stepUp && { stepUp }) });
   };
   const read = async (node: string, action: string, inputs: Record<string, string | number | boolean>) => {
     if (!Object.hasOwn(actions, action) || object(actions[action]).risk !== "read") throw new Error(en.failed);
@@ -381,7 +384,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         ? parseNames({ summary: "", fields: object(await read(node, list, { node })) })
         : list === "backup.list"
           ? parseStatus({ summary: "", fields: object(await read(node, "backup.status", {})) })?.backups?.map(backup => backup.file) ?? []
-          : successful(await send({ type: "admin/pick", node, list })).items;
+          : successful(await send({ type: "admin/pick", node: home(list, node), list })).items;
       if (!Array.isArray(values) || !values.every(value => typeof value === "string")) throw new Error(en.failed);
       picks.set(JSON.stringify([node, list]), values);
       return values;
@@ -392,7 +395,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       const encoded = new TextEncoder().encode(JSON.stringify(await encodeInputs(withBools(action, inputs))));
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoded));
       const inputsHash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-      const { token } = successful(await send({ type: "admin/stepUp", node, action, inputsHash, password: proof }));
+      const { token } = successful(await send({ type: "admin/stepUp", node: home(action, node), action, inputsHash, password: proof }));
       if (typeof token !== "string") throw new Error(en.failed);
       return token;
     },

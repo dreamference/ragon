@@ -15,6 +15,8 @@ export interface AdminRoute {
   /** The policy calls this action dangerous, always or for some inputs. */
   danger?: boolean;
   dangerWhen?: readonly { field: string; equals?: string | boolean; present?: boolean }[];
+  /** The input a confirmation would name is a list, which v1 cannot confirm. */
+  listTarget?: boolean;
 }
 
 export const ADMIN_ROUTES = {
@@ -58,7 +60,7 @@ export const ADMIN_ROUTES = {
   "node.provision": {"method": "POST", "path": "/nodes/{nodeId}/membership:provision", "binding": "catalogue", "bools": ["all", "restart", "osUpdate", "noStart", "noForge", "web", "mesh", "dryRun"]},
   "node.prepare": {"method": "POST", "path": "/nodes/{nodeId}/membership:prepare", "binding": "catalogue"},
   "node.primary": {"method": "POST", "path": "/nodes/{nodeId}/membership:primary", "binding": "catalogue", "scope": "admin", "targetField": "primaryId", "bools": ["self"], "danger": true},
-  "node.migrate": {"method": "POST", "path": "/nodes/{nodeId}/membership:migrate", "binding": "catalogue", "scope": "admin", "targetField": "secondary", "danger": true},
+  "node.migrate": {"method": "POST", "path": "/nodes/{nodeId}/membership:migrate", "binding": "catalogue", "scope": "admin", "targetField": "secondary", "danger": true, "listTarget": true},
   "node.balancer.add": {"method": "POST", "path": "/nodes/{nodeId}/balancer:add", "binding": "catalogue", "scope": "operate"},
   "node.balancer.remove": {"method": "POST", "path": "/nodes/{nodeId}/balancer:remove", "binding": "catalogue", "scope": "admin", "targetField": "name", "destructive": true},
   "node.balancer.status": {"method": "GET", "path": "/nodes/{nodeId}/balancer/status", "binding": "catalogue", "scope": "read"},
@@ -223,7 +225,7 @@ export const ADMIN_ROUTES = {
   "alerts.set": {"method": "POST", "path": "/nodes/{nodeId}/alerts:set", "binding": "catalogue", "scope": "operate"},
   "fleet.tag.set": {"method": "POST", "path": "/nodes/{nodeId}/fleet-tags:set", "binding": "catalogue", "scope": "operate"},
   "fleet.tag.remove": {"method": "POST", "path": "/nodes/{nodeId}/fleet-tags:remove", "binding": "catalogue", "scope": "operate"},
-  "fleet.run": {"method": "POST", "path": "/nodes/{nodeId}/fleet:run", "binding": "catalogue", "targetField": "nodes"},
+  "fleet.run": {"method": "POST", "path": "/nodes/{nodeId}/fleet:run", "binding": "catalogue", "targetField": "nodes", "listTarget": true},
   "placement.show": {"method": "GET", "path": "/nodes/{nodeId}/placement/show", "binding": "catalogue", "scope": "read"},
   "placement.set": {"method": "POST", "path": "/nodes/{nodeId}/placement:set", "binding": "catalogue", "scope": "operate", "bools": ["accepts"]},
   "maintenance.on": {"method": "POST", "path": "/nodes/{nodeId}/maintenance:on", "binding": "catalogue", "scope": "operate"},

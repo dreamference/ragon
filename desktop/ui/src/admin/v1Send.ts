@@ -2,6 +2,7 @@
 // answers in the shape the page already reads. The choice is made from the message alone: a
 // refusal by v1 is never tried again on the old route.
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
+import { isSidecarsActionId } from "./pages/sidecars/sidecars";
 import { restRequest, type RestCall, type RestRequest } from "./restRequest";
 
 export type AdminAnswer = { status: number; body: unknown };
@@ -9,8 +10,12 @@ export type Exchange = (request: RestRequest) => Promise<AdminAnswer>;
 
 type Fields = Record<string, unknown>;
 
-// v1 asks a mint for a scope the Keys page does not collect yet, and cannot confirm a fleet run.
-const NOT_ON_V1 = new Set(["admin.key.mint", "fleet.run"]);
+// Actions that stay on the old route: v1 asks a mint for a scope the Keys page does not collect
+// yet, cannot confirm a fleet run, and alone knows whether a pair code is for an admin (danger).
+const NOT_ON_V1 = new Set(["admin.key.mint", "fleet.run", "signal.pair-code", "chat.pair-code"]);
+// v1 takes these only when the `node` input is the node in the path.
+const OWN_NODE = new Set(["diag.bundle", "energy.show", "backup.destinations", "services.restart",
+  "storage.clean", "storage.usage", "quiet-hours.set"]);
 const RUN_KEYS = new Set(["action", "node", "inputs", "nonce", "stepUp"]);
 const STEP_UP_KEYS = new Set(["action", "node", "inputsHash", "password"]);
 // The most choices one list is read to: 200 a page.
@@ -73,6 +78,16 @@ async function choices(node: string, list: string, exchange: Exchange): Promise<
   return { status: 502, body: null };
 }
 
+function servedByV1(fields: Fields, found: AdminRoute): boolean {
+  const action = fields.action as string;
+  const inputs = (fields.inputs ?? {}) as Fields;
+  // A v1 error keeps only a code; the sidecar pages show the reason from the old body.
+  if (NOT_ON_V1.has(action) || isSidecarsActionId(action)) return false;
+  if (OWN_NODE.has(action) && inputs.node !== fields.node) return false;
+  // v1 confirms one named target, and these name a list.
+  return !(found.listTarget && destructive(found, inputs));
+}
+
 /** The answer over v1, or null for a message that still goes to its old route. */
 export function sendOnV1(type: string, fields: Fields, exchange: Exchange): Promise<AdminAnswer> | null {
   if (type === "admin/pick" && typeof fields.node === "string" && typeof fields.list === "string") {
@@ -83,6 +98,6 @@ export function sendOnV1(type: string, fields: Fields, exchange: Exchange): Prom
   }
   if (type !== "admin/run" || !known(fields, RUN_KEYS) || typeof fields.node !== "string") return null;
   const found = route(fields.action);
-  if (!found || found.binding !== "catalogue" || NOT_ON_V1.has(fields.action as string)) return null;
+  if (!found || found.binding !== "catalogue" || !servedByV1(fields, found)) return null;
   return run(fields, found, exchange);
 }
