@@ -99,6 +99,12 @@ async fn accounts() -> String {
                     (200, json!({ "username": "bea", "user_id": 8, "role": "user", "binding_verified": false }))
                 } else if first.starts_with("POST /oauth/device/approve") && bearer_ok {
                     (200, json!({ "approved": body.contains("ABCD1234") }))
+                } else if first.starts_with("GET /oauth/authorize/info?") {
+                    if first.contains("client_id=forgejo-node1") && first.contains("node-alpha.local") {
+                        (200, json!({ "verified": true, "application": "Forgejo", "host": "node-alpha.local" }))
+                    } else {
+                        (200, json!({ "verified": false }))
+                    }
                 } else {
                     (401, json!({ "error": "invalid_token" }))
                 };
@@ -634,48 +640,66 @@ async fn a_bound_bridge_keeps_its_conversation_in_the_account_s_home() {
 
 #[tokio::test]
 async fn signin_routes_have_task_headings_session_gate_and_verified_authorize_info() {
-    let (server, _dir) = server_for("task-headings").await;
+    // Unpaired ragon web with NO served account: omits data-app-session="1" on /signin and /device.
+    let (unpaired, _unpaired_dir) = server_without_account("task-headings-unpaired").await;
+    for (path, heading) in [("/signin", "Sign in"), ("/device", "Approve a device")] {
+        let (status, body) = call(&unpaired, req("GET", path).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(&format!(">{heading}</h1>")), "{body}");
+        assert!(!body.contains("data-app-session=\"1\""), "no cookie and no served account must omit flag on {path}: {body}");
+    }
 
-    // Unpaired /signin: task heading "Sign in", no data-app-session="1".
-    let (status, body) = call(&server, req("GET", "/signin").body(Body::empty()).unwrap()).await;
+    // Home WITH a served account, even with NO browser cookie: carries data-app-session="1" so sign-in hands tokens to the app-server.
+    let (served, _served_dir) = server_for("task-headings-served").await;
+    let (status, body) = call(&served, req("GET", "/signin").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("<h1") && body.contains(">Sign in</h1>"), "{body}");
-    assert!(!body.contains("data-app-session=\"1\""), "{body}");
+    assert!(body.contains(">Sign in</h1>") && body.contains("data-app-session=\"1\""), "{body}");
 
-    // Paired/owner /signin: task heading "Sign in" AND data-app-session="1".
-    let code = ragon_web_server::auth::issue_login_code(&server.config.state_dir).unwrap();
-    let login_res = server::router(server.clone())
+    // Paired/owner cookie without served account also carries data-app-session="1".
+    let code = ragon_web_server::auth::issue_login_code(&unpaired.config.state_dir).unwrap();
+    let login_res = server::router(unpaired.clone())
         .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
         .await
         .unwrap();
     let cookie = login_res.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
 
-    let (status, body) = call(&server, req("GET", "/signin").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    let (status, body) = call(&unpaired, req("GET", "/signin").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(">Sign in</h1>") && body.contains("data-app-session=\"1\""), "{body}");
 
-    // /device and /oauth/authorize: task headings "Approve a device" and "Allow an application", NEVER data-app-session="1".
-    let (status, body) = call(&server, req("GET", "/device").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    let (status, body) = call(&served, req("GET", "/device").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(">Approve a device</h1>") && !body.contains("data-app-session=\"1\""), "{body}");
+    assert!(body.contains(">Approve a device</h1>") && body.contains("data-app-session=\"1\""), "{body}");
 
-    let (status, body) = call(&server, req("GET", "/oauth/authorize?client_id=forgejo").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    // Unverified /oauth/authorize fails closed: task heading, no data-authorize-app, never echoes untrusted client_id.
+    let (status, body) = call(
+        &served,
+        req("GET", "/oauth/authorize?client_id=UntrustedApp&redirect_uri=https://evil.invalid/cb")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(">Allow an application</h1>") && !body.contains("data-app-session=\"1\""), "{body}");
+    assert!(body.contains(">Allow an application</h1>"), "{body}");
+    assert!(!body.contains("data-authorize-app=") && !body.contains("UntrustedApp"), "{body}");
+
+    // Verified registered Forgejo client injects server-verified data-authorize-app and data-authorize-host.
+    let (status, body) = call(
+        &served,
+        req("GET", "/oauth/authorize?client_id=forgejo-node1&redirect_uri=https://node-alpha.local:3100/forge/cb")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("data-authorize-app=\"Forgejo\"") && body.contains("data-authorize-host=\"node-alpha.local\""), "{body}");
 
     // /pair and used /login link: task headings "Pair this device" and "Link expired" with single-use copy and way back.
-    let (status, pair_body) = call(&server, req("GET", "/pair").body(Body::empty()).unwrap()).await;
+    let (status, pair_body) = call(&served, req("GET", "/pair").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(pair_body.contains("<h1>Pair this device</h1>") && pair_body.contains("ten minutes") && pair_body.contains("href=\"/\""), "{pair_body}");
 
-    let (status, expired_body) = call(&server, req("GET", "/login?code=used").body(Body::empty()).unwrap()).await;
+    let (status, expired_body) = call(&served, req("GET", "/login?code=used").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(expired_body.contains("<h1>Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/pair\""), "{expired_body}");
-
-    // Unverified authorize lookup fails closed to verified=false without echoing untrusted client_id.
-    let (status, info_body) = call(&server, req("GET", "/api/auth/authorize?client_id=UntrustedApp&redirect_uri=https://evil.invalid/cb").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    let parsed: Value = serde_json::from_str(&info_body).unwrap();
-    assert_eq!(parsed["verified"], false);
-    assert!(!info_body.contains("UntrustedApp"));
 }

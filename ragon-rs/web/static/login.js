@@ -24,7 +24,7 @@
   var path = location.pathname;
   var query = new URLSearchParams(location.search);
   var $ = function (id) { return document.getElementById(id); };
-  var useAppSession = path === "/signin" && Boolean(
+  var useAppSession = Boolean(
     document.documentElement &&
     document.documentElement.dataset &&
     document.documentElement.dataset.appSession === "1"
@@ -51,7 +51,7 @@
     var init = { method: method || "POST", headers: headers };
     if (body !== null && body !== undefined) init.body = JSON.stringify(body);
     return fetch(url, init).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, body: j }; });
+      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
     });
   }
   function store(set) {
@@ -62,7 +62,12 @@
     }
     return request("/api/auth/session", { refresh_token: set.refresh_token }, set.access_token, "POST").then(function (r) {
       if (!r.ok) {
-        localStorage.removeItem(KEY);
+        if ((path === "/device" || path === "/oauth/authorize") && r.status === 403) {
+          return { ok: true, session: session, body: {} };
+        }
+        if (r.status === 401 || r.status === 403) {
+          localStorage.removeItem(KEY);
+        }
         return { ok: false, session: null, body: r.body || {} };
       }
       return { ok: true, session: session, body: r.body || {} };
@@ -127,7 +132,7 @@
   function signOut() {
     var s = saved();
     localStorage.removeItem(KEY);
-    if (s && useAppSession) request("/api/auth/session", null, s.access_token, "DELETE");
+    if (s && s.access_token) request("/api/auth/session", null, s.access_token, "DELETE");
     say(TEXT.signedOut, false);
     show("signin");
   }
@@ -144,13 +149,12 @@
     var allowBtn = $("do-allow");
     if (detail) detail.textContent = TEXT.authorizeGeneric;
     if (allowBtn) allowBtn.textContent = TEXT.allowGeneric;
-    request("/api/auth/authorize" + (location.search || ""), null, null, "GET").then(function (r) {
-      if (r.ok && r.body && r.body.verified === true && typeof r.body.application === "string" && r.body.application) {
-        var hostText = typeof r.body.host === "string" && r.body.host ? " on " + r.body.host : "";
-        if (detail) detail.textContent = r.body.application + hostText + " asks to sign in with your Ragon account.";
-        if (allowBtn) allowBtn.textContent = TEXT.allowNamedPrefix + r.body.application;
-      }
-    }).catch(function () {});
+    var ds = document.documentElement && document.documentElement.dataset ? document.documentElement.dataset : {};
+    if (typeof ds.authorizeApp === "string" && ds.authorizeApp) {
+      var hostText = typeof ds.authorizeHost === "string" && ds.authorizeHost ? " on " + ds.authorizeHost : "";
+      if (detail) detail.textContent = ds.authorizeApp + hostText + " asks to sign in with your Ragon account.";
+      if (allowBtn) allowBtn.textContent = TEXT.allowNamedPrefix + ds.authorizeApp;
+    }
   }
 
   if ($("signin-form")) {
