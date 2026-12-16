@@ -305,6 +305,7 @@ def _refuse_real_docker(monkeypatch, request):
                 Path(str(program)).name == "docker"
                 and _changes_something(argv)
                 and not _throwaway_forge(request, argv)
+                and not _throwaway_keycloak(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -402,6 +403,24 @@ def _throwaway_forge(request, argv) -> bool:
     if any(w == "ragon-forge" or w.startswith("ragon-forge:") for w in words):
         return False
     return any(THROWAWAY_FORGE_PREFIX in w for w in words) or words[1:2] == ["pull"]
+
+
+# The throwaway Keycloak of tests/test_accounts_enterprise_keycloak.py: a test marked
+# `keycloak_container`, run only when RAGON_KEYCLOAK_CONTAINER_TESTS=1, may start and remove
+# containers of its own name, never pulling.
+KEYCLOAK_CONTAINER_MARK: str = "keycloak_container"
+THROWAWAY_KEYCLOAK_PREFIX: str = "ragon-keycloak-test-"
+
+
+def _throwaway_keycloak(request, argv) -> bool:
+    if not request.node.get_closest_marker(KEYCLOAK_CONTAINER_MARK) or not isinstance(
+        argv, (list, tuple)
+    ):
+        return False
+    words = [str(w) for w in argv]
+    return words[1:2] in (["run"], ["rm"], ["logs"]) and any(
+        w.startswith(THROWAWAY_KEYCLOAK_PREFIX) for w in words
+    )
 
 
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)
