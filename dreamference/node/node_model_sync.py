@@ -407,7 +407,11 @@ class NodeModelSync:
         from dreamference.runner.codex_installer import CodexInstaller
 
         binary = CodexInstaller.get_codex_executable()
-        if not binary or key not in ModelMatrixRegistry.MATRIX or not cls._supports_native(binary, key):
+        if (
+            not binary
+            or key not in ModelMatrixRegistry.MATRIX
+            or not cls._supports_native(binary, key)
+        ):
             return 2
         if probe:
             _say(SYNC_PROTOCOL.decode("ascii"))

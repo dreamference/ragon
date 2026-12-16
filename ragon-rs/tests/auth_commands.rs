@@ -10,7 +10,7 @@ mod launcher_test_home;
 
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -302,13 +302,13 @@ async fn logout_all_deletes_the_sessions_then_hands_the_logout_to_codex() {
     assert!(!stub.seen.lock().unwrap().iter().any(|r| r.contains("/keys")), "API keys are kept");
 }
 
-async fn pair(args: &[&str], stub: &Stub, home: &PathBuf) -> (i32, String) {
+async fn pair(args: &[&str], stub: &Stub, home: &Path) -> (i32, String) {
     let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     let mut input = Cursor::new(Vec::new());
     let mut out = Vec::new();
     let outcome = {
         let mut io = Io { input: &mut input, out: &mut out, tty: false };
-        commands::run_pair(&args, &stub.gate, home, &mut io).await.unwrap()
+        commands::run_pair_for_platform(&args, &stub.gate, home, home.parent(), &mut io, true).await.unwrap()
     };
     (outcome.code, String::from_utf8(out).unwrap())
 }
@@ -329,29 +329,70 @@ async fn pair_prints_a_code_for_the_signed_in_user_and_leaves_the_bridge_its_pri
     assert_eq!(code, 2, "{out}");
 }
 
-async fn pair_in(args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (i32, String) {
+async fn pair_in(args: &[&str], stub: &Stub, home: &Path, profile: &Path, stdin: &str) -> (i32, String) {
     let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     let mut input = Cursor::new(stdin.as_bytes().to_vec());
     let mut out = Vec::new();
     let outcome = {
         let mut io = Io { input: &mut input, out: &mut out, tty: false };
-        commands::run_pair(&args, &stub.gate, home, &mut io).await.unwrap()
+        commands::run_pair_for_platform(&args, &stub.gate, home, Some(profile), &mut io, true).await.unwrap()
     };
     (outcome.code, String::from_utf8(out).unwrap())
+}
+
+/// `ragon pair telegram` on a supervised node (RAGON_NODE_DIR) and without one: the node's key
+/// places count for the bridge it supervises, the user's key is the one in the OS profile, and a
+/// key beside CODEX_HOME (its parent's) is never taken for either.
+#[test]
+async fn pair_telegram_reads_the_supervised_nodes_key_places_and_the_profile_never_codex_homes_parent() {
+    let (stub, base) = (stub(&[]), tempdir("pair-node"));
+    let (home, profile, node) = (base.join("apps/codex"), base.join("profile"), base.join("node"));
+    for dir in [&home, &profile, &node.join("secrets"), &base.join("apps/.config/dreamference")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(base.join("apps/.config/dreamference/service-key"), "sk-wrong-app-parent\n").unwrap();
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let no_key = "this machine has no service key";
+    // No node: only the user's profile counts, and it has no key.
+    let (code, out) = pair_in(&["telegram"], &stub, &home, &profile, "").await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(no_key), "{out}");
+    // A supervised node with its own key: the bridge's primary goes to its folder, no note.
+    std::fs::write(node.join("secrets/service-key"), "sk-node\n").unwrap();
+    unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
+    let (code, out) = pair_in(&["telegram"], &stub, &home, &profile, "").await;
+    let primary = std::fs::read_to_string(node.join("bridge-telegram/primary.json"));
+    // The same node without its own key: the profile's key counts, CODEX_HOME's parent's does not.
+    std::fs::remove_file(node.join("secrets/service-key")).unwrap();
+    let (code_parent, out_parent) = pair_in(&["telegram"], &stub, &home, &profile, "").await;
+    std::fs::create_dir_all(profile.join(".config/dreamference")).unwrap();
+    std::fs::write(profile.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    let (code_profile, out_profile) = pair_in(&["telegram"], &stub, &home, &profile, "").await;
+    unsafe { std::env::remove_var("RAGON_NODE_DIR") };
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains(no_key), "{out}");
+    let primary: Value = serde_json::from_str(&primary.unwrap()).unwrap();
+    assert_eq!(primary["gate"].as_str(), Some(stub.gate.as_str()));
+    assert_eq!(code_parent, 0, "{out_parent}");
+    assert!(out_parent.contains(no_key), "CODEX_HOME's parent's key was taken: {out_parent}");
+    assert_eq!(code_profile, 0, "{out_profile}");
+    assert!(!out_profile.contains(no_key), "{out_profile}");
 }
 
 /// `ragon signal setup` with accounts on: the signed-in user gives the password again, the code
 /// minted for that user is redeemed with the node's service key, and the binding goes to a 0600
 /// file for the bridge, never to the output.
-#[cfg(unix)]
 #[test]
 async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_bridge() {
-    use std::os::unix::fs::PermissionsExt;
     let stub = stub(&[]);
     let base = tempdir("pair-signal");
     let user_home = base.join("users/ann");
-    let home = user_home.join(".ragon");
+    // CODEX_HOME moved out of the profile: the key is still the profile's, never one beside it.
+    let home = base.join("apps/ragon-home");
     std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&user_home).unwrap();
+    std::fs::create_dir_all(base.join("apps/.config/dreamference")).unwrap();
+    std::fs::write(base.join("apps/.config/dreamference/service-key"), "sk-wrong-app-parent\n").unwrap();
     // Unrelated service-key files in parent or sibling folders must never override `~/.config/dreamference/service-key`.
     std::fs::create_dir_all(base.join("users/secrets")).unwrap();
     std::fs::write(base.join("users/service-key"), "sk-wrong-parent\n").unwrap();
@@ -359,31 +400,136 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     std::fs::write(user_home.join("service-key"), "sk-wrong-home-root\n").unwrap();
     let file = base.join("binding.json");
     let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
-    let (code, out) = pair_in(&args, &stub, &home, "").await;
+    let (code, out) = pair_in(&args, &stub, &home, &user_home, "").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.starts_with("Not signed in"), "{out}");
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    let (code, out) = pair_in(&args, &stub, &home, "wrong\n").await;
+    let (code, out) = pair_in(&args, &stub, &home, &user_home, "wrong\n").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("Password for ann"), "{out}");
     assert!(!stub.seen.lock().unwrap().iter().any(|r| r.starts_with("POST /ragon/v1/bindings ")), "no code without the password");
-    let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&args, &stub, &home, &user_home, "right\n").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("no node service key"), "{out}");
     std::fs::create_dir_all(user_home.join(".config/dreamference")).unwrap();
     std::fs::write(user_home.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
-    let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&args, &stub, &home, &user_home, "right\n").await;
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("Signal +15550001 is bound to ann") && !out.contains("sk-ragon-bound"), "{out}");
     let binding: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(binding, json!({"username": "ann", "key": "sk-ragon-bound", "identity": "+15550001"}));
-    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    #[cfg(windows)]
+    {
+        // Exactly a protected DACL of two entries, full control for this account's SID and for
+        // SYSTEM, nothing inherited. The path goes by the environment: powershell.exe joins the
+        // arguments after -Command into the script text.
+        let shell = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let script = "(Get-Acl -LiteralPath $env:RAGON_TEST_BINDING).Sddl; [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value";
+        let shown = std::process::Command::new(shell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("RAGON_TEST_BINDING", &file)
+            .output()
+            .unwrap();
+        let shown = String::from_utf8_lossy(&shown.stdout).to_string();
+        let mut lines = shown.lines().map(str::trim).filter(|line| !line.is_empty());
+        let (sddl, me) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
+        assert!(me.starts_with("S-1-"), "{shown}");
+        // SDDL writes well-known SIDs by their alias: SYSTEM's is SY.
+        let me = if me == "S-1-5-18" { "SY".to_string() } else { me.to_string() };
+        let dacl = &sddl[sddl.find("D:").unwrap_or_else(|| panic!("no DACL in {sddl}")) + 2..];
+        let dacl = &dacl[..dacl.find("S:").unwrap_or(dacl.len())];
+        // Flags before the first entry (P, often PAI): protected.
+        let (flags, entries) = dacl.split_at(dacl.find('(').unwrap_or(dacl.len()));
+        assert!(flags.contains('P'), "{sddl}");
+        let mut entries: Vec<&str> = entries.split_inclusive(')').collect();
+        entries.sort_unstable();
+        let mut wanted = vec![format!("(A;;FA;;;{me})"), "(A;;FA;;;SY)".to_string()];
+        wanted.sort_unstable();
+        assert_eq!(entries, wanted, "{sddl}");
+    }
+    let before = std::fs::read_to_string(&file).unwrap();
+    let again: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+    let mut input = Cursor::new(b"right\n".to_vec());
+    let mut sink = Vec::new();
+    let mut io = Io { input: &mut input, out: &mut sink, tty: false };
+    assert!(commands::run_pair_for_platform(&again, &stub.gate, &home, Some(&user_home), &mut io, true).await.is_err(), "an existing binding file is never reused");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     let seen = stub.seen.lock().unwrap();
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ") && r.ends_with("Bearer at")));
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));
+    assert!(!seen.iter().any(|r| r.contains("sk-wrong")), "no other key is ever sent");
 }
 
-/// Without a platform private-file writer for Signal (`!cfg!(unix)`), `ragon pair signal` refuses
+/// The launcher's own entry, `run_pair` (lib.rs), with CODEX_HOME outside the profile: the key is
+/// read from the OS profile (this case's private HOME and USERPROFILE), never beside CODEX_HOME.
+#[test]
+async fn pair_signal_from_the_launcher_reads_the_key_in_the_os_profile() {
+    let stub = stub(&[]);
+    let profile = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert_eq!(std::env::var_os("USERPROFILE").map(PathBuf::from), Some(profile.clone()));
+    assert_eq!(commands::user_profile(), Some(profile.clone()));
+    let base = tempdir("pair-run");
+    let home = base.join("apps/ragon-home");
+    std::fs::create_dir_all(&home).unwrap();
+    assert!(!home.starts_with(profile.join(".ragon")) && home.parent() != Some(profile.as_path()));
+    std::fs::create_dir_all(base.join("apps/.config/dreamference")).unwrap();
+    std::fs::write(base.join("apps/.config/dreamference/service-key"), "sk-wrong-app-parent\n").unwrap();
+    std::fs::create_dir_all(profile.join(".config/dreamference")).unwrap();
+    std::fs::write(profile.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let file = base.join("binding.json");
+    let args: Vec<String> = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()].iter().map(|a| (*a).to_string()).collect();
+    let mut input = Cursor::new(b"right\n".to_vec());
+    let mut out = Vec::new();
+    let outcome = {
+        let mut io = Io { input: &mut input, out: &mut out, tty: false };
+        commands::run_pair(&args, &stub.gate, &home, &mut io).await.unwrap()
+    };
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(outcome.code, 0, "{out}");
+    let seen = stub.seen.lock().unwrap();
+    assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.ends_with("Bearer sk-ragon-svc")), "{seen:?}");
+    assert!(!seen.iter().any(|r| r.contains("sk-wrong")), "no other key is ever sent");
+}
+
+/// A binding file goes only to a volume that keeps its DACL (NTFS sets FILE_PERSISTENT_ACLS;
+/// FAT32 and exFAT do not), whatever else the volume can do.
+#[test]
+async fn a_secret_file_needs_a_volume_that_keeps_permissions() {
+    const NTFS: u32 = 0x03E7_06FF;
+    const FAT32: u32 = 0x0002_0206;
+    const EXFAT: u32 = 0x0002_0206 | 0x0000_0004;
+    assert!(commands::volume_keeps_acls(NTFS));
+    assert!(commands::volume_keeps_acls(commands::FILE_PERSISTENT_ACLS));
+    for flags in [0, FAT32, EXFAT, !commands::FILE_PERSISTENT_ACLS] {
+        assert!(!commands::volume_keeps_acls(flags), "{flags:#x}");
+    }
+}
+
+/// Windows, on a volume without file permissions (a box proof formats a FAT32 VHD and names a
+/// folder on it in RAGON_TEST_NO_ACL_DIR): the secret file is refused and nothing is left there.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a FAT32 or exFAT folder in RAGON_TEST_NO_ACL_DIR (box proof)"]
+async fn a_secret_file_is_refused_on_a_volume_without_permissions() {
+    let dir = PathBuf::from(std::env::var("RAGON_TEST_NO_ACL_DIR").unwrap());
+    let file = dir.join(format!("binding-{}.json", std::process::id()));
+    let err = commands::create_secret_file(&file).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported, "{err}");
+    assert!(err.to_string().contains("keeps no file permissions"), "{err}");
+    assert!(!file.exists(), "nothing is left behind");
+    // On the ordinary temp folder (NTFS) the same call succeeds.
+    let ok = std::env::temp_dir().join(format!("binding-ntfs-{}.json", std::process::id()));
+    drop(commands::create_secret_file(&ok).unwrap());
+    std::fs::remove_file(&ok).unwrap();
+}
+
+/// Without a platform private-file writer for Signal (neither Unix nor Windows), `ragon pair signal` refuses
 /// before contacting the gate or creating `--out` with inherited permissions.
 #[test]
 async fn pair_signal_refuses_without_writing_binding_when_platform_lacks_private_writer() {
@@ -404,11 +550,11 @@ async fn pair_signal_refuses_without_writing_binding_when_platform_lacks_private
     let mut out = Vec::new();
     let outcome = {
         let mut io = Io { input: &mut input, out: &mut out, tty: false };
-        commands::run_pair_for_platform(&args, &stub.gate, &home, &mut io, false).await.unwrap()
+        commands::run_pair_for_platform(&args, &stub.gate, &home, Some(&base), &mut io, false).await.unwrap()
     };
     let out = String::from_utf8(out).unwrap();
     assert_eq!(outcome.code, 2, "{out}");
-    assert!(out.contains("not available on Windows"), "{out}");
+    assert!(out.contains("not available on this platform"), "{out}");
     assert!(!file.exists(), "must never create an unprotected binding file");
     assert!(stub.seen.lock().unwrap().is_empty(), "must not mint or redeem a binding code");
 }
@@ -444,12 +590,12 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     assert!(out.contains("ragon chat discord pair"), "{out}");
     let (_, out) = pair(&["matrix"], &stub, &home).await;
     assert!(out.contains("ragon-admin matrix add-user"), "{out}");
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
         assert_eq!(code, commands::PAIR_NO_ACCOUNTS, "{out}");
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
         assert_eq!(code, 2, "{out}");

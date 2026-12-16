@@ -18,7 +18,6 @@ import hashlib
 import json
 import os
 import platform
-import pwd
 import re
 import shutil
 import stat
@@ -638,6 +637,8 @@ class CleanBrowserInstaller:
         euid = os.geteuid() if hasattr(os, "geteuid") else -1
         sudo_user = os.environ.get("SUDO_USER", "")
         if euid == ROOT_UID and sudo_user:
+            import pwd  # POSIX only; root with SUDO_USER never happens on Windows
+
             with contextlib.suppress(KeyError):
                 entry = pwd.getpwnam(sudo_user)
                 return entry.pw_uid, Path(entry.pw_dir)

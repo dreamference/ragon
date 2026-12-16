@@ -109,6 +109,7 @@ OUTCOME_DONE: Final[str] = "done"
 REFUSED_NO_JOB: Final[str] = "no_job"
 _ENERGY_DAYS: Final[dict[str, str]] = {"24h": "1", "7d": "7", "30d": "30"}
 LINUX: Final[str] = "linux"
+WINDOWS: Final[str] = "win32"
 NO_ROOT: Final[str] = "none"
 READ_RISK: Final[str] = "read"
 OP_SHOW: Final[str] = "show"
@@ -2098,6 +2099,8 @@ class AdminRunner:
     @staticmethod
     def _read_bridges() -> dict[str, bool]:
         bridges = dict.fromkeys(("signal", "telegram", "discord", "matrix"), False)
+        if sys.platform == WINDOWS:
+            return bridges  # no systemd: no unit to read
         try:
             from dreamference.audit.egress_audit import (
                 CHAT_UNIT,
@@ -2107,7 +2110,7 @@ class AdminRunner:
                 SIGNAL_UNIT,
                 EgressAudit,
             )
-        except ImportError:  # Windows: the audit package needs fcntl; no unit to read either
+        except ImportError:  # the audit package could not load; no unit to read either
             return bridges
         if shutil.which("systemctl") is None:
             return bridges  # no systemd (macOS): no unit to read

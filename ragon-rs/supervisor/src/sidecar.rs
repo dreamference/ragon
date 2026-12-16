@@ -295,9 +295,26 @@ pub struct Plan {
     pub node_dir: PathBuf,
 }
 
+/// The LAN browses a sidecar is handed, by the record key it advertises: the sidecar that
+/// advertises `forge` gets, at each start, what `_ragon-forge._tcp` answers on the LAN as
+/// `--found <file>` ([`crate::sidecar_run::Browse`]). The forge decides its role from it, as the
+/// Linux forge does from its own browse: the first node set up is the forge of record, a node that
+/// sees another node's record is a mirror. Fixed here, like [`FIXED_PORTS`]: nothing in a
+/// descriptor asks for a browse or names the flag.
+pub const BROWSED: &[(&str, &str)] = &[("forge", "_ragon-forge._tcp")];
+/// The argument that names the browse's answer file.
+pub const FOUND_FLAG: &str = "--found";
+
 impl Plan {
     pub fn port(&self, name: &str) -> Option<&PortSpec> {
         self.ports.iter().find(|p| p.name == name)
+    }
+
+    /// The service type this sidecar is handed a browse of ([`BROWSED`]), if any.
+    pub fn browses(&self) -> Option<&'static str> {
+        self.ports
+            .iter()
+            .find_map(|p| BROWSED.iter().find(|(key, _)| Some(*key) == p.advertise.as_deref()).map(|(_, service)| *service))
     }
 
     /// The port the health check reaches, if any.

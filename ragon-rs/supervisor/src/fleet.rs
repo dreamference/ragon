@@ -109,7 +109,8 @@ pub enum Hold {
     Requested,
     /// Stopped after the crash-loop rule; the reason.
     CrashLoop(String),
-    /// A port is taken; the refusal and when to look again.
+    /// A port is taken, or the start waits for what it is handed (the forge's LAN browse,
+    /// [`crate::sidecar_run::Browse`]); the refusal and when to look again.
     PortTaken(String, Instant),
     /// Shed for memory; the line.
     Shed(String),
@@ -193,6 +194,12 @@ impl Engine for Gate {
             Ok(pid) => pid,
             Err(e) => {
                 self.give_back();
+                // A start that waits for what it is handed (`WouldBlock`: no LAN browse to trust yet)
+                // never reached a process: refused like a taken port, held and looked at again.
+                if e.kind() == std::io::ErrorKind::WouldBlock {
+                    self.attempts -= 1;
+                    self.refusal = Some(e.to_string());
+                }
                 return Err(e);
             }
         };
@@ -797,6 +804,8 @@ mod tests {
         exit_next: Option<i32>,
         starts: u32,
         healthy: bool,
+        /// Each start waits for what it is handed (`WouldBlock`, with this reason).
+        waits: Option<String>,
     }
 
     struct FakeEngine(Script);
@@ -805,6 +814,9 @@ mod tests {
     impl Engine for FakeEngine {
         fn start(&mut self) -> std::io::Result<u32> {
             let mut s = self.0.0.lock().unwrap();
+            if let Some(why) = s.waits.clone() {
+                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, why));
+            }
             s.starts += 1;
             s.running = true;
             Ok(1000 + s.starts)
@@ -961,6 +973,26 @@ mod tests {
         f.tick(now + PORT_RECHECK);
         assert!(f.member("searxng").unwrap().running());
         assert_eq!(f.member("searxng").unwrap().failures.len(), 0, "a refusal is not a crash");
+    }
+
+    /// A start that waits for its LAN browse (a Public network) is held with the reason and looked
+    /// at again, as a taken port is: never a crash, so five of them never stop the sidecar.
+    #[test]
+    fn a_start_that_waits_for_its_browse_is_held_and_tried_again_never_a_crash() {
+        let s = healthy_script();
+        s.0.lock().unwrap().waits = Some("no _ragon-forge._tcp browse to hand over: a connected network is marked Public".into());
+        let mut f = fleet(vec![plan("images", 8768, Tier::Large, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        for _ in 0..CRASH_LOOP_FAILURES + 2 {
+            f.tick(now);
+            assert_eq!(f.status_lines(now)[0], "L-images (images): refused: no _ragon-forge._tcp browse to hand over: a connected network is marked Public");
+            now += PORT_RECHECK;
+        }
+        assert_eq!((s.0.lock().unwrap().starts, f.member("images").unwrap().failures.len()), (0, 0));
+        s.0.lock().unwrap().waits = None;
+        f.tick(now);
+        assert!(f.member("images").unwrap().running());
+        assert_eq!(f.member("images").unwrap().failures.len(), 0);
     }
 
     #[test]

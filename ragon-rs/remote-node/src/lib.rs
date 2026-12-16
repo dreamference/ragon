@@ -1,0 +1,41 @@
+//! Remote access (NetBird) on a node with no Python and no Docker: the Windows node first (0.9.11
+//! bar row W7), then the Mac and Linux nodes from the same code (owner answers Q77, Q78).
+//!
+//! The Linux primary's orchestration (dreamference/remote/, specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md
+//! §2, §3) runs NetBird's combined server in a container, the reverse tunnel in a systemd user unit
+//! and keeps its state in `~/.config/dreamference/remote`. A Windows node has none of those. This
+//! crate is the portable replacement, and the native supervisor starts its processes from their
+//! descriptors (`netbird-server.json`, `netbird-tunnel.json`, `netbird.json`, schema 1 of
+//! ragon-rs/supervisor/src/sidecar.rs). They ship in the supervisor's folder
+//! (`ragon-rs/supervisor/sidecars/`, interfaces I1), which the installer copies beside the
+//! supervisor, so a normal install plans them, the control plane's firewall blocks included. The
+//! node policy keeps all three off (`"enabled": false`) until `remote setup` turns them on: nothing
+//! of remote access runs on a node whose owner never set it up (spec §0.6).
+//!
+//! - [`paths`]: where the remote state and the control plane's files live on each platform.
+//! - [`confine`]: the proof, required before the control plane's first start, that no other host
+//!   can reach it (on Windows the shared read-back of its `confined` descriptor's firewall blocks,
+//!   elsewhere a loopback-only network namespace).
+//! - [`control_plane`]: NetBird's combined server (management, signal and private DNS) as a native
+//!   process on loopback (`netbird-server`): its configuration and its command line.
+//! - [`tunnel`]: the reverse tunnel to the box (`ssh -N -R`) as a native process
+//!   (`netbird-tunnel`), on Windows' own OpenSSH client.
+//! - [`management`]: NetBird's management API as the node uses it (first setup, the node's token,
+//!   setup keys, peers, revocation), over the caller's HTTPS.
+//! - [`peer`] and [`watch`]: the node's own peer as the `netbird` sidecar reports it, with the
+//!   overlay address in its status detail (the Matrix bridge needs it).
+//!
+//! What stays as it is: NetBird itself (0.80.0, unpatched, scripts/build_netbird_server.sh), the
+//! box (a Linux machine, deployed over SSH as today), the enrolment protocol (already in Rust on
+//! the client side, ragon-rs/src/remote_join.rs) and every name, port and file of the spec.
+//!
+//! Pure where it can be: the functions take the paths and names they need, so the tests run on
+//! every platform.
+
+pub mod confine;
+pub mod control_plane;
+pub mod management;
+pub mod paths;
+pub mod peer;
+pub mod tunnel;
+pub mod watch;

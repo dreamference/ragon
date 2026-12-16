@@ -71,8 +71,10 @@ ragon-masking = { path = "masking" }
 # switches it on (src/digest.rs).
 ragon-digest = { path = "digest" }
 ragon-node-locator = { path = "node-locator" }
+ragon-remote-node = { path = "remote-node" }
 if-addrs = "0.15"
 ipnet = "2"
+httparse = "1"
 # Code Mode's `exec` as a function on a server that drops custom tools: the launcher sets the
 # choice, Codex's core translates (patch 0020; src/exec_tool.rs).
 ragon-tools = { path = "tools" }
@@ -87,7 +89,7 @@ rand = { workspace = true }
 ratatui = { workspace = true }
 # The guards' rules on commands and last messages (src/guard.rs).
 regex-lite = { workspace = true }
-reqwest = { workspace = true, features = ["json"] }
+reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls-native-roots"] }
 semver = { workspace = true }
 # The Metal recipes file (src/metal_recipe.rs).
 serde = { workspace = true, features = ["derive"] }
@@ -149,6 +151,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_System_Console",
     "Win32_System_JobObjects",
     "Win32_System_Registry",
+    # NetBird's service state by its SCM number (src/remote_join.rs scm_state).
+    "Win32_System_Services",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
