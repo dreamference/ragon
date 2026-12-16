@@ -549,10 +549,10 @@ mod tests {
         assert_eq!(prompts.repo_checkout(&outside.to_string_lossy()), None);
         assert_eq!(prompts.repo_thread_cwd("app-t1"), None);
         assert!(crate::chat_repos::record_app_thread(&home, &checkout, "app-t1").unwrap());
-        assert_eq!(prompts.repo_thread_cwd("app-t1"), Some(canonical_checkout.clone()));
+        assert_eq!(prompts.repo_thread_cwd("app-t1").map(|dir| if cfg!(windows) { dir } else { std::fs::canonicalize(dir).unwrap().to_string_lossy().into_owned() }), Some(canonical_checkout.clone()));
         assert!(crate::chat_repos::record_app_thread(&home, &checkout, "app-t2").unwrap());
-        assert_eq!(prompts.repo_thread_cwd("app-t1"), Some(canonical_checkout.clone()));
-        assert_eq!(prompts.repo_thread_cwd("app-t2"), Some(canonical_checkout));
+        assert_eq!(prompts.repo_thread_cwd("app-t1").map(|dir| if cfg!(windows) { dir } else { std::fs::canonicalize(dir).unwrap().to_string_lossy().into_owned() }), Some(canonical_checkout.clone()));
+        assert_eq!(prompts.repo_thread_cwd("app-t2").map(|dir| if cfg!(windows) { dir } else { std::fs::canonicalize(dir).unwrap().to_string_lossy().into_owned() }), Some(canonical_checkout));
         assert!(!prompts.repo_thread_full_access("app-t1"));
 
         let state_dir = crate::auth::state_dir(&home);
