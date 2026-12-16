@@ -38,10 +38,14 @@ class StandIn:
         path = path[len(BASE) :]
         if key is None or (method == "POST" and key == "read"):
             return _answer(404 if key is None else 403)
+        if path == "storage:clean" and key == "operate":
+            return _answer(403)
         if path == "storage:clean":
             return _answer(self.fault.get("unconfirmed", 400 if b'"confirm"' in data else 428))
         if path == "backups:now":
             return self._backup(data, headers)
+        if path.endswith(":cancel") and "Idempotency-Key" not in headers:
+            return _answer(400)
         return self._operation(path, key)
 
     def _backup(self, data, headers):
@@ -52,13 +56,15 @@ class StandIn:
         elif not request or b"notAField" in data:
             refusal = 400
         elif request in self.receipts and self.receipts[request][0] != data:
-            refusal = 409
+            refusal = self.fault.get("changed", 409)
         if refusal:
             return _answer(refusal)
         job = self.receipts.setdefault(request, (data, f"job-{len(self.receipts) + 1}"))[1]
         if self.fault.get("replay_starts_again"):
             self.receipts[request] = (data, job + "x")
-        return _answer(202, {"id": job}, location=f"{BASE}operations/{job}")
+        return _answer(
+            202, {"id": job}, location=self.fault.get("location", f"{BASE}operations/{job}")
+        )
 
     def _operation(self, path, key):
         if key == "other":
@@ -69,7 +75,7 @@ class StandIn:
             status = 404
         else:
             status = 200
-        return _answer(status, {"id": "job-1"})
+        return _answer(status, {"id": self.fault.get("read_id", "job-1")})
 
 
 def verdicts(report):
@@ -97,6 +103,9 @@ def test_a_check_without_its_key_is_unavailable_and_sends_nothing(suite):
         ({"unconfirmed": 202}, "confirmRequired"),
         ({"replay_starts_again": True}, "replayIsTheSameOperation"),
         ({"other": 200}, "operationIsPrivate"),
+        ({"location": ""}, "location"),
+        ({"changed": 400}, "changedInputUnderOneId"),
+        ({"read_id": "job-9"}, "operationIsTheOneAsked"),
     ],
 )
 def test_each_broken_rule_fails_its_check(suite, fault, failed):
