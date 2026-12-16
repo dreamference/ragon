@@ -647,7 +647,8 @@ impl LocalRuntime {
     /// present. An error when the store cannot be read, or binds or reserves the request for
     /// another node or action, or the answer has any other shape.
     async fn request_receipt(&self, request: &RunRequest, op: &str) -> Result<Option<String>, ()> {
-        let payload = json!({ "op": op, "node": request.node, "action": request.action, "requestKey": request.request_key });
+        // The inputs let the receipt store refuse a retried request id that asks for something else.
+        let payload = json!({ "op": op, "node": request.node, "action": request.action, "inputs": request.inputs, "requestKey": request.request_key });
         let answer = self.exec_json(payload, CONTROL_CAP).await?;
         receipt_job(&answer, &request.node, &request.action)
     }

@@ -843,11 +843,34 @@ class AdminJobs:
             columns = [row[1] for row in db.execute("PRAGMA table_info(start_receipts)")]
             if INTENT_COLUMN not in columns:
                 db.execute("ALTER TABLE start_receipts ADD COLUMN intent TEXT")
+            columns = [row[1] for row in db.execute("PRAGMA table_info(start_reservations)")]
+            if INTENT_COLUMN not in columns:
+                db.execute("ALTER TABLE start_reservations ADD COLUMN intent TEXT")
             now = int(cls.now().timestamp())
             db.execute("DELETE FROM start_receipts WHERE expires <= ?", (now,))
             db.execute("DELETE FROM start_reservations WHERE expires <= ?", (now,))
             yield db
             db.commit()
+
+    @classmethod
+    def _intent_key(cls) -> bytes:
+        """The node's receipt key, created once: a whole file is linked into place or nothing."""
+        directory = cls.private_dir(cls.jobs_dir())
+        path = directory / ".intent.key"
+        if not path.exists():
+            fresh = directory / f".intent.key.{secrets.token_hex(8)}"
+            with os.fdopen(
+                cls.private_open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "wb"
+            ) as out:
+                out.write(secrets.token_bytes(INTENT_KEY_BYTES))
+            with suppress(FileExistsError):
+                os.link(fresh, path)
+            fresh.unlink()
+        with os.fdopen(cls.private_open(path, os.O_RDONLY), "rb") as stream:
+            key = stream.read()
+        if len(key) != INTENT_KEY_BYTES:
+            raise ValueError("unreadable receipt key")
+        return key
 
     @classmethod
     def intent(cls, action: str, inputs: Mapping[str, Any]) -> str:
@@ -856,24 +879,22 @@ class AdminJobs:
         Inputs may hold passwords and tokens, so a plain digest would let a reader of the
         store guess the short ones.
         """
-        path = cls.private_dir(cls.jobs_dir()) / ".intent.key"
-        descriptor = cls.private_open(path, os.O_RDWR | os.O_CREAT)
-        with os.fdopen(descriptor, "r+b") as stream:
-            key = stream.read()
-            if (
-                len(key) != INTENT_KEY_BYTES
-            ):  # first use; callers hold the receipt store's write lock
-                key = secrets.token_bytes(INTENT_KEY_BYTES)
-                stream.seek(0)
-                stream.write(key)
-                stream.truncate()
+        key = cls._intent_key()
         text = json.dumps([action, inputs], sort_keys=True, separators=(",", ":"))
         return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
 
     @staticmethod
     def same_intent(db: sqlite3.Connection, key: str, intent: str) -> bool:
-        """Whether a request's receipt was for these inputs; a receipt without a digest passes."""
-        row = db.execute("SELECT intent FROM start_receipts WHERE request = ?", (key,)).fetchone()
+        """Whether a request's receipt, or its reservation, was for these inputs.
+
+        One without a digest (from an earlier version, or a repair that knew no inputs) passes.
+        """
+        row = (
+            db.execute("SELECT intent FROM start_receipts WHERE request = ?", (key,)).fetchone()
+            or db.execute(
+                "SELECT intent FROM start_reservations WHERE request = ?", (key,)
+            ).fetchone()
+        )
         return row is None or row[0] is None or hmac.compare_digest(row[0], intent)
 
     @staticmethod
@@ -930,7 +951,12 @@ class AdminJobs:
 
     @classmethod
     def reserve(
-        cls, db: sqlite3.Connection, key: str, node: str, action: str
+        cls,
+        db: sqlite3.Connection,
+        key: str,
+        node: str,
+        action: str,
+        intent: str | None = None,
     ) -> dict[str, str] | None:
         """Commits a request's destination before it is sent anywhere, unless it has one.
 
@@ -943,8 +969,9 @@ class AdminJobs:
         found = cls.check_request(db, key, node, action)
         if found is None and cls.reservation(db, key) is None:
             db.execute(
-                "INSERT INTO start_reservations VALUES (?, ?, ?, ?)",
-                (key, node, action, int((cls.now() + RESERVATION_LIFE).timestamp())),
+                "INSERT INTO start_reservations (request, node, action, expires, intent) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (key, node, action, int((cls.now() + RESERVATION_LIFE).timestamp()), intent),
             )
             db.commit()
         return found
@@ -968,6 +995,11 @@ class AdminJobs:
         bound = (str(record["node"]), str(record["id"]), str(record["action"]))
         if cls.check_request(db, key, bound[0], bound[2], bound[1]) is not None:
             return
+        if intent is None:  # a member start: the digest was taken when it was reserved
+            row = db.execute(
+                "SELECT intent FROM start_reservations WHERE request = ?", (key,)
+            ).fetchone()
+            intent = None if row is None else row[0]
         db.execute(
             "INSERT INTO start_receipts (request, node, job, action, expires, intent) "
             "VALUES (?, ?, ?, ?, ?, ?)",

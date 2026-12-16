@@ -3536,3 +3536,82 @@ def test_a_receipt_store_from_before_the_intent_column_still_answers(monkeypatch
     with AdminJobs.request_receipts() as db:
         assert AdminJobs.receipt(db, "k") == {"node": "n", "job": "j", "action": "server.stop"}
         assert AdminJobs.same_intent(db, "k", "anything")
+
+
+@pytest.mark.parametrize("op", ["job.receipt", "job.reserve"])
+def test_a_receipt_lookup_with_other_inputs_is_refused(monkeypatch, op):
+    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    request = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": "b" * 64,
+        "action": "server.stop",
+        "inputs": {"port": 8000},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    job = _exec_json(request)["job"]
+    lookup = {"op": op, "node": node, "action": "server.stop", "requestKey": "b" * 64}
+    assert _exec_json({**lookup, "inputs": {"port": 8000}})["job"] == job
+    changed = _exec_json({**lookup, "inputs": {"port": 8001}})
+    assert (changed["ok"], changed["refused"]) == (False, "intent_changed")
+
+
+def test_a_member_job_keeps_the_digest_of_its_reservation(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    _fake_job_units(monkeypatch, Path.home())
+    member, key = "22222222-2222-4222-8222-222222222222", "a" * 64
+    reserve = {
+        "op": "job.reserve",
+        "node": member,
+        "action": "server.stop",
+        "requestKey": key,
+        "inputs": {"port": 8000},
+    }
+    assert _exec_json(reserve)["job"] is None
+    assert _exec_json({**reserve, "inputs": {"port": 8001}})["refused"] == "intent_changed"
+    with AdminJobs.request_receipts() as db:
+        record = {"node": member, "id": "abcdef0123456789", "action": "server.stop"}
+        AdminJobs.bind_receipt(db, key, record)
+    changed = _exec_json({**reserve, "op": "job.receipt", "inputs": {"port": 8001}})
+    assert changed["refused"] == "intent_changed"
+
+
+def test_the_receipt_key_is_created_once_and_never_rewritten(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    _fake_job_units(monkeypatch, Path.home())
+    first = AdminJobs.intent("server.stop", {})
+    assert AdminJobs.intent("server.stop", {}) == first
+    path = AdminJobs.jobs_dir() / ".intent.key"
+    path.write_bytes(b"short")
+    with pytest.raises(ValueError, match="receipt key"):
+        AdminJobs.intent("server.stop", {})
+    assert path.read_bytes() == b"short"
+    assert sorted(p.name for p in path.parent.glob(".intent.key*")) == [".intent.key"]
+
+
+def test_a_member_replays_only_the_same_request(monkeypatch):
+    from dreamference.node.node_admin_hop import NodeAdminHop
+    from dreamference.node.node_serve import NodeServe
+
+    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    started = []
+
+    def start(envelope, before_unit=None):
+        record = {"node": node, "id": "abcdef0123456789", "action": envelope["action"]}
+        before_unit(record)
+        started.append(record)
+        return {"ok": True, "job": record["id"], "node": node, "action": record["action"]}
+
+    monkeypatch.setattr(NodeServe, "admin_jobs_supported", classmethod(lambda cls: True))
+    monkeypatch.setattr(NodeAdminHop, "hop_start_vet", classmethod(lambda cls, action: None))
+    monkeypatch.setattr(NodeAdminHop, "hop_job_start", staticmethod(start))
+    monkeypatch.setattr(NodeAdminHop, "hop_exclusive", staticmethod(lambda env, run: run(env)))
+    envelope = {"requestKey": "9" * 64, "action": "server.stop", "inputs": {"port": 8000}}
+    first = NodeAdminHop.hop_start_once(envelope)
+    assert NodeAdminHop.hop_start_once(envelope)["job"] == first["job"]
+    for changed in ({"inputs": {"port": 8001}}, {"action": "server.start"}):
+        refused = NodeAdminHop.hop_start_once({**envelope, **changed})
+        assert refused["ok"] is False and "intent_changed" in str(refused)
+    assert len(started) == 1
