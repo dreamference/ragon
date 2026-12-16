@@ -163,6 +163,11 @@ describe("T15 shared renderer", () => {
     const sent = await submit(transport, request, "sample");
     expect(needsStepUp(sent)).toBe(false);
     expect(transport.jobs(node.id)).toHaveLength(1);
+    const states: string[] = [];
+    const unsubscribe = transport.watchJobs!(() => states.push(transport.jobs(node.id)[0].state));
+    await transport.cancelJob!(transport.jobs(node.id)[0].id);
+    unsubscribe();
+    expect(states).toEqual(["cancelled"]);
     // The same action on the LAN runs after the dialog alone.
     expect(needsStepUp(await submit(mockPrimary(), request))).toBe(false);
   });

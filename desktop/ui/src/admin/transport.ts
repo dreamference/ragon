@@ -263,6 +263,18 @@ export function mockPrimary(options: {
   keys?: MockKeysState;
 } = {}): AdminTransport {
   const jobs: Job[] = [];
+  const jobListeners = new Set<() => void>();
+  const notifyJobs = () => jobListeners.forEach(listener => listener());
+  const recordJob = (job: Job) => {
+    jobs.push(job);
+    notifyJobs();
+  };
+  const cancelMockJob = (id: string) => {
+    const job = jobs.find(item => item.id === id);
+    if (!job) return;
+    job.state = "cancelled";
+    notifyJobs();
+  };
   let sequence = 0;
   const proofs = new Map<string, string>();
   const resolveMockSource = (nodeId: string): SourceCapability | null => {
@@ -857,19 +869,19 @@ export function mockPrimary(options: {
           id: String(++sequence), node: request.node, label: `${action.label}: ${wrapped}`,
           state: "running", log: targets.map(item => `${item.name}: ${wrapped} ok`),
         };
-        jobs.push(job);
+        recordJob(job);
         return { summary: `${targets.length} of ${targets.length} nodes done.`, job: job.id };
       }
       if (action.id === "server.start") {
         if (request.inputs.port !== serverPorts.get(request.node)) throw new Error(en.failed);
         if (request.node === "member") return { ok: false, summary: en.serverUnsafe };
         const job: Job = { id: String(++sequence), node: request.node, label: action.label, state: "running", log: [] };
-        jobs.push(job);
+        recordJob(job);
         return { summary: en.started, job: job.id };
       }
       if (action.id === "server.stop" || action.id === "storage.clean" || action.id === "backup.now" || action.id === "update.run") {
         const job: Job = { id: String(++sequence), node: request.node, label: action.label, state: "running", log: [en.jobLog] };
-        jobs.push(job);
+        recordJob(job);
         return { summary: en.started, job: job.id };
       }
       if (action.id === "forge.status" || action.id === "forge.storage") {
@@ -889,7 +901,7 @@ export function mockPrimary(options: {
         forge.running = nextOn;
         if (nextOn && forge.role === null) forge.role = request.node === nodes[0].id ? "record" : "mirror";
         const job: Job = { id: String(++sequence), node: request.node, label: action.label, state: "running", log: [] };
-        jobs.push(job);
+        recordJob(job);
         return { summary: en.started, job: job.id };
       }
       if (action.id === "host.check" || action.id === "host.root-helper.status" || action.id === "host.root-helper.install" || action.id === "host.root-helper.remove" || action.id === "host.setup" || action.id === "diag.bundle") {
@@ -930,14 +942,14 @@ export function mockPrimary(options: {
             state: "running",
             log: [`Running host.setup on ${request.node}`],
           };
-          jobs.push(job);
+          recordJob(job);
           return { summary: en.started, job: job.id };
         }
         if (action.id === "diag.bundle") {
           if (request.inputs.node !== request.node) throw new Error(en.failed);
           const id = (++sequence).toString(16).padStart(16, "0");
           const job: Job = { id, node: request.node, label: action.id, state: "running", log: [] };
-          jobs.push(job);
+          recordJob(job);
           const fileName = `ragon-support-${request.node}-${id}.tar.gz`;
           bundleJobs.set(id, {
             id,
@@ -1002,7 +1014,7 @@ export function mockPrimary(options: {
             state: "running",
             log: [`Running ${action.id} on ${request.node}`],
           };
-          jobs.push(job);
+          recordJob(job);
           return { summary: en.started, job: job.id };
         }
         return { ok: true, summary: `${action.label} complete.` };
@@ -1040,7 +1052,7 @@ export function mockPrimary(options: {
             state: "running",
             log: [`Running ${action.id} on ${request.node}`],
           };
-          jobs.push(job);
+          recordJob(job);
           return { summary: en.started, job: job.id };
         }
         return { ok: true, summary: `${action.label} complete.` };
@@ -1104,7 +1116,11 @@ export function mockPrimary(options: {
       if (action === "audit.export") return source.exportLines(from, to);
       return source.search({ result: "any", ...args, from, to } as AuditQuery);
     },
-    cancel(id) { const job = jobs.find(item => item.id === id); if (job) job.state = "cancelled"; },
+    watchJobs(listener) {
+      jobListeners.add(listener);
+      return () => { jobListeners.delete(listener); };
+    },
+    cancel: cancelMockJob,
     async refreshJobs(node) {
       return node ? jobs.filter(job => job.node === node) : [...jobs];
     },
@@ -1112,8 +1128,7 @@ export function mockPrimary(options: {
       return jobs.find(item => item.id === id) ?? null;
     },
     async cancelJob(id) {
-      const job = jobs.find(item => item.id === id);
-      if (job) job.state = "cancelled";
+      cancelMockJob(id);
     },
     async jobStatus(id) {
       return bundleJobs.get(id) ?? null;
