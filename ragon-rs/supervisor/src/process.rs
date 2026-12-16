@@ -27,6 +27,10 @@ pub struct ChildEngine {
     child: Option<Child>,
     #[cfg(windows)]
     job: crate::windows_job::Job,
+    /// Windows: the running program shares the supervisor's console (a supervisor run from a
+    /// terminal), instead of having one of its own (the service, which has none).
+    #[cfg(windows)]
+    shares_console: bool,
     #[cfg(target_os = "macos")]
     guard: Option<i32>,
 }
@@ -44,6 +48,8 @@ impl ChildEngine {
             child: None,
             #[cfg(windows)]
             job: crate::windows_job::Job::new()?,
+            #[cfg(windows)]
+            shares_console: false,
             #[cfg(target_os = "macos")]
             guard: None,
         })
@@ -87,7 +93,13 @@ impl Engine for ChildEngine {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(crate::windows_job::ENGINE_CREATION_FLAGS);
+            // A process group of its own, so a stop's Ctrl-Break goes to it alone (never to group 0,
+            // which holds the sender). A supervisor with a console gives the program that console
+            // (a Ctrl-Break needs a shared one); without one, the program gets its own, hidden.
+            use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+            self.shares_console = has_console();
+            let own_console = if self.shares_console { 0 } else { CREATE_NO_WINDOW };
+            command.creation_flags((crate::windows_job::ENGINE_CREATION_FLAGS & !CREATE_NO_WINDOW) | CREATE_NEW_PROCESS_GROUP | own_console);
         }
         #[cfg(target_os = "macos")]
         {
@@ -156,11 +168,10 @@ impl Engine for ChildEngine {
 
 impl ChildEngine {
     /// Asks the running program to end in order: `SIGTERM` (to its process group when
-    /// [`ChildEngine::reap_tree`] is set) on Unix; on Windows a Ctrl-Break in its own console (it is
-    /// started with `CREATE_NO_WINDOW`, so it has one), which reaches it and its console children,
-    /// as a console program's Ctrl-Break handler expects. Returns whether the request went out; a
-    /// supervisor that has a console of its own (run by hand) cannot attach to another and sends
-    /// nothing, so the kill follows at once.
+    /// [`ChildEngine::reap_tree`] is set) on Unix; on Windows a Ctrl-Break to its process group, on
+    /// the console it shares with the supervisor or on its own ([`ctrl_break`]), which reaches it and
+    /// its console children, as a console program's Ctrl-Break handler expects. Returns whether the
+    /// request went out; without one the kill follows at once.
     pub fn ask_to_end(&mut self) -> bool {
         let Some(child) = self.child.as_ref() else { return false };
         let pid = child.id();
@@ -180,7 +191,7 @@ impl ChildEngine {
         }
         #[cfg(windows)]
         {
-            ctrl_break(pid)
+            ctrl_break(pid, self.shares_console)
         }
     }
 
@@ -217,31 +228,47 @@ impl Drop for ChildEngine {
     }
 }
 
-/// Sends Ctrl-Break to the console of `pid`: attach to it, send to every process on it, detach.
-/// The supervisor would get the event too, so a handler that swallows every console event is
-/// installed first; it stays (a supervisor that could attach has no console of its own, so it
-/// swallows nothing of a user's).
+/// Whether the supervisor has a console (run from a terminal or over SSH; the service has none).
 #[cfg(windows)]
-fn ctrl_break(pid: u32) -> bool {
+pub fn has_console() -> bool {
+    let mut ids = [0u32; 1];
+    // SAFETY: the buffer holds one id, as the length says; the call fails (0) without a console.
+    unsafe { windows_sys::Win32::System::Console::GetConsoleProcessList(ids.as_mut_ptr(), 1) != 0 }
+}
+
+/// Sends Ctrl-Break to the process group `pid` leads (it was started with
+/// `CREATE_NEW_PROCESS_GROUP`): it and the console programs it started get it, the supervisor never
+/// does. On a console the supervisor shares with it (`shared`) the event is sent at once; otherwise
+/// the supervisor, which then has no console, attaches to the program's own for the send and frees
+/// it again. Windows resets the console control handlers when a process attaches to or frees a
+/// console, so a handler that swallows every event is installed after each attach (and removed
+/// after the free): should an event reach the supervisor anyway, it does not end it.
+#[cfg(windows)]
+fn ctrl_break(pid: u32, shared: bool) -> bool {
     use std::sync::Mutex;
-    use windows_sys::Win32::Foundation::{BOOL, TRUE};
+    use windows_sys::Win32::Foundation::{BOOL, FALSE, TRUE};
     use windows_sys::Win32::System::Console::{AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler};
     unsafe extern "system" fn swallow(_event: u32) -> BOOL {
         TRUE
     }
+    if shared {
+        // SAFETY: a plain Win32 call to a group on this process's own console.
+        return unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0 };
+    }
     // One console at a time for the whole process.
-    static ATTACH: Mutex<bool> = Mutex::new(false);
-    let mut swallowing = ATTACH.lock().unwrap_or_else(|e| e.into_inner());
+    static ATTACH: Mutex<()> = Mutex::new(());
+    let _one = ATTACH.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: plain Win32 calls; the handler only returns TRUE.
     unsafe {
         if AttachConsole(pid) == 0 {
             return false;
         }
-        if !*swallowing {
-            *swallowing = SetConsoleCtrlHandler(Some(swallow), TRUE) != 0;
-        }
-        let sent = *swallowing && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0) != 0;
+        let swallowing = SetConsoleCtrlHandler(Some(swallow), TRUE) != 0;
+        let sent = swallowing && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0;
         FreeConsole();
+        if swallowing {
+            SetConsoleCtrlHandler(Some(swallow), FALSE);
+        }
         sent
     }
 }

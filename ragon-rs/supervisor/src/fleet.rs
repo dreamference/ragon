@@ -1120,11 +1120,11 @@ mod tests {
     #[test]
     fn a_healthy_sidecars_own_detail_ends_its_line_and_goes_when_it_stops() {
         let mut f = fleet(vec![plan("netbird", 8833, Tier::Large, "")], &[healthy_script()], Arc::default())
-            .with_detail(Arc::new(|p: &Plan| Some(format!("overlay 100.64.0.1 ({})", p.id))));
+            .with_detail(Arc::new(|p: &Plan| Some(format!("overlay peer-address ({})", p.id))));
         let now = Instant::now();
         f.tick(now);
         f.tick(now + DETAIL_SAMPLE);
-        assert_eq!(f.status_lines(now)[0], "L-netbird (netbird): running, port 8833, overlay 100.64.0.1 (netbird)");
+        assert_eq!(f.status_lines(now)[0], "L-netbird (netbird): running, port 8833, overlay peer-address (netbird)");
         assert_eq!(f.request_stop("netbird"), Answer::Done);
         assert_eq!(f.status_lines(now)[0], "L-netbird (netbird): stopped (stop request)");
     }

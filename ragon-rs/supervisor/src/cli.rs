@@ -939,15 +939,23 @@ fn install(opts: &Options) -> i32 {
                     return 1;
                 }
             }
-            let rules = plans.map(|p| crate::sidecar_run::firewall_rules(&p));
-            match rules.and_then(|rules| crate::firewall::apply_sidecars(&opts.name, &rules).map(|()| rules)) {
-                Ok(rules) => {
-                    for r in &rules {
-                        println!("{}", r.describe(&opts.name));
+            match sidecar_rules_step(&opts.name, plans, crate::firewall::apply_sidecars) {
+                Ok(lines) => {
+                    for line in &lines {
+                        println!("{line}");
                     }
                 }
-                // The node runs without them: its sidecars stay on loopback-only reach.
-                Err(e) => eprintln!("server install: sidecar firewall rules: {e}; `ragon server sidecar firewall` (administrator) tries again"),
+                // Not a node without them: a confined sidecar's blocks are part of what the install
+                // promises (I1), so the install fails and is undone, as for the folders above.
+                Err(e) => {
+                    eprintln!("server install: {e}; the service is removed again");
+                    let _ = crate::firewall::remove(&opts.name);
+                    if virtual_account {
+                        let _ = crate::counters::revoke(&opts.name);
+                    }
+                    let _ = crate::windows_service::uninstall(&opts.name);
+                    return 1;
+                }
             }
         }
         0
@@ -1259,6 +1267,20 @@ pub fn status_path(state_dir: &Path) -> PathBuf {
     state_dir.join(STATUS_FILE)
 }
 
+/// The sidecars' firewall rules at install, made through APPLY (`firewall::apply_sidecars`): the
+/// lines to print, or why the install must fail (the plans could not be read, or a rule could not
+/// be made; the script then leaves the rules of the last good run as they were).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn sidecar_rules_step(
+    service: &str,
+    plans: Result<Vec<crate::sidecar::Plan>, String>,
+    apply: impl FnOnce(&str, &[crate::firewall::SidecarRule]) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let rules = crate::sidecar_run::firewall_rules(&plans.map_err(|e| format!("sidecar firewall rules: {e}"))?);
+    apply(service, &rules).map_err(|e| format!("sidecar firewall rules: {e}"))?;
+    Ok(rules.iter().map(|r| r.describe(service)).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1431,4 +1453,28 @@ mod tests {
         let (stale, _) = status_report("ragon-node", "n/a", Some(&on_battery), NOW + 60, None, "u");
         assert!(stale.ends_with("\nupdated: 2026-11-25T10:00:00Z\n"), "{stale}");
     }
+
+    #[test]
+    fn an_install_fails_when_a_sidecar_rule_cannot_be_made() {
+        use crate::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let text = r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined"}"#;
+        let plan = Descriptor::parse(text, "netbird-server").unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
+        // Made: both blocks are printed, for a sidecar that is still off.
+        let mut asked = Vec::new();
+        let lines = sidecar_rules_step("ragon-node", Ok(vec![plan.clone()]), |service, rules| {
+            asked.extend(rules.iter().map(|r| (service.to_string(), r.port_name.clone())));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(asked, [("ragon-node".to_string(), "block-inbound".to_string()), ("ragon-node".to_string(), "block-outbound".to_string())]);
+        assert!(lines.len() == 2 && lines[0].contains("every inbound connection") && lines[1].contains("every outbound connection"), "{lines:?}");
+        // Refused by the firewall, or no plans: the install fails with the reason.
+        let refused = sidecar_rules_step("ragon-node", Ok(vec![plan]), |_, _| Err("Access is denied".into())).unwrap_err();
+        assert_eq!(refused, "sidecar firewall rules: Access is denied");
+        let unread = sidecar_rules_step("ragon-node", Err("policy.json: no budget".into()), |_, _| panic!("nothing to apply")).unwrap_err();
+        assert!(unread.contains("no budget"), "{unread}");
+    }
 }
+
