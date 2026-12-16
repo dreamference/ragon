@@ -2513,6 +2513,66 @@ async fn rest_typed_projections_split_node_resources_and_ndjson_audit_export() {
     let (st_lim, body_lim) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/fleet-limits"))).await;
     assert_eq!(st_lim, StatusCode::OK, "{body_lim}");
     assert_eq!(json_of(&body_lim), json!({ "sessions": 5, "tokensPerDay": 100000 }));
+
+    // 6. Unwired read (`fields: {}` + `log`), unavailable certificates, failed backup `last`, and `works` helper.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Done.",
+            "fields": {},
+            "log": ["printed text"]
+        }),
+    };
+    let (st_unwired, body_unwired) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/alerts"))).await;
+    assert_eq!(st_unwired, StatusCode::SERVICE_UNAVAILABLE, "{body_unwired}");
+    assert_eq!(json_of(&body_unwired)["error"]["code"], json!("not_wired"));
+
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Certificate inventory is unavailable for this node.",
+            "fields": {
+                "certificatesUnavailable": true,
+                "certificatesReason": "not_configured",
+                "certificates": []
+            }
+        }),
+    };
+    let (st_certs, body_certs) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/certificates"))).await;
+    assert_eq!(st_certs, StatusCode::SERVICE_UNAVAILABLE, "{body_certs}");
+    assert_eq!(json_of(&body_certs)["error"]["code"], json!("certificates_unavailable"));
+
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Root helper is installed and ready.",
+            "fields": {
+                "installed": true,
+                "works": true,
+                "verbs": ["firewall"]
+            }
+        }),
+    };
+    let (st_rh, body_rh) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/host/root-helper"))).await;
+    assert_eq!(st_rh, StatusCode::OK, "{body_rh}");
+    assert_eq!(json_of(&body_rh)["working"], json!(true));
+
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Disk full",
+            "fields": {
+                "destination": "/mnt/backups",
+                "last": { "at": "2026-12-16T10:00:00Z", "ok": false, "message": "Disk full" },
+                "backups": []
+            }
+        }),
+    };
+    let (st_bs, body_bs) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/backups/status"))).await;
+    assert_eq!(st_bs, StatusCode::OK, "{body_bs}");
+    let bs_json = json_of(&body_bs);
+    assert_eq!(bs_json["last"]["state"], json!("failed"));
+    assert_eq!(bs_json["last"]["verified"], json!(false));
 }
 
 #[tokio::test]

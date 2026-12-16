@@ -105,6 +105,65 @@ pub(super) fn audit_ndjson(run_body: &Value) -> String {
     out
 }
 
+/// Checks whether a `super::run` body is projectable into `schema`, refusing unavailable
+/// inventories (`certificatesUnavailable`, `regularKeysUnavailable`) and unwired CLI fallbacks
+/// (`fields: {}` paired with captured `log` lines on typed non-Report/non-Outcome schemas).
+pub(super) fn check_projectable(
+    schema: &str,
+    run_body: &Value,
+) -> Result<(), (&'static str, String)> {
+    let envelope = run_body.get("result").unwrap_or(run_body);
+    let fields = fields_of(envelope);
+    let summary = envelope
+        .get("summary")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if schema == "Certificates"
+        && fields
+            .get("certificatesUnavailable")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        let msg = fields
+            .get("certificatesReason")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or(summary)
+            .unwrap_or("Certificate inventory is unavailable for this node.")
+            .to_string();
+        return Err(("certificates_unavailable", msg));
+    }
+    if schema == "Keys"
+        && fields
+            .get("regularKeysUnavailable")
+            .and_then(Value::as_bool)
+            == Some(true)
+        && !fields.contains_key("keys")
+        && !fields.contains_key("regularKeys")
+        && !fields.contains_key("items")
+    {
+        let msg = summary
+            .unwrap_or("API key inventory is unavailable for this node.")
+            .to_string();
+        return Err(("keys_unavailable", msg));
+    }
+    let has_empty_fields = envelope
+        .get("fields")
+        .and_then(Value::as_object)
+        .is_some_and(Map::is_empty);
+    if !matches!(schema, "Outcome" | "Report")
+        && has_empty_fields
+        && (envelope.get("log").is_some()
+            || summary.is_some_and(|s| s.to_ascii_lowercase().contains("unavailable")))
+    {
+        let msg = summary
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("This node's runner did not return structured {schema} fields."));
+        return Err(("not_wired", msg));
+    }
+    Ok(())
+}
+
 /// Projects a successful `super::run` body (`{"ok": true, "result": envelope}`) into the declared
 /// OpenAPI 3.1 schema for `operation`. Preserves `"result"` on `Outcome` so legacy/test readers
 /// inspecting `result.once` continue working alongside top-level `Outcome` fields.
@@ -182,7 +241,15 @@ pub(super) fn project_success_body(
             let raw = fields
                 .get("items")
                 .or_else(|| fields.get("events"))
-                .or_else(|| envelope.get("log"))
+                .or_else(|| fields.get("lines"))
+                .or_else(|| {
+                    (!envelope
+                        .get("fields")
+                        .and_then(Value::as_object)
+                        .is_some_and(Map::is_empty))
+                    .then(|| envelope.get("log"))
+                    .flatten()
+                })
                 .and_then(Value::as_array);
             let items: Vec<Value> = raw
                 .map(|arr| {
@@ -307,7 +374,20 @@ pub(super) fn project_success_body(
             let last = fields
                 .get("last")
                 .and_then(Value::as_object)
-                .map(project_backup_obj)
+                .map(|m| {
+                    let mut proj = project_backup_obj(m);
+                    if m.get("ok").and_then(Value::as_bool) != Some(false)
+                        && !m.contains_key("verified")
+                        && let Some(id) = proj.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
+                        && let Some(found) = archives
+                            .iter()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                    {
+                        proj["verified"] = found["verified"].clone();
+                        proj["needsPassphrase"] = found["needsPassphrase"].clone();
+                    }
+                    proj
+                })
                 .unwrap_or(Value::Null);
             let last_outcome = fields.get("last").and_then(Value::as_object).map_or(
                 Value::Null,
@@ -806,12 +886,28 @@ pub(super) fn project_keys(fields: &Map<String, Value>) -> Value {
 }
 
 fn project_backup_obj(m: &Map<String, Value>) -> Value {
+    let raw_ok = m.get("ok").and_then(Value::as_bool);
+    let state = m
+        .get("state")
+        .or_else(|| m.get("status"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if raw_ok == Some(false) { "failed" } else { "ok" });
+    let verified = if raw_ok == Some(false) || state == "failed" {
+        false
+    } else {
+        m.get("verified").and_then(Value::as_bool).unwrap_or(false)
+    };
+    let needs_passphrase = m
+        .get("needsPassphrase")
+        .and_then(Value::as_bool)
+        .unwrap_or(!verified);
     json!({
         "id": m.get("id").or_else(|| m.get("file")).or_else(|| m.get("name")).and_then(Value::as_str).unwrap_or(""),
         "createdAt": m.get("createdAt").or_else(|| m.get("at")).and_then(Value::as_str).unwrap_or(""),
-        "state": m.get("state").or_else(|| m.get("status")).and_then(Value::as_str).unwrap_or("ok"),
-        "verified": m.get("verified").and_then(Value::as_bool).unwrap_or(true),
-        "needsPassphrase": m.get("needsPassphrase").and_then(Value::as_bool).unwrap_or(true),
+        "state": state,
+        "verified": verified,
+        "needsPassphrase": needs_passphrase,
     })
 }
 
@@ -858,7 +954,7 @@ fn project_root_helper(raw: &Map<String, Value>) -> Value {
         .unwrap_or(Value::Null);
     json!({
         "installed": raw.get("installed").and_then(Value::as_bool).unwrap_or(false),
-        "working": raw.get("working").or_else(|| raw.get("ok")).and_then(Value::as_bool).unwrap_or(false),
+        "working": raw.get("works").or_else(|| raw.get("working")).and_then(Value::as_bool).unwrap_or(false),
         "verbs": raw.get("verbs").and_then(Value::as_array).cloned().unwrap_or_default(),
         "manualStep": manual,
     })

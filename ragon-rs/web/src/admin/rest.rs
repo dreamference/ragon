@@ -350,6 +350,12 @@ pub(super) async fn command(
                 ndjson,
             ));
         }
+        if let Err((code, msg)) = super::rest_adapters::check_projectable(&rep.schema, &parsed) {
+            return answer(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": { "code": code, "message": msg } }),
+            );
+        }
         let projected =
             super::rest_adapters::project_success_body(&rep.schema, &operation.id, node, &parsed);
         return answer(StatusCode::OK, projected);
