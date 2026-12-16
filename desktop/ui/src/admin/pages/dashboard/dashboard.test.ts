@@ -851,4 +851,84 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     expect(() => parseHistoryAnswer({ series: [{ bad: true }] })).toThrow();
     expect(() => parseAlertsAnswer({ alerts: [{ kind: "fire", node: "primary" }] })).toThrow();
   });
+
+  it("X5 + F14: provides clear-filters on filtered/empty views, scopes selection to matching nodes, and marks offline telemetry unavailable with recovery", async () => {
+    const { transport, calls } = mockFleet(55, {
+      overrides: {
+        7: { state: "offline", up: false },
+        19: { tags: ["canary"], sessions: 9 },
+        42: { tags: ["canary"], sessions: 2 },
+      },
+    });
+    const controller = dashboardFor(transport);
+    await controller.load();
+
+    // > 50 nodes pages cleanly at 50 per page and exposes sortable column controls (F14).
+    const firstPage = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(firstPage).toContain("Showing 1–50 of 55 nodes");
+    expect(firstPage).toContain("Page 1 of 2");
+    expect(firstPage).toContain('data-admin-control="dashboard.sort.sessions"');
+    controller.setPage(2);
+    const secondPage = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(secondPage).toContain("Showing 51–55 of 55 nodes");
+    expect(secondPage).toContain("Page 2 of 2");
+    controller.setSort("sessions");
+    controller.setSort("sessions"); // descending puts 9-session Node 19 first and offline Node 07 last
+    const sortedDesc = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(sortedDesc).toContain('aria-sort="descending"');
+    expect(sortedDesc.indexOf("Node 19")).toBeLessThan(sortedDesc.indexOf("Node 42"));
+
+    // Offline node row and card use unavailable wording and recovery actions instead of 0 / 0 GB or Off (X5).
+    controller.setStateFilter("offline");
+    const offlineTable = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(offlineTable).toContain('data-admin-control="dashboard.clear-filters"');
+    expect(offlineTable).toContain("Unavailable");
+    expect(offlineTable).not.toContain("0 / 0 GB");
+    expect(offlineTable).toContain('data-admin-control="dashboard.retry-node.node-07"');
+    expect(offlineTable).toContain('data-admin-control="dashboard.open-node.node-07"');
+
+    controller.setViewMode("cards");
+    const offlineCard = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(offlineCard).toContain("Live readings are unavailable while this node is offline.");
+    expect(offlineCard).not.toContain("0 / 0 GB");
+    expect(offlineCard).toContain("Retry check");
+
+    // Empty filtered state offers a clear-filters recovery control that restores the full fleet (X5).
+    controller.setViewMode("table");
+    controller.setSearch("no-such-machine");
+    const emptyFiltered = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(emptyFiltered).toContain("No nodes match the current search and filters.");
+    expect(emptyFiltered).toContain('data-admin-control="dashboard.empty-clear-filters"');
+    controller.clearFilters();
+    expect(controller.snapshot().filtered).toHaveLength(55);
+
+    // Selection is scoped to the active filter and omitted when no bulk action is supported (X5 + F14).
+    controller.toggleSelectNode("node-01");
+    controller.toggleSelectNode("node-19");
+    controller.setTagFilter("canary");
+    const scopedHtml = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(scopedHtml).toContain("1 of 2 matching nodes selected (1 outside filter excluded)");
+    expect(scopedHtml).toContain("Run on 1 selected matching node");
+
+    // Without fleet.run in primaryCatalogue, selection checkboxes do not render (F14).
+    const noBulkHtml = render(h(DashboardView, {
+      state: controller.snapshot(),
+      node: transport.nodes[0],
+      session: admin,
+      phone: false,
+      primaryCatalogue: [],
+      jobsCount: 0,
+      dashboardActions: [],
+      transport,
+      openJob: () => {},
+      handlers: {
+        onViewMode: () => {}, onSearch: () => {}, onStateFilter: () => {}, onTagFilter: () => {},
+        onMetric: () => {}, onPeriod: () => {}, onToggleSelect: () => {}, onFleetAction: () => {},
+        onFleetRun: () => {}, onFix: () => {}, onTagSet: () => {}, onTagRemove: () => {},
+        onConfirmPending: () => {}, onCancelPending: () => {}, onCloseOnce: () => {}, openArea: () => {},
+      },
+    }));
+    expect(noBulkHtml).not.toContain('type="checkbox"');
+    expect(calls).toHaveLength(0);
+  });
 });

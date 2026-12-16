@@ -43,11 +43,41 @@ export const dashboardText = {
   withProblems: "With problems",
   allTags: "All tags",
   showingNodes: (shown: number, total: number) => `Showing ${shown} of ${total} nodes`,
+  showingNodesPaged: (start: number, end: number, matching: number, total: number) =>
+    matching === 0
+      ? `Showing 0 of ${total} nodes`
+      : start === 1 && end === matching
+        ? `Showing ${matching} of ${total} nodes`
+        : matching === total
+          ? `Showing ${start}–${end} of ${total} nodes`
+          : `Showing ${start}–${end} of ${matching} matching nodes (${total} total)`,
   noMatchingNodes: "No nodes match the current search and filters.",
+  clearFilters: "Clear filters",
+  layoutGroup: "Layout",
+  fleetCardsLabel: "Fleet cards",
+  nodeColumn: "Node",
+  stateColumn: "State",
   selectNode: (name: string) => `Select ${name}`,
+  selectVisibleNodes: (count: number) => `Select ${count} visible ${count === 1 ? "node" : "nodes"}`,
+  selectedScoped: (visibleSelected: number, matching: number, isFiltered: boolean, excluded: number) => {
+    if (visibleSelected === 0 && excluded === 0) return "";
+    const noun = matching === 1 ? "node" : "nodes";
+    if (!isFiltered) return `${visibleSelected} of ${matching} fleet ${noun} selected`;
+    if (excluded > 0) {
+      return `${visibleSelected} of ${matching} matching ${noun} selected (${excluded} outside filter excluded)`;
+    }
+    return `${visibleSelected} of ${matching} matching ${noun} selected`;
+  },
   fleetAction: "Fleet action",
   runOnTag: (tag: string) => `Run on tag ${tag}`,
   runOnSelected: (count: number) => `Run on ${count} selected`,
+  runOnSelectedScoped: (count: number, isFiltered: boolean) =>
+    isFiltered
+      ? `Run on ${count} selected matching ${count === 1 ? "node" : "nodes"}`
+      : `Run on ${count} selected ${count === 1 ? "node" : "nodes"}`,
+  unavailableValue: "Unavailable",
+  offlineTelemetryNotice: "Live readings are unavailable while this node is offline.",
+  retryNodeCheck: "Retry check",
   chartsTitle: "Fleet history",
   historyLocal: "30-day history stays inside the fleet.",
   metricLabel: "Metric",

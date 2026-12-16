@@ -1,4 +1,15 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  compareNullableNumber,
+  compareText,
+  nextSort,
+  paginateRows,
+  SortHeader,
+  sortRows,
+  TableToolbar,
+  type SortDirection,
+  type SortState,
+} from "../../TableToolbar";
 import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
 import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type Period, type QuietHours } from "./energy";
@@ -8,7 +19,151 @@ const utc = (seconds: number) => new Date(seconds * 1000).toISOString();
 const sensor = (value: number | null) => value === null ? t.unavailable : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
 const empty = { from: "", to: "" };
 
-export function EnergyTables({ view }: { view: EnergyReadings }) {
+export type EnergyReadingSortColumn = "time" | "watts" | "temperature";
+export type EnergyDailySortColumn = "day" | "wh";
+export const ENERGY_PAGE_SIZE = 25;
+
+function EnergyReadingsSection({
+  readings,
+  pageSize = ENERGY_PAGE_SIZE,
+}: {
+  readings: EnergyReadings["readings"];
+  pageSize?: number;
+}) {
+  const [filter, setFilter] = useState("");
+  const [sort, setSort] = useState<SortState<EnergyReadingSortColumn>>();
+  const [page, setPage] = useState(1);
+
+  const needle = filter.trim().toLowerCase();
+  const filtered = needle === ""
+    ? readings
+    : readings.filter(reading =>
+      utc(reading.at).toLowerCase().includes(needle)
+      || sensor(reading.watts).toLowerCase().includes(needle)
+      || sensor(reading.celsius).toLowerCase().includes(needle),
+    );
+
+  const comparators: Record<
+    EnergyReadingSortColumn,
+    (a: EnergyReadings["readings"][number], b: EnergyReadings["readings"][number], dir: SortDirection) => number
+  > = {
+    time: (a, b, dir) => compareNullableNumber(a.at, b.at, dir),
+    watts: (a, b, dir) => compareNullableNumber(a.watts, b.watts, dir),
+    temperature: (a, b, dir) => compareNullableNumber(a.celsius, b.celsius, dir),
+  };
+
+  const sorted = sortRows(filtered, sort, comparators);
+  const { pageRows, currentPage, totalPages, startIndex, endIndex } = paginateRows(sorted, page, pageSize);
+  const isFiltered = needle !== "";
+
+  return <>
+    <TableToolbar
+      controlPrefix="energy-readings"
+      ariaLabel={t.readingsToolbar}
+      filterLabel={t.filterReadings}
+      filterPlaceholder={t.filterPlaceholder}
+      search={filter}
+      onSearch={value => { setFilter(value); setPage(1); }}
+      isFiltered={isFiltered}
+      onClearFilters={() => { setFilter(""); setPage(1); }}
+      clearFiltersLabel={t.clearFilters}
+      countText={t.showingReadings(startIndex, endIndex, filtered.length, readings.length)}
+      currentPage={currentPage}
+      totalPages={totalPages}
+      onPage={setPage}
+    />
+    {filtered.length === 0 ? <div role="status">
+      <p>{t.noMatchingReadings}</p>
+      <button type="button" data-admin-control="energy-readings.empty-clear-filters"
+        onClick={() => { setFilter(""); setPage(1); }}>{t.clearFilters}</button>
+    </div> : <table className="admin-energy-readings-table">
+      <thead><tr>
+        <SortHeader column="time" label={t.time} sort={sort}
+          onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }}
+          controlPrefix="energy-readings" />
+        <SortHeader column="watts" label={t.watts} sort={sort}
+          onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }}
+          controlPrefix="energy-readings" />
+        <SortHeader column="temperature" label={t.temperature} sort={sort}
+          onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }}
+          controlPrefix="energy-readings" />
+      </tr></thead>
+      <tbody>{pageRows.map(r => <tr key={r.at}>
+        <th scope="row">{utc(r.at)}</th><td>{sensor(r.watts)}</td><td>{sensor(r.celsius)}</td>
+      </tr>)}</tbody>
+    </table>}
+  </>;
+}
+
+function EnergyDailySection({
+  perDay,
+  pageSize = ENERGY_PAGE_SIZE,
+}: {
+  perDay: EnergyReadings["perDay"];
+  pageSize?: number;
+}) {
+  const [filter, setFilter] = useState("");
+  const [sort, setSort] = useState<SortState<EnergyDailySortColumn>>();
+  const [page, setPage] = useState(1);
+
+  const needle = filter.trim().toLowerCase();
+  const filtered = needle === ""
+    ? perDay
+    : perDay.filter(entry =>
+      utc(entry.day).slice(0, 10).toLowerCase().includes(needle)
+      || sensor(entry.wh).toLowerCase().includes(needle),
+    );
+
+  const comparators: Record<
+    EnergyDailySortColumn,
+    (a: EnergyReadings["perDay"][number], b: EnergyReadings["perDay"][number], dir: SortDirection) => number
+  > = {
+    day: (a, b, dir) => compareText(utc(a.day).slice(0, 10), utc(b.day).slice(0, 10), dir),
+    wh: (a, b, dir) => compareNullableNumber(a.wh, b.wh, dir),
+  };
+
+  const sorted = sortRows(filtered, sort, comparators);
+  const { pageRows, currentPage, totalPages, startIndex, endIndex } = paginateRows(sorted, page, pageSize);
+  const isFiltered = needle !== "";
+
+  return <>
+    <p>{t.estimate}</p>
+    <TableToolbar
+      controlPrefix="energy-daily"
+      ariaLabel={t.dailyToolbar}
+      filterLabel={t.filterDaily}
+      filterPlaceholder={t.filterDailyPlaceholder}
+      search={filter}
+      onSearch={value => { setFilter(value); setPage(1); }}
+      isFiltered={isFiltered}
+      onClearFilters={() => { setFilter(""); setPage(1); }}
+      clearFiltersLabel={t.clearFilters}
+      countText={t.showingDays(startIndex, endIndex, filtered.length, perDay.length)}
+      currentPage={currentPage}
+      totalPages={totalPages}
+      onPage={setPage}
+    />
+    {filtered.length === 0 ? <div role="status">
+      <p>{t.noMatchingDays}</p>
+      <button type="button" data-admin-control="energy-daily.empty-clear-filters"
+        onClick={() => { setFilter(""); setPage(1); }}>{t.clearFilters}</button>
+    </div> : <table className="admin-energy-daily-table">
+      <thead><tr>
+        <SortHeader column="day" label={t.day_col} sort={sort}
+          onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }}
+          controlPrefix="energy-daily" />
+        <SortHeader column="wh" label={t.perDay} sort={sort}
+          onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }}
+          controlPrefix="energy-daily" />
+      </tr></thead>
+      <tbody>{pageRows.map(r => <tr key={r.day}>
+        <th scope="row">{utc(r.day).slice(0, 10)}</th><td>{sensor(r.wh)}</td>
+      </tr>)}</tbody>
+    </table>}
+  </>;
+}
+
+export function EnergyTables({ view, pageSize = ENERGY_PAGE_SIZE }: { view: EnergyReadings; pageSize?: number }) {
   return <div>
     <dl>
       <dt>{t.nowWatts}</dt><dd>{sensor(view.current?.watts ?? null)}</dd>
@@ -16,11 +171,8 @@ export function EnergyTables({ view }: { view: EnergyReadings }) {
       {view.current && <><dt>{t.sampledAt}</dt><dd>{utc(view.current.at)}</dd></>}
     </dl>
     {!view.readings.length && !view.perDay.length && <p>{t.none}</p>}
-    {!!view.readings.length && <table><thead><tr><th>{t.time}</th><th>{t.watts}</th><th>{t.temperature}</th></tr></thead>
-      <tbody>{view.readings.map(r => <tr key={r.at}><th scope="row">{utc(r.at)}</th><td>{sensor(r.watts)}</td><td>{sensor(r.celsius)}</td></tr>)}</tbody></table>}
-    {!!view.perDay.length && <><p>{t.estimate}</p>
-      <table><thead><tr><th>{t.day_col}</th><th>{t.perDay}</th></tr></thead>
-        <tbody>{view.perDay.map(r => <tr key={r.day}><th scope="row">{utc(r.day).slice(0, 10)}</th><td>{sensor(r.wh)}</td></tr>)}</tbody></table></>}
+    {!!view.readings.length && <EnergyReadingsSection readings={view.readings} pageSize={pageSize} />}
+    {!!view.perDay.length && <EnergyDailySection perDay={view.perDay} pageSize={pageSize} />}
   </div>;
 }
 
