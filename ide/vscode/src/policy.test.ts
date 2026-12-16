@@ -152,15 +152,35 @@ describe("the extension's policy", () => {
       fs.mkdirSync(askRoot, { recursive: true });
       const start = { id: 1, method: "thread/start", params: { cwd: "/work/repo", windowTools: ["automation_update"] } };
       const offered = (): boolean => {
-        const prompts = new EditorPrompts({ prompt: null, airgapped: false, askRoot, automationsEnabled: () => automationsEnabledByRequirements(path.dirname(askRoot), "win32", { ProgramData: programData }) });
+        const prompts = new EditorPrompts({ prompt: null, airgapped: false, askRoot, automationsEnabled: () => automationsEnabledByRequirements(path.dirname(askRoot), "win32", programData) });
         const params = sent(new PolicyFilter().fromPanel(start, prompts)).params as Record<string, unknown>;
         return JSON.stringify(params.dynamicTools ?? []).includes("automation_update");
       };
-      expect(requirementsFiles("", "win32", { ProgramData: "D:\\PD" }).at(-1)).toMatch(/PD.OpenAI.Codex.requirements\.toml$/);
+      expect(requirementsFiles("", "win32", "D:\\PD").at(-1)).toMatch(/PD.OpenAI.Codex.requirements\.toml$/);
       expect(offered()).toBe(true);
       fs.writeFileSync(path.join(programData, "OpenAI", "Codex", "requirements.toml"), "[features]\nin_app_local_automation = false\n");
       expect(offered()).toBe(false);
     } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores the process environment's ProgramData for the machine file, and an empty Ask root names no current-folder file", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-env-"));
+    const before = process.env.ProgramData;
+    const cwd = process.cwd();
+    try {
+      process.env.ProgramData = home;
+      expect(requirementsFiles("", "win32").every((file) => !file.startsWith(home))).toBe(true);
+      // An empty Ask root (no Ragon home known) must not read ./requirements.toml from the working folder.
+      process.chdir(home);
+      fs.writeFileSync(path.join(home, "requirements.toml"), "[features]\nin_app_local_automation = false\n");
+      const prompts = new EditorPrompts({ prompt: null, airgapped: false, askRoot: "" });
+      expect(prompts.automationsEnabled()).toBe(true);
+    } finally {
+      process.chdir(cwd);
+      if (before === undefined) delete process.env.ProgramData;
+      else process.env.ProgramData = before;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
