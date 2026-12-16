@@ -313,7 +313,7 @@ pub(super) async fn command(
                 | "platform"
         ) {
             StatusCode::FORBIDDEN
-        } else if matches!(code, "busy" | "conflict") {
+        } else if matches!(code, "busy" | "conflict" | "intent_changed") {
             StatusCode::CONFLICT
         } else {
             StatusCode::BAD_REQUEST
