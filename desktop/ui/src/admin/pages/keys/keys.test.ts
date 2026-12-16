@@ -1,9 +1,9 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { submit } from "../../ActionForm";
+import { attemptNamedCopy, Once, selectElementContents, submit } from "../../ActionForm";
 import { mockPrimary, needsStepUp, type Session } from "../../transport";
-import { KeysPage } from "./KeysPage";
+import { KeysInventoryTable, KeysPage } from "./KeysPage";
 import {
   buildAdminKeyRevokeRequest,
   buildRegularKeyRevokeRequest,
@@ -248,5 +248,108 @@ describe("A53 Keys and certificates model and page", () => {
     expect(html).toContain("Renew certificate");
     expect(html).toContain("Revoke certificate");
     expect(html).toContain("docs/admin/keys.md#cert-list");
+  });
+
+  it("F16 + F14: renders aligned key columns, shared table toolbar, row menu, paging, and keeps primary-scope note", async () => {
+    const transport = mockPrimary();
+    const loaded = await loadKeysInventory(transport, transport.nodes[1], true);
+    const html = render(
+      h(KeysPage, {
+        node: transport.nodes[1],
+        session: adminSession,
+        transport,
+        openJob: () => {},
+        nowMs: Date.parse("2026-12-06T12:00:00Z"),
+        initialSnapshot: loaded,
+      }),
+    );
+
+    // Keeps authoritative primary scope note even when Member is selected.
+    expect(html).toContain("API keys live in the authoritative primary accounts store (Primary) and apply across the fleet.");
+    expect(html).toContain('class="admin-keys-table"');
+    expect(html).toContain('data-admin-control="keys.filter"');
+    for (const col of ["name", "owner", "scope", "lastUse", "status"]) {
+      expect(html).toContain(`data-admin-control="keys.sort.${col}"`);
+    }
+    for (const heading of ["Name", "Owner", "Scope", "Last use", "Expiry / status", "Actions"]) {
+      expect(html).toContain(heading);
+    }
+    expect(html).toContain('class="admin-row-menu"');
+    expect(html).toContain("User API");
+    expect(html).toContain("Admin API");
+    expect(html).not.toContain('type="checkbox"');
+
+    // Long key inventories page at 25 rows with scoped filtering and sorting (F14).
+    const thirtyRegular = Array.from({ length: 30 }, (_, i) => ({
+      selector: `${String(i).padStart(32, "0")}:${"f".repeat(32)}`,
+      accountId: UID_ANA,
+      username: i % 2 === 0 ? "ana" : "bo",
+      keyId: `k-${i}`,
+      name: `key-${String(i).padStart(2, "0")}`,
+      created: 1_764_800_000 + i,
+      lastUse: i % 3 === 0 ? null : 1_764_803_600 + i * 60,
+      revokedAt: null,
+      status: "active" as const,
+      revocable: true,
+    }));
+    const pagedHtml = render(
+      h(KeysInventoryTable, {
+        snapshot: { ...loaded, regularKeys: thirtyRegular, adminKeys: [] },
+        primaryDisplayName: "Primary",
+        evalNow: Date.parse("2026-12-06T12:00:00Z"),
+        canRevokeRegular: true,
+        canRevokeAdmin: true,
+        busy: false,
+        onRevokeRegular: () => {},
+        onRevokeAdmin: () => {},
+      }),
+    );
+    expect(pagedHtml).toContain("Showing 1–25 of 30 API keys");
+    expect(pagedHtml).toContain("Page 1 of 2");
+  });
+
+  it("F16: one-time key reveal dialog renders named Copy button, announces success, and selects value on failure", async () => {
+    const idleHtml = render(h(Once, { values: { "API key": "sample-once-key" }, close: () => {} }));
+    expect(idleHtml).toContain(">Copy API key</button>");
+    expect(idleHtml).not.toContain('role="status"');
+    expect(idleHtml).not.toContain('role="alert"');
+
+    const copiedHtml = render(
+      h(Once, {
+        values: { "API key": "sample-once-key" },
+        initialCopyStates: { "API key": "copied" },
+        close: () => {},
+      }),
+    );
+    expect(copiedHtml).toContain(">Copied API key</button>");
+    expect(copiedHtml).toContain('<p role="status">API key copied to clipboard.</p>');
+
+    const failedHtml = render(
+      h(Once, {
+        values: { "API key": "sample-once-key" },
+        initialCopyStates: { "API key": "failed" },
+        close: () => {},
+      }),
+    );
+    expect(failedHtml).toContain('<p role="alert">Could not copy API key automatically. The value is selected below for manual copy.</p>');
+    expect(failedHtml).toContain('data-admin-control="once.manual.API key"');
+    expect(failedHtml).toContain('readOnly=""');
+    expect(failedHtml).toContain('value="sample-once-key"');
+
+    let focused = 0;
+    let selected = 0;
+    const target = {
+      focus() { focused += 1; },
+      select() { selected += 1; },
+    };
+    expect(await attemptNamedCopy("sample-once-key", async () => true, target)).toBe("copied");
+    expect(selected).toBe(0);
+    expect(await attemptNamedCopy("sample-once-key", async () => false, target)).toBe("failed");
+    expect(focused).toBe(1);
+    expect(selected).toBe(1);
+    expect(await attemptNamedCopy("sample-once-key", async () => { throw new Error("clipboard denied"); }, target)).toBe("failed");
+    expect(focused).toBe(2);
+    expect(selected).toBe(2);
+    expect(selectElementContents(target)).toBe(true);
   });
 });
