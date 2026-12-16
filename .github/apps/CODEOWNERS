@@ -192,10 +192,12 @@
 /ragon-web-rs/                                   @dreamference/web
 /ragon-rs/search-service/                        @dreamference/web
 /ragon-rs/search-service/src/engines/general/    @dreamference/web
+/ragon-rs/search-service/src/engines/general/refusal_replay.rs @dreamference/web
 /ragon-rs/search-service/tests/fixtures/wikipedia/ @dreamference/web
 /ragon-rs/search-service/tests/fixtures/wikidata/ @dreamference/web
 /ragon-rs/search-service/tests/fixtures/mwmbl/    @dreamference/web
 /ragon-rs/search-service/tests/fixtures/duckduckgo-web/ @dreamference/web
+/ragon-rs/search-service/tests/fixtures/startpage/README.md @dreamference/web
 /ragon-rs/search-service/tests/fixtures/brave/    @dreamference/web
 /ragon-rs/search-service/tests/fixtures/yep/      @dreamference/web
 /ragon-rs/search-service/tests/fixtures/google-cse/ @dreamference/web
