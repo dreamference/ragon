@@ -759,9 +759,12 @@ for (const host of ["web", "electron"]) {
       await purgeSection.getByRole("button", { name: "Delete kept-person permanently" }).click();
       assert.equal(await password.inputValue(), "");
       await password.fill("not-the-account-password");
+      // While the dialog is open the typed value lives only in the field's live value, never in the page's markup.
+      assert.equal((await page.content()).includes("not-the-account-password"), false, "typed password in the open dialog's markup");
       await dialog.getByRole("button", { name: "Delete kept-person permanently" }).click();
       await dialog.getByRole("alert").getByText("Nothing was changed: the password was not accepted. Check it and try again.").waitFor();
       assert.equal(await password.inputValue(), "");
+      assert.equal((await page.content()).includes("not-the-account-password"), false, "refused password in the reopened dialog's markup");
       assert.equal(changes(), unchanged);
       // A lockout is not reported as a wrong password, and still runs nothing.
       await password.fill("sample-locked-proof");

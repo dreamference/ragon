@@ -106,8 +106,9 @@ async function webDownloadBundle(node: string, jobId: string): Promise<Downloade
 
 function successful({ status, body }: Answer): ObjectValue {
   if (status < 200 || status >= 300) {
-    const refused = body !== null && typeof body === "object" && (body as ObjectValue).needsPassword === true;
-    throw new AdminAnswerError(en.failed, status, refused);
+    const object = body !== null && typeof body === "object" ? body as ObjectValue : undefined;
+    const reason = typeof object?.refused === "string" ? object.refused : undefined;
+    throw new AdminAnswerError(en.failed, status, object?.needsPassword === true, reason);
   }
   return object(body);
 }

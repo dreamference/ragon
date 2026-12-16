@@ -30,16 +30,23 @@ export class StepUpRefused extends Error {
 }
 
 function refusal(error: unknown, exchange: boolean): Refusal | undefined {
-  const status = error instanceof AdminAnswerError ? error.status : undefined;
-  if (status === 429) return "locked";
-  if (status === 403) return error instanceof AdminAnswerError && error.needsPassword ? "noPassword" : "proof";
+  const answer = error instanceof AdminAnswerError ? error : undefined;
+  if (!exchange) {
+    // A refused run is a refused proof only when the primary says so; a policy or role 403 stays an ordinary failure.
+    if (answer?.refused === "step_up_locked") return "locked";
+    if (answer?.refused === "step_up" || answer?.refused === "node_name") return "proof";
+    return undefined;
+  }
+  // The step-up route refuses only a proof: 403 wrong or no password, 429 locked.
+  if (answer?.status === 429) return "locked";
+  if (answer?.status === 403) return answer.needsPassword ? "noPassword" : "proof";
   // The token exchange failed without a verdict (no answer, 503): the password was never judged.
-  return exchange ? "unavailable" : undefined;
+  return "unavailable";
 }
 
 /**
  * One attempt: with a proof, trade it for a bound token first; the primary may still answer `stepUp required`.
- * Every failed exchange stops before `run`; a 403 or 429 to a run that carried a proof is the primary refusing it.
+ * Every failed exchange stops before `run`; a run that carried a proof is refused for it only when the primary names the proof.
  */
 export async function submit(transport: AdminTransport, request: Request, proof?: string): Promise<Result | StepUpRequired> {
   let token: string | undefined;
@@ -78,7 +85,8 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
     {refused && <p role="alert">{refused === "proof" ? (accounts ? en.stepRefused : en.nameRefused) : en.refusal[refused]}</p>}
     <form onSubmit={event => { event.preventDefault(); if (ready) confirm(proof); }}>
       {danger && <label>{accounts ? (preview ? en.password : en.accountPassword) : en.nameCheck(node.name)}
-        <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
+        {/* Uncontrolled: React writes a controlled field's value into its markup attribute, and a password must never be there. */}
+        <input required type={accounts ? "password" : "text"} autoComplete="off"
           onChange={event => setProof(event.target.value)} /></label>}
       <div className="dialog-buttons">
         <button type="button" onClick={close}>{en.cancel}</button>
