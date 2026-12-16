@@ -48,6 +48,7 @@ The rules are those of the specification's "Node-to-node transport and SSH fallb
 | --- | --- |
 | The target's API lists the operation | Uses the API with the node key. |
 | The target is a known older version (its `info` answer over the pairing), or its API does not list the operation | Uses SSH and says so. |
+| The target answers 502, 503 or 504 before anything is dispatched | Uses SSH and says so. |
 | The endpoint is unreachable before dispatch (refused or timed out; a node enabled with `--no-web`, or whose web UI only listens on itself) | Uses SSH and says so. |
 | A 404 with no trusted version that explains it | Does **not** take it for a missing API: a refusal can be concealed as 404. Reports it. |
 | Certificate or pin does not match | Stops. No SSH. |
@@ -60,7 +61,7 @@ SSH stays on the receiving side: an older sender keeps working against a new nod
 
 ## What the sender has today
 
-`dreamference/node/node_api_route.py` settles the transport by the table above. It reads the node key from `<pairing record>.api.json` (owner-only; `node`, `url`, `ca`, `key`), asks the target's `capabilities` list what it offers, and answers `api`, `ssh` or `stop`. It is not wired into any command yet: no node mints a node key and the web server does not verify one, so every command still goes over SSH.
+`dreamference/node/node_api_route.py` settles the transport by the table above. It reads the node key from `<pairing record>.api.json` (owner-only; `node`, `url`, `ca`, `key`), asks the target's `capabilities` list what it offers, and answers `api`, `ssh` or `stop`. It is not wired into any command yet: nothing on `next/0.9.11` or an `rel11/api-*` branch mints or verifies the specification's node-to-node Admin key, and the delegated actor it must carry has no wire form yet, so the file and bearer header here are provisional, so every command still goes over SSH.
 
 The server side still needs:
 
