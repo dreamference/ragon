@@ -2335,3 +2335,16 @@ async fn rest_every_catalogue_operation_hides_an_absent_actor_and_requires_its_e
     }
     assert_eq!(runs(&env), 0);
 }
+
+#[tokio::test]
+async fn rest_account_review_refuses_an_unknown_selected_node_before_resolving_the_primary() {
+    let env = env("rest-review-node", true, &[]).await;
+    let request = Spec::post("v1/assistant/reviews", json!({
+        "node":uuid(795), "action":"node.user.invite", "inputs":{"role":"user","expires":"1d"},
+        "words":"Invite a member for one day."
+    }));
+    let (status, body) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(last_audit(&env)["result"], "refused: unknown review node");
+    assert_eq!(runs(&env), 0);
+}

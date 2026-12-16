@@ -694,19 +694,42 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
                 let Ok(mut fields) = wire_json::object(&bytes) else {
                     return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "body");
                 };
-                if op.id == "unlock" {
-                    if fields.len() != 1 || !fields.get("password").is_some_and(Value::is_string) {
-                        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "unlock fields");
+                let bytes = if op.id == "askReview" {
+                    // The review handler checks catalogue inputs with placeholders for private
+                    // fields that only the trusted page can supply after the review.
+                    if fields.len() != 4 || !["action", "node", "words"].iter().all(|k| fields.get(*k).is_some_and(Value::is_string))
+                        || !fields.get("inputs").is_some_and(Value::is_object) {
+                        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "review fields");
                     }
+                    if fields["action"].as_str().is_some_and(is_accounts_action) {
+                        // Bind the card to the canonical resource used for account commands.
+                        let fleet = server.admin.parts().fleet;
+                        let selected = fields["node"].as_str();
+                        if !fleet.nodes().iter().any(|known| Some(known.id.as_str()) == selected) {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "unknown review node");
+                        }
+                        let Some(primary) = authoritative_primary(fleet.as_ref()) else {
+                            return refuse(StatusCode::SERVICE_UNAVAILABLE, text::BAD_REQUEST, "primary unavailable");
+                        };
+                        fields.insert("node".into(), json!(primary));
+                        axum::body::Bytes::from(serde_json::to_vec(&fields).expect("JSON object"))
+                    } else { bytes }
                 } else {
-                    if fields.contains_key("type") {
-                        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "fields");
+                    if op.id == "unlock" {
+                        if fields.len() != 1 || !fields.get("password").is_some_and(Value::is_string) {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "unlock fields");
+                        }
+                    } else {
+                        if fields.contains_key("type") {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "fields");
+                        }
+                        fields.insert("type".into(), json!(format!("admin/{}", op.id)));
+                        if server.policy.admin_actions.vet_message(&Value::Object(fields), &AdminLists::new()).is_err() {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "fields");
+                        }
                     }
-                    fields.insert("type".into(), json!(format!("admin/{}", op.id)));
-                    if server.policy.admin_actions.vet_message(&Value::Object(fields), &AdminLists::new()).is_err() {
-                        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "fields");
-                    }
-                }
+                    bytes
+                };
                 (op.id.clone(), axum::body::Body::from(bytes))
             }
             _ => return not_found(),
