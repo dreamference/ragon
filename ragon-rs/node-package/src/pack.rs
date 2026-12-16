@@ -87,6 +87,8 @@ pub fn pack(inputs: &Inputs, out: &Path) -> Result<Manifest, String> {
         m.sidecars = sidecars;
         m
     };
+    // A release payload: at least one sidecar, and the node policy (checked again by `open`).
+    manifest.complete()?;
     let write = || -> Result<(), String> {
         let file = std::fs::File::create(out).map_err(|e| format!("could not create {}: {e}", out.display()))?;
         let mut zip = zip::ZipWriter::new(std::io::BufWriter::with_capacity(1 << 20, file));
@@ -164,6 +166,24 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("a.zip")).unwrap(), std::fs::read(dir.join("b.zip")).unwrap());
         let staged = crate::archive::stage(&dir.join("a.zip"), &dir.join("tree"), &dir.join("store")).unwrap();
         assert_eq!(staged.incoming, vec!["whisper/ggml-small.bin".to_string()]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_empty_or_policy_less_payload_is_not_packed() {
+        // Review rv4: the packer took whatever folder it was given.
+        let dir = tmp();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let out = dir.join("a.zip");
+        let err = pack(&Inputs::new("0.9.11", "windows-x86_64", &bin), &out).unwrap_err();
+        assert!(err.contains("describes no sidecar"), "{err}");
+        assert!(!out.exists());
+        inputs(&dir);
+        std::fs::remove_file(bin.join("sidecars/policy.json")).unwrap();
+        let err = pack(&Inputs::new("0.9.11", "windows-x86_64", &bin), &out).unwrap_err();
+        assert!(err.contains("lacks bin/sidecars/policy.json"), "{err}");
+        assert!(!out.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
