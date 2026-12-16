@@ -24,6 +24,7 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../AdminShell.tsx", "value={node.id}"],
   ["../ActionForm.tsx", "value={proof}"],
   ["../ActionForm.tsx", "value={typed}"],
+  ["../pages/nodes/move/MovePage.tsx", 'name="password"'],
 ];
 
 describe("the Ask reference's page side", () => {
