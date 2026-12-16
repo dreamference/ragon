@@ -6,6 +6,7 @@ include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 pub const BRIDGE_JS: &str = include_str!("../static/bridge.js");
 pub const PAIR_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/pair.css"));
 pub const PAIR_JS: &str = include_str!("../static/pair.js");
+pub const DEVICES_JS: &str = include_str!("../static/devices.js");
 pub const LOCKED_HTML: &str = include_str!("../static/locked.html");
 pub const ACCOUNT_HTML: &str = include_str!("../static/account.html");
 pub const ACCOUNT_JS: &str = include_str!("../static/account.js");
