@@ -152,6 +152,7 @@ LOCAL_HEADER: Final[bytes] = b"x-ragon-local"
 RELAY_HEADER: Final[bytes] = b"x-ragon-peer"
 # Set by the gate for a caller off this node (it drops any copy a client sends).
 SOURCE_HEADER: Final[bytes] = b"x-ragon-source"
+UNKNOWN_SOURCE: Final[str] = "unknown"
 HEAD_LINE_BREAK: Final[re.Pattern[bytes]] = re.compile(rb"\r\n|\r|\n")
 # A header line: a token, a colon at once, a value. No fold, no junk.
 HEADER_LINE: Final[re.Pattern[bytes]] = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:")
@@ -1981,31 +1982,45 @@ class ModelGateService:
         return cls.is_loopback(peer) or (bool(peer) and peer == own_address)
 
     @classmethod
+    def head_headers(cls, head: bytes) -> list[tuple[bytes, bytes]]:
+        """The head's header lines as the accounts service reads them: (lower-case name, line).
+
+        The service breaks lines at a bare CR or LF too and stops at a line that is no header,
+        so every reader and writer of the gate's marks splits the same way.
+        """
+        lines = HEAD_LINE_BREAK.split(head)[1:]
+        return [
+            (line.partition(b":")[0].lower(), line) for line in lines if HEADER_LINE.match(line)
+        ]
+
+    @classmethod
+    def relayed_names(cls, head: bytes) -> list[str]:
+        """The browsers a relay on the node names (`X-Ragon-Peer`)."""
+        lines = (line.partition(b":") for line in HEAD_LINE_BREAK.split(head)[1:])
+        return [
+            value.strip().decode("latin-1")
+            for name, _, value in lines
+            if name.strip().lower() == RELAY_HEADER
+        ]
+
+    @classmethod
     def relayed_local(cls, head: bytes) -> bool:
         """False when a relay on the node names a browser that is not on it (`X-Ragon-Peer`).
 
         `ragon web` passes a phone's account requests on from loopback; without this the phone would
         count as a caller on the node. A request with no such header is a direct caller.
         """
-        named = [
-            value.strip().decode("latin-1")
-            for name, _, value in (line.partition(b":") for line in head.split(b"\r\n")[1:])
-            if name.strip().lower() == RELAY_HEADER
-        ]
-        return all(cls.is_loopback(address) for address in named)
+        return all(cls.is_loopback(address) for address in cls.relayed_names(head))
 
     @classmethod
     def source_of(cls, head: bytes, on_machine: bool, peer: str) -> str:
         """The address to count a request against: a relay on the node names its browser.
 
-        A relay that names no address, or text that is not one, stays that text (`unknown`).
+        No address, or text that cannot go in a header, is `unknown`.
         """
         if on_machine:
-            for line in head.split(b"\r\n")[1:]:
-                name, _, value = line.partition(b":")
-                if name.strip().lower() == RELAY_HEADER:
-                    peer = value.strip().decode("latin-1")
-        return peer if peer.isascii() else "unknown"
+            peer = (cls.relayed_names(head) or [peer])[-1]
+        return peer if peer and peer.isascii() else UNKNOWN_SOURCE
 
     @classmethod
     def mark_local(
@@ -2013,27 +2028,22 @@ class ModelGateService:
     ) -> bytes:
         """Replaces the gate's own headers: any copy the client sent goes.
 
-        `X-Ragon-Local` for a loopback peer, else `X-Ragon-Source` with the caller's address.
-        The accounts service breaks lines at a bare CR or LF too and stops at a line that is no
-        header, so the head is split the same way, only header lines are kept and the gate's
-        come first: a client can neither smuggle a mark nor hide the gate's.
+        `X-Ragon-Local` for a loopback peer, else always `X-Ragon-Source`. The relay's header
+        goes too: the gate has read it. The gate's marks come first, and only header lines are
+        kept: a client can neither smuggle a mark nor hide the gate's.
         """
-        lines = HEAD_LINE_BREAK.split(head)
-        kept = [
-            line
-            for line in lines[1:]
-            if HEADER_LINE.match(line)
-            and line.partition(b":")[0].lower()
-            not in (LOCAL_HEADER, SOURCE_HEADER, b"x-ragon-site-peer")
-        ]
+        dropped = (LOCAL_HEADER, SOURCE_HEADER, RELAY_HEADER, b"x-ragon-site-peer")
+        kept = [line for name, line in cls.head_headers(head) if name not in dropped]
         stamps = []
         if site_peer:
             stamps.append(b"X-Ragon-Site-Peer: " + site_peer.encode("ascii"))
         if local:
             stamps.append(b"X-Ragon-Local: 1")
-        elif source:
-            stamps.append(b"X-Ragon-Source: " + source.encode("ascii", "replace"))
-        return b"\r\n".join([lines[0], *stamps, *kept, b"", b""])
+        else:
+            named = (source or UNKNOWN_SOURCE).encode("ascii", "replace")
+            stamps.append(b"X-Ragon-Source: " + named)
+        request_line = HEAD_LINE_BREAK.split(head)[0]
+        return b"\r\n".join([request_line, *stamps, *kept, b"", b""])
 
     async def forward_account(
         self,
