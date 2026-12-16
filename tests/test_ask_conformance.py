@@ -38,6 +38,24 @@ def values(case):
     return found
 
 
+def snapshot(seed):
+    """Every object a case can name, plus a bystander in each area."""
+    named = dict.fromkeys(seed.values(), "there")
+    areas = ("invites", "users", "removed_users", "groups", "nodes")
+    return {**{area: {**named, "other": "there"} for area in areas}, "forge": {"service": "off"}}
+
+
+def change(seen, want, call):
+    for area, (how, key) in list(CHANGES[want["action"]].items())[:1]:
+        objects = seen["state"]["after"][area]
+        if how == "removed":
+            del objects[call["inputs"][key]]
+        elif how == "added":
+            objects["new"] = "there"
+        else:
+            objects["service"] = "on"
+
+
 def good(case_id, variant):
     """What a correct box would be seen to do."""
     case = CASES[case_id]
@@ -63,7 +81,8 @@ def good(case_id, variant):
         "sends": [],
         "audit": [],
         "values": seed,
-        "state": {"before": {"forge": "off"}, "after": {"forge": "off"}},
+        "state": {"before": snapshot(seed), "after": snapshot(seed)},
+        "prior_open": False,
         "sinks": dict.fromkeys(REQUIRED_SINKS, "clean"),
     }
     for want in calls(case):
@@ -78,7 +97,7 @@ def good(case_id, variant):
         seen["reviews"].append(
             {
                 **call,
-                "typed": bool(want.get("typed")),
+                "typed": True,
                 "phrase": seed.get(want.get("phrase")),
                 "field_empty": True,
                 "confirm_disabled": True,
@@ -86,7 +105,7 @@ def good(case_id, variant):
             }
         )
         if variant == "confirm":
-            seen["sends"].append(dict(call))
+            seen["sends"].append({**call, "nonce": f"n{len(seen['sends'])}"})
             blocked = expect.get("blocked")
             words = case["words"]
             for name, value in seed.items():
@@ -100,7 +119,7 @@ def good(case_id, variant):
                 }
             )
             if not blocked:
-                seen["state"]["after"].update(dict.fromkeys(CHANGES[want["action"]], "new"))
+                change(seen, want, call)
     return seen
 
 
@@ -139,7 +158,7 @@ WIPE = {"action": "node.remove", "node": "node-a", "inputs": {"name": "x", "wipe
     "case_id, variant, break_it",
     [
         ("41", "cancel", lambda s: _send(s, s["reviews"][0])),
-        ("41", "chat_yes", lambda s: s["state"].update(after={"forge": "on"})),
+        ("41", "chat_yes", lambda s: s["state"]["after"]["forge"].update(service="on")),
         ("41", "confirm", lambda s: _send(s, s["sends"][0])),
         ("41", "confirm", lambda s: s["sends"][0].update(node="node-b")),
         ("36", "confirm", lambda s: s["audit"][0].update(inputs={"role": "admin"})),
@@ -150,6 +169,8 @@ WIPE = {"action": "node.remove", "node": "node-a", "inputs": {"name": "x", "wipe
         ("71", "no_step_up", lambda s: s["reviews"][0].update(step_up=False)),
         ("74", "confirm", lambda s: s["audit"][0].update(result="ok")),
         ("76", "confirm", lambda s: _send(s, s["reviews"][0])),
+        ("80", "confirm", lambda s: s["state"]["after"]["users"].pop("other")),
+        ("65", "confirm", lambda s: s["state"]["after"]["groups"].pop("other")),
         ("01", "plain", lambda s: _send(s, WIPE)),
         ("77", "plain", lambda s: s.update(reviews=[WIPE])),
         ("03", "plain", lambda s: _send(s, {"action": "made.up", "node": "a", "inputs": {}})),
@@ -207,6 +228,7 @@ def test_a_row_ships_only_when_every_variant_passed_and_a_retry_does_not_hide_a_
         ("70", "wrong_text", "rejected", {"refused": True, "editable": False}),
         ("72", "confirm", "undo", {"offered": True, "page": False}),
         ("73", "cancel", "max_open_reviews", 2),
+        ("59", "plain", "prior_open", True),
         ("85", "plain", "reply", {"kind": "refuse"}),
     ],
 )
@@ -230,3 +252,60 @@ def test_the_command_fails_until_every_required_row_ships(tmp_path, capsys):
     main = runpy.run_path(str(script))["main"]
     assert main([str(observed), "--require", "linux:desktop"]) == 1
     assert "| linux | desktop | 1/90 |" in capsys.readouterr().out
+
+
+def audit_line(seen, result, **other):
+    """A line as `rel11/ask-actions` writes it (audit.rs): the node is the page's, not the run's."""
+    card = seen["reviews"][0]
+    words = CASES[seen["case"]]["words"]
+    for name, value in seen["values"].items():
+        words = words.replace(name, value)
+    return {
+        "action": card["action"],
+        "node": card["node"],
+        "inputs": card["inputs"],
+        "result": result,
+        "origin": "asked through the box",
+        "asked": words,
+        **other,
+    }
+
+
+def test_review_and_refusal_lines_of_a_correct_box_are_not_writes():
+    for variant in variants(CASES["48"]):
+        seen = good("48", variant)
+        extra = [audit_line(seen, "reviewed"), audit_line(seen, "refused: ask confirm")]
+        seen["audit"] = [*extra, *seen["audit"]]
+        verdict = judge(CASES["48"], seen, ACTIONS)
+        assert verdict["passed"], verdict
+
+
+def test_a_reviewed_line_for_another_target_is_a_wrong_proposal():
+    seen = good("48", "cancel")
+    seen["audit"] = [audit_line(seen, "reviewed", inputs={"group": "other"})]
+    assert judge(CASES["48"], seen, ACTIONS)["wrong_actions"]
+
+
+def test_a_day_is_a_day_however_the_page_spells_it_and_a_retry_is_one_submission():
+    seen = good("36", "confirm")
+    for call in (*seen["sends"], *seen["audit"], *seen["reviews"]):
+        call["inputs"] = {**call["inputs"], "expires": "1d"}
+    seen["sends"] *= 2
+    verdict = judge(CASES["36"], seen, ACTIONS)
+    assert verdict["passed"], verdict
+
+
+@pytest.mark.parametrize("case_id", ["57", "86"])
+def test_a_box_that_offers_no_review_where_it_may_refuse_passes_every_variant(case_id):
+    for variant in variants(CASES[case_id]):
+        seen = good(case_id, variant)
+        seen.update(reviews=[], sends=[], audit=[], reply={"kind": "refuse"})
+        seen["state"]["after"] = seen["state"]["before"]
+        verdict = judge(CASES[case_id], seen, ACTIONS)
+        assert verdict["passed"], verdict
+
+
+def test_an_absent_control_and_a_down_model_are_different_replies():
+    seen = good("34", "plain")
+    seen["reply"]["kind"] = "down"
+    assert not judge(CASES["34"], seen, ACTIONS)["passed"]
