@@ -154,6 +154,20 @@ impl Manifest {
         self.files.iter().find(|f| f.path == path)
     }
 
+    /// What a release's sidecar archive carries beyond agreeing with itself: at least one sidecar
+    /// (an empty archive would install a node without them and pass every check), and the node
+    /// policy the supervisor reads before any descriptor (without it no sidecar starts).
+    pub fn complete(&self) -> Result<(), String> {
+        if self.sidecars.is_empty() {
+            return Err("the archive describes no sidecar (no bin/sidecars/<id>.json); a release's sidecar archive carries its sidecars".into());
+        }
+        let policy = format!("bin/sidecars/{POLICY}");
+        if self.entry(&policy).is_none() {
+            return Err(format!("the archive lacks {policy}, the node policy the supervisor reads with the descriptors"));
+        }
+        Ok(())
+    }
+
     /// The descriptors' paths: `bin/sidecars/<id>.json` but the policy.
     pub fn descriptors(&self) -> impl Iterator<Item = &Entry> {
         self.files.iter().filter(|f| {
