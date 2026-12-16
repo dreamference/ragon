@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::Write as _;
+use std::net::ToSocketAddrs as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -511,8 +512,21 @@ impl Real {
             .or_else(|| ragon_node_locator::remembered().filter(|node| node.node == record.node).map(|node| node.address).filter(|address| !address.is_empty()))
             .or_else(|| record.address.clone())
             .or_else(|| record.overlay_name.clone())
-            .or_else(|| Some(record.name.clone()))
+            .or_else(|| {
+                let resolves = |host: &str| (host, 22).to_socket_addrs().is_ok();
+                Some(last_resort_host(&record.name, cfg!(windows), resolves))
+            })
     }
+}
+
+/// The node's own name as the last address to try. Windows resolves a bare host name on the LAN
+/// (LLMNR); macOS and Linux often resolve only `<name>.local`, so a node whose advertisement the
+/// browse did not see is still reached there.
+fn last_resort_host(name: &str, windows: bool, resolves: impl Fn(&str) -> bool) -> String {
+    if windows || name.contains('.') || name.is_empty() || resolves(name) {
+        return name.to_string();
+    }
+    format!("{name}.local")
 }
 
 impl Default for Real {

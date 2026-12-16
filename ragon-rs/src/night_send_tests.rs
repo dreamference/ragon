@@ -533,3 +533,12 @@ fn a_node_that_never_answers_is_given_up_on() {
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(10));
 }
+
+#[test]
+fn the_last_resort_is_the_name_then_its_local_form() {
+    assert_eq!(last_resort_host("amd-box", false, |_| false), "amd-box.local");
+    assert_eq!(last_resort_host("amd-box", false, |_| true), "amd-box");
+    assert_eq!(last_resort_host("amd-box", true, |_| false), "amd-box");
+    assert_eq!(last_resort_host("amd-box.lan", false, |_| false), "amd-box.lan");
+    assert_eq!(last_resort_host("", false, |_| false), "");
+}
