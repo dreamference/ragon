@@ -1,5 +1,5 @@
 import policyFile from "../../../../ragon-rs/web/policy.json";
-import { POLICY, adminEffective } from "../../../shared/policy";
+import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
@@ -540,6 +540,17 @@ const families: Readonly<Record<string, Area>> = {
 // The dedicated Power page owns the helper and running-job checks for these actions.
 const powerIds = new Set(["node.reboot", "node.shutdown"]);
 
+// IDs with a subordinate target use its stable identifier for typed confirmation.
+// Operations on the selected node use that node's identifier.
+const subjectFields: Record<string, string> = {
+  "node.remove": "name", "node.promote": "name", "node.power-cycle": "name", "node.start": "name", "node.stop": "name",
+  "node.drain": "name", "node.undrain": "name", "node.balancer.add": "name", "node.balancer.remove": "name",
+  "node.cancel": "job", "node.migrate": "secondary", "node.primary": "primaryId", "remote.revoke": "peer",
+  "adapter.remove": "name", "signal.remove": "name", "signal.stop": "name", "signal.trust": "identity",
+  "chat.telegram.remove": "id", "update.roll": "nodes", "update.rollback": "nodes", "update.restart": "which",
+  "services.restart": "service",
+};
+
 function catalogueForms(offered: ObjectValue, presented: Action[]): Action[] {
   const existing = new Set(presented.map(action => action.id));
   const result: Action[] = [];
@@ -547,22 +558,53 @@ function catalogueForms(offered: ObjectValue, presented: Action[]): Action[] {
     if (existing.has(id) || powerIds.has(id) || id.startsWith("node.user.") || id.startsWith("node.group.")) continue;
     const area = families[id.split(".")[0]];
     const spec = POLICY.adminActions.actions[id];
-    if (!area || !spec || spec.risk !== object(offered[id]).risk) continue;
+    const label = catalogueText.actions[id];
+    if (!area || !spec || !label || spec.risk !== object(offered[id]).risk) continue;
     const inputs: Action["inputs"] = {};
     for (const [name, kind] of Object.entries(spec.inputs)) {
       if (typeof kind === "string" || (Array.isArray(kind) && kind.every(v => typeof v === "string"))) {
-        inputs[name] = { label: catalogueText.field(name), kind };
+        inputs[name] = { label: catalogueText.fields[name], kind };
       }
     }
-    const label = catalogueText.action(id);
+    if (Object.keys(inputs).length !== Object.keys(spec.inputs).length || Object.values(inputs).some(input => !input.label)) continue;
+    const pickLists = Object.values(inputs).flatMap(({ kind }) => {
+      const match = typeof kind === "string" && /^(?:list:)?pick:([^?]+)\??$/.exec(kind);
+      return match ? [match[1]] : [];
+    });
     result.push({
       id, area, inputs, label, risk: spec.risk, cuts: spec.cuts || spec.when?.some(rule => rule.cuts),
       when: values => {
         const { risk } = adminEffective(id, values);
         return risk === "danger" || risk === "risky" ? risk : undefined;
       },
-      effect: node => catalogueText.effect(label, node),
-      command: () => catalogueText.operation(id),
+      catalogueForm: {
+        unavailable: spec.planned ? catalogueText.planned : undefined,
+        target: (node, values) => {
+          const chosen = values[subjectFields[id]];
+          return Array.isArray(chosen) ? chosen.join(", ") : typeof chosen === "string" && chosen ? chosen : node.id;
+        },
+        validate: (values, picks) => {
+          if (spec.oneOf && spec.oneOf.filter(group => group.some(field =>
+            values[field] !== undefined && values[field] !== false)).length !== 1) {
+            return catalogueText.exclusive(spec.oneOf.flat().map(field => inputs[field].label).join(", "));
+          }
+          try {
+            vetAdminInputs(id, values, Object.fromEntries(pickLists.map(list => [list, picks(list)])));
+            return null;
+          } catch { return catalogueText.invalid; }
+        },
+      },
+      effect: (node, values) => {
+        const details = Object.entries(inputs).flatMap(([field, { label: fieldLabel, kind }]) => {
+          const value = values[field];
+          if (value === undefined || typeof kind === "string" && (kind.startsWith("secret") || kind.startsWith("upload:"))) return [];
+          const displayed = typeof value === "boolean" ? (value ? catalogueText.yes : catalogueText.no)
+            : Array.isArray(value) ? value.join(", ") : String(value);
+          return [catalogueText.option(fieldLabel, displayed)];
+        });
+        return [catalogueText.effect(label, node), ...details].join(" ");
+      },
+      command: () => "",
     });
   }
   return result;
