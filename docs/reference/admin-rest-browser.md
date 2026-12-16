@@ -18,8 +18,9 @@ A caller the node does not admit gets a 404, the same as for a path that does no
 
 ## Sending a command
 
-- A read is a `GET` with its inputs in the query. A list input repeats its name.
-- A change carries a JSON object of inputs and an `Idempotency-Key` header holding a new UUID. Send the same key again only to repeat the same request.
+- Use the method the description gives. Some reads are `POST`, such as `main-model:inspect`, `mail:search` and `updates:check`.
+- A `GET` takes its inputs in the query. A list input repeats its name.
+- A `POST` command carries a JSON object of inputs and an `Idempotency-Key` header holding a new UUID, whether it reads or changes. Send the same key again only to repeat the same request.
 - Account and group operations are accepted only with the primary's id as `{nodeId}`.
 - `diag.bundle`, `energy.show`, `backup.destinations`, `services.restart`, `storage.clean`, `storage.usage` and `quiet-hours.set` take a `node` input that must equal `{nodeId}`.
 
@@ -31,13 +32,20 @@ Without a confirmation the node answers 428 `confirmation_required`. Add to the 
 "confirm": {"action": "node.remove", "nodeId": "<nodeId>", "target": "<name of what is destroyed>"}
 ```
 
-`target` is the value of the operation's target input, or the node id when it has none. A wrong value answers 400 `invalid_confirmation`. `DELETE` operations take the target in the `Admin-Confirm-Target` header. Show the person what will be destroyed before you send it.
+`target` is the value of the operation's target input, or the node id when it has none. A wrong value answers 400 `invalid_confirmation`. `DELETE` operations carry no body:
+
+| Operation | `Admin-Confirm-Target` header |
+| --- | --- |
+| `DELETE /access/devices/{id}`, `/account/sessions/{id}`, `/account/keys/{id}`, `/account/bindings/{id}` | the `{id}` in the path |
+| `DELETE /account` | your username |
+| `DELETE /account/sessions` | `sessions` or your username |
+| `DELETE /access/session` (sign out) | none | Show the person what will be destroyed before you send it.
 
 ## Typing the password again
 
 A destructive command from a signed-in session needs both the confirmation and the password. A command that needs the password answers 428 `step_up_required`. Then:
 
-1. Build the inputs as one JSON object: keys sorted, no spaces, non-ASCII characters not escaped, holding the inputs you send, plus `false` for every required boolean input you left out (an optional one stays out).
+1. Build the inputs as one JSON object: keys sorted, no spaces, non-ASCII characters not escaped. Send every boolean input the operation's schema lists, `true` or `false`, and hash exactly what you send: the description does not say which omitted booleans the node fills in with `false`. `confirm` and `confirmPhrase` are not inputs and stay out of the hash.
 2. `POST /session/step-ups` with `{"node": "...", "action": "<operation id>", "inputsHash": "<SHA-256 of that JSON, hex>", "password": "..."}`. The answer is `{"token": "...", "expiresIn": 120}`.
 3. Send the command again with the header `Admin-Step-Up: <token>`. The token is good for that node, operation and inputs only.
 
