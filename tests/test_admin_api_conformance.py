@@ -88,7 +88,7 @@ DESCRIPTION = {
         "/nodes": {"get": {"parameters": [{"$ref": "#/components/parameters/Size"}]}},
         "/nodes/{nodeId}/server": {"get": {}},
         "/nodes/{nodeId}/server:stop": {
-            "post": {"parameters": [{"name": "Idempotency-Key", "in": "header"}]}
+            "post": {"parameters": [{"name": "Idempotency-Key", "in": "header", "required": True}]}
         },
         "/nodes/{nodeId}/operations/{id}": {"get": {}},
     },
@@ -127,6 +127,11 @@ def test_documented_operations_assets_and_pages_pass():
         _request("DELETE", "/api/admin/v1/nodes/n1/server"),
         _request("GET", "/api/admin/v1/nodes/n1/server/anything"),
         _request("GET", "/api/admin/v1/nodes/n1%2F..%2Fx/server"),
+        _request("GET", "/api/admin/v1/nodes/%2e%2e/server"),
+        _request("GET", "/api/admin/v1/nodes/.%2E/server"),
+        _request("GET", "/api/admin/v1/nodes/%252e%252e/server"),
+        _request("GET", "/api/admin/v1/nodes/n1%5Cx/server"),
+        _request("GET", "/api/admin/v1/nodes/n1\\x/server"),
         _request("GET", "/api/admin/v1/nodes", query=["token"]),
         _request("GET", "/api/admin/v1/nodes", crossOrigin=True),
         _request("GET", "/api/admin/v1/nodes", kind="socket"),
@@ -169,3 +174,50 @@ def test_the_recorder_keeps_names_and_never_values():
     assert json.loads(out) == _request(
         "GET", "/api/admin/v1/nodes", query=["pageToken"], idempotencyKey=False, crossOrigin=False
     )
+
+
+def test_a_read_that_a_field_turns_into_a_job_needs_operate():
+    row = _rows()["main-model.inspect"]
+    assert row["scope"] == "read"
+    (deep,) = row["when"]
+    assert (deep["field"], deep["equals"], deep["scope"], deep["confirm"]) == (
+        "deep",
+        True,
+        "operate",
+        False,
+    )
+    assert {c["status"] for c in policy.cases(deep) if c["principal"] == "read"} == {403}
+
+
+def test_only_a_destructive_requirement_carries_a_confirmation():
+    for row in _rows().values():
+        for need in [row, *row.get("when", [])]:
+            if not need["confirm"]:
+                assert {c["confirm"] for c in policy.cases(need)} == {"absent"}, row["action"]
+
+
+def test_an_optional_idempotency_key_is_not_demanded():
+    description = {
+        "paths": {"/x": {"post": {"parameters": [{"name": "Idempotency-Key", "in": "header"}]}}}
+    }
+    assert traces.violations([_request("POST", "/api/admin/v1/x")], description, set(), set()) == []
+
+
+def test_a_percent_encoded_name_still_passes():
+    assert _violations(_request("GET", "/api/admin/v1/nodes/n%401/server")) == []
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_the_recorder_reads_any_header_case_and_names_a_posted_form():
+    script = (
+        f"import {{ entry }} from {json.dumps((HERE / 'recorder.mjs').as_uri())};"
+        "const origin = 'https://node.example';"
+        "console.log(JSON.stringify([entry('1', origin, {url: origin + '/pair', method: 'POST', type: 'document',"
+        " headers: {'Idempotency-Key': 'k'}}),"
+        " entry('1', origin, {url: origin + '/admin', method: 'GET', type: 'document'})]));"
+    )
+    node = str(Path(shutil.which("node")).resolve())
+    command = [node, "--input-type=module", "-e", script]
+    out = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    posted, opened = json.loads(out)
+    assert (posted["kind"], posted["idempotencyKey"], opened["kind"]) == ("form", True, "document")

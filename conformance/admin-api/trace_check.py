@@ -18,6 +18,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 PREFIX = "/api/admin/v1"
 CALLS = ("fetch", "form", "download")
@@ -46,7 +47,10 @@ def operations(description: dict) -> list[dict]:
                     "literal": sum(len(p) for p in parts if not p.startswith("{")),
                     "query": {p["name"] for p in params if p["in"] == "query"},
                     "idempotency": any(
-                        p["in"] == "header" and p["name"] == "Idempotency-Key" for p in params
+                        p["in"] == "header"
+                        and p["name"].lower() == "idempotency-key"
+                        and p.get("required", False)
+                        for p in params
                     ),
                 }
             )
@@ -62,6 +66,17 @@ def _resolve(description: dict, node: dict) -> dict:
     return node
 
 
+def _plain(path: str) -> bool:
+    """Whether no segment hides a separator or a dot segment, percent-encoded or not."""
+    if "?" in path or "#" in path or "\\" in path:
+        return False
+    for segment in path.split("/"):
+        decoded = unquote(segment)
+        if decoded in (".", "..") or any(mark in decoded for mark in ("/", "\\", "%")):
+            return False
+    return True
+
+
 def violations(
     trace: list[dict], description: dict, assets: set[str], documents: set[str]
 ) -> list[str]:
@@ -74,7 +89,7 @@ def violations(
         why = None
         if request.get("crossOrigin"):
             why = "another origin"
-        elif "?" in path or ".." in path or "%2f" in path.lower():
+        elif not _plain(path):
             why = "not a plain path"
         elif kind == "asset":
             why = None if method == "GET" and path in assets else "not a listed asset"

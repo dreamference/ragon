@@ -94,7 +94,7 @@
  {"action": "labs.list", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
  {"action": "labs.set", "cancellable": true, "confirm": false, "risk": "change", "scope": "operate"},
  {"action": "logs", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
- {"action": "main-model.inspect", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
+ {"action": "main-model.inspect", "cancellable": true, "confirm": false, "risk": "read", "scope": "read", "when": [{"confirm": false, "equals": true, "field": "deep", "risk": "read", "scope": "operate"}]},
  {"action": "main-model.set", "cancellable": true, "confirm": false, "risk": "change", "scope": "operate"},
  {"action": "maintenance.off", "cancellable": true, "confirm": false, "risk": "change", "scope": "operate"},
  {"action": "maintenance.on", "cancellable": true, "confirm": false, "risk": "risky", "scope": "operate"},
