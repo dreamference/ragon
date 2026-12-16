@@ -122,7 +122,7 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
         event.preventDefault();
         onOpenLink(link.url!);
       }}>{text.openForge(node)} <span className="admin-help">{text.newTab}</span></a></p>
-      <ForgeAddress url={link.url} />
+      <ForgeAddress key={link.url} url={link.url} />
     </> : <p role="status">{link.refusal === "unauthorized" ? text.linkUnauthorized : text.linkUnavailable}</p>}
 
     <h3>{text.storage}</h3>

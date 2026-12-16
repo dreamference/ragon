@@ -241,4 +241,9 @@ describe("F21 Developer tool families", () => {
     button.props.onClick();
     expect(openJob).toHaveBeenCalledExactlyOnceWith("job-7");
   });
+
+  it("announces a failed check as an alert and shows no job", () => {
+    const html = render(h(RunOutcome, { summary: "Check the marked fields.", openJob: vi.fn(), alert: true }));
+    expect(html).toBe('<p role="alert">Check the marked fields.</p>');
+  });
 });
