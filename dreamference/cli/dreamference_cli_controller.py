@@ -16,6 +16,8 @@ import time
 from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.accounts import AccountsAdmin, AccountsMigrate
+from dreamference.accounts.accounts_key_admin import COMMAND as SIGNING_KEY_COMMAND
+from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
 from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
@@ -2561,6 +2563,7 @@ class DreamferenceCLIController:
         )
         node_subparsers = node_parser.add_subparsers(dest="node_command")
         AccountsAdmin.add_parser(node_subparsers)
+        AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsMigrate.add_parser(node_subparsers)
         node_enable_parser = node_subparsers.add_parser(
             "enable",
@@ -5217,6 +5220,8 @@ class DreamferenceCLIController:
                 sys.exit(AccountsMigrate.run_migrate(args))
             if args.node_command == _ARG_USER:
                 sys.exit(AccountsAdmin.run(args))
+            if args.node_command == SIGNING_KEY_COMMAND:
+                sys.exit(AccountsKeyAdmin.run(args))
 
             if args.node_command == _ARG_ENABLE:
                 enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)

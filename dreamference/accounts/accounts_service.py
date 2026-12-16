@@ -62,6 +62,10 @@ class AccountsService:
             NodeIdentity.read() or "",
             store.primary_name,
         )
+        from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
+
+        signer.keyset.journal = store.audit_sink
+        signer.keyset.members = AccountsKeyAdmin.paired_members
         return AccountsOauth(store, signer, log=cls.log, on_first=lambda: cls.first_account(store))
 
     @classmethod
