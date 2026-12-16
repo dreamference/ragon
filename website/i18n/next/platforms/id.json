@@ -8,7 +8,7 @@
   "platforms.any_heading": "Empat platform node",
   "platforms.any_note": "Memori terpadu 64 GB menjalankan node pemula; 128 GB menjalankan node penuh. Mesin fisik 32 GB ditolak saat mulai disertai pesan jelas dalam GiB (gunakan mode klien). Node AMD dan Apple silicon hanya melayani teks serta kode dan menolak permintaan gambar (input gambar Mac hadir di 0.9.11).",
   "platforms.type0": "NVIDIA DGX Spark (memori terpadu 128 GB, Linux, input teks dan gambar)",
-  "platforms.type1": "Hadir di 0.9.10.1: Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB, macOS 26+)",
+  "platforms.type1": "Hadir di 0.9.10.1: Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB, macOS 27.2+)",
   "platforms.type2": "Hadir di 0.9.10.1: Windows 11 di AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB)",
   "platforms.type3": "Baru di 0.9.10: Linux di AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark dan mesin yang kompatibel",

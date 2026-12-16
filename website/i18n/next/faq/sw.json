@@ -5,7 +5,7 @@
   "faq.q2": "Je, kweli haigharimu chochote?",
   "faq.a2": "Hakuna kwa programu wala modeli. Ragon ni chanzo huria chini ya AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">soma LICENSE kwenye GitHub</a>), na uzito wa modeli ni bure kutumia. Unalipa mashine na umeme inaotumia.",
   "faq.q3": "Nahitaji nini mbali na mashine?",
-  "faq.a3": "Kwenye DGX Spark: DGX OS 7 au Ubuntu 24.04, Docker yenye NVIDIA Container Toolkit, Python 3 na Git. Mpya katika 0.9.10: kwenye Linux yenye AMD Ryzen AI Max, Ubuntu 24.04 yenye mgawanyo wa kumbukumbu ya GPU kwenye firmware na Docker. Kuanzia 0.9.10.1: kwenye Apple silicon Mac, macOS 26 au mpya zaidi; kwenye Windows 11 yenye AMD Ryzen AI Max, PowerShell (bila Docker). <code>ragon-admin host check</code> hukuonyesha kinachokosekana.",
+  "faq.a3": "Kwenye DGX Spark: DGX OS 7 au Ubuntu 24.04, Docker yenye NVIDIA Container Toolkit, Python 3 na Git. Mpya katika 0.9.10: kwenye Linux yenye AMD Ryzen AI Max, Ubuntu 24.04 yenye mgawanyo wa kumbukumbu ya GPU kwenye firmware na Docker. Kuanzia 0.9.10.1: kwenye Apple silicon Mac, macOS 27.2 au mpya zaidi; kwenye Windows 11 yenye AMD Ryzen AI Max, PowerShell (bila Docker). <code>ragon-admin host check</code> hukuonyesha kinachokosekana.",
   "faq.q4": "Je, chochote kinaenda mtandaoni?",
   "faq.a4": "Ni kile tu wewe au msaidizi mnachoomba: utafutaji wa wavuti kupitia huduma ya utafutaji inayoendeshwa kwenye mashine yako, na upakuaji wa matumizi ya kwanza. Kwa <code>/airgapped on</code>, yote hayo yanazimwa.",
   "faq.q5": "Modeli gani inaendesha?",

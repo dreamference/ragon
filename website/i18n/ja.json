@@ -107,7 +107,7 @@
  "faq.summary06": "本当に無料ですか？",
  "faq.p07": "はい。Ragon は AGPL のオープンソースで、モデルの重みも無料です。かかる費用は電気代だけです。",
  "faq.summary08": "マシン以外に必要なものは？",
- "faq.p09": "DGX Spark では DGX OS 7 または Ubuntu 24.04、NVIDIA Container Toolkit 付き Docker、Python 3、Git。0.9.10 の新機能：AMD Ryzen AI Max の Linux ではファームウェア GPU メモリ確保済み Ubuntu 24.04 と Docker、Apple silicon Mac では macOS 26 以降、AMD Ryzen AI Max の Windows 11 では PowerShell。不足分は <code>ragon-admin host check</code> が知らせます。",
+ "faq.p09": "DGX Spark では DGX OS 7 または Ubuntu 24.04、NVIDIA Container Toolkit 付き Docker、Python 3、Git。0.9.10 の新機能：AMD Ryzen AI Max の Linux ではファームウェア GPU メモリ確保済み Ubuntu 24.04 と Docker、Apple silicon Mac では macOS 27.2 以降、AMD Ryzen AI Max の Windows 11 では PowerShell。不足分は <code>ragon-admin host check</code> が知らせます。",
  "faq.summary10": "インターネットに出ていくものはありますか？",
  "faq.p11": "あなたまたはエージェントが求めたものだけです。たとえば自分のマシン上の SearXNG 経由の Web 検索や、初回のダウンロードがそうです。<code>/airgapped on</code> にすると、そのすべてが止まります。",
  "faq.summary12": "どのモデルが動きますか？",

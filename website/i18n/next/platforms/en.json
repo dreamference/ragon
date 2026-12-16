@@ -8,7 +8,7 @@
   "platforms.any_heading": "Four node platforms",
   "platforms.any_note": "64 GB unified memory runs an entry node; 128 GB runs a full node. Physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). AMD and Apple silicon nodes serve text and code only and refuse image requests (Mac image input comes in 0.9.11).",
   "platforms.type0": "NVIDIA DGX Spark (128 GB unified memory, Linux, text and image input)",
-  "platforms.type1": "Coming in 0.9.10.1: Apple silicon Mac (M5 Max and M5 Pro, 64 GB or 128 GB, macOS 26+)",
+  "platforms.type1": "Coming in 0.9.10.1: Apple silicon Mac (M5 Max and M5 Pro, 64 GB or 128 GB, macOS 27.2+)",
   "platforms.type2": "Coming in 0.9.10.1: Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)",
   "platforms.type3": "New in 0.9.10: Linux on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark and compatible machines",

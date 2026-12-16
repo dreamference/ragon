@@ -8,7 +8,7 @@
   "platforms.any_heading": "چار نوڈ پلیٹ فارمز",
   "platforms.any_note": "64 GB یکجا میموری ابتدائی نوڈ چلاتی ہے؛ 128 GB مکمل نوڈ چلاتی ہے۔ طبعی 32 GB مشینیں آغاز پر ہی GiB میں واضح پیغام کے ساتھ مسترد کر دی جاتی ہیں (بجائے اس کے کلائنٹ موڈ استعمال کریں)۔ AMD اور Apple silicon نوڈز صرف متن اور کوڈ فراہم کرتے ہیں اور تصویری درخواستیں مسترد کرتے ہیں (Mac میں تصویری ان پٹ 0.9.11 میں آئے گا)۔",
   "platforms.type0": "NVIDIA DGX Spark (128 GB یکجا میموری، Linux، متن اور تصویری ان پٹ)",
-  "platforms.type1": "0.9.10.1 میں آ رہا ہے: Apple silicon Mac (M5 Max اور M5 Pro، 64 GB یا 128 GB، macOS 26+)",
+  "platforms.type1": "0.9.10.1 میں آ رہا ہے: Apple silicon Mac (M5 Max اور M5 Pro، 64 GB یا 128 GB، macOS 27.2+)",
   "platforms.type2": "0.9.10.1 میں آ رہا ہے: AMD Ryzen AI Max پر Windows 11 (Strix Halo، 64 GB یا 128 GB)",
   "platforms.type3": "0.9.10 میں نیا: AMD Ryzen AI Max پر Linux (Strix Halo، 64 GB یا 128 GB، Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark اور ہم آہنگ مشینیں",

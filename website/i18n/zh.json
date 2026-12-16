@@ -107,7 +107,7 @@
  "faq.summary06": "真的免费吗？",
  "faq.p07": "是的。Ragon 以 AGPL 开源，模型权重也是免费的。你唯一的运行成本是电费。",
  "faq.summary08": "除了这台机器，我还需要什么？",
- "faq.p09": "在 DGX Spark 上需要 DGX OS 7 或 Ubuntu 24.04、带 NVIDIA Container Toolkit 的 Docker、Python 3 与 Git。0.9.10 新增：AMD Ryzen AI Max 的 Linux 需要配置好固件 GPU 划分的 Ubuntu 24.04 与 Docker；Apple silicon Mac 需要 macOS 26+；AMD Ryzen AI Max 的 Windows 11 需要 PowerShell。<code>ragon-admin host check</code> 会提示缺少项。",
+ "faq.p09": "在 DGX Spark 上需要 DGX OS 7 或 Ubuntu 24.04、带 NVIDIA Container Toolkit 的 Docker、Python 3 与 Git。0.9.10 新增：AMD Ryzen AI Max 的 Linux 需要配置好固件 GPU 划分的 Ubuntu 24.04 与 Docker；Apple silicon Mac 需要 macOS 27.2+；AMD Ryzen AI Max 的 Windows 11 需要 PowerShell。<code>ragon-admin host check</code> 会提示缺少项。",
  "faq.summary10": "会有东西连到互联网吗？",
  "faq.p11": "只有你或智能体要求的内容，例如经由你自己机器上的 SearXNG 进行的网页搜索，以及首次下载。<code>/airgapped on</code> 会把这一切全部关闭。",
  "faq.summary12": "它运行哪个模型？",

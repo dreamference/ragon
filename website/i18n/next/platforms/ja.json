@@ -8,7 +8,7 @@
   "platforms.any_heading": "4 つのノードプラットフォーム",
   "platforms.any_note": "64 GB 統合メモリでエントリーノード、128 GB でフルノードが動作します。物理 32 GB のマシンは起動時に GiB 単位の平易な案内を出して拒否されます（クライアントモードを利用してください）。AMD と Apple silicon のノードはテキストとコードのみを扱い画像入力を拒否します（Mac の画像入力は 0.9.11 で対応予定）。",
   "platforms.type0": "NVIDIA DGX Spark（128 GB 統合メモリ、Linux、テキスト・画像入力）",
-  "platforms.type1": "0.9.10.1 で対応予定：Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB、macOS 26+）",
+  "platforms.type1": "0.9.10.1 で対応予定：Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB、macOS 27.2+）",
   "platforms.type2": "0.9.10.1 で対応予定：AMD Ryzen AI Max 上の Windows 11（Strix Halo、64 GB または 128 GB）",
   "platforms.type3": "0.9.10 の新機能：AMD Ryzen AI Max 上の Linux（Strix Halo、64 GB または 128 GB、Ubuntu 24.04）",
   "platforms.hardware": "DGX Spark と互換マシン",

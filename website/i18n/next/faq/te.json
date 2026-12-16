@@ -5,7 +5,7 @@
   "faq.q2": "నిజంగా ఏ ఖర్చూ లేదా?",
   "faq.a2": "ప్రోగ్రామ్‌కు లేదా మోడల్‌కు ఏ ఖర్చూ లేదు. Ragon AGPL కింద ఓపెన్ సోర్స్ (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">GitHub లో LICENSE చదవండి</a>), మరియు మోడల్ వెయిట్‌లు ఉపయోగించడానికి ఉచితం. మీరు యంత్రానికి మరియు అది వాడే విద్యుత్తుకు చెల్లిస్తారు.",
   "faq.q3": "యంత్రంతో పాటు మీకు ఏమి కావాలి?",
-  "faq.a3": "DGX Spark పై: DGX OS 7 లేదా Ubuntu 24.04, NVIDIA Container Toolkit తో Docker, Python 3, Git. 0.9.10లో కొత్తది: AMD Ryzen AI Max Linux పై ఫర్మ్‌వేర్ GPU మెమరీ కార్వ్-అవుట్ ఉన్న Ubuntu 24.04 మరియు Docker. 0.9.10.1 నుండి: Apple silicon Mac పై macOS 26+; AMD Ryzen AI Max Windows 11 పై PowerShell (Docker అక్కర్లేదు). <code>ragon-admin host check</code> ఏమి తక్కువో చెబుతుంది.",
+  "faq.a3": "DGX Spark పై: DGX OS 7 లేదా Ubuntu 24.04, NVIDIA Container Toolkit తో Docker, Python 3, Git. 0.9.10లో కొత్తది: AMD Ryzen AI Max Linux పై ఫర్మ్‌వేర్ GPU మెమరీ కార్వ్-అవుట్ ఉన్న Ubuntu 24.04 మరియు Docker. 0.9.10.1 నుండి: Apple silicon Mac పై macOS 27.2+; AMD Ryzen AI Max Windows 11 పై PowerShell (Docker అక్కర్లేదు). <code>ragon-admin host check</code> ఏమి తక్కువో చెబుతుంది.",
   "faq.q4": "ఏదైనా ఇంటర్నెట్‌కు వెళ్తుందా?",
   "faq.a4": "మీరు లేదా సహాయకుడు అడిగినది మాత్రమే: మీ స్వంత యంత్రంపై నడిచే శోధన సేవ ద్వారా వెబ్ శోధన, మరియు మొదటి ఉపయోగంలో డౌన్‌లోడ్‌లు. <code>/airgapped on</code> తో అవన్నీ ఆఫ్ అవుతాయి.",
   "faq.q5": "అది ఏ మోడల్‌ను నడుపుతుంది?",

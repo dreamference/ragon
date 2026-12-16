@@ -107,7 +107,7 @@
  "faq.summary06": "Benarkah gratis?",
  "faq.p07": "Ya. Ragon bersumber terbuka di bawah AGPL, dan bobot modelnya gratis. Satu-satunya biaya operasional Anda adalah listrik.",
  "faq.summary08": "Apa yang saya butuhkan selain mesinnya?",
- "faq.p09": "Di DGX Spark: DGX OS 7 atau Ubuntu 24.04, Docker beserta NVIDIA Container Toolkit, Python 3, dan Git. Baru di 0.9.10: di Linux AMD Ryzen AI Max perlu Ubuntu 24.04 beserta alokasi GPU firmware dan Docker; di Mac Apple silicon perlu macOS 26 ke atas; di Windows 11 AMD Ryzen AI Max perlu PowerShell. <code>ragon-admin host check</code> memberi tahu apa yang kurang.",
+ "faq.p09": "Di DGX Spark: DGX OS 7 atau Ubuntu 24.04, Docker beserta NVIDIA Container Toolkit, Python 3, dan Git. Baru di 0.9.10: di Linux AMD Ryzen AI Max perlu Ubuntu 24.04 beserta alokasi GPU firmware dan Docker; di Mac Apple silicon perlu macOS 27.2 ke atas; di Windows 11 AMD Ryzen AI Max perlu PowerShell. <code>ragon-admin host check</code> memberi tahu apa yang kurang.",
  "faq.summary10": "Apakah ada yang pernah menjangkau internet?",
  "faq.p11": "Hanya yang Anda atau agen minta, seperti pencarian web lewat SearXNG di mesin Anda sendiri, dan unduhan pertama kali. <code>/airgapped on</code> mematikan semuanya.",
  "faq.summary12": "Model apa yang dijalankannya?",

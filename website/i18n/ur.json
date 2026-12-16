@@ -107,7 +107,7 @@
  "faq.summary06": "کیا یہ واقعی مفت ہے؟",
  "faq.p07": "جی۔ Ragon AGPL کے تحت اوپن سورس ہے، اور ماڈل کے ویٹس مفت ہیں۔ آپ کا واحد جاری خرچ بجلی ہے۔",
  "faq.summary08": "مشین کے علاوہ مجھے کیا چاہیے؟",
- "faq.p09": "DGX Spark پر: DGX OS 7 یا Ubuntu 24.04، NVIDIA Container Toolkit سمیت Docker، Python 3 اور Git۔ 0.9.10 میں نیا: AMD Ryzen AI Max والے Linux پر فرم ویئر GPU تخصیص سمیت Ubuntu 24.04 اور Docker؛ Apple silicon Mac پر macOS 26+؛ AMD Ryzen AI Max والے Windows 11 پر PowerShell۔ <code>ragon-admin host check</code> بتاتا ہے کہ کیا کمی ہے۔",
+ "faq.p09": "DGX Spark پر: DGX OS 7 یا Ubuntu 24.04، NVIDIA Container Toolkit سمیت Docker، Python 3 اور Git۔ 0.9.10 میں نیا: AMD Ryzen AI Max والے Linux پر فرم ویئر GPU تخصیص سمیت Ubuntu 24.04 اور Docker؛ Apple silicon Mac پر macOS 27.2+؛ AMD Ryzen AI Max والے Windows 11 پر PowerShell۔ <code>ragon-admin host check</code> بتاتا ہے کہ کیا کمی ہے۔",
  "faq.summary10": "کیا کبھی کچھ انٹرنیٹ تک پہنچتا ہے؟",
  "faq.p11": "صرف وہ جو آپ یا ایجنٹ مانگیں، جیسے آپ کی اپنی مشین پر SearXNG کے ذریعے ویب سرچ، اور پہلی بار کے ڈاؤن لوڈز۔ <code>/airgapped on</code> یہ سب بند کر دیتا ہے۔",
  "faq.summary12": "یہ کون سا ماڈل چلاتا ہے؟",

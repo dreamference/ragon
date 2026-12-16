@@ -5,7 +5,7 @@
   "faq.q2": "Thật sự không tốn gì sao?",
   "faq.a2": "Không tốn gì cho chương trình hay mô hình. Ragon là mã nguồn mở theo AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">đọc LICENSE trên GitHub</a>), và trọng số mô hình được dùng miễn phí. Bạn trả tiền cho máy và điện mà nó tiêu thụ.",
   "faq.q3": "Ngoài máy ra tôi cần gì?",
-  "faq.a3": "Trên DGX Spark: DGX OS 7 hoặc Ubuntu 24.04, Docker kèm NVIDIA Container Toolkit, Python 3 và Git. Mới trong 0.9.10: trên Linux dùng AMD Ryzen AI Max cần Ubuntu 24.04 đã cấp phát bộ nhớ GPU trong firmware và Docker. Từ 0.9.10.1: trên Mac dùng Apple silicon cần macOS 26 trở lên; trên Windows 11 dùng AMD Ryzen AI Max cần PowerShell (không cần Docker). Lệnh <code>ragon-admin host check</code> sẽ cho biết còn thiếu gì.",
+  "faq.a3": "Trên DGX Spark: DGX OS 7 hoặc Ubuntu 24.04, Docker kèm NVIDIA Container Toolkit, Python 3 và Git. Mới trong 0.9.10: trên Linux dùng AMD Ryzen AI Max cần Ubuntu 24.04 đã cấp phát bộ nhớ GPU trong firmware và Docker. Từ 0.9.10.1: trên Mac dùng Apple silicon cần macOS 27.2 trở lên; trên Windows 11 dùng AMD Ryzen AI Max cần PowerShell (không cần Docker). Lệnh <code>ragon-admin host check</code> sẽ cho biết còn thiếu gì.",
   "faq.q4": "Có gì được gửi ra internet không?",
   "faq.a4": "Chỉ những gì bạn hoặc trợ lý yêu cầu: tìm kiếm web qua một dịch vụ tìm kiếm chạy trên máy của bạn, và các tệp tải về lần đầu sử dụng. Với <code>/airgapped on</code>, tất cả đều tắt.",
   "faq.q5": "Nó chạy mô hình nào?",

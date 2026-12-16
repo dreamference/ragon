@@ -5,7 +5,7 @@
   "faq.q2": "Это правда ничего не стоит?",
   "faq.a2": "Ничего за программу и модель. Ragon — открытый код под AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">читайте LICENSE на GitHub</a>), а веса модели свободны для использования. Вы платите за машину и электричество, которое она потребляет.",
   "faq.q3": "Что нужно, кроме машины?",
-  "faq.a3": "На DGX Spark: DGX OS 7 или Ubuntu 24.04, Docker с NVIDIA Container Toolkit, Python 3 и Git. Новое в 0.9.10: на Linux с AMD Ryzen AI Max нужны Ubuntu 24.04 с выделением GPU-памяти в прошивке и Docker. Начиная с 0.9.10.1: на Mac с Apple silicon — macOS 26 или новее; на Windows 11 с AMD Ryzen AI Max — PowerShell (Docker не нужен). <code>ragon-admin host check</code> покажет, чего не хватает.",
+  "faq.a3": "На DGX Spark: DGX OS 7 или Ubuntu 24.04, Docker с NVIDIA Container Toolkit, Python 3 и Git. Новое в 0.9.10: на Linux с AMD Ryzen AI Max нужны Ubuntu 24.04 с выделением GPU-памяти в прошивке и Docker. Начиная с 0.9.10.1: на Mac с Apple silicon — macOS 27.2 или новее; на Windows 11 с AMD Ryzen AI Max — PowerShell (Docker не нужен). <code>ragon-admin host check</code> покажет, чего не хватает.",
   "faq.q4": "Что-нибудь уходит в интернет?",
   "faq.a4": "Только то, о чём вы или помощник попросили: веб-поиск через поисковый сервис, работающий на вашей машине, и загрузки при первом использовании. С <code>/airgapped on</code> всё это выключено.",
   "faq.q5": "Какую модель он запускает?",

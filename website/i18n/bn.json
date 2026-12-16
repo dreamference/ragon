@@ -107,7 +107,7 @@
  "faq.summary06": "এটা কি সত্যিই বিনামূল্যে?",
  "faq.p07": "হ্যাঁ। Ragon AGPL-এর অধীনে ওপেন সোর্স, আর মডেলের ওয়েটগুলো বিনামূল্যে। আপনার একমাত্র চলমান খরচ বিদ্যুৎ।",
  "faq.summary08": "মেশিন ছাড়া আর কী লাগবে?",
- "faq.p09": "DGX Spark-এ: DGX OS 7 বা Ubuntu 24.04, NVIDIA Container Toolkit-সহ Docker, Python 3 ও Git। 0.9.10-এ নতুন: AMD Ryzen AI Max-সহ Linux-এ ফার্মওয়্যার GPU কার্ভ-আউটসহ Ubuntu 24.04 ও Docker; Apple silicon Mac-এ macOS 26 বা নতুন; AMD Ryzen AI Max-সহ Windows 11-এ PowerShell। কী ঘাটতি আছে তা <code>ragon-admin host check</code> জানিয়ে দেয়।",
+ "faq.p09": "DGX Spark-এ: DGX OS 7 বা Ubuntu 24.04, NVIDIA Container Toolkit-সহ Docker, Python 3 ও Git। 0.9.10-এ নতুন: AMD Ryzen AI Max-সহ Linux-এ ফার্মওয়্যার GPU কার্ভ-আউটসহ Ubuntu 24.04 ও Docker; Apple silicon Mac-এ macOS 27.2 বা নতুন; AMD Ryzen AI Max-সহ Windows 11-এ PowerShell। কী ঘাটতি আছে তা <code>ragon-admin host check</code> জানিয়ে দেয়।",
  "faq.summary10": "কিছু কি কখনো ইন্টারনেটে পৌঁছায়?",
  "faq.p11": "শুধু যা আপনি বা এজেন্ট চায়, যেমন আপনার নিজের মেশিনের SearXNG দিয়ে ওয়েব সার্চ, এবং প্রথমবারের ডাউনলোড। <code>/airgapped on</code> এসব বন্ধ করে দেয়।",
  "faq.summary12": "এটি কোন মডেল চালায়?",

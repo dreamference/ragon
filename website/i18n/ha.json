@@ -107,7 +107,7 @@
  "faq.summary06": "Da gaske kyauta ne?",
  "faq.p07": "Eh. Ragon buɗaɗɗen tushe ne a ƙarƙashin AGPL, kuma weights ɗin samfurin kyauta ne. Abin da kake kashewa kawai shi ne wutar lantarki.",
  "faq.summary08": "Me nake buƙata baya ga na'urar?",
- "faq.p09": "A DGX Spark: DGX OS 7 ko Ubuntu 24.04, Docker mai NVIDIA Container Toolkit, Python 3 da Git. Sabon a 0.9.10: a Linux mai AMD Ryzen AI Max, Ubuntu 24.04 mai keɓance GPU a firmware da Docker; a Apple silicon Mac, macOS 26 ko sama; a Windows 11 mai AMD Ryzen AI Max, PowerShell. <code>ragon-admin host check</code> yana nuna abin da babu.",
+ "faq.p09": "A DGX Spark: DGX OS 7 ko Ubuntu 24.04, Docker mai NVIDIA Container Toolkit, Python 3 da Git. Sabon a 0.9.10: a Linux mai AMD Ryzen AI Max, Ubuntu 24.04 mai keɓance GPU a firmware da Docker; a Apple silicon Mac, macOS 27.2 ko sama; a Windows 11 mai AMD Ryzen AI Max, PowerShell. <code>ragon-admin host check</code> yana nuna abin da babu.",
  "faq.summary10": "Shin wani abu yana kai intanet?",
  "faq.p11": "Abin da kai ko wakili kuka nema kawai, kamar binciken yanar gizo ta SearXNG a na'urarka, da saukewa na farko. <code>/airgapped on</code> yana kashe duka.",
  "faq.summary12": "Wane samfuri yake gudanarwa?",

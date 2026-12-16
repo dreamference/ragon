@@ -107,7 +107,7 @@
  "faq.summary06": "Gerçekten ücretsiz mi?",
  "faq.p07": "Evet. Ragon AGPL altında açık kaynaklıdır ve modelin ağırlıkları ücretsizdir. Tek işletme maliyetin elektriktir.",
  "faq.summary08": "Makineden başka neye ihtiyacım var?",
- "faq.p09": "DGX Spark'ta: DGX OS 7 veya Ubuntu 24.04, NVIDIA Container Toolkit'li Docker, Python 3 ve Git. 0.9.10'da yeni: AMD Ryzen AI Max'li Linux'ta ürün yazılımı GPU ayrımı yapılmış Ubuntu 24.04 ve Docker; Apple silicon Mac'te macOS 26+; AMD Ryzen AI Max'li Windows 11'de PowerShell. Eksikleri <code>ragon-admin host check</code> gösterir.",
+ "faq.p09": "DGX Spark'ta: DGX OS 7 veya Ubuntu 24.04, NVIDIA Container Toolkit'li Docker, Python 3 ve Git. 0.9.10'da yeni: AMD Ryzen AI Max'li Linux'ta ürün yazılımı GPU ayrımı yapılmış Ubuntu 24.04 ve Docker; Apple silicon Mac'te macOS 27.2+; AMD Ryzen AI Max'li Windows 11'de PowerShell. Eksikleri <code>ragon-admin host check</code> gösterir.",
  "faq.summary10": "İnternete herhangi bir şey çıkıyor mu?",
  "faq.p11": "Yalnızca senin ya da ajanın istediği şey, örneğin kendi makinendeki SearXNG üzerinden bir web araması, ve ilk seferdeki indirmeler. <code>/airgapped on</code> bunların hepsini kapatır.",
  "faq.summary12": "Hangi modeli çalıştırıyor?",

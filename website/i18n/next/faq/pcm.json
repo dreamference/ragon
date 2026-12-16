@@ -5,7 +5,7 @@
   "faq.q2": "E really cost nothing?",
   "faq.a2": "Nothing for di program or di model. Ragon na open source under di AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">read di LICENSE for GitHub</a>), and di model weights dey free to use. You pay for di machine and di light wey e dey use.",
   "faq.q3": "Wetin you need besides di machine?",
-  "faq.a3": "For DGX Spark: DGX OS 7 abi Ubuntu 24.04, Docker with NVIDIA Container Toolkit, Python 3 and Git. New for 0.9.10: for Linux with AMD Ryzen AI Max na Ubuntu 24.04 with firmware GPU memory carve-out and Docker. From 0.9.10.1: for Apple silicon Mac na macOS 26 abi newer; for Windows 11 with AMD Ryzen AI Max na PowerShell (e no need Docker). <code>ragon-admin host check</code> go tell you wetin remain.",
+  "faq.a3": "For DGX Spark: DGX OS 7 abi Ubuntu 24.04, Docker with NVIDIA Container Toolkit, Python 3 and Git. New for 0.9.10: for Linux with AMD Ryzen AI Max na Ubuntu 24.04 with firmware GPU memory carve-out and Docker. From 0.9.10.1: for Apple silicon Mac na macOS 27.2 abi newer; for Windows 11 with AMD Ryzen AI Max na PowerShell (e no need Docker). <code>ragon-admin host check</code> go tell you wetin remain.",
   "faq.q4": "Anything dey go di internet?",
   "faq.a4": "Na only wetin you or di helper ask for: web search through search service wey dey run for your own machine, and di downloads for di first use. With <code>/airgapped on</code>, all of am dey off.",
   "faq.q5": "Which model e dey run?",

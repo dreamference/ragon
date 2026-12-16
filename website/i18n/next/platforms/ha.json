@@ -8,7 +8,7 @@
   "platforms.any_heading": "Dandamalin kumburi huɗu",
   "platforms.any_note": "64 GB na haɗaɗɗiyar ƙwaƙwalwa yana gudanar da ƙaramin kumburi; 128 GB yana gudanar da cikakken kumburi. Ana ƙin na'urori masu asalin 32 GB a farkon tashi tare da saƙo bayyananne a GiB (yi amfani da yanayin abokin ciniki). Kumburin AMD da Apple silicon suna hidimar rubutu da lamba kaɗai kuma suna ƙin buƙatun hoto (shigar da hoto a Mac zai zo a 0.9.11).",
   "platforms.type0": "NVIDIA DGX Spark (128 GB haɗaɗɗiyar ƙwaƙwalwa, Linux, rubutu da hoto)",
-  "platforms.type1": "Zai zo a 0.9.10.1: Apple silicon Mac (M5 Max da M5 Pro, 64 GB ko 128 GB, macOS 26+)",
+  "platforms.type1": "Zai zo a 0.9.10.1: Apple silicon Mac (M5 Max da M5 Pro, 64 GB ko 128 GB, macOS 27.2+)",
   "platforms.type2": "Zai zo a 0.9.10.1: Windows 11 a kan AMD Ryzen AI Max (Strix Halo, 64 GB ko 128 GB)",
   "platforms.type3": "Sabon a 0.9.10: Linux a kan AMD Ryzen AI Max (Strix Halo, 64 GB ko 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark da na'urori masu dacewa",

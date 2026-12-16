@@ -10,7 +10,7 @@ The speed table below is generated from dated measurements (10 December 2026 on 
 | --- | --- |
 | Apple silicon chip | **Apple M5 Max** or **Apple M5 Pro** |
 | Unified memory | **64 GB** (entry tier) or **128 GB** (full tier) |
-| Operating system | macOS 26 or newer (`arm64`) |
+| Operating system | macOS 27.2 or newer (`arm64`) |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning (expect one short conversation at a time, and requests refused while other apps use memory); they are not refused |
 
 Run the pre-install hardware check before downloading the model ([Will it run on your machine?](../get-started/will-it-run.md)):

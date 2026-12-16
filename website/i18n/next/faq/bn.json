@@ -5,7 +5,7 @@
   "faq.q2": "এটি কি সত্যিই বিনামূল্যে?",
   "faq.a2": "প্রোগ্রাম ও মডেল, দুটোর জন্যই কিছু লাগে না। Ragon হলো AGPL লাইসেন্সের আওতায় ওপেন সোর্স প্রোগ্রাম (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">GitHub-এ LICENSE পড়ুন</a>), আর মডেলের ওয়েটস বিনামূল্যে ব্যবহারযোগ্য। যন্ত্র ও তার বিদ্যুতের খরচ আপনাকেই দিতে হয়।",
   "faq.q3": "যন্ত্র ছাড়া আর কী লাগবে?",
-  "faq.a3": "DGX Spark-এ: DGX OS 7 বা Ubuntu 24.04, NVIDIA Container Toolkit-সহ Docker, Python 3 এবং Git। 0.9.10-এ নতুন: AMD Ryzen AI Max-সহ Linux-এ ফার্মওয়্যার GPU মেমরি কার্ভ-আউটসহ Ubuntu 24.04 ও Docker। 0.9.10.1 থেকে: Apple silicon Mac-এ macOS 26 বা নতুন; AMD Ryzen AI Max-সহ Windows 11-এ PowerShell (Docker লাগে না)। কী ঘাটতি আছে তা <code>ragon-admin host check</code> জানিয়ে দেয়।",
+  "faq.a3": "DGX Spark-এ: DGX OS 7 বা Ubuntu 24.04, NVIDIA Container Toolkit-সহ Docker, Python 3 এবং Git। 0.9.10-এ নতুন: AMD Ryzen AI Max-সহ Linux-এ ফার্মওয়্যার GPU মেমরি কার্ভ-আউটসহ Ubuntu 24.04 ও Docker। 0.9.10.1 থেকে: Apple silicon Mac-এ macOS 27.2 বা নতুন; AMD Ryzen AI Max-সহ Windows 11-এ PowerShell (Docker লাগে না)। কী ঘাটতি আছে তা <code>ragon-admin host check</code> জানিয়ে দেয়।",
   "faq.q4": "কোনো কিছু কি কখনো ইন্টারনেটে যায়?",
   "faq.a4": "শুধু তা-ই যায় যা আপনি বা সহকারী চান: আপনার নিজের যন্ত্রে চলা একটি সার্চ সার্ভিসের মাধ্যমে ওয়েব সার্চ, এবং প্রথমবার ব্যবহারের সময় ডাউনলোড। <code>/airgapped on</code> দিলে সবকিছু বন্ধ হয়ে যায়।",
   "faq.q5": "কোন মডেল চলে?",

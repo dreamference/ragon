@@ -5,7 +5,7 @@
   "faq.q2": "खरोखर काहीच खर्च होत नाही का?",
   "faq.a2": "प्रोग्रामसाठी किंवा मॉडेलसाठी काहीच नाही. Ragon AGPL अंतर्गत खुल्या स्रोताचा आहे (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">GitHub वर LICENSE वाचा</a>), आणि मॉडेलची वजने वापरण्यास मोफत आहेत. तुम्ही मशीन आणि तिची वापरलेली वीज यासाठी पैसे देता.",
   "faq.q3": "मशीनशिवाय मला आणखी काय लागेल?",
-  "faq.a3": "DGX Spark वर: DGX OS 7 किंवा Ubuntu 24.04, NVIDIA Container Toolkit सह Docker, Python 3 आणि Git. 0.9.10 मध्ये नवीन: AMD Ryzen AI Max असलेल्या Linux वर फर्मवेअर GPU मेमरी कार्व्ह-आउटसह Ubuntu 24.04 व Docker. 0.9.10.1 पासून: Apple silicon Mac वर macOS 26 किंवा पुढील; AMD Ryzen AI Max असलेल्या Windows 11 वर PowerShell (Docker गरजेचा नाही). <code>ragon-admin host check</code> काय कमी आहे ते सांगते.",
+  "faq.a3": "DGX Spark वर: DGX OS 7 किंवा Ubuntu 24.04, NVIDIA Container Toolkit सह Docker, Python 3 आणि Git. 0.9.10 मध्ये नवीन: AMD Ryzen AI Max असलेल्या Linux वर फर्मवेअर GPU मेमरी कार्व्ह-आउटसह Ubuntu 24.04 व Docker. 0.9.10.1 पासून: Apple silicon Mac वर macOS 27.2 किंवा पुढील; AMD Ryzen AI Max असलेल्या Windows 11 वर PowerShell (Docker गरजेचा नाही). <code>ragon-admin host check</code> काय कमी आहे ते सांगते.",
   "faq.q4": "काहीही इंटरनेटवर जाते का?",
   "faq.a4": "फक्त तेच जे तुम्ही किंवा सहाय्यक मागतात: तुमच्या मशीनवर चालणाऱ्या खाजगी शोध सेवेद्वारे वेब शोध, आणि पहिल्या वापरावरील डाउनलोड. <code>/airgapped on</code> सह, हे सर्व बंद असते.",
   "faq.q5": "कोणते मॉडेल चालते?",

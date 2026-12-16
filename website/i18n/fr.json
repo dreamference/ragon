@@ -107,7 +107,7 @@
  "faq.summary06": "Est-ce vraiment gratuit ?",
  "faq.p07": "Oui. Ragon est open source sous licence AGPL, et les poids du modèle sont libres. Votre seul coût de fonctionnement est l'électricité.",
  "faq.summary08": "De quoi ai-je besoin en plus de la machine ?",
- "faq.p09": "Sur DGX Spark : DGX OS 7 ou Ubuntu 24.04, Docker avec NVIDIA Container Toolkit, Python 3 et Git. Nouveau dans 0.9.10 : sous Linux avec AMD Ryzen AI Max, Ubuntu 24.04 avec réservation mémoire GPU firmware et Docker ; sur Mac Apple silicon, macOS 26 ou ultérieur ; sous Windows 11 avec AMD Ryzen AI Max, PowerShell. <code>ragon-admin host check</code> indique ce qu'il manque.",
+ "faq.p09": "Sur DGX Spark : DGX OS 7 ou Ubuntu 24.04, Docker avec NVIDIA Container Toolkit, Python 3 et Git. Nouveau dans 0.9.10 : sous Linux avec AMD Ryzen AI Max, Ubuntu 24.04 avec réservation mémoire GPU firmware et Docker ; sur Mac Apple silicon, macOS 27.2 ou ultérieur ; sous Windows 11 avec AMD Ryzen AI Max, PowerShell. <code>ragon-admin host check</code> indique ce qu'il manque.",
  "faq.summary10": "Quelque chose atteint-il jamais internet ?",
  "faq.p11": "Seulement ce que vous ou l'agent demandez, comme une recherche web via SearXNG sur votre propre machine, et les téléchargements du premier lancement. <code>/airgapped on</code> coupe tout cela.",
  "faq.summary12": "Quel modèle fait-il tourner ?",

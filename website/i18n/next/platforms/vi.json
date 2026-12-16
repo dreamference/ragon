@@ -8,7 +8,7 @@
   "platforms.any_heading": "Bốn nền tảng nút",
   "platforms.any_note": "Bộ nhớ hợp nhất 64 GB chạy nút khởi điểm; 128 GB chạy nút đầy đủ. Máy vật lý 32 GB bị từ chối ngay khi khởi động kèm thông báo rõ bằng GiB (hãy dùng chế độ trình khách). Các nút AMD và Apple silicon chỉ phục vụ văn bản cùng mã nguồn và từ chối yêu cầu hình ảnh (đầu vào ảnh trên Mac sẽ có ở 0.9.11).",
   "platforms.type0": "NVIDIA DGX Spark (128 GB bộ nhớ hợp nhất, Linux, đầu vào văn bản và ảnh)",
-  "platforms.type1": "Sẽ có trong 0.9.10.1: Mac dùng Apple silicon (M5 Max và M5 Pro, 64 GB hoặc 128 GB, macOS 26+)",
+  "platforms.type1": "Sẽ có trong 0.9.10.1: Mac dùng Apple silicon (M5 Max và M5 Pro, 64 GB hoặc 128 GB, macOS 27.2+)",
   "platforms.type2": "Sẽ có trong 0.9.10.1: Windows 11 trên AMD Ryzen AI Max (Strix Halo, 64 GB hoặc 128 GB)",
   "platforms.type3": "Mới trong 0.9.10: Linux trên AMD Ryzen AI Max (Strix Halo, 64 GB hoặc 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark và các máy tương thích",

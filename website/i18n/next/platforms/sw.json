@@ -8,7 +8,7 @@
   "platforms.any_heading": "Majukwaa manne ya nodi",
   "platforms.any_note": "Kumbukumbu iliyounganishwa ya 64 GB huendesha nodi ya awali; 128 GB huendesha nodi kamili. Mashine zenye 32 GB halisi hukataliwa wakati wa kuanza kwa ujumbe wazi wa GiB (tumia hali ya mteja). Nodi za AMD na Apple silicon huhudumia maandishi na msimbo pekee na hukataa maombi ya picha (uingizaji picha wa Mac unakuja katika 0.9.11).",
   "platforms.type0": "NVIDIA DGX Spark (kumbukumbu iliyounganishwa 128 GB, Linux, maandishi na picha)",
-  "platforms.type1": "Inakuja katika 0.9.10.1: Apple silicon Mac (M5 Max na M5 Pro, 64 GB au 128 GB, macOS 26+)",
+  "platforms.type1": "Inakuja katika 0.9.10.1: Apple silicon Mac (M5 Max na M5 Pro, 64 GB au 128 GB, macOS 27.2+)",
   "platforms.type2": "Inakuja katika 0.9.10.1: Windows 11 kwenye AMD Ryzen AI Max (Strix Halo, 64 GB au 128 GB)",
   "platforms.type3": "Mpya katika 0.9.10: Linux kwenye AMD Ryzen AI Max (Strix Halo, 64 GB au 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark na mashine zinazooana",

@@ -8,7 +8,7 @@
   "platforms.any_heading": "चार नोड प्लेटफ़ॉर्म",
   "platforms.any_note": "64 GB एकीकृत मेमोरी एंट्री नोड चलाती है; 128 GB पूर्ण नोड चलाती है। भौतिक 32 GB मशीनें शुरू में ही GiB में स्पष्ट संदेश के साथ अस्वीकार की जाती हैं (क्लाइंट मोड चुनें)। AMD और Apple silicon नोड केवल टेक्स्ट व कोड देते हैं और चित्र अनुरोध अस्वीकार करते हैं (Mac चित्र इनपुट 0.9.11 में आएगा)।",
   "platforms.type0": "NVIDIA DGX Spark (128 GB एकीकृत मेमोरी, Linux, टेक्स्ट व चित्र इनपुट)",
-  "platforms.type1": "0.9.10.1 में आ रहा है: Apple silicon Mac (M5 Max व M5 Pro, 64 GB या 128 GB, macOS 26+)",
+  "platforms.type1": "0.9.10.1 में आ रहा है: Apple silicon Mac (M5 Max व M5 Pro, 64 GB या 128 GB, macOS 27.2+)",
   "platforms.type2": "0.9.10.1 में आ रहा है: AMD Ryzen AI Max पर Windows 11 (Strix Halo, 64 GB या 128 GB)",
   "platforms.type3": "0.9.10 में नया: AMD Ryzen AI Max पर Linux (Strix Halo, 64 GB या 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark और संगत मशीनें",
