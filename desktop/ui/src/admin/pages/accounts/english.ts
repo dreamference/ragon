@@ -170,4 +170,5 @@ export const accountsText = {
 
   choose: "Choose a value",
   failed: "The action could not be completed.",
+  refreshFailed: "The change succeeded, but refreshing the accounts list failed.",
 };
