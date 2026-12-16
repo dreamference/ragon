@@ -257,6 +257,88 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
   } finally { await context.close(); }
 });
 
+test("fail closed: fabricated controls, per-node anchors, reference search, reviewed target, locked submission, cancel race", async () => {
+  const { page, context, errors } = await openAdmin({ clock: true });
+  try {
+    await page.keyboard.press("Alt+Shift+A");
+    const panel = page.getByRole("complementary", { name: "Ask Ragon" });
+    await panel.waitFor();
+    const dialog = page.getByRole("dialog");
+
+    // A fabricated control on a visible page is unavailable: no "Go to" button, no jump to the heading.
+    const fake = await ask(page, "Open the override setting on Accounts");
+    await fake.getByTestId("ask-unavailable").waitFor();
+    assert.equal(await fake.getByRole("button").count(), 0);
+    assert.equal(await page.locator("[data-ask-highlight]").count(), 0);
+
+    // No external documentation link anywhere; the local reference search offers trusted destinations and the usual pages.
+    const search = panel.getByTestId("ask-search");
+    await search.waitFor();
+    assert.equal(await panel.locator("a[href]").count(), 0, "no docs link");
+    await search.getByRole("searchbox", { name: "Search the Admin reference" }).fill("role");
+    await search.getByTestId("ask-search-hit").filter({ hasText: "Go to Accounts → Role" }).first().waitFor();
+    await search.getByRole("searchbox", { name: "Search the Admin reference" }).fill("zzz-nothing");
+    await search.getByText("Nothing in the reference matches.").waitFor();
+    assert.ok(await search.getByTestId("ask-usual-page").count() >= 2);
+
+    // Anchors: a per-node row for the destination's node wins; other nodes' rows, hidden or duplicate anchors fail closed;
+    // a control that is absent never lands on the page heading.
+    const located = await page.evaluate(async () => {
+      const { locateControl } = await import("/src/admin/ask/AskBox.tsx");
+      const root = document.createElement("div");
+      document.body.append(root);
+      root.innerHTML = `<h1>Dashboard</h1>
+        <button data-ask-id="dashboard.restart" data-ask-node="node-a">A</button>
+        <button data-ask-id="dashboard.restart" data-ask-node="node-b">B</button>
+        <button data-ask-id="dashboard.hidden" hidden>H</button>
+        <button data-ask-id="dashboard.twice">1</button><button data-ask-id="dashboard.twice">2</button>`;
+      const at = (control, node) => locateControl(root, { area: "dashboard", control, node: { id: node }, place: "" })?.textContent ?? null;
+      const result = { b: at("dashboard.restart", "node-b"), c: at("dashboard.restart", "node-c"), hidden: at("dashboard.hidden", "node-a"),
+        twice: at("dashboard.twice", "node-a"), absent: at("dashboard.absent", "node-a"),
+        page: locateControl(root, { area: "dashboard", node: { id: "node-a" }, place: "" })?.tagName ?? null };
+      root.remove();
+      return result;
+    });
+    assert.deepEqual(located, { b: "B", c: null, hidden: null, twice: null, absent: null, page: "H1" });
+
+    // An account change asked from another node is reviewed and submitted on the primary.
+    const primaryId = await page.getByLabel("Target node").inputValue();
+    await page.getByLabel("Target node").selectOption({ index: 1 });
+    const invite = await ask(page, "Invite a regular user for a day");
+    await invite.getByTestId("ask-review-open").click();
+    await invite.getByTestId("ask-review-target").getByText("Account changes run on the primary, Primary.").waitFor();
+    assert.equal(await invite.getByTestId("ask-review-target").getAttribute("data-target"), primaryId);
+    await dialog.getByTestId("ask-confirm-typed").fill("Primary");
+    await dialog.getByTestId("ask-confirm").click();
+    await page.getByRole("dialog", { name: "Shown once" }).getByRole("button", { name: "Close" }).click();
+    assert.deepEqual((await audit(page)).map(entry => entry.node), [primaryId]);
+
+    // While a confirmed change is in flight, Cancel, Escape and a second confirmation wait for its answer.
+    await page.evaluate(() => sessionStorage.setItem("sample-ask-slow", "1"));
+    const forge = await ask(page, "Turn the forge on");
+    await forge.getByTestId("ask-review-open").click();
+    await dialog.getByTestId("ask-confirm-typed").fill(await forge.getByTestId("ask-review-target").locator("bdi").first().innerText());
+    await dialog.getByTestId("ask-confirm").click();
+    assert.equal(await dialog.getByTestId("ask-confirm-cancel").isDisabled(), true);
+    assert.equal(await dialog.getByTestId("ask-confirm").isDisabled(), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await dialog.isVisible(), true, "Escape waits for the answer");
+    await forge.getByTestId("ask-result").waitFor();
+    assert.equal((await audit(page)).length, 2);
+    await page.evaluate(() => sessionStorage.removeItem("sample-ask-slow"));
+
+    // A cancel that races a submission the node already took is reported, not shown as discarded.
+    await page.evaluate(() => sessionStorage.setItem("sample-ask-cancel", "running"));
+    const raced = await ask(page, "Turn the forge on");
+    await raced.getByTestId("ask-review-open").click();
+    await dialog.getByTestId("ask-confirm-cancel").click();
+    await raced.getByText("This change was already submitted. Check Jobs for its result.").waitFor();
+    assert.equal(await raced.getByTestId("ask-review-discarded").count(), 0);
+    await page.evaluate(() => sessionStorage.removeItem("sample-ask-cancel"));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test("phone sheet: full screen, Back returns focus, large targets, no sideways scroll", async () => {
   // The app's mode switch sits outside a phone-wide header (as in hosts.e2e.mjs): enter Admin, then narrow.
   const { page, context, errors } = await openAdmin();

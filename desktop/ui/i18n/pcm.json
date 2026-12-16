@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Wetin you write for chat no dey ever confirm change. Use Check am and confirm.",
   "admin.ask.review.result": "Wetin happen for {node}: {summary}",
   "admin.ask.review.undo": "Undo am",
-  "admin.ask.review.openJob": "Open di job"
+  "admin.ask.review.openJob": "Open di job",
+  "admin.ask.search.label": "Find am for Admin reference",
+  "admin.ask.search.none": "Notin for di reference match am.",
+  "admin.ask.search.usual": "Di pages wey people dey use",
+  "admin.ask.review.fleet": "Target: {count} node dem",
+  "admin.ask.review.primary": "Account change dey run for di main node, {node}.",
+  "admin.ask.review.cancelling": "E dey cancel…",
+  "admin.ask.review.alreadySubmitted": "Dem don already send dis change. Check Jobs for di result.",
+  "admin.ask.review.cancelFailed": "Di node never confam di cancel. Try am again."
 }

@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Worte im Chat bestätigen nie eine Änderung. Nutzen Sie Prüfen und bestätigen.",
   "admin.ask.review.result": "Ergebnis auf {node}: {summary}",
   "admin.ask.review.undo": "Rückgängig",
-  "admin.ask.review.openJob": "Auftrag öffnen"
+  "admin.ask.review.openJob": "Auftrag öffnen",
+  "admin.ask.search.label": "In der Admin-Referenz suchen",
+  "admin.ask.search.none": "Nichts in der Referenz passt.",
+  "admin.ask.search.usual": "Übliche Seiten",
+  "admin.ask.review.fleet": "Ziel: {count} Knoten",
+  "admin.ask.review.primary": "Kontoänderungen laufen auf dem Primärknoten {node}.",
+  "admin.ask.review.cancelling": "Wird abgebrochen…",
+  "admin.ask.review.alreadySubmitted": "Diese Änderung wurde bereits gesendet. Das Ergebnis steht unter Aufträge.",
+  "admin.ask.review.cancelFailed": "Der Knoten hat den Abbruch noch nicht bestätigt. Versuchen Sie es erneut."
 }

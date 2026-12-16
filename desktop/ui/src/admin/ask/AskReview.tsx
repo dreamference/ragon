@@ -2,16 +2,43 @@
 // (Action.label, Action.effect, field labels), its node list and the primary's review; the model's
 // text is never shown here. A change runs only after the page's own Confirmation, with the phrase the
 // primary named typed by the administrator, through the action port, once.
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Confirmation, Once } from "../ActionForm";
 import { en } from "../english";
-import { needsStepUp, type Action, type AdminTransport, type Request, type Session } from "../transport";
+import { needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Session } from "../transport";
 import type { AskActionPort, AskProposal, AskTicket } from "./port";
-import { resolveProposal, reviewRows } from "./resolve";
+import { pageFields, resolveProposal, reviewRows } from "./resolve";
 import { screenText, type ProposalState } from "./session";
 import { isolate, mark, type AskT } from "./text";
 
 const rank: Record<Action["risk"], number> = { read: 0, change: 1, risky: 2, danger: 3 };
+
+/** A cancel the node refused because the ticket was already spent or its run is in flight. */
+const submittedAlready = (error: unknown) => {
+  const state = error && typeof error === "object" ? (error as { state?: unknown }).state : undefined;
+  return state === "used" || state === "running";
+};
+
+/**
+ * Where the change runs, from the primary's review once there is one: a fleet change lists its frozen
+ * members; an account change names the primary even when another node is selected.
+ */
+export function TargetLine({ ticket, node, selected = node.id, t }: { ticket?: AskTicket; node: NodeInfo; selected?: string; t: AskT }) {
+  const members = ticket?.target.scope === "fleet" ? ticket.target.members ?? [] : [];
+  if (ticket?.target.scope === "fleet") {
+    return <div className="ask-target" data-testid="ask-review-target" data-scope="fleet">
+      <p>{t("admin.ask.review.fleet", { count: members.length })}</p>
+      <ul>{members.map(member => <li key={member.id}><bdi>{member.name}</bdi></li>)}</ul>
+    </div>;
+  }
+  const name = ticket ? ticket.target.name : node.name;
+  return <div className="ask-target" data-testid="ask-review-target" data-scope={ticket?.target.scope ?? "node"}
+    data-target={ticket ? ticket.target.id : node.id}>
+    <p>{isolate(t("admin.ask.review.target", { node: mark }), name)}</p>
+    {ticket?.target.scope === "primary" && ticket.target.id !== selected
+      && <p className="ask-note">{isolate(t("admin.ask.review.primary", { node: mark }), name)}</p>}
+  </div>;
+}
 
 export function AskReview({ proposal, state, outcome, words, transport, session, actions, t, onState, openArea, openJob }: {
   proposal: AskProposal; state: ProposalState; outcome?: string; words: string; transport: AdminTransport; session: Session;
@@ -26,7 +53,19 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   const [result, setResult] = useState<{ summary: string; node: string; job?: string; undo?: AskProposal; failed?: boolean }>();
   const [once, setOnce] = useState<Record<string, string>>();
   const [undo, setUndo] = useState<AskProposal>();
+  const [submitting, setSubmitting] = useState(false);
+  const [cancelling, setCancelling] = useState<"pending" | "failed">();
   const running = useRef(false);
+
+  // A newer question, page or node ended this proposal: give its open ticket back to the primary.
+  const open = useRef<AskTicket>(undefined);
+  open.current = ticket;
+  useEffect(() => {
+    if ((state === "discarded" || state === "stale") && open.current && !running.current) {
+      void actions?.cancel?.(open.current).catch(() => {});
+      setTicket(undefined);
+    }
+  }, [state, actions]);
 
   if (undo) {
     return <AskReview proposal={undo} state="open" words={words} {...{ transport, session, actions, t, openArea, openJob }}
@@ -54,15 +93,40 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     </div>;
   }
   const { action, node, inputs } = resolved;
-  const request: Request = { action: action.id, node: node.id, inputs };
   // The primary's resolved risk decides; the card never shows less than the page would.
   const risk = ticket && rank[ticket.risk] > rank[resolved.risk] ? ticket.risk : resolved.risk;
+  // The change runs where the primary's review put it (the primary for account changes), never elsewhere.
   const target = ticket ? { ...node, id: ticket.target.id, name: ticket.target.name } : node;
+  const fields = [...new Set([...pageFields(action), ...(ticket?.pageInputs ?? [])])].filter(name => Object.hasOwn(action.inputs, name));
 
-  function dropTicket() {
-    if (ticket) void actions?.cancel?.(ticket).catch(() => {});
-    setTicket(undefined);
-    setStepUp(false);
+  /** Cancel stays pending until the node acknowledges it; a ticket already spent or running is reported, not hidden. */
+  async function discard() {
+    if (running.current || cancelling === "pending") return;
+    const held = ticket;
+    if (!held || !actions?.cancel) {
+      setTicket(undefined);
+      setStepUp(false);
+      onState("discarded");
+      return;
+    }
+    setCancelling("pending");
+    try {
+      await actions.cancel(held);
+      setCancelling(undefined);
+      setTicket(undefined);
+      setStepUp(false);
+      onState("discarded");
+    } catch (error) {
+      if (submittedAlready(error)) {
+        setCancelling(undefined);
+        setTicket(undefined);
+        const summary = t("admin.ask.review.alreadySubmitted");
+        setResult({ summary, node: target.name });
+        onState("done", summary);
+      } else {
+        setCancelling("failed");
+      }
+    }
   }
 
   async function review() {
@@ -77,24 +141,31 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     } finally { setChecking(false); }
   }
 
-  async function run(current: AskTicket, proof: string, typed?: string) {
+  async function run(current: AskTicket, proof: string, typed?: string, collected?: Inputs) {
     // One submission per confirmation: a second click or a retry never sends again.
     if (running.current || !actions) return;
     running.current = true;
+    setSubmitting(true);
     const needsProof = stepUp || current.stepUp === true || risk === "danger";
     try {
       // Revalidate at submission: the node, the action and the inputs must still resolve.
       const again = resolveProposal(transport, proposal);
       if (!again.ok || again.action.id !== action.id || again.node.id !== node.id) {
-        dropTicket();
+        running.current = false;
+        setSubmitting(false);
+        void actions.cancel?.(current).catch(() => {});
+        setTicket(undefined);
         onState("discarded");
         return;
       }
+      // Page-collected secrets and files join the reviewed inputs; the request goes to the reviewed target.
+      const request: Request = { action: action.id, node: current.target.id, inputs: { ...inputs, ...pickFields(collected, fields) } };
       const answer = await actions.execute(request, current, typed, needsProof ? proof : undefined);
       if (needsStepUp(answer)) {
         // Nothing ran: ask for the password in the same dialog; a refusal after a proof is a failure.
         if (needsProof) throw new Error("refused");
         running.current = false;
+        setSubmitting(false);
         setStepUp(true);
         return;
       }
@@ -103,7 +174,9 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       setResult({ summary, node: target.name, job: answer.job, undo: current.undo });
       if (answer.once) setOnce(answer.once);
       onState("done", t("admin.ask.review.result", { node: target.name, summary }));
+      setSubmitting(false);
     } catch {
+      setSubmitting(false);
       setTicket(undefined);
       setResult({ summary: en.failed, node: target.name, failed: true });
       onState("done", t("admin.ask.review.result", { node: target.name, summary: en.failed }));
@@ -112,13 +185,14 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
 
   const riskText = risk === "danger" ? t("admin.ask.review.danger")
     : risk === "risky" ? t("admin.ask.review.risky") : t("admin.ask.review.change");
-  const phrase = ticket?.confirm?.phrase ?? (risk === "risky" || risk === "danger" ? target.name : undefined);
+  // Only the primary names a phrase to type; the box never invents one.
+  const phrase = ticket?.confirm?.phrase;
   const titleId = `ask-review-${action.id.replace(/[^a-z0-9]/gi, "-")}`;
   return <section className="ask-review" data-risk={risk} aria-labelledby={titleId} data-testid="ask-review"
     data-action={action.id} data-node={node.id} data-inputs={JSON.stringify(inputs)} aria-busy={checking || undefined}>
     <h3 id={titleId}>{t("admin.ask.review.title")}</h3>
     <p className="ask-review-action"><b>{action.label}</b></p>
-    <p>{isolate(t("admin.ask.review.target", { node: mark }), target.name)}</p>
+    <TargetLine ticket={ticket} node={node} selected={proposal.node} t={t} />
     <p>{action.effect(target.name, inputs)}</p>
     {reviewRows(action, inputs).length > 0 && <dl>{reviewRows(action, inputs).map(([label, value]) =>
       <div key={label}><dt>{label}</dt><dd><bdi>{value}</bdi></dd></div>)}</dl>}
@@ -129,14 +203,23 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
             {t("admin.ask.review.confirm")}</button>
         : <button type="button" data-testid="ask-review-page" onClick={() => openArea(action.area, node.id)}>
             {t("admin.ask.review.onPage")}</button>}
-      <button type="button" data-testid="ask-review-cancel" onClick={() => { dropTicket(); onState("discarded"); }}>
+      <button type="button" data-testid="ask-review-cancel" disabled={submitting || cancelling === "pending"} onClick={() => void discard()}>
         {t("admin.ask.review.discard")}</button>
     </div>
+    {cancelling && <p className="ask-note" role="status" data-testid="ask-review-cancelling">
+      {t(cancelling === "pending" ? "admin.ask.review.cancelling" : "admin.ask.review.cancelFailed")}</p>}
     <p className="ask-note">{t("admin.ask.review.noChatConfirm")}</p>
     {ticket && <Confirmation action={action} inputs={inputs} node={target} accounts={session.accounts}
-      stepUp={stepUp || ticket.stepUp === true}
+      stepUp={stepUp || ticket.stepUp === true} box busy={submitting || cancelling === "pending"} fields={fields}
       typed={phrase === undefined ? undefined : { label: t("admin.ask.review.typeNode", { node: phrase }), phrase }}
-      close={dropTicket}
-      confirm={(proof, typed) => void run(ticket, proof, typed)} />}
+      close={() => void discard()}
+      confirm={(proof, typed, collected) => void run(ticket, proof, typed, collected)} />}
   </section>;
+}
+
+/** Only the page-collected fields, and only when they were filled. */
+function pickFields(collected: Inputs | undefined, fields: readonly string[]): Inputs {
+  const picked: Inputs = {};
+  for (const name of fields) if (collected?.[name] !== undefined) picked[name] = collected[name];
+  return picked;
 }

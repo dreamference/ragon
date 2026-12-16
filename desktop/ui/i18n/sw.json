@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Maneno ya mazungumzo hayathibitishi mabadiliko kamwe. Tumia Kagua na uthibitishe.",
   "admin.ask.review.result": "Matokeo kwenye {node}: {summary}",
   "admin.ask.review.undo": "Tendua",
-  "admin.ask.review.openJob": "Fungua kazi"
+  "admin.ask.review.openJob": "Fungua kazi",
+  "admin.ask.search.label": "Tafuta kwenye marejeleo ya Admin",
+  "admin.ask.search.none": "Hakuna kinacholingana kwenye marejeleo.",
+  "admin.ask.search.usual": "Kurasa za kawaida",
+  "admin.ask.review.fleet": "Lengo: nodi {count}",
+  "admin.ask.review.primary": "Mabadiliko ya akaunti hufanyika kwenye nodi kuu, {node}.",
+  "admin.ask.review.cancelling": "Inaghairi…",
+  "admin.ask.review.alreadySubmitted": "Mabadiliko haya yameshatumwa. Angalia matokeo yake kwenye Kazi.",
+  "admin.ask.review.cancelFailed": "Nodi bado haijathibitisha kughairi. Jaribu tena."
 }

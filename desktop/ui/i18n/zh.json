@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "聊天中的文字永远不能确认更改。请使用“检查并确认”。",
   "admin.ask.review.result": "{node} 上的结果：{summary}",
   "admin.ask.review.undo": "撤销",
-  "admin.ask.review.openJob": "打开任务"
+  "admin.ask.review.openJob": "打开任务",
+  "admin.ask.search.label": "搜索 Admin 参考",
+  "admin.ask.search.none": "参考中没有匹配项。",
+  "admin.ask.search.usual": "常用页面",
+  "admin.ask.review.fleet": "目标：{count} 个节点",
+  "admin.ask.review.primary": "账户更改在主节点 {node} 上运行。",
+  "admin.ask.review.cancelling": "正在取消…",
+  "admin.ask.review.alreadySubmitted": "此更改已提交。请在“作业”中查看结果。",
+  "admin.ask.review.cancelFailed": "节点尚未确认取消。请重试。"
 }

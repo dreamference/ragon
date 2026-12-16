@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "चैट के शब्द कभी किसी बदलाव की पुष्टि नहीं करते। समीक्षा करें और पुष्टि करें का उपयोग करें।",
   "admin.ask.review.result": "{node} पर परिणाम: {summary}",
   "admin.ask.review.undo": "पूर्ववत करें",
-  "admin.ask.review.openJob": "कार्य खोलें"
+  "admin.ask.review.openJob": "कार्य खोलें",
+  "admin.ask.search.label": "Admin संदर्भ खोजें",
+  "admin.ask.search.none": "संदर्भ में कुछ भी मेल नहीं खाता।",
+  "admin.ask.search.usual": "सामान्य पेज",
+  "admin.ask.review.fleet": "लक्ष्य: {count} नोड",
+  "admin.ask.review.primary": "खाते के बदलाव प्राथमिक नोड {node} पर चलते हैं।",
+  "admin.ask.review.cancelling": "रद्द किया जा रहा है…",
+  "admin.ask.review.alreadySubmitted": "यह बदलाव पहले ही भेजा जा चुका है। इसका परिणाम Jobs में देखें।",
+  "admin.ask.review.cancelFailed": "नोड ने रद्द करने की पुष्टि नहीं की है। फिर से कोशिश करें।"
 }

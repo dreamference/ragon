@@ -1,15 +1,25 @@
-// The production answer port: the node-local answering route of rel11-ask-ref (`POST /api/admin/ask`,
-// message `admin/ask`; `admin/askClear` ends the server's copy of the conversation). Every field of the
-// reply is checked here; anything unexpected becomes a refusal, never text the box would act on.
+// The production answer port on the official Admin REST v1 (spec/admin-rest-api): `askAdmin`
+// (POST assistant/answers) and `adminReference` (GET assistant/reference). Nothing else: no page text,
+// no facts, no nonce; the node keeps the conversation in the authenticated session. The port names an
+// operation and its inputs; the generated transport (restRequest) builds the request, so no URL or
+// fetch lives here. Every field of a reply is checked; anything unexpected becomes a refusal.
 import { areas, type Area } from "../english";
 import type { Inputs } from "../transport";
-import type { AskAnswerPort, AskContext, AskProposal, AskReply, AskTarget } from "./port";
+import { limits } from "./session";
+import type { AskAnswerPort, AskContext, AskProposal, AskReferenceEntry, AskReply, AskTarget } from "./port";
 
-export type AskMessage = { type: string } & Record<string, unknown>;
-export type AskSend = (message: AskMessage) => Promise<{ status: number; body: unknown }>;
+/** One call of an official operation, as restRequest takes it; `retryAfter` is the Retry-After header in seconds. */
+export type AskOperation = "askAdmin" | "adminReference";
+export interface AskCall { operation: AskOperation; inputs?: Record<string, unknown>; params?: Record<string, string | number> }
+export interface AskResponse { status: number; body: unknown; retryAfter?: number }
+export type AskRestSend = (call: AskCall) => Promise<AskResponse>;
 
 const controlId = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const nodeId = /^[A-Za-z0-9._:-]{1,128}$/;
+/** The schema's own bound (askAdmin question maxLength). */
+export const questionMax = 4000;
+/** Reference pages read per box session: 200 entries a page. */
+const referencePages = 20;
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -18,97 +28,109 @@ const text = (value: unknown) => typeof value === "string" ? value : undefined;
 const area = (value: unknown): Area | undefined =>
   typeof value === "string" && Object.hasOwn(areas, value) ? value as Area : undefined;
 
-function target(value: unknown, node: string): AskTarget | undefined {
-  const fields = record(value);
-  const page = area(fields?.page);
-  if (!fields || !page) return undefined;
-  const control = text(fields.control);
-  const at = text(fields.node);
-  return {
-    area: page,
-    node: at && nodeId.test(at) ? at : node,
-    control: control && controlId.test(control) ? control : undefined,
+/** One adminReference item `{id, attributes: [{key, value}]}` as a local reference entry, or nothing. */
+export function referenceEntry(item: unknown): AskReferenceEntry | undefined {
+  const fields = record(item);
+  const id = text(fields?.id);
+  if (!fields || !id || !controlId.test(id) || !Array.isArray(fields.attributes)) return undefined;
+  const attribute = (...keys: string[]) => {
+    for (const key of keys) {
+      const found = fields.attributes as unknown[];
+      for (const entry of found) {
+        const pair = record(entry);
+        if (pair?.key === key && typeof pair.value === "string" && pair.value.trim()) return pair.value.trim();
+      }
+    }
+    return undefined;
   };
+  const page = area(attribute("page", "area")) ?? area(id.split(".")[0]);
+  const label = attribute("label", "title", "name");
+  if (!label) return undefined;
+  return { id, page, label: label.slice(0, 200), text: attribute("text", "description", "help")?.slice(0, 1000) };
 }
 
-/** A citation names a fact id (`fact.<page>.<name>`, `<page>.<name>` or a control id) and when it was seen. */
-function evidence(value: unknown, context: AskContext): AskTarget[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const found: AskTarget[] = [];
-  for (const item of value.slice(0, 8)) {
-    const fields = record(item);
-    const id = text(fields?.id);
-    if (!id || !controlId.test(id)) continue;
-    const parts = id.split(".");
-    const page = area(parts[0] === "fact" ? parts[1] : parts[0]) ?? context.area;
-    const observed = text(fields?.observedAt);
-    found.push({ area: page, node: context.node, control: id,
-      observedAt: observed && !Number.isNaN(Date.parse(observed)) ? observed : undefined });
-  }
-  return found.length ? found : undefined;
+/** A reference id as a place: the installed reference names its page; an id it does not hold is dropped. */
+function place(id: string, entries: readonly AskReferenceEntry[], node: string): AskTarget | undefined {
+  const entry = entries.find(item => item.id === id);
+  if (!entry?.page) return undefined;
+  return { area: entry.page, node, control: entry.id === entry.page ? undefined : entry.id };
 }
 
 function proposal(value: unknown, node: string): AskProposal | undefined {
   const fields = record(value);
   const action = text(fields?.action);
-  if (!fields || !action || !controlId.test(action)) return undefined;
+  const inputs = record(fields?.inputs);
+  if (!fields || !action || !controlId.test(action) || !inputs) return undefined;
   const at = text(fields.node);
-  const inputs = record(fields.inputs) ?? {};
   return { action, node: at && nodeId.test(at) ? at : node, inputs: inputs as Inputs };
 }
 
-const seconds = (value: unknown, fallback: number) =>
-  typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(value, 3600) * 1000 : fallback;
+const retry = (seconds: number | undefined) =>
+  seconds !== undefined && Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds, 3600) * 1000 : 10_000;
 
-/** Map one route reply to what the box renders. Exported for tests. */
-export function askReply(status: number, body: unknown, context: AskContext): AskReply {
-  const fields = record(body) ?? {};
-  const state = text(fields.state);
-  if (state === "busy" || (status === 503 && state !== "down")) return { kind: "busy", retryAfterMs: seconds(fields.retryAfter, 10_000) };
-  if (state === "down") return { kind: "down" };
-  if (state === "throttled" || status === 429) return { kind: "throttled", retryAfterMs: seconds(fields.retryAfter, 10_000) };
-  if (state === "refused" && fields.reason === "tooLong") return { kind: "tooLong", limit: 2048 };
-  if (status !== 200 || state !== "answer") return { kind: "refusal", text: "" };
-  const words = text(fields.text) ?? "";
-  if (fields.withheld !== undefined) return { kind: "answer", text: "", withheld: true };
-  const asked = text(fields.question);
-  if (asked) return { kind: "question", text: words ? `${words}\n${asked}` : asked };
-  if (fields.proposal !== undefined) {
-    const proposed = proposal(fields.proposal, context.node);
-    return proposed ? { kind: "proposal", text: words || undefined, proposal: proposed } : { kind: "refusal", text: words };
+/** Map one askAdmin reply (200 Proposal or an Error) to what the box renders. Exported for tests. */
+export function askReply(response: AskResponse, context: AskContext, entries: readonly AskReferenceEntry[] = []): AskReply {
+  const { status, body } = response;
+  if (status !== 200) {
+    const error = record(record(body)?.error);
+    const code = text(error?.code) ?? "";
+    if (status === 429) return { kind: "throttled", retryAfterMs: retry(response.retryAfter) };
+    if (status === 503 && /busy|capacity|overload/i.test(code)) return { kind: "busy", retryAfterMs: retry(response.retryAfter) };
+    if (status === 502 || status === 503) return { kind: "down" };
+    const fields = Array.isArray(error?.fields) ? error.fields : [];
+    if (status === 413 || (status === 400 && fields.some(field => record(field)?.field === "question")))
+      return { kind: "tooLong", limit: limits.questionBytes };
+    return { kind: "refusal", text: "" };
   }
-  if (fields.destination !== undefined) {
-    const place = target(fields.destination, context.node);
-    return place ? { kind: "destination", text: words || undefined, target: place } : { kind: "refusal", text: words };
+  const fields = record(body);
+  const summary = text(fields?.summary);
+  if (!fields || summary === undefined || !Array.isArray(fields.referenceIds) || !("review" in fields))
+    return { kind: "refusal", text: "" };
+  if (fields.review !== null) {
+    const proposed = proposal(fields.review, context.node);
+    return proposed ? { kind: "proposal", text: summary || undefined, proposal: proposed } : { kind: "refusal", text: summary };
   }
-  return { kind: "answer", text: words, evidence: evidence(fields.citations, context) };
+  const ids = fields.referenceIds.filter((id): id is string => typeof id === "string" && controlId.test(id)).slice(0, 8);
+  const places = ids.map(id => place(id, entries, context.node)).filter(item => item !== undefined);
+  if (ids.length === 1 && places.length === 1) return { kind: "destination", text: summary || undefined, target: places[0] };
+  return { kind: "answer", text: summary, evidence: places.length ? places : undefined };
 }
 
-/** The route takes one line without a leading dash; the box's byte limit has already been applied. */
+/** One line, no leading dash, within the schema's bound; the box's byte limit has already been applied. */
 export function routeQuestion(words: string): string {
-  return words.replace(/\s+/g, " ").trim().replace(/^-+\s*/, "");
+  return words.replace(/\s+/g, " ").trim().replace(/^-+\s*/, "").slice(0, questionMax);
 }
 
-/** A version 4 UUID; `crypto.randomUUID` exists only in secure contexts, so build it from random bytes. */
-export function nonce(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-export function createAskAnswerPort(send: AskSend, uuid: () => string = nonce): AskAnswerPort {
+export function createAskAnswerPort(send: AskRestSend): AskAnswerPort {
+  let installed: Promise<AskReferenceEntry[]> | undefined;
+  const reference = () => installed ??= (async () => {
+    const entries: AskReferenceEntry[] = [];
+    let token: string | undefined;
+    for (let page = 0; page < referencePages; page++) {
+      const reply = await send({ operation: "adminReference", params: token ? { pageSize: 200, pageToken: token } : { pageSize: 200 } });
+      const fields = record(reply.body);
+      if (reply.status !== 200 || !fields || !Array.isArray(fields.items)) break;
+      for (const item of fields.items) {
+        const entry = referenceEntry(item);
+        if (entry) entries.push(entry);
+      }
+      token = text(fields.nextPageToken);
+      if (!token) break;
+    }
+    return entries;
+  })().catch(error => { installed = undefined; throw error; });
   return {
+    reference,
     async ask(question, context, signal) {
-      const control = context.field && controlId.test(context.field) ? context.field : undefined;
-      const answer = await send({ type: "admin/ask", node: context.node, page: context.area, control,
-        question: routeQuestion(question), nonce: uuid() });
+      const focus = context.field && controlId.test(context.field) ? context.field : undefined;
+      const inputs: Record<string, unknown> = { node: context.node, page: context.area, question: routeQuestion(question) };
+      if (focus) inputs.focus = focus;
+      const answer = await send({ operation: "askAdmin", inputs });
       if (signal.aborted) throw new Error("aborted");
-      return askReply(answer.status, answer.body, context);
-    },
-    async clear() {
-      await send({ type: "admin/askClear" });
+      const ids = record(answer.body)?.referenceIds;
+      const entries = answer.status === 200 && Array.isArray(ids) && ids.length
+        ? await reference().catch(() => [] as AskReferenceEntry[]) : [];
+      return askReply(answer, context, entries);
     },
   };
 }

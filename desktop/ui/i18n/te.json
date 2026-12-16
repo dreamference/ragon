@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "చాట్‌లోని మాటలు ఎప్పుడూ మార్పును నిర్ధారించవు. సమీక్షించి నిర్ధారించండి ఉపయోగించండి.",
   "admin.ask.review.result": "{node} లో ఫలితం: {summary}",
   "admin.ask.review.undo": "రద్దు చేయండి",
-  "admin.ask.review.openJob": "పనిని తెరవండి"
+  "admin.ask.review.openJob": "పనిని తెరవండి",
+  "admin.ask.search.label": "Admin సూచికలో వెతకండి",
+  "admin.ask.search.none": "సూచికలో ఏదీ సరిపోలలేదు.",
+  "admin.ask.search.usual": "సాధారణ పేజీలు",
+  "admin.ask.review.fleet": "లక్ష్యం: {count} నోడ్‌లు",
+  "admin.ask.review.primary": "ఖాతా మార్పులు ప్రాథమిక నోడ్ {node}పై నడుస్తాయి.",
+  "admin.ask.review.cancelling": "రద్దు చేస్తోంది…",
+  "admin.ask.review.alreadySubmitted": "ఈ మార్పు ఇప్పటికే పంపబడింది. దాని ఫలితాన్ని Jobs‌లో చూడండి.",
+  "admin.ask.review.cancelFailed": "నోడ్ ఇంకా రద్దును నిర్ధారించలేదు. మళ్లీ ప్రయత్నించండి."
 }

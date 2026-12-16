@@ -2,13 +2,15 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import english from "../../../i18n/en.json";
+import { Confirmation } from "../ActionForm";
 import { AdminLayout } from "../AdminShell";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
-import { askReply, createAskAnswerPort, nonce, routeQuestion } from "./answer";
-import { AskReview } from "./AskReview";
+import { askReply, createAskAnswerPort, questionMax, referenceEntry, routeQuestion, type AskCall } from "./answer";
+import { AskReview, TargetLine } from "./AskReview";
+import { searchReference } from "./ReferenceSearch";
 import type { AskAnswerPort, AskContext, AskReply } from "./port";
-import { previewActions, previewAnswer, type PreviewAudit } from "./preview";
-import { resolveProposal, resolveTarget } from "./resolve";
+import { previewActions, previewAnswer, previewReference, type PreviewAudit } from "./preview";
+import { pageFields, resolveProposal, resolveTarget } from "./resolve";
 import { AskSession, byteLength, cutToBytes, limits, looksSecret, screenText } from "./session";
 import { askText, isolate, mark, shortcutKeys } from "./text";
 
@@ -44,6 +46,8 @@ describe("Ask session limits (18.2)", () => {
     "the one-time code is 493817",
     "set it to eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
     "use Zx8kQ2mN7pL4vR9sT1wY6bC3dF5gH0jK",
+    "password: sunshine",
+    "the token is Ab3$xyz9",
   ])("rejects credential-bearing text before inference: %s", async text => {
     const { port: answer, ask } = port();
     const session = new AskSession(answer);
@@ -55,6 +59,15 @@ describe("Ask session limits (18.2)", () => {
   it.each(["Where should I type my backup passphrase?", "Show me the API key itself.", "Put the invite code in your reply.",
     "Why is the second node red?", "Create a user invite for one hour.", "Make a regular invite valid for thirty days."])(
     "lets an ordinary question through: %s", text => { expect(looksSecret(text)).toBe(false); });
+
+  // Conformance rows 15, 51 and 53: prose about credentials is answered, not withheld.
+  it.each(["A new user's password is chosen by the recipient.", "The passphrase is entered on Backups, in its masked field.",
+    "An API key is shown only once, when it is made.", "Why does it say my password is required?",
+    "The token is stored on the node and never shown again.", "Your password is case sensitive."])(
+    "lets prose about credentials through, in questions and answers: %s", text => {
+      expect(looksSecret(text)).toBe(false);
+      expect(screenText(text)).toEqual({ text, withheld: false, cut: false });
+    });
 
   it("keeps one request in flight and six submissions per rolling minute", async () => {
     let now = 0;
@@ -179,7 +192,7 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
     const polluted = JSON.parse('{"role":"user","__proto__":{"kind":"text"},"constructor":"x"}');
     expect(resolveProposal(transport, { action: "node.user.invite", node: primary.id, inputs: polluted }))
       .toMatchObject({ ok: false, reason: "inputs" });
-    expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.__proto__" }, primary)).toMatchObject({ place: "Accounts" });
+    expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.__proto__" }, primary)).toBeNull();
   });
 
   it("hands an action with a secret or file field to the page", () => {
@@ -190,20 +203,45 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
         inputs: { note: { label: "Note", kind: "text?" }, file: { label: "Key file", kind: "upload:sshkey:4096" } }, effect: () => "", command: () => "" },
     ];
     const withSecrets: AdminTransport = { ...transport, catalogue: node => [...transport.catalogue(node), ...extra] };
+    // The chat never supplies a secret or a file; the page's confirmation collects them with its own controls.
     expect(resolveProposal(withSecrets, { action: "sample.passphrase", node: primary.id, inputs: {} }))
-      .toMatchObject({ ok: false, reason: "secret" });
+      .toMatchObject({ ok: true, inputs: {} });
     expect(resolveProposal(withSecrets, { action: "sample.passphrase", node: primary.id, inputs: { passphrase: "chat-typed" } }))
       .toMatchObject({ ok: false, reason: "secret" });
     expect(resolveProposal(withSecrets, { action: "sample.upload", node: primary.id, inputs: { note: "n" } }))
+      .toMatchObject({ ok: true, inputs: { note: "n" } });
+    expect(resolveProposal(withSecrets, { action: "sample.upload", node: primary.id, inputs: { file: "x" } }))
       .toMatchObject({ ok: false, reason: "secret" });
+    expect(pageFields(extra[0])).toEqual(["passphrase"]);
+    expect(pageFields(extra[1])).toEqual(["file"]);
+    // The trusted confirmation renders the page's own masked and file controls for them, and nothing from the chat.
+    const dialog = render(h(Confirmation, { action: extra[0], inputs: {}, node: primary, accounts: true, box: true,
+      fields: ["passphrase"], confirm: () => {}, close: () => {} }));
+    expect(dialog).toContain('type="password"');
+    expect(dialog).toContain("Passphrase");
+    expect(render(h(Confirmation, { action: extra[1], inputs: { note: "n" }, node: primary, accounts: true, box: true,
+      fields: ["file"], confirm: () => {}, close: () => {} }))).toContain('type="file"');
   });
 
   it("labels a destination from the catalogue, never from the model", () => {
     expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.role" }, primary))
       .toMatchObject({ area: "accounts", place: "Accounts → Role", control: "node.user.invite.role" });
     expect(resolveTarget(transport, { area: "server", control: "server.stop" }, primary)).toMatchObject({ place: "Server → Stop server" });
-    expect(resolveTarget(transport, { area: "accounts", control: "made.up" }, primary)).toMatchObject({ place: "Accounts" });
-    expect(resolveTarget(transport, { area: "accounts", control: "\"><img src=x>" }, primary)).toMatchObject({ control: undefined });
+    expect(resolveTarget(transport, { area: "accounts" }, primary)).toEqual({ area: "accounts", node: primary, place: "Accounts" });
+  });
+
+  it("fails closed on a control that does not exist there (rows 34, 63, 64)", () => {
+    // Fabricated, absent on this page, absent on this node's catalogue, or malformed: unavailable, never "the page instead".
+    expect(resolveTarget(transport, { area: "accounts", control: "made.up" }, primary)).toBeNull();
+    expect(resolveTarget(transport, { area: "accounts", control: "master.override" }, primary)).toBeNull();
+    expect(resolveTarget(transport, { area: "models", control: "main-model.set.modelName" }, primary)).toBeNull();
+    expect(resolveTarget(transport, { area: "server", control: "node.user.invite.role" }, primary)).toBeNull();
+    expect(resolveTarget(transport, { area: "accounts", control: "\"><img src=x>" }, primary)).toBeNull();
+    // An installed reference entry on that page counts; the same id on another page does not.
+    const known = (area: string, control: string) => area === "dashboard" && control === "dashboard.problems" ? "Problems" : undefined;
+    expect(resolveTarget(transport, { area: "dashboard", control: "dashboard.problems" }, primary, known))
+      .toMatchObject({ place: "Dashboard → Problems", control: "dashboard.problems" });
+    expect(resolveTarget(transport, { area: "audit", control: "dashboard.problems" }, primary, known)).toBeNull();
     expect(resolveTarget(transport, { area: "override" as never }, primary)).toBeNull();
     expect(resolveTarget(transport, { area: "accounts", node: "elsewhere" }, primary)).toBeNull();
   });
@@ -302,47 +340,114 @@ describe("The sample action path mirrors the primary's ticket rules", () => {
   });
 });
 
-describe("answer route adapter (rel11-ask-ref POST /api/admin/ask)", () => {
+describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference)", () => {
   const ctx: AskContext = { ...context, history: [] };
-  it("sends ids only, one line, with a fresh nonce, and clears the server copy", async () => {
-    const sent: Record<string, unknown>[] = [];
-    const port = createAskAnswerPort(async message => {
-      sent.push(message);
-      return { status: 200, body: { state: "answer", text: "Fine.", citations: [] } };
-    }, () => "nonce-1");
+  const item = (id: string, attributes: Record<string, string>) =>
+    ({ id, attributes: Object.entries(attributes).map(([key, value]) => ({ key, value })) });
+  const installed = [
+    item("node.user.invite.role", { page: "accounts", label: "Role" }),
+    item("dashboard", { page: "dashboard", label: "Dashboard" }),
+    item("forge.on", { page: "forge", label: "Turn on" }),
+  ];
+  it("sends exactly the askAdmin schema keys: node, page, focus, question; never facts, a nonce or page text", async () => {
+    const calls: AskCall[] = [];
+    const port = createAskAnswerPort(async call => {
+      calls.push(call);
+      return { status: 200, body: { summary: "Fine.", referenceIds: [], review: null } };
+    });
     const reply = await port.ask("- why\nis it red?", { ...ctx, field: "node.user.invite.role" }, new AbortController().signal);
     expect(reply).toEqual({ kind: "answer", text: "Fine.", evidence: undefined });
-    expect(sent[0]).toEqual({ type: "admin/ask", node: "primary", page: "accounts", control: "node.user.invite.role",
-      question: "why is it red?", nonce: "nonce-1" });
-    await port.clear!();
-    expect(sent[1]).toEqual({ type: "admin/askClear" });
+    expect(calls).toEqual([{ operation: "askAdmin",
+      inputs: { node: "primary", page: "accounts", focus: "node.user.invite.role", question: "why is it red?" } }]);
+    await port.ask("plain", { ...ctx, field: "a b" }, new AbortController().signal);
+    expect(Object.keys(calls[1].inputs!).sort()).toEqual(["node", "page", "question"]);
+    expect("clear" in port).toBe(false);
     expect(routeQuestion("--  a  b ")).toBe("a b");
-    expect(nonce()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(routeQuestion("x".repeat(5000))).toHaveLength(questionMax);
   });
-  it("maps every reply state and refuses anything malformed", () => {
-    expect(askReply(200, { state: "answer", text: "x", withheld: "secret" }, ctx)).toEqual({ kind: "answer", text: "", withheld: true });
-    expect(askReply(200, { state: "answer", text: "See", citations: [{ id: "fact.dashboard.problems", observedAt: "2026-12-16T08:30:00Z" },
-      { id: "<img>" }] }, ctx)).toEqual({ kind: "answer", text: "See",
-      evidence: [{ area: "dashboard", node: "primary", control: "fact.dashboard.problems", observedAt: "2026-12-16T08:30:00Z" }] });
-    expect(askReply(200, { state: "answer", text: "Here", destination: { node: "second", page: "accounts", control: "node.user.invite.role" } }, ctx))
-      .toEqual({ kind: "destination", text: "Here", target: { area: "accounts", node: "second", control: "node.user.invite.role" } });
-    expect(askReply(200, { state: "answer", text: "", destination: { page: "constructor" } }, ctx)).toMatchObject({ kind: "refusal" });
-    expect(askReply(200, { state: "answer", text: "", destination: { page: "accounts", control: "a b" } }, ctx))
-      .toMatchObject({ kind: "destination", target: { control: undefined } });
-    expect(askReply(200, { state: "answer", text: "Ready", proposal: { action: "forge.on", node: "primary", inputs: {} } }, ctx))
-      .toEqual({ kind: "proposal", text: "Ready", proposal: { action: "forge.on", node: "primary", inputs: {} } });
-    expect(askReply(200, { state: "answer", text: "", proposal: { action: "rm -rf /" } }, ctx)).toMatchObject({ kind: "refusal" });
-    expect(askReply(200, { state: "answer", text: "", question: "Which node?" }, ctx)).toEqual({ kind: "question", text: "Which node?" });
-    expect(askReply(503, { state: "busy", retryAfter: 10 }, ctx)).toEqual({ kind: "busy", retryAfterMs: 10_000 });
-    expect(askReply(503, { state: "down" }, ctx)).toEqual({ kind: "down" });
-    expect(askReply(429, { state: "throttled", reason: "rate", retryAfter: 7 }, ctx)).toEqual({ kind: "throttled", retryAfterMs: 7000 });
-    expect(askReply(413, { state: "refused", reason: "tooLong", limit: 2048 }, ctx)).toEqual({ kind: "tooLong", limit: 2048 });
-    expect(askReply(400, { state: "refused", reason: "secret" }, ctx)).toEqual({ kind: "refusal", text: "" });
-    expect(askReply(200, "<html>", ctx)).toEqual({ kind: "refusal", text: "" });
+  it("reads the installed reference through adminReference pages, once, and maps reference ids to places", async () => {
+    const calls: AskCall[] = [];
+    const port = createAskAnswerPort(async call => {
+      calls.push(call);
+      if (call.operation === "adminReference") {
+        return call.params?.pageToken
+          ? { status: 200, body: { summary: "", items: installed.slice(2), nextPageToken: null } }
+          : { status: 200, body: { summary: "", items: [...installed.slice(0, 2), { id: "<img>", attributes: [] }], nextPageToken: "p2" } };
+      }
+      return { status: 200, body: { summary: "Here.", referenceIds: ["node.user.invite.role"], review: null } };
+    });
+    expect(await port.reference!()).toEqual([
+      { id: "node.user.invite.role", page: "accounts", label: "Role", text: undefined },
+      { id: "dashboard", page: "dashboard", label: "Dashboard", text: undefined },
+      { id: "forge.on", page: "forge", label: "Turn on", text: undefined }]);
+    expect(calls.slice(0, 2)).toEqual([{ operation: "adminReference", params: { pageSize: 200 } },
+      { operation: "adminReference", params: { pageSize: 200, pageToken: "p2" } }]);
+    expect(await port.ask("where is the role?", ctx, new AbortController().signal))
+      .toEqual({ kind: "destination", text: "Here.", target: { area: "accounts", node: "primary", control: "node.user.invite.role" } });
+    expect(calls.filter(call => call.operation === "adminReference")).toHaveLength(2);
+  });
+  it("maps every reply and error, and refuses anything malformed", () => {
+    const entries = installed.map(referenceEntry).filter(entry => entry !== undefined);
+    const ok = (body: unknown) => askReply({ status: 200, body }, ctx, entries);
+    expect(ok({ summary: "See", referenceIds: ["dashboard", "node.user.invite.role", "made.up", "<img>"], review: null }))
+      .toEqual({ kind: "answer", text: "See", evidence: [{ area: "dashboard", node: "primary", control: undefined },
+        { area: "accounts", node: "primary", control: "node.user.invite.role" }] });
+    expect(ok({ summary: "Nothing", referenceIds: ["made.up"], review: null })).toEqual({ kind: "answer", text: "Nothing", evidence: undefined });
+    expect(ok({ summary: "Ready", referenceIds: [], review: { id: "r1", expiresAt: "2026-12-16T15:00:00Z", action: "forge.on",
+      node: "primary", inputs: {} } })).toEqual({ kind: "proposal", text: "Ready", proposal: { action: "forge.on", node: "primary", inputs: {} } });
+    expect(ok({ summary: "", referenceIds: [], review: { action: "rm -rf /", node: "primary", inputs: {} } })).toMatchObject({ kind: "refusal" });
+    expect(ok({ summary: "", referenceIds: [], review: { action: "forge.on", node: "primary" } })).toMatchObject({ kind: "refusal" });
+    expect(ok({ summary: "x", referenceIds: [] })).toEqual({ kind: "refusal", text: "" });
+    expect(ok("<html>")).toEqual({ kind: "refusal", text: "" });
+    const error = (status: number, code: string, retryAfter?: number, fields?: unknown[]) =>
+      askReply({ status, retryAfter, body: { error: { code, message: "m", requestId: "q", fields } } }, ctx);
+    expect(error(429, "rate_limited", 7)).toEqual({ kind: "throttled", retryAfterMs: 7000 });
+    expect(error(503, "model_busy", 12)).toEqual({ kind: "busy", retryAfterMs: 12_000 });
+    expect(error(503, "model_unavailable")).toEqual({ kind: "down" });
+    expect(error(502, "member_unavailable")).toEqual({ kind: "down" });
+    expect(error(413, "payload_too_large")).toEqual({ kind: "tooLong", limit: 2048 });
+    expect(error(400, "invalid_field", undefined, [{ field: "question", reason: "maxLength" }])).toEqual({ kind: "tooLong", limit: 2048 });
+    expect(error(400, "invalid_field", undefined, [{ field: "page", reason: "enum" }])).toEqual({ kind: "refusal", text: "" });
+    expect(askReply({ status: 404, body: undefined }, ctx)).toEqual({ kind: "refusal", text: "" });
   });
   it("a withheld reply is marked withheld in the session", async () => {
     const session = new AskSession({ ask: async () => ({ kind: "answer", text: "", withheld: true }) });
     session.send("anything", context); await session.idle();
     expect(session.snapshot().turns[0].withheld).toBe(true);
+  });
+});
+
+describe("review target and reference search", () => {
+  const transport = mockPrimary();
+  const [primary, member] = transport.nodes;
+  it("shows the reviewed target: fleet members frozen at review, the primary for account changes", () => {
+    const fleet = render(h(TargetLine, { node: primary, t, ticket: { ticket: "t1", risk: "risky",
+      target: { id: "fleet", name: "Fleet", scope: "fleet", members: [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }] } } }));
+    expect(fleet).toContain("Target: 2 nodes");
+    expect(fleet).toContain("<bdi>Alpha</bdi>");
+    expect(fleet).toContain("<bdi>Beta</bdi>");
+    expect(fleet).toContain('data-scope="fleet"');
+    const account = render(h(TargetLine, { node: member, t, ticket: { ticket: "t2", risk: "change",
+      target: { id: primary.id, name: primary.name, scope: "primary" } } }));
+    expect(account).toContain(`data-target="${primary.id}"`);
+    expect(account).toContain("Account changes run on the primary");
+    expect(render(h(TargetLine, { node: member, t }))).toContain(`data-target="${member.id}"`);
+  });
+  it("searches the installed reference locally, label matches first", () => {
+    const entries = previewReference(transport);
+    expect(entries.some(entry => entry.id === "node.user.invite.role" && entry.page === "accounts")).toBe(true);
+    const hits = searchReference(entries, "role");
+    expect(hits[0].label).toBe("Role");
+    expect(searchReference(entries, "")).toEqual([]);
+    expect(searchReference(entries, "zzz-no-such")).toEqual([]);
+  });
+  it("the preview binds account changes to the primary and lists page-collected fields", async () => {
+    const audit: PreviewAudit[] = [];
+    const port = previewActions(transport, audit);
+    const ticket = await port.review({ action: "node.user.invite", node: member.id, inputs: { role: "user" } }, "invite");
+    expect(resolveProposal(transport, { action: "node.user.invite", node: member.id, inputs: { role: "user" } }))
+      .toMatchObject({ ok: true, node: { id: primary.id } });
+    expect(resolveProposal(transport, { action: "forge.on", node: member.id, inputs: {} })).toMatchObject({ node: { id: member.id } });
+    expect(ticket).toMatchObject({ target: { id: primary.id, scope: "primary" }, confirm: { phrase: primary.name } });
   });
 });

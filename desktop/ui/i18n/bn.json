@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "চ্যাটের কথা কখনো কোনো পরিবর্তন নিশ্চিত করে না। পর্যালোচনা ও নিশ্চিত করুন ব্যবহার করুন।",
   "admin.ask.review.result": "{node}-এ ফলাফল: {summary}",
   "admin.ask.review.undo": "পূর্বাবস্থায় ফেরান",
-  "admin.ask.review.openJob": "কাজটি খুলুন"
+  "admin.ask.review.openJob": "কাজটি খুলুন",
+  "admin.ask.search.label": "Admin রেফারেন্সে খুঁজুন",
+  "admin.ask.search.none": "রেফারেন্সে কিছুই মেলেনি।",
+  "admin.ask.search.usual": "সাধারণ পেজ",
+  "admin.ask.review.fleet": "লক্ষ্য: {count}টি নোড",
+  "admin.ask.review.primary": "অ্যাকাউন্টের পরিবর্তন প্রধান নোড {node}-এ চলে।",
+  "admin.ask.review.cancelling": "বাতিল করা হচ্ছে…",
+  "admin.ask.review.alreadySubmitted": "এই পরিবর্তনটি আগেই পাঠানো হয়েছে। ফলাফল Jobs-এ দেখুন।",
+  "admin.ask.review.cancelFailed": "নোড এখনও বাতিল নিশ্চিত করেনি। আবার চেষ্টা করুন।"
 }

@@ -37,12 +37,15 @@ export type AskReply =
 
 export type ModelState = "ready" | "busy" | "down";
 
+/** One entry of the installed Admin reference (GET assistant/reference): a page, action or field. */
+export interface AskReferenceEntry { id: string; page?: Area; label: string; text?: string }
+
 /** HOOK rel11-ask-ref: the node-local answering path. */
 export interface AskAnswerPort {
   ask(question: string, context: AskContext, signal: AbortSignal): Promise<AskReply>;
   status?(): Promise<ModelState>;
-  /** Ends the answering path's copy of the conversation when the box session ends. */
-  clear?(): Promise<void>;
+  /** The installed reference, for local search; it works while the model is busy or down. */
+  reference?(): Promise<AskReferenceEntry[]>;
 }
 
 /**
@@ -51,7 +54,8 @@ export interface AskAnswerPort {
  */
 export interface AskTicket {
   ticket: string;
-  target: { id: string; name: string; scope?: "node" | "fleet" | "primary" };
+  /** Where it runs: `primary` for account changes, `fleet` with the members frozen at review. */
+  target: { id: string; name: string; scope?: "node" | "fleet" | "primary"; members?: { id: string; name: string }[] };
   risk: "change" | "risky" | "danger";
   stepUp?: boolean;
   /** The exact text to type: the affected object, else the target node's name. */

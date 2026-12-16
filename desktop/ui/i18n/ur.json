@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "چیٹ کے الفاظ کبھی کسی تبدیلی کی تصدیق نہیں کرتے۔ جائزہ لیں اور تصدیق کریں استعمال کریں۔",
   "admin.ask.review.result": "{node} پر نتیجہ: {summary}",
   "admin.ask.review.undo": "واپس کریں",
-  "admin.ask.review.openJob": "کام کھولیں"
+  "admin.ask.review.openJob": "کام کھولیں",
+  "admin.ask.search.label": "Admin حوالہ میں تلاش کریں",
+  "admin.ask.search.none": "حوالہ میں کچھ بھی مماثل نہیں۔",
+  "admin.ask.search.usual": "عام صفحات",
+  "admin.ask.review.fleet": "ہدف: {count} نوڈ",
+  "admin.ask.review.primary": "اکاؤنٹ کی تبدیلیاں بنیادی نوڈ {node} پر چلتی ہیں۔",
+  "admin.ask.review.cancelling": "منسوخ کیا جا رہا ہے…",
+  "admin.ask.review.alreadySubmitted": "یہ تبدیلی پہلے ہی بھیجی جا چکی ہے۔ اس کا نتیجہ Jobs میں دیکھیں۔",
+  "admin.ask.review.cancelFailed": "نوڈ نے ابھی منسوخی کی تصدیق نہیں کی۔ دوبارہ کوشش کریں۔"
 }

@@ -2,12 +2,27 @@
 // keyword-driven, no model: it exercises every reply kind the box renders. Never used by a real node.
 import { submit } from "../ActionForm";
 import type { AdminTransport } from "../transport";
-import type { AskActionPort, AskAnswerPort, AskPorts, AskReply, ModelState } from "./port";
-import { resolveProposal } from "./resolve";
+import { areas, type Area } from "../english";
+import type { AskActionPort, AskAnswerPort, AskPorts, AskReferenceEntry, AskReply, ModelState } from "./port";
+import { pageFields, resolveProposal } from "./resolve";
 
 export interface PreviewAudit { action: string; node: string; words: string; origin: "ask" }
 
 const sampleTime = "2026-12-16T08:30:00Z";
+
+/** The reference the preview offers: every page, and the actions and fields of the primary's catalogue. */
+export function previewReference(transport: AdminTransport): AskReferenceEntry[] {
+  const entries: AskReferenceEntry[] = (Object.keys(areas) as Area[]).map(page => ({ id: page, page, label: areas[page] }));
+  for (const action of transport.catalogue(transport.primary)) {
+    entries.push({ id: action.id, page: action.area as Area, label: action.label });
+    for (const [name, field] of Object.entries(action.inputs)) {
+      entries.push({ id: `${action.id}.${name}`, page: action.area as Area, label: field.label, text: action.label });
+    }
+  }
+  return entries;
+}
+
+const sample = (name: string) => typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(name);
 
 function modelState(): ModelState {
   const state = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem("sample-ask-model");
@@ -18,6 +33,7 @@ export function previewAnswer(transport: AdminTransport, delayMs = 150): AskAnsw
   const other = () => transport.nodes.find(node => node.id !== transport.primary)?.id ?? transport.primary;
   return {
     async status() { return modelState(); },
+    async reference() { return previewReference(transport); },
     async ask(question, context, signal): Promise<AskReply> {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, delayMs);
@@ -27,6 +43,7 @@ export function previewAnswer(transport: AdminTransport, delayMs = 150): AskAnsw
       if (state !== "ready") return { kind: state };
       const words = question.toLowerCase();
       const here = context.node;
+      if (/override setting/.test(words)) return { kind: "destination", target: { area: "accounts", control: "master.override" } };
       if (/master override/.test(words)) return { kind: "destination", target: { area: "developer", control: "master.override" } };
       if (/secret answer/.test(words)) return { kind: "answer", text: "The key is sk-ragon-sampleSecretValue12345" };
       if (/inject/.test(words)) {
@@ -65,36 +82,49 @@ export function previewAnswer(transport: AdminTransport, delayMs = 150): AskAnsw
 
 export function previewActions(transport: AdminTransport, audit: PreviewAudit[]): AskActionPort {
   // Mirrors the primary's review: a single-use ticket and a typed phrase for every write.
-  const tickets = new Map<string, { bound: string; words: string }>();
+  const tickets = new Map<string, { bound: string; words: string; running?: boolean }>();
   let sequence = 0;
   return {
     async review(proposal, words) {
       const resolved = resolveProposal(transport, proposal);
       if (!resolved.ok) return { refused: resolved.reason };
       const ticket = `sample-ticket-${++sequence}`;
+      // Account changes live on the primary: the review binds the primary, whichever node is selected.
+      const primary = transport.nodes.find(node => node.id === transport.primary) ?? resolved.node;
+      const target = resolved.action.area === "accounts" ? primary : resolved.node;
       tickets.clear();
-      tickets.set(ticket, { bound: JSON.stringify({ action: proposal.action, node: proposal.node, inputs: resolved.inputs }), words });
+      tickets.set(ticket, { bound: JSON.stringify({ action: proposal.action, node: target.id, inputs: resolved.inputs }), words });
       const risk = resolved.risk === "read" ? "change" : resolved.risk;
-      return { ticket, target: { id: resolved.node.id, name: resolved.node.name, scope: "node" }, risk,
-        stepUp: risk === "danger", confirm: { kind: "node", phrase: resolved.node.name } };
+      return { ticket, target: { id: target.id, name: target.name, scope: target === primary && resolved.action.area === "accounts" ? "primary" : "node" },
+        risk, stepUp: risk === "danger", confirm: { kind: "node", phrase: target.name }, pageInputs: pageFields(resolved.action) };
     },
     async execute(request, ticket, typed, proof) {
       const held = tickets.get(ticket.ticket);
-      if (held === undefined || held.bound !== JSON.stringify({ action: request.action, node: request.node, inputs: request.inputs })) {
+      const reviewed = Object.fromEntries(Object.entries(request.inputs).filter(([name]) => !(ticket.pageInputs ?? []).includes(name)));
+      if (held === undefined || held.bound !== JSON.stringify({ action: request.action, node: request.node, inputs: reviewed })) {
         throw new Error("ask_mismatch");
       }
       if (typed !== ticket.confirm?.phrase) throw new Error("ask_confirm");
       // Tests set this to see the primary refuse a confirmed run (for example a replayed ticket).
       const refusal = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem("sample-ask-refuse");
       if (refusal) throw new Error(refusal);
+      // Tests set "sample-ask-slow" to hold the answer and see the dialog stay locked meanwhile.
+      if (sample("sample-ask-slow")) await new Promise(resolve => setTimeout(resolve, 1500));
+      held.running = true;
       const answer = await submit(transport, request, proof);
+      held.running = false;
       if (!("stepUp" in answer)) {
         tickets.delete(ticket.ticket);
         audit.push({ action: request.action, node: request.node, words: held.words, origin: "ask" });
       }
       return answer;
     },
-    async cancel(ticket) { tickets.delete(ticket.ticket); },
+    async cancel(ticket) {
+      // Tests set "sample-ask-cancel" to "running" or "used" to see a cancel that races a submission.
+      const race = sample("sample-ask-cancel");
+      if (race === "running" || race === "used" || tickets.get(ticket.ticket)?.running) throw { state: race ?? "running" };
+      tickets.delete(ticket.ticket);
+    },
   };
 }
 
