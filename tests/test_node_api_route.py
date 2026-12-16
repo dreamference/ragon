@@ -29,7 +29,7 @@ def held(tmp_path, monkeypatch):
 
 def answering(monkeypatch, result):
     def get(cls, held, path):
-        assert path == f"/api/admin/v1/nodes/{NODE}/capabilities"
+        assert path == f"/api/admin/v1/nodes/{NODE}/capabilities?pageSize=200"
         if isinstance(result, Exception):
             raise result
         return result
@@ -50,12 +50,20 @@ def test_a_key_file_that_cannot_be_trusted_is_no_key(held, changes):
     assert NodeApiRoute.credential(NODE) is None
 
 
-def test_the_api_is_used_when_it_offers_the_operation(held, monkeypatch):
+def test_every_page_of_the_list_is_read(held, monkeypatch):
     held()
-    items = [{"id": "server.start", "available": True}, {"id": "server.stop", "available": False}]
-    answering(monkeypatch, (200, json.dumps({"items": items}).encode()))
-    assert NodeApiRoute.settle(NODE, "server.start") == ("api", "")
-    assert NodeApiRoute.settle(NODE, "server.stop") == ("ssh", "it does not offer server.stop")
+    asked = []
+
+    def get(cls, held, path):
+        asked.append(path)
+        if path.endswith("&pageToken=2.x"):
+            return 200, json.dumps({"items": [{"id": "server.stop", "available": False}]}).encode()
+        return 200, json.dumps({"items": [{"id": "server.start"}], "nextPageToken": "2.x"}).encode()
+
+    monkeypatch.setattr(NodeApiRoute, "_get", classmethod(get))
+    assert NodeApiRoute.settle(NODE, "server.stop") == ("api", "")
+    assert len(asked) == 2
+    assert NodeApiRoute.settle(NODE, "status") == ("ssh", "it does not offer status")
 
 
 @pytest.mark.parametrize(
@@ -67,6 +75,10 @@ def test_the_api_is_used_when_it_offers_the_operation(held, monkeypatch):
         ((401, b""), "stop"),
         ((404, b""), "stop"),
         ((429, b""), "stop"),
+        ((500, b""), "stop"),
+        ((502, b""), "ssh"),
+        ((503, b""), "ssh"),
+        ((504, b""), "ssh"),
         ((200, b"not json"), "stop"),
     ],
 )
