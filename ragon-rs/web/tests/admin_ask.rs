@@ -1209,8 +1209,10 @@ async fn rv3_server_receipt_identity_isolates_reviews_intents_and_credentials() 
     assert_eq!(runs(&env), 3);
 
     // Another session of the same user retrying Review 1's `(ticket, Idempotency-Key)` is refused and never gets Review 1's receipt.
+    // The ticket was handed to the runner, so the refusal says it was used (never "nothing ran"; round 6).
     let (cross_cred_s, cross_cred_b) = send(&env, &submit_1.clone().as_token(ANA_AGAIN)).await;
-    assert_eq!((cross_cred_s, refused(&cross_cred_b).as_str()), (StatusCode::CONFLICT, "ask_unknown"));
+    assert_eq!((cross_cred_s, refused(&cross_cred_b).as_str()), (StatusCode::CONFLICT, "ask_replay"));
+    assert!(json_of(&cross_cred_b).get("result").is_none(), "{cross_cred_b}");
 
     // Review 2 (different inputs: `expires: "7d"`) reusing Review 1's `Idempotency-Key` (410) MUST return 409 CONFLICT,
     // never Review 1's cached `box-1d` success, and keep Review 2 unspent for its own key.
@@ -1965,4 +1967,188 @@ async fn rv5_concurrent_duplicate_submit_writes_refusal_without_spoiling_first_r
     assert_eq!(first_res.0, StatusCode::ACCEPTED, "{}", first_res.1);
     assert_eq!(dup_res.0, StatusCode::CONFLICT, "{}", dup_res.1);
     assert_eq!(runs(&env), 1);
+}
+
+// Round-5 finding 1: a busy refusal (nothing sent) keeps the key bound to its intent; the changed request
+// under the same key is refused, never run. The runner's job store never saw the first attempt, so only the
+// web store can refuse it.
+#[tokio::test]
+async fn rv6_busy_refusal_keeps_the_bound_intent_and_refuses_a_changed_request() {
+    let env = env("rv6-busy-keeps-intent", true).await;
+    let pause = |hours: &str, id: u32| {
+        rest_post_key(N1, "fleet:run", json!({ "action": "night.pause", "inputs": { "for": hours }, "nodes": [N1] }), id)
+    };
+    *env.answer.lock().unwrap() = RunAnswer::Unavailable;
+    assert_eq!(send(&env, &pause("1h", 1950)).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001951".into(), member: false };
+    assert_eq!(send(&env, &pause("2h", 1951)).await.0, StatusCode::ACCEPTED);
+    let (busy, busy_body) = send(&env, &pause("1h", 1950)).await;
+    assert_eq!(busy, StatusCode::CONFLICT, "{busy_body}");
+    assert_eq!(json_of(&busy_body)["busy"], json!(true), "{busy_body}");
+    assert_eq!(runs(&env), 2);
+    env.server.admin.finished(N1, "feedface00001951");
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001952".into(), member: false };
+    let (changed, changed_body) = send(&env, &pause("8h", 1950)).await;
+    assert_eq!(changed, StatusCode::CONFLICT, "changed request under a bound key was accepted: {changed_body}");
+    assert_eq!(runs(&env), 2);
+    // The bound request itself may still run once (its first attempt was an ambiguous 503).
+    let (same, same_body) = send(&env, &pause("1h", 1950)).await;
+    assert_eq!(same, StatusCode::ACCEPTED, "{same_body}");
+    assert_eq!(runs(&env), 3);
+
+    // A key whose very first attempt was refused busy is bound too: a changed request under it is refused.
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001953".into(), member: false };
+    assert_eq!(send(&env, &pause("3h", 1953)).await.0, StatusCode::CONFLICT, "node still held by 1952");
+    env.server.admin.finished(N1, "feedface00001952");
+    assert_eq!(send(&env, &pause("9h", 1953)).await.0, StatusCode::CONFLICT);
+    assert_eq!(runs(&env), 3);
+}
+
+// Round-5 finding 1 (the no_source path, read in code by rv5): the runner ran nothing, the key stays bound.
+#[tokio::test]
+async fn rv6_no_source_answer_keeps_the_bound_intent() {
+    let env = env("rv6-no-source-keeps-intent", true).await;
+    let pause = |hours: &str| {
+        rest_post_key(N1, "fleet:run", json!({ "action": "night.pause", "inputs": { "for": hours }, "nodes": [N1] }), 1960)
+    };
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": false, "refused": "no_source", "summary": "No source." }) };
+    assert_eq!(send(&env, &pause("1h")).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(runs(&env), 1);
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001960".into(), member: false };
+    let (changed, changed_body) = send(&env, &pause("8h")).await;
+    assert_eq!(changed, StatusCode::CONFLICT, "{changed_body}");
+    assert_eq!(runs(&env), 1);
+    assert_eq!(send(&env, &pause("1h")).await.0, StatusCode::ACCEPTED);
+    assert_eq!(runs(&env), 2);
+}
+
+// Round-5 finding 2: an identical Ask retry after a restart (tickets lost) returns the same operation, even
+// when the runner's job store cannot answer; nothing runs twice, and the cancel read says "used" with the job.
+#[tokio::test]
+async fn rv6_identical_ask_retry_after_restart_returns_the_same_operation() {
+    let mut env = env("rv6-ask-retry-restart", true).await;
+    let inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] });
+    let card = reviewed(&env, &review("Pause night shift for an hour.", N1, "fleet.run", inputs.clone())).await;
+    let tok = ticket(&card);
+    let submit = ask_run(N1, "fleet.run", inputs.clone(), 1970, &tok, Some("studio"));
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001970".into(), member: false };
+    assert_eq!(send(&env, &submit).await.0, StatusCode::ACCEPTED);
+    restart_server(&mut env);
+    env.durable_jobs.lock().unwrap().clear();
+    let (status, headers, body) = send_full(&env, &submit).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "identical retry did not recover the operation: {body}");
+    assert_eq!(json_of(&body)["id"].as_str(), Some("feedface00001970"), "{body}");
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(format!("/api/admin/v1/nodes/{N1}/operations/feedface00001970").as_str())
+    );
+    assert_eq!(runs(&env), 1);
+    let replayed = last_audit(&env);
+    assert_eq!(replayed["result"].as_str(), Some("replayed"), "{replayed}");
+    assert_eq!(replayed["origin"].as_str(), Some(ORIGIN), "{replayed}");
+    assert!(replayed["receiptId"].as_str().is_some_and(|id| id.len() == 64), "{replayed}");
+    // The same ticket with changed inputs under the same key: refused, nothing runs.
+    let changed = ask_run(N1, "fleet.run", json!({ "action": "night.pause", "inputs": { "for": "8h" }, "nodes": [N1] }), 1970, &tok, Some("studio"));
+    assert_eq!(send(&env, &changed).await.0, StatusCode::CONFLICT);
+    assert_eq!(runs(&env), 1);
+    // Dismissing the card after the restart never reads as "nothing ran".
+    let (cancel_status, cancel_body) = send(&env, &ask_cancel(&tok)).await;
+    assert_eq!(cancel_status, StatusCode::OK, "{cancel_body}");
+    let cancel = json_of(&cancel_body);
+    assert_eq!((cancel["cancelled"].as_bool(), cancel["state"].as_str()), (Some(false), Some("used")), "{cancel_body}");
+    assert_eq!(cancel["receipt"]["job"].as_str(), Some("feedface00001970"), "{cancel_body}");
+}
+
+// Round-5 finding 2/3 (per ticket, not per key): a ticket handed to the runner under one key, then submitted
+// under a new key after a restart (a second card), is "already used", never "no longer valid, nothing ran".
+#[tokio::test]
+async fn rv6_a_ticket_dispatched_under_another_key_is_never_reported_as_nothing_ran() {
+    let mut env = env("rv6-ticket-other-key", true).await;
+    let inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] });
+    let card = reviewed(&env, &review("Pause night shift for an hour.", N1, "fleet.run", inputs.clone())).await;
+    let tok = ticket(&card);
+    *env.answer.lock().unwrap() = RunAnswer::Unavailable;
+    assert_eq!(send(&env, &ask_run(N1, "fleet.run", inputs.clone(), 1980, &tok, Some("studio"))).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    restart_server(&mut env);
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001981".into(), member: false };
+    let (status, body) = send(&env, &ask_run(N1, "fleet.run", inputs.clone(), 1981, &tok, Some("studio"))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["refused"].as_str(), Some("ask_replay"), "{body}");
+    // The first key's identical retry is not run again either (its ticket is gone): used, not "nothing ran".
+    let (again, again_body) = send(&env, &ask_run(N1, "fleet.run", inputs, 1980, &tok, Some("studio"))).await;
+    assert_eq!(again, StatusCode::CONFLICT, "{again_body}");
+    assert_eq!(json_of(&again_body)["refused"].as_str(), Some("ask_replay"), "{again_body}");
+    assert_eq!(runs(&env), 1);
+    let cancel = json_of(&send(&env, &ask_cancel(&tok)).await.1);
+    assert_eq!(cancel["state"].as_str(), Some("used"), "{cancel}");
+    // A ticket that never reached the runner still reads as unknown after a restart.
+    let fresh = reviewed(&env, &review("Pause night shift for two hours.", N1, "fleet.run", json!({ "action": "night.pause", "inputs": { "for": "2h" }, "nodes": [N1] }))).await;
+    restart_server(&mut env);
+    let cancel_fresh = json_of(&send(&env, &ask_cancel(&ticket(&fresh))).await.1);
+    assert_eq!(cancel_fresh["state"].as_str(), Some("unknown"), "{cancel_fresh}");
+}
+
+// Round-5 note (restart during an inline run): an identical retry of an inline change that was handed to the
+// runner before the restart, with no answer kept, is refused as unconfirmed and never run again.
+#[tokio::test]
+async fn rv6_inline_change_handed_over_before_a_restart_is_never_run_again() {
+    let mut env = env("rv6-inline-restart", true).await;
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "summary": "Stopped." }) };
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *env.gate.lock().unwrap() = Some(gate.clone());
+    let stop = rest_post_key(N1, "messengers/chat:stop", json!({}), 1990);
+    let server = env.server.clone();
+    let spec = stop.clone();
+    let pending = tokio::spawn(async move { send_to(server, spec).await });
+    while runs(&env) == 0 {
+        tokio::task::yield_now().await;
+    }
+    restart_server(&mut env);
+    *env.gate.lock().unwrap() = None;
+    let (status, body) = send(&env, &stop).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["code"].as_str(), Some("outcome_unconfirmed"), "{body}");
+    assert_eq!(runs(&env), 1);
+    gate.notify_one();
+    let _ = pending.await;
+}
+
+// A dropped connection mid-run (the lost acknowledgement) does not leave "still running" forever: the identical
+// retry is answered from the job store, and the job runs once.
+#[tokio::test]
+async fn rv6_dropped_connection_mid_run_is_recovered_from_the_job_store() {
+    let env = env("rv6-dropped-connection", true).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001995".into(), member: false };
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *env.gate.lock().unwrap() = Some(gate.clone());
+    let pause = rest_post_key(N1, "fleet:run", json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] }), 1995);
+    let server = env.server.clone();
+    let spec = pause.clone();
+    let pending = tokio::spawn(async move { send_to(server, spec).await });
+    while runs(&env) == 0 {
+        tokio::task::yield_now().await;
+    }
+    pending.abort();
+    let _ = pending.await;
+    *env.gate.lock().unwrap() = None;
+    env.server.admin.finished(N1, "feedface00001995");
+    let (status, body) = send(&env, &pause).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(json_of(&body)["id"].as_str(), Some("feedface00001995"), "{body}");
+    assert_eq!(runs(&env), 1);
+}
+
+// Round-5 note: an unreadable claims file is never taken as empty and overwritten; v1 changes are refused.
+#[tokio::test]
+async fn rv6_unreadable_claims_file_refuses_v1_changes_and_is_kept() {
+    let env = env("rv6-unreadable-claims", true).await;
+    let path = env.server.config.state_dir.join("admin-v1-intents.json");
+    std::fs::create_dir_all(&env.server.config.state_dir).unwrap();
+    std::fs::write(&path, b"{\"claims\": {trunc").unwrap();
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001999".into(), member: false };
+    let pause = rest_post_key(N1, "fleet:run", json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] }), 1999);
+    let (status, body) = send(&env, &pause).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(runs(&env), 0);
+    assert_eq!(std::fs::read(&path).unwrap(), b"{\"claims\": {trunc");
 }

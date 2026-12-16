@@ -862,7 +862,19 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     if catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     }
-    let (cancel_state, receipt) = server.admin.ask().cancel(&caller.user_id, &session_of(headers), &id);
+    let (mut cancel_state, mut receipt) = server.admin.ask().cancel(&caller.user_id, &session_of(headers), &id);
+    if matches!(cancel_state, CancelState::Unknown) {
+        // The ticket is gone from memory (a restart): one handed to the runner was used, never "nothing ran".
+        let now = server.admin.clock.now();
+        match server.admin.v1_ticket(&server.config.state_dir, &caller.user_id, &id, now) {
+            Ok(Some(record)) => {
+                cancel_state = CancelState::Used;
+                receipt = record.job.map(|job| (record.key, TicketOutcome::Job { job }));
+            }
+            Ok(None) => {}
+            Err(()) => cancel_state = CancelState::Used,
+        }
+    }
     let (cancelled, state) = match cancel_state {
         CancelState::Cancelled => (true, "cancelled"),
         CancelState::Used => (false, "used"),
