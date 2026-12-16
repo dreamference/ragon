@@ -24,6 +24,7 @@ from dreamference.accounts.accounts_enterprise_flow import (
 )
 from dreamference.accounts.accounts_enterprise_member_flow import (
     FIRST_PATH,
+    MODE_PATH,
     METHODS_PATH,
     AccountsEnterpriseMemberFlow,
 )
@@ -200,6 +201,7 @@ class AccountsOauth:
             step_up=self.step_up,
         )
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
+        self.routes[MODE_PATH] = ((POST,), self.enterprise_route(self.enterprise.mode_route))
         self.routes[METHODS_PATH] = (
             (GET, DELETE),
             self.enterprise_route(self.enterprise.methods_route),
@@ -704,6 +706,10 @@ class AccountsOauth:
         user_code = fields.get("user_code")
         if not isinstance(user_code, str) or not user_code.strip():
             return self.api_error(400, "invalid_request", "Send the user_code.")
+        if fields.get("decision") == "deny":
+            if not self.device.deny(user_code.strip()):
+                return self.api_error(400, "invalid_grant", "The code is unknown or has expired.")
+            return 200, {}, {"approved": False, "denied": True}
         if not self.device.approve(user_code.strip(), user["user_id"]):
             return self.api_error(400, "invalid_grant", "The code is unknown or has expired.")
         return 200, {}, {"approved": True}
