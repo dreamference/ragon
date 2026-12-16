@@ -2682,12 +2682,13 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["trust-ca", "--add"])), Request::Usage);
     }
 
-    /// The real wintun 0.14.1 archive (placed by hand at <temp>/wintun-0.14.1.zip, SHA-256 pinned):
-    /// both pinned DLLs come out of it through the launcher's own reader.
+    /// The real wintun 0.14.1 archive (downloaded by hand into this crate's folder as
+    /// wintun-0.14.1.zip; the test checks the pinned SHA-256): both pinned DLLs come out of it
+    /// through the launcher's own reader.
     #[test]
-    #[ignore = "needs the downloaded wintun archive in the temp folder"]
+    #[ignore = "needs wintun-0.14.1.zip downloaded into the crate folder"]
     fn the_real_wintun_archive_yields_both_pinned_dlls() {
-        let data = std::fs::read(std::env::temp_dir().join("wintun-0.14.1.zip")).unwrap();
+        let data = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("wintun-0.14.1.zip")).unwrap();
         assert_eq!(hex(&Sha256::digest(&data)), WINTUN_SHA256);
         for arch in ["amd64", "arm64"] {
             let dll = file_from_zip(&data, &wintun_member(arch).unwrap()).unwrap();
