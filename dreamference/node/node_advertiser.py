@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from urllib.parse import urlparse
 
@@ -37,6 +38,9 @@ WEB_UNIT = str(pathlib.Path("~/.config/systemd/user/ragon-web.service").expandus
 AVAHI_DAEMON = "/usr/sbin/avahi-daemon"
 HTTP_OK = 200
 LAN_FLAG = " --lan"
+LINGER_DIR = "/var/lib/systemd/linger"
+BUS_WAIT_S = 10
+RUNTIME_ROOT = "/run/user"
 PLATFORM_GB10 = "gb10"
 SUDO_MODE = "sudo"
 
@@ -284,6 +288,27 @@ class NodeAdvertiser:
         return cls.ragon_executable() is not None
 
     @classmethod
+    def _user_bus_environment(cls) -> dict[str, str]:
+        """Returns: dict[str, str]: The environment in which `systemctl --user` finds the user's manager.
+
+        A fresh account that was just given lingering (or a shell without a PAM session, such as
+        `sudo -iu`) has no `XDG_RUNTIME_DIR`, so `ragon web start --lan` died with "No medium
+        found" although the manager runs. The variable is set from the uid; with lingering on, the
+        bus socket is waited for a few seconds, since lingering starts the manager asynchronously.
+        """
+        environment = dict(os.environ)
+        runtime = f"{RUNTIME_ROOT}/{os.getuid()}"
+        if not environment.get("XDG_RUNTIME_DIR") and pathlib.Path(runtime).is_dir():
+            environment["XDG_RUNTIME_DIR"] = runtime
+        bus = pathlib.Path(environment.get("XDG_RUNTIME_DIR", runtime)) / "bus"
+        lingering = pathlib.Path(LINGER_DIR, getpass.getuser()).exists()
+        for _ in range(BUS_WAIT_S * 2 if lingering else 0):
+            if bus.exists():
+                break
+            time.sleep(0.5)
+        return environment
+
+    @classmethod
     def serve_web(cls, shared: bool) -> bool:
         """Puts `ragon web` where the settings say.
 
@@ -314,7 +339,12 @@ class NodeAdvertiser:
             command = [ragon, "web", "start"]
         try:
             result = subprocess.run(
-                command, capture_output=True, text=True, timeout=120, check=False
+                command,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+                env=cls._user_bus_environment(),
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             _say(f"⚠️  Could not run `ragon {' '.join(command[1:])}`: {error}")
