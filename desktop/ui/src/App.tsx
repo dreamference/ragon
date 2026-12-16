@@ -3033,7 +3033,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
-      return <main className="admin-shell"><aside><div className="admin-brand"><RagonMark size={24} />{modes}</div></aside><section>
+      return <main className="admin-shell"><aside>{modes}</aside><section>
         <h1>Admin</h1><p role="status">{adminTransport === null ? "Admin could not connect to the primary." : "Connecting to Admin…"}</p>
       </section></main>;
     }
