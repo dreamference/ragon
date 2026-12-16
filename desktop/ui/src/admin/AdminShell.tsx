@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
-import { Icon, RagonMark, type IconName } from "../icons";
+import { Icon, type IconName } from "../icons";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
@@ -150,7 +150,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const askBox = useAskBox({ ports: askPorts, transport, session, area: activeArea, node, phone, openJob: setJobId, visible: visibleAreas,
     openArea: (next, nodeId) => { setTarget(nodeId); setArea(next); setExpanded(false); } });
   return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined} data-ask-open={(askBox.open && !phone) || undefined}>
-    <aside><div className="admin-brand"><RagonMark size={24} />{modes}</div>
+    <aside>{modes}
       {phone && <button className="admin-menu" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en.menu}</button>}
       {(!phone || expanded) && <nav className="settings-nav" aria-label={en.menu}>{visibleAreas.map(id =>
         <button key={id} aria-current={activeArea === id ? "page" : undefined}

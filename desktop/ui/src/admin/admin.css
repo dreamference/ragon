@@ -5,6 +5,7 @@
   background: var(--canvas);
 }
 .admin-shell > aside {
+  position: relative;
   overflow-y: auto;
   padding: 12px 8px;
   min-inline-size: 0;
@@ -21,8 +22,14 @@
   max-inline-size: 64rem;
   margin-inline: auto;
 }
-.admin-brand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.admin-brand > .mark { flex: none; margin-inline-start: 4px; }
+.admin-shell > aside::before {
+  content: "";
+  display: block;
+  inline-size: 28px;
+  block-size: 28px;
+  margin: 0 4px 8px;
+  background: url("../../../../ragon-rs/web/static/ragon-app-icon.png") center / contain no-repeat;
+}
 .admin-shell .settings-nav { display: grid; gap: 2px; margin-block-start: 12px; }
 .admin-shell .settings-nav button { display: flex; align-items: center; gap: 10px; }
 .admin-shell .settings-nav svg { flex: none; color: var(--muted); }
@@ -128,11 +135,19 @@
 .admin-dialog[data-drawer] { margin-inline-end: 0; block-size: 100%; max-block-size: 100%; border-radius: 0; border-start-start-radius: var(--radius-lg); border-end-start-radius: var(--radius-lg); }
 @media (width < 700px) {
   .admin-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .admin-shell > aside { max-block-size: 48dvh; border-inline-end: 0; border-block-end: 1px solid var(--line); }
+  .admin-shell > aside {
+    max-block-size: 48dvh;
+    padding-inline-start: 46px;
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--line);
+  }
+  .admin-shell > aside::before { position: absolute; inset-block-start: 14px; inset-inline-start: 10px; margin: 0; }
   .admin-shell > main, main.admin-shell > section { padding: 16px 14px 32px; }
   .admin-shell > main > label > select { inline-size: 100%; }
   :is(.admin-shell, .admin-dialog) :is(button, select, summary),
   :is(.admin-shell, .admin-dialog) input:not([type="checkbox"], [type="radio"], [type="hidden"]) { min-block-size: 44px; }
+  :is(.admin-shell, .admin-dialog) .settings-nav a,
+  .admin-dialog [role="option"] { min-block-size: 44px; }
   .admin-shell summary { align-content: center; }
   .admin-shell table { table-layout: fixed; }
   .admin-shell td, .admin-shell th { padding-inline: 3px; }
