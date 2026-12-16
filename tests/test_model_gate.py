@@ -1135,8 +1135,10 @@ def test_the_gate_marks_a_loopback_caller_and_drops_a_forged_mark():
     assert remote.endswith(b"Content-Length: 2\r\n\r\n")
     local = ModelGateService.mark_local(head, True)
     assert local.lower().count(b"x-ragon-local") == 1
-    assert local.endswith(b"X-Ragon-Local: 1\r\n\r\n")
-    assert local.startswith(b"POST /ragon/v1/users HTTP/1.1\r\nHost: box\r\n")
+    # The gate's own mark comes first: nothing a client sends can hide it.
+    assert local.startswith(
+        b"POST /ragon/v1/users HTTP/1.1\r\nX-Ragon-Local: 1\r\nHost: box\r\n"
+    )
     for peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "127.0.0.2"):
         assert ModelGateService.is_loopback(peer), peer
     for peer in ("192.168.1.20", "10.0.0.3", "fe80::1%eth0", "", "not-an-address"):

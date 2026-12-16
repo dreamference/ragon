@@ -1,6 +1,8 @@
 """Lockout and rate limits of the primary (enterprise auth spec §6.1), with a controlled clock."""
 
 import argparse
+import http.client
+import io
 import json
 import secrets
 import urllib.parse
@@ -448,3 +450,24 @@ def test_a_primary_that_is_down_does_not_fail_the_pin(monkeypatch, capsys):
     AccountsMigrate.register_node_key({"address": "192.0.2.1"}, NODE)
     assert ServiceKey.read() is None
     assert "No service key" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "smuggled",
+    [
+        b"A: b\nX-Ragon-Local: 1",
+        b"A: b\rX-Ragon-Local: 1",
+        b"A: b\nX-Ragon-Source: 127.0.0.1",
+        b"junk",
+        b"A: b\n\nignored",
+        b" folded",
+        b"X-Ragon-Local : 1",
+    ],
+)
+def test_a_remote_client_cannot_smuggle_or_hide_the_gate_s_stamp(smuggled):
+    head = b"POST /oauth/token HTTP/1.1\r\n" + smuggled + b"\r\nHost: n\r\n\r\n"
+    marked = ModelGateService.mark_local(head, False, None, "192.0.2.9")
+    parsed = http.client.parse_headers(io.BytesIO(marked.split(b"\r\n", 1)[1]))
+    headers = {name.lower(): value for name, value in parsed.items()}
+    assert AccountsSource.of(headers) == "192.0.2.9"
+    assert headers["host"] == "n" and "x-ragon-local" not in headers
