@@ -58,7 +58,7 @@ function projected(route, answer) {
     return { status: 503, body: { error: { code: "command_refused", message: result.reason, requestId: "0" } } };
   }
   if (ok === false) return refused(400, "command_refused");
-  if (job) return { status: 202, body: { id: job, job, ok: true } };
+  if (job) return { status: 202, body: { id: job, state: "queued" } };
   const summary = result?.summary ?? "";
   if (route.answers === "outcome") return { status: 200, body: { summary, changed: true, result } };
   assert.equal(route.answers, "operation", "a lossy route was called over v1");
@@ -94,7 +94,7 @@ async function answerWeb(fixture, request) {
   if (ACCOUNTS.test(action) && node !== primaryOf(fixture)) return refused(403, "policy_refused");
   if (OWN_NODE.includes(action) && inputs.node !== node) return refused(400, "invalid_request");
   const destructive = route.destructive || route.danger || route.dangerWhen?.some(rule =>
-    rule.present ? inputs[rule.field] !== undefined : inputs[rule.field] === rule.equals);
+    rule.present ? inputs[rule.field] !== undefined && inputs[rule.field] !== false : inputs[rule.field] === rule.equals);
   if (destructive && !confirm) return refused(428, "confirmation_required");
   if (confirm && (confirm.action !== action || confirm.nodeId !== node
     || confirm.target !== (inputs[route.targetField] ?? node))) return refused(400, "invalid_confirmation");
