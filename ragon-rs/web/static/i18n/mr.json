@@ -135,7 +135,7 @@
   "access.js.nameTaken": "{name} आधीच घेतले गेले आहे. दुसरे वापरकर्तानाव निवडा.",
   "access.js.createInvalid": "1 ते 32 अक्षरे, अंक, '.', '_' किंवा '-' यांचे वापरकर्तानाव आणि जास्तीत जास्त 256 वर्णांचा पासवर्ड निवडा.",
   "access.js.createFailed": "खाते तयार करता आले नाही.",
-  "access.js.newPasswordNeeded": "साइन इन करण्यासाठी नवीन पासवर्ड निवडा.",
+  "access.js.newPasswordNeeded": "लॉगिन करण्यासाठी नवीन पासवर्ड निवडा.",
   "access.js.pairingCode": "हा कोड तुमच्या फोनमधून बॉटकडे पाठवा: {code}",
   "access.js.pairingStarted": "पेअरिंग सुरू झाली.",
   "access.js.passwordChanged": "पासवर्ड बदलला.",
