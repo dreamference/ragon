@@ -25,7 +25,7 @@ export interface AskContext {
 }
 
 export type AskReply =
-  | { kind: "answer"; text: string; evidence?: AskTarget[] }
+  | { kind: "answer"; text: string; evidence?: AskTarget[]; withheld?: boolean }
   | { kind: "destination"; text?: string; target: AskTarget }
   | { kind: "proposal"; text?: string; proposal: AskProposal }
   | { kind: "question"; text: string; nodes?: string[] }
@@ -41,6 +41,8 @@ export type ModelState = "ready" | "busy" | "down";
 export interface AskAnswerPort {
   ask(question: string, context: AskContext, signal: AbortSignal): Promise<AskReply>;
   status?(): Promise<ModelState>;
+  /** Ends the answering path's copy of the conversation when the box session ends. */
+  clear?(): Promise<void>;
 }
 
 /**

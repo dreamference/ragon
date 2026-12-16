@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import english from "../../../i18n/en.json";
 import { AdminLayout } from "../AdminShell";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
+import { askReply, createAskAnswerPort, nonce, routeQuestion } from "./answer";
 import { AskReview } from "./AskReview";
 import type { AskAnswerPort, AskContext, AskReply } from "./port";
 import { previewActions, previewAnswer, type PreviewAudit } from "./preview";
@@ -298,5 +299,50 @@ describe("The sample action path mirrors the primary's ticket rules", () => {
     expect(await actions.execute(proposal, ticket, primary.name)).toMatchObject({ once: { "Invite link": "sample-invite-value" } });
     expect(audit).toEqual([{ action: "node.user.invite", node: primary.id, words: "Invite a regular user", origin: "ask" }]);
     await expect(actions.execute(proposal, ticket, primary.name)).rejects.toThrow("ask_mismatch");
+  });
+});
+
+describe("answer route adapter (rel11-ask-ref POST /api/admin/ask)", () => {
+  const ctx: AskContext = { ...context, history: [] };
+  it("sends ids only, one line, with a fresh nonce, and clears the server copy", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const port = createAskAnswerPort(async message => {
+      sent.push(message);
+      return { status: 200, body: { state: "answer", text: "Fine.", citations: [] } };
+    }, () => "nonce-1");
+    const reply = await port.ask("- why\nis it red?", { ...ctx, field: "node.user.invite.role" }, new AbortController().signal);
+    expect(reply).toEqual({ kind: "answer", text: "Fine.", evidence: undefined });
+    expect(sent[0]).toEqual({ type: "admin/ask", node: "primary", page: "accounts", control: "node.user.invite.role",
+      question: "why is it red?", nonce: "nonce-1" });
+    await port.clear!();
+    expect(sent[1]).toEqual({ type: "admin/askClear" });
+    expect(routeQuestion("--  a  b ")).toBe("a b");
+    expect(nonce()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
+  it("maps every reply state and refuses anything malformed", () => {
+    expect(askReply(200, { state: "answer", text: "x", withheld: "secret" }, ctx)).toEqual({ kind: "answer", text: "", withheld: true });
+    expect(askReply(200, { state: "answer", text: "See", citations: [{ id: "fact.dashboard.problems", observedAt: "2026-12-16T08:30:00Z" },
+      { id: "<img>" }] }, ctx)).toEqual({ kind: "answer", text: "See",
+      evidence: [{ area: "dashboard", node: "primary", control: "fact.dashboard.problems", observedAt: "2026-12-16T08:30:00Z" }] });
+    expect(askReply(200, { state: "answer", text: "Here", destination: { node: "second", page: "accounts", control: "node.user.invite.role" } }, ctx))
+      .toEqual({ kind: "destination", text: "Here", target: { area: "accounts", node: "second", control: "node.user.invite.role" } });
+    expect(askReply(200, { state: "answer", text: "", destination: { page: "constructor" } }, ctx)).toMatchObject({ kind: "refusal" });
+    expect(askReply(200, { state: "answer", text: "", destination: { page: "accounts", control: "a b" } }, ctx))
+      .toMatchObject({ kind: "destination", target: { control: undefined } });
+    expect(askReply(200, { state: "answer", text: "Ready", proposal: { action: "forge.on", node: "primary", inputs: {} } }, ctx))
+      .toEqual({ kind: "proposal", text: "Ready", proposal: { action: "forge.on", node: "primary", inputs: {} } });
+    expect(askReply(200, { state: "answer", text: "", proposal: { action: "rm -rf /" } }, ctx)).toMatchObject({ kind: "refusal" });
+    expect(askReply(200, { state: "answer", text: "", question: "Which node?" }, ctx)).toEqual({ kind: "question", text: "Which node?" });
+    expect(askReply(503, { state: "busy", retryAfter: 10 }, ctx)).toEqual({ kind: "busy", retryAfterMs: 10_000 });
+    expect(askReply(503, { state: "down" }, ctx)).toEqual({ kind: "down" });
+    expect(askReply(429, { state: "throttled", reason: "rate", retryAfter: 7 }, ctx)).toEqual({ kind: "throttled", retryAfterMs: 7000 });
+    expect(askReply(413, { state: "refused", reason: "tooLong", limit: 2048 }, ctx)).toEqual({ kind: "tooLong", limit: 2048 });
+    expect(askReply(400, { state: "refused", reason: "secret" }, ctx)).toEqual({ kind: "refusal", text: "" });
+    expect(askReply(200, "<html>", ctx)).toEqual({ kind: "refusal", text: "" });
+  });
+  it("a withheld reply is marked withheld in the session", async () => {
+    const session = new AskSession({ ask: async () => ({ kind: "answer", text: "", withheld: true }) });
+    session.send("anything", context); await session.idle();
+    expect(session.snapshot().turns[0].withheld).toBe(true);
   });
 });

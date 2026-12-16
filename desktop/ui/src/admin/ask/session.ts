@@ -188,7 +188,7 @@ export class AskSession {
     if ("text" in reply && typeof reply.text === "string") {
       const screened = screenText(reply.text);
       turn.reply = { ...reply, text: screened.text } as AskReply;
-      turn.withheld = screened.withheld;
+      turn.withheld = screened.withheld || ("withheld" in reply && reply.withheld === true);
       turn.cut = screened.cut;
     } else {
       turn.reply = reply;
