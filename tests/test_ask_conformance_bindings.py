@@ -29,12 +29,18 @@ def test_every_name_a_case_uses_is_bound_and_no_binding_is_left_over():
     assert used == set(BOUND)
 
 
-def test_every_binding_is_one_id_of_the_reference():
+# The box lands on a control. These two name none in this reference, so their rows (33, 51) cannot
+# pass until it registers one: the Models page has no control, and Keys has no metadata control.
+NO_CONTROL = {"models.model-name": "actions", "keys.metadata": "pages"}
+
+
+def test_every_binding_is_one_control_of_the_reference_but_the_two_it_lacks():
     ids = reference()
     for name, bound in BOUND.items():
-        listed = ids["controls"].count(bound)
-        assert listed <= 1, f"{name}: {bound} names {listed} controls"
-        assert listed or bound in ids["actions"] or bound in ids["pages"], f"{name}: no {bound}"
+        kind = NO_CONTROL.get(name, "controls")
+        assert ids[kind].count(bound) == 1, f"{name}: {bound} is not one of the {kind}"
+        if name in NO_CONTROL:
+            assert bound not in ids["controls"], f"{name} has a control now: bind to it"
     assert len(set(BOUND.values())) == len(BOUND)
 
 
