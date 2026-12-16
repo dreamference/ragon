@@ -127,6 +127,10 @@ pub(super) fn serve(
         let denied = !allowed(peer.ip()) || !profile_allowed();
         let mut spent = false;
         let (status, body) = if denied {
+            // Read the request (bounded, until the request deadline) before refusing it: a socket
+            // closed with unread bytes is reset on Windows, and the joiner then sees a
+            // connection aborted (10053) instead of this 403 and its reason.
+            let _ = runtime.block_on(timeout_at(request_deadline, read_request(&mut stream)));
             (
                 "403 Forbidden",
                 json!({"error":"enrolment is on the node's local network only"}),
