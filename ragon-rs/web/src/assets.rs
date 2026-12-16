@@ -52,6 +52,15 @@ pub fn locked_html(front: bool) -> String {
     }
 }
 
+/// The sign-in, device-approval and application-consent page with task-specific title and heading.
+pub fn login_html(title: &str, heading: &str, app_session: bool) -> String {
+    let html_tag = if app_session { "<html lang=\"en\" data-app-session=\"1\">" } else { "<html lang=\"en\">" };
+    LOGIN_HTML
+        .replacen("<html lang=\"en\">", html_tag, 1)
+        .replacen("<title>Sign in - Ragon</title>", &format!("<title>{} - Ragon</title>", escape(title)), 1)
+        .replacen("<h1 id=\"page-title\">Sign in</h1>", &format!("<h1 id=\"page-title\">{}</h1>", escape(heading)), 1)
+}
+
 /// The pairing page, with a message above the form when there is one.
 pub fn pair_html(message: Option<&str>) -> String {
     pair_html_with(message, None)
