@@ -60,6 +60,61 @@ struct SidecarProcess {
     args: Vec<String>,
     /// The fleet's placement for the next start (a plan with a GPU reserve): granted or not.
     gpu: Option<bool>,
+    /// The LAN browse this sidecar is handed at each start ([`sidecar::BROWSED`]), if any.
+    found: Option<Found>,
+}
+
+/// A LAN browse for one service type, asked by the supervisor before each start of the sidecar
+/// that is handed it ([`sidecar::BROWSED`]); the node's hooks give it
+/// ([`crate::cli::NodeHooks::browser`]). `None`: no browse is needed (the forge keeps its role), so
+/// no `--found`. `Some(Err)`: no answer to trust (a Public network, the category unread, no mDNS
+/// responder), so no `--found` either and the reason goes to the sidecar's log: a browse that did
+/// not run must never read as "the LAN has none". `Some(Ok)`: every record seen in the whole
+/// window, each as its `name` and its TXT entries, passed on as they came.
+pub type Browse = Arc<dyn Fn(&str) -> BrowseAnswer + Send + Sync>;
+/// What a [`Browse`] answers.
+pub type BrowseAnswer = Option<Result<Vec<Vec<(String, String)>>, String>>;
+
+/// The answer file of a browse: `<state>\<id>-found.json`.
+pub fn found_file(state_dir: &Path, id: &str) -> PathBuf {
+    state_dir.join(format!("{id}-found.json"))
+}
+
+/// A sidecar's browse and the file it is written to.
+pub struct Found {
+    pub service: &'static str,
+    pub file: PathBuf,
+    pub browse: Browse,
+}
+
+impl Found {
+    /// Browses and writes the answer, as a JSON list of objects with string values; `Ok(true)` when
+    /// a fresh answer is in the file. The file of an earlier start is removed first, so an answer is
+    /// never handed over twice and a failed browse leaves none behind.
+    pub fn hand_over(&self) -> Result<bool, String> {
+        match std::fs::remove_file(&self.file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{} (an earlier answer) cannot be removed: {e}", self.file.display())),
+        }
+        let entries = match (self.browse)(self.service) {
+            None => return Ok(false),
+            Some(Err(why)) => return Err(why),
+            Some(Ok(entries)) => entries,
+        };
+        let list = crate::json::Value::Array(
+            entries
+                .into_iter()
+                .map(|entry| crate::json::Value::Object(entry.into_iter().map(|(k, v)| (k, crate::json::Value::String(v))).collect()))
+                .collect(),
+        );
+        // Written whole beside it, then renamed: the sidecar never reads half an answer.
+        let partial = self.file.with_extension("json.partial");
+        std::fs::write(&partial, list.to_json())
+            .and_then(|()| std::fs::rename(&partial, &self.file))
+            .map_err(|e| format!("{}: {e}", self.file.display()))?;
+        Ok(true)
+    }
 }
 
 impl crate::core::Engine for SidecarProcess {
@@ -71,7 +126,18 @@ impl crate::core::Engine for SidecarProcess {
         }
         // A plan without a GPU reserve has no `{gpu_device}` (refused at load).
         let granted = self.gpu.unwrap_or(true);
-        self.child.args = self.args.iter().map(|a| crate::sidecar::place_gpu(a, granted)).collect();
+        let mut args: Vec<String> = self.args.iter().map(|a| crate::sidecar::place_gpu(a, granted)).collect();
+        if let Some(found) = &self.found {
+            match found.hand_over() {
+                Ok(true) => args.extend([crate::sidecar::FOUND_FLAG.to_string(), found.file.display().to_string()]),
+                Ok(false) => {}
+                Err(why) => {
+                    let line = format!("supervisor: started without {}: no {} browse to hand over: {why}", crate::sidecar::FOUND_FLAG, found.service);
+                    let _ = self.log.lock().unwrap_or_else(|e| e.into_inner()).line(line.as_bytes());
+                }
+            }
+        }
+        self.child.args = args;
         self.child.env = env;
         self.asked_at = None;
         let pid = self.child.start()?;
@@ -123,6 +189,12 @@ pub fn base_env(plan: &Plan) -> Vec<(String, String)> {
 
 /// The process and health check of a plan; the process passes `airgapped` as `RAGON_AIRGAPPED`.
 pub fn make(plan: &Plan, airgapped: &Arc<AtomicBool>) -> Made {
+    make_browsing(plan, airgapped, None)
+}
+
+/// [`make`], with the node's browse and the state directory its answers are written to: a plan
+/// that is handed a browse ([`Plan::browses`]) asks it before each start.
+pub fn make_browsing(plan: &Plan, airgapped: &Arc<AtomicBool>, browsing: Option<(&Browse, &Path)>) -> Made {
     let probe: Box<dyn Probe + Send> = match (&plan.health, plan.health_port()) {
         (Health::Http { path, .. }, Some(port)) => Box::new(HttpProbe {
             host: "127.0.0.1".into(),
@@ -149,6 +221,11 @@ pub fn make(plan: &Plan, airgapped: &Arc<AtomicBool>) -> Made {
                 asked_at: None,
                 args: plan.args.clone(),
                 gpu: None,
+                found: plan.browses().zip(browsing).map(|(service, (browse, state_dir))| Found {
+                    service,
+                    file: found_file(state_dir, &plan.id),
+                    browse: browse.clone(),
+                }),
             };
             (Box::new(process), probe)
         }
@@ -744,7 +821,13 @@ pub fn firewall_rules(plans: &[Plan]) -> Vec<crate::firewall::SidecarRule> {
 /// The fleet `server run` holds: the descriptors in `sidecars_dir` (the installed pieces) and the
 /// processes the launcher's hooks hand over (`(name, command line)`, up while they run). A
 /// descriptor that cannot be read is skipped with a line through `say`; the others still run.
-pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String, Vec<String>)>, say: &dyn Fn(&str)) -> Fleet {
+pub fn build(
+    state_dir: &Path,
+    sidecars_dir: Option<&Path>,
+    handed: Vec<(String, Vec<String>)>,
+    browse: Option<Browse>,
+    say: &dyn Fn(&str),
+) -> Fleet {
     let (folders, tier) = here(state_dir);
     let data_root = folders.data_root.clone();
     let settings_path = data_root.join(sidecar::SETTINGS_FILE);
@@ -799,7 +882,7 @@ pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String,
     let plans = plans.unwrap_or_else(|| handed_plans(&unbounded(), &Settings::default()));
     let check: PortCheck = Arc::new(check_port);
     let flag = Arc::new(AtomicBool::new(false));
-    Fleet::new(plans, |plan| make(plan, &flag), check)
+    Fleet::new(plans, |plan| make_browsing(plan, &flag, browse.as_ref().map(|b| (b, state_dir))), check)
         .with_airgap_flag(flag.clone())
         .with_gpu_budget(gpu_budget_mb)
         .with_memory(Arc::new(memory_of), Box::new(available_memory))
@@ -1162,6 +1245,103 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The forge's descriptor (b-forge's forge.json, as it reads) is handed the
+    /// `_ragon-forge._tcp` browse by the key it advertises; another sidecar is not.
+    #[test]
+    fn the_sidecar_that_advertises_the_forge_is_handed_its_browse_and_no_other() {
+        let forge = r#"{"schema": 1, "id": "forge", "label": "Forge", "program": "ragon-forge.exe",
+            "args": ["serve", "--root", "{data_dir}", "--http", "{port:http}", "--ssh", "{port:ssh}"],
+            "ports": [{"name": "http", "port": 3200, "bind": "lan", "advertise": "forge"},
+                      {"name": "ssh", "port": 2222, "bind": "lan", "advertise": "forge-ssh"}],
+            "health": {"kind": "http", "port": "http", "path": "/api/healthz", "timeout_s": 2},
+            "network": "local"}"#;
+        let dir = std::env::temp_dir().join(format!("sidecar-browses-{}", std::process::id()));
+        let folders = Folders { install: dir.clone(), data_root: dir.clone(), state: dir.clone() };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let plan = |text: &str, id: &str| Descriptor::parse(text, id).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
+        assert_eq!(plan(forge, "forge").browses(), Some("_ragon-forge._tcp"));
+        assert_eq!(plan(&forge.replace("\"advertise\": \"forge\"", "\"advertise\": \"web\""), "forge").browses(), None);
+        assert_eq!(graced(&dir, "plain", "/bin/sh", &[]).browses(), None);
+        assert_eq!(found_file(Path::new("state"), "forge"), Path::new("state").join("forge-found.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The real start: the answer is written and named by `--found` on the command line the
+    /// sidecar gets; a browse with no answer to trust, or none needed, hands over nothing, and the
+    /// file of an earlier start never stays behind to be read as an answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_start_hands_over_a_fresh_answer_or_none_and_never_an_old_one() {
+        use crate::core::Engine;
+        use std::sync::Mutex;
+        let dir = std::env::temp_dir().join(format!("sidecar-found-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let (args_seen, file_seen) = (dir.join("args"), dir.join("seen"));
+        // Writes the arguments it was handed, and what the file it was pointed at holds.
+        let script = format!(
+            "for a in \"$@\"; do printf '%s|' \"$a\"; done > {}; if [ \"$1\" = --found ]; then cat \"$2\" > {}; fi",
+            args_seen.display(),
+            file_seen.display()
+        );
+        let mut plan = graced(&dir, "forge", "/bin/sh", &["-c", &script, "sh"]);
+        plan.ports.push(sidecar::PortSpec { name: "http".into(), port: 3200, bind: Bind::Lan, advertise: Some("forge".into()) });
+        let answer: Arc<Mutex<BrowseAnswer>> = Arc::new(Mutex::new(None));
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let browse: Browse = {
+            let (answer, asked) = (answer.clone(), asked.clone());
+            Arc::new(move |service: &str| {
+                asked.lock().unwrap().push(service.to_string());
+                answer.lock().unwrap().clone()
+            })
+        };
+        let flag = Arc::new(AtomicBool::new(false));
+        let (mut forge, _) = make_browsing(&plan, &flag, Some((&browse, &state)));
+        let file = found_file(&state, "forge");
+        let run = |forge: &mut Box<dyn Engine + Send>| {
+            let _ = std::fs::remove_file(&file_seen);
+            forge.start().unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while forge.try_wait().unwrap().is_none() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            (std::fs::read_to_string(&args_seen).unwrap(), std::fs::read_to_string(&file_seen).ok())
+        };
+        // An answer: written whole, named on the command line, passed on as it came.
+        let entry = |node: &str, role: &str| vec![("name".into(), format!("{node}-box")), ("node".into(), node.into()), ("role".into(), role.into())];
+        *answer.lock().unwrap() = Some(Ok(vec![entry("n1", "record"), entry("n2", "recrod")]));
+        let (args, seen) = run(&mut forge);
+        assert_eq!(args, format!("--found|{}|", file.display()));
+        let want = r#"[{"name":"n1-box","node":"n1","role":"record"},{"name":"n2-box","node":"n2","role":"recrod"}]"#;
+        assert_eq!(seen.as_deref().map(|s| s.replace([' ', '\n'], "")).as_deref(), Some(want));
+        assert!(!file.with_extension("json.partial").exists());
+        // An empty browse is an answer too (no forge on the LAN), and is handed over as one.
+        *answer.lock().unwrap() = Some(Ok(Vec::new()));
+        let (args, seen) = run(&mut forge);
+        assert_eq!((args.as_str(), seen.as_deref().map(str::trim)), (format!("--found|{}|", file.display()).as_str(), Some("[]")));
+        // No answer to trust: no flag, the earlier answer gone, the reason in the sidecar's log.
+        *answer.lock().unwrap() = Some(Err("the network is marked Public".into()));
+        let (args, seen) = run(&mut forge);
+        assert_eq!((args.as_str(), seen), ("", None));
+        assert!(!file.exists(), "the earlier answer stayed behind");
+        let log = std::fs::read_to_string(&plan.log_path).unwrap();
+        assert!(log.contains("started without --found: no _ragon-forge._tcp browse to hand over: the network is marked Public"), "{log}");
+        // None needed (the forge keeps its role): no flag, no file, nothing in the log.
+        std::fs::write(&file, "[]").unwrap();
+        *answer.lock().unwrap() = None;
+        let (args, _) = run(&mut forge);
+        assert_eq!(args, "");
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(&plan.log_path).unwrap(), log);
+        assert_eq!(asked.lock().unwrap().as_slice(), ["_ragon-forge._tcp"; 4]);
+        // A sidecar that does not advertise the forge is never browsed for.
+        let (mut plain, _) = make_browsing(&graced(&dir, "plain", "/bin/sh", &["-c", "exit 0"]), &flag, Some((&browse, &state)));
+        plain.start().unwrap();
+        assert_eq!(asked.lock().unwrap().len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Windows: a stop's Ctrl-Break, from a supervisor without a console (the service) and from one
     /// with its own (`server run` in a terminal). Each runs the real check in a copy of this test
     /// program started that way, which stops two sidecars one after the other and must live to say
@@ -1351,7 +1531,7 @@ mod tests {
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(state.join(STATUS_LINES), "Web (web): running\n").unwrap();
         std::fs::write(state.join(STATE), "[{\"id\": \"web\"}]").unwrap();
-        let fleet = build(&state, Some(&state.join("no-such-dir")), Vec::new(), &|_| {});
+        let fleet = build(&state, Some(&state.join("no-such-dir")), Vec::new(), None, &|_| {});
         let mut last = String::new();
         write_status(&state, &fleet, Instant::now(), &mut last);
         assert_eq!(std::fs::read_to_string(state.join(STATUS_LINES)).unwrap(), "");
@@ -1414,7 +1594,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let state = dir.join("node");
         std::fs::create_dir_all(&state).unwrap();
-        let fleet = build(&state, None, vec![("night".into(), vec!["ragon".into(), "night".into()])], &|_| {});
+        let fleet = build(&state, None, vec![("night".into(), vec!["ragon".into(), "night".into()])], None, &|_| {});
         let night = fleet.member("night").unwrap();
         assert_eq!(night.plan.log_path, state.join("night.log"));
         assert_eq!(night.plan.health, Health::Process);
@@ -1596,7 +1776,7 @@ mod tests {
             );
             std::fs::write(sidecars.join(format!("{id}.json")), text).unwrap();
         }
-        let mut fleet = build(&state, Some(&sidecars), Vec::new(), &|line| panic!("{line}"));
+        let mut fleet = build(&state, Some(&sidecars), Vec::new(), None, &|line| panic!("{line}"));
         let mut now = Instant::now();
         for _ in 0..50 {
             fleet.tick(now);
