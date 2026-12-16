@@ -68,12 +68,18 @@ export const CUSTOM_FORMS: Readonly<Partial<Record<Area, readonly string[]>>> = 
   forge: ["forge.on", "forge.off"],
 };
 
+/** Actions of a form page that the page drives with its own controls instead: literal anchors, no form fields. */
+export const OWN_CONTROLS: ReadonlySet<string> = new Set([
+  "services.restart", "night.status", "night.enable", "night.pause", "night.resume", "node.reboot", "node.shutdown",
+  "storage.usage", "storage.clean"]);
+
 /**
  * Whether the action reaches its page as a form whose button and inputs carry computed anchors: every action of a
  * form page (the generic pages, the dashboard's and the Developer page's cards) and the forms a custom page names.
  */
 export const presentedAsForm = (action: Pick<Action, "id" | "area">): boolean =>
-  !CUSTOM_PAGES.has(action.area) || (CUSTOM_FORMS[action.area] ?? []).includes(action.id);
+  !OWN_CONTROLS.has(action.id)
+  && (!CUSTOM_PAGES.has(action.area) || (CUSTOM_FORMS[action.area] ?? []).includes(action.id));
 
 /** The controls of the actions presented as forms: the action itself (its button) and each input. */
 export function presentedAnchors(actions: Pick<Action, "id" | "area" | "inputs">[]): Registration[] {

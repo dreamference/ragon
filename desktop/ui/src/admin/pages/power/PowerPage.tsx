@@ -1,3 +1,4 @@
+import { askAnchor } from "../../ask/anchors";
 import { Confirmation, submit } from "../../ActionForm";
 import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
 import { parseRootHelperStatus } from "../host/host";
@@ -11,10 +12,10 @@ export function PowerBody(props: { node: string; allowed?: { reboot: boolean; sh
   return h("section", { className: "admin-power" },
     h("h2", null, powerText.title),
     h("p", null, powerText.cuts),
-    h("label", null, h("input", { type: "checkbox", "data-admin-control": "power.force", checked: props.force, onChange: (e: { target: { checked: boolean } }) => props.onForce(e.target.checked) }), ` ${powerText.force}`),
+    h("label", null, h("input", { type: "checkbox", ...askAnchor("services", "services.power-force"), "data-admin-control": "power.force", checked: props.force, onChange: (e: { target: { checked: boolean } }) => props.onForce(e.target.checked) }), ` ${powerText.force}`),
     props.force ? h("p", null, powerText.forceNote) : null,
-    h("button", { "data-admin-control": "power.reboot", disabled: props.allowed && !props.allowed.reboot, onClick: props.onReboot }, powerText.reboot),
-    h("button", { "data-admin-control": "power.shutdown", disabled: props.allowed && !props.allowed.shutdown, onClick: props.onShutdown }, powerText.shutdown),
+    h("button", { ...askAnchor("services", "node.reboot"), "data-admin-control": "power.reboot", disabled: props.allowed && !props.allowed.reboot, onClick: props.onReboot }, powerText.reboot),
+    h("button", { ...askAnchor("services", "node.shutdown"), "data-admin-control": "power.shutdown", disabled: props.allowed && !props.allowed.shutdown, onClick: props.onShutdown }, powerText.shutdown),
     state && "line" in state ? h("p", { role: "status" }, state.line) : null);
 }
 
@@ -63,11 +64,11 @@ function ServiceRestart({ action, services, node, session, transport, openJob }:
     finally { setBusy(false); }
   }
   return <section>
-    <label>{powerText.service}<select data-admin-control="power.service" value={service} onChange={event => setService(event.target.value)}>
+    <label>{powerText.service}<select {...askAnchor("services", "services.restart.service")} data-admin-control="power.service" value={service} onChange={event => setService(event.target.value)}>
       <option value="">{powerText.chooseService}</option>
       {services.map(name => <option key={name}>{name}</option>)}
     </select></label>
-    <button data-admin-control="power.restart" disabled={busy || !services.includes(service)} onClick={() => setConfirm("review")}>{powerText.restart}</button>
+    <button {...askAnchor("services", "services.restart")} data-admin-control="power.restart" disabled={busy || !services.includes(service)} onClick={() => setConfirm("review")}>{powerText.restart}</button>
     {note && <p role="status">{note}</p>}
     {confirm && <Confirmation {...{ action, node, inputs }} accounts={session.accounts} stepUp={confirm === "proof"}
       close={() => setConfirm(undefined)} confirm={proof => void send(proof)} />}
