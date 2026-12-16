@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,8 +22,10 @@ use crate::policy::AdminCatalogue;
 
 const GREETING_CAP: u64 = 4096;
 const DEFAULT_QUEUE_LIMIT: usize = 32;
-const INITIAL_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+const INITIAL_PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
+const MAX_INITIAL_PROBE_TIMEOUTS: u8 = 3;
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+const REQ_ID_FIELD: &str = "_rid";
 
 /// Actions whose base risk is `read` in the catalogue yet enqueue work, fan out, or inspect with
 /// side effects; they never use the warm read-only worker.
@@ -75,11 +78,57 @@ struct WorkerProc {
     stdout: BufReader<ChildStdout>,
 }
 
+/// Cancellation-safe lease over an in-flight worker exchange. If the caller's future is dropped
+/// mid-read, `Drop` closes pipes immediately, signals `start_kill`, and hands the `Child` to the
+/// `abandoned` slot so the next caller waits for process exit before spawning a replacement.
+struct InFlightProc {
+    proc: Option<WorkerProc>,
+    abandoned: Arc<std::sync::Mutex<Option<Child>>>,
+}
+
+impl InFlightProc {
+    fn new(proc: WorkerProc, abandoned: Arc<std::sync::Mutex<Option<Child>>>) -> Self {
+        Self {
+            proc: Some(proc),
+            abandoned,
+        }
+    }
+
+    fn as_mut(&mut self) -> &mut WorkerProc {
+        self.proc.as_mut().expect("in-flight worker present")
+    }
+
+    fn into_inner(mut self) -> WorkerProc {
+        self.proc.take().expect("in-flight worker present")
+    }
+}
+
+impl Drop for InFlightProc {
+    fn drop(&mut self) {
+        if let Some(mut proc) = self.proc.take() {
+            drop(proc.stdin);
+            drop(proc.stdout);
+            let _ = proc.child.start_kill();
+            if let Ok(mut slot) = self.abandoned.lock() {
+                *slot = Some(proc.child);
+            }
+        }
+    }
+}
+
+enum SpawnFailure {
+    LegacyConfirmed,
+    ProbeTimedOut,
+    Unavailable,
+    Failed,
+}
+
 #[derive(Default)]
 struct WorkerState {
     proc: Option<WorkerProc>,
     ever_ready: bool,
     legacy_oneshot: bool,
+    probe_timeouts: u8,
 }
 
 pub struct WarmReadWorker {
@@ -89,6 +138,8 @@ pub struct WarmReadWorker {
     startup_timeout: Duration,
     read_timeout: Duration,
     state: Mutex<WorkerState>,
+    abandoned: Arc<std::sync::Mutex<Option<Child>>>,
+    next_req_id: AtomicU64,
 }
 
 impl WarmReadWorker {
@@ -116,6 +167,8 @@ impl WarmReadWorker {
             startup_timeout,
             read_timeout,
             state: Mutex::new(WorkerState::default()),
+            abandoned: Arc::new(std::sync::Mutex::new(None)),
+            next_req_id: AtomicU64::new(0),
         }
     }
 
@@ -125,8 +178,20 @@ impl WarmReadWorker {
         let Ok(_permit) = self.queue.try_acquire() else {
             return Err(WarmError::Unavailable);
         };
-        let encoded = serde_json::to_string(payload).map_err(|_| WarmError::Failed)?;
+        let rid = self.next_req_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut tagged = payload.clone();
+        if let Some(obj) = tagged.as_object_mut() {
+            obj.insert(REQ_ID_FIELD.into(), Value::from(rid));
+        }
+        let encoded = serde_json::to_string(&tagged).map_err(|_| WarmError::Failed)?;
         let mut guard = self.state.lock().await;
+
+        let stale = self.abandoned.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(mut dead) = stale {
+            let _ = dead.kill().await;
+            let _ = dead.wait().await;
+        }
+
         if guard.legacy_oneshot {
             return Err(WarmError::LegacyOneshot);
         }
@@ -135,36 +200,58 @@ impl WarmReadWorker {
             match self.spawn_ready(guard.ever_ready).await {
                 Ok(proc) => {
                     guard.ever_ready = true;
+                    guard.probe_timeouts = 0;
                     guard.proc = Some(proc);
                 }
-                Err(WarmError::LegacyOneshot) => {
+                Err(SpawnFailure::LegacyConfirmed) => {
                     guard.legacy_oneshot = true;
                     return Err(WarmError::LegacyOneshot);
                 }
-                Err(err) => return Err(err),
+                Err(SpawnFailure::ProbeTimedOut) => {
+                    guard.probe_timeouts = guard.probe_timeouts.saturating_add(1);
+                    if guard.probe_timeouts >= MAX_INITIAL_PROBE_TIMEOUTS {
+                        guard.legacy_oneshot = true;
+                    }
+                    return Err(WarmError::LegacyOneshot);
+                }
+                Err(SpawnFailure::Unavailable) => return Err(WarmError::Unavailable),
+                Err(SpawnFailure::Failed) => return Err(WarmError::Failed),
             }
         }
 
-        if let Some(proc) = guard.proc.as_mut()
-            && let Ok(reply) = Self::exchange(proc, &encoded, cap, self.read_timeout).await
+        let active = guard.proc.take().expect("worker present");
+        let mut inflight = InFlightProc::new(active, self.abandoned.clone());
+        if let Ok(reply) =
+            Self::exchange(inflight.as_mut(), &encoded, rid, cap, self.read_timeout).await
         {
+            guard.proc = Some(inflight.into_inner());
             return Ok(reply);
         }
 
-        // Crash or timeout: kill and wait for the old worker to exit BEFORE starting a replacement.
-        if let Some(dead) = guard.proc.take() {
-            Self::reap(dead).await;
-        }
+        // Crash, timeout or protocol desync: kill and wait for the old worker BEFORE replacement.
+        Self::reap(inflight.into_inner()).await;
 
-        let mut replacement = self.spawn_ready(true).await?;
+        let replacement = self.spawn_ready(true).await.map_err(|err| match err {
+            SpawnFailure::Unavailable => WarmError::Unavailable,
+            _ => WarmError::Failed,
+        })?;
         guard.ever_ready = true;
-        match Self::exchange(&mut replacement, &encoded, cap, self.read_timeout).await {
+        let mut retry_inflight = InFlightProc::new(replacement, self.abandoned.clone());
+        match Self::exchange(
+            retry_inflight.as_mut(),
+            &encoded,
+            rid,
+            cap,
+            self.read_timeout,
+        )
+        .await
+        {
             Ok(reply) => {
-                guard.proc = Some(replacement);
+                guard.proc = Some(retry_inflight.into_inner());
                 Ok(reply)
             }
             Err(()) => {
-                Self::reap(replacement).await;
+                Self::reap(retry_inflight.into_inner()).await;
                 Err(WarmError::Failed)
             }
         }
@@ -183,19 +270,19 @@ impl WarmReadWorker {
         command
     }
 
-    async fn spawn_ready(&self, ever_ready: bool) -> Result<WorkerProc, WarmError> {
+    async fn spawn_ready(&self, ever_ready: bool) -> Result<WorkerProc, SpawnFailure> {
         let mut child = Self::build_command(&self.home, &self.executable)
             .spawn()
-            .map_err(|_| WarmError::Unavailable)?;
+            .map_err(|_| SpawnFailure::Unavailable)?;
         let Some(stdin) = child.stdin.take() else {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            return Err(WarmError::Unavailable);
+            return Err(SpawnFailure::Unavailable);
         };
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            return Err(WarmError::Unavailable);
+            return Err(SpawnFailure::Unavailable);
         };
         let mut proc = WorkerProc {
             child,
@@ -223,18 +310,22 @@ impl WarmReadWorker {
                 }
                 Self::reap(proc).await;
                 if !ever_ready {
-                    Err(WarmError::LegacyOneshot)
+                    Err(SpawnFailure::LegacyConfirmed)
                 } else {
-                    Err(WarmError::Failed)
+                    Err(SpawnFailure::Failed)
                 }
             }
-            _ if !ever_ready => {
+            Ok(_) if !ever_ready => {
                 Self::reap(proc).await;
-                Err(WarmError::LegacyOneshot)
+                Err(SpawnFailure::LegacyConfirmed)
+            }
+            Err(_) if !ever_ready => {
+                Self::reap(proc).await;
+                Err(SpawnFailure::ProbeTimedOut)
             }
             _ => {
                 Self::reap(proc).await;
-                Err(WarmError::Failed)
+                Err(SpawnFailure::Failed)
             }
         }
     }
@@ -242,6 +333,7 @@ impl WarmReadWorker {
     async fn exchange(
         proc: &mut WorkerProc,
         encoded_line: &str,
+        expected_rid: u64,
         cap: u64,
         timeout: Duration,
     ) -> Result<Value, ()> {
@@ -255,7 +347,13 @@ impl WarmReadWorker {
             let line = read_bounded_line(&mut proc.stdout, cap)
                 .await?
                 .ok_or(())?;
-            let value: Value = serde_json::from_str(&line).map_err(|_| ())?;
+            let mut value: Value = serde_json::from_str(&line).map_err(|_| ())?;
+            if let Some(obj) = value.as_object_mut()
+                && let Some(echoed) = obj.remove(REQ_ID_FIELD)
+                && echoed.as_u64() != Some(expected_rid)
+            {
+                return Err(());
+            }
             value.get("ok").and_then(Value::as_bool).ok_or(())?;
             Ok(value)
         })
@@ -368,7 +466,12 @@ home = pathlib.Path(os.environ["HOME"])
 live = home / "live-worker.pid"
 overlap = home / "overlap-detected"
 if live.exists():
-    overlap.write_text("started before previous worker exited")
+    prev_pid = int(live.read_text().strip())
+    try:
+        os.kill(prev_pid, 0)
+        overlap.write_text(f"previous worker {prev_pid} still alive or unreaped")
+    except ProcessLookupError:
+        pass
 live.write_text(str(os.getpid()))
 
 sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
@@ -455,6 +558,123 @@ for raw in sys.stdin:
             .await;
         assert_eq!(second, Err(WarmError::Unavailable));
         assert!(first.await.unwrap().is_ok());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn dropped_caller_future_never_leaks_unread_reply_to_next_caller() {
+        let home = std::env::temp_dir().join(format!("ragon-warm-cancel-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&home).unwrap();
+        let bin = home.join("ragon-admin");
+        std::fs::write(
+            &bin,
+            r#"#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+
+home = pathlib.Path(os.environ["HOME"])
+live = home / "live-worker.pid"
+overlap = home / "overlap-detected"
+if live.exists():
+    prev_pid = int(live.read_text().strip())
+    try:
+        os.kill(prev_pid, 0)
+        overlap.write_text(f"previous worker {prev_pid} still alive or unreaped")
+    except ProcessLookupError:
+        pass
+live.write_text(str(os.getpid()))
+
+sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
+sys.stdout.flush()
+
+try:
+    for raw in sys.stdin:
+        req = json.loads(raw)
+        action = req.get("action", "")
+        if action == "node.user.list":
+            time.sleep(0.30)
+        reply = {"ok": True, "fields": {"action": action, "pid": os.getpid()}}
+        if "_rid" in req:
+            reply["_rid"] = req["_rid"]
+        sys.stdout.write(json.dumps(reply) + "\n")
+        sys.stdout.flush()
+finally:
+    if live.exists() and live.read_text() == str(os.getpid()):
+        live.unlink()
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let worker = WarmReadWorker::new(home.clone(), bin, Duration::from_secs(5));
+        let warm = worker
+            .query(&json!({"action": "labs.list", "inputs": {}}), 65536)
+            .await
+            .unwrap();
+        let first_pid = warm["fields"]["pid"].as_i64().unwrap();
+        assert_eq!(warm["fields"]["action"], "labs.list");
+        assert!(warm.get("_rid").is_none());
+
+        // Drop the caller future at 100 ms while the worker takes 300 ms to answer.
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(100),
+            worker.query(&json!({"action": "node.user.list", "inputs": {}}), 65536),
+        )
+        .await;
+        assert!(cancelled.is_err());
+
+        // Next caller must never receive `node.user.list`'s stale reply.
+        let next = worker
+            .query(&json!({"action": "status", "inputs": {}}), 65536)
+            .await
+            .unwrap();
+        assert_eq!(
+            next["fields"]["action"],
+            "status",
+            "the next caller got another request's answer"
+        );
+        assert_ne!(next["fields"]["pid"].as_i64().unwrap(), first_pid);
+        assert!(next.get("_rid").is_none());
+        assert!(!home.join("overlap-detected").exists());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn mismatched_echoed_request_id_is_rejected_and_retried_cleanly() {
+        let home = std::env::temp_dir().join(format!("ragon-warm-rid-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&home).unwrap();
+        let bin = home.join("ragon-admin");
+        std::fs::write(
+            &bin,
+            r#"#!/usr/bin/env python3
+import json, os, pathlib, sys
+home = pathlib.Path(os.environ["HOME"])
+sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
+sys.stdout.flush()
+for raw in sys.stdin:
+    req = json.loads(raw)
+    marker = home / "bad-rid-once"
+    if not marker.exists():
+        marker.write_text("1")
+        bad_rid = int(req.get("_rid", 0)) + 999
+        sys.stdout.write(json.dumps({"ok": True, "_rid": bad_rid, "fields": {"stale": True}}) + "\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({"ok": True, "_rid": req.get("_rid"), "fields": {"pid": os.getpid()}}) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let worker = WarmReadWorker::new(home.clone(), bin, Duration::from_secs(5));
+        let ans = worker
+            .query(&json!({"action": "status", "inputs": {}}), 65536)
+            .await
+            .unwrap();
+        assert!(ans["fields"].get("stale").is_none());
+        assert!(ans.get("_rid").is_none());
 
         let _ = std::fs::remove_dir_all(&home);
     }
