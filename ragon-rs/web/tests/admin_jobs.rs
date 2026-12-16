@@ -2283,3 +2283,78 @@ sys.exit(2)
     assert!(jw["result"]["summary"].as_str().unwrap().starts_with("fresh:"));
     assert_ne!(jw["result"]["summary"], j1["result"]["summary"]);
 }
+
+#[tokio::test]
+async fn f7_admin_job_with_log_lines_writes_one_audit_line_per_admin_and_job() {
+    let (env, board) = with_board("f7-job-log-audit").await;
+
+    // 1. `admin/job` without `log` (or with empty `log`) writes no `admin/log` audit line.
+    let before = env.audit.0.lock().unwrap().len();
+    let (st_no_log, _) = send(&env, &Spec::post("job", json!({ "job": JOB1 }))).await;
+    assert_eq!(st_no_log, StatusCode::OK);
+    assert_eq!(env.audit.0.lock().unwrap().len(), before);
+
+    board
+        .entries
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["id"] == JOB1)
+        .unwrap()["log"] = json!([]);
+    let (st_empty_log, _) = send(&env, &Spec::get(&format!("job?job={JOB1}"))).await;
+    assert_eq!(st_empty_log, StatusCode::OK);
+    assert_eq!(env.audit.0.lock().unwrap().len(), before);
+
+    // 2. Once `admin/job` returns non-empty `log` lines, it writes one `admin/log` audit line
+    //    matching the `admin/logTicket` / `admin/log` shape, and does not repeat on 2 s polls.
+    board
+        .entries
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["id"] == JOB1)
+        .unwrap()["log"] = json!(["step 1", "step 2"]);
+
+    let (st_first, body_first) = send(&env, &Spec::post("job", json!({ "job": JOB1 }))).await;
+    assert_eq!(st_first, StatusCode::OK, "{body_first}");
+    assert_eq!(json_of(&body_first)["job"]["log"], json!(["step 1", "step 2"]));
+    assert_eq!(env.audit.0.lock().unwrap().len(), before + 1);
+    let line = last_audit(&env);
+    assert_eq!(
+        (
+            line["node"].as_str(),
+            line["action"].as_str(),
+            line["risk"].as_str(),
+            line["result"].as_str(),
+            line["job"].as_str(),
+            line["user"].as_str(),
+            line["userId"].as_str(),
+        ),
+        (
+            Some(N1),
+            Some("admin/log"),
+            Some("read"),
+            Some("ok"),
+            Some(JOB1),
+            Some("ana"),
+            Some("u1"),
+        )
+    );
+    assert_eq!(line["inputs"], json!({}));
+    assert_eq!(line["stepUp"], json!(false));
+
+    // Repeated poll by the same admin for the same job does not add duplicate audit lines.
+    let (st_poll, _) = send(&env, &Spec::get(&format!("job?job={JOB1}"))).await;
+    assert_eq!(st_poll, StatusCode::OK);
+    assert_eq!(env.audit.0.lock().unwrap().len(), before + 1);
+
+    // A second admin reading the same job's log writes one audit line for that second admin.
+    let (st_bo, _) = send(&env, &Spec::post("job", json!({ "job": JOB1 })).as_token(BO)).await;
+    assert_eq!(st_bo, StatusCode::OK);
+    assert_eq!(env.audit.0.lock().unwrap().len(), before + 2);
+    let bo_line = last_audit(&env);
+    assert_eq!(
+        (bo_line["action"].as_str(), bo_line["job"].as_str(), bo_line["user"].as_str(), bo_line["userId"].as_str()),
+        (Some("admin/log"), Some(JOB1), Some("bo"), Some("u2"))
+    );
+}

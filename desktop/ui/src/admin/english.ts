@@ -281,4 +281,10 @@ export const en = {
   hostCheck: "Check this node",
   supportBundle: "Make a support bundle",
   startServerHelp: "Starts the model server on the node with its configured options after checking host memory safety.",
+  accountPassword: "Your account password",
+  idleLockTitle: "Admin mode locked",
+  idleLockNotice: "Admin mode locked after 30 minutes without activity. Enter your account password to continue.",
+  idleUnlockAction: "Unlock Admin",
+  idleUnlocking: "Unlocking…",
+  idleUnlockFailed: "The password was not accepted.",
 };

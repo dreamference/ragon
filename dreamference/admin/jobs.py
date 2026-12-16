@@ -53,6 +53,10 @@ _LF: Final[str] = "\n"
 _CRLF: Final[str] = "\r\n"
 # The result envelope's field that is shown once and never stored (§4.3).
 ONCE_FIELD: Final[str] = "once"
+LOG_FIELD: Final[str] = "log"
+PRESENT_LOG_TAIL: Final[int] = 200
+PRESENT_LOG_TAIL_BYTES: Final[int] = 65_536
+PRESENT_LOG_LINE_CHARS: Final[int] = 1_024
 # A submitted command answers its retry with the same job for a day (Admin REST API contract).
 RECEIPT_LIFE: Final = timedelta(hours=24)
 INTENT_KEY_BYTES: Final = 32
@@ -1902,6 +1906,37 @@ class AdminJobs:
                 return record
         return None
 
+    @classmethod
+    def _present_log_tail(cls, job_id: str) -> list[str]:
+        """Reads at most the last 200 lines / 64 KiB of `log.txt`, clipping overlong lines."""
+        path = cls.job_dir(job_id) / LOG_FILE
+        try:
+            with path.open("rb") as handle:
+                size = handle.seek(0, os.SEEK_END)
+                if size <= 0:
+                    return []
+                start = max(0, size - PRESENT_LOG_TAIL_BYTES)
+                handle.seek(start)
+                data = handle.read(PRESENT_LOG_TAIL_BYTES)
+        except OSError:
+            return []
+        if start > 0:
+            newline = data.find(b"\n")
+            if newline != -1 and newline + 1 < len(data):
+                data = data[newline + 1 :]
+        raw_lines = data.decode("utf-8", "replace").splitlines()[-PRESENT_LOG_TAIL:]
+        kept_rev: list[str] = []
+        used_bytes = 0
+        for line in reversed(raw_lines):
+            clipped = line[:PRESENT_LOG_LINE_CHARS]
+            cost = len(clipped.encode("utf-8", "replace")) + 1
+            if kept_rev and used_bytes + cost > PRESENT_LOG_TAIL_BYTES:
+                break
+            kept_rev.append(clipped)
+            used_bytes += cost
+        kept_rev.reverse()
+        return kept_rev
+
     @staticmethod
     def present(record: Mapping[str, Any]) -> dict[str, Any]:
         """Returns a job record stripped of `once` and raw bundle data."""
@@ -1921,6 +1956,12 @@ class AdminJobs:
             shown["result"] = cleaned_result
         if shown.get("state") == STATE_CANCELLED and AdminJobs.holds_node(record):
             shown["state"] = STATE_RUNNING
+        job_id = shown.get("id")
+        if LOG_FIELD not in shown and isinstance(job_id, str) and JOB_ID.fullmatch(job_id):
+            with suppress(OSError, ValueError):
+                tail = AdminJobs._present_log_tail(job_id)
+                if tail:
+                    shown[LOG_FIELD] = tail
         return shown
 
     @classmethod

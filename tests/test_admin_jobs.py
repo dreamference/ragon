@@ -1681,3 +1681,43 @@ def test_job_store_tolerates_macos_directory_fsync_enotsup(monkeypatch):
     AdminJobs.finish(record["id"], "done", {"ok": True, "summary": "ok"})
     assert AdminJobs.read(record["id"])["state"] == "done"
     assert [r["id"] for r in AdminJobs.index_entries()] == [record["id"]]
+
+
+def test_f7_present_attaches_scrubbed_log_lines_for_reloaded_job_drawer(manager):
+    record = start(
+        action="diag.bundle",
+        inputs={"node": "node-a", "token": "keep-secret"},
+        secret_fields=("token",),
+    )
+    job_id = record["id"]
+
+    def work(_inputs, progress, log):
+        progress(50, "Collecting diagnostics")
+        log("First diagnostic line")
+        log("Auth keep-secret value")
+        log("Second diagnostic line")
+        return {"ok": True, "summary": "Support bundle ready."}
+
+    assert AdminJobs.execute(job_id, work) == 0
+    manager.active.discard(AdminJobs.unit_name(job_id))
+
+    raw = AdminJobs.read(job_id)
+    assert "log" not in raw
+    shown = AdminJobs.present(raw)
+    assert shown["log"] == [
+        "First diagnostic line",
+        "Auth <secret> value",
+        "Second diagnostic line",
+    ]
+
+    # Overlong multi-megabyte log tails are clipped in both line width and total bytes so
+    # member status records stay far below the 1 MiB admin-exec request cap.
+    log_path = AdminJobs.job_dir(job_id) / jobs_module.LOG_FILE
+    huge_lines = "".join(f"line-{idx:04d}-" + ("x" * 8000) + "\n" for idx in range(250))
+    log_path.write_text(huge_lines, encoding="utf-8")
+    bounded = AdminJobs.present(AdminJobs.read(job_id))
+    assert "log" in bounded and len(bounded["log"]) > 0
+    assert all(len(line) <= jobs_module.PRESENT_LOG_LINE_CHARS for line in bounded["log"])
+    total_bytes = sum(len(line.encode("utf-8")) + 1 for line in bounded["log"])
+    assert total_bytes <= jobs_module.PRESENT_LOG_TAIL_BYTES
+    assert bounded["log"][-1].startswith("line-0249-")
