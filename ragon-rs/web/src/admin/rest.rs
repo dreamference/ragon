@@ -1,0 +1,321 @@
+//! Translate an admitted REST resource to one fixed policy message.
+
+use axum::body::Body;
+use axum::extract::Query;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::Response;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use super::registry::Operation;
+use super::{AdminLists, Caller, Record, Server, answer, is_json};
+use std::sync::Arc;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Confirmation {
+    action: String,
+    node_id: String,
+    target: String,
+}
+
+pub(super) struct Submission {
+    pub operation: &'static Operation,
+    confirmation: Option<Confirmation>,
+}
+
+impl Submission {
+    pub fn confirmed(&self, node: &str, inputs: &Value) -> bool {
+        let Some(given) = &self.confirmation else {
+            return false;
+        };
+        if self.operation.id == "fleet.run" {
+            return false;
+        }
+        if given.action != self.operation.id || given.node_id != node {
+            return false;
+        }
+        let target = match self.operation.target_field.as_deref() {
+            None => node,
+            Some(field) => match inputs.get(field) {
+                Some(Value::String(value)) => value,
+                // A changing fleet selection needs a server-held revision snapshot.
+                Some(_) => return false,
+                None => node,
+            },
+        };
+        !target.is_empty() && target == given.target
+    }
+
+    pub fn confirmation_supplied(&self) -> bool {
+        self.confirmation.is_some()
+    }
+}
+
+/// An omitted catalogue boolean means false. Keep order within lists and JSON's sorted object
+/// keys so proofs and retries recognize the same wire intent across client encodings.
+pub(super) fn canonical_inputs(
+    catalogue: &crate::policy::AdminCatalogue,
+    action: &str,
+    inputs: &Value,
+) -> Value {
+    let mut result = inputs.clone();
+    if let Some(fields) = result.as_object_mut() {
+        for (name, spec) in catalogue.actions()[action]["inputs"]
+            .as_object()
+            .expect("catalogue inputs")
+        {
+            if spec == "bool" {
+                fields.entry(name).or_insert(Value::Bool(false));
+            }
+        }
+        if let Some(inner) = fields.get("action").and_then(Value::as_str)
+            && catalogue.actions().contains_key(inner)
+            && let Some(nested) = fields.get("inputs")
+        {
+            let nested = canonical_inputs(catalogue, inner, nested);
+            fields.insert("inputs".to_owned(), nested);
+        }
+    }
+    result
+}
+
+/// Keep the in-memory intent comparison private even for low-entropy secret inputs.
+/// The receipt lane owns the separately persisted retry record.
+pub(super) fn intent_digest(action: &str, inputs: &Value) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(rand::random);
+    let mut mac = Hmac::<Sha256>::new_from_slice(&*KEY).expect("fixed key");
+    mac.update(json!([action, inputs]).to_string().as_bytes());
+    format!("{:x}", mac.finalize().into_bytes())
+}
+
+fn query_inputs(uri: &Uri, specs: &Value) -> Option<Map<String, Value>> {
+    let Query(pairs) = Query::<Vec<(String, String)>>::try_from_uri(uri).ok()?;
+    let mut fields = Map::new();
+    for (field, raw) in pairs {
+        let kind = specs.get(&field)?;
+        let kind = kind.as_str().unwrap_or("").trim_end_matches('?');
+        let (list, kind) = match kind.strip_prefix("list:") {
+            Some(inner) => (true, inner),
+            None => (false, kind),
+        };
+        let value = if kind == "bool" {
+            Value::Bool(raw.parse().ok()?)
+        } else if kind == "port" || kind.starts_with("int:") {
+            Value::from(raw.parse::<i64>().ok()?)
+        } else {
+            Value::String(raw)
+        };
+        if list {
+            fields
+                .entry(field)
+                .or_insert_with(|| Value::Array(Vec::new()))
+                .as_array_mut()?
+                .push(value);
+        } else if fields.insert(field, value).is_some() {
+            return None;
+        }
+    }
+    Some(fields)
+}
+
+pub(super) fn one_header<'a>(
+    headers: &'a HeaderMap,
+    name: &'static str,
+) -> Result<Option<&'a str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .map(|value| value.to_str().map_err(|_| ()))
+        .transpose()?;
+    if values.next().is_some() || value.is_some_and(str::is_empty) {
+        Err(())
+    } else {
+        Ok(value)
+    }
+}
+
+pub(super) fn refusal(
+    server: &Server,
+    caller: &Caller,
+    op: &str,
+    node: &str,
+    status: StatusCode,
+    code: &str,
+) -> Response {
+    server.admin.write(
+        caller,
+        Record {
+            node,
+            action: op,
+            inputs: json!({}),
+            risk: "read",
+            step_up: false,
+            result: format!("refused: {code}"),
+            job: None,
+        },
+    );
+    answer(status, json!({"error": {"code": code}}))
+}
+
+pub(super) async fn command(
+    server: &Arc<Server>,
+    caller: &Caller,
+    headers: &HeaderMap,
+    uri: &Uri,
+    operation: &'static Operation,
+    node: &str,
+    body: Body,
+) -> Response {
+    let refuse = |status, code| refusal(server, caller, &operation.id, node, status, code);
+    let invalid = || refuse(StatusCode::BAD_REQUEST, "invalid_request");
+    let is_read = operation.method == Method::GET.as_str();
+    if !is_read && !is_json(headers) {
+        return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type");
+    }
+    let Ok(bytes) = axum::body::to_bytes(body, if is_read { 0 } else { super::BODY_CAP }).await
+    else {
+        return refuse(
+            if is_read {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::PAYLOAD_TOO_LARGE
+            },
+            "invalid_body",
+        );
+    };
+    let catalogue = &server.policy.admin_actions;
+    let Some(entry) = catalogue.actions().get(&operation.id) else {
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    };
+    let mut fields = if is_read {
+        let Some(fields) = query_inputs(uri, &entry["inputs"]) else {
+            return invalid();
+        };
+        fields
+    } else {
+        if uri.query().is_some() {
+            return invalid();
+        }
+        let Ok(fields) = super::wire_json::object(&bytes) else {
+            return invalid();
+        };
+        fields
+    };
+    let confirm = fields.remove("confirm");
+    let Ok(confirmation) = confirm.map(serde_json::from_value).transpose() else {
+        return invalid();
+    };
+    let typed = fields.remove("confirmPhrase");
+    let inputs = Value::Object(fields);
+    if catalogue
+        .vet_inputs(&operation.id, &inputs, &AdminLists::new())
+        .is_err()
+    {
+        return invalid();
+    }
+    let Ok(nonce) = one_header(headers, "idempotency-key") else {
+        return invalid();
+    };
+    let nonce = match nonce {
+        Some(id) if crate::policy::admin_node_id(id) => id.to_owned(),
+        None if is_read => {
+            let hex = super::hop::fresh_nonce();
+            format!(
+                "{}-{}-{}-{}-{}",
+                &hex[..8],
+                &hex[8..12],
+                &hex[12..16],
+                &hex[16..20],
+                &hex[20..]
+            )
+        }
+        _ => return invalid(),
+    };
+    let mut message =
+        json!({"action": operation.id, "node": node, "nonce": nonce, "inputs": inputs});
+    match one_header(headers, "admin-step-up") {
+        Ok(Some(proof)) => message["stepUp"] = json!(proof),
+        Ok(None) => {}
+        Err(()) => return invalid(),
+    }
+    match one_header(headers, "admin-review") {
+        Ok(Some(ticket)) if caller.key.is_none() => {
+            message["ask"] = json!(ticket);
+            if let Some(phrase) = typed {
+                if !phrase.is_string() {
+                    return invalid();
+                }
+                message["confirm"] = phrase;
+            }
+        }
+        Ok(None) if typed.is_none() => {}
+        _ => return refuse(StatusCode::FORBIDDEN, "review_refused"),
+    }
+    let submission = Submission {
+        operation,
+        confirmation,
+    };
+    super::run(
+        server,
+        caller,
+        headers,
+        message.to_string().as_bytes(),
+        Some(&submission),
+    )
+    .await
+}
+
+tokio::task_local! { static REQUEST_ID: String; }
+
+pub(super) fn tagged(mut line: Value) -> Value {
+    let _ = REQUEST_ID.try_with(|id| line["requestId"] = json!(id));
+    line
+}
+
+/// Give admitted failures a stable machine code and the node's audit ID. Preserve the
+/// indistinguishable hidden response for callers that did not pass admission.
+pub(super) async fn respond(future: impl std::future::Future<Output = Response>) -> Response {
+    let id = super::hop::fresh_nonce();
+    let response = REQUEST_ID.scope(id.clone(), future).await;
+    let status = response.status();
+    if status.is_success() || status == StatusCode::NOT_FOUND {
+        return response;
+    }
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let fallback = match status {
+        StatusCode::BAD_REQUEST => "invalid_request",
+        StatusCode::FORBIDDEN => "policy_refused",
+        StatusCode::CONFLICT => "conflict",
+        StatusCode::LOCKED => "idle_locked",
+        StatusCode::PRECONDITION_REQUIRED => "step_up_required",
+        StatusCode::TOO_MANY_REQUESTS => "rate_limited",
+        StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
+        StatusCode::BAD_GATEWAY => "target_unavailable",
+        _ => "unavailable",
+    };
+    let code = body["error"]["code"]
+        .as_str()
+        .or_else(|| body["code"].as_str())
+        .or_else(|| body["refused"].as_str())
+        .filter(|s| s.len() <= 64 && s.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
+        .unwrap_or(fallback);
+    let mut detail = json!({"code":code,"message":status.canonical_reason().unwrap_or("Request failed"),"requestId":id});
+    if matches!(code, "confirmation_required" | "invalid_confirmation") {
+        detail["fields"] = json!([{"field":"confirm.target","reason":if code=="confirmation_required" {"required"}else{"mismatch"}}]);
+    }
+    let mut reply = answer(status, json!({"error":detail}));
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let delay = body["retryAfter"].as_u64().unwrap_or(1);
+        reply
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, delay.into());
+    }
+    reply
+}

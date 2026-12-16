@@ -27,6 +27,10 @@ pub mod keys;
 mod lock;
 pub mod placement;
 pub mod registry;
+pub mod openapi;
+mod rest;
+mod discovery;
+mod wire_json;
 pub mod runtime;
 mod seams;
 mod text;
@@ -460,6 +464,25 @@ fn own_origin(server: &Server, headers: &HeaderMap) -> bool {
     server.addresses.origin_ok(Some(&origin)) && named.is_some() && named == host.as_deref()
 }
 
+/// Browsers can omit Origin on same-origin GETs, including on HTTP nodes where
+/// Fetch Metadata is unavailable. Admission and the listener's Host check still apply.
+fn rest_origin_ok(server: &Server, headers: &HeaderMap, method: &Method, caller: &Caller, scoped_key: bool) -> bool {
+    if !headers.contains_key(header::ORIGIN) {
+        if !matches!(rest::one_header(headers, "sec-fetch-site"), Ok(None | Some("same-origin"))) {
+            return false;
+        }
+        return (caller.key.is_none() && method == Method::GET)
+            || (scoped_key && headers.contains_key(header::AUTHORIZATION));
+    }
+    if let Some(origin) = header_str(headers, header::ORIGIN) {
+        let origin = origin.trim().to_ascii_lowercase();
+        if origin.starts_with("app:") {
+            return matches!(origin.as_str(), "app://-" | "app://ragon");
+        }
+    }
+    own_origin(server, headers)
+}
+
 fn is_json(headers: &HeaderMap) -> bool {
     header_str(headers, header::CONTENT_TYPE)
         .and_then(|value| value.split(';').next())
@@ -505,7 +528,7 @@ impl Admin {
             result: record.result,
             job: record.job,
         };
-        self.parts().audit.record(&event.line());
+        self.parts().audit.record(&rest::tagged(event.line()));
     }
 }
 
@@ -589,7 +612,15 @@ fn is_web_audience(token: &str) -> bool {
 }
 
 /// Every `/api/admin/*` request.
-async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Response {
+async fn dispatch(state: State<Arc<Server>>, request: Request) -> Response {
+    if request.uri().path().starts_with("/api/admin/v1/") {
+        rest::respond(dispatch_request(state, request)).await
+    } else {
+        dispatch_request(state, request).await
+    }
+}
+
+async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -> Response {
     let (head, body) = request.into_parts();
     let path = head.uri.path().to_string();
     let rest = path.strip_prefix("/api/admin/").unwrap_or_default().to_string();
@@ -603,17 +634,50 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             return jobs::log_socket(&server, head, id).await;
         }
     }
-    let caller = match admit(&server, &head.headers, reach, &path).await {
+    let v1_path = rest.strip_prefix("v1/");
+    let wire_path = path.strip_prefix(registry::PREFIX).unwrap_or_default();
+    let command = v1_path.and_then(|_| registry::catalogue_route(head.method.as_str(), wire_path));
+    let fixed = v1_path.and_then(|_| registry::resource_route(head.method.as_str(), wire_path));
+    let resource = fixed.as_ref().map(|(op, _)| *op);
+    if resource.is_some_and(|op| op.id == "getDescription") {
+        return ([(header::CONTENT_TYPE, "application/json")], openapi::description()).into_response();
+    }
+    // Never use a caller-supplied REST path (including an unknown path) as an audit label.
+    let audit_action = match v1_path {
+        None => path.as_str(),
+        Some(_) => command.map(|(op, _)| op.id.as_str()).or_else(|| resource.map(|op| op.id.as_str())).unwrap_or("admin/rest"),
+    };
+    if v1_path.is_some() && ["authorization", "origin", "host"].iter()
+        .any(|name| rest::one_header(&head.headers, name).is_err()) {
+        return not_found();
+    }
+    let caller = match admit(&server, &head.headers, reach, audit_action).await {
         Ok(caller) => caller,
         Err(hidden) => return hidden,
     };
     let (method, headers) = (head.method.clone(), head.headers.clone());
     // The caller is an admin from here on: refusals say why, and are written to the audit.
     let refuse = |status: StatusCode, key: &str, why: &str| {
-        server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
+        server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         failure(status, key, json!({}))
     };
-    if !own_origin(&server, &headers) {
+    let key_record = if v1_path.is_some() {
+        caller.key.as_ref().and_then(|name| server.admin.parts().keys.list(&caller.user_id).into_iter()
+            .find(|r| r.name == *name && crate::auth::same_secret(&r.key_hash, &caller.key_hash)))
+    } else { None };
+    if v1_path.is_some() && caller.key.is_some() && key_record.is_none() { return not_found(); }
+    if v1_path.is_some() && headers.contains_key(header::COOKIE)
+        && (caller.key.is_some() || (caller.owner && headers.contains_key(header::AUTHORIZATION)))
+    {
+        return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "mixed credentials");
+    }
+    let origin_ok = if v1_path.is_some() {
+        let scoped_key = key_record.as_ref().is_some_and(|record| record.scope.is_some());
+        rest_origin_ok(&server, &headers, &method, &caller, scoped_key)
+    } else {
+        own_origin(&server, &headers)
+    };
+    if !origin_ok {
         return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "origin");
     }
     let now = server.admin.clock.now();
@@ -623,14 +687,14 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
     // Reading the lists a page polls is no activity. Keys and the accounts-off owner have no password.
     let by_person = caller.key.is_none() && !caller.owner;
     if by_person {
-        let unlocking = method == Method::POST && rest == "unlock";
+        let unlocking = method == Method::POST && (rest == "unlock" || resource.is_some_and(|op| op.id == "unlock"));
         let mut state = server.admin.state();
         state.first_seen(&caller.user_id, now);
         if state.idle_locked(&caller.user_id, now) && !unlocking {
             drop(state);
             // The lock ends this administrator's Ask Ragon conversations and any review waiting for confirmation.
             server.admin.conversations.clear_user(&caller.user_id);
-            server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
+            server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
         let passive_read = matches!(rest.as_str(), "nodes" | "jobs" | "job" | "pick");
@@ -638,14 +702,77 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             state.active(&caller.user_id, now);
         }
     }
+    if let Some((op, node)) = command {
+        if key_record.as_ref().is_some_and(|r| !r.permits(&server.policy.admin_actions, op)) {
+            return rest::refusal(&server, &caller, &op.id, node, StatusCode::FORBIDDEN, "scope_refused");
+        }
+        return rest::command(&server, &caller, &headers, &head.uri, op, node, body).await;
+    }
+    if let Some((op, params)) = &fixed
+        && matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices") {
+        return discovery::read(&server, &caller, &headers, &head.uri, op, params, key_record.as_ref()).await;
+    }
+    let (rest, body) = if v1_path.is_some() {
+        // These resources use the same human-only adapters as the page. Other fixed
+        // resources have separate access, account, job or discovery adapters.
+        let Some(op) = resource else { return not_found() };
+        match op.id.as_str() {
+            "stepUp" | "unlock" | "askReview" | "askCancel" if caller.key.is_none() => {
+                if head.uri.query().is_some() || !is_json(&headers) {
+                    return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "request");
+                }
+                let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                    return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+                };
+                let Ok(mut fields) = wire_json::object(&bytes) else {
+                    return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "body");
+                };
+                let bytes = if op.id == "askReview" {
+                    // The review handler checks catalogue inputs with placeholders for private
+                    // fields that only the trusted page can supply after the review.
+                    if fields.len() != 4 || !["action", "node", "words"].iter().all(|k| fields.get(*k).is_some_and(Value::is_string))
+                        || !fields.get("inputs").is_some_and(Value::is_object) {
+                        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "review fields");
+                    }
+                    if fields["action"].as_str().is_some_and(is_accounts_action) {
+                        // Bind the card to the canonical resource used for account commands.
+                        let fleet = server.admin.parts().fleet;
+                        let selected = fields["node"].as_str();
+                        if !fleet.nodes().iter().any(|known| Some(known.id.as_str()) == selected) {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "unknown review node");
+                        }
+                        let Some(primary) = authoritative_primary(fleet.as_ref()) else {
+                            return refuse(StatusCode::SERVICE_UNAVAILABLE, text::BAD_REQUEST, "primary unavailable");
+                        };
+                        fields.insert("node".into(), json!(primary));
+                        axum::body::Bytes::from(serde_json::to_vec(&fields).expect("JSON object"))
+                    } else { bytes }
+                } else {
+                    if op.id == "unlock" {
+                        if fields.len() != 1 || !fields.get("password").is_some_and(Value::is_string) {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "unlock fields");
+                        }
+                    } else {
+                        if fields.contains_key("type") {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "fields");
+                        }
+                        fields.insert("type".into(), json!(format!("admin/{}", op.id)));
+                        if server.policy.admin_actions.vet_message(&Value::Object(fields), &AdminLists::new()).is_err() {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "fields");
+                        }
+                    }
+                    bytes
+                };
+                (op.id.clone(), axum::body::Body::from(bytes))
+            }
+            // The Ask Ragon box's answers and its reference, for interactive administrators only.
+            "askAdmin" | "adminReference" if caller.key.is_none() => return assistant(&server, &caller, &headers, op, head.uri.query(), body).await,
+            _ => return not_found(),
+        }
+    } else { (rest, body) };
     // An admin API key reaches `run` and nothing else.
     if caller.key.is_some() && !(method == Method::POST && rest == "run") {
         return not_found();
-    }
-    // The official Admin REST API (spec admin-rest-api): this seam serves the Ask Ragon box's two
-    // operations, found through the registry; every other v1 path is not found here.
-    if let Some(v1) = rest.strip_prefix("v1/") {
-        return assistant(&server, &caller, &headers, &method, v1, head.uri.query(), body).await;
     }
     match (&method, rest.as_str()) {
         (&Method::GET, "catalogue") => catalogue(&server),
@@ -682,7 +809,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
                 return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
             };
-            run(&server, &caller, &headers, &bytes).await
+            run(&server, &caller, &headers, &bytes, None).await
         }
         (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
         (&Method::GET, "job") => jobs::one(&server, &caller, &head.uri).await,
@@ -785,12 +912,8 @@ fn official(reply: ask::Reply) -> Response {
 }
 
 /// `askAdmin` and `adminReference` (Admin REST API v1, interactive administrators only: an admin key
-/// never gets here). Found by method and path in the registry, so the box calls only official operations.
-async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, method: &Method, v1: &str, query: Option<&str>, body: axum::body::Body) -> Response {
-    let path = format!("/{v1}");
-    let Some(operation) = registry::OPERATIONS.iter().find(|operation| operation.method == method.as_str() && operation.path == path) else {
-        return not_found();
-    };
+/// never gets here), as the registry's resource route found them.
+async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, operation: &registry::Operation, query: Option<&str>, body: axum::body::Body) -> Response {
     match operation.id.as_str() {
         "adminReference" => official(ask::reference_page(ask::Reference::installed(), &caller.user_id, query)),
         "askAdmin" => {
@@ -909,11 +1032,11 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
         };
         let hex = h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
         if !hex || !server.policy.admin_actions.actions().contains_key(&a) {
-            write(&n.chars().take(80).collect::<String>(), &a.chars().take(80).collect::<String>(), "refused: bad request");
+            write("-", name, "refused: bad request");
             return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
         }
         if !admin.parts().fleet.nodes().iter().any(|known| known.id == n) {
-            write(&n.chars().take(80).collect::<String>(), &a, "refused: unknown node");
+            write("-", &a, "refused: unknown node");
             return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
         }
         (node, action, hash) = (n, a, h.to_ascii_lowercase());
@@ -1727,7 +1850,7 @@ fn project_forge_status(
 }
 
 /// `admin/run`.
-async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> Response {
+async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8], submission: Option<&rest::Submission>) -> Response {
     let admin = &server.admin;
     let catalogue = &server.policy.admin_actions;
     let parts = admin.parts();
@@ -1752,6 +1875,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     if let Err(why) = catalogue.vet_inputs(&action, &inputs, &lists) {
         return bad(&why);
     }
+    if action == "admin.key.mint" && submission.is_some() != inputs.get("scope").is_some() {
+        return bad("invalid key scope");
+    }
     let nonce = text_of("nonce");
     let shown = audit::redact(catalogue, &action, &inputs);
     if !parts.fleet.nodes().iter().any(|known| known.id == node) {
@@ -1773,12 +1899,48 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "group policy belongs to the primary owner", json!({}));
         }
     }
-    let needs_step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
-    // An admin API key has no password to type again: it never runs what needs one, nor what grants access.
+    let destructive = risk == "danger" || submission.is_some_and(|s| s.operation.destructive);
+    let needs_step_up = destructive || (risk == "risky" && caller.reach == Reach::Overlay);
+    let mut confirmed_key = false;
     if let Some(key) = caller.key.as_deref() {
-        let no_key = catalogue.actions().get(&action).and_then(|entry| entry.get("noKey")).and_then(Value::as_bool).unwrap_or(false);
-        if no_key || needs_step_up || !parts.keys.allows(key, &caller.user_id, &caller.key_hash, &action) {
+        let scoped = submission.and_then(|_| parts.keys.scoped_grant(key, &caller.user_id, &caller.key_hash, &action));
+        let permitted = if let Some(scope) = scoped {
+            confirmed_key = scope == registry::Scope::Admin && destructive;
+            keys::scoped_action(catalogue, &action, scope)
+                && (scope != registry::Scope::Read || (risk == "read" && !effective.long && !effective.cuts))
+                && (!needs_step_up || confirmed_key)
+                && effective.root == "none"
+        } else {
+            // Existing records retain their exact allowlist and legacy Origin requirement.
+            !needs_step_up && catalogue.key_may_hold(&action) && own_origin(server, headers)
+                && parts.keys.allows(key, &caller.user_id, &caller.key_hash, &action)
+        };
+        if !permitted {
             return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
+        }
+    }
+    if let Some(s) = submission {
+        if action == "admin.key.mint" {
+            let scope = inputs.get("scope").and_then(|v| serde_json::from_value(v.clone()).ok());
+            let actions = inputs["actions"].as_array();
+            if !scope.zip(actions).is_some_and(|(scope, actions)| actions.iter().all(|v|
+                v.as_str().is_some_and(|a| keys::scoped_action(catalogue, a, scope)))) {
+                return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "invalid grant", json!({}));
+            }
+        }
+        if is_accounts_action(&action) && authoritative_primary(parts.fleet.as_ref()).as_deref() != Some(&node) {
+            return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "wrong authority", json!({}));
+        }
+        if matches!(action.as_str(), "diag.bundle" | "energy.show" | "backup.destinations" |
+            "services.restart" | "storage.clean" | "storage.usage" | "quiet-hours.set")
+            && inputs.get("node").and_then(Value::as_str) != Some(node.as_str()) {
+            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "target mismatch", json!({}));
+        }
+        if destructive && !s.confirmation_supplied() {
+            return refuse(StatusCode::PRECONDITION_REQUIRED, text::BAD_REQUEST, "target confirmation required", json!({"code":"confirmation_required"}));
+        }
+        if s.confirmation_supplied() && !s.confirmed(&node, &inputs) {
+            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "confirmation mismatch", json!({"code":"invalid_confirmation"}));
         }
     }
     // A move of the primary holds every node's lock until its job ends (§4.5, §5.2). Only a board
@@ -1800,12 +1962,26 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     };
     // A repeated nonce does not run the action again. Its cached answer omits once-only output,
     // and a cached job answer is reconciled against durable receipt and index state first.
-    let request_key = caller.request_key(&nonce);
+    // Independent clients of the same administrator never share a REST retry namespace.
+    let canonical = submission.map(|_| rest::canonical_inputs(catalogue, &action, &inputs));
+    let remember = submission.is_none_or(|s| s.operation.method != "GET") || body.contains_key("ask");
+    let (receipt_actor, intent, request_key) = if !remember {
+        (String::new(), String::new(), String::new())
+    } else if let Some(canonical) = &canonical {
+        let identity = if caller.owner { "owner" } else {
+            web_login::bearer(header_str(headers, header::AUTHORIZATION)).unwrap_or_default()
+        };
+        let actor = crate::auth::sha256_hex(&json!(["admin/v1", caller.user_id, crate::auth::sha256_hex(identity), node]).to_string());
+        let key = crate::auth::sha256_hex(&json!([actor, nonce]).to_string());
+        (actor, rest::intent_digest(&action, &json!([canonical, body.get("ask"), body.get("confirm")])), key)
+    } else {
+        (caller.user_id.clone(), action.clone(), caller.request_key(&nonce))
+    };
     let runs_as_job =
         (effective.long || effective.cuts) && !matches!(action.as_str(), "cert.renew" | "cert.revoke");
     let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let now = admin.clock.now();
-    let claimed = admin.state().peek(&caller.user_id, &nonce, &node, &action, request.job, now);
+    let claimed = if remember { admin.state().peek(&receipt_actor, &nonce, &node, &intent, request.job, now) } else { lock::Claim::Fresh };
     match claimed {
         lock::Claim::Answered(mut first) => {
             if let Some(job) = first.get("job").and_then(Value::as_str)
@@ -1821,6 +1997,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
                 project_developer_capability(&mut first);
             }
             crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
+            if submission.is_some() {
+                admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "replayed".into(), job: first["job"].as_str() });
+            }
             return answer(StatusCode::OK, first);
         }
         lock::Claim::Conflict => return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({})),
@@ -1830,10 +2009,13 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     if (effective.root == "none" || action == "host.setup") && request.job
         && let Some(job) = parts.runner.local_receipt(&request).await
     {
+        if submission.is_some() {
+            admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "replayed".into(), job: Some(&job) });
+        }
         return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
     }
     let mut stepped = false;
-    if needs_step_up {
+    if needs_step_up && !confirmed_key {
         let given = body.get("stepUp").and_then(Value::as_str).filter(|given| !given.is_empty());
         if caller.owner {
             // Accounts off, at the node itself: the node's own name stands for the password.
@@ -1850,7 +2032,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             let Some(token) = given else {
                 return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": risk }));
             };
-            let hash = crate::auth::sha256_hex(&inputs.to_string());
+            let hash = crate::auth::sha256_hex(&canonical.as_ref().unwrap_or(&inputs).to_string());
             match parts.step_up.consume(&caller.user_id, &action, &hash, &node, token) {
                 Ok(()) => {}
                 Err(StepUpFail::Locked) => return refuse(StatusCode::TOO_MANY_REQUESTS, text::STEP_UP_LOCKED, "step-up locked", json!({})),
@@ -1859,7 +2041,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         }
         stepped = true;
     }
-    let claimed = admin.state().claim(&caller.user_id, &nonce, &node, &action, request.job, now);
+    let claimed = if remember { admin.state().claim(&receipt_actor, &nonce, &node, &intent, request.job, now) } else { lock::Claim::Fresh };
     match claimed {
         lock::Claim::Fresh => {}
         lock::Claim::Conflict => return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({})),
@@ -1898,13 +2080,13 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         let holder = lock::Holder { user_id: caller.user_id.clone(), username: caller.username.clone(), action: action.clone(), since: now, job: None };
         let taken = admin.state().take_all(&locked, holder);
         if let Err((busy, held)) = taken {
-            admin.state().forget(&caller.user_id, &nonce);
+            admin.state().forget(&receipt_actor, &nonce);
             let message = text::say(text::BUSY, &[("admin", &held.username), ("action", &held.action), ("node", &busy), ("since", &audit::stamp(held.since))]);
             admin.write(caller, Record { node: &node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: "refused: busy".to_string(), job: None });
             return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
         }
     }
-    request.step_up = stepped;
+    request.step_up = stepped || confirmed_key;
     let outcome = if action.starts_with("admin.key.") {
         match parts.runner.allow_inline(&request).await {
             Ok(()) => key_actions::run(server, caller, headers, &action, &inputs).await,
@@ -1948,7 +2130,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             }
             write("ok", Some(&job));
             let first = json!({ "ok": true, "job": job, "risk": risk });
-            admin.state().answer(&caller.user_id, &nonce, first.clone());
+            admin.state().answer(&receipt_actor, &nonce, first.clone());
             answer(StatusCode::ACCEPTED, first)
         }
         RunAnswer::Done { result } => {
@@ -1959,7 +2141,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
                 Some(_) => false,
             };
             if !ok && result.get("refused").and_then(Value::as_str) == Some("no_source") {
-                admin.state().forget(&caller.user_id, &nonce);
+                admin.state().forget(&receipt_actor, &nonce);
                 write("refused: no source", None);
                 let reason = result
                     .get("summary")
@@ -1987,24 +2169,24 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             if ok {
                 crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             }
-            admin.state().answer(&caller.user_id, &nonce, first.clone());
+            admin.state().answer(&receipt_actor, &nonce, first.clone());
             if ok && action == "forge.status" {
                 project_forge_status(server, caller, headers, &node, &mut first);
             }
-            if ok && let Some(once) = once {
+            if ok && (submission.is_none() || caller.key.is_none()) && let Some(once) = once {
                 first["result"]["once"] = decorate_once(&action, headers, once);
             }
             answer(StatusCode::OK, first)
         }
         RunAnswer::Failed { reason } => {
             release();
-            admin.state().forget(&caller.user_id, &nonce);
+            admin.state().forget(&receipt_actor, &nonce);
             write("failed", None);
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
         RunAnswer::Unavailable => {
             release();
-            admin.state().forget(&caller.user_id, &nonce);
+            admin.state().forget(&receipt_actor, &nonce);
             write("failed", None);
             failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
         }
