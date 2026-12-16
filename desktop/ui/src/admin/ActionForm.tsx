@@ -95,14 +95,102 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
   </Dialog>;
 }
 
-export function Once({ values, close }: { values: Record<string, string>; close(): void }) {
-  const [copied, setCopied] = useState<string>();
+export type CopyOutcome = "idle" | "copied" | "failed";
+
+export function selectElementContents(
+  element: { focus?(): void; select?(): void; ownerDocument?: Document | null } | null | undefined,
+): boolean {
+  if (!element) return false;
+  if (typeof element.select === "function") {
+    element.focus?.();
+    element.select();
+    return true;
+  }
+  const doc = element.ownerDocument;
+  const selection = doc?.getSelection?.();
+  if (!doc || !selection) return false;
+  const range = doc.createRange();
+  range.selectNodeContents(element as unknown as Node);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return true;
+}
+
+export async function attemptNamedCopy(
+  value: string,
+  copy: (text: string) => Promise<boolean> = copyText,
+  fallbackTarget?: { focus?(): void; select?(): void; ownerDocument?: Document | null } | null,
+): Promise<CopyOutcome> {
+  try {
+    const ok = await copy(value);
+    if (ok) return "copied";
+  } catch {
+    // Fall through to manual selection recovery.
+  }
+  selectElementContents(fallbackTarget);
+  return "failed";
+}
+
+export function OnceValueRow({
+  label,
+  value,
+  initialState = "idle",
+  copy = copyText,
+}: {
+  label: string;
+  value: string;
+  initialState?: CopyOutcome;
+  copy?: (text: string) => Promise<boolean>;
+}) {
+  const [state, setState] = useState<CopyOutcome>(initialState);
+  const outputRef = useRef<HTMLOutputElement>(null);
+  return <section>
+    <b>{label}</b> <output ref={outputRef}>{value}</output>
+    <button
+      type="button"
+      data-admin-control={`once.copy.${label}`}
+      onClick={() => {
+        void attemptNamedCopy(value, copy, outputRef.current).then(setState);
+      }}
+    >
+      {state === "copied" ? en.copiedNamedButton(label) : en.copyNamed(label)}
+    </button>
+    {state === "copied" && <p role="status">{en.copiedNamedStatus(label)}</p>}
+    {state === "failed" && <>
+      <p role="alert">{en.copyFailedStatus(label)}</p>
+      <input
+        type="text"
+        readOnly
+        value={value}
+        aria-label={en.manualCopyLabel(label)}
+        data-admin-control={`once.manual.${label}`}
+        ref={el => { if (el) selectElementContents(el); }}
+        onFocus={event => event.currentTarget.select()}
+      />
+    </>}
+  </section>;
+}
+
+export function Once({
+  values,
+  close,
+  initialCopyStates,
+  copy,
+}: {
+  values: Record<string, string>;
+  close(): void;
+  initialCopyStates?: Record<string, CopyOutcome>;
+  copy?: (text: string) => Promise<boolean>;
+}) {
   return <Dialog title={en.once} close={close}><p>{en.onceHint}</p>
-    {Object.entries(values).map(([label, value]) => <section key={label}>
-      <b>{label}</b> <output>{value}</output>
-      <button onClick={() => void copyText(value).then(ok => setCopied(ok ? label : undefined))}>
-        {copied === label ? en.copied : en.copy}</button></section>)}
-    <button onClick={close}>{en.close}</button>
+    {Object.entries(values).map(([label, value]) => <OnceValueRow
+      key={label}
+      label={label}
+      value={value}
+      initialState={initialCopyStates?.[label]}
+      copy={copy}
+    />)}
+    <button type="button" onClick={close}>{en.close}</button>
   </Dialog>;
 }
 
