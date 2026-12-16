@@ -57,7 +57,7 @@ export function DeveloperSettings({ node, enabled, onChange }: {
   );
 }
 
-function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText, emptyChoices }: {
+function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText, emptyChoices, choiceLabel }: {
   actionId: string;
   fieldKey: string;
   label: string;
@@ -65,6 +65,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
   value: Inputs[string] | undefined;
   rawText: string;
   emptyChoices?: string;
+  choiceLabel?(value: string): string;
   picks(list: string): string[];
   update(next?: Inputs[string]): void;
   updateRawText(next: string): void;
@@ -89,7 +90,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
           onChange={event => update(event.target.value || undefined)}
         >
           <option value="">{en.choose}</option>
-          {options.map(option => <option key={option} value={option}>{option}</option>)}
+          {options.map(option => <option key={option} value={option}>{choiceLabel?.(option) ?? option}</option>)}
         </select>
       </label>
     );
@@ -128,6 +129,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
                 <input
                   data-ask-part={`${actionId}.${fieldKey}`}
                   type="checkbox"
+                  value={choiceLabel && choice}
                   checked={checked}
                   onChange={event => {
                     const next = event.target.checked
@@ -137,7 +139,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
                   }}
                 />
                 {" "}
-                {choice}
+                {choiceLabel?.(choice) ?? choice}
               </label>
             );
           })
@@ -290,6 +292,7 @@ export function TypedActionCard({ action, node, session, transport, picksOf, ope
       fieldKey={key}
       label={field.label}
       kind={field.kind}
+      choiceLabel={field.choiceLabel}
       value={inputs[key]}
       rawText={rawLists[key] ?? ""}
       picks={picksOf}

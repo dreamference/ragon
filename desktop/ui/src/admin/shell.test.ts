@@ -578,4 +578,7 @@ it("labels single and multiple node choices while preserving their catalogue IDs
   expect(migration).toContain(">Migrate nodes: East, West</button>");
   expect(migration).toContain("Your connection to Primary will drop.");
   expect(migrate.catalogueForm?.validate(inputs, list => transport.picks(primaryId, list))).toBeNull();
+  const view = render(h(AdminPage, { area: "nodes", node, transport, session: { ...admin, accounts: false }, openJob: noop }));
+  expect(view).toContain(`<option value="${memberId}">East</option>`);
+  expect(view).toContain(`value="${otherId}"/> West</label>`);
 });
