@@ -10,6 +10,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -380,10 +381,28 @@ def test_the_stand_in_finds_the_name_in_a_real_hello():
 # -- a box with no remote access (PW-11), the order of the box's steps, the narrowing sed ------------------------------
 
 
+def linux_box_userland(platform=None, which=None):
+    """True where the box scripts can run: Linux with util-linux flock (they also need GNU `mv -T` and `sed -i`).
+
+    A Homebrew flock on macOS or an MSYS flock on Windows is not enough: BSD mv and sed, or backslash paths,
+    break the scripts there, so the platform is checked as well as the command.
+    """
+    return (platform or sys.platform) == "linux" and (which or shutil.which)("flock") is not None
+
+
+def test_the_box_scripts_run_only_on_linux_even_when_flock_is_installed():
+    present = lambda name: f"/opt/bin/{name}"
+    assert linux_box_userland("linux", present)
+    assert not linux_box_userland("darwin", present)
+    assert not linux_box_userland("win32", present)
+    assert not linux_box_userland("linux", lambda name: None)
+    assert linux_box_userland() == (sys.platform == "linux" and shutil.which("flock") is not None)
+
+
 @pytest.mark.parametrize("firewall", ["ufw", "firewalld"])
 @pytest.mark.skipif(
-    shutil.which("flock") is None,
-    reason="the relay box scripts need util-linux flock (also GNU mv -T and sed -i): a Linux relay box; macOS has none",
+    not linux_box_userland(),
+    reason="the relay box scripts need util-linux flock, GNU mv -T and sed -i: a Linux relay box only",
 )
 def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp_path, firewall):
     """Run the generated box scripts against private files and service stand-ins."""
