@@ -60,6 +60,9 @@
   }
   function signIn(create) {
     post("/api/auth/login", { username: $("username").value, password: $("password").value, create: !!create }).then(function (r) {
+      // The node's own sentence when the first account must be made on the node itself: it names the node
+      // and the command to run there, which no table can say for it.
+      if (!r.ok && r.body.error === "first_account_on_node" && r.body.error_description) { say(r.body.error_description, true); return; }
       if (!r.ok) { say(refusal(r.body, ["invalid_grant", "invalid_request"], t("access.js.signInFailed", "Sign in failed.")), true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
