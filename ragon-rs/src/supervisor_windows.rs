@@ -30,7 +30,9 @@ pub fn run_cli(args: &[String]) -> i32 {
                     args,
                     Box::new(win::WinNode::new(node_id, opts.port, opts.state_dir.clone(), opts.jobs_dir.clone())),
                 ),
-                None => ragon_supervisor::cli::run(args),
+                // No advertisement, but the same air-gap reader: a sidecar that reaches out must
+                // hear the node's level whether or not the node is advertised.
+                None => ragon_supervisor::cli::run_with_owned(args, Box::new(win::WinLocal)),
             },
             _ => ragon_supervisor::cli::run(args),
         }
@@ -102,6 +104,28 @@ pub fn advertisement(
     .map(|ad| crate::node_advertise_macos::Advertisement { main: true, ..ad })
 }
 
+/// The advertisement with the record's sidecar ports (`web`, `search`; the supervisor's
+/// [`ragon_supervisor::sidecar_run::record_ports`]) and the forge's `_ragon-forge._tcp` entry: its
+/// HTTP port with the role the forge itself keeps ([`forge_role`]); none before its first setup.
+pub fn with_sidecars(
+    ad: crate::node_advertise_macos::Advertisement,
+    ports: &ragon_supervisor::sidecar_run::RecordPorts,
+    forge_role: Option<String>,
+) -> crate::node_advertise_macos::Advertisement {
+    let forge = ports.forge.zip(forge_role).map(|(port, role)| (role, port));
+    crate::node_advertise_macos::Advertisement { web_port: ports.web, search_port: ports.search, forge, ..ad }
+}
+
+/// The forge's role (`record` or `mirror`) from its own state file, `<data root>\forge\state.json`
+/// (`ProgramData\Ragon\forge`, the Windows place of the Linux forge's
+/// `~/.config/dreamference/forge/state.json`, same `role` key); None when absent or anything else.
+pub fn forge_role(data_root: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(data_root.join("forge").join("state.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let role = value.get("role")?.as_str()?;
+    matches!(role, "record" | "mirror").then(|| role.to_string())
+}
+
 #[cfg(windows)]
 mod win {
     use crate::node_advertise_macos::Advertisement;
@@ -109,23 +133,41 @@ mod win {
     use std::io::Write;
     use std::path::PathBuf;
 
+    /// The node's air-gap level as `ragon airgapped` reads it for the service's account.
+    fn airgap_on() -> bool {
+        crate::airgapped::resolve(None).level == ragon_airgapped::Level::On
+    }
+
+    /// The Windows node's hooks for `server run` without `--advertise`: only the air-gap reader.
+    pub struct WinLocal;
+
+    impl ragon_supervisor::cli::NodeHooks for WinLocal {
+        fn airgapped(&self) -> Option<bool> {
+            Some(airgap_on())
+        }
+    }
+
     /// The Windows node's hooks for `server run --advertise`.
     pub struct WinNode {
         node_id: String,
         port: u16,
         log: PathBuf,
+        /// `ProgramData\Ragon`, the state directory's parent: the forge's folder is in it.
+        data_root: PathBuf,
         jobs_dir: Option<PathBuf>,
         host_name: String,
         advertised: Option<Advertisement>,
         registration: Option<Registration>,
         said: Option<String>,
+        sidecar_ports: ragon_supervisor::sidecar_run::RecordPorts,
     }
 
     impl WinNode {
         pub fn new(node_id: String, port: u16, state_dir: PathBuf, jobs_dir: Option<PathBuf>) -> Self {
             let host_name = super::mdns_host_name(&ragon_supervisor::host::host_name().unwrap_or_default());
             let log = state_dir.join(ragon_supervisor::cli::SUPERVISOR_LOG);
-            WinNode { node_id, port, log, jobs_dir, host_name, advertised: None, registration: None, said: None }
+            let data_root = state_dir.parent().map(PathBuf::from).unwrap_or_else(|| state_dir.clone());
+            WinNode { node_id, port, log, data_root, jobs_dir, host_name, advertised: None, registration: None, said: None, sidecar_ports: Default::default() }
         }
 
         /// A line in the state directory's supervisor.log: the service's own stderr goes nowhere.
@@ -150,6 +192,16 @@ mod win {
             Some(std::time::Duration::from_secs(60))
         }
 
+        // The node's air-gap level as `ragon airgapped` reads it for the service's account; the
+        // sidecars that reach out (web search) hear it in RAGON_AIRGAPPED and are restarted on a change.
+        fn airgapped(&self) -> Option<bool> {
+            Some(airgap_on())
+        }
+
+        fn on_sidecars(&mut self, advertised: &[(String, u16)]) {
+            self.sidecar_ports = ragon_supervisor::sidecar_run::record_ports(advertised);
+        }
+
         fn on_state(&mut self, state: &str, admitting: bool) {
             let blocked = match network_categories() {
                 Ok(categories) => public_reason(&categories),
@@ -163,7 +215,8 @@ mod win {
                 }
                 self.said = blocked.clone();
             }
-            let ad = super::advertisement(&self.node_id, self.port, state, admitting, blocked.as_deref());
+            let ad = super::advertisement(&self.node_id, self.port, state, admitting, blocked.as_deref())
+                .map(|ad| super::with_sidecars(ad, &self.sidecar_ports, super::forge_role(&self.data_root)));
             if ad == self.advertised {
                 return;
             }
@@ -193,6 +246,40 @@ mod neutral_tests {
         assert_eq!(super::mdns_host_name("OFFICE_PC 3"), "office-pc-3");
         assert_eq!(super::mdns_host_name(""), "ragon-node");
         assert_eq!(super::mdns_host_name("--"), "ragon-node");
+    }
+
+    #[test]
+    fn the_record_carries_the_sidecars_web_and_search_ports() {
+        let ad = super::advertisement("id-1", 8000, "healthy", true, None).unwrap();
+        let ports = ragon_supervisor::sidecar_run::record_ports(&[("web".into(), 3100), ("search".into(), 8888)]);
+        let ad = super::with_sidecars(ad, &ports, Some("record".into()));
+        // No forge port: no forge entry, whatever the role.
+        assert_eq!((ad.web_port, ad.search_port, ad.forge.as_ref()), (Some(3100), Some(8888), None));
+        let txt = crate::node_advertise_macos::txt_records(&ad);
+        assert!(txt.contains(&("web".to_string(), "3100".to_string())), "{txt:?}");
+        assert!(txt.contains(&("search".to_string(), "8888".to_string())), "{txt:?}");
+    }
+
+    #[test]
+    fn the_forge_entry_carries_the_role_the_forge_keeps_and_none_before_setup() {
+        let root = std::env::temp_dir().join(format!("forge-role-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(super::forge_role(&root), None);
+        std::fs::create_dir_all(root.join("forge")).unwrap();
+        for (text, want) in [
+            (r#"{"role": "mirror", "record_node": "x"}"#, Some("mirror")),
+            (r#"{"role": "record"}"#, Some("record")),
+            (r#"{"role": "boss"}"#, None),
+            ("not json", None),
+        ] {
+            std::fs::write(root.join("forge").join("state.json"), text).unwrap();
+            assert_eq!(super::forge_role(&root).as_deref(), want, "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let ports = ragon_supervisor::sidecar_run::record_ports(&[("forge".into(), 3200), ("forge-ssh".into(), 2222)]);
+        let ad = super::advertisement("id-1", 8000, "healthy", true, None).unwrap();
+        assert_eq!(super::with_sidecars(ad.clone(), &ports, Some("record".into())).forge, Some(("record".to_string(), 3200)));
+        assert_eq!(super::with_sidecars(ad, &ports, None).forge, None);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::fs::OpenOptions;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 
 use crate::core::Engine;
 
@@ -14,9 +14,23 @@ pub struct ChildEngine {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub log_path: Option<PathBuf>,
+    /// Variables set for the process on top of the supervisor's own (a sidecar's descriptor).
+    pub env: Vec<(String, String)>,
+    /// Pipe stdout and stderr to the caller ([`ChildEngine::take_output`]) instead of `log_path`:
+    /// a sidecar's log is written by the supervisor, rotated (src/sidecar_log.rs).
+    pub capture: bool,
+    /// End every process the program left behind when it exits or is killed (a sidecar: a launcher
+    /// whose children would keep its port and memory). Windows: its Job Object is terminated; Unix:
+    /// it leads a process group, and the group is killed.
+    pub reap_tree: bool,
+    output: Option<(ChildStdout, ChildStderr)>,
     child: Option<Child>,
     #[cfg(windows)]
     job: crate::windows_job::Job,
+    /// Windows: the running program shares the supervisor's console (a supervisor run from a
+    /// terminal), instead of having one of its own (the service, which has none).
+    #[cfg(windows)]
+    shares_console: bool,
     #[cfg(target_os = "macos")]
     guard: Option<i32>,
 }
@@ -27,9 +41,15 @@ impl ChildEngine {
             program,
             args,
             log_path,
+            env: Vec::new(),
+            capture: false,
+            reap_tree: false,
+            output: None,
             child: None,
             #[cfg(windows)]
             job: crate::windows_job::Job::new()?,
+            #[cfg(windows)]
+            shares_console: false,
             #[cfg(target_os = "macos")]
             guard: None,
         })
@@ -46,7 +66,15 @@ impl ChildEngine {
         self.job.duplicate()
     }
 
+    /// The last start's stdout and stderr, when [`ChildEngine::capture`] is set.
+    pub fn take_output(&mut self) -> Option<(ChildStdout, ChildStderr)> {
+        self.output.take()
+    }
+
     fn output(&self) -> io::Result<(Stdio, Stdio)> {
+        if self.capture {
+            return Ok((Stdio::piped(), Stdio::piped()));
+        }
         match &self.log_path {
             Some(path) => {
                 let file = OpenOptions::new().create(true).append(true).open(path)?;
@@ -61,14 +89,32 @@ impl Engine for ChildEngine {
     fn start(&mut self) -> io::Result<u32> {
         let (out, err) = self.output()?;
         let mut command = Command::new(&self.program);
-        command.args(&self.args).stdin(Stdio::null()).stdout(out).stderr(err);
+        command.args(&self.args).envs(self.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(out).stderr(err);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(crate::windows_job::ENGINE_CREATION_FLAGS);
+            // A sidecar (`reap_tree`) gets a process group of its own, so a stop's Ctrl-Break goes
+            // to it alone (never to group 0, which holds the sender), and a supervisor with a
+            // console gives it that console (a Ctrl-Break needs a shared one); without one, it gets
+            // its own, hidden. The engine keeps its flags: its own hidden console, no group.
+            use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+            self.shares_console = self.reap_tree && has_console();
+            let flags = if !self.reap_tree {
+                crate::windows_job::ENGINE_CREATION_FLAGS
+            } else if self.shares_console {
+                (crate::windows_job::ENGINE_CREATION_FLAGS & !CREATE_NO_WINDOW) | CREATE_NEW_PROCESS_GROUP
+            } else {
+                crate::windows_job::ENGINE_CREATION_FLAGS | CREATE_NEW_PROCESS_GROUP
+            };
+            command.creation_flags(flags);
         }
         #[cfg(target_os = "macos")]
         {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if self.reap_tree {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
@@ -81,6 +127,9 @@ impl Engine for ChildEngine {
             return Err(e);
         }
         let pid = child.id();
+        if let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) {
+            self.output = Some((out, err));
+        }
         #[cfg(target_os = "macos")]
         match crate::macos_guard::spawn(pid) {
             Ok(guard) => self.guard = Some(guard),
@@ -98,7 +147,11 @@ impl Engine for ChildEngine {
         let Some(child) = self.child.as_mut() else { return Ok(Some(-1)) };
         match child.try_wait()? {
             Some(status) => {
+                let pid = child.id();
                 self.child = None;
+                if self.reap_tree {
+                    self.end_leftovers(pid);
+                }
                 self.reap_guard();
                 Ok(Some(status.code().unwrap_or(-1)))
             }
@@ -113,7 +166,7 @@ impl Engine for ChildEngine {
         #[cfg(target_os = "macos")]
         let killed = crate::macos_guard::kill_group(child.id()).or_else(|_| child.kill());
         #[cfg(not(any(windows, target_os = "macos")))]
-        let killed = child.kill();
+        let killed = if self.reap_tree { kill_group(child.id()).or_else(|_| child.kill()) } else { child.kill() };
         let waited = child.wait().map(|_| ());
         self.reap_guard();
         killed.or(waited)
@@ -121,6 +174,53 @@ impl Engine for ChildEngine {
 }
 
 impl ChildEngine {
+    /// Asks the running program to end in order: `SIGTERM` (to its process group when
+    /// [`ChildEngine::reap_tree`] is set) on Unix; on Windows a Ctrl-Break to its process group, on
+    /// the console it shares with the supervisor or on its own ([`ctrl_break`]), which reaches it and
+    /// its console children, as a console program's Ctrl-Break handler expects. Returns whether the
+    /// request went out; without one the kill follows at once.
+    pub fn ask_to_end(&mut self) -> bool {
+        let Some(child) = self.child.as_ref() else { return false };
+        let pid = child.id();
+        #[cfg(unix)]
+        {
+            unsafe extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            const SIGTERM: i32 = 15;
+            #[cfg(target_os = "macos")]
+            let group = true;
+            #[cfg(not(target_os = "macos"))]
+            let group = self.reap_tree;
+            let target = if group { -(pid as i32) } else { pid as i32 };
+            // SAFETY: a plain system call.
+            unsafe { kill(target, SIGTERM) == 0 }
+        }
+        #[cfg(windows)]
+        {
+            // Only a sidecar has a process group of its own to send it to.
+            self.reap_tree && ctrl_break(pid, self.shares_console)
+        }
+    }
+
+    /// After the program itself exited: ends whatever it left running ([`ChildEngine::reap_tree`]).
+    /// Errors are ignored (nothing left is the usual case).
+    fn end_leftovers(&mut self, pid: u32) {
+        #[cfg(windows)]
+        {
+            let _ = pid;
+            let _ = self.job.terminate(1);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = crate::macos_guard::kill_group(pid);
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let _ = kill_group(pid);
+        }
+    }
+
     /// macOS: waits for the exited engine's guard (it exits with the engine), so none is left behind.
     fn reap_guard(&mut self) {
         #[cfg(target_os = "macos")]
@@ -133,5 +233,108 @@ impl ChildEngine {
 impl Drop for ChildEngine {
     fn drop(&mut self) {
         let _ = self.kill();
+    }
+}
+
+/// Whether the supervisor has a console (run from a terminal or over SSH; the service has none).
+#[cfg(windows)]
+pub fn has_console() -> bool {
+    let mut ids = [0u32; 1];
+    // SAFETY: the buffer holds one id, as the length says; the call fails (0) without a console.
+    unsafe { windows_sys::Win32::System::Console::GetConsoleProcessList(ids.as_mut_ptr(), 1) != 0 }
+}
+
+/// Sends Ctrl-Break to the process group `pid` leads (it was started with
+/// `CREATE_NEW_PROCESS_GROUP`): it and the console programs it started get it, the supervisor never
+/// does. On a console the supervisor shares with it (`shared`) the event is sent at once; otherwise
+/// the supervisor, which then has no console, attaches to the program's own for the send and frees
+/// it again. Windows resets the console control handlers when a process attaches to or frees a
+/// console, so a handler that swallows every event is installed after each attach (and removed
+/// after the free): should an event reach the supervisor anyway, it does not end it.
+#[cfg(windows)]
+fn ctrl_break(pid: u32, shared: bool) -> bool {
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::{BOOL, FALSE, TRUE};
+    use windows_sys::Win32::System::Console::{AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler};
+    unsafe extern "system" fn swallow(_event: u32) -> BOOL {
+        TRUE
+    }
+    if shared {
+        // SAFETY: a plain Win32 call to a group on this process's own console.
+        return unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0 };
+    }
+    // One console at a time for the whole process.
+    static ATTACH: Mutex<()> = Mutex::new(());
+    let _one = ATTACH.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: plain Win32 calls; the handler only returns TRUE.
+    unsafe {
+        if AttachConsole(pid) == 0 {
+            return false;
+        }
+        let swallowing = SetConsoleCtrlHandler(Some(swallow), TRUE) != 0;
+        let sent = swallowing && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0;
+        FreeConsole();
+        if swallowing {
+            SetConsoleCtrlHandler(Some(swallow), FALSE);
+        }
+        sent
+    }
+}
+
+/// `SIGKILL` to a process group (its leader's pid).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn kill_group(leader: u32) -> io::Result<()> {
+    unsafe extern "C" {
+        fn killpg(pgrp: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    // SAFETY: a plain system call.
+    if unsafe { killpg(leader as i32, SIGKILL) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Gone, or a zombie waiting for its new parent.
+    fn gone(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+            Err(_) => true,
+        }
+    }
+
+    fn left_behind(reap_tree: bool) -> u32 {
+        let dir = std::env::temp_dir().join(format!("reap-tree-{}-{reap_tree}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pid");
+        let _ = std::fs::remove_file(&file);
+        let script = format!("sleep 300 & echo $! > {}; exit 1", file.display());
+        let mut child = ChildEngine::new("/bin/sh".into(), vec!["-c".into(), script], None).unwrap();
+        child.reap_tree = reap_tree;
+        child.start().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "the launcher did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid: u32 = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        pid
+    }
+
+    #[test]
+    fn a_launchers_leftover_child_ends_with_it_when_the_tree_is_reaped() {
+        let pid = left_behind(true);
+        let until = Instant::now() + Duration::from_secs(3);
+        while !gone(pid) {
+            assert!(Instant::now() < until, "leftover {pid} still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Without it (the engine's way) the child is left alone; end it here.
+        let pid = left_behind(false);
+        assert!(!gone(pid));
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
     }
 }

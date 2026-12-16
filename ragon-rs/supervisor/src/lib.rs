@@ -5,9 +5,11 @@
 
 pub mod canary;
 pub mod cli;
+pub mod confine;
 pub mod core;
 pub mod counters;
 pub mod firewall;
+pub mod fleet;
 pub mod host;
 pub mod host_watch;
 pub mod job_cli;
@@ -21,6 +23,9 @@ pub mod macos_launchd;
 pub mod macos_power;
 pub mod probe;
 pub mod process;
+pub mod sidecar;
+pub mod sidecar_log;
+pub mod sidecar_run;
 #[cfg(windows)]
 pub mod windows_job;
 #[cfg(windows)]
