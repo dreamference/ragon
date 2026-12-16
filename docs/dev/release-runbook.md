@@ -23,6 +23,11 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   version being drafted.
 - `scripts/release_asset_check.py` passes on the draft: every asset of the previous release has its
   counterpart, every node engine is there and `SHA256SUMS` covers every file.
+- A node setup on a fresh Linux account passes on the draft: a new user on a GB10 node (no `~/.cache`,
+  no earlier Ragon), the draft's own `install.sh` and assets with the node role, no `chown` or any other
+  hand fix, and it ends with the node serving (`/v1/models` answers through the model gate). A step done
+  by hand is a failure. 0.9.10 shipped without this row and every new node user's first `server start`
+  failed: Docker had created `~/.cache/dreamference` as root for a bind mount.
 
 ## The order, counted back from the planned tag
 
@@ -33,8 +38,8 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
    do. Each file passes `scripts/release_notes.py --check-row`, the folder passes `--check-bundle`, and a
    script check confirms that each file is in its own language: the row check compares structure only and
    passes a file written in the wrong language. Plan three hours for this step.
-3. **T minus 24 h:** the full draft is dispatched on that main. Its asset check is green, or the cause is
-   fixed on main and the draft runs again.
+3. **T minus 24 h:** the full draft is dispatched on that main. Its asset check and the fresh-account node
+   setup are green, or the cause is fixed on main and the draft runs again.
 4. **The tag** is dispatched on the same main as the green draft. If main moved in between, only changes
    under `docs/`, `specs/`, `tests/` and `website/` may have landed; anything else means a new draft first.
 
