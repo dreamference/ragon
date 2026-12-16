@@ -29,6 +29,8 @@ impl Scratch {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let dirs = RemoteDirs::unix(&root);
+        // The installer's private state folder: on Windows the CA refuses to make it itself.
+        fs::create_dir_all(&dirs.state).unwrap();
         Scratch { root, dirs }
     }
 }
@@ -300,4 +302,201 @@ fn a_ca_made_by_the_linux_openssl_command_issues_here() {
     let leaf_der = der_of(&leaf);
     let (_, parsed) = X509Certificate::from_der(&leaf_der).unwrap();
     assert_eq!(parsed.issuer().as_raw(), ca.subject().as_raw());
+}
+
+fn certs_left(dirs: &RemoteDirs) -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(certs_dir(dirs)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_ca_key_from_another_ca_is_refused_before_signing() {
+    let (ours, other) = (Scratch::new(), Scratch::new());
+    ensure(&ours.dirs, "example.org").unwrap();
+    ensure(&other.dirs, "example.org").unwrap();
+    let (certificate, key) = issue(&ours.dirs, "relay", &["remote.example.org"]).unwrap();
+    let before = (fs::read(&certificate).unwrap(), fs::read(&key).unwrap());
+    // A valid P-256 key, but another CA's: rcgen alone would sign with it under our CA's name.
+    fs::copy(ca_key(&other.dirs), ca_key(&ours.dirs)).unwrap();
+    let error = issue(&ours.dirs, "relay", &["remote.example.org"]).unwrap_err();
+    assert!(error.to_string().contains("is not the key of the CA certificate"), "{error}");
+    assert!(!error.to_string().contains("PRIVATE"), "no key material in the message");
+    assert_eq!(before, (fs::read(&certificate).unwrap(), fs::read(&key).unwrap()));
+    assert_eq!(certs_left(&ours.dirs), ["relay.crt", "relay.key"]);
+    assert!(ensure_certificate(&ours.dirs, "matrix", &["ragon-1.netbird.selfhosted"], RENEW_BEFORE_DAYS).is_err());
+    // The matching key back: issuing works again and the leaf chains to the installed CA.
+    fs::copy(ca_key(&other.dirs), ca_key(&ours.dirs)).unwrap();
+    fs::copy(ca_certificate(&other.dirs), ca_certificate(&ours.dirs)).unwrap();
+    issue(&ours.dirs, "relay", &["remote.example.org"]).unwrap();
+    assert!(pair_matches(&certificate, &key));
+}
+
+#[test]
+fn an_interrupted_publish_is_completed_not_kept() {
+    let scratch = Scratch::new();
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    ensure_at(&scratch.dirs, "example.org", start).unwrap();
+    let names = ["remote.example.org"];
+    let (certificate, key) = issue_at(&scratch.dirs, "relay", &names, start).unwrap();
+    let old_certificate = fs::read(&certificate).unwrap();
+    // The second rename fails: the live certificate cannot be replaced (a non-empty folder stands
+    // in for a file another process holds open on Windows).
+    fs::remove_file(&certificate).unwrap();
+    fs::create_dir(&certificate).unwrap();
+    fs::write(certificate.join("held"), b"x").unwrap();
+    let error = issue_at(&scratch.dirs, "relay", &names, start).unwrap_err();
+    assert!(error.to_string().contains("could not replace"), "{error}");
+    let (staged, _) = new_files(&scratch.dirs, "relay");
+    assert!(pair_matches(&staged, &key), "the new key is in place and its certificate staged");
+    // The old certificate is live again beside the new key: a broken pair.
+    fs::remove_dir_all(&certificate).unwrap();
+    fs::write(&certificate, &old_certificate).unwrap();
+    assert!(!pair_matches(&certificate, &key));
+    let staged_bytes = fs::read(&staged).unwrap();
+    // The next call (well within the renewal horizon) completes the move instead of keeping it.
+    ensure_certificate_at(&scratch.dirs, "relay", &names, RENEW_BEFORE_DAYS, start).unwrap();
+    assert_eq!(fs::read(&certificate).unwrap(), staged_bytes);
+    assert!(pair_matches(&certificate, &key));
+    assert_eq!(certs_left(&scratch.dirs), ["relay.crt", "relay.key"]);
+}
+
+#[test]
+fn a_mismatched_pair_is_reissued_and_half_made_files_are_dropped() {
+    let scratch = Scratch::new();
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    ensure_at(&scratch.dirs, "example.org", start).unwrap();
+    let names = ["remote.example.org"];
+    let (certificate, key) = issue_at(&scratch.dirs, "relay", &names, start).unwrap();
+    let (_, other_key) = issue_at(&scratch.dirs, "control-plane", &names, start).unwrap();
+    // Fresh and covering the name, but not the key's certificate (no staged file to finish).
+    fs::copy(&other_key, &key).unwrap();
+    let mismatched = fs::read(&certificate).unwrap();
+    ensure_certificate_at(&scratch.dirs, "relay", &names, RENEW_BEFORE_DAYS, start).unwrap();
+    assert_ne!(fs::read(&certificate).unwrap(), mismatched, "reissued, not kept");
+    assert!(pair_matches(&certificate, &key));
+    // A crash before the key moved: the pair in use stays, the half-made files go.
+    let (kept_certificate, kept_key) = (fs::read(&certificate).unwrap(), fs::read(&key).unwrap());
+    let (staged_certificate, staged_key) = new_files(&scratch.dirs, "relay");
+    fs::write(&staged_key, b"partial").unwrap();
+    fs::write(&staged_certificate, b"partial").unwrap();
+    ensure_certificate_at(&scratch.dirs, "relay", &names, RENEW_BEFORE_DAYS, start).unwrap();
+    assert_eq!((kept_certificate, kept_key), (fs::read(&certificate).unwrap(), fs::read(&key).unwrap()));
+    assert_eq!(
+        certs_left(&scratch.dirs),
+        ["control-plane.crt", "control-plane.key", "relay.crt", "relay.key"]
+    );
+}
+
+#[test]
+fn concurrent_issues_leave_one_consistent_pair() {
+    let scratch = Scratch::new();
+    ensure(&scratch.dirs, "example.org").unwrap();
+    let dirs = &scratch.dirs;
+    std::thread::scope(|threads| {
+        for _ in 0..8 {
+            threads.spawn(|| {
+                for _ in 0..5 {
+                    issue(dirs, "relay", &["remote.example.org"]).unwrap();
+                }
+            });
+        }
+    });
+    let (certificate, key) = leaf_files(dirs, "relay");
+    assert!(pair_matches(&certificate, &key));
+    assert_eq!(certs_left(dirs), ["relay.crt", "relay.key"]);
+}
+
+#[test]
+fn without_parents_the_state_folder_must_be_provisioned() {
+    let scratch = Scratch::new();
+    let node = scratch.root.join("ProgramData-Ragon");
+    let state = node.join("netbird");
+    // The Windows rule: the installer's private state folder missing -> refused, nothing created,
+    // whether the folder asked for is inside it or the state folder itself (the node folder
+    // existing does not count: it is not private).
+    let error = prepare_folder(&state, &state.join("ca"), false).unwrap_err();
+    assert!(error.to_string().contains("install"), "{error}");
+    assert!(!node.exists());
+    fs::create_dir_all(&node).unwrap();
+    assert!(prepare_folder(&state, &state, false).is_err());
+    assert!(!state.exists());
+    // Provisioned: folders are made inside it, never outside.
+    fs::create_dir_all(&state).unwrap();
+    prepare_folder(&state, &state.join("ca"), false).unwrap();
+    prepare_folder(&state, &state.join("lego").join("bin"), false).unwrap();
+    assert!(state.join("ca").is_dir() && state.join("lego").join("bin").is_dir());
+    prepare_folder(&state, &state.join("ca"), false).unwrap();
+    assert!(prepare_folder(&state, &node.join("elsewhere"), false).is_err());
+    assert!(!node.join("elsewhere").exists());
+    // The Unix rule keeps the Linux behaviour: parents made.
+    let unix_state = scratch.root.join("home").join(".config").join("remote");
+    prepare_folder(&unix_state, &unix_state.join("ca"), true).unwrap();
+    assert!(unix_state.join("ca").is_dir());
+    assert_eq!(RENEW_BEFORE_DAYS, 60, "the Linux ensure_certificate default");
+}
+
+/// The SIDs an allow ACE of a file's security descriptor names (SDDL from PowerShell's Get-Acl).
+#[cfg(windows)]
+fn allowed_sids(path: &Path) -> Vec<String> {
+    let script = format!("(Get-Acl -LiteralPath '{}').Sddl", path.display().to_string().replace('\'', "''"));
+    let out = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
+    assert!(out.status.success(), "Get-Acl failed on {}", path.display());
+    let sddl = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let dacl = sddl.split("D:").nth(1).unwrap_or_default().split("S:").next().unwrap_or_default().to_string();
+    // An ACE is (type;flags;rights;object;inherited object;SID); inherit-only ones (IO) grant
+    // nothing on the object itself.
+    dacl.split('(')
+        .map(|ace| ace.trim_end_matches(')').split(';').collect::<Vec<_>>())
+        .filter(|fields| fields.len() == 6 && fields[0] == "A" && !fields[1].contains("IO"))
+        .map(|fields| fields[5].to_string())
+        .collect()
+}
+
+/// Box proof (rel11-win3-proofs.md, row "remote CA keys (W7 item 3)"): run elevated on the
+/// installed node. An unprovisioned node folder is refused with nothing created; in the
+/// installer's state folder the CA and leaf keys allow only SYSTEM, Administrators and service
+/// SIDs (NT SERVICE\ragon-node), never Users, Authenticated Users, Everyone or the signed-in user.
+/// A CA made here is removed again unless one was there before.
+#[cfg(windows)]
+#[test]
+#[ignore = "box proof: elevated, on puffin-win3 after install.ps1"]
+fn box_proof_windows_keys_stay_in_the_installers_private_folder() {
+    let empty = std::env::temp_dir().join(format!("ragon-unprovisioned-{}", std::process::id()));
+    fs::create_dir_all(&empty).unwrap();
+    let unprovisioned = RemoteDirs::windows(&empty);
+    let error = ensure(&unprovisioned, "example.org").unwrap_err();
+    assert!(error.to_string().contains("install"), "{error}");
+    assert!(!unprovisioned.state.exists(), "nothing created before provisioning");
+    fs::remove_dir_all(&empty).unwrap();
+
+    let dirs = RemoteDirs::here().expect("RAGON_NODE_DIR or ProgramData");
+    assert!(dirs.state.is_dir(), "{} is made by install.ps1", dirs.state.display());
+    let had_ca = ca_dir(&dirs).exists();
+    let had_certs = certs_dir(&dirs).exists();
+    if !had_ca {
+        ensure(&dirs, "example.org").unwrap();
+    }
+    let label = format!("proof-{}", std::process::id());
+    let (certificate, key) = issue(&dirs, &label, &["proof.example.org"]).unwrap();
+    for path in [ca_key(&dirs), key.clone(), ca_dir(&dirs), certs_dir(&dirs)] {
+        let sids = allowed_sids(&path);
+        assert!(!sids.is_empty(), "{} has an allow ACE", path.display());
+        for sid in &sids {
+            assert!(
+                sid == "SY" || sid == "BA" || sid.starts_with("S-1-5-80-"),
+                "{} grants {sid}: {sids:?}",
+                path.display()
+            );
+        }
+    }
+    let _ = fs::remove_file(certificate);
+    let _ = fs::remove_file(key);
+    if !had_certs {
+        let _ = fs::remove_dir_all(certs_dir(&dirs));
+    }
+    if !had_ca {
+        let _ = fs::remove_dir_all(ca_dir(&dirs));
+    }
 }

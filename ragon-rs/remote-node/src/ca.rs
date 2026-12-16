@@ -18,9 +18,16 @@
 //! made beside the pair in use and replaces it only once signed. What `openssl` left beside them
 //! and nothing reads (`certs/<label>.csr`, `certs/<label>.ext`, `ca/ca.srl`) is not written.
 //!
-//! Key files are created 0600 in 0700 folders on Unix. On Windows the folder is the `netbird`
-//! sidecar's private data folder, closed by the installer (interface I2), so this module sets no
-//! ACL of its own.
+//! Key files are created 0600 in 0700 folders on Unix. On Windows the state folder is the
+//! `netbird` sidecar's private data folder, closed by the elevated installer (interface I2): this
+//! module sets no ACL of its own and refuses to create that folder itself, so a key is never
+//! written under a folder that only inherits the node root's wider access (`ca/` and `certs/` are
+//! made inside it and inherit its protection).
+//!
+//! The CA's key must be the key of its certificate: a pair that does not match is refused before
+//! anything is signed (the Linux `openssl x509 -CA -CAkey` refuses it the same way). Issuing is
+//! serialised by a lock file (`ca/issue.lock`), and a pair whose publication was interrupted
+//! (the key replaced, the certificate not) is completed or replaced on the next call, never kept.
 
 use std::fmt;
 use std::fs;
@@ -49,6 +56,12 @@ pub const CA_COMMON_NAME: &str = "Ragon node CA";
 /// A name of this many labels or more gets its parent as the default scope.
 const SCOPE_PARENT_MIN_LABELS: usize = 3;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The renewal horizon of the Linux `ensure_certificate` (its default `days=60`): callers pass
+/// this to [`ensure_certificate`].
+pub const RENEW_BEFORE_DAYS: u64 = 60;
+/// How often a replacement blocked by another process (Windows sharing violation) is retried.
+const RENAME_TRIES: u32 = 20;
+const RENAME_PAUSE: Duration = Duration::from_millis(100);
 
 /// What went wrong, without any key material in the text.
 #[derive(Debug)]
@@ -128,7 +141,11 @@ pub fn ensure_at(dirs: &RemoteDirs, scope: &str, now: SystemTime) -> Result<(), 
     if certificate.is_file() && key.is_file() {
         return Ok(());
     }
-    private_folder(&ca_dir(dirs))?;
+    private_folder(&dirs.state, &ca_dir(dirs))?;
+    let _lock = issue_lock(dirs)?;
+    if certificate.is_file() && key.is_file() {
+        return Ok(());
+    }
     let signing_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
         .map_err(|e| CaError::Certificate(format!("could not make the node CA's key: {e}")))?;
     let mut params = CertificateParams::default();
@@ -192,14 +209,19 @@ pub fn issue_at(
     names: &[&str],
     now: SystemTime,
 ) -> Result<(PathBuf, PathBuf), CaError> {
+    let _lock = issue_lock(dirs)?;
+    recover(dirs, label)?;
+    issue_locked(dirs, label, names, now)
+}
+
+fn issue_locked(dirs: &RemoteDirs, label: &str, names: &[&str], now: SystemTime) -> Result<(PathBuf, PathBuf), CaError> {
     let Some(first) = names.first() else {
         return Err(CaError::Certificate(format!("the {label} certificate needs a name")));
     };
     let issuer = load_issuer(dirs)?;
-    private_folder(&certs_dir(dirs))?;
+    private_folder(&dirs.state, &certs_dir(dirs))?;
     let (certificate, key) = leaf_files(dirs, label);
-    let new_key = certificate.with_file_name(format!("{label}.key.new"));
-    let new_certificate = certificate.with_file_name(format!("{label}.crt.new"));
+    let (new_certificate, new_key) = new_files(dirs, label);
     let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
         .map_err(|e| CaError::Certificate(format!("could not make the {label} key: {e}")))?;
     let mut params = CertificateParams::default();
@@ -221,11 +243,85 @@ pub fn issue_at(
     let signed = params
         .signed_by(&leaf_key, &issuer)
         .map_err(|e| CaError::Certificate(format!("could not sign the {label} certificate: {e}")))?;
-    write_private(&new_key, leaf_key.serialize_pem().as_bytes())?;
-    write_public(&new_certificate, signed.pem().as_bytes())?;
-    fs::rename(&new_key, &key).map_err(|e| io_error("replace", &key, e))?;
-    fs::rename(&new_certificate, &certificate).map_err(|e| io_error("replace", &certificate, e))?;
+    let staged = write_private(&new_key, leaf_key.serialize_pem().as_bytes())
+        .and_then(|()| write_public(&new_certificate, signed.pem().as_bytes()))
+        .and_then(|()| replace(&new_key, &key));
+    if let Err(error) = staged {
+        // The pair in use is untouched: drop the half-made one.
+        let _ = fs::remove_file(&new_key);
+        let _ = fs::remove_file(&new_certificate);
+        return Err(error);
+    }
+    // The key is in place; the certificate stays as `<label>.crt.new` until it is too, and
+    // [`recover`] finishes the move on the next call if this one fails.
+    replace(&new_certificate, &certificate)?;
     Ok((certificate, key))
+}
+
+/// The files a new pair is made in before it replaces `certs/<label>.{crt,key}`.
+fn new_files(dirs: &RemoteDirs, label: &str) -> (PathBuf, PathBuf) {
+    let folder = certs_dir(dirs);
+    (folder.join(format!("{label}.crt.new")), folder.join(format!("{label}.key.new")))
+}
+
+/// Brings `certs/<label>` back to a consistent state after an interrupted [`issue`]. While the new
+/// key is still beside the old one, nothing was replaced: the half-made files go. Once the key is
+/// in place, the new certificate that belongs to it is moved in after it (or removed if it is not
+/// that key's). Called with the issue lock held.
+fn recover(dirs: &RemoteDirs, label: &str) -> Result<(), CaError> {
+    let (certificate, key) = leaf_files(dirs, label);
+    let (new_certificate, new_key) = new_files(dirs, label);
+    if new_key.exists() {
+        let _ = fs::remove_file(&new_key);
+        let _ = fs::remove_file(&new_certificate);
+        return Ok(());
+    }
+    if new_certificate.exists() {
+        if pair_matches(&new_certificate, &key) {
+            replace(&new_certificate, &certificate)?;
+        } else {
+            let _ = fs::remove_file(&new_certificate);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a certificate file holds the public half of a key file.
+pub fn pair_matches(certificate: &Path, key: &Path) -> bool {
+    let Some(der) = fs::read(certificate).ok().and_then(|pem| pem_der(&pem, "CERTIFICATE")) else { return false };
+    let Ok((_, parsed)) = X509Certificate::from_der(&der) else { return false };
+    let Some(pair) = fs::read_to_string(key).ok().and_then(|pem| KeyPair::from_pem(&pem).ok()) else { return false };
+    parsed.public_key().subject_public_key.data.as_ref() == pair.public_key_raw()
+}
+
+/// Holds `ca/issue.lock` exclusively until dropped: one issuer at a time, across processes.
+fn issue_lock(dirs: &RemoteDirs) -> Result<fs::File, CaError> {
+    let path = ca_dir(dirs).join("issue.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| io_error("open", &path, e))?;
+    file.lock().map_err(|e| io_error("lock", &path, e))?;
+    Ok(file)
+}
+
+/// Renames `from` over `to`. On Windows a file another process holds open without delete sharing
+/// cannot be replaced for a moment: that is retried for about two seconds.
+pub(crate) fn replace(from: &Path, to: &Path) -> Result<(), CaError> {
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            // ERROR_ACCESS_DENIED (5) and ERROR_SHARING_VIOLATION (32).
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)) && tries < RENAME_TRIES => {
+                tries += 1;
+                std::thread::sleep(RENAME_PAUSE);
+            }
+            Err(e) => return Err(io_error("replace", to, e)),
+        }
+    }
 }
 
 /// Keeps a server certificate for `names`, issuing a new one when it is missing, expires within
@@ -247,8 +343,10 @@ pub fn ensure_certificate_at(
     renew_before_days: u64,
     now: SystemTime,
 ) -> Result<(PathBuf, PathBuf), CaError> {
+    let _lock = issue_lock(dirs)?;
+    recover(dirs, label)?;
     let (certificate, key) = leaf_files(dirs, label);
-    if certificate.is_file() && key.is_file() {
+    if certificate.is_file() && key.is_file() && pair_matches(&certificate, &key) {
         let due = now + DAY * renew_before_days as u32;
         let fresh = expiry(&certificate).is_some_and(|expires| expires > due);
         let covered = dns_names(&certificate)
@@ -257,7 +355,7 @@ pub fn ensure_certificate_at(
             return Ok((certificate, key));
         }
     }
-    issue_at(dirs, label, names, now)
+    issue_locked(dirs, label, names, now)
 }
 
 /// When a certificate file expires. None when it cannot be read.
@@ -300,6 +398,17 @@ fn load_issuer(dirs: &RemoteDirs) -> Result<Issuer<'static, KeyPair>, CaError> {
     let key_pem = fs::read_to_string(&key).map_err(|e| io_error("read", &key, e))?;
     let signing_key = KeyPair::from_pem(&key_pem)
         .map_err(|_| CaError::Certificate(format!("{} is not a key the node can sign with", key.display())))?;
+    // rcgen takes the issuer's name from the certificate and signs with the key without checking
+    // that they belong together; a key from another CA would sign leaves no client accepts.
+    let held = pem_der(certificate_pem.as_bytes(), "CERTIFICATE")
+        .and_then(|der| X509Certificate::from_der(&der).ok().map(|(_, c)| c.public_key().subject_public_key.data.to_vec()));
+    if held.as_deref() != Some(signing_key.public_key_raw()) {
+        return Err(CaError::Certificate(format!(
+            "{} is not the key of the CA certificate {}",
+            key.display(),
+            certificate.display()
+        )));
+    }
     Issuer::from_ca_cert_pem(&certificate_pem, signing_key)
         .map_err(|e| CaError::Certificate(format!("{} is not a CA certificate: {e}", certificate.display())))
 }
@@ -320,8 +429,25 @@ fn io_error(verb: &str, path: &Path, error: std::io::Error) -> CaError {
     CaError::Io(format!("could not {verb} {}: {error}", path.display()))
 }
 
-/// Creates a folder (and its parents) and, on Unix, closes it to everyone but its owner (0700).
-pub(crate) fn private_folder(folder: &Path) -> Result<(), CaError> {
+/// Creates `folder` inside `root`, the provisioned folder it belongs to (the remote state folder or
+/// the control plane's), and on Unix closes it to everyone but its owner (0700). On Unix missing
+/// parents are created as the Linux code does. On Windows `root` must already exist, made private
+/// by the installer (interface I2): this code never creates it, so nothing it writes can inherit
+/// the node root's wider access; folders inside it inherit its protection.
+pub(crate) fn private_folder(root: &Path, folder: &Path) -> Result<(), CaError> {
+    prepare_folder(root, folder, cfg!(unix))
+}
+
+fn prepare_folder(root: &Path, folder: &Path, create_root: bool) -> Result<(), CaError> {
+    if !folder.starts_with(root) {
+        return Err(CaError::Io(format!("{} is not inside {}", folder.display(), root.display())));
+    }
+    if !create_root && !root.is_dir() {
+        return Err(CaError::Io(format!(
+            "{} does not exist: the node installer makes it private; install (or repair) the node before remote setup",
+            root.display()
+        )));
+    }
     fs::create_dir_all(folder).map_err(|e| io_error("create", folder, e))?;
     #[cfg(unix)]
     {
