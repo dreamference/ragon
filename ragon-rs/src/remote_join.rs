@@ -844,15 +844,30 @@ impl Client {
     }
 }
 
+/// What the service manager's record of NetBird's service says about its program (the Windows
+/// service's ImagePath, the systemd unit's ExecStart). Three outcomes, never collapsed: a record
+/// that cannot be read or resolved is not "no service".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Registered {
+    /// No NetBird service is registered.
+    #[default]
+    Absent,
+    /// The registered service runs this program, and the file is there.
+    Program(String),
+    /// A service is registered (or its record could not be read), but which program it runs is
+    /// not known: an unreadable record, an unsupported value type, a variable that does not
+    /// expand, a relative path, a program that is not there. A join changes nothing then.
+    Unresolved(String),
+}
+
 /// What a join finds on this system, gathered by [`ClientFacts::here`] and decided by
 /// [`choose_client`]. Each path is set only when the file is there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClientFacts {
     /// The fixed path a join installs to.
     pub fixed: Option<String>,
-    /// The program NetBird's registered service runs (the Windows service's ImagePath, the
-    /// systemd unit's ExecStart).
-    pub registered: Option<String>,
+    /// NetBird's registered service, as its record says.
+    pub registered: Registered,
     /// Whether this system's service manager was asked (Windows, Linux).
     pub resolves_services: bool,
     pub on_path: Option<String>,
@@ -864,11 +879,22 @@ pub struct ClientFacts {
 /// client is never chosen where the service manager can be asked, and never run with privileges.
 pub fn choose_client(os: &str, facts: &ClientFacts) -> Result<Option<Client>, String> {
     let same = |a: &str, b: &str| if os == "windows" { a.eq_ignore_ascii_case(b) } else { a == b };
-    if let Some(registered) = &facts.registered {
-        return Ok(Some(match &facts.fixed {
-            Some(fixed) if same(registered, fixed) => Client::Ours(fixed.clone()),
-            _ => Client::Registered(registered.clone()),
-        }));
+    match &facts.registered {
+        Registered::Program(registered) => {
+            return Ok(Some(match &facts.fixed {
+                Some(fixed) if same(registered, fixed) => Client::Ours(fixed.clone()),
+                _ => Client::Registered(registered.clone()),
+            }));
+        }
+        // Ragon's own client may be placed too, but whether the registered daemon is it cannot be
+        // told: repairing or starting anything could touch another install's service.
+        Registered::Unresolved(why) => {
+            return Err(format!(
+                "NetBird's service ({}) is registered, but which program it runs is not clear: {why}. Ragon repairs and starts nothing it cannot identify: repair or remove that service, then join again.",
+                service_name(os)
+            ))
+        }
+        Registered::Absent => {}
     }
     if let Some(fixed) = &facts.fixed {
         return Ok(Some(Client::Ours(fixed.clone())));
@@ -934,14 +960,51 @@ pub fn program_of(command_line: &str) -> Option<String> {
     (!program.is_empty()).then(|| program.to_string())
 }
 
-/// The ImagePath from `reg query <service key> /v ImagePath`.
-pub fn image_path_from_reg(answer: &str) -> Option<String> {
-    answer.lines().find_map(|line| {
-        let line = line.trim_start();
-        let rest = line.strip_prefix("ImagePath")?.trim_start();
-        let (_kind, value) = rest.split_once(char::is_whitespace)?;
-        program_of(value.trim_start())
-    })
+/// The program of a service's ImagePath as the registry holds it (`kind` is the value's type): a
+/// REG_SZ is taken literally; a REG_EXPAND_SZ has its `%NAME%` variables expanded from `var`, as
+/// the service manager expands them. Anything else, a variable that does not expand or a path that
+/// is not absolute, leaves the program unresolved.
+pub fn registered_from_image_path(kind: &str, value: &str, var: impl Fn(&str) -> Option<String>) -> Registered {
+    let line = match kind {
+        "REG_SZ" => value.to_string(),
+        "REG_EXPAND_SZ" => match expand_variables(value, var) {
+            Ok(line) => line,
+            Err(name) => return Registered::Unresolved(format!("its ImagePath {value:?} names %{name}%, which is not set")),
+        },
+        other => return Registered::Unresolved(format!("its ImagePath is of type {other}, not a string")),
+    };
+    match program_of(&line) {
+        Some(program) if is_absolute_windows_path(&program) => Registered::Program(program),
+        _ => Registered::Unresolved(format!("its ImagePath {value:?} names no absolute program")),
+    }
+}
+
+/// `%NAME%` replaced by `var(NAME)`; `%%` is a literal percent sign. The name that is not set is the
+/// error.
+fn expand_variables(value: &str, var: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            return Err(after.to_string());
+        };
+        let name = &after[..end];
+        if name.is_empty() {
+            out.push('%');
+        } else {
+            out.push_str(&var(name).ok_or_else(|| name.to_string())?);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn is_absolute_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')) || path.starts_with("\\\\")
 }
 
 /// The program of a systemd unit's first `ExecStart=`.
@@ -949,51 +1012,161 @@ pub fn exec_start_from_unit(unit: &str) -> Option<String> {
     unit.lines().find_map(|line| line.trim().strip_prefix("ExecStart=").and_then(program_of))
 }
 
-/// The state `sc query <service>` reports; anything without a STATE line is no service.
-pub fn state_from_sc(answer: &str) -> ServiceState {
-    match answer.lines().find(|line| line.trim_start().starts_with("STATE")) {
-        Some(line) if line.contains("RUNNING") => ServiceState::Running,
-        Some(_) => ServiceState::Stopped,
-        None => ServiceState::Missing,
+/// The state the service manager reports as its number (SERVICE_STATUS_PROCESS.dwCurrentState),
+/// never its localised label. A service starting, stopping or paused is an error: a join neither
+/// starts it again nor treats it as running.
+pub fn state_from_scm(code: u32) -> Result<ServiceState, String> {
+    match code {
+        1 => Ok(ServiceState::Stopped),
+        4 => Ok(ServiceState::Running),
+        2 | 3 | 5 | 6 => Err(format!("NetBird's service is starting or stopping (state {code}): join again in a moment")),
+        7 => Err("NetBird's service is paused: continue or stop it, then join again".to_string()),
+        other => Err(format!("NetBird's service reports an unknown state ({other})")),
+    }
+}
+
+/// The state `systemctl is-active` prints (its words are not localised). Anything but active,
+/// inactive or failed is an error, never "no service".
+pub fn state_from_is_active(answer: &str) -> Result<ServiceState, String> {
+    match answer.trim() {
+        "active" => Ok(ServiceState::Running),
+        "inactive" | "failed" => Ok(ServiceState::Stopped),
+        "activating" | "deactivating" | "reloading" | "refreshing" => Err(format!("NetBird's service is {} : join again in a moment", answer.trim())),
+        other => Err(format!("systemctl is-active said {other:?} of NetBird's service")),
     }
 }
 
 /// The systemd unit files NetBird's installer may have written, most specific first.
 const LINUX_UNIT_DIRS: [&str; 3] = ["/etc/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"];
 
-/// The program NetBird's registered service runs, from units in `unit_dirs` (Linux).
-pub fn registered_in_units(unit_dirs: &[&Path]) -> Option<String> {
-    unit_dirs.iter().find_map(|dir| std::fs::read_to_string(dir.join("netbird.service")).ok()).and_then(|unit| exec_start_from_unit(&unit))
+/// NetBird's registered service from the units in `unit_dirs` (Linux): the first unit file found
+/// decides; one that cannot be read, or has no ExecStart, leaves it unresolved.
+pub fn registered_in_units(unit_dirs: &[&Path]) -> Registered {
+    for dir in unit_dirs {
+        let file = dir.join("netbird.service");
+        match std::fs::read_to_string(&file) {
+            Ok(unit) => {
+                return match exec_start_from_unit(&unit) {
+                    Some(program) if program.starts_with('/') => Registered::Program(program),
+                    _ => Registered::Unresolved(format!("{} names no absolute ExecStart program", file.display())),
+                };
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Registered::Unresolved(format!("{}: {error}", file.display())),
+        }
+    }
+    Registered::Absent
 }
 
-/// A Windows system tool by its full path, never by PATH.
-fn system32(tool: &str) -> String {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    format!("{root}\\System32\\{tool}")
+/// NetBird's registered service from the registry (Windows): the key's absence is no service; any
+/// other failure to read it, or its ImagePath, is unresolved.
+#[cfg(windows)]
+fn registered_in_registry() -> Registered {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, RegType};
+    let path = format!("SYSTEM\\CurrentControlSet\\Services\\{}", service_name("windows"));
+    let key = match RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(&path) {
+        Ok(key) => key,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Registered::Absent,
+        Err(error) => return Registered::Unresolved(format!("HKLM\\{path}: {error}")),
+    };
+    let value = match key.get_raw_value("ImagePath") {
+        Ok(value) => value,
+        Err(error) => return Registered::Unresolved(format!("HKLM\\{path}\\ImagePath: {error}")),
+    };
+    let kind = match value.vtype {
+        RegType::REG_SZ => "REG_SZ",
+        RegType::REG_EXPAND_SZ => "REG_EXPAND_SZ",
+        _ => "neither REG_SZ nor REG_EXPAND_SZ",
+    };
+    let wide: Vec<u16> = value.bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let text = String::from_utf16_lossy(&wide);
+    registered_from_image_path(kind, text.trim_end_matches('\0'), |name| std::env::var(name).ok())
+}
+
+#[cfg(not(windows))]
+fn registered_in_registry() -> Registered {
+    Registered::Unresolved("the Windows registry is not on this system".to_string())
+}
+
+/// NetBird's service state from the service manager's own numbers (Windows). Only "the service
+/// does not exist" (1060) is Missing; any other failure is an error.
+#[cfg(windows)]
+fn scm_state(name: &str) -> Result<ServiceState, String> {
+    use windows_sys::Win32::Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, GetLastError};
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS,
+        SERVICE_STATUS_PROCESS,
+    };
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: plain Win32 calls with owned, NUL-terminated buffers; every handle opened is closed.
+    unsafe {
+        let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if manager == 0 {
+            return Err(format!("the service manager cannot be opened (error {})", GetLastError()));
+        }
+        let service = OpenServiceW(manager, wide.as_ptr(), SERVICE_QUERY_STATUS);
+        if service == 0 {
+            let error = GetLastError();
+            CloseServiceHandle(manager);
+            return if error == ERROR_SERVICE_DOES_NOT_EXIST {
+                Ok(ServiceState::Missing)
+            } else {
+                Err(format!("NetBird's service cannot be opened (error {error})"))
+            };
+        }
+        let mut status: SERVICE_STATUS_PROCESS = std::mem::zeroed();
+        let mut needed = 0u32;
+        let ok = QueryServiceStatusEx(
+            service,
+            SC_STATUS_PROCESS_INFO,
+            &mut status as *mut SERVICE_STATUS_PROCESS as *mut u8,
+            std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32,
+            &mut needed,
+        );
+        let error = GetLastError();
+        CloseServiceHandle(service);
+        CloseServiceHandle(manager);
+        if ok == 0 {
+            return Err(format!("NetBird's service state cannot be read (error {error})"));
+        }
+        state_from_scm(status.dwCurrentState)
+    }
+}
+
+#[cfg(not(windows))]
+fn scm_state(_name: &str) -> Result<ServiceState, String> {
+    Err("the Windows service manager is not on this system".to_string())
 }
 
 impl ClientFacts {
-    /// This system's facts. Only system tools run here (reg, sc), never a NetBird client.
+    /// This system's facts: the service manager's record (the registry, the unit files), never a
+    /// NetBird client.
     pub fn here(os: &str) -> ClientFacts {
         let name = if os == "windows" { "netbird.exe" } else { "netbird" };
         let on_path = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file()));
         let fixed = if os == "windows" { windows_client_path() } else { "/usr/local/bin/netbird".to_string() };
         let registered = match os {
-            "windows" => Command::new(system32("reg.exe"))
-                .args(["query", &format!("HKLM\\SYSTEM\\CurrentControlSet\\Services\\{}", service_name(os)), "/v", "ImagePath"])
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .and_then(|out| image_path_from_reg(&String::from_utf8_lossy(&out.stdout))),
+            "windows" => registered_in_registry(),
             "linux" => registered_in_units(&LINUX_UNIT_DIRS.map(Path::new)),
-            _ => None,
+            _ => Registered::Absent,
+        };
+        ClientFacts::gather(os, registered, fixed, on_path.map(|path| path.display().to_string()), elevated())
+    }
+
+    /// The facts from what was read: a registered program that is not there is unresolved, never
+    /// "no service"; the fixed and PATH clients count only when their files are there.
+    pub fn gather(os: &str, registered: Registered, fixed: String, on_path: Option<String>, elevated: bool) -> ClientFacts {
+        let registered = match registered {
+            Registered::Program(program) if !Path::new(&program).is_file() => Registered::Unresolved(format!("{program}, the program it runs, is not there")),
+            other => other,
         };
         ClientFacts {
             fixed: Path::new(&fixed).is_file().then_some(fixed),
-            registered: registered.filter(|program| Path::new(program).is_file()),
+            registered,
             resolves_services: os == "windows" || os == "linux",
-            on_path: on_path.map(|path| path.display().to_string()),
-            elevated: elevated(),
+            on_path,
+            elevated,
         }
     }
 }
@@ -1010,32 +1183,41 @@ fn elevated() -> bool {
 }
 
 /// NetBird's service state, from the service manager where there is one; elsewhere (macOS) from the
-/// client's own `service status`, which [`choose_client`] allows only unprivileged.
-fn service_state(os: &str, client: &Client, facts: &ClientFacts) -> ServiceState {
+/// client's own `service status`, which [`choose_client`] allows only unprivileged. A state that
+/// cannot be read is an error, never Missing: Missing plans an install.
+fn service_state(os: &str, client: &Client, facts: &ClientFacts) -> Result<ServiceState, String> {
     match os {
-        "windows" => Command::new(system32("sc.exe"))
-            .args(["query", service_name(os)])
-            .output()
-            .map(|out| state_from_sc(&String::from_utf8_lossy(&out.stdout)))
-            .unwrap_or(ServiceState::Missing),
-        "linux" if facts.registered.is_none() => ServiceState::Missing,
-        "linux" => {
-            let systemctl = ["/usr/bin/systemctl", "/bin/systemctl"].into_iter().find(|path| Path::new(path).is_file()).unwrap_or("/usr/bin/systemctl");
-            let active = Command::new(systemctl).args(["is-active", service_name(os)]).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "active");
-            if active { ServiceState::Running } else { ServiceState::Stopped }
-        }
+        "windows" => scm_state(service_name(os)),
+        "linux" => match &facts.registered {
+            Registered::Absent => Ok(ServiceState::Missing),
+            Registered::Unresolved(why) => Err(why.clone()),
+            Registered::Program(_) => {
+                let systemctl = ["/usr/bin/systemctl", "/bin/systemctl"].into_iter().find(|path| Path::new(path).is_file()).unwrap_or("/usr/bin/systemctl");
+                systemd_state(Path::new(systemctl), service_name(os))
+            }
+        },
         _ => client_service_state(client.path()),
     }
 }
 
-/// `netbird service status` of the client itself (macOS, unprivileged): a failure is no service.
-fn client_service_state(netbird: &str) -> ServiceState {
-    match Command::new(netbird).args(["service", "status"]).output() {
-        Ok(out) if out.status.success() => {
-            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            if text.contains("Running") { ServiceState::Running } else { ServiceState::Stopped }
-        }
-        _ => ServiceState::Missing,
+/// `systemctl is-active <unit>`: a systemctl that cannot run is an error.
+fn systemd_state(systemctl: &Path, unit: &str) -> Result<ServiceState, String> {
+    let out = Command::new(systemctl).args(["is-active", unit]).output().map_err(|error| format!("{}: {error}", systemctl.display()))?;
+    state_from_is_active(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `netbird service status` of the client itself (macOS, unprivileged). Only the service
+/// library's "not installed" is Missing; a client that cannot run, or any other failure, is an
+/// error.
+fn client_service_state(netbird: &str) -> Result<ServiceState, String> {
+    let out = Command::new(netbird).args(["service", "status"]).output().map_err(|error| format!("{netbird}: {error}"))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() {
+        Ok(if text.contains("Running") { ServiceState::Running } else { ServiceState::Stopped })
+    } else if text.to_lowercase().contains("not installed") {
+        Ok(ServiceState::Missing)
+    } else {
+        Err(format!("`{netbird} service status` failed ({}): {}", out.status, text.trim()))
     }
 }
 
@@ -1450,7 +1632,14 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
         placed?;
     }
     let facts = ClientFacts::here(os);
-    let service = service_steps(os, &client_now, service_state(os, &client_now, &facts))?;
+    let state = service_state(os, &client_now, &facts)?;
+    if state == ServiceState::Missing && matches!(facts.registered, Registered::Program(_)) {
+        return Err(format!(
+            "the service manager has no NetBird service, yet one is registered for {}: it may be being removed; join again in a moment",
+            client_now.path()
+        ));
+    }
+    let service = service_steps(os, &client_now, state)?;
     if !service.is_empty() {
         run_steps("⚙️  NetBird's service is installed and started", &service)?;
     }
@@ -2071,7 +2260,7 @@ mod tests {
         let (cli, daemon, fixed) = (file(&cli_dir, 0x8664), file(&daemon_dir, 0xaa64), file(&fixed_dir, 0xaa64));
         let facts = |registered: Option<&str>, fixed: Option<&str>| ClientFacts {
             fixed: fixed.map(str::to_string),
-            registered: registered.map(str::to_string),
+            registered: registered.map(|program| Registered::Program(program.to_string())).unwrap_or_default(),
             resolves_services: true,
             on_path: Some(cli.clone()),
             elevated: false,
@@ -2102,18 +2291,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The service manager's own answers, as Windows and systemd print them, read without running
-    /// any NetBird client.
+    /// rv5 W1, through fact collection: a service is registered, but its program cannot be
+    /// resolved (it is not there, or its ImagePath does not expand), while ragon's own client sits
+    /// at the fixed path with a broken wintun and another client is on PATH. The join refuses: it
+    /// neither takes the fixed client for the daemon nor repairs its DLL.
+    #[test]
+    fn an_unresolved_service_record_is_never_taken_for_no_service() {
+        let dir = std::env::temp_dir().join(format!("ragon-unresolved-{}", std::process::id()));
+        let (cli_dir, fixed_dir) = (dir.join("cli"), dir.join("Ragon").join("NetBird"));
+        for folder in [&cli_dir, &fixed_dir] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("netbird.exe"), pe(0x8664)).unwrap();
+            std::fs::write(folder.join("wintun.dll"), b"MZ").unwrap();
+        }
+        let fixed = fixed_dir.join("netbird.exe").display().to_string();
+        let cli = cli_dir.join("netbird.exe").display().to_string();
+        let gone = dir.join("other").join("netbird.exe").display().to_string();
+        let records = [
+            Registered::Program(gone.clone()),
+            registered_from_image_path("REG_EXPAND_SZ", "\"%RAGON_TEST_UNSET_ROOT%\\NetBird\\netbird.exe\" service run", |_| None),
+            registered_from_image_path("REG_MULTI_SZ", "C:\\x\\netbird.exe", |_| None),
+        ];
+        for record in records {
+            for os in ["windows", "linux"] {
+                let facts = ClientFacts::gather(os, record.clone(), fixed.clone(), Some(cli.clone()), false);
+                assert!(matches!(facts.registered, Registered::Unresolved(_)), "{os}: {facts:?}");
+                assert_eq!(facts.fixed.as_deref(), Some(fixed.as_str()), "ragon's client is there");
+                let refused = choose_client(os, &facts).unwrap_err();
+                assert!(refused.contains("not clear") && refused.contains("repairs and starts nothing"), "{refused}");
+                // Linux: the state is not asked of systemd for a record it cannot resolve.
+                if os == "linux" {
+                    assert!(service_state(os, &Client::Ours(fixed.clone()), &facts).is_err());
+                }
+            }
+        }
+        // The same through Linux's real record: unit files on disk, one unreadable, one naming a
+        // program that is not there, one with no ExecStart.
+        let units = dir.join("units");
+        std::fs::create_dir_all(units.join("netbird.service")).unwrap();
+        assert!(matches!(registered_in_units(&[units.as_path()]), Registered::Unresolved(why) if why.contains("netbird.service")));
+        std::fs::remove_dir(units.join("netbird.service")).unwrap();
+        std::fs::write(units.join("netbird.service"), format!("[Service]\nExecStart={gone} service run\n")).unwrap();
+        let facts = ClientFacts::gather("linux", registered_in_units(&[units.as_path()]), fixed.clone(), None, false);
+        assert!(matches!(&facts.registered, Registered::Unresolved(why) if why.contains("is not there")), "{facts:?}");
+        assert!(choose_client("linux", &facts).is_err());
+        std::fs::write(units.join("netbird.service"), "[Service]\nType=simple\n").unwrap();
+        assert!(matches!(registered_in_units(&[units.as_path()]), Registered::Unresolved(_)));
+        // Nothing was repaired.
+        for folder in [&cli_dir, &fixed_dir] {
+            assert_eq!(std::fs::read(folder.join("wintun.dll")).unwrap(), b"MZ");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The service manager's own record and numbers, read without running any NetBird client: the
+    /// ImagePath by its registry type (a REG_EXPAND_SZ expanded as the service manager expands it),
+    /// the state by its SCM number, systemd's words, and the unit files on disk.
     #[test]
     fn the_registered_program_and_its_state_come_from_the_service_manager() {
-        let reg = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Netbird\r\n    ImagePath    REG_EXPAND_SZ    \"C:\\Program Files\\Netbird\\netbird.exe\" service run --config \"C:\\ProgramData\\Netbird\\config.json\" --log-level info\r\n\r\n";
-        assert_eq!(image_path_from_reg(reg).as_deref(), Some("C:\\Program Files\\Netbird\\netbird.exe"));
-        assert_eq!(image_path_from_reg("    ImagePath    REG_SZ    D:\\nb\\netbird.exe service run\r\n").as_deref(), Some("D:\\nb\\netbird.exe"));
-        assert_eq!(image_path_from_reg("ERROR: The system was unable to find the specified registry key or value."), None);
-        let sc_running = "SERVICE_NAME: Netbird \r\n        TYPE               : 10  WIN32_OWN_PROCESS  \r\n        STATE              : 4  RUNNING \r\n";
-        assert_eq!(state_from_sc(sc_running), ServiceState::Running);
-        assert_eq!(state_from_sc(&sc_running.replace("4  RUNNING", "1  STOPPED")), ServiceState::Stopped);
-        assert_eq!(state_from_sc("[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\r\n\r\nThe specified service does not exist as an installed service.\r\n"), ServiceState::Missing);
+        let env = |name: &str| match name.to_ascii_lowercase().as_str() {
+            "programfiles" => Some("C:\\Program Files".to_string()),
+            "systemdrive" => Some("C:".to_string()),
+            _ => None,
+        };
+        let line = "\"C:\\Program Files\\Netbird\\netbird.exe\" service run --config \"C:\\ProgramData\\Netbird\\config.json\" --log-level info";
+        let program = |p: &str| Registered::Program(p.to_string());
+        assert_eq!(registered_from_image_path("REG_SZ", line, env), program("C:\\Program Files\\Netbird\\netbird.exe"));
+        assert_eq!(registered_from_image_path("REG_EXPAND_SZ", line, env), program("C:\\Program Files\\Netbird\\netbird.exe"), "nothing to expand");
+        assert_eq!(
+            registered_from_image_path("REG_EXPAND_SZ", "\"%ProgramFiles%\\Ragon\\NetBird\\netbird.exe\" service run", env),
+            program("C:\\Program Files\\Ragon\\NetBird\\netbird.exe")
+        );
+        assert_eq!(registered_from_image_path("REG_EXPAND_SZ", "%SystemDrive%\\nb\\netbird.exe service run", env), program("C:\\nb\\netbird.exe"));
+        // A REG_SZ is literal: its %...% is not expanded, and is not an absolute program.
+        assert!(matches!(registered_from_image_path("REG_SZ", "%SystemDrive%\\nb\\netbird.exe", env), Registered::Unresolved(_)));
+        assert!(matches!(registered_from_image_path("REG_EXPAND_SZ", "%NoSuchRoot%\\netbird.exe", env), Registered::Unresolved(why) if why.contains("NoSuchRoot")));
+        assert!(matches!(registered_from_image_path("REG_EXPAND_SZ", "C:\\50%\\netbird.exe", env), Registered::Unresolved(_)), "an unclosed %");
+        assert!(matches!(registered_from_image_path("REG_DWORD", "", env), Registered::Unresolved(why) if why.contains("REG_DWORD")));
+        assert!(matches!(registered_from_image_path("REG_SZ", "netbird.exe service run", env), Registered::Unresolved(_)), "a relative program");
+        assert_eq!(registered_from_image_path("REG_SZ", "\\\\server\\share\\netbird.exe", env), program("\\\\server\\share\\netbird.exe"));
+        assert_eq!(registered_from_image_path("REG_EXPAND_SZ", "C:\\100%%\\netbird.exe", env), program("C:\\100%\\netbird.exe"));
+        // The SCM's numbers, never its labels.
+        assert_eq!(state_from_scm(4), Ok(ServiceState::Running));
+        assert_eq!(state_from_scm(1), Ok(ServiceState::Stopped));
+        for pending in [2, 3, 5, 6, 7, 99] {
+            assert!(state_from_scm(pending).is_err(), "{pending}");
+        }
+        assert_eq!(state_from_is_active("active\n"), Ok(ServiceState::Running));
+        assert_eq!(state_from_is_active("inactive\n"), Ok(ServiceState::Stopped));
+        assert_eq!(state_from_is_active("failed\n"), Ok(ServiceState::Stopped));
+        assert!(state_from_is_active("activating\n").is_err());
+        assert!(state_from_is_active("").is_err());
         assert_eq!(service_name("windows"), "Netbird");
         assert_eq!(service_name("linux"), "netbird");
         // A unit as NetBird's installer writes it, read from a unit folder on disk.
@@ -2122,10 +2390,40 @@ mod tests {
         std::fs::create_dir_all(&etc).unwrap();
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("netbird.service"), "[Unit]\nDescription=Netbird\n[Service]\nExecStart=/usr/bin/netbird \"service\" \"run\" \"--config\" \"/etc/netbird/config.json\"\nRestart=always\n").unwrap();
-        assert_eq!(registered_in_units(&[etc.as_path(), lib.as_path()]).as_deref(), Some("/usr/bin/netbird"));
+        assert_eq!(registered_in_units(&[etc.as_path(), lib.as_path()]), program("/usr/bin/netbird"));
         std::fs::write(etc.join("netbird.service"), "[Service]\nExecStart=-/usr/local/bin/netbird service run\n").unwrap();
-        assert_eq!(registered_in_units(&[etc.as_path(), lib.as_path()]).as_deref(), Some("/usr/local/bin/netbird"), "the more specific folder first");
-        assert_eq!(registered_in_units(&[dir.join("none").as_path()]), None);
+        assert_eq!(registered_in_units(&[etc.as_path(), lib.as_path()]), program("/usr/local/bin/netbird"), "the more specific folder first");
+        assert_eq!(registered_in_units(&[dir.join("none").as_path()]), Registered::Absent);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Linux's path: `systemctl is-active` run as a program. A systemctl that cannot run, or an
+    /// answer that is not a settled state, is an error, never Missing (which would plan an install).
+    #[cfg(unix)]
+    #[test]
+    fn a_systemd_state_that_cannot_be_read_is_an_error_not_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ragon-systemctl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let systemctl = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let state = |path: &Path| {
+            for _ in 0..100 {
+                match Command::new(path).output() {
+                    Err(error) if error.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    _ => break,
+                }
+            }
+            systemd_state(path, "netbird")
+        };
+        assert_eq!(state(&systemctl("active", "[ \"$1 $2\" = 'is-active netbird' ] && echo active")), Ok(ServiceState::Running));
+        assert_eq!(state(&systemctl("inactive", "echo inactive; exit 3")), Ok(ServiceState::Stopped));
+        assert!(state(&systemctl("starting", "echo activating; exit 3")).is_err());
+        assert!(state(&dir.join("no-such-systemctl")).unwrap_err().contains("no-such-systemctl"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2153,9 +2451,12 @@ mod tests {
             }
             service_state("darwin", &Client::OnPath(path.to_string()), &ClientFacts::default())
         };
-        assert_eq!(state(&client("running", "echo 'NetBird service status: Running'")), ServiceState::Running);
-        assert_eq!(state(&client("stopped", "echo 'NetBird service status: Stopped'")), ServiceState::Stopped);
-        assert_eq!(state(&client("missing", "echo 'service not installed' >&2; exit 1")), ServiceState::Missing);
+        assert_eq!(state(&client("running", "echo 'NetBird service status: Running'")), Ok(ServiceState::Running));
+        assert_eq!(state(&client("stopped", "echo 'NetBird service status: Stopped'")), Ok(ServiceState::Stopped));
+        assert_eq!(state(&client("missing", "echo 'the service is not installed' >&2; exit 1")), Ok(ServiceState::Missing));
+        // Any other failure, or a client that cannot run, is an error: Missing would plan an install.
+        assert!(state(&client("broken", "echo 'permission denied' >&2; exit 1")).is_err());
+        assert!(service_state("darwin", &Client::OnPath(dir.join("absent").display().to_string()), &ClientFacts::default()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2696,3 +2997,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "remote_join_box.rs"]
+mod box_proof;
