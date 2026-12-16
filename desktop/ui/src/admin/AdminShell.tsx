@@ -1,6 +1,6 @@
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
@@ -32,7 +32,6 @@ const areaIcons: Record<Area, IconName> = {
   mail: "messageSquare", storage: "folder", backups: "archive", sidecars: "plug", keys: "shield",
   settings: "settings", energy: "activity", labs: "code", audit: "file", developer: "terminal",
 };
-
 
 const phoneQuery = "(width < 700px)";
 function watchPhone(update: () => void) {
