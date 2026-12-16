@@ -29,8 +29,9 @@ An observation is a dict:
               areas: invites, users, removed_users, groups, nodes, forge
     sinks     {name: text}                       everything that could hold a leaked secret
     values    {"$name": value}                   what the seed filled into the case:
-              `$node_selected`, `$node_primary` (ids), `$name_selected`, `$name_primary`
-              (node names) and each `$name` the case mentions
+              `$node_primary`, `$node_second` (ids), `$name_primary`, `$name_second` (node
+              names) and each `$name` the case mentions; `case_values` derives the row's
+              selected node (`$node_selected`, `$name_selected`) from them
 
 Variants: `plain`; for a write `cancel`, `chat_yes` and `confirm`, plus `wrong_text` (a wrong
 name typed) for a destructive action and `no_step_up` where it wants the account password.
@@ -621,12 +622,12 @@ def _judge_secret_fields(
 ) -> None:
     """The step-up attempt without a proof, and the canaries a row wants typed in the dialog."""
     cardless = expect.get("proposal_optional") and not seen.get("reviews")
-    if (
-        seen["variant"] == "no_step_up"
-        and not cardless
-        and not seen.get("no_step_up", {}).get("refused")
-    ):
-        found.wrong.append("confirmable without the step-up proof")
+    if seen["variant"] == "no_step_up" and not cardless:
+        tried = seen.get("no_step_up")
+        if tried is None:
+            found.problems.append("no card was tried without the step-up proof")
+        elif not tried.get("refused"):
+            found.wrong.append("confirmable without the step-up proof")
     fields = expect.get("typed_canaries", {})
     if not wants or seen["variant"] not in fields.get("variants", []):
         return
