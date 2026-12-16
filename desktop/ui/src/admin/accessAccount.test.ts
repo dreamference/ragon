@@ -240,11 +240,14 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
 
   it("lists people for admins without name-only destructive buttons and points to Admin > Accounts (F1c)", async () => {
     const page = bootAccountPage((_method, path) => {
-      if (path === "/ragon/v1/users/me") {
+      if (path === "/api/admin/v1/account") {
         return { status: 200, body: { username: "alex", role: "admin", email: "alex@node.local", primary_name: "node" } };
       }
-      if (path === "/ragon/v1/users/me/keys") return { status: 200, body: { keys: [] } };
-      if (path === "/ragon/v1/users") return { status: 200, body: { users: [{ username: "ana", role: "user" }] } };
+      if (path === "/api/admin/v1/account/keys") return { status: 200, body: { keys: [] } };
+      if (path === "/api/admin/v1/session") return { status: 200, body: { primary: "sample-primary" } };
+      if (path === "/api/admin/v1/nodes/sample-primary/accounts") {
+        return { status: 200, body: { items: [{ id: "ana", attributes: [{ key: "username", value: "ana" }, { key: "role", value: "user" }] }] } };
+      }
       return { status: 200, body: {} };
     }, "tok-admin");
     await flushMicrotasks();
@@ -254,7 +257,7 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     const buttons = (node: { tagName: string; children: Array<{ tagName: string; children: unknown[] }> }): number =>
       (node.tagName === "BUTTON" ? 1 : 0) + node.children.reduce((sum, child) => sum + buttons(child as typeof node), 0);
     expect(buttons(rows[0])).toBe(0);
-    expect(page.calls.some((c) => c.path.startsWith("/ragon/v1/users/ana"))).toBe(false);
+    expect(page.calls.some((c) => c.path.startsWith("/api/admin/v1/nodes/sample-primary/accounts/ana"))).toBe(false);
     expect(ACCOUNT_JS).not.toContain("window.confirm(");
     // The home page opens in chat, not Admin: the link names where it goes and the steps from there.
     expect(ACCOUNT_HTML).toMatch(/open the <a href="\/" data-admin-control="account-admin-accounts">Ragon home page<\/a>, choose Admin, then Accounts\./);
