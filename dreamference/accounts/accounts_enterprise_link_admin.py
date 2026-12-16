@@ -1,0 +1,134 @@
+"""`ragon-admin node sso`: the account links of a primary (spec §4.1).
+
+Listing shows subjects masked. Giving an account without a password a temporary one and clearing
+a deny record are sensitive: each takes the second step, an admin's password typed again, and is
+audited.
+"""
+
+import argparse
+import getpass
+import sys
+import time
+from typing import Final
+
+from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+from dreamference.accounts.accounts_enterprise_flow import AccountsEnterpriseFlow
+from dreamference.accounts.accounts_enterprise_links import AccountsEnterpriseLinks
+from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
+from dreamference.accounts.accounts_step_up import LOCKED, NO_PASSWORD, OK, AccountsStepUp
+from dreamference.accounts.accounts_store import ROLE_ADMIN
+
+COMMANDS: Final[tuple[str, ...]] = ("links", "temp_password", "denied", "clear_deny")
+STAMP: Final[str] = "%Y-%m-%d %H:%M"
+
+
+class AccountsEnterpriseLinkAdmin:
+    """The link sub-commands of `node sso`."""
+
+    @classmethod
+    def add_parser(cls, sub: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+        """Adds the sub-commands under `ragon-admin node sso`."""
+        links = sub.add_parser("links", help="The company sign-in links; subjects are masked")
+        links.add_argument("name", nargs="?", help="Show one user's link only")
+        temp = sub.add_parser(
+            "temp-password",
+            help="Give an account a temporary password, changed at its next sign-in",
+        )
+        temp.add_argument("name")
+        sub.add_parser("denied", help="Removed accounts whose company sign-in is refused")
+        clear = sub.add_parser(
+            "clear-deny", help="Allow a removed account's company identity again"
+        )
+        clear.add_argument("name", help="The removed account's name or user ID")
+        for command in (temp, clear):
+            command.add_argument("--admin", required=True, help="Your admin account: second step")
+
+    @staticmethod
+    def say(text: str) -> None:
+        """One line of output."""
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+
+    @classmethod
+    def second_step(cls, state: AccountsEnterpriseStore, admin: str) -> str:
+        """An admin's password, typed again (from a prompt or standard input).
+
+        Raises:
+            EnterpriseError: When it does not prove a live admin.
+        """
+        user = state.accounts.user_by_name(admin)
+        if user["role"] != ROLE_ADMIN or user["service"]:
+            raise EnterpriseError("not-admin", f"{admin} is not an admin.")
+        if sys.stdin.isatty():
+            typed = getpass.getpass(f"Password of {user['username']}: ")
+        else:
+            typed = sys.stdin.readline().rstrip("\r\n")
+        result = AccountsStepUp(state.accounts).check(user["username"], typed)
+        if result == NO_PASSWORD:
+            raise EnterpriseError("no-password", "Set a password for that admin account first.")
+        if result == LOCKED:
+            raise EnterpriseError("locked", "Too many wrong passwords. Try again in ten minutes.")
+        if result != OK:
+            raise EnterpriseError("wrong-password", "The password is wrong.")
+        return str(user["username"])
+
+    @classmethod
+    def do_links(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
+        """`sso links [name]`."""
+        links = AccountsEnterpriseLinks(state).links()
+        if args.name:
+            links = [link for link in links if link["username"].lower() == args.name.lower()]
+        for link in links:
+            checked = (
+                time.strftime(STAMP, time.gmtime(link["checked"])) if link["checked"] else "never"
+            )
+            flags = "".join(
+                f"\t{name}"
+                for name, on in (
+                    ("review", link["review"]),
+                    ("suspended", link["suspended"] is not None),
+                    ("unchecked", not link["refresh"]),
+                )
+                if on
+            )
+            cls.say(
+                f"{link['username']}\t{link['role']}\t{link['iss']}\t"
+                f"{AccountsEnterpriseFlow.mask(link['sub'])}\tchecked {checked}"
+                f" {link['check_result'] or '-'}{flags}"
+            )
+        if not links:
+            cls.say("No company sign-in links.")
+        return 0
+
+    @classmethod
+    def do_temp_password(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
+        """`sso temp-password <name> --admin <you>`."""
+        admin = cls.second_step(state, args.admin)
+        one_time = state.accounts.reset_password(args.name, first=True)
+        state.accounts.audit("temp-password", args.name, f"admin:{admin}", "ok")
+        cls.say(f"✅ One-time password for {args.name} (shown once): {one_time}")
+        cls.say("💡 The next sign-in must set a new password; sessions are revoked.")
+        return 0
+
+    @classmethod
+    def do_denied(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
+        """`sso denied`."""
+        del args
+        records = AccountsEnterpriseLinks(state).deny_records()
+        for record in records:
+            when = time.strftime(STAMP, time.gmtime(record["created"]))
+            cls.say(f"{record['username']}\t{record['user_id']}\tdenied since {when}")
+        if not records:
+            cls.say("No deny records.")
+        return 0
+
+    @classmethod
+    def do_clear_deny(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
+        """`sso clear-deny <name> --admin <you>`."""
+        links = AccountsEnterpriseLinks(state)
+        admin = cls.second_step(state, args.admin)
+        if not links.clear_deny(args.name):
+            raise EnterpriseError("no-record", f"No deny record names {args.name}.")
+        state.accounts.audit("oidc-deny-clear", args.name, f"admin:{admin}", "ok")
+        cls.say(f"✅ {args.name}'s company identity may sign in again.")
+        return 0

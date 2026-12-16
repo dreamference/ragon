@@ -24,6 +24,7 @@ from dreamference.accounts.accounts_store import (
     KEY_STORE_UNAVAILABLE,
     KEY_UNAVAILABLE,
     PASSWORD_EMPTY,
+    PASSWORD_NONE,
     ROLE_ADMIN,
     ROLE_USER,
     AccountsStore,
@@ -236,7 +237,10 @@ class AdminAccounts:
         except (OSError, sqlite3.Error, AccountsError):
             return {"ok": False, "summary": TEXT["unavailable"], "refused": "ownership"}
         try:
-            if needs_step_up and store.password_state(actor["username"], "") == PASSWORD_EMPTY:
+            if needs_step_up and store.password_state(actor["username"], "") in (
+                PASSWORD_EMPTY,
+                PASSWORD_NONE,
+            ):
                 return {"ok": False, "summary": TEXT["no_password"], "refused": "step_up"}
             return self._run_action(store, actor["username"], action, inputs, stepped=stepped)
         except AccountsError as error:

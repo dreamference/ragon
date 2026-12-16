@@ -17,6 +17,10 @@ from typing import Any, Final
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_flow import AccountsEnterpriseFlow
 from dreamference.accounts.accounts_enterprise_http import EnterpriseHttp
+from dreamference.accounts.accounts_enterprise_link_admin import (
+    COMMANDS as LINK_COMMANDS,
+)
+from dreamference.accounts.accounts_enterprise_link_admin import AccountsEnterpriseLinkAdmin
 from dreamference.accounts.accounts_enterprise_provider import ENDPOINTS, EnterpriseProvider
 from dreamference.accounts.accounts_enterprise_store import (
     MODE_OFF,
@@ -26,6 +30,7 @@ from dreamference.accounts.accounts_enterprise_store import (
     TRANSACTION_LIFETIME_S,
     AccountsEnterpriseStore,
 )
+from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import AccountsStore
 
 TEST_PATH: Final[str] = "/auth/enterprise/test"
@@ -67,6 +72,7 @@ class AccountsEnterpriseAdmin:
         test.add_argument("--no-wait", action="store_true", help="Print the link and return")
         mode = sub.add_parser("mode", help="Switch company sign-in off or to optional")
         mode.add_argument("mode", choices=MODES)
+        AccountsEnterpriseLinkAdmin.add_parser(sub)
 
     @staticmethod
     def say(text: str) -> None:
@@ -88,8 +94,10 @@ class AccountsEnterpriseAdmin:
             return 1
         state = AccountsEnterpriseStore(store or AccountsStore())
         try:
-            return getattr(cls, f"do_{command}")(args, state)
-        except EnterpriseError as error:
+            name = command.replace("-", "_")
+            owner = AccountsEnterpriseLinkAdmin if name in LINK_COMMANDS else cls
+            return getattr(owner, f"do_{name}")(args, state)
+        except (EnterpriseError, AccountsError) as error:
             cls.say(f"❌ {error}")
             return 1
 

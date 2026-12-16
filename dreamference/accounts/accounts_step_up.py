@@ -11,7 +11,12 @@ import time
 from collections.abc import Callable
 from typing import Final
 
-from dreamference.accounts.accounts_store import PASSWORD_EMPTY, PASSWORD_OK, AccountsStore
+from dreamference.accounts.accounts_store import (
+    PASSWORD_EMPTY,
+    PASSWORD_NONE,
+    PASSWORD_OK,
+    AccountsStore,
+)
 
 MAX_FAILURES: Final[int] = 5
 WINDOW_S: Final[int] = 10 * 60
@@ -66,7 +71,12 @@ class AccountsStepUp:
 
     def has_password(self, username: str) -> bool:
         """Whether the account has a password a step-up can check."""
-        return self.store.password_state(username, "\0") != PASSWORD_EMPTY
+        state = self.store.password_state(username, "\0")
+        return state not in (PASSWORD_EMPTY, PASSWORD_NONE)
+
+    def has_credential(self, username: str) -> bool:
+        """Whether the account has any password, the empty one included."""
+        return self.store.password_state(username, "\0") != PASSWORD_NONE
 
     def check(self, username: str, password: str) -> str:
         """Checks the typed password.
@@ -83,7 +93,7 @@ class AccountsStepUp:
         if self.locked(username):
             return LOCKED
         state = self.store.password_state(username, password)
-        if state == PASSWORD_EMPTY:
+        if state in (PASSWORD_EMPTY, PASSWORD_NONE):
             return NO_PASSWORD
         if state == PASSWORD_OK and password:
             self.failures.pop(key, None)

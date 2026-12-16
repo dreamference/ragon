@@ -211,7 +211,7 @@ def test_sign_in_needs_the_mode_an_active_revision_and_a_registered_return(node)
     assert node.post("start", purpose="signin")[1]["error"] == "changed"
     node.pass_test()
     assert node.post("start", return_to="https://evil.test/")[1]["error"] == "return-target"
-    assert node.post("start", purpose="link")[1]["error"] == "purpose"
+    assert node.post("start", purpose="other")[1]["error"] == "purpose"
 
 
 def test_the_default_resolver_refuses_every_sign_in(node):
@@ -221,7 +221,8 @@ def test_the_default_resolver_refuses_every_sign_in(node):
     answer = node.finish(node.start("signin"))
 
     assert not answer["ok"]
-    assert answer["reason"] == "no-link"
+    # An unlinked identity: on a node without an admin it gets nothing, not even a first sign-in.
+    assert answer["reason"] == "no-admin"
     assert node.store.db.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
 
 

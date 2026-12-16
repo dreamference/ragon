@@ -21,7 +21,11 @@ from dreamference.accounts.accounts_enterprise_flow import (
     CALLBACK_PATH,
     HANDOFF_PATH,
     START_PATH,
-    AccountsEnterpriseFlow,
+)
+from dreamference.accounts.accounts_enterprise_member_flow import (
+    FIRST_PATH,
+    METHODS_PATH,
+    AccountsEnterpriseMemberFlow,
 )
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_error import AccountsError
@@ -189,9 +193,16 @@ class AccountsOauth:
             USAGE_PATH + "/unauthenticated": ((GET, POST), self.usage_unauthenticated),
         }
         # Company sign-in; `enterprise.identity` and `.limiter` are where other work plugs in.
-        self.enterprise = AccountsEnterpriseFlow(
+        self.enterprise = AccountsEnterpriseMemberFlow(
             AccountsEnterpriseStore(store),
             lambda user: self.new_session(user, "ragon-web", "browser"),
+            caller=self.caller,
+            step_up=self.step_up,
+        )
+        self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
+        self.routes[METHODS_PATH] = (
+            (GET, DELETE),
+            self.enterprise_route(self.enterprise.methods_route),
         )
         for path, step in (
             (START_PATH, self.enterprise.start_route),
@@ -956,6 +967,8 @@ class AccountsOauth:
         if values is None:
             return self.api_error(400, "invalid_request", "current and new are required.")
         current, new = values
+        if not self.step_up.has_credential(user["username"]):
+            return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
         if self.store.verify_password(user["username"], current, client="ragon") is None:
             return self.api_error(403, "invalid_password", "The current password is wrong.")
         try:

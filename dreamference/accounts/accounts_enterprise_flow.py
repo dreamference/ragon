@@ -142,20 +142,36 @@ class AccountsEnterpriseFlow:
         else:
             raise EnterpriseError("purpose", "Unknown sign-in purpose.")
         made = self.state.begin(purpose, config["revision"], target, ticket_hash)
+        return self.send_to_provider(config, made)
+
+    def send_to_provider(
+        self, config: dict[str, Any], made: dict[str, str], max_age: int | None = None
+    ) -> dict[str, Any]:
+        """The redirect of a begun transaction, with its browser handle.
+
+        Args:
+            config: The revision the transaction uses.
+            made: What `begin` made.
+            max_age: 0 asks the provider for a fresh authentication.
+
+        Returns:
+            dict[str, Any]: As `start`.
+        """
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(made["verifier"].encode()).digest())
             .decode()
             .rstrip("=")
         )
+        url = self.provider.authorization_url(
+            config["endpoints"]["authorization_endpoint"],
+            config["client_id"],
+            self.redirect_uri(config, self.state.accounts.primary_name),
+            made["state"],
+            made["nonce"],
+            challenge,
+        )
         return {
-            "authorization_url": self.provider.authorization_url(
-                config["endpoints"]["authorization_endpoint"],
-                config["client_id"],
-                self.redirect_uri(config, self.state.accounts.primary_name),
-                made["state"],
-                made["nonce"],
-                challenge,
-            ),
+            "authorization_url": url if max_age is None else f"{url}&max_age={max_age:d}",
             "handle": made["handle"],
             "max_age": TRANSACTION_LIFETIME_S,
         }
@@ -208,7 +224,7 @@ class AccountsEnterpriseFlow:
         ):
             raise EnterpriseError("wrong-browser", "This sign-in was started in another browser.")
         purpose = transaction["purpose"]
-        if purpose == PURPOSE_SIGNIN:
+        if purpose != PURPOSE_TEST:
             self.require_on()
             config = self.usable(SLOT_ACTIVE, transaction["revision"])
         else:
