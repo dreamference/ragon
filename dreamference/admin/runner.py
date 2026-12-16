@@ -457,6 +457,7 @@ class AdminRunner:
             or {
                 SERVER_STATUS: cls.server_status,
                 SERVER_LOGS: cls.server_logs,
+                "night.status": cls.night_status,
                 LABS_LIST: cls.labs_list,
                 LABS_SET: cls.labs_set,
                 FORGE_STATUS: cls.forge_status,
@@ -518,6 +519,37 @@ class AdminRunner:
             "summary": data.decode("utf-8").strip(),
             "fields": {},
         }
+
+    @staticmethod
+    def night_status(_inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Project the node's schedule, waiting tasks, results and available report names."""
+        from datetime import UTC, datetime
+
+        from dreamference.night_shift.night_shift_admin import NightShiftAdmin
+        from dreamference.night_shift.night_shift_queue import FINAL_STATUSES, NightShiftQueue
+        from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        directory = NightShiftQueue.night_dir()
+        tasks = NightShiftQueue.tasks(directory)
+        until = ModelGate.paused_until()
+
+        def describe(task: Mapping[str, Any]) -> dict[str, Any]:
+            result = {"id": task["id"], "status": task["status"], "text": task.get("task", "")}
+            if task.get("decision") in {"taken", "dropped"}:
+                result["decision"] = task["decision"]
+            return result
+
+        fields = {
+            "enabled": NightShiftScheduler.is_enabled(),
+            "window": NightShiftScheduler.configured_window(),
+            "queue": [describe(task) for task in NightShiftAdmin.ordered(tasks)],
+            "finished": [describe(task) for task in tasks if task.get("status") in FINAL_STATUSES],
+            "reports": NightShiftAdmin.reports(directory),
+        }
+        if until:
+            fields["pausedUntil"] = datetime.fromtimestamp(until, UTC).isoformat()
+        return {"fields": fields}
 
     @classmethod
     def labs_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
