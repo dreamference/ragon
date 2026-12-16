@@ -251,39 +251,13 @@
     }));
   }
 
-  function adminAccountCommand(suffix, actionId, username) {
-    if (!primaryNode) return Promise.reject(new Error("Primary node unavailable."));
-    var body = {
-      name: username,
-      confirm: { action: actionId, nodeId: primaryNode, target: username }
-    };
-    return api("POST", V1 + "/nodes/" + encodeURIComponent(primaryNode) + "/accounts" + suffix, body, {
-      "Idempotency-Key": uuid4()
-    });
-  }
-
+  // Changing or removing another person happens in Admin > Accounts, which asks for the
+  // admin's password again and names the person on its buttons; this list only shows them.
   function showUsers(data) {
     fill("users", list(data, "users").map(function (u) {
       var tr = document.createElement("tr");
       cell(tr, u.username + (u.service ? " (service)" : ""));
       cell(tr, u.role);
-      var td = document.createElement("td");
-      td.appendChild(button("Reset", function () {
-        return adminAccountCommand(":reset", "node.user.reset", u.username).then(function (r) {
-          var once = r && r.once;
-          var pw = (once && (once.password || once.link)) || (r && (r.password || r.one_time_password));
-          $("reset-result").textContent = pw ? "One-time reset for " + u.username + ": " + pw : "Password reset for " + u.username + ".";
-        });
-      }));
-      td.appendChild(button(u.role === "admin" ? "Demote" : "Promote", function () {
-        var isAdmin = u.role === "admin";
-        return adminAccountCommand(isAdmin ? ":demote" : ":promote", isAdmin ? "node.user.demote" : "node.user.promote", u.username);
-      }));
-      td.appendChild(button("Remove", function () {
-        if (!window.confirm("Remove " + u.username + "?")) return null;
-        return adminAccountCommand(":remove", "node.user.remove", u.username);
-      }, "danger-button"));
-      tr.appendChild(td);
       return tr;
     }));
   }
