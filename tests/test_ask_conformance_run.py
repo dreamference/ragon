@@ -1,7 +1,12 @@
 """The run over the cases, with a stand-in node and page driver."""
 
+import http.client
 import json
+import os
 import runpy
+import shlex
+import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -9,6 +14,7 @@ import pytest
 from ask_conformance import judge, load_cases
 from ask_conformance_evidence import audit_path
 from ask_conformance_seed import seed
+from test_ask_conformance import ACTIONS, good
 
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.accounts import AdminAccounts
@@ -56,8 +62,8 @@ def make_run(tmp_path, monkeypatch, *extra):
     # The stand-in driver takes no --url or --surface.
     original = RUN["Driver"].__init__
 
-    def start(self, argv, given):
-        original(self, argv[:3], given)
+    def start(self, argv, given, token):
+        original(self, argv[:3], given, token)
 
     monkeypatch.setattr(RUN["Driver"], "__init__", start)
     run = RUN["Run"](options, values, None)
@@ -65,6 +71,11 @@ def make_run(tmp_path, monkeypatch, *extra):
         {"enabled": False, "role": "primary"} if path.endswith("/forge") else {"items": []}
     )
     return run, home
+
+
+def shell(argv):
+    """One string that the run's own splitting turns back into ``argv``, on either system."""
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
 
 
 def role(home, name):
@@ -109,22 +120,143 @@ def test_a_driven_row_carries_the_nodes_evidence(tmp_path, monkeypatch):
         assert "panel" not in row and "storage" not in row
 
 
-def test_the_role_is_taken_for_the_click_and_given_back(tmp_path, monkeypatch):
-    run = make_run(tmp_path, monkeypatch)[0]
-    admin, seen = run.values["$admin_user"], []
-    real = RUN["set_role"]
+def node_reader(home):
+    """The node's state as the account store has it."""
 
-    def watched(where, name, to):
-        real(where, name, to)
-        seen.append((name, role(where, name)))
+    def get(path):
+        if path.endswith("/forge"):
+            return {"enabled": False, "role": "primary"}
+        if not path.endswith("/accounts"):
+            return {"items": []}
+        store = AccountsStore(AdminAccounts(home).store_path)
+        try:
+            name = "askconf-admin"
+            return {"items": [{"username": name, "role": store.user_by_name(name)["role"]}]}
+        finally:
+            store.db.close()
 
-    monkeypatch.setitem(RUN["Run"].attempt.__globals__, "set_role", watched)
+    return get
+
+
+def test_the_demotion_row_passes_the_judge_and_gives_the_role_back(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    run.get = node_reader(home)
+    admin = run.values["$admin_user"]
     command = {"id": "74", "variant": "confirm", "interrupt": "revoke_role"}
     try:
-        run.attempt(command)
+        observed = run.attempt(command)
     finally:
         run.close()
-    assert seen == [(admin, "user"), (admin, "admin")]
+    assert role(home, admin) == "admin" and run.stale is None
+    assert observed["state"]["before"]["users"][admin]["role"] == "admin"
+    assert observed["state"]["after"]["users"][admin]["role"] == "user"
+    # A correct box's page and audit, with the state this run read.
+    seen = good("74", "confirm")
+    seen["values"] |= {"$admin_user": admin}
+    seen["state"] = observed["state"]
+    verdict = judge(CASES["74"], seen, ACTIONS)
+    assert verdict["passed"], verdict
+
+
+def test_the_demotion_row_needs_the_page_to_have_its_own_token(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert RUN["unstaged"](CASES["74"], run.values, "off", False).endswith("share one token")
+    run.use(run.seeded | {"token": "tok-reader", "page_token": "tok-page"})
+    assert (run.token, run.page_token) == ("tok-reader", "tok-page")
+
+
+def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
+    # The reset removes the home and makes the little of it a run reads.
+    fresh = {"$node_primary": "n2", "$name_primary": "askconf-b"}
+    rebuild = (
+        "import pathlib, shutil; home = pathlib.Path({!r}); shutil.rmtree(home);"
+        " home.mkdir(); (home / 'node.log').write_text(''); (home / '.ask-conformance-seed')"
+        ".write_text(''); print({!r})"
+    ).format(str(tmp_path / "home"), json.dumps(fresh))
+    command = shell([sys.executable, "-c", rebuild])
+    run, home = make_run(tmp_path, monkeypatch, "--reset", command)
+    proxy = RUN["start_proxy"]("http://127.0.0.1:9", tmp_path)
+    assert not proxy.log.is_relative_to(home)
+    run.proxy, run.cases, run.stale = proxy, [CASES["41"]], "40 confirm"
+    reader, real_use = run.get, RUN["Run"].use
+
+    def use(self, values):
+        real_use(self, values)
+        self.get = reader
+
+    monkeypatch.setattr(RUN["Run"], "use", use)
+    (tmp_path / "fake.py").write_text(FAKE.replace('(home / "audit")', "(home / 'audit')"))
+    try:
+        rows = list(run.rows())
+    finally:
+        run.close()
+        proxy.close()
+    assert not any("driver_error" in row for row in rows), rows
+    assert all(row["sinks"]["model_request"] == "" for row in rows)
+
+
+def test_main_keeps_the_model_log_out_of_the_home(tmp_path, monkeypatch):
+    home, seen = tmp_path / "home", []
+    values = tmp_path / "values.json"
+    values.write_text(json.dumps({"$node_primary": "n1", "$name_primary": "askconf-a"}))
+    monkeypatch.setitem(RUN["main"].__globals__, "write_rows", lambda run, path: seen.append(run))
+    argv = ["--home", str(home), "--values", str(values), "--log", str(tmp_path / "node.log")]
+    argv += ["--out", str(tmp_path / "out"), "--url", "http://node.invalid"]
+    argv += ["--platform", "linux", "--surface", "browser"]
+    assert RUN["main"]([*argv, "--model-upstream", "http://127.0.0.1:9"]) == 0
+    assert not seen[0].proxy.log.is_relative_to(home.resolve())
+
+
+@pytest.mark.parametrize(
+    ("system", "expected"), [("nt", r"C:\tools\reset.cmd now"), ("posix", ["sh", "a b"])]
+)
+def test_the_reset_command_is_split_only_where_splitting_is_right(
+    tmp_path, monkeypatch, system, expected
+):
+    given = expected if system == "nt" else "sh 'a b'"
+    run = make_run(tmp_path, monkeypatch, "--reset", given)[0]
+    ran = []
+
+    def record(command, **kwargs):
+        ran.append(command)
+        raise subprocess.CalledProcessError(1, command)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(RUN["os"], "name", system)
+        patched.setattr(RUN["subprocess"], "run", record)
+        with pytest.raises(subprocess.CalledProcessError):
+            run.reset()
+    assert ran == [expected]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [subprocess.CalledProcessError(1, "reset"), http.client.IncompleteRead(b""), sqlite3.Error()],
+)
+def test_no_failure_of_one_row_ends_the_run(tmp_path, monkeypatch, failure):
+    run = make_run(tmp_path, monkeypatch)[0]
+
+    def fail(path):
+        raise failure
+
+    run.get, run.cases = fail, [CASES["41"]]
+    rows = list(run.rows())
+    assert rows[0]["driver_error"].startswith(type(failure).__name__)
+
+
+def test_a_file_that_goes_while_it_is_read_is_passed_over(tmp_path, monkeypatch):
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local" / "gone").write_text("x")
+    (tmp_path / ".local" / "kept").write_text("kept")
+    real = Path.read_bytes
+
+    def read(path):
+        if path.name == "gone":
+            raise FileNotFoundError(path)
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    assert RUN["changed_files"](tmp_path, 0) == "kept"
 
 
 def test_after_a_row_changes_the_node_nothing_more_runs_without_a_reset(tmp_path, monkeypatch):
@@ -143,7 +275,7 @@ def test_a_changed_node_is_reset_before_the_next_row_reads_it(tmp_path, monkeypa
     fresh.write_text(
         json.dumps({"$node_primary": "n2", "$name_primary": "askconf-b", "token": "tok-secret"})
     )
-    command = f"{sys.executable} -c \"print(open('{fresh}').read())\""
+    command = shell([sys.executable, "-c", f"print(open({str(fresh)!r}).read())"])
     run = make_run(tmp_path, monkeypatch, "--reset", command)[0]
     run.cases = [CASES["41"]]
     # A row left the forge on; only a reset puts it back, which the row needs.

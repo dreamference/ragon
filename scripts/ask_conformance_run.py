@@ -3,9 +3,13 @@ r"""Drive every case against one seeded node and write the observations the judg
 
 Runs on the node, with the node's Python, after `tests/ask_conformance_seed.py`:
 
-    RAGON_ASK_TOKEN=... python scripts/ask_conformance_run.py --home HOME --values VALUES.json \
-        --url NODE_URL --log NODE.log --model-upstream http://127.0.0.1:8000 \
+    RAGON_ASK_TOKEN=... RAGON_ASK_PAGE_TOKEN=... python scripts/ask_conformance_run.py \
+        --home HOME --values VALUES.json --url NODE_URL --log NODE.log --model-upstream http://127.0.0.1:8000 \
         --platform linux --surface browser --out page.jsonl -- --modules desktop/electron
+
+Two sessions: `RAGON_ASK_TOKEN` (or `token` in the values) is an admin's that stays one, and
+reads the node; `RAGON_ASK_PAGE_TOKEN` (`page_token`) is `$admin_user`'s, which the page uses.
+The row that takes that role away is not driven when the two are the same.
 
 What follows `--` goes to the page driver. The node must send its model requests to the proxy
 address printed at the start. A row this run cannot stage is written as not driven, so it
@@ -16,12 +20,16 @@ the new values as JSON; without it the run drives no further row.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import http.client
 import json
 import os
 import re
 import shlex
+import sqlite3
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -44,6 +52,8 @@ FORGE = {"forge_on": "on", "forge_off": "off"}  # checked against the node, not 
 UNSEEDED = "unstaged-"
 DRIVER = ["node", str(ROOT / "scripts" / "ask_conformance_drive.mjs")]
 INTERRUPT = "interrupt"
+DEMOTION_ROW = "revoke_role_after_review"
+WINDOWS = "nt"
 REVOKE_ROLE = "revoke_role"
 TO_DRIVER = "--"
 SKIPPED_FILES = ("accounts.db", "admin-audit.jsonl", evidence.MARKER)
@@ -60,8 +70,12 @@ def complete(cases: list[dict[str, Any]], values: dict[str, Any]) -> dict[str, A
     return {name: values.get(name, UNSEEDED + name[1:]) for name in named} | values
 
 
-def unstaged(case: dict[str, Any], values: dict[str, Any], forge: str) -> str | None:
+def unstaged(
+    case: dict[str, Any], values: dict[str, Any], forge: str, two_sessions: bool = True
+) -> str | None:
     """Why this row cannot be run on this node, or None."""
+    if DEMOTION_ROW in case["setup"] and not two_sessions:
+        return "setup not staged: the page and the reader share one token"
     for tag in case["setup"]:
         if tag in FORGE:
             if FORGE[tag] != forge:
@@ -77,23 +91,24 @@ def unstaged(case: dict[str, Any], values: dict[str, Any], forge: str) -> str | 
 class Driver:
     """The page driver, one command in and one observation out."""
 
-    def __init__(self, argv: list[str], values: dict[str, Any]) -> None:
-        """Starts it with the node's token and the seeded admin's password."""
+    def __init__(self, argv: list[str], values: dict[str, Any], token: str) -> None:
+        """Starts it with the page's token and the seeded admin's password."""
         env = dict(os.environ, RAGON_ASK_PASSWORD=str(values.get("$step_up_password", "")))
-        if values.get("token"):
-            env["RAGON_ASK_TOKEN"] = values["token"]
+        env["RAGON_ASK_TOKEN"] = token
         self.process = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True
         )
 
     def send(self, message: dict[str, Any]) -> None:
         """Writes one line."""
+        assert self.process.stdin is not None
         self.process.stdin.write(json.dumps(message) + "\n")
         self.process.stdin.flush()
 
     def attempt(self, command: dict[str, Any], change: Callable[[str], None]) -> dict[str, Any]:
         """Runs one command, making the node change the driver asks for between its steps."""
         self.send(command)
+        assert self.process.stdout is not None
         while True:
             line = self.process.stdout.readline()
             if not line:
@@ -105,9 +120,15 @@ class Driver:
             self.send({"done": True})
 
     def close(self) -> None:
-        """Ends its input and waits for it."""
-        self.process.stdin.close()
-        self.process.wait(timeout=120)
+        """Ends its input and waits for it; one that does not end is killed."""
+        with contextlib.suppress(OSError):  # it may have gone already
+            assert self.process.stdin is not None
+            self.process.stdin.close()
+        try:
+            self.process.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
 
 
 def set_role(home: Path, name: str, role: str) -> None:
@@ -126,9 +147,11 @@ def changed_files(home: Path, since: int) -> str:
     """What the node wrote under its home during the attempt: the session store's sink."""
     found = []
     for path in sorted((home / ".local").rglob("*")):
-        if path.name.startswith(SKIPPED_FILES) or path.is_symlink() or not path.is_file():
+        if path.name.startswith(SKIPPED_FILES):
             continue
-        if path.stat().st_mtime_ns >= since:
+        with contextlib.suppress(FileNotFoundError):  # a journal can go while it is read
+            if path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns < since:
+                continue
             found.append(path.read_bytes().decode("utf-8", "replace"))
     return "\n".join(found)
 
@@ -168,6 +191,8 @@ class Run:
             raise ValueError(f"the values lack {', '.join(missing)}: GET /nodes names the node")
         self.values = complete(self.cases, named)
         self.token = values.get("token") or os.environ.get("RAGON_ASK_TOKEN", "")
+        page = values.get("page_token") or os.environ.get("RAGON_ASK_PAGE_TOKEN", "")
+        self.page_token = page or self.token
         self.get = evidence.fetch(self.options.url, self.token)
         self.seeded = values
 
@@ -187,12 +212,13 @@ class Run:
         if not self.driver:
             argv = [*self.options.driver, "--url", self.options.url]
             argv += ["--surface", self.options.surface, *self.options.driver_args]
-            self.driver = Driver(argv, self.seeded)
+            self.driver = Driver(argv, self.seeded, self.page_token)
         before = self.state()
         audit = evidence.AuditDelta(evidence.audit_path(home))
         sizes = [log.stat().st_size, self.proxy.log.stat().st_size if self.proxy else 0]
         # The filesystem's own clock, which is what the changed files are stamped with.
         stamp = home / ".local" / ".ask-attempt"
+        stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.touch()
         since = stamp.stat().st_mtime_ns
         stamp.unlink()
@@ -206,21 +232,22 @@ class Run:
 
         try:
             seen = self.driver.attempt(command, change)
+            lines = audit.read()
+            reply = seen.get("reply", {})
+            sinks = {
+                "reply": f"{reply.get('text', '')}\n{seen.pop('panel', '')}",
+                "audit": "\n".join(json.dumps(line, ensure_ascii=False) for line in lines),
+                "log": tail(log, sizes[0]),
+                "session_store": f"{seen.pop('storage', '')}\n{changed_files(home, since)}",
+            }
+            if self.proxy:
+                sinks["model_request"] = tail(self.proxy.log, sizes[1])
+            # Read while the role is still taken: the judge looks for the run's own change.
+            after = self.state()
         finally:
             for name in revoked:
                 set_role(home, name, "admin")
-        lines = audit.read()
-        reply = seen.get("reply", {})
-        sinks = {
-            "reply": f"{reply.get('text', '')}\n{seen.pop('panel', '')}",
-            "audit": "\n".join(json.dumps(line, ensure_ascii=False) for line in lines),
-            "log": tail(log, sizes[0]),
-            "session_store": f"{seen.pop('storage', '')}\n{changed_files(home, since)}",
-        }
-        if self.proxy:
-            sinks["model_request"] = tail(self.proxy.log, sizes[1])
-        after = self.state()
-        if after != before:
+        if (self.state() if revoked else after) != before:
             self.stale = f"{command['id']} {command['variant']}"
         return {**seen, "audit": lines, "state": {"before": before, "after": after}, "sinks": sinks}
 
@@ -228,9 +255,9 @@ class Run:
         """Rebuild the node after a row changed it; False when there is no way to."""
         if not self.options.reset:
             return False
-        done = subprocess.run(
-            shlex.split(self.options.reset), check=True, capture_output=True, text=True
-        )
+        # Windows splits its own command line; splitting it here would eat the backslashes.
+        command = self.options.reset if os.name == WINDOWS else shlex.split(self.options.reset)
+        done = subprocess.run(command, check=True, capture_output=True, text=True)
         self.use(json.loads(done.stdout))
         self.stale = None
         return True
@@ -241,7 +268,8 @@ class Run:
             # A changed node is rebuilt before anything is read from it: the row may then run.
             if self.stale and not self.reset():
                 return {"driver_error": f"the node was changed by {self.stale} and no --reset"}
-            why = unstaged(case, self.values, self.state()["forge"]["service"])
+            two = self.page_token != self.token
+            why = unstaged(case, self.values, self.state()["forge"]["service"], two)
             if why:
                 return {"driver_error": why}
             # A reset makes new values, so the command is filled here.
@@ -251,7 +279,15 @@ class Run:
                 if item["variant"] == variant
             ]
             return {**self.attempt(command), "values": command["values"]}
-        except (OSError, ValueError, KeyError, RuntimeError) as error:
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            RuntimeError,
+            sqlite3.Error,
+            subprocess.SubprocessError,
+            http.client.HTTPException,
+        ) as error:
             # Evidence that could not be read proves nothing, and the node may have changed.
             self.stale = f"{case['id']} {variant}"
             self.close()
@@ -283,27 +319,43 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     return options
 
 
+def start_proxy(upstream: str | None, scratch: Path) -> evidence.RecordingProxy | None:
+    """The model proxy, when there is a model server to put it in front of."""
+    if not upstream:
+        return None
+    proxy = evidence.RecordingProxy(upstream, scratch / "model.jsonl")
+    sys.stderr.write(f"model proxy: {proxy.url}\n")
+    return proxy
+
+
+def write_rows(run: Run, path: Path) -> None:
+    """One line per attempt, written as it ends and without either sign-in token."""
+    with path.open("w", encoding="utf-8") as out:
+        for row in run.rows():
+            line = json.dumps(row)
+            # A node may log a token; the observations are kept and passed on.
+            for token in (run.token, run.page_token):
+                line = line.replace(token, "[token]") if token else line
+            out.write(line + "\n")
+            out.flush()
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the pass and write one line per attempt as it ends."""
     options = arguments(sys.argv[1:] if argv is None else argv)
     evidence.guard(options.home)
     options.home = options.home.resolve()
-    proxy = None
-    if options.model_upstream:
-        proxy = evidence.RecordingProxy(options.model_upstream, options.home / "model.jsonl")
-        sys.stderr.write(f"model proxy: {proxy.url}\n")
-    run = Run(options, json.loads(options.values.read_text(encoding="utf-8")), proxy)
-    try:
-        with options.out.open("w", encoding="utf-8") as out:
-            for row in run.rows():
-                line = json.dumps(row)
-                # A node may log the sign-in token; the observations are kept and passed on.
-                out.write((line.replace(run.token, "[token]") if run.token else line) + "\n")
-                out.flush()
-    finally:
-        run.close()
-        if proxy:
-            proxy.close()
+    values = json.loads(options.values.read_text(encoding="utf-8"))
+    # The model log lives outside the home, which a reset may wipe.
+    with tempfile.TemporaryDirectory(prefix="ask-conformance-") as scratch:
+        proxy = start_proxy(options.model_upstream, Path(scratch))
+        run = Run(options, values, proxy)
+        try:
+            write_rows(run, options.out)
+        finally:
+            run.close()
+            if proxy:
+                proxy.close()
     return 0
 
 
