@@ -169,12 +169,23 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     const handRes = await submit(transport, resetRequest(MEMBER, snap!.users[0], undefined, true), "admin-pass");
     expect("once" in handRes ? handRes.once : undefined).toEqual({ link: "https://node.local/invite?token=abc" });
 
-    // Invite once dialog renders QR as img data URI (never script injection) and hand-over warning.
+    // Invite once dialog renders QR as img data URI (never script injection), named Copy buttons, announced success and manual selection on failure (F16).
     const invRes = await submit(transport, inviteRequest(MEMBER, "user", "24h", []));
     const onceValues = "once" in invRes && invRes.once ? invRes.once : {};
     const dialogHtml = render(h(AccountsOnceDialog, { values: onceValues, handOverUser: "ana", close: () => {} }));
     expect(dialogHtml).toContain("Give this link to ana only; using it yourself is recorded");
     expect(dialogHtml).toContain('<img src="data:image/svg+xml;utf8,');
+    expect(dialogHtml).toContain(">Copy Hand-over reset link</button>");
+    expect(dialogHtml).toContain(">Copy Invite code</button>");
+
+    const inviteCopiedHtml = render(h(AccountsOnceDialog, {
+      values: onceValues,
+      initialCopyStates: { "Invite link": "copied", "Invite code": "failed" },
+      close: () => {},
+    }));
+    expect(inviteCopiedHtml).toContain('<p role="status">Invite link copied to clipboard.</p>');
+    expect(inviteCopiedHtml).toContain('<p role="alert">Could not copy Invite code automatically. The value is selected below for manual copy.</p>');
+    expect(inviteCopiedHtml).toContain('data-admin-control="once.manual.Invite code"');
 
     // Request validators reject unlisted values before transport.
     expect(() => stopKeyRequest(MEMBER, { selector: KEY_SEL, username: "root", name: "x", lastUse: null }, snap!.keys)).toThrow();
