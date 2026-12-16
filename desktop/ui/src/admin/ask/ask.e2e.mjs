@@ -243,12 +243,16 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     await page.evaluate(() => sessionStorage.setItem("sample-ask-model", "busy"));
     const busy = await ask(page, "Why is this node red?");
     await busy.getByText("The model is busy. Try again shortly, or open the Admin reference.").waitFor();
+    assert.equal(await busy.getAttribute("data-kind"), "busy");
     await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Jobs" }).click();
     await page.getByRole("heading", { name: /^Jobs on / }).waitFor();
     await page.evaluate(() => sessionStorage.setItem("sample-ask-model", "down"));
     await panel.getByRole("button", { name: "Close Ask Ragon" }).click();
     await opener.click();
     await id(page, "ask-down").getByText("The node's model is unavailable. You can still use Admin.").waitFor();
+    await page.clock.fastForward(61_000);
+    const down = await ask(page, "Why is this node red?");
+    assert.equal(await down.getAttribute("data-kind"), "down");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
