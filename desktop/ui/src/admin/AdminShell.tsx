@@ -128,8 +128,8 @@ export function AdminPage({
       : <p>{en.unavailable}</p>)
     : area === "mail" && actions.length ? <>
         {catalogueText.mailSections.map(section => {
-          const offered = actions.filter(action => action.id.startsWith(section.prefix));
-          return <section key={section.prefix}><h2>{section.heading}</h2>
+          const offered = actions.filter(action => action.id.split(".", 1)[0] === section.namespace);
+          return <section key={section.namespace}><h2>{section.heading}</h2>
             {offered.length ? <CatalogueForms actions={offered} {...{ node, session, transport, openJob }} />
               : <p>{section.empty}</p>}
           </section>;
