@@ -430,7 +430,7 @@ class AdminAudit:
                 when = self._time(line)
                 if when is None or not low <= when <= high:
                     continue
-                if who and who not in (line.get("user"), line.get("userId")):
+                if who and who not in (line.get("user"), line.get("userId"), line.get("key")):
                     continue
                 if needle and needle not in str(line.get("action", "")).lower():
                     continue
