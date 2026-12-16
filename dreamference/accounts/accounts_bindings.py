@@ -161,7 +161,9 @@ class AccountsBindings:
         with db:
             _, revoked_user = self._delete_binding(kind, identity)
             recipient = db.execute(
-                "SELECT * FROM users WHERE user_id = ? AND removed IS NULL", (user["user_id"],)
+                "SELECT * FROM users WHERE user_id = ? AND removed IS NULL"
+                " AND user_id NOT IN (SELECT user_id FROM provider_suspensions)",
+                (user["user_id"],),
             ).fetchone()
             if recipient is None:
                 raise AccountsError("The binding recipient is unavailable.")
@@ -281,6 +283,7 @@ class AccountsBindings:
                 " JOIN keys k ON k.key_hash = c.key_hash AND k.user_id = b.user_id"
                 " JOIN users u ON u.user_id = k.user_id"
                 " WHERE c.key_hash = ? AND k.revoked IS NULL AND u.removed IS NULL"
+                " AND u.user_id NOT IN (SELECT user_id FROM provider_suspensions)"
                 " AND u.user_id = ? AND u.role = ?"
                 " AND NOT EXISTS (SELECT 1 FROM admin_key_expiry a WHERE a.key_hash = k.key_hash)",
                 (self.store._hash(credential), user_id, role),

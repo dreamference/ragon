@@ -22,6 +22,12 @@ from dreamference.accounts.accounts_enterprise_link_admin import (
 )
 from dreamference.accounts.accounts_enterprise_link_admin import AccountsEnterpriseLinkAdmin
 from dreamference.accounts.accounts_enterprise_provider import ENDPOINTS, EnterpriseProvider
+from dreamference.accounts.accounts_enterprise_recheck_admin import (
+    COMMANDS as RECHECK_COMMANDS,
+)
+from dreamference.accounts.accounts_enterprise_recheck_admin import (
+    AccountsEnterpriseRecheckAdmin,
+)
 from dreamference.accounts.accounts_enterprise_store import (
     MODE_OFF,
     MODES,
@@ -73,6 +79,7 @@ class AccountsEnterpriseAdmin:
         mode = sub.add_parser("mode", help="Switch company sign-in off or to optional")
         mode.add_argument("mode", choices=MODES)
         AccountsEnterpriseLinkAdmin.add_parser(sub)
+        AccountsEnterpriseRecheckAdmin.add_parser(sub)
 
     @staticmethod
     def say(text: str) -> None:
@@ -95,7 +102,9 @@ class AccountsEnterpriseAdmin:
         state = AccountsEnterpriseStore(store or AccountsStore())
         try:
             name = command.replace("-", "_")
-            owner = AccountsEnterpriseLinkAdmin if name in LINK_COMMANDS else cls
+            owner: type = AccountsEnterpriseLinkAdmin if name in LINK_COMMANDS else cls
+            if name in RECHECK_COMMANDS:
+                owner = AccountsEnterpriseRecheckAdmin
             return getattr(owner, f"do_{name}")(args, state)
         except (EnterpriseError, AccountsError) as error:
             cls.say(f"❌ {error}")

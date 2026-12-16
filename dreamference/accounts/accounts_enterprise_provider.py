@@ -35,6 +35,8 @@ MAX_KEYS: Final[int] = 16
 MIN_RSA_BITS: Final[int] = 2048
 MAX_SUBJECT: Final[int] = 255
 HTTP_OK: Final[int] = 200
+HTTP_TOO_MANY: Final[int] = 429
+HTTP_SERVER_ERROR: Final[int] = 500
 FORM: Final[str] = "application/x-www-form-urlencoded"
 USERINFO_MARK: Final[str] = "@"
 KEY_TYPE: Final[str] = "RSA"
@@ -174,7 +176,9 @@ class EnterpriseProvider:
         if status != HTTP_OK:
             known = ("invalid_grant", "invalid_client", "unauthorized_client", "invalid_request")
             error = answer.get("error")
-            code = error if error in known else "token-refused"
+            # A 429 or a 5xx is the provider's trouble, whatever its body says.
+            trouble = status == HTTP_TOO_MANY or status >= HTTP_SERVER_ERROR
+            code = error if error in known and not trouble else "token-refused"
             raise EnterpriseError(code, f"The provider refused the token request ({code}).")
         return answer
 

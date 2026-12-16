@@ -144,6 +144,9 @@ CREATE TABLE IF NOT EXISTS usage (
     requests INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, user_id, client_kind)
 );
+CREATE TABLE IF NOT EXISTS provider_suspensions (
+    user_id TEXT PRIMARY KEY, since REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS forgejo_clients (
     client_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, secret_hash TEXT NOT NULL,
     redirect_uris TEXT NOT NULL, updated REAL NOT NULL
@@ -763,6 +766,7 @@ class AccountsStore:
             "SELECT u.*, k.key_name, a.expires AS admin_expiry FROM keys k"
             " JOIN users u USING (user_id) LEFT JOIN admin_key_expiry a USING (key_hash)"
             " WHERE k.key_hash = ? AND k.revoked IS NULL AND u.removed IS NULL"
+            " AND u.user_id NOT IN (SELECT user_id FROM provider_suspensions)"
             " AND (a.expires IS NULL OR (? AND a.expires > ? AND u.role = ? AND u.service = 0))",
             (self._hash(key), allow_admin, time.time(), ROLE_ADMIN),
         ).fetchone()
