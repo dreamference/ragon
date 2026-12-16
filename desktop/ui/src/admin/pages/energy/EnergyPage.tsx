@@ -12,13 +12,16 @@ import {
   type SortDirection,
   type SortState,
 } from "../../TableToolbar";
+import { formatAdminNumber, formatDateTime } from "../../../i18n";
 import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
 import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type EnergyView, type Period, type QuietHours } from "./energy";
 
 const label = (period: Period): string => ({ "24h": t.day, "7d": t.week, "30d": t.month })[period];
-const utc = (seconds: number) => new Date(seconds * 1000).toISOString();
-const sensor = (value: number | null) => value === null ? t.unavailable : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+// Shown in Admin's language, still in UTC (the long time style names the zone); the CSV/export formats are elsewhere.
+const utc = (seconds: number) => formatDateTime(seconds * 1000, { timeStyle: "long" });
+const utcDay = (seconds: number) => formatDateTime(seconds * 1000, { timeStyle: undefined });
+const sensor = (value: number | null) => value === null ? t.unavailable : formatAdminNumber(value, { maximumFractionDigits: 2 });
 const empty = { from: "", to: "" };
 
 export type EnergyReadingSortColumn = "time" | "watts" | "temperature";
@@ -112,7 +115,7 @@ function EnergyDailySection({
   const filtered = needle === ""
     ? perDay
     : perDay.filter(entry =>
-      utc(entry.day).slice(0, 10).toLowerCase().includes(needle)
+      utcDay(entry.day).toLowerCase().includes(needle)
       || sensor(entry.wh).toLowerCase().includes(needle),
     );
 
@@ -120,7 +123,7 @@ function EnergyDailySection({
     EnergyDailySortColumn,
     (a: EnergyReadings["perDay"][number], b: EnergyReadings["perDay"][number], dir: SortDirection) => number
   > = {
-    day: (a, b, dir) => compareText(utc(a.day).slice(0, 10), utc(b.day).slice(0, 10), dir),
+    day: (a, b, dir) => compareText(utcDay(a.day), utcDay(b.day), dir),
     wh: (a, b, dir) => compareNullableNumber(a.wh, b.wh, dir),
   };
 
@@ -159,7 +162,7 @@ function EnergyDailySection({
           controlPrefix="energy-daily" />
       </tr></thead>
       <tbody>{pageRows.map(r => <tr key={r.day}>
-        <th scope="row">{utc(r.day).slice(0, 10)}</th><td>{sensor(r.wh)}</td>
+        <th scope="row">{utcDay(r.day)}</th><td>{sensor(r.wh)}</td>
       </tr>)}</tbody>
     </table>}
   </>;

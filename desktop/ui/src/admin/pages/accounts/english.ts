@@ -208,4 +208,8 @@ export const accountsText = localized({
   feedbackInvalid: "Invalid feedback page.",
   failed: "The action could not be completed.",
   refreshFailed: "The change succeeded, but refreshing the accounts list failed.",
+  // The same English as the Keys page's labels, so they share its translated rows.
+  expiresLabel: "expires",
+  lastUseLabel: "last use",
+  labelValue: (label: string, value: string) => msg("{label} {value}", { label, value }),
 });
