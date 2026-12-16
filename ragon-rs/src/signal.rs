@@ -84,7 +84,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_command_passes_through_with_its_exit_code() {
-        let cmd = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/cmd.exe");
+        // Backslashes only: cmd.exe parses its own command line and takes a '/' in its program
+        // path for a switch ("Error occurred while processing: .exe /C exit.", exit 1).
+        let cmd = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
         assert_eq!(pass_through(&cmd, &["/C".to_string(), "exit 7".to_string()]), 7);
         assert_eq!(pass_through(std::path::Path::new("C:/no/such/ragon-signal.exe"), &[]), 1);
     }
