@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { CheckStatus } from "../../CheckStatus";
 import { checkText } from "../../english";
+import { isolated } from "../../../i18n";
 import { ActionForm, Confirmation, Once } from "../../ActionForm";
 import { askAnchor, askRow } from "../../ask/anchors";
 import type { Area } from "../../english";
@@ -86,7 +87,7 @@ function nodeFieldStrings(card: NodeCardData) {
     memory: offline && card.memory.totalGb === 0 ? t.unavailableValue : t.memoryValue(card.memory.usedGb, card.memory.totalGb),
     gpu: offline && card.gpu.name === null ? t.unavailableValue : t.gpuValue(card.gpu.name, card.gpu.inUse),
     temperature: offline && card.temperatureC === null ? t.unavailableValue : t.temperatureValue(card.temperatureC),
-    version: offline && card.version === "—" ? t.unavailableValue : card.version,
+    version: offline && card.version === "—" ? t.unavailableValue : isolated(card.version),
     backup: offline && card.lastBackup.state === "none" && card.lastBackup.when === null
       ? t.unavailableValue
       : t.backupValue(card.lastBackup.state, card.lastBackup.when),
@@ -245,7 +246,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
     { area: "accounts", title: t.tileNames.accounts, detail: session.user ? t.tileSignedIn(session.user) : t.tileLocalAdmin },
     { area: "remote", title: t.tileNames.remote, detail: t.tileEndpoints(state.cards.length) },
     { area: "messengers", title: t.tileNames.messengers, detail: activeBridges.length ? activeBridges.join(", ") : t.bridgesOff },
-    { area: "updates", title: t.tileNames.updates, detail: versions.length ? versions.join(", ") : "—" },
+    { area: "updates", title: t.tileNames.updates, detail: versions.length ? isolated(versions.join(", ")) : "—" },
     { area: "host", title: t.tileNames.host, detail: healthKnown ? t.tileWarnings(state.problems.length) : "—" },
     { area: "audit", title: t.tileNames.audit, detail: t.tileAudit },
   ];

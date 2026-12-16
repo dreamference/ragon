@@ -146,7 +146,17 @@ export function translate(text: string, locale: AdminLocale = current): string {
  */
 export function msg(englishMessage: string, values: MessageValues = {}, locale: AdminLocale = current): string {
   const message = translate(englishMessage, locale);
-  return formatMessage(message, values, locale, adminLocaleAttributes(locale).dir === "rtl", englishMessage);
+  const rtl = adminLocaleAttributes(locale).dir === "rtl";
+  const text = formatMessage(message, values, locale, rtl, englishMessage);
+  // A message without right-to-left letters (a value and its unit, "{used} / {total} GB") reads left to right.
+  return rtl && !RTL_LETTER.test(message) ? `\u2066${text}\u2069` : text;
+}
+
+const RTL_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+
+/** A raw identifier (a version, a model or a path) shown on its own: isolated in right-to-left languages. */
+export function isolated(text: string, locale: AdminLocale = current): string {
+  return adminLocaleAttributes(locale).dir === "rtl" && text ? `\u2068${text}\u2069` : text;
 }
 
 /** A date and time in the current language; UTC unless a zone is given. */
