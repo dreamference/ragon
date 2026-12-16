@@ -22,9 +22,19 @@ import {
   stopTargetRequest,
   userLimitsRequest,
   type AccountsSnapshot,
+  type OpenInviteEntry,
   type RegularKeyEntry,
 } from "./accounts";
 import { accountsText as text } from "./english";
+
+// The text of an open invite's row and of a key's row, in the Admin language with dates still in UTC.
+export function InviteSummary({ inv }: { inv: OpenInviteEntry }) {
+  return <>{inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · {text.labelValue(text.expiresLabel, formatEpochUtc(inv.expires))}</>;
+}
+
+export function KeySummary({ entry }: { entry: RegularKeyEntry }) {
+  return <><strong>{entry.username}</strong> · <span>{entry.name}</span> · {text.labelValue(text.lastUseLabel, formatEpochUtc(entry.lastUse, text.never))}</>;
+}
 
 type Pending = { request: Request; action: Action; handOverUser?: string };
 
@@ -268,7 +278,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
       <h3 {...askAnchor("accounts", "node.user.invites")}>{text.openInvites}</h3>
       {snapshot.invites.length === 0 ? <p>{text.noInvites}</p> : <ul>
         {snapshot.invites.map(inv => <li key={inv.id}>
-          {inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · {text.labelValue(text.expiresLabel, formatEpochUtc(inv.expires))}
+          <InviteSummary inv={inv} />
           {find("node.user.invite-revoke") && <button className="danger-button" type="button" disabled={busy}
             {...askRow("accounts", "node.user.invite-revoke", inv.id)}
             onClick={() => dispatch(find("node.user.invite-revoke"), inviteRevokeRequest(node.id, inv.id, openInviteIds))}>
@@ -413,7 +423,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
         : snapshot.keys.length === 0 ? <p>{text.noKeys}</p>
         : <ul>
           {snapshot.keys.map(entry => <li key={entry.selector}>
-            <strong>{entry.username}</strong> · <span>{entry.name}</span> · {text.labelValue(text.lastUseLabel, formatEpochUtc(entry.lastUse, text.never))}
+            <KeySummary entry={entry} />
             {find("node.user.stop") && <button className="danger-button" type="button" disabled={busy}
               aria-label={`${text.revokeKey} ${entry.name} (${entry.username})`}
               onClick={() => revokeKey(entry)}>
