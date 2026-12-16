@@ -214,10 +214,8 @@ class AccountsOauth:
             step_up=self.step_up,
         )
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
-        self.routes[METHODS_PATH] = (
-            (GET, DELETE),
-            self.enterprise_route(self.enterprise.methods_route),
-        )
+        self.routes[METHODS_PATH] = ((GET, DELETE), self.sign_in_methods)
+        self.device.cancelled = self.enterprise.links.cancelled
         for path, step in (
             (START_PATH, self.enterprise.start_route),
             (CALLBACK_PATH, self.enterprise.callback_route),
@@ -233,6 +231,17 @@ class AccountsOauth:
             return status, {}, document
 
         return answer
+
+    def sign_in_methods(self, headers: dict[str, str], body: bytes) -> Answer:
+        """`/ragon/v1/users/me/sign-in-methods`, with this surface's error shape."""
+        status, document = self.enterprise.methods_route(
+            headers, self.parse_body(headers, body) or {}
+        )
+        if status == HTTPStatus.OK:
+            return status, {}, document
+        if status == HTTPStatus.UNAUTHORIZED:
+            return self.unauthorized()
+        return self.api_error(status, document["code"], document["message"])
 
     # ----- shapes -------------------------------------------------------------------------
 

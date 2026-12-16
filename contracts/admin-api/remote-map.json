@@ -206,6 +206,7 @@
    ],
    "node.undrain": "no-cli",
    "node.sso.approve": "local",
+   "node.sso.approve-link": "local",
    "node.sso.ca": "local",
    "node.sso.clear-deny": "local",
    "node.sso.denied": "local",

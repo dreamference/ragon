@@ -18,7 +18,13 @@ from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseSt
 from dreamference.accounts.accounts_step_up import LOCKED, NO_PASSWORD, OK, AccountsStepUp
 from dreamference.accounts.accounts_store import ROLE_ADMIN
 
-COMMANDS: Final[tuple[str, ...]] = ("links", "temp_password", "denied", "clear_deny")
+COMMANDS: Final[tuple[str, ...]] = (
+    "links",
+    "temp_password",
+    "denied",
+    "clear_deny",
+    "approve_link",
+)
 STAMP: Final[str] = "%Y-%m-%d %H:%M"
 
 
@@ -40,7 +46,11 @@ class AccountsEnterpriseLinkAdmin:
             "clear-deny", help="Allow a removed account's company identity again"
         )
         clear.add_argument("name", help="The removed account's name or user ID")
-        for command in (temp, clear):
+        approve = sub.add_parser(
+            "approve-link", help="Approve a link made before the client registration changed"
+        )
+        approve.add_argument("name")
+        for command in (temp, clear, approve):
             command.add_argument("--admin", required=True, help="Your admin account: second step")
 
     @staticmethod
@@ -111,6 +121,16 @@ class AccountsEnterpriseLinkAdmin:
         return 0
 
     @classmethod
+    def do_approve_link(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
+        """`sso approve-link <name> --admin <you>`."""
+        links = AccountsEnterpriseLinks(state)
+        admin = cls.second_step(state, args.admin)
+        links.approve_review(state.accounts.user_by_name(args.name)["user_id"])
+        state.accounts.audit("oidc-link-approve", args.name, f"admin:{admin}", "ok")
+        cls.say(f"✅ {args.name}'s company sign-in is approved for the current settings.")
+        return 0
+
+    @classmethod
     def do_denied(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
         """`sso denied`."""
         del args
@@ -130,5 +150,8 @@ class AccountsEnterpriseLinkAdmin:
         if not links.clear_deny(args.name):
             raise EnterpriseError("no-record", f"No deny record names {args.name}.")
         state.accounts.audit("oidc-deny-clear", args.name, f"admin:{admin}", "ok")
-        cls.say(f"✅ {args.name}'s company identity may sign in again.")
+        cls.say(
+            f"✅ Cleared. A removed account's identity may sign in again; a restored one is"
+            f" linked back to {args.name} under Account, Sign-in methods."
+        )
         return 0

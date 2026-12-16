@@ -22,3 +22,4 @@ class DeviceEntry:
     machine: str = field(default="")
     # Wrong attempts against this pending request (spec §6.1).
     wrong: int = 0
+    approved_at: float = 0.0

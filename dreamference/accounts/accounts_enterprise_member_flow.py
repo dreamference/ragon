@@ -77,6 +77,18 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         """A journal line with a reason code."""
         self.state.accounts.audit(event, username, "web", result)
 
+    def finish_test(
+        self,
+        config: dict[str, Any],
+        secret: str,
+        claims: dict[str, Any],
+        refresh: str,
+        deadline: float,
+    ) -> dict[str, Any]:
+        """A test activates nothing while deny records were made with a lost key."""
+        self.links.check_key()
+        return super().finish_test(config, secret, claims, refresh, deadline)
+
     # ----- start of a linking ----------------------------------------------------------------
 
     def signed_in_person(self, headers: dict[str, str], password: str) -> tuple[dict, int]:
@@ -247,10 +259,16 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         }
 
     def methods_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
-        """`GET` shows the methods; `DELETE {password}` unlinks."""
+        """`GET` shows the methods; `DELETE {password}` unlinks.
+
+        Returns:
+            tuple[int, dict]: 200 with the document, else the status with `code` and `message`.
+        """
         found = self.caller(headers)
-        if found is None or found[1] is None or found[0]["service"]:
-            return 401, {"error": "unauthorized", "error_description": "Sign in first."}
+        if found is None:
+            return 401, {"code": "unauthorized", "message": "Sign in first."}
+        if found[1] is None or found[0]["service"]:
+            return 403, {"code": "forbidden", "message": "A signed-in person's session is needed."}
         if headers.get(":method") == READ:
             return 200, self.methods(found[0])
         try:
@@ -259,6 +277,6 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         except (EnterpriseError, AccountsError) as error:
             code = error.code if isinstance(error, EnterpriseError) else "unlink-refused"
             self.event("oidc-unlink", found[0]["username"], code)
-            return 403, {"error": code, "error_description": str(error)}
+            return 429 if code == LOCKED else 403, {"code": code, "message": str(error)}
         self.event("oidc-unlink", user["username"])
         return 200, {"unlinked": True, "sessions_ended": ended}
