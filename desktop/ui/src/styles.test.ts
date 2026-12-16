@@ -7,13 +7,17 @@
 
 import { describe, expect, it } from "vitest";
 
-import css from "./styles.css?raw";
+import design from "../../../ragon-rs/web/static/design.css?raw";
+import fonts from "./fonts.css?raw";
+import entry from "./main.tsx?raw";
+import workspace from "./styles.css?raw";
 import interLicence from "./fonts/OFL-Inter.txt?raw";
 import monoLicence from "./fonts/OFL-JetBrainsMono.txt?raw";
 import readableLicence from "./fonts/OFL-AtkinsonHyperlegible.txt?raw";
 import { READABLE_FONT, cleanAppearance } from "./prefs";
 import iconsLicence from "./icons.LICENSE.txt?raw";
 
+const css = design + fonts + workspace;
 const bundledFonts = Object.keys(import.meta.glob("./fonts/*.woff2"));
 
 /** The declarations of the first rule whose selector is exactly `selector`. */
@@ -39,6 +43,11 @@ const SPEC_TOKENS = [
 const rules = css.replace(/\r\n/g, "\n").replace(/\/\*[\s\S]*?\*\//g, "");
 
 describe("the look", () => {
+  it("loads the same design sheet as the public Admin pages", () => {
+    expect(entry).toContain('import "../../../ragon-rs/web/static/design.css";');
+    expect(workspace).not.toMatch(/^\s*--canvas:/m);
+  });
+
   it("keeps every token of §3.6 on :root, with the specified radii and durations", () => {
     const root = block(":root");
     for (const token of SPEC_TOKENS) expect(root.has(token), token).toBe(true);

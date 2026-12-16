@@ -214,7 +214,7 @@ describe("A56 energy area wiring", () => {
       const html = render(h(AdminLayout, {
         session: admin, transport, modes: null, phone: false, initialArea: "energy", initialNode: node.id,
       }));
-      expect(html).toContain('aria-current="page">Energy</button>');
+      expect(html.match(/<button[^>]*aria-current="page"[^>]*>(.*?)<\/button>/)?.[1]).toMatch(/<\/svg>Energy$/);
       expect(html).toContain(`<h1>Energy on ${node.name}</h1>`);
       expect(html).toContain("Background quiet hours");
       expect(html).toContain("Quiet hours (UTC)");

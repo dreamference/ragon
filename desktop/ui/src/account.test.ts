@@ -16,7 +16,9 @@ import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pr
 import gateSource from "./AccountGate.tsx?raw";
 import accountSource from "./account.ts?raw";
 import tableText from "../../../ragon-rs/tests/fixtures/account-text.json?raw";
-import css from "./styles.css?raw";
+import design from "../../../ragon-rs/web/static/design.css?raw";
+import fonts from "./fonts.css?raw";
+import workspace from "./styles.css?raw";
 
 const TABLES = JSON.parse(tableText) as Record<string, Record<string, string>>;
 const LANGS = ["en", "pt", "es", "de", "fr"];
@@ -232,7 +234,7 @@ describe("the faces as drawn", () => {
       readdirSync(dir: string): string[];
     };
     fs.mkdirSync(dir, { recursive: true });
-    const page = (body: string) => `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root">${body}</div></body></html>`;
+    const page = (body: string) => `<!doctype html><html><head><meta charset="utf-8"><style>${design}${fonts}${workspace}</style></head><body><div id="root">${body}</div></body></html>`;
     const header = (inner: string) => `<header class="topbar" style="display:flex;gap:8px;padding:10px 14px;justify-content:flex-end">${inner}</header>`;
     const faces: Record<string, string> = {
       "1-create-first": gate(state({ setup: true })),
