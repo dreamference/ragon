@@ -427,7 +427,7 @@ def test_t27_every_catalogue_action_gets_an_answer_never_a_hole(monkeypatch):
 def test_planned_and_unwired_actions_are_greyed(monkeypatch):
     out = run(monkeypatch, "node.drain", {"name": "n1"}, platform="linux", airgapped=False)
     assert out["greyed"] is True and "SINGLE_ENDPOINT" in out["reason"]
-    out = run(monkeypatch, "alerts.list", {}, platform="linux", airgapped=False)
+    out = run(monkeypatch, "admin.key.list", {}, platform="linux", airgapped=False)
     assert out["greyed"] is True
 
 
