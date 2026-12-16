@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "voice",
+  "label": "Speech-to-text",
+  "program": "voice/ragon-voice.exe",
+  "args": ["--port", "{port:http}", "--model", "{models}/ggml-small.bin", "--device", "{gpu_device}"],
+  "ports": [{"name": "http", "port": 8100, "bind": "loopback"}],
+  "health": {"kind": "http", "port": "http", "path": "/health"},
+  "start_timeout_s": 120,
+  "stop_grace_s": 5,
+  "network": "local",
+  "gpu": {"vram_reserve_mb": 1280}
+}
