@@ -1177,3 +1177,22 @@ def test_registered_secondary_requires_actual_overlay_peer(oauth, store, admin_t
     raw = json.dumps(data).encode()
     assert oauth.handle("POST", route, {**headers, "x-ragon-site-peer": "different"}, raw)[0] == 403
     assert oauth.handle("POST", route, {**headers, "x-ragon-site-peer": "peer"}, raw)[0] == 200
+
+
+def test_users_list_is_admin_only_and_personal_usage_answers(oauth, users, store):
+    alice = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    bob = sign_in(oauth, "t-bob", BOB_PW)["access_token"]
+    service_key = post_json(oauth, "/ragon/v1/nodes", {"node_id": NODE})[2]["key"]
+
+    assert call(oauth, "GET", "/ragon/v1/users")[0] == 401
+    assert call(oauth, "GET", "/ragon/v1/users", bob)[0] == 403
+    assert call(oauth, "GET", "/ragon/v1/users", service_key)[0] == 403
+
+    status, _, body = call(oauth, "GET", "/ragon/v1/users", alice)
+    assert status == 200
+    names = [u["username"] for u in body["users"]]
+    assert "t-alice" in names and "t-bob" in names
+    assert all("password_hash" not in u and "tokens" not in u for u in body["users"])
+
+    status, _, own_usage = call(oauth, "GET", "/ragon/v1/users/me/usage", bob)
+    assert status == 200 and "usage" in own_usage
