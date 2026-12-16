@@ -283,41 +283,59 @@ class Linked(EnterpriseIdentity):
         self.refresh.append(token)
 
 
-def test_the_assigned_user_passes_and_signs_in_and_the_unassigned_one_is_refused(
-    keycloak, tmp_path
-):
-    client_secret = secrets.token_urlsafe(32)
-    passwords = {name: secrets.token_urlsafe(18) for name in ("assigned", "unassigned")}
-    keycloak.set_up(client_secret, passwords)
-    audit: list[str] = []
-    store = AccountsStore(tmp_path / "accounts.db", "primary", audit_sink=audit.append)
-    signer = AccountsJwt(tmp_path / "signing-key.pem", "https://primary.local:8000")
-    oauth = AccountsOauth(store, signer)
-    flow, state = oauth.enterprise, oauth.enterprise.state
-    state.edit(issuer=keycloak.issuer, client_id=CLIENT, secret=client_secret, ca=keycloak.ca_pem)
-    state.edit(endpoints=flow.provider.discover(keycloak.issuer, keycloak.ca_pem), approved=True)
+class Configured:
+    """A primary whose staged settings name the run's Keycloak, and the two browser users."""
 
-    def post(step, **fields):
-        status, _, answer = oauth.handle(
+    def __init__(self, keycloak: Keycloak, tmp_path) -> None:
+        self.keycloak = keycloak
+        self.client_secret = secrets.token_urlsafe(32)
+        self.passwords = {name: secrets.token_urlsafe(18) for name in ("assigned", "unassigned")}
+        keycloak.set_up(self.client_secret, self.passwords)
+        self.audit: list[str] = []
+        self.store = AccountsStore(
+            tmp_path / "accounts.db", "primary", audit_sink=self.audit.append
+        )
+        self.signer = AccountsJwt(tmp_path / "signing-key.pem", "https://primary.local:8000")
+        self.oauth = AccountsOauth(self.store, self.signer)
+        self.flow, self.state = self.oauth.enterprise, self.oauth.enterprise.state
+        self.state.edit(
+            issuer=keycloak.issuer, client_id=CLIENT, secret=self.client_secret, ca=keycloak.ca_pem
+        )
+        endpoints = self.flow.provider.discover(keycloak.issuer, keycloak.ca_pem)
+        self.state.edit(endpoints=endpoints, approved=True)
+
+    def post(self, step, headers=None, **fields):
+        status, _, answer = self.oauth.handle(
             "POST",
             f"/internal/enterprise/{step}",
-            {"content-type": "application/json"},
+            {"content-type": "application/json", **(headers or {})},
             json.dumps(fields).encode(),
         )
         return status, answer
 
-    def round_trip(purpose, username):
+    def browser(self, started, username):
+        """The callback's answer after `username` signs in at Keycloak, or None when refused."""
+        back = self.keycloak.browser_signs_in(
+            started["authorization_url"], username, self.passwords[username]
+        )
+        return None if back is None else self.post("callback", handle=started["handle"], **back)[1]
+
+    def round_trip(self, purpose, username):
         fields = {"purpose": purpose}
         if purpose == "test":
-            fields["ticket"] = state.make_ticket(state.staged_or_active()["revision"])
-        status, started = post("start", **fields)
+            fields["ticket"] = self.state.make_ticket(self.state.staged_or_active()["revision"])
+        status, started = self.post("start", **fields)
         assert status == 200, started
-        back = keycloak.browser_signs_in(
-            started["authorization_url"], username, passwords[username]
-        )
-        if back is None:
-            return None, started
-        return post("callback", handle=started["handle"], **back)[1], started
+        return self.browser(started, username), started
+
+
+def test_the_assigned_user_passes_and_signs_in_and_the_unassigned_one_is_refused(
+    keycloak, tmp_path
+):
+    node = Configured(keycloak, tmp_path)
+    store, flow, state, signer = node.store, node.flow, node.state, node.signer
+    client_secret, audit = node.client_secret, node.audit
+    post, round_trip = node.post, node.round_trip
 
     refused, _ = round_trip("test", "unassigned")
     assert refused is None
@@ -353,3 +371,38 @@ def test_the_assigned_user_passes_and_signs_in_and_the_unassigned_one_is_refused
     )
     assert renewed["access_token"]
     assert not any(client_secret in line for line in audit)
+
+
+def test_a_first_sign_in_and_a_linking_with_a_fresh_keycloak_login(keycloak, tmp_path):
+    node = Configured(keycloak, tmp_path)
+    store = node.store
+    store.create_user("root", secrets.token_urlsafe(18))
+    keycloak.assign("unassigned")
+    assert node.round_trip("test", "assigned")[0]["ok"]
+    node.state.set_state("mode", "optional")
+
+    first, started = node.round_trip("signin", "unassigned")
+    assert first["reason"] == "first-sign-in", first
+    status, tokens = node.post("first", handle=started["handle"], username="dana")
+    assert status == 200, tokens
+    assert store.user_by_name("dana")["role"] == "user"
+    assert store.password_state("dana", "") == "none"
+
+    local = secrets.token_urlsafe(18)
+    bob = store.create_user("bob", local)
+    grant = {"grant_type": "password", "username": "bob", "password": local, "client_id": "ragon"}
+    status, _, session = node.oauth.token(
+        {"content-type": "application/json"}, json.dumps(grant).encode()
+    )
+    assert status == 200, session
+    bearer = {"authorization": "Bearer " + session["access_token"]}
+    status, started = node.post("start", headers=bearer, purpose="link", password=local)
+    assert status == 200, started
+    # The real provider answers `max_age=0` with an `auth_time` that passes the check.
+    linked = node.browser(started, "assigned")
+    assert linked["ok"], linked
+
+    again, started = node.round_trip("signin", "assigned")
+    assert again["ok"], again
+    tokens = node.post("handoff", handle=started["handle"])[1]
+    assert node.signer.verify(tokens["access_token"])["sub"] == bob["user_id"]
