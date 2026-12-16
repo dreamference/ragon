@@ -767,7 +767,10 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
     assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
     assert_eq!(json_of(&body)["stepUp"], "required");
     assert_eq!(json_of(&body)["confirm"], "nodeName");
-    assert_eq!(send(&env, &danger(2, Some("wrong"))).await.0, StatusCode::FORBIDDEN);
+    let (status, body) = send(&env, &danger(2, Some("wrong"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // The UI keys its "nothing was changed" notice on this stable reason, never on the status alone.
+    assert_eq!(json_of(&body)["refused"], "node_name");
     assert_eq!(runs(&env), 0);
     assert_eq!(send(&env, &danger(3, Some("studio"))).await.0, StatusCode::OK);
     assert_eq!(runs(&env), 1);
@@ -1191,7 +1194,9 @@ async fn a_step_up_token_runs_exactly_the_request_it_was_minted_for_and_once() {
     // The right request runs, and the same token again does not.
     assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 1, &token)).await.0, StatusCode::OK);
     assert_eq!(last_audit(&env)["stepUp"], true);
-    assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 2, &token)).await.0, StatusCode::FORBIDDEN);
+    let (status, body) = send(&env, &run_with("node.disable", N1, inputs.clone(), 2, &token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json_of(&body)["refused"], "step_up");
     assert_eq!(runs(&env), 1);
 }
 
@@ -1214,10 +1219,11 @@ async fn the_step_up_route_says_why_a_password_was_not_accepted_and_mints_nothin
     let env = env("t7-password", true, &[]).await;
     real_step_up(&env);
     let inputs = json!({});
-    for (typed, status) in [("wrong", StatusCode::FORBIDDEN), ("nopass", StatusCode::FORBIDDEN), ("locked", StatusCode::TOO_MANY_REQUESTS), ("", StatusCode::FORBIDDEN)] {
+    for (typed, status, refused) in [("wrong", StatusCode::FORBIDDEN, json!("password")), ("nopass", StatusCode::FORBIDDEN, Value::Null), ("locked", StatusCode::TOO_MANY_REQUESTS, json!("step_up_locked")), ("", StatusCode::FORBIDDEN, json!("password"))] {
         let (got, body) = send(&env, &Spec::post("stepUp", step_body("node.disable", N1, &inputs, typed))).await;
         assert_eq!(got, status, "{typed}");
         assert!(json_of(&body)["token"].is_null());
+        assert_eq!(json_of(&body)["refused"], refused, "{typed}");
     }
     let (_, body) = send(&env, &Spec::post("stepUp", step_body("node.disable", N1, &inputs, "nopass"))).await;
     assert_eq!(json_of(&body)["needsPassword"], true);
