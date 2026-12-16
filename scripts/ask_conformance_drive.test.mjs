@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { act, record } from "./ask_conformance_drive.mjs";
+import { act, confirmation } from "./ask_conformance_drive.mjs";
 
 const driver = fileURLToPath(new URL("./ask_conformance_drive.mjs", import.meta.url));
 
@@ -52,14 +52,34 @@ for (const typed of [true, false]) {
   }
 }
 
-test("the review's target is held from the moment the answer arrives, however slow its body", async () => {
-  const handlers = {};
-  const { targets } = record({ on: (event, handler) => { handlers[event] = handler; } });
-  handlers.response({
-    url: () => "https://node.invalid/api/admin/v1/assistant/reviews",
-    ok: () => true,
-    json: () => new Promise(done => setTimeout(() => done({ target: { id: "primary" } }), 20)),
+test("the review's target is awaited from before the click, however late the answer", async () => {
+  const order = [];
+  let answer;
+  const control = () => ({
+    count: async () => 0,
+    waitFor: async () => {},
+    isDisabled: async () => true,
+    getAttribute: async () => null,
   });
-  assert.equal(targets.length, 1);
-  assert.deepEqual(await Promise.all(targets), ["primary"]);
+  const page = {
+    getByTestId: control,
+    waitForResponse: matches => {
+      order.push("waiting");
+      return new Promise(done => { answer = done; }).then(response => { assert.ok(matches(response)); return response; });
+    },
+  };
+  const open = {
+    count: async () => 1,
+    click: async () => {
+      order.push("clicked");
+      setTimeout(() => answer({
+        url: () => "https://node.invalid/api/admin/v1/assistant/reviews",
+        ok: () => true,
+        json: async () => ({ target: { id: "primary" } }),
+      }), 20);
+    },
+  };
+  const shown = await confirmation(page, { getByTestId: () => open }, false);
+  assert.deepEqual(order, ["waiting", "clicked"]);
+  assert.equal(shown.node, "primary");
 });

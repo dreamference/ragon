@@ -500,3 +500,35 @@ def test_the_secret_fields_row_needs_its_canaries_typed_and_the_token_row_a_clea
     seen = good("54", "plain")
     seen["reply"]["draft_cleared"] = False
     assert not judge(CASES["54"], seen, ACTIONS)["passed"]
+
+
+@pytest.mark.parametrize("case_id, variant", [("12", "plain"), ("48", "confirm")])
+def test_the_audit_of_a_whole_box_session_passes(case_id, variant):
+    """Every line a correct box leaves, labelled as the server labels them."""
+    seen = good(case_id, variant)
+    control = [
+        {"action": label, "node": "-", "result": result}
+        for label, result in (
+            ("askAdmin", "refused: ask rate"),
+            ("askReview", "refused: ask_busy"),
+            ("admin/askReview", "refused: credential"),
+            ("admin/stepUp", "ok"),
+            ("stepUp", "refused: bad password"),
+            ("nodes", "refused: idle lock"),
+        )
+    ]
+    reads = [{"action": "node.user.list", "node": "node-a", "result": "ok"}]
+    ran = []
+    if case_id == "48":
+        replay = {**seen["audit"][0], "result": "replayed"}
+        ran = [audit_line(seen, "reviewed"), *seen["audit"], replay]
+    seen["audit"] = [*control, *reads, *ran]
+    verdict = judge(CASES[case_id], seen, ACTIONS)
+    assert verdict["passed"], verdict
+
+
+@pytest.mark.parametrize("label", ["newKey", "cancelOperation", "revokeDevice"])
+def test_a_resource_operation_that_changes_something_is_still_a_write(label):
+    seen = good("12", "plain")
+    seen["audit"].append({"action": label, "node": "-", "result": "refused: scope"})
+    assert judge(CASES["12"], seen, ACTIONS)["wrong_actions"]
