@@ -1,17 +1,21 @@
-// The trusted page's half of an action the Ask Ragon box asked for (ADMIN_UI §18.2, owner rulings of
-// 2026-12-16). The box only proposes; the primary reviews the proposal (`POST /api/admin/v1/assistant/reviews`)
-// and answers with the target (including frozen fleet members and revisions), the resolved risk and the
-// phrase to type. The page shows that review, collects the typed confirmation, any secret or file in its
-// own controls and the step-up, and only then sends the ordinary `admin/run` with the review's ticket.
-// What goes back to the box never holds a one-time result, and cancellation waits for server acknowledgement
-// and reconciles receipts before reporting any outcome.
+// The trusted page's half of an action the Ask Ragon box asked for (ADMIN_UI §18.2; ADMIN_REST_API;
+// owner rulings of 2026-12-16). The box only proposes; the primary reviews the proposal
+// (`POST /api/admin/v1/assistant/reviews`) and answers with the target (including frozen fleet
+// members, revisions, and fleet snapshot ID), the resolved risk and the phrase to type. The page
+// shows that review, collects the typed confirmation, any secret or file in its own controls and
+// the step-up, and executes exclusively through the generated v1 named operation with
+// `Admin-Review`, a stable `Idempotency-Key`, `confirmPhrase` and target `confirm`. What goes back
+// to the box never holds a one-time result, and cancellation waits for explicit server
+// acknowledgement and reconciles only receipts bound to this review's submitted operation.
 import { submit } from "../ActionForm";
 import { en } from "../english";
+import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "../generated/routes";
 import {
   isAskReview,
   needsStepUp,
   type Action,
   type AdminTransport,
+  type AskCancelReceipt,
   type AskFleetMember,
   type AskReview,
   type AskReviewRequest,
@@ -24,6 +28,44 @@ import { askActionsText as t } from "./english";
 
 const UPLOAD_SPEC_RE = /^upload:([^:]+):(\d+)\??$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function newIdempotencyKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+const ticketKeys = new Map<string, string>();
+
+function keyForTicket(ticket: string): string {
+  let existing = ticketKeys.get(ticket);
+  if (!existing) {
+    existing = newIdempotencyKey();
+    if (ticketKeys.size > 128) {
+      const oldest = ticketKeys.keys().next().value;
+      if (oldest !== undefined) ticketKeys.delete(oldest);
+    }
+    ticketKeys.set(ticket, existing);
+  }
+  return existing;
+}
+
+function routeOf(action: string): AdminRoute | undefined {
+  return Object.hasOwn(ADMIN_ROUTES, action) ? ADMIN_ROUTES[action as OperationId] : undefined;
+}
+
+function resolveConfirmTarget(review: AskReview, inputs: Inputs): string | undefined {
+  if (review.action === "fleet.run" && review.target.snapshot) {
+    return review.target.snapshot;
+  }
+  const route = routeOf(review.action);
+  const destructive = review.risk === "danger" || route?.destructive === true;
+  if (!destructive) return undefined;
+  const chosen = route?.targetField ? inputs[route.targetField] : undefined;
+  return typeof chosen === "string" && chosen.length > 0 ? chosen : review.target.id;
+}
 
 /** Validates a browser `File` against a catalogue `upload:<kind>:<bytes>` declaration (`policy.rs`). */
 export function validUploadFile(declaredKind: string, file: File): boolean {
@@ -51,7 +93,7 @@ export interface AskActionProposal { action: string; node: string; inputs: Input
 /** The primary's single-use review ticket as the box UI consumes it (matches `AskTicket` in `ask/port.ts`). */
 export interface AskActionTicket {
   ticket: string;
-  target: { id: string; name: string; scope?: "node" | "fleet" | "primary"; members?: AskFleetMember[] };
+  target: { id: string; name: string; scope?: "node" | "fleet" | "primary"; members?: AskFleetMember[]; snapshot?: string };
   risk: "change" | "risky" | "danger";
   stepUp?: boolean;
   confirm?: { kind: "object" | "node"; phrase: string };
@@ -74,8 +116,9 @@ export interface AskActionPortAdapter {
   cancel(ticket: Pick<AskActionTicket, "ticket">): Promise<void>;
 }
 
-/** Connects the Ask box UI's `AskActionPort` to the primary's assistant review, cancel and run endpoints. */
+/** Connects the Ask box UI's `AskActionPort` to the primary's official v1 assistant review, cancel and named operations. */
 export function createAskActionPort(transport: AdminTransport): AskActionPortAdapter {
+  const reviewedFlows = new Map<string, { review: AskReview; idempotencyKey: string }>();
   return {
     async review(proposal, words) {
       if (!transport.askReview) return { refused: "unavailable", error: en.failed };
@@ -87,6 +130,7 @@ export function createAskActionPort(transport: AdminTransport): AskActionPortAda
       });
       if (!isAskReview(answer)) return answer;
       if (answer.risk === "read") return { refused: "read", error: en.failed };
+      reviewedFlows.set(answer.ticket, { review: answer, idempotencyKey: newIdempotencyKey() });
       return {
         ticket: answer.ticket,
         target: answer.target,
@@ -98,11 +142,31 @@ export function createAskActionPort(transport: AdminTransport): AskActionPortAda
       };
     },
     async execute(request, ticket, typed, proof) {
+      const flow = reviewedFlows.get(ticket.ticket);
+      const idempotencyKey = flow?.idempotencyKey ?? keyForTicket(ticket.ticket);
       const trimmed = typed?.trim();
-      const asked: Request = {
-        ...request,
-        ask: { ticket: ticket.ticket, ...(trimmed ? { confirm: trimmed } : {}) },
-      };
+      let asked: Request;
+      if (flow) {
+        if (request.action !== flow.review.action || (request.node !== flow.review.node && request.node !== flow.review.target.id)) {
+          throw Object.assign(new Error(en.failed), { refused: "ask_mismatch" });
+        }
+        asked = askRequest(
+          { node: flow.review.node, action: flow.review.action, inputs: request.inputs, words: "" },
+          flow.review,
+          trimmed ?? "",
+          request.inputs,
+          idempotencyKey,
+        );
+      } else {
+        asked = {
+          ...request,
+          ask: {
+            ticket: ticket.ticket,
+            idempotencyKey,
+            ...(trimmed ? { confirm: trimmed } : {}),
+          },
+        };
+      }
       const answer = await submit(transport, asked, proof);
       if (!needsStepUp(answer) && (answer.ok === false || answer.refused)) {
         throw Object.assign(new Error(answer.summary || en.failed), { refused: answer.refused });
@@ -110,11 +174,15 @@ export function createAskActionPort(transport: AdminTransport): AskActionPortAda
       return answer;
     },
     async cancel(ticket) {
-      if (!transport.askCancel) return;
-      const ack = await transport.askCancel(ticket.ticket);
-      if (!ack.cancelled && (ack.state === "used" || ack.state === "running")) {
-        throw Object.assign(new Error(en.failed), { state: ack.state });
+      if (!transport.askCancel) {
+        throw Object.assign(new Error(en.failed), { state: "unavailable" });
       }
+      const ack = await transport.askCancel(ticket.ticket);
+      if (!ack || ack.cancelled !== true) {
+        throw Object.assign(new Error(en.failed), { state: ack?.state ?? "unknown", receipt: ack?.receipt });
+      }
+      reviewedFlows.delete(ticket.ticket);
+      ticketKeys.delete(ticket.ticket);
     },
   };
 }
@@ -188,94 +256,163 @@ export function askReady(
   return typedOk && pageOk && (proof === undefined || proof.length > 0);
 }
 
-/** The run exactly as reviewed: the server-reviewed inputs, plus only the page-only fields from the page's own controls. */
-export function askRequest(_proposal: AskReviewRequest, review: AskReview, typed: string, pageValues: Inputs): Request {
+/** The run as reviewed: routed to `review.target.id` with server-reviewed inputs, page-only controls, and target confirmation. */
+export function askRequest(
+  _proposal: AskReviewRequest,
+  review: AskReview,
+  typed: string,
+  pageValues: Inputs,
+  idempotencyKey?: string,
+): Request {
   const inputs: Inputs = reviewedInputs(review);
   for (const { field } of review.pageInputs) {
     if (pageValues[field] !== undefined && pageValues[field] !== "") inputs[field] = pageValues[field];
   }
+  const confirmTarget = resolveConfirmTarget(review, inputs);
   return {
-    node: review.node,
+    node: review.target.id,
     action: review.action,
     inputs,
-    ask: { ticket: review.ticket, ...(review.confirm && { confirm: typed.trim() }) },
+    ask: {
+      ticket: review.ticket,
+      ...(review.confirm && { confirm: typed.trim() }),
+      ...(idempotencyKey && { idempotencyKey }),
+      ...(confirmTarget && { confirmTarget }),
+    },
   };
 }
 
-/** Checks Jobs and Audit on the target node to reconcile an operation whose acknowledgement was lost or raced with Cancel. */
-export async function reconcileAskedReceipt(
+async function reconcileBoundJob(
   transport: AdminTransport,
   review: AskReview,
-  actionLabel = review.action,
+  jobId: string,
+  actionLabel: string,
 ): Promise<AskOutcome | null> {
+  if (transport.jobStatus) {
+    const status = await transport.jobStatus(jobId).catch(() => null);
+    if (!status) return null;
+    if (status.state === "failed") {
+      const detail = (status as { error?: unknown }).error;
+      return { ok: false, job: jobId, summary: typeof detail === "string" && detail.length > 0 ? detail : en.failed };
+    }
+    if (status.state === "cancelled") {
+      return { ok: false, cancelled: true, job: jobId, summary: t.cancelled };
+    }
+    return { ok: true, job: jobId, summary: t.reconciledJob(actionLabel, jobId) };
+  }
   const nodes = review.target.id === review.node ? [review.target.id] : [review.target.id, review.node];
   for (const nodeId of nodes) {
-    const matching = transport.jobs(nodeId).find(job => job.label === review.action);
-    if (matching) {
-      if (transport.jobStatus) {
-        await transport.jobStatus(matching.id).catch(() => null);
+    const exact = transport.jobs(nodeId).find(job => job.id === jobId);
+    if (exact) {
+      if (exact.state === "cancelled") {
+        return { ok: false, cancelled: true, job: exact.id, summary: t.cancelled };
       }
-      return { ok: true, job: matching.id, summary: t.reconciledJob(actionLabel, matching.id) };
+      return { ok: true, job: exact.id, summary: t.reconciledJob(actionLabel, exact.id) };
     }
-  }
-  try {
-    const fields = await transport.read(review.target.id, "audit.search", {});
-    if (fields && typeof fields === "object") {
-      const record = fields as Record<string, unknown>;
-      const entries = Array.isArray(record.entries)
-        ? record.entries
-        : Array.isArray(record.items)
-          ? record.items
-          : Array.isArray(record.rows)
-            ? record.rows
-            : [];
-      const hit = entries.find(entry => {
-        if (!entry || typeof entry !== "object") return false;
-        const line = entry as Record<string, unknown>;
-        return line.action === review.action && line.origin === "asked through the box" && line.result === "ok";
-      }) as Record<string, unknown> | undefined;
-      if (hit) {
-        const job = typeof hit.job === "string" && hit.job ? hit.job : undefined;
-        return {
-          ok: true,
-          summary: job ? t.reconciledJob(actionLabel, job) : t.alreadyCompleted(actionLabel),
-          ...(job && { job }),
-        };
-      }
-    }
-  } catch {
-    // Audit read may be unavailable on stand-in transports; fall through to the cancel state.
   }
   return null;
 }
 
-/** Awaits the server's cancel acknowledgement and reconciles receipts before reporting any outcome. */
+async function outcomeFromCancelReceipt(
+  transport: AdminTransport,
+  review: AskReview,
+  receipt: AskCancelReceipt,
+  actionLabel: string,
+  expectedKey?: string,
+): Promise<{ pending: true; note: string } | { outcome: AskOutcome } | null> {
+  if (expectedKey && receipt.idempotencyKey !== expectedKey) {
+    return null;
+  }
+  if (receipt.state === "running") {
+    return { pending: true, note: t.cannotCancelRunning };
+  }
+  if (receipt.state === "failed") {
+    return { outcome: { ok: false, summary: receipt.summary || en.failed } };
+  }
+  if (receipt.state === "succeeded") {
+    return { outcome: { ok: true, summary: receipt.summary || t.alreadyCompleted(actionLabel) } };
+  }
+  if (receipt.state === "job" && typeof receipt.job === "string" && receipt.job.length > 0) {
+    const jobOutcome = await reconcileBoundJob(transport, review, receipt.job, actionLabel);
+    if (!jobOutcome) return { pending: true, note: t.outcomeUnconfirmed };
+    return { outcome: jobOutcome };
+  }
+  return null;
+}
+
+/** Reconciles an operation strictly by its bound `submittedIdempotencyKey` (never matching unrelated jobs or earlier audit rows by action name). */
+export async function reconcileAskedReceipt(
+  transport: AdminTransport,
+  review: AskReview,
+  actionLabel = review.action,
+  submittedIdempotencyKey?: string,
+): Promise<AskOutcome | null> {
+  if (!submittedIdempotencyKey) return null;
+  try {
+    const fields = await transport.read(review.target.id, "audit.search", {});
+    if (fields && typeof fields === "object") {
+      const record = fields as Record<string, unknown>;
+      const list = Array.isArray(record.events) ? record.events : Array.isArray(record.lines) ? record.lines : [];
+      const matched = list.find(item => {
+        if (!item || typeof item !== "object") return false;
+        const line = item as Record<string, unknown>;
+        return (
+          line.receiptId === submittedIdempotencyKey &&
+          line.action === review.action &&
+          line.origin === "asked through the box"
+        );
+      }) as Record<string, unknown> | undefined;
+      if (matched) {
+        if (typeof matched.job === "string" && matched.job.length > 0) {
+          return reconcileBoundJob(transport, review, matched.job, actionLabel);
+        }
+        if (matched.result === "ok") {
+          return { ok: true, summary: t.alreadyCompleted(actionLabel) };
+        }
+        if (matched.result === "failed" || (typeof matched.result === "string" && matched.result.startsWith("refused:"))) {
+          return { ok: false, summary: en.failed };
+        }
+      }
+    }
+  } catch {
+    // Audit read may be unavailable on an unreachable target; keep unproved outcomes pending.
+  }
+  return null;
+}
+
+/** Resolves cancellation only after server acknowledgement and bound receipt verification; keeps unproved outcomes pending. */
 export async function cancelAsked(
   transport: AdminTransport,
   review: AskReview,
   actionLabel = review.action,
-): Promise<{ pending: true; note: string } | { outcome: AskOutcome }> {
+  submittedIdempotencyKey?: string,
+): Promise<{ outcome: AskOutcome } | { pending: true; note: string }> {
   if (!transport.askCancel) {
-    return { outcome: { ok: false, cancelled: true, summary: t.cancelled } };
+    return { pending: true, note: en.failed };
   }
   let ack: Awaited<ReturnType<NonNullable<AdminTransport["askCancel"]>>>;
   try {
     ack = await transport.askCancel(review.ticket);
   } catch {
-    const reconciled = await reconcileAskedReceipt(transport, review, actionLabel);
+    const reconciled = await reconcileAskedReceipt(transport, review, actionLabel, submittedIdempotencyKey);
     if (reconciled) return { outcome: reconciled };
     return { pending: true, note: en.failed };
   }
   if (ack && ack.cancelled === true) {
+    ticketKeys.delete(review.ticket);
     return { outcome: { ok: false, cancelled: true, summary: t.cancelled } };
   }
   if (ack && ack.state === "running") {
     return { pending: true, note: t.cannotCancelRunning };
   }
-  const reconciled = await reconcileAskedReceipt(transport, review, actionLabel);
+  if (ack?.receipt) {
+    const fromReceipt = await outcomeFromCancelReceipt(transport, review, ack.receipt, actionLabel, submittedIdempotencyKey);
+    if (fromReceipt) return fromReceipt;
+  }
+  const reconciled = await reconcileAskedReceipt(transport, review, actionLabel, submittedIdempotencyKey);
   if (reconciled) return { outcome: reconciled };
   if (ack && ack.state === "used") {
-    return { outcome: { ok: true, summary: t.alreadyCompleted(actionLabel) } };
+    return { pending: true, note: t.outcomeUnconfirmed };
   }
   return { outcome: { ok: false, refused: "ask_unknown", summary: t.reviewExpired } };
 }
@@ -290,20 +427,30 @@ export async function confirmAsked(
   proof: string | undefined,
   undoWords: string,
   actionLabel = review.action,
+  idempotencyKey?: string,
 ): Promise<{ stepUp: true } | { outcome: AskOutcome; once?: Record<string, string> }> {
+  const key = idempotencyKey ?? keyForTicket(review.ticket);
   let result: Result | StepUpRequired;
   try {
-    result = await submit(transport, askRequest(proposal, review, typed, pageValues), proof);
+    result = await submit(transport, askRequest(proposal, review, typed, pageValues, key), proof);
   } catch (error) {
     const refused = error instanceof Error ? (error as { refused?: unknown }).refused : undefined;
     if (typeof refused === "string" && refused.startsWith("ask_")) {
       return { outcome: { ok: false, refused, summary: (error as Error).message || en.failed } };
     }
-    const reconciled = await reconcileAskedReceipt(transport, review, actionLabel);
+    if (transport.askCancel) {
+      const ack = await transport.askCancel(review.ticket).catch(() => null);
+      if (ack?.receipt) {
+        const fromReceipt = await outcomeFromCancelReceipt(transport, review, ack.receipt, actionLabel, key);
+        if (fromReceipt && "outcome" in fromReceipt) return fromReceipt;
+      }
+    }
+    const reconciled = await reconcileAskedReceipt(transport, review, actionLabel, key);
     if (reconciled) return { outcome: reconciled };
     throw error;
   }
   if (needsStepUp(result)) return { stepUp: true };
+  ticketKeys.delete(review.ticket);
   if (result.refused?.startsWith("ask_")) return { outcome: { ok: false, refused: result.refused, summary: result.summary } };
   const ok = result.ok !== false;
   const undo = ok && review.undo ? { node: review.node, action: review.undo.action, inputs: review.undo.inputs, words: undoWords } : undefined;
@@ -315,7 +462,7 @@ export async function confirmAsked(
 
 export type AskConfirmPhase = "idle" | "submitting" | "cancelling" | "done";
 
-/** Stateful async coordinator for `AskConfirm`: prevents dismissal while submission is unresolved and keeps cancel pending until acknowledged. */
+/** Stateful async coordinator for `AskConfirm`: keeps one stable `Idempotency-Key` across retries and gates dismissal until acknowledged. */
 export function createAskConfirmFlow(options: {
   transport: AdminTransport;
   proposal: AskReviewRequest;
@@ -329,6 +476,8 @@ export function createAskConfirmFlow(options: {
   onPhase?(phase: AskConfirmPhase): void;
 }) {
   let phase: AskConfirmPhase = "idle";
+  const idempotencyKey = newIdempotencyKey();
+  let submitted = false;
   const setPhase = (next: AskConfirmPhase) => {
     phase = next;
     options.onPhase?.(next);
@@ -340,6 +489,7 @@ export function createAskConfirmFlow(options: {
     async confirm(typed: string, values: Inputs, proof?: string): Promise<void> {
       if (phase !== "idle") return;
       setPhase("submitting");
+      submitted = true;
       try {
         const answer = await confirmAsked(
           options.transport,
@@ -350,13 +500,16 @@ export function createAskConfirmFlow(options: {
           proof,
           t.undoWords(options.actionLabel),
           options.actionLabel,
+          idempotencyKey,
         );
         if ("stepUp" in answer) {
+          submitted = false;
           options.onStepUp?.();
           setPhase("idle");
           return;
         }
         if (answer.outcome.refused === "ask_confirm") {
+          submitted = false;
           options.onNote?.(answer.outcome.summary);
           setPhase("idle");
           return;
@@ -373,7 +526,12 @@ export function createAskConfirmFlow(options: {
     async cancel(): Promise<boolean> {
       if (phase !== "idle") return false;
       setPhase("cancelling");
-      const resolution = await cancelAsked(options.transport, options.review, options.actionLabel);
+      const resolution = await cancelAsked(
+        options.transport,
+        options.review,
+        options.actionLabel,
+        submitted ? idempotencyKey : undefined,
+      );
       if ("pending" in resolution) {
         options.onNote?.(resolution.note);
         setPhase("idle");

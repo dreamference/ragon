@@ -1,4 +1,7 @@
+import policyFile from "../../../../ragon-rs/web/policy.json";
 import { en } from "./english";
+import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
+import { restRequest } from "./restRequest";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
 import { parseNames, parseStatus } from "./pages/backups/backups";
@@ -28,7 +31,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
-import type { Action, AdminTransport, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import type { Action, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -43,21 +46,122 @@ function object(value: unknown): ObjectValue {
   return value as ObjectValue;
 }
 
-// A same-origin POST carries the browser's own Origin. The Electron main process uses GET
-// for the equivalent read messages and keeps the primary's TLS pin and token outside the page.
-const ASK_V1_ROUTES: Readonly<Record<string, string>> = {
-  "admin/askReview": "/api/admin/v1/assistant/reviews",
-  "admin/askCancel": "/api/admin/v1/assistant/reviews:cancel",
-};
+const POLICY_ACTIONS = (policyFile.adminActions.actions as unknown as Record<
+  string,
+  { risk?: string; inputs?: Record<string, unknown>; inherit?: string | boolean; when?: { field: string; equals?: unknown; risk?: string }[] }
+>);
 
+function sortJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortJsonValue);
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = sortJsonValue((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function canonicalizeActionInputs(action: string, inputs: ObjectValue): ObjectValue {
+  const next: ObjectValue = { ...inputs };
+  const entry = Object.hasOwn(POLICY_ACTIONS, action) ? POLICY_ACTIONS[action] : undefined;
+  if (entry?.inputs) {
+    for (const [name, spec] of Object.entries(entry.inputs)) {
+      if (spec === "bool" && !Object.hasOwn(next, name)) {
+        next[name] = false;
+      }
+    }
+  }
+  if (typeof next.action === "string" && Object.hasOwn(POLICY_ACTIONS, next.action) && next.inputs && typeof next.inputs === "object" && !Array.isArray(next.inputs)) {
+    next.inputs = canonicalizeActionInputs(next.action, next.inputs as ObjectValue);
+  }
+  return sortJsonValue(next) as ObjectValue;
+}
+
+function isDestructiveCatalogueCall(action: string, inputs: ObjectValue): boolean {
+  const route: AdminRoute | undefined = Object.hasOwn(ADMIN_ROUTES, action) ? ADMIN_ROUTES[action as OperationId] : undefined;
+  if (route?.destructive === true) return true;
+  const entry = Object.hasOwn(POLICY_ACTIONS, action) ? POLICY_ACTIONS[action] : undefined;
+  if (!entry) return false;
+  if (entry.inherit && typeof inputs.action === "string" && inputs.inputs && typeof inputs.inputs === "object" && !Array.isArray(inputs.inputs)) {
+    return isDestructiveCatalogueCall(inputs.action, inputs.inputs as ObjectValue);
+  }
+  if (entry.risk === "danger") return true;
+  if (Array.isArray(entry.when)) {
+    for (const rule of entry.when) {
+      if (rule.risk === "danger" && Object.hasOwn(inputs, rule.field) && (rule.equals === undefined || inputs[rule.field] === rule.equals)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// A same-origin POST carries the browser's own Origin. Reviewed Ask operations and assistant
+// review/step-up endpoints call only the generated v1 routes.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
   const match = /^admin\/(catalogue|nodes|pick|run|stepUp|askReview|askCancel|cancel|job|jobs)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const token = localStorage.getItem("ragon.account.token");
+
+  if (type === "admin/askReview" || type === "admin/askCancel" || type === "admin/stepUp") {
+    const operation = type === "admin/askReview" ? "askReview" : type === "admin/askCancel" ? "askCancel" : "stepUp";
+    const built = restRequest({ operation, inputs: fields });
+    const headers: Record<string, string> = { ...built.headers, Accept: "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const reply = await fetch(built.url, {
+      method: built.method,
+      headers,
+      ...(built.body !== undefined ? { body: built.body } : {}),
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+    });
+    const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
+    return { status: reply.status, body };
+  }
+
+  if (type === "admin/run" && typeof fields.ask === "string") {
+    const action = String(fields.action ?? "");
+    const node = String(fields.node ?? "");
+    if (!Object.hasOwn(ADMIN_ROUTES, action)) throw new Error(en.failed);
+    const rawInputs = fields.inputs && typeof fields.inputs === "object" && !Array.isArray(fields.inputs)
+      ? (fields.inputs as ObjectValue)
+      : {};
+    const canonicalInputs = canonicalizeActionInputs(action, rawInputs);
+    const confirmOption = typeof fields.confirmTarget === "string" && fields.confirmTarget.length > 0
+      ? fields.confirmTarget
+      : isDestructiveCatalogueCall(action, canonicalInputs);
+    const built = restRequest({
+      operation: action as OperationId,
+      node,
+      inputs: canonicalInputs,
+      ...(typeof fields.nonce === "string" ? { nonce: fields.nonce } : {}),
+      ...(typeof fields.stepUp === "string" ? { stepUp: fields.stepUp } : {}),
+      ...(confirmOption ? { confirm: confirmOption } : {}),
+      review: {
+        ticket: fields.ask,
+        ...(typeof fields.confirm === "string" ? { phrase: fields.confirm } : {}),
+      },
+    });
+    const headers: Record<string, string> = { ...built.headers, Accept: "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const reply = await fetch(built.url, {
+      method: built.method,
+      headers,
+      ...(built.body !== undefined ? { body: built.body } : {}),
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+    });
+    const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
+    return { status: reply.status, body };
+  }
+
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const url = Object.hasOwn(ASK_V1_ROUTES, type) ? ASK_V1_ROUTES[type] : `/api/admin/${match[1]}`;
-  const reply = await fetch(url, {
+  const reply = await fetch(`/api/admin/${match[1]}`, {
     method: "POST", headers, body: JSON.stringify(fields), credentials: "same-origin", cache: "no-store", redirect: "error",
   });
   const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
@@ -392,10 +496,17 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     known(node);
     if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
+    const encoded = await encodeInputs(inputs, declaredInputsOf(action));
     return send({
-      type: "admin/run", action, node, inputs: await encodeInputs(inputs, declaredInputsOf(action)), nonce: nonce(), ...(stepUp && { stepUp }),
-      // A run the Ask box prepared carries its review and what the administrator typed on the page.
-      ...(ask && { ask: ask.ticket }), ...(ask?.confirm !== undefined && { confirm: ask.confirm }),
+      type: "admin/run",
+      action,
+      node,
+      inputs: ask ? canonicalizeActionInputs(action, encoded) : encoded,
+      nonce: ask?.idempotencyKey ?? nonce(),
+      ...(stepUp && { stepUp }),
+      ...(ask && { ask: ask.ticket }),
+      ...(ask?.confirm !== undefined && { confirm: ask.confirm }),
+      ...(ask?.confirmTarget !== undefined && { confirmTarget: ask.confirmTarget }),
     });
   };
   const read = async (node: string, action: string, inputs: Record<string, string | number | boolean>) => {
@@ -450,10 +561,12 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       picks.set(JSON.stringify([node, list]), values);
       return values;
     },
-    async stepUp({ node, action, inputs }, proof) {
+    async stepUp({ node, action, inputs, ask }, proof) {
       known(node);
       if (!accounts) return proof;
-      const encoded = new TextEncoder().encode(JSON.stringify(await encodeInputs(inputs, declaredInputsOf(action))));
+      const rawEncoded = await encodeInputs(inputs, declaredInputsOf(action));
+      const normalized = ask ? canonicalizeActionInputs(action, rawEncoded) : rawEncoded;
+      const encoded = new TextEncoder().encode(JSON.stringify(normalized));
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoded));
       const inputsHash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
       const { token } = successful(await send({ type: "admin/stepUp", node, action, inputsHash, password: proof }));
@@ -463,14 +576,36 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     async run(request, token): Promise<Result | StepUpRequired> {
       const reply = await submit(request, token);
       if (reply.status === 428) {
-        const { stepUp, risk } = object(reply.body);
-        if (stepUp === "required" && (risk === "risky" || risk === "danger")) return { stepUp, risk };
+        const bodyObj = object(reply.body);
+        const errCode = bodyObj.error && typeof bodyObj.error === "object" && !Array.isArray(bodyObj.error)
+          ? (bodyObj.error as ObjectValue).code
+          : undefined;
+        if (bodyObj.stepUp === "required" && (bodyObj.risk === "risky" || bodyObj.risk === "danger")) {
+          return { stepUp: "required", risk: bodyObj.risk };
+        }
+        if (errCode === "step_up_required") {
+          const catRisk = object(actions[request.action]).risk;
+          return { stepUp: "required", risk: catRisk === "risky" ? "risky" : "danger" };
+        }
       }
       if (request.ask && reply.status >= 400) {
         // The primary refused the box's review (stale, used, mismatched, mistyped, busy, rate): nothing ran, and a caller never treats it as succeeded.
-        const { refused, error } = object(reply.body);
+        const bodyObj = object(reply.body);
+        const errObj = bodyObj.error && typeof bodyObj.error === "object" && !Array.isArray(bodyObj.error)
+          ? (bodyObj.error as ObjectValue)
+          : undefined;
+        const refused = typeof bodyObj.refused === "string"
+          ? bodyObj.refused
+          : typeof errObj?.code === "string"
+            ? errObj.code
+            : undefined;
+        const message = typeof bodyObj.error === "string"
+          ? bodyObj.error
+          : typeof errObj?.message === "string"
+            ? errObj.message
+            : en.failed;
         if (typeof refused === "string" && refused.startsWith("ask_")) {
-          throw Object.assign(new Error(typeof error === "string" && error ? error : en.failed), { refused });
+          throw Object.assign(new Error(message || en.failed), { refused });
         }
       }
       if (isSidecarsActionId(request.action) && reply.status === 503 && request.action === "desktop.install") {
@@ -571,7 +706,24 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
           : cancelled
             ? "cancelled"
             : "unknown";
-      return { cancelled, state };
+      let receipt: AskCancelReceipt | undefined;
+      if (body.receipt && typeof body.receipt === "object" && !Array.isArray(body.receipt)) {
+        const raw = body.receipt as ObjectValue;
+        const rState = raw.state;
+        if (
+          typeof raw.idempotencyKey === "string" &&
+          raw.idempotencyKey.length > 0 &&
+          (rState === "running" || rState === "succeeded" || rState === "job" || rState === "failed")
+        ) {
+          receipt = {
+            idempotencyKey: raw.idempotencyKey,
+            state: rState,
+            ...(typeof raw.summary === "string" && raw.summary.length > 0 ? { summary: raw.summary } : {}),
+            ...(typeof raw.job === "string" && raw.job.length > 0 ? { job: raw.job } : {}),
+          };
+        }
+      }
+      return { cancelled, state, ...(receipt ? { receipt } : {}) };
     },
   };
 }
@@ -601,12 +753,13 @@ function askReviewFrom(body: ObjectValue): AskReview {
       return { id: text(entry.id), name: text(entry.name), revision: text(entry.revision) };
     });
   }
+  const snapshot = typeof target.snapshot === "string" && target.snapshot.length > 0 ? target.snapshot : undefined;
   const confirm = body.confirm == null ? null : object(body.confirm);
   if (confirm && confirm.kind !== "object" && confirm.kind !== "node") throw new Error(en.failed);
   const undo = body.undo == null ? null : object(body.undo);
   return {
     ticket: text(body.ticket), action: text(body.action), node: text(body.node),
-    target: { id: text(target.id), name: text(target.name), scope, ...(members && { members }) },
+    target: { id: text(target.id), name: text(target.name), scope, ...(members && { members }), ...(snapshot && { snapshot }) },
     inputs: object(body.inputs), pageInputs: pageInputsFrom(body.pageInputs),
     risk, cuts: flag(body.cuts), long: flag(body.long), stepUp: flag(body.stepUp),
     stepUpKind: body.stepUpKind === "nodeName" ? "nodeName" : "password",

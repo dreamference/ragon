@@ -98,9 +98,9 @@ describe("the Ask box's confirmation on the trusted page", () => {
     });
     const asked = { ...proposal, action: "backup.destination", inputs: { destination: "tampered-in-proposal" } };
     expect(askRequest(asked, page, " studio ", { passphrase: "page-only", destination: "elsewhere" })).toEqual({
-      node: NODE, action: "backup.destination", inputs: { destination: "nas", passphrase: "page-only" }, ask: { ticket: TICKET, confirm: "studio" },
+      node: NODE, action: "backup.destination", inputs: { destination: "nas", passphrase: "page-only" }, ask: { ticket: TICKET, confirm: "studio", confirmTarget: "nas" },
     });
-    expect(askRequest(proposal, review({ confirm: null }), "ignored", {}).ask).toEqual({ ticket: TICKET });
+    expect(askRequest(proposal, review({ confirm: null }), "ignored", {}).ask).toEqual({ ticket: TICKET, confirmTarget: "ana" });
   });
 
   it("asks for step-up in place, keeps one-time results on the page and offers the undo as a new proposal", async () => {
@@ -110,7 +110,13 @@ describe("the Ask box's confirmation on the trusted page", () => {
     ]);
     expect(await confirmAsked(transport, proposal, review(), "ana", {}, undefined, "Undo: Remove")).toEqual({ stepUp: true });
     const done = await confirmAsked(transport, proposal, review(), "ana", {}, "pw", "Undo: Remove");
-    expect(sent.map(each => [each.request.ask, each.token])).toEqual([[{ ticket: TICKET, confirm: "ana" }, undefined], [{ ticket: TICKET, confirm: "ana" }, "token-for-2"]]);
+    expect(sent.map(each => [each.request.ask?.ticket, each.request.ask?.confirm, each.token])).toEqual([
+      [TICKET, "ana", undefined],
+      [TICKET, "ana", "token-for-2"],
+    ]);
+    expect((sent[0].request.ask as { idempotencyKey?: string } | undefined)?.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect((sent[1].request.ask as { idempotencyKey?: string } | undefined)?.idempotencyKey)
+      .toBe((sent[0].request.ask as { idempotencyKey?: string } | undefined)?.idempotencyKey);
     expect(done).toEqual({
       outcome: { ok: true, summary: "removed", undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove" } },
       once: { code: "fixture-once-value" },
@@ -167,7 +173,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
       undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove user" },
     }]);
 
-    // Order 2a: Cancel is delayed and server already spent the ticket -> pending until acknowledged, reconciles job receipt, NEVER says cancelled.
+    // Order 2a: Cancel is delayed and server already spent the ticket -> pending until acknowledged, reconciles bound job receipt, NEVER says cancelled.
     const cancelGateUsed = deferred<AskCancelResult>();
     const activeJobs: Job[] = [{ id: "0123456789abcdef", node: NODE, label: "node.user.remove", state: "running", log: [] }];
     const openedJobs: string[] = [];
@@ -175,6 +181,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
     const transport2a = {
       nodes: [{ id: NODE, name: "studio", state: "online" }], primary: NODE,
       catalogue: () => [], picks: () => [], jobs: () => activeJobs, cancel: () => {}, read: async () => ({}),
+      jobStatus: async (id: string) => ({ id, node: NODE, state: "running" }),
       stepUp: async () => "step-tok", run: async () => ({ summary: "ok" }),
       askCancel: () => cancelGateUsed.promise,
     } as unknown as AdminTransport;
@@ -185,7 +192,11 @@ describe("the Ask box's confirmation on the trusted page", () => {
     const cancellingUsed = flow2a.cancel();
     expect(flow2a.phase).toBe("cancelling");
     expect(order2aOutcomes).toEqual([]);
-    cancelGateUsed.resolve({ cancelled: false, state: "used" });
+    cancelGateUsed.resolve({
+      cancelled: false,
+      state: "used",
+      receipt: { idempotencyKey: "00000000-0000-4000-8000-00000000002a", state: "job", job: "0123456789abcdef" },
+    } as AskCancelResult);
     expect(await cancellingUsed).toBe(true);
     expect(openedJobs).toEqual(["0123456789abcdef"]);
     expect(order2aOutcomes).toHaveLength(1);
@@ -397,5 +408,208 @@ describe("the production transport and AskActionPort adapter", () => {
       ["/api/admin/v1/assistant/reviews", "POST"],
       ["/api/admin/v1/assistant/reviews:cancel", "POST"],
     ]);
+  });
+
+  it("rv3 (page receipt identity and outcome): ignores unrelated jobs/audit rows, keeps unproved used tickets pending, surfaces runner/job failure, and rejects unknown cancel on AskActionPort", async () => {
+    // 1. Pre-existing unrelated local job with the same action label AND earlier audit row with the same action
+    //    must NEVER be claimed as this review's completion; `state: "used"` without a bound receipt stays pending.
+    const unrelatedJobs: Job[] = [{ id: "deadbeef00000001", node: NODE, label: "node.user.remove", state: "running", log: [] }];
+    const earlierAudit = {
+      events: [{ action: "node.user.remove", origin: "asked through the box", result: "ok", receiptId: "00000000-0000-4000-8000-999999999999" }],
+    };
+    const outcomesUnproved: AskOutcome[] = [];
+    const notesUnproved: string[] = [];
+    const openedUnproved: string[] = [];
+    const transportUnproved = {
+      nodes: [{ id: NODE, name: "studio", state: "online" }], primary: NODE,
+      catalogue: () => [], picks: () => [], jobs: () => unrelatedJobs, cancel: () => {},
+      read: async (_node: string, action: string) => (action === "audit.search" ? earlierAudit : {}),
+      jobStatus: async (id: string) => ({ id, node: NODE, state: "done" }),
+      stepUp: async () => "step-tok", run: async () => ({ summary: "ok" }),
+      askCancel: async () => ({ cancelled: false, state: "used" as const }),
+    } as unknown as AdminTransport;
+    const flowUnproved = createAskConfirmFlow({
+      transport: transportUnproved, proposal, review: review(), actionLabel: "Remove user",
+      openJob: id => openedUnproved.push(id),
+      done: outcome => outcomesUnproved.push(outcome),
+      onNote: note => notesUnproved.push(note),
+    });
+    expect(await flowUnproved.cancel()).toBe(false);
+    expect(flowUnproved.phase).toBe("idle");
+    expect(outcomesUnproved).toEqual([]);
+    expect(openedUnproved).toEqual([]);
+    expect(notesUnproved).toHaveLength(1);
+
+    // 2. When the server spent the ticket and the runner failed, the bound failed receipt reports `ok: false` (never `ok: true`).
+    const outcomesFailed: AskOutcome[] = [];
+    const transportFailed = {
+      ...transportUnproved,
+      askCancel: async () => ({
+        cancelled: false,
+        state: "used" as const,
+        receipt: { idempotencyKey: "00000000-0000-4000-8000-000000000701", state: "failed", summary: "Runner failed." },
+      }),
+    } as unknown as AdminTransport;
+    const flowFailed = createAskConfirmFlow({
+      transport: transportFailed, proposal, review: review(), actionLabel: "Remove user",
+      openJob: () => {}, done: outcome => outcomesFailed.push(outcome),
+    });
+    expect(await flowFailed.cancel()).toBe(true);
+    expect(outcomesFailed).toEqual([{ ok: false, summary: "Runner failed." }]);
+
+    // 3. When a bound job receipt exists, `jobStatus` determines its actual state (`failed` -> `ok: false`, not `ok: true`).
+    const outcomesFailedJob: AskOutcome[] = [];
+    const transportFailedJob = {
+      ...transportUnproved,
+      jobStatus: async (id: string) => ({ id, node: NODE, state: "failed", error: "Disk full." }),
+      askCancel: async () => ({
+        cancelled: false,
+        state: "used" as const,
+        receipt: { idempotencyKey: "00000000-0000-4000-8000-000000000702", state: "job", job: "cafebabe00000002" },
+      }),
+    } as unknown as AdminTransport;
+    const flowFailedJob = createAskConfirmFlow({
+      transport: transportFailedJob, proposal, review: review(), actionLabel: "Remove user",
+      openJob: () => {}, done: outcome => outcomesFailedJob.push(outcome),
+    });
+    expect(await flowFailedJob.cancel()).toBe(true);
+    expect(outcomesFailedJob).toHaveLength(1);
+    expect(outcomesFailedJob[0].ok).toBe(false);
+    expect(outcomesFailedJob[0].job).toBe("cafebabe00000002");
+
+    // 4. `createAskActionPort.cancel` rejects unknown/unacknowledged tickets and missing transport support.
+    const { transport: unknownCancelTransport } = await connect(message => message.type === "admin/askCancel"
+      ? { status: 200, body: { ok: true, cancelled: false, state: "unknown" } }
+      : { status: 200, body: review() });
+    const port = createAskActionPort(unknownCancelTransport);
+    await expect(port.cancel({ ticket: TICKET })).rejects.toMatchObject({ state: "unknown" });
+    const portWithoutCancel = createAskActionPort({ ...unknownCancelTransport, askCancel: undefined });
+    await expect(portWithoutCancel.cancel({ ticket: TICKET })).rejects.toThrow();
+  });
+
+  it("rv3 (official named v1 action path): executes reviewed mutations only via generated v1 operations with Admin-Review, stable Idempotency-Key across step-up retry, and target/snapshot confirmation", async () => {
+    const calls: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = [];
+    let removeAttempts = 0;
+    vi.stubGlobal("localStorage", { getItem: () => "jwt-token" });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      const headers = Object.fromEntries(new Headers(init.headers as HeadersInit | undefined).entries());
+      const parsedBody = typeof init.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : null;
+      calls.push({ url, method: init.method ?? "GET", headers, body: parsedBody });
+      if (url === "/api/admin/nodes") {
+        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] }) };
+      }
+      if (url === "/api/admin/catalogue") {
+        return {
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            actions: {
+              "node.user.remove": { risk: "danger", inputs: { name: "pick:node.user.list" } },
+              "fleet.run": { risk: "read", inherit: true, inputs: { action: "action:fleet", inputs: "inputs", tag: "name?", nodes: "list:pick:node.list?" } },
+              "update.run": { risk: "risky", fleet: true, inputs: {} },
+            },
+          }),
+        };
+      }
+      if (url === "/api/admin/v1/assistant/reviews") {
+        const req = parsedBody as Record<string, unknown>;
+        if (req.action === "fleet.run") {
+          return {
+            status: 200,
+            headers: new Headers({ "content-type": "application/json" }),
+            json: async () => review({
+              ticket: "8b1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4e",
+              action: "fleet.run",
+              node: NODE,
+              target: {
+                id: NODE,
+                name: "studio",
+                scope: "fleet",
+                snapshot: "snap-0123456789abcdef01234567",
+                members: [{ id: NODE, name: "studio", revision: "r1" }, { id: NODE2, name: "attic", revision: "r2" }],
+              } as AskReview["target"],
+              inputs: { action: "update.run", inputs: {}, tag: "gpu" },
+              risk: "risky",
+              long: true,
+              stepUp: false,
+              confirm: { kind: "node", phrase: "studio" },
+              undo: null,
+            }),
+          };
+        }
+        return {
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => review({ node: NODE2, target: { id: NODE, name: "studio", scope: "primary" } }),
+        };
+      }
+      if (url === "/api/admin/v1/session/step-ups") {
+        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ token: "v1-step-token" }) };
+      }
+      if (url === `/api/admin/v1/nodes/${NODE}/accounts:remove`) {
+        removeAttempts += 1;
+        if (removeAttempts === 1) {
+          return { status: 428, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ stepUp: "required", risk: "danger" }) };
+        }
+        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ ok: true, result: { ok: true, summary: "User ana removed." } }) };
+      }
+      if (url === `/api/admin/v1/nodes/${NODE}/fleet:run`) {
+        return { status: 202, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ ok: true, job: "0123456789abcdef" }) };
+      }
+      throw new Error(`unexpected fetch URL: ${url}`);
+    });
+
+    const transport = await connectAdmin(webAdminMessage, true);
+    const port = createAskActionPort(transport);
+    // Wired consumer flow: proposal opened while viewing member NODE2 routes execution to primary NODE (`ticket.target.id`).
+    const ticket = await port.review({ node: NODE2, action: "node.user.remove", inputs: { name: "ana" } }, "Remove the user ana.");
+    if ("refused" in ticket) throw new Error("expected ticket");
+    expect(await port.execute({ node: NODE2, action: "node.user.remove", inputs: { name: "ana" } }, ticket, " ana "))
+      .toEqual({ stepUp: "required", risk: "danger" });
+    expect(await port.execute({ node: NODE2, action: "node.user.remove", inputs: { name: "ana" } }, ticket, " ana ", "my-pw"))
+      .toEqual({ summary: "User ana removed." });
+
+    const removeCalls = calls.filter(call => call.url === `/api/admin/v1/nodes/${NODE}/accounts:remove`);
+    expect(removeCalls).toHaveLength(2);
+    expect(removeCalls[0].headers["admin-review"]).toBe(TICKET);
+    expect(removeCalls[0].headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(removeCalls[1].headers["idempotency-key"]).toBe(removeCalls[0].headers["idempotency-key"]);
+    expect(removeCalls[1].headers["admin-step-up"]).toBe("v1-step-token");
+    expect(removeCalls[1].body).toEqual({
+      name: "ana",
+      confirmPhrase: "ana",
+      confirm: { action: "node.user.remove", nodeId: NODE, target: "ana" },
+    });
+
+    // Multi-target `fleet.run` flow sends the reviewed server snapshot ID in `confirm.target` when confirmed.
+    const fleetAnswer = await transport.askReview!({
+      node: NODE,
+      action: "fleet.run",
+      inputs: { action: "update.run", inputs: {} as unknown as string, tag: "gpu" },
+      words: "Update the gpu fleet.",
+    });
+    if ("refused" in fleetAnswer) throw new Error("expected fleet review");
+    const fleetOutcomes: AskOutcome[] = [];
+    const fleetFlow = createAskConfirmFlow({
+      transport,
+      proposal: { node: NODE, action: "fleet.run", inputs: { tag: "gpu" }, words: "Update the gpu fleet." },
+      review: fleetAnswer,
+      actionLabel: "Run across fleet",
+      openJob: () => {},
+      done: outcome => fleetOutcomes.push(outcome),
+    });
+    await fleetFlow.confirm("studio", {});
+    expect(fleetOutcomes).toEqual([{ ok: true, job: "0123456789abcdef", summary: "Job started." }]);
+    const fleetCall = calls.find(call => call.url === `/api/admin/v1/nodes/${NODE}/fleet:run`)!;
+    expect(fleetCall.headers["admin-review"]).toBe("8b1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4e");
+    expect(fleetCall.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(fleetCall.body).toEqual({
+      action: "update.run",
+      inputs: {},
+      tag: "gpu",
+      confirmPhrase: "studio",
+      confirm: { action: "fleet.run", nodeId: NODE, target: "snap-0123456789abcdef01234567" },
+    });
+    expect(calls.some(call => call.url === "/api/admin/run" || call.url === "/api/admin/stepUp")).toBe(false);
   });
 });

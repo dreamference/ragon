@@ -14,5 +14,6 @@ export const askActionsText = {
   alreadyCompleted: (action: string) => `${action} already completed on the node and was not cancelled.`,
   reconciledJob: (action: string, job: string) => `${action} already started on the node (job ${job}) and was not cancelled.`,
   reviewExpired: "That review is no longer active on the node. Nothing ran.",
+  outcomeUnconfirmed: "Could not confirm whether the action already ran. Check Jobs or Audit before dismissing.",
   undoWords: (action: string) => `Undo: ${action}`,
 };

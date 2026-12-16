@@ -91,11 +91,21 @@ export interface AskPageInput { field: string; required: boolean }
 /** One frozen server-resolved fleet member bound into a `fleet.run` review. */
 export interface AskFleetMember { id: string; name: string; revision: string }
 export type AskCancelState = "cancelled" | "used" | "running" | "unknown";
-export interface AskCancelResult { cancelled: boolean; state: AskCancelState }
+export interface AskCancelReceipt {
+  idempotencyKey: string;
+  state: "running" | "succeeded" | "job" | "failed";
+  summary?: string;
+  job?: string;
+}
+export interface AskCancelResult {
+  cancelled: boolean;
+  state: AskCancelState;
+  receipt?: AskCancelReceipt;
+}
 /** The primary's review of a proposal: what the trusted page shows, and the phrase the administrator types. */
 export interface AskReview {
   ticket: string; action: string; node: string;
-  target: { id: string; name: string; scope: "node" | "fleet" | "primary"; members?: AskFleetMember[] };
+  target: { id: string; name: string; scope: "node" | "fleet" | "primary"; members?: AskFleetMember[]; snapshot?: string };
   inputs: Record<string, unknown>; pageInputs: AskPageInput[];
   risk: Action["risk"]; cuts: boolean; long: boolean;
   stepUp: boolean; stepUpKind: "password" | "nodeName";
@@ -105,8 +115,13 @@ export interface AskReview {
 }
 /** The primary refused to review: nothing is kept, and a draft holding a secret is cleared unechoed. */
 export interface AskRefusal { refused: string; error: string; retryAfter?: number; pageInputs?: AskPageInput[]; clearDraft?: boolean }
-/** The review a run carries, with what the administrator typed on the page. */
-export interface AskSubmission { ticket: string; confirm?: string }
+/** The review a run carries, with what the administrator typed on the page and the stable operation key. */
+export interface AskSubmission {
+  ticket: string;
+  confirm?: string;
+  idempotencyKey?: string;
+  confirmTarget?: string;
+}
 export const isAskReview = (answer: AskReview | AskRefusal): answer is AskReview => "ticket" in answer;
 export interface Job { id: string; node: string; label: string; state: "running" | "cancelled"; log: string[] }
 export interface Result { summary: string; fields?: Record<string, unknown>; ok?: boolean; once?: Record<string, string>; job?: string; greyed?: true; refused?: string }

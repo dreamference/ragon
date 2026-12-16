@@ -74,24 +74,37 @@ describe("the forwarder checks in the main process", () => {
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/audit?days=7");
   });
 
-  it("forwards the Ask box's review, cancel and confirmed run, and refuses a proposal naming its own risk", async () => {
+  it("forwards the Ask box's review, cancel, step-up and confirmed named v1 action, and refuses a proposal naming its own risk", async () => {
     const { seen, forwarder } = recorder();
     const ticket = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
     const proposal = { node: NODE, action: "node.disable", inputs: {}, words: "Disable this node." };
     await forwarder.forward({ type: "admin/askReview", ...proposal });
     await forwarder.forward({ type: "admin/askCancel", ticket });
-    await forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: ticket, confirm: "studio" });
+    await forwarder.forward({ type: "admin/stepUp", node: NODE, action: "node.disable", inputsHash: "a".repeat(64), password: "pw" });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: ticket, confirm: "studio", stepUp: "step-tok" });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "dashboard.summary", inputs: {}, nonce: NONCE, ask: ticket });
     expect(seen.map(request => [request.method, request.url])).toEqual([
       ["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews"],
       ["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews:cancel"],
-      ["POST", "https://primary.example:3100/api/admin/run"],
+      ["POST", "https://primary.example:3100/api/admin/v1/session/step-ups"],
+      ["POST", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/membership:disable`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/summary`],
     ]);
     expect(JSON.parse(seen[0].body ?? "")).toEqual(proposal);
+    expect(seen[3].headers["Admin-Review"]).toBe(ticket);
+    expect(seen[3].headers["Idempotency-Key"]).toBe(NONCE);
+    expect(seen[3].headers["Admin-Step-Up"]).toBe("step-tok");
+    expect(JSON.parse(seen[3].body ?? "")).toEqual({
+      confirmPhrase: "studio",
+      confirm: { action: "node.disable", nodeId: NODE, target: NODE },
+    });
+    expect(seen[4].headers["Admin-Review"]).toBe(ticket);
+    expect(seen[4].body).toBeNull();
     for (const extra of [{ risk: "read" }, { confirm: "studio" }, { stepUp: "good" }]) {
       await expect(forwarder.forward({ type: "admin/askReview", ...proposal, ...extra })).rejects.toBeInstanceOf(AdminRefusal);
     }
     await expect(forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: "not-a-ticket" })).rejects.toBeInstanceOf(AdminRefusal);
-    expect(seen).toHaveLength(3);
+    expect(seen).toHaveLength(5);
   });
 
   it("is not connected without a target, and never sends plain HTTP", async () => {
