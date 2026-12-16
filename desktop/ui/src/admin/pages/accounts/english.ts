@@ -1,4 +1,4 @@
-// English source for the Accounts page (A32 + A53-Accounts); ready for the translation table.
+// English source for the Accounts page (A32 + A53-Accounts + F12 + F14); ready for the translation table.
 export const accountsText = {
   title: "Accounts",
   feedback: "Feedback",
@@ -13,9 +13,51 @@ export const accountsText = {
     `Fleet default limits: ${sessions} sessions at once · ${tokens} tokens per UTC day.`,
   unlimited: "No limit",
   never: "Never",
+  noneValue: "None",
+  noGroupCell: "—",
 
-  usersHeading: "People and roles",
+  rolesExplanation:
+    "Permitted roles: user (uses Ask and Work within fleet or group limits; no Admin access) and admin (full fleet administration). Groups set limits and node placement, never permissions.",
+
+  usersHeading: "People",
   noUsers: "No user accounts yet.",
+  noMatchingUsers: "No people match the current filter.",
+  peopleToolbar: "People table controls",
+  filterPeople: "Filter people",
+  filterPeoplePlaceholder: "Name, role or group",
+  filterRole: "Role",
+  allRoles: "All roles",
+  filterGroup: "Group",
+  allGroups: "All groups",
+  clearFilters: "Clear filters",
+  showingPeople: (start: number, end: number, matching: number, total: number) =>
+    matching === 0
+      ? `0 of ${total} ${total === 1 ? "person" : "people"}`
+      : start === 1 && end === matching
+        ? `Showing ${matching} of ${total} ${total === 1 ? "person" : "people"}`
+        : `Showing ${start}–${end} of ${matching} people`,
+
+  colName: "Name",
+  colRole: "Role",
+  colGroup: "Group",
+  colLastUse: "Last use",
+  colActions: "Actions",
+  colInvite: "Invite",
+  colExpires: "Expires",
+  colMembers: "Members",
+  colLimits: "Limits",
+
+  viewPersonDetails: "Details",
+  hidePersonDetails: "Hide details",
+  personDetailsAria: (name: string) => `Details for ${name}`,
+  personDetailHeading: (name: string) => `Account details: ${name}`,
+  closePersonDetails: "Close details",
+  effectiveLimitsLabel: "Effective limits",
+  effectiveLimitsValue: (sessions: string, tokens: string) =>
+    `${sessions} sessions · ${tokens} tokens / UTC day`,
+  boundChatsLabel: "Bound chats",
+  roleSectionHeading: "Role and access",
+
   roleUser: "user",
   roleAdmin: "admin",
   promote: "Promote to admin",
@@ -30,7 +72,7 @@ export const accountsText = {
   deleteEffect: (name: string, node: string) =>
     `Disable ${name} on ${node}'s primary accounts store, revoke keys and devices at once, and keep data 30 days.`,
 
-  inviteHeading: "Invites",
+  inviteHeading: "Invite person",
   inviteRole: "Invite role",
   inviteExpires: "Invite expiry",
   inviteGroup: "Invite group (optional)",
@@ -39,9 +81,10 @@ export const accountsText = {
   createInvite: "Create invite",
   inviteEffect: (role: string, node: string) =>
     `Create a single-use ${role} invite on ${node}'s primary accounts store.`,
-  openInvites: "Open invites",
+  openInvites: "Invitations",
   noInvites: "No open invites.",
   revokeInvite: "Revoke invite",
+  revokeInviteAria: (id: string) => `Revoke invite ${id}`,
   onceLink: "Invite link",
   onceCode: "Invite code",
   onceQr: "Invite QR code",
@@ -67,19 +110,29 @@ export const accountsText = {
     `Update session and daily token limits for ${name} on ${node}'s primary accounts store.`,
 
   groupsHeading: "Groups",
+  groupsNote:
+    "Simple named groups set shared limits, node placement and usage totals; groups never grant permissions or group admin rights.",
   noGroups: "No groups yet.",
+  noMembers: "No members",
+  groupLimitsSummary: (sessions: string, tokens: string) =>
+    `${sessions} sessions · ${tokens} tokens / day`,
   groupName: "Group name",
   groupMembers: "Group members",
   groupSessions: "Group max sessions (optional)",
   groupTokens: "Group max tokens per day (optional)",
   saveGroup: "Save group",
   removeGroup: "Remove group",
+  removeGroupAria: (group: string) => `Remove group ${group}`,
   groupSetEffect: (group: string, node: string) =>
     `Save group ${group} on ${node}'s primary accounts store.`,
   groupRemoveEffect: (group: string, node: string) =>
     `Remove group ${group} on ${node}'s primary accounts store. Members fall back to the fleet default.`,
 
   stopHeading: "Devices and sessions",
+  noDevicesOrSessions: "No signed-in devices or active sessions.",
+  devicesSummary: (devices: string) => `Signed-in devices: ${devices}`,
+  sessionsSummary: (count: number) => `${count} active ${count === 1 ? "session" : "sessions"}`,
+  sessionOptionLabel: (device: string, client: string, id: string) => `${device} (${client} #${id})`,
   stopAccount: "Session account",
   stopKind: "Stop target kind",
   stopDevice: "Device",
@@ -89,11 +142,12 @@ export const accountsText = {
   stopTargetEffect: (kind: string, name: string, node: string) =>
     `Stop the selected ${kind} of ${name} on ${node}'s primary accounts store and notify the user.`,
 
-  keysHeading: "User API keys",
-  keysNote: "All users' regular API keys by name and last use. Key values are never shown.",
+  keysHeading: "API keys",
+  keysNote: "Regular API keys for this person by name and last use. Key values are never shown.",
   noKeys: "No live regular API keys.",
   keysUnavailable: "The primary API key store is unavailable.",
   revokeKey: "Revoke key",
+  revokeKeyAria: (keyName: string, username: string) => `Revoke key ${keyName} (${username})`,
   revokeKeyEffect: (keyName: string, username: string, node: string) =>
     `Revoke API key ${keyName} of ${username} on ${node}'s primary accounts store and notify the user.`,
 
