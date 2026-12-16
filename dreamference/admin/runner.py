@@ -480,6 +480,8 @@ class AdminRunner:
                 SERVER_STATUS: cls.server_status,
                 SERVER_LOGS: cls.server_logs,
                 **cls._signal_server_handlers(),
+                "audit.search": cls.audit_rows,
+                "audit.export": cls.audit_rows,
                 LABS_LIST: cls.labs_list,
                 LABS_SET: cls.labs_set,
                 FORGE_STATUS: cls.forge_status,
@@ -526,6 +528,35 @@ class AdminRunner:
             or AdminEnterprise.runner_handlers().get(action)
             or AdminLocalReads.runner_handlers().get(action)
         )
+
+    @staticmethod
+    def audit_rows(inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Read the period on the primary and expose only the six public audit columns."""
+        from dreamference.audit.admin_audit import VIA_KEY, AdminAudit
+
+        rows = AdminAudit().search(
+            start=inputs["from"],
+            end=inputs["to"],
+            who=inputs.get("who"),
+            action=inputs.get("action"),
+            node=inputs.get("node"),
+            result=inputs.get("result", "any"),
+        )
+        return {
+            "fields": {
+                "rows": [
+                    {
+                        "when": row["time"],
+                        "what": row["action"],
+                        "node": row["node"],
+                        "who": row.get("key") or row["user"],
+                        "result": row["result"].partition(":")[0],
+                        "via": "key" if row["via"] == VIA_KEY else row["via"],
+                    }
+                    for row in rows
+                ]
+            }
+        }
 
     @classmethod
     def group_command(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
