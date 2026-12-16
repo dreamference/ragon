@@ -87,6 +87,8 @@ ROLE_PRIMARY: Final[str] = "primary"
 ROLE_MEMBER: Final[str] = "member"
 STATE_ONLINE: Final[str] = "online"
 STATE_UNKNOWN: Final[str] = "unknown"
+RESERVATION_KIND_GROUP: Final[str] = "group"
+RESERVATION_KIND_USER: Final[str] = "user"
 LOGS_TABLE: Final[str] = "logs"
 LIST_LABS_SWITCHES: Final[str] = "labs.switches"
 LIST_CERT: Final[str] = "cert.list"
@@ -727,18 +729,37 @@ class AdminLocalReads:
     def placement_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`placement.show`: per-node session acceptance and reservation rules."""
         del inputs
+        if not AdminAccounts().owns_primary():
+            return cls._refused("Placement rules live on the primary node only.", code="ownership")
         stored = _read_json_dict(_state_dir() / PLACEMENT_STATE_FILE)
         rules_map = stored.get("nodes") if isinstance(stored.get("nodes"), Mapping) else {}
         nodes_out: list[dict[str, Any]] = []
         for nid in cls.known_node_ids():
             raw = rules_map.get(nid) if isinstance(rules_map, Mapping) else None
             rule = raw if isinstance(raw, Mapping) else {}
+            r_for = rule.get("reservedFor")
+            r_user = (
+                str(r_for["name"])
+                if isinstance(r_for, Mapping)
+                and r_for.get("kind") == RESERVATION_KIND_USER
+                and r_for.get("name")
+                else None
+            )
+            r_group = (
+                str(r_for["name"])
+                if isinstance(r_for, Mapping)
+                and r_for.get("kind") == RESERVATION_KIND_GROUP
+                and r_for.get("name")
+                else None
+            )
             nodes_out.append(
                 {
                     "id": nid,
                     "node": nid,
                     "accepts": bool(rule.get("accepts", True)),
-                    "reservedFor": rule.get("reservedFor"),
+                    "reservedFor": r_for,
+                    "reservedUser": r_user,
+                    "reservedGroup": r_group,
                     "drained": bool(rule.get("drained", False)),
                 }
             )
@@ -750,19 +771,27 @@ class AdminLocalReads:
     @classmethod
     def placement_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`placement.set`: updates one node's session acceptance and user/group reservation."""
+        if not AdminAccounts().owns_primary():
+            return cls._refused("Placement rules live on the primary node only.", code="ownership")
         node_id = str(inputs.get("node") or "")
         accepts = inputs.get("accepts")
         if not node_id or not isinstance(accepts, bool):
             return cls._refused("node and boolean accepts are required.")
+        if node_id not in cls.known_node_ids():
+            return cls._refused(f"Unknown fleet node: {node_id}.", code="inputs")
         r_group = inputs.get("reservedGroup")
         r_user = inputs.get("reservedUser")
         if r_group and r_user:
             return cls._refused("Specify at most one of reservedGroup or reservedUser.")
         reserved: dict[str, str] | None = None
+        clean_group: str | None = None
+        clean_user: str | None = None
         if isinstance(r_group, str) and r_group:
-            reserved = {"kind": "group", "name": r_group}
+            clean_group = r_group
+            reserved = {"kind": RESERVATION_KIND_GROUP, "name": r_group}
         elif isinstance(r_user, str) and r_user:
-            reserved = {"kind": "user", "name": r_user}
+            clean_user = r_user
+            reserved = {"kind": RESERVATION_KIND_USER, "name": r_user}
         path = _state_dir() / PLACEMENT_STATE_FILE
         stored = _read_json_dict(path)
         raw_nodes = stored.get("nodes")
@@ -772,6 +801,8 @@ class AdminLocalReads:
         nodes_map[node_id] = {
             "accepts": accepts,
             "reservedFor": reserved,
+            "reservedUser": clean_user,
+            "reservedGroup": clean_group,
             "drained": drained,
         }
         stored["nodes"] = nodes_map
@@ -783,6 +814,8 @@ class AdminLocalReads:
                 "node": node_id,
                 "accepts": accepts,
                 "reservedFor": reserved,
+                "reservedUser": clean_user,
+                "reservedGroup": clean_group,
             },
         }
 
