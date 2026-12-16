@@ -5,6 +5,7 @@ export const energyText = {
   watts: "Watts", temperature: "Temperature (°C)", time: "Time", perDay: "Energy per day (Wh)", day_col: "Day",
   nowWatts: "Current watts", nowTemperature: "Current temperature (°C)", sampledAt: "Sampled at (UTC)",
   unavailable: "Unavailable",
+  telemetryUnavailable: "Power and temperature readings are unavailable on this node.",
   none: "No readings in this period.", failed: "The energy view could not be loaded.",
   readingsToolbar: "Energy readings controls",
   filterReadings: "Filter readings",
