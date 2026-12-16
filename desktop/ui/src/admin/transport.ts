@@ -84,7 +84,26 @@ export interface Action {
   command: (inputs: Inputs) => string;
 }
 export interface Request { node: string; action: string; inputs: Inputs }
-export interface Job { id: string; node: string; label: string; state: "running" | "cancelled"; log: string[] }
+export type JobState = "queued" | "running" | "cancelling" | "done" | "failed" | "cancelled" | "interrupted" | "unknown";
+export interface IdleLockState { locked: boolean; busy: boolean; error: string }
+export interface Job {
+  id: string;
+  node: string;
+  action?: string;
+  label: string;
+  state: JobState;
+  cancellable?: boolean;
+  started?: string;
+  ended?: string | null;
+  progress?: number;
+  stage?: string;
+  summary?: string;
+  error?: string;
+  cancelError?: string;
+  admin?: string;
+  inputs?: Inputs;
+  log: string[];
+}
 export interface Result { summary: string; fields?: Record<string, unknown>; ok?: boolean; once?: Record<string, string>; job?: string; greyed?: true; refused?: string }
 /** The primary's answer to a run without a valid step-up token (spec 3.5): nothing ran. */
 export interface StepUpRequired { stepUp: "required"; risk: "risky" | "danger" }
@@ -101,6 +120,14 @@ export interface AdminTransport {
   run(request: Request, token?: string): Promise<Result | StepUpRequired>;
   jobs(node: string): Job[];
   cancel(id: string): void;
+  watchJobs?(listener: () => void): () => void;
+  refreshJobs?(node?: string): Promise<Job[]>;
+  readJob?(id: string): Promise<Job | null>;
+  cancelJob?(id: string): Promise<void>;
+  idleLock?(): IdleLockState;
+  watchIdleLock?(listener: () => void): () => void;
+  unlock?(password: string): Promise<boolean>;
+  dismissIdleLock?(): void;
   /** Reads the selected node's structured catalogue fields. */
   read(node: string, action: string, args: Record<string, string | number | boolean>): Promise<unknown>;
   sourceCapability?(node: string): SourceCapability | null;
@@ -1080,6 +1107,16 @@ export function mockPrimary(options: {
       return source.search({ result: "any", ...args, from, to } as AuditQuery);
     },
     cancel(id) { const job = jobs.find(item => item.id === id); if (job) job.state = "cancelled"; },
+    async refreshJobs(node) {
+      return node ? jobs.filter(job => job.node === node) : [...jobs];
+    },
+    async readJob(id) {
+      return jobs.find(item => item.id === id) ?? null;
+    },
+    async cancelJob(id) {
+      const job = jobs.find(item => item.id === id);
+      if (job) job.state = "cancelled";
+    },
     async jobStatus(id) {
       return bundleJobs.get(id) ?? null;
     },
