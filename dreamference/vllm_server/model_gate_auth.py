@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import json
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Final
 
@@ -294,12 +295,32 @@ class ModelGateAuth:
         except ValueError:
             return status, None
 
-    async def keys(self) -> tuple[dict[str, Any], str]:
-        """The primary's JWKS and issuer, kept 60 s; raises OSError when unreachable."""
+    @classmethod
+    def token_kid(cls, token: str) -> str | None:
+        """The `kid` of a JWT's header, or None."""
+        try:
+            header = json.loads(cls.b64url_decode(token.split(".")[0]))
+        except ValueError:
+            return None
+        kid = header.get("kid") if isinstance(header, dict) else None
+        return kid if isinstance(kid, str) and kid.isascii() and len(kid) <= 64 else None  # noqa: PLR2004
+
+    async def keys(self, token: str = "") -> tuple[dict[str, Any], str]:
+        """The primary's JWKS and issuer, kept 60 s; raises OSError when unreachable.
+
+        A re-read after the 60 s names the token's key id (`?kid=`) when the kept set lacks it:
+        a secondary's accounts service re-reads the primary's key set on a key id it does not hold.
+        """
         now = time.monotonic()
         if self.jwks is not None and now - self.jwks[0] < CACHE_TTL_S:
             return self.jwks[1], self.jwks[2]
-        status, jwks = await self.fetch("/.well-known/jwks.json")
+        kid = self.token_kid(token) if token else None
+        target = "/.well-known/jwks.json"
+        if kid and not (
+            self.jwks and any(k.get("kid") == kid for k in self.jwks[1].get("keys", []))
+        ):
+            target += "?kid=" + urllib.parse.quote(kid, safe="")
+        status, jwks = await self.fetch(target)
         _, config = await self.fetch("/.well-known/openid-configuration")
         issuer = config.get("issuer") if isinstance(config, dict) else None
         if status != HTTP_OK or not isinstance(jwks, dict) or not isinstance(issuer, str):
@@ -339,7 +360,7 @@ class ModelGateAuth:
             return hit[1]
         claims: dict[str, Any] | None = None
         if not bearer.startswith(KEY_PREFIX):
-            jwks, issuer = await self.keys()
+            jwks, issuer = await self.keys(bearer)
             claims = self.verify_jwt(bearer, jwks, issuer)
             if claims is None:
                 if keep:
