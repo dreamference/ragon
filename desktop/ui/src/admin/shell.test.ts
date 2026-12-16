@@ -48,7 +48,7 @@ describe("T15 shared renderer", () => {
       for (const [id, label] of Object.entries(areas)) {
         const area = id as Area;
         const html = render(h(AdminPage, { area, node, session: admin, transport, openJob: noop }));
-        const heading = area === "dashboard" ? "Fleet overview" : area === "audit" ? "Fleet audit log" : area === "keys" ? label : `${label} on ${node.name}`;
+        const heading = area === "dashboard" ? "Fleet overview" : area === "audit" ? "Fleet audit log" : area === "keys" ? label : area === "usage" ? "Fleet usage" : `${label} on ${node.name}`;
         expect(html).toContain(`<h1>${heading}</h1>`);
         expect(html.match(/<h1>/g)).toHaveLength(1);
         if (area === "server") {
