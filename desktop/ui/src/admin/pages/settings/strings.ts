@@ -1,6 +1,9 @@
 // English source for the Settings page; keys are ready to move into the translation table in one step.
 export const settingsEn = {
   title: "Settings",
+  search: "Search settings", group: "Settings group", cancel: "Cancel", loading: "Reading settings…",
+  failed: "The settings could not be loaded or saved.", none: "No settings match your search.",
+  groups: { server: "Server", web: "Web", nightShift: "Night Shift", indexes: "Indexes", sidecars: "Sidecars" },
   save: "Save",
   restartNeeded: "Needs a restart",
   noRestart: "Takes effect at once",
