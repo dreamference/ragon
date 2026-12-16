@@ -7,6 +7,21 @@
       "accept": true
     },
     {
+      "name": "starting the company sign-in carries nothing else",
+      "message": {"type": "account/companyStart"},
+      "accept": true
+    },
+    {
+      "name": "cancelling the company sign-in carries nothing else",
+      "message": {"type": "account/companyCancel"},
+      "accept": true
+    },
+    {
+      "name": "a company sign-in start with a field is refused",
+      "message": {"type": "account/companyStart", "password": "sentinel-company-field"},
+      "accept": false
+    },
+    {
       "name": "signing out carries nothing else",
       "message": {"type": "account/signOut"},
       "accept": true
