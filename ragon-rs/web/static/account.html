@@ -5,12 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Account - Ragon</title>
 <link rel="stylesheet" href="/pair.css">
-<link rel="icon" href="/ragon-app-icon.png" type="image/png">
 </head>
 <body>
 <main class="account-page">
   <h1>Account</h1>
-  <p><a href="/">Back to Ragon</a></p>
+  <p><a href="/" data-admin-control="account-back-home">Back to Ragon</a></p>
   <p id="status" role="status"></p>
 
   <form id="signin" hidden>
@@ -21,75 +20,86 @@
   </form>
 
   <div id="signed-in" hidden>
-    <section id="identity">
-      <h2>You</h2>
-      <table><tbody id="identity-rows"></tbody></table>
-      <p><button id="signout" type="button" data-admin-control="account-signout">Sign out</button></p>
+    <section id="personal-account" aria-labelledby="personal-heading">
+      <h2 id="personal-heading">Your account</h2>
+      <p class="muted">Personal sessions, API keys, bindings, and password for your own account.</p>
+
+      <section id="identity">
+        <h3>You</h3>
+        <table><tbody id="identity-rows"></tbody></table>
+        <p><button id="signout" type="button" data-admin-control="account-signout">Sign out</button></p>
+      </section>
+
+      <section id="personal-sessions">
+        <h3>Sessions</h3>
+        <table><thead><tr><th>Machine</th><th>Client</th><th>Last use</th><th></th></tr></thead><tbody id="sessions"></tbody></table>
+        <p><button class="danger-button" id="revoke-all" type="button" data-admin-control="account-revoke-all-open">Revoke all sessions</button></p>
+        <dialog class="dialog" id="revoke-all-dialog" aria-labelledby="revoke-all-title" hidden>
+          <h4 id="revoke-all-title">Revoke all sessions?</h4>
+          <p id="revoke-all-summary"></p>
+          <ul id="revoke-all-list"></ul>
+          <p>
+            <button id="revoke-all-cancel" type="button" data-admin-control="account-revoke-all-cancel">Cancel</button>
+            <button class="danger-button" id="revoke-all-confirm" type="button" data-admin-control="account-revoke-all-confirm">Revoke all sessions</button>
+          </p>
+        </dialog>
+      </section>
+
+      <section id="personal-keys">
+        <h3>API keys</h3>
+        <table><thead><tr><th>Name</th><th>Created</th><th>Last use</th><th></th></tr></thead><tbody id="keys"></tbody></table>
+        <form id="new-key"><label>Key name <input id="key-name" required></label> <button type="submit">Create key</button></form>
+        <div id="key-once" hidden>
+          <p>Copy this key now: it is shown once.</p>
+          <pre id="key-value"></pre>
+          <p>Provider block for an upstream Codex:</p>
+          <pre id="snippet-config"></pre>
+          <p>For SDK tools:</p>
+          <pre id="snippet-env"></pre>
+          <p>Certificate lines (the node's CA file, see the node's trust notes):</p>
+          <pre id="snippet-ca"></pre>
+        </div>
+      </section>
+
+      <section id="personal-bindings">
+        <h3>Phones and chats</h3>
+        <table><thead><tr><th>Kind</th><th>Bound</th><th></th></tr></thead><tbody id="bindings"></tbody></table>
+        <p><button id="pair-phone" type="button">Pair a phone</button> <span id="pairing-code"></span></p>
+      </section>
+
+      <section id="personal-password">
+        <h3>Password</h3>
+        <form id="password-form">
+          <label>Current <input id="pw-current" type="password" autocomplete="current-password"></label>
+          <label>New <input id="pw-new" type="password" autocomplete="new-password"></label>
+          <button type="submit">Change password</button>
+        </form>
+      </section>
+
+      <section id="personal-usage">
+        <h3>Usage</h3>
+        <table><thead><tr><th>Day</th><th>User</th><th>Requests</th><th>Tokens</th></tr></thead><tbody id="usage"></tbody></table>
+      </section>
     </section>
 
-    <section>
-      <h2>Sessions</h2>
-      <table><thead><tr><th>Machine</th><th>Client</th><th>Last use</th><th></th></tr></thead><tbody id="sessions"></tbody></table>
-      <p><button class="danger-button" id="revoke-all" type="button" data-admin-control="account-revoke-all-open">Revoke all sessions</button></p>
-      <dialog class="dialog" id="revoke-all-dialog" aria-labelledby="revoke-all-title" hidden>
-        <h3 id="revoke-all-title">Revoke all sessions?</h3>
-        <p id="revoke-all-summary"></p>
-        <ul id="revoke-all-list"></ul>
-        <p>
-          <button id="revoke-all-cancel" type="button" data-admin-control="account-revoke-all-cancel">Cancel</button>
-          <button class="danger-button" id="revoke-all-confirm" type="button" data-admin-control="account-revoke-all-confirm">Revoke all sessions</button>
-        </p>
-      </dialog>
+    <section id="whole-account" aria-labelledby="whole-account-heading">
+      <h2 id="whole-account-heading">Whole-account actions</h2>
+      <p class="muted">Affects your entire account across every device, API key, and messenger binding. To end only this browser session, use Sign out under Your account.</p>
+      <section id="delete-account">
+        <h3>Delete account</h3>
+        <form id="delete-form">
+          <label>Type your username to confirm <input id="delete-confirm"></label>
+          <button class="danger-button" type="submit">Delete my account</button>
+        </form>
+      </section>
     </section>
 
-    <section>
-      <h2>API keys</h2>
-      <table><thead><tr><th>Name</th><th>Created</th><th>Last use</th><th></th></tr></thead><tbody id="keys"></tbody></table>
-      <form id="new-key"><label>Key name <input id="key-name" required></label> <button type="submit">Create key</button></form>
-      <div id="key-once" hidden>
-        <p>Copy this key now: it is shown once.</p>
-        <pre id="key-value"></pre>
-        <p>Provider block for an upstream Codex:</p>
-        <pre id="snippet-config"></pre>
-        <p>For SDK tools:</p>
-        <pre id="snippet-env"></pre>
-        <p>Certificate lines (the node's CA file, see the node's trust notes):</p>
-        <pre id="snippet-ca"></pre>
-      </div>
-    </section>
-
-    <section>
-      <h2>Phones and chats</h2>
-      <table><thead><tr><th>Kind</th><th>Bound</th><th></th></tr></thead><tbody id="bindings"></tbody></table>
-      <p><button id="pair-phone" type="button">Pair a phone</button> <span id="pairing-code"></span></p>
-    </section>
-
-    <section>
-      <h2>Password</h2>
-      <form id="password-form">
-        <label>Current <input id="pw-current" type="password" autocomplete="current-password"></label>
-        <label>New <input id="pw-new" type="password" autocomplete="new-password"></label>
-        <button type="submit">Change password</button>
-      </form>
-    </section>
-
-    <section>
-      <h2>Usage</h2>
-      <table><thead><tr><th>Day</th><th>User</th><th>Requests</th><th>Tokens</th></tr></thead><tbody id="usage"></tbody></table>
-    </section>
-
-    <section id="admin" hidden>
-      <h2>Users</h2>
+    <section id="admin" aria-labelledby="admin-heading" hidden>
+      <h2 id="admin-heading">Administration</h2>
+      <p class="muted">Administrator boundary — lists all accounts on this primary node. To manage invites, roles, limits, or account removal, open <a href="/" data-admin-control="account-open-admin">Ragon home</a> and choose Admin, then Accounts.</p>
+      <h3>Users</h3>
       <table><thead><tr><th>User</th><th>Role</th></tr></thead><tbody id="users"></tbody></table>
       <p>To reset, promote, demote or delete a person, open the <a href="/" data-admin-control="account-admin-accounts">Ragon home page</a>, choose Admin, then Accounts. It asks for your password again before deleting anyone.</p>
-    </section>
-
-    <section>
-      <h2>Delete account</h2>
-      <form id="delete-form">
-        <label>Type your username to confirm <input id="delete-confirm"></label>
-        <button class="danger-button" type="submit">Delete my account</button>
-      </form>
     </section>
   </div>
 </main>

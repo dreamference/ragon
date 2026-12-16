@@ -555,6 +555,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/pair", get(pair_page).post(pair))
         .route("/pair.css", get(pair_css))
         .route("/ragon-app-icon.png", get(app_icon))
+        .route("/pair.js", get(pair_js))
         .route("/account", get(crate::account::page))
         .route("/account.js", get(crate::account::script))
         .route("/oauth/token", any(crate::account::proxy))
@@ -635,7 +636,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
     let public = matches!(
         path,
-        "/login" | "/pair" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
+        "/login" | "/pair" | "/pair.css" | "/pair.js" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
     ) || (path == "/bridge.js" && server.front_host_ok(headers));
     if !public && !server.authenticated(path, headers) {
         let response = if path == "/" || path == "/index.html" {
@@ -807,6 +808,10 @@ async fn pair_css() -> Response {
 
 async fn app_icon() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=300")], assets::APP_ICON).into_response()
+}
+
+async fn pair_js() -> Response {
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::PAIR_JS).into_response()
 }
 
 /// The node monitor's `status --json`, cached for ten seconds.
