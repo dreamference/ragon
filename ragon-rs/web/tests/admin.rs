@@ -71,12 +71,15 @@ impl AuditSink for Memory {
 struct Recorder {
     runs: Arc<Mutex<Vec<RunRequest>>>,
     answer: Arc<Mutex<RunAnswer>>,
+    /// Answers for one "<node> <action>", before `answer`.
+    reads: Arc<Mutex<HashMap<String, RunAnswer>>>,
 }
 
 impl Runner for Recorder {
     fn run(&self, request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+        let read = self.reads.lock().unwrap().get(&format!("{} {}", request.node, request.action)).cloned();
         self.runs.lock().unwrap().push(request);
-        let answer = self.answer.lock().unwrap().clone();
+        let answer = read.unwrap_or_else(|| self.answer.lock().unwrap().clone());
         Box::pin(async move { answer })
     }
 }
@@ -148,6 +151,7 @@ struct Env {
     accounts_requests: Arc<Mutex<Vec<String>>>,
     runs: Arc<Mutex<Vec<RunRequest>>>,
     answer: Arc<Mutex<RunAnswer>>,
+    reads: Arc<Mutex<HashMap<String, RunAnswer>>>,
     audit: Arc<Memory>,
     tokens: Arc<Tokens>,
 }
@@ -280,12 +284,13 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
     let server = Server::new(config).unwrap();
     let runs: Arc<Mutex<Vec<RunRequest>>> = Arc::default();
     let answer = Arc::new(Mutex::new(RunAnswer::Done { result: json!({ "ok": true, "summary": "done" }) }));
+    let reads: Arc<Mutex<HashMap<String, RunAnswer>>> = Arc::default();
     let audit = Arc::new(Memory::default());
     let tokens = Arc::new(Tokens { asked: Mutex::default(), password: true });
     {
-        let (runs, answer, audit, tokens) = (runs.clone(), answer.clone(), audit.clone(), tokens.clone());
+        let (runs, answer, reads, audit, tokens) = (runs.clone(), answer.clone(), reads.clone(), audit.clone(), tokens.clone());
         server.admin.set_parts(move |parts| {
-            parts.runner = Arc::new(Recorder { runs, answer });
+            parts.runner = Arc::new(Recorder { runs, answer, reads });
             parts.audit = audit;
             parts.step_up = tokens;
             parts.fleet = Arc::new(Nodes(vec![NodeInfo { id: N1.into(), name: "studio".into() }, NodeInfo { id: N2.into(), name: "attic".into() }]));
@@ -293,7 +298,7 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
             parts.ask_model = model.unwrap_or_else(|| "127.0.0.1:9".to_string());
         });
     }
-    Env { server, _dir: dir, users, accounts_requests, runs, answer, audit, tokens }
+    Env { server, _dir: dir, users, accounts_requests, runs, answer, reads, audit, tokens }
 }
 
 /// One request: by default an admin's from the node itself, with the page's own `Origin`.
@@ -390,6 +395,21 @@ fn run_body(node: &str, action: &str, inputs: Value, nonce: u32) -> Value {
 
 fn runs(env: &Env) -> usize {
     env.runs.lock().unwrap().len()
+}
+
+/// Every run so far was one of the box's status reads: read risk, no job, no step-up, no inputs.
+fn only_status_reads(env: &Env) -> Vec<String> {
+    let runs = env.runs.lock().unwrap();
+    for run in runs.iter() {
+        assert!(
+            ["dashboard.summary", "backup.status", "forge.status", "airgap.status"].contains(&run.action.as_str())
+                && run.risk == "read" && !run.job && !run.step_up && run.inputs == json!({}),
+            "{run:?}"
+        );
+    }
+    let mut seen: Vec<String> = runs.iter().map(|run| format!("{} {}", run.node, run.action)).collect();
+    seen.sort();
+    seen
 }
 
 fn last_audit(env: &Env) -> Value {
@@ -2522,8 +2542,8 @@ fn session_key(token: &str) -> String {
 }
 
 #[tokio::test]
-async fn ask_answers_with_the_local_model_as_the_admin_and_runs_nothing() {
-    let (model, seen) = local_model(r#"{"answer": "Open Accounts and set the expiry of the invitation.", "go": "node.user.invite.expires", "cite": ["fact.fleet.11111111-1111-4111-8111-111111111111"]}"#).await;
+async fn ask_answers_with_the_local_model_as_the_admin_and_runs_only_status_reads() {
+    let (model, seen) = local_model(r#"{"answer": "Open Accounts and set the expiry of the invitation.", "go": "node.user.invite.expires", "cite": ["fact.audit.retention"]}"#).await;
     let env = env_with_model("ask-answer", true, &[], Some(model)).await;
     let (status, body) = send(&env, &ask(ask_body("Where do I set how long an invitation lasts?"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2532,16 +2552,111 @@ async fn ask_answers_with_the_local_model_as_the_admin_and_runs_nothing() {
     assert_eq!(reply["referenceIds"], json!(["node.user.invite.expires"]));
     assert_eq!(reply["review"], Value::Null);
     assert_eq!(reply["destination"], json!({ "node": N1, "page": "accounts", "control": "node.user.invite.expires" }));
-    // The citation is the node's own fleet fact, with where it comes from and when it was read.
     let cited = &reply["citations"][0];
-    assert_eq!((cited["id"].as_str(), cited["source"].as_str()), (Some("fact.fleet.11111111-1111-4111-8111-111111111111"), Some("fleet inventory")));
+    assert_eq!((cited["id"].as_str(), cited["value"].as_str()), (Some("fact.audit.retention"), Some("audit lines older than 90 days are removed")));
     assert!(cited["observedAt"].as_str().is_some_and(|at| at.ends_with('Z')), "{reply}");
-    // The model was asked on loopback as this administrator; nothing ran.
+    // The model was asked on loopback as this administrator; only the status reads ran.
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert!(seen.iter().all(|line| line.ends_with(&format!("Bearer {ANA}"))), "{seen:?}");
-    assert_eq!(runs(&env), 0);
+    assert_eq!(
+        only_status_reads(&env),
+        vec![format!("{N1} airgap.status"), format!("{N1} backup.status"), format!("{N1} dashboard.summary"), format!("{N1} forge.status"), format!("{N2} dashboard.summary")]
+    );
+    assert!(env.runs.lock().unwrap().iter().all(|run| run.admin_id == "u1"), "read as this administrator");
     assert_eq!(env.server.admin.conversations.history(&session_key(ANA)).len(), 1);
+}
+
+#[tokio::test]
+async fn ask_cites_the_node_s_own_status_read_with_its_node_and_time() {
+    let (model, _) = local_model(r#"{"answer": "The second node's last backup failed: the share did not answer.", "cite": ["fact.dashboard.problems@22222222-2222-4222-8222-222222222222", "fact.dashboard.problems@99999999-9999-4999-8999-999999999999"]}"#).await;
+    let env = env_with_model("ask-status", true, &[], Some(model)).await;
+    let healthy = json!({ "ok": true, "fields": { "version": "0.9.11", "disk": { "freeGb": 300, "totalGb": 500 }, "up": true, "problems": [] } });
+    let red = json!({ "ok": true, "fields": { "version": "0.9.11", "disk": { "freeGb": 300, "totalGb": 500 }, "up": true,
+        "lastBackup": { "state": "failed", "when": "2026-12-16T03:00:00Z", "detail": "the share did not answer" },
+        "problems": [{ "kind": "backup-failed", "detail": "the share did not answer" }] } });
+    env.reads.lock().unwrap().insert(format!("{N1} dashboard.summary"), RunAnswer::Done { result: healthy });
+    env.reads.lock().unwrap().insert(format!("{N2} dashboard.summary"), RunAnswer::Done { result: red });
+    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "dashboard", "question": "Why is the second node red?" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    let citations = reply["citations"].as_array().unwrap();
+    assert_eq!(citations.len(), 1, "a node outside the fleet cites nothing: {reply}");
+    assert_eq!(
+        (citations[0]["id"].as_str(), citations[0]["node"].as_str(), citations[0]["value"].as_str(), citations[0]["source"].as_str()),
+        (Some("fact.dashboard.problems"), Some(N2), Some("problems: backup-failed (the share did not answer)"), Some("dashboard.summary"))
+    );
+    assert!(citations[0]["observedAt"].as_str().is_some_and(|at| at.ends_with('Z')), "{reply}");
+    assert_eq!(only_status_reads(&env).len(), 5);
+}
+
+/// Whether `value` has the declared type of `schema` (type, anyOf, items, properties, required, enum).
+fn declared(value: &Value, schema: &Value) -> Result<(), String> {
+    if let Some(options) = schema.get("anyOf").and_then(Value::as_array) {
+        return options.iter().find_map(|option| declared(value, option).ok()).ok_or_else(|| format!("{value} matches no anyOf"));
+    }
+    let fits = match schema.get("type").and_then(Value::as_str) {
+        Some("string") => value.is_string(),
+        Some("array") => value.is_array(),
+        Some("object") => value.is_object(),
+        Some("null") => value.is_null(),
+        Some("boolean") => value.is_boolean(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("number") => value.is_number(),
+        _ => true,
+    };
+    if !fits {
+        return Err(format!("{value} is not {schema}"));
+    }
+    if let Some(choices) = schema.get("enum").and_then(Value::as_array) {
+        if !choices.contains(value) {
+            return Err(format!("{value} is not one of {choices:?}"));
+        }
+    }
+    if let (Some(items), Some(list)) = (schema.get("items"), value.as_array()) {
+        list.iter().try_for_each(|item| declared(item, items))?;
+    }
+    if let (Some(properties), Some(object)) = (schema.get("properties").and_then(Value::as_object), value.as_object()) {
+        for (key, field) in object {
+            let property = properties.get(key).ok_or_else(|| format!("`{key}` is not a declared property"))?;
+            declared(field, property).map_err(|why| format!("{key}: {why}"))?;
+        }
+        for required in schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            if !object.contains_key(required) {
+                return Err(format!("`{required}` is required"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_ask_answer_is_the_declared_proposal() {
+    let doc = json_of(ragon_web_server::admin::openapi::description());
+    let operation = &doc["paths"]["/assistant/answers"]["post"];
+    let reference = operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].as_str().unwrap_or_default().to_string();
+    assert_eq!(reference, "#/components/schemas/Proposal", "{operation}");
+    let proposal = doc["components"]["schemas"]["Proposal"].clone();
+    let outputs = [
+        r#"{"answer": "Open Accounts.", "go": "node.user.invite.expires", "cite": ["fact.dashboard.state@11111111-1111-4111-8111-111111111111", "fact.audit.retention"]}"#,
+        r#"{"answer": "", "ask": "Which forge do you mean?"}"#,
+        r#"{"answer": "Review it.", "propose": {"action": "forge.on", "node": "22222222-2222-4222-8222-222222222222", "inputs": {}}}"#,
+        r#"{"answer": "Which user?", "propose": {"action": "node.user.purge", "inputs": {}}}"#,
+        r#"{"answer": "The token is sk-abcdefghijklmnopqrstuvwxyz0123456789"}"#,
+    ];
+    let mut keys = std::collections::BTreeSet::new();
+    for (n, output) in outputs.into_iter().enumerate() {
+        let (model, _) = local_model(output).await;
+        let env = env_with_model(&format!("ask-schema-{n}"), true, &[], Some(model)).await;
+        let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "forge", "question": "Turn on the forge on the second node." }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        declared(&reply, &proposal).unwrap_or_else(|why| panic!("{why}: {reply}"));
+        keys.extend(reply.as_object().unwrap().keys().cloned());
+    }
+    let every: std::collections::BTreeSet<String> =
+        ["summary", "referenceIds", "review", "citations", "destination", "clarify", "needs", "withheld"].into_iter().map(String::from).collect();
+    assert_eq!(keys, every, "each body key the box writes was exercised");
 }
 
 #[tokio::test]
@@ -2558,7 +2673,7 @@ async fn ask_proposes_for_the_named_fleet_node_with_a_review_and_withholds_it_wh
     let held = env.server.admin.conversations.review(&session_key(ANA), "u1", &id, now).expect("bound to this session and administrator");
     assert_eq!(held.words, "Turn on the forge on the second node.");
     assert!(env.server.admin.conversations.review(&session_key(BO), "u1", &id, now).is_none(), "another session does not hold it");
-    assert_eq!(runs(&env), 0, "a proposal runs nothing");
+    assert_eq!(only_status_reads(&env).len(), 5, "a proposal runs nothing but the status reads");
 
     let (model, _) = local_model(r#"{"answer": "", "ask": "Which forge do you mean?", "propose": {"action": "forge.on", "inputs": {}}}"#).await;
     let env = env_with_model("ask-clarify", true, &[], Some(model)).await;

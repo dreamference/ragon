@@ -1485,6 +1485,69 @@
               "type": "null"
             }
           ]
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "node": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "observedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "value",
+              "source",
+              "observedAt"
+            ]
+          }
+        },
+        "destination": {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "page": {
+              "type": "string"
+            },
+            "control": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "node",
+            "page",
+            "control"
+          ]
+        },
+        "clarify": {
+          "type": "string"
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "withheld": {
+          "type": "string",
+          "enum": [
+            "secret"
+          ]
         }
       },
       "required": [

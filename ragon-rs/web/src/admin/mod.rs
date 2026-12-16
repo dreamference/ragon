@@ -947,8 +947,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         .into_iter()
         .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
         .collect();
-    let facts = ask::fleet_facts(&fleet, &audit::stamp(now));
-    let question = ask::Question { node, page, control, words, fleet, facts };
+    let mut question = ask::Question { node, page, control, words, fleet, facts: Vec::new() };
     let reference = ask::Reference::installed();
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
@@ -967,6 +966,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             return throttled;
         }
     };
+    question.facts = status_facts(server, caller, &question).await;
     let history = server.admin.conversations.history(&session);
     // The node's own model through its gate on loopback, as this administrator: their quotas apply,
     // nothing leaves the node. Never `accounts_url`: on a Windows node that is the forwarder to the primary.
@@ -992,6 +992,56 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         server.admin.conversations.remember(&session, &question.words, &shown, review);
     }
     reply
+}
+
+/// The facts the box may cite, read on the node for this question through the ordinary runner as this
+/// administrator: `dashboard.summary` for the node in view and the rest of the fleet (at most
+/// `READ_NODES_MAX` nodes), and `NODE_READS` for the node in view. Every read is a read-risk status
+/// action, no job, no step-up, three at a time (below the runner's member limit), each within
+/// `READ_TIMEOUT` and all within `READS_BUDGET`; each fact is stamped when its read came back.
+async fn status_facts(server: &Arc<Server>, caller: &Caller, question: &ask::Question) -> Vec<ask::Fact> {
+    let runner = server.admin.parts().runner;
+    let in_view = question.node.clone();
+    let mut reads: Vec<(String, &'static str)> = ask::NODE_READS.iter().map(|action| (in_view.clone(), *action)).collect();
+    reads.push((in_view.clone(), ask::FLEET_READ));
+    reads.extend(question.fleet.iter().filter(|node| node.id != in_view).take(ask::READ_NODES_MAX - 1).map(|node| (node.id.clone(), ask::FLEET_READ)));
+    // Three at a time; a read still waiting when the budget is spent counts as unanswered, so the
+    // reads, the model list and the answer stay inside the desktop forwarder's 30 s.
+    let gate = Arc::new(tokio::sync::Semaphore::new(3));
+    let deadline = tokio::time::Instant::now() + ask::READS_BUDGET;
+    let pending: Vec<_> = reads
+        .into_iter()
+        .map(|(node, action): (String, &'static str)| {
+            let (runner, gate, server) = (runner.clone(), gate.clone(), server.clone());
+            let request = RunRequest {
+                node: node.clone(),
+                action: action.to_string(),
+                inputs: json!({}),
+                risk: "read".to_string(),
+                job: false,
+                step_up: false,
+                request_key: String::new(),
+                admin_id: caller.user_id.clone(),
+                admin_name: caller.username.clone(),
+            };
+            async move {
+                let answered = tokio::time::timeout_at(deadline, async {
+                    let _turn = gate.acquire_owned().await;
+                    tokio::time::timeout(ask::READ_TIMEOUT, runner.run(request)).await.ok()
+                })
+                .await;
+                let read = match answered {
+                    Ok(Some(RunAnswer::Done { result })) => ask::Read::Answer(result),
+                    Ok(Some(RunAnswer::Failed { reason })) => ask::Read::Refused(reason),
+                    _ => ask::Read::Unanswered,
+                };
+                ask::status_facts(&node, action, &read, &audit::stamp(server.admin.clock.now()))
+            }
+        })
+        .collect();
+    let mut facts: Vec<ask::Fact> = futures::future::join_all(pending).await.into_iter().flatten().collect();
+    facts.extend(ask::standing_facts(&audit::stamp(server.admin.clock.now())));
+    facts
 }
 
 async fn check_password(server: &Server, headers: &HeaderMap, typed: &str) -> Typed {
