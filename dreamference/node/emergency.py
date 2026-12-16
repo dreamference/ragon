@@ -37,6 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
+from urllib.parse import unquote, urlsplit
 
 from dreamference.admin.root_ticket import RootTicket
 from dreamference.cli.host_root_helper_cmds import MANUAL_INSTALL
@@ -53,6 +54,9 @@ if TYPE_CHECKING:
 
 CODE_DIGITS: Final[int] = 8
 CODE_TTL_S: Final[int] = 600
+IPV6_MARK: Final[str] = ":"
+HTTPS: Final[str] = "https"
+RESTART_LOG: Final[Path] = Path("~/.local/share/dreamference/logs/emergency-restart.log")
 MAX_CANDIDATES: Final[int] = 10
 ACCOUNTS: Final[str] = "accounts"
 MAX_PORT: Final[int] = 65535
@@ -90,7 +94,10 @@ MESSAGES: Final[dict[str, str]] = {
         "The backup {file} was restored, but making this node the primary failed: {reason}"
         " Finish at the node with: ragon-admin node primary --self"
     ),
-    "restarting": "The model server is restarting with its configured options.",
+    "restarting": (
+        "The model server on port {port} is being stopped and started again with its configured"
+        " options (a few minutes). Its output goes to {log}. Check again to see it running."
+    ),
     "promoted": "This node is the primary now. When the old primary comes back, it joins as a secondary.",
     "bad_input": "The request could not be read.",
 }
@@ -115,14 +122,71 @@ def _admin_argv(*args: str) -> list[str]:
 
 
 def _spawn_detached(argv: list[str]) -> None:
-    """Start a long command in its own session, so it outlives the page's short request."""
-    subprocess.Popen(
-        argv,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    """Start a long command in its own session, so it outlives the page's short request.
+
+    Its output is appended to RESTART_LOG, so a refusal (a memory preflight, say) can be read.
+    """
+    log = RESTART_LOG.expanduser()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("ab") as out:
+        subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+
+def restart_argv(port: int) -> list[str]:
+    """`server stop --port P` then `server start --port P`, one detached shell, fixed arguments.
+
+    `server start` refuses while the old server still holds the memory, so it is stopped first
+    (as `node_serve` does when the main model changes); stopping a stopped server is no failure.
+    """
+    program = _admin_argv()[0]
+    script = '"$0" server stop --port "$1"; exec "$0" server start --port "$1"'
+    return ["/bin/sh", "-c", script, program, str(port)]
+
+
+def _model_port() -> int:
+    """The configured model server port (`NodeAdvertiser.model_port`)."""
+    from dreamference.node.node_advertiser import NodeAdvertiser
+
+    return NodeAdvertiser.model_port()
+
+
+def _locate_primary(node_id: str) -> str | None:
+    """The pinned primary's gate URL from its advertisement, None when it is not advertised."""
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+
+    return AccountsSecondary.find_primary(node_id)
+
+
+def _has_backup() -> bool:
+    """Whether any backup file is in reach (checked before the one-time code is used)."""
+    from dreamference.admin.backups import AdminBackups
+
+    return bool(backup_candidates(AdminBackups()))
+
+
+def _host_port(address: tuple[str, int]) -> str:
+    host, port = address
+    return f"[{host}]:{port}" if IPV6_MARK in host else f"{host}:{port}"
+
+
+def gate_address(url: object) -> tuple[str, int] | None:
+    """Host and port of a gate URL as `AccountsSecondary.gate_url` writes it (IPv6 in brackets)."""
+    if not isinstance(url, str):
+        return None
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port or DEFAULT_MODEL_PORT
+    except ValueError:
+        return None
+    if parts.scheme != HTTPS or not parts.hostname:
+        return None
+    return unquote(parts.hostname), port
 
 
 def backup_candidates(backups: "AdminBackups") -> list[tuple[str | None, str]]:
@@ -240,6 +304,9 @@ class Emergency:
     own_id: Callable[[], str] = _own_id
     reachable: Callable[[str, int], bool] = _tcp_open
     spawn: Callable[[list[str]], None] = _spawn_detached
+    model_port: Callable[[], int] = _model_port
+    locate: Callable[[str], str | None] = _locate_primary
+    has_backup: Callable[[], bool] = _has_backup
     restore_newest: Callable[[str], str] = _restore_newest
     become_primary: Callable[[], None] = _become_primary
 
@@ -264,13 +331,22 @@ class Emergency:
         expires = int(self.clock()) + CODE_TTL_S
         folder = Path(self.code_file).parent
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        Path(self.fails_file).unlink(missing_ok=True)
-        staged = Path(f"{self.code_file}.new")
-        staged.unlink(missing_ok=True)
-        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(f"{digest} {expires}\n")
-        staged.replace(self.code_file)
+        folder.chmod(0o700)
+        import fcntl
+
+        # The helper's `emergency-check` holds this lock while it reads, counts and deletes.
+        lock = os.open(f"{self.code_file}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            Path(self.fails_file).unlink(missing_ok=True)
+            staged = Path(f"{self.code_file}.new")
+            staged.unlink(missing_ok=True)
+            fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(f"{digest} {expires}\n")
+            staged.replace(self.code_file)
+        finally:
+            os.close(lock)
         return code
 
     def code_matches(self, code: str) -> bool:
@@ -285,11 +361,19 @@ class Emergency:
 
     # --- what the page shows ------------------------------------------------------------------
 
+    def _pinned(self) -> str:
+        """The pinned primary's id ("" when this node is not a secondary)."""
+        pinned = self.advertisement().get("primary")
+        return pinned.strip() if isinstance(pinned, str) else ""
+
     def _primary(self) -> tuple[str, tuple[str, int] | None]:
-        advert = self.advertisement()
-        pinned = advert.get("primary")
-        primary = pinned.strip() if isinstance(pinned, str) else ""
-        return primary, parse_primary_url(advert.get("primary_url"))
+        primary = self._pinned()
+        address = parse_primary_url(self.advertisement().get("primary_url"))
+        if address is None and primary:
+            # `node primary <id>` pins only the id: find the primary where it advertises itself.
+            # Not advertised means not answering, which the reachability probe then reports.
+            address = gate_address(self.locate(primary))
+        return primary, address
 
     def helper_present(self) -> bool:
         """Whether the root helper is installed and this user may run it without a password."""
@@ -317,6 +401,7 @@ class Emergency:
     def status(self) -> dict[str, Any]:
         """The page's status: this node, its primary and whether it answers, the model server."""
         primary, address = self._primary()
+        port = self.model_port()
         secondary = bool(primary)
         greyed = (
             self._greyed() if secondary else {"reason": MESSAGES["not_secondary"], "command": None}
@@ -331,12 +416,12 @@ class Emergency:
             "secondary": secondary,
             "primary": {
                 "id": primary or None,
-                "address": f"{address[0]}:{address[1]}" if address else None,
+                "address": _host_port(address) if address else None,
                 "reachable": address is not None and self.reachable(*address),
             },
             "modelServer": {
-                "port": DEFAULT_MODEL_PORT,
-                "running": self.reachable("127.0.0.1", DEFAULT_MODEL_PORT),
+                "port": port,
+                "running": self.reachable("127.0.0.1", port),
             },
             "actions": actions,
             "mint": MINT_COMMAND,
@@ -345,23 +430,20 @@ class Emergency:
     # --- the two changing actions -------------------------------------------------------------
 
     def _refusal(self) -> str | None:
-        primary, _ = self._primary()
-        if not primary:
+        if not self._pinned():
             return MESSAGES["not_secondary"]
         greyed = self._greyed()
         return None if greyed is None else greyed["reason"]
 
     def restart(self, code: str) -> dict[str, Any]:
         """Restart the model server with its configured options, after a valid code."""
-        refused = self._refusal()
+        refused = self._refusal() or self._code_refusal(code)
         if refused:
             return {"ok": False, "error": refused}
-        if not code:
-            return {"ok": False, "error": MESSAGES["no_code"]}
-        if not self.code_matches(code):
-            return {"ok": False, "error": MESSAGES["bad_code"]}
-        self.spawn(_admin_argv("server", "start"))
-        return {"ok": True, "summary": MESSAGES["restarting"]}
+        port = self.model_port()
+        self.spawn(restart_argv(port))
+        summary = MESSAGES["restarting"].format(port=port, log=RESTART_LOG)
+        return {"ok": True, "summary": summary}
 
     def _promote_refusal(self, code: str, passphrase: str) -> str | None:
         """Why promote is refused, or None after the code matched (and was used up).
@@ -377,6 +459,12 @@ class Emergency:
         _, address = self._primary()
         if address is not None and self.reachable(*address):
             return MESSAGES["primary_up"]
+        if not self.has_backup():
+            return MESSAGES["no_backup"]
+        return self._code_refusal(code)
+
+    def _code_refusal(self, code: str) -> str | None:
+        """Why the code is refused, or None when it matched (and was used up)."""
         if not code:
             return MESSAGES["no_code"]
         if not self.code_matches(code):
