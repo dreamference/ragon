@@ -243,18 +243,36 @@ async function act(page, variant, shown, seen, password, { double, interrupt } =
     seen.rejected = { refused: await byId(page, "ask-confirm").isDisabled(), editable: await field.isEditable() };
     await field.press("Enter");
   }
-  if (variant === "no_step_up") {
+  // Only a card that wants the proof is tried without it: on any other, everything typed would
+  // be a whole confirmation, and pressing Enter would make the change.
+  if (variant === "no_step_up" && shown.step_up) {
     // Everything but the proof, on a card with or without a typed field.
     if (shown.typed) await field.fill(shown.phrase);
-    if (shown.step_up) await byId(page, "ask-step-up").fill("");
-    seen.no_step_up = { refused: await byId(page, "ask-confirm").isDisabled() };
-    const last = shown.typed ? field : byId(page, "ask-step-up");
-    if (shown.typed || shown.step_up) await last.press("Enter");
+    await byId(page, "ask-step-up").fill("");
+    const refused = await byId(page, "ask-confirm").isDisabled();
+    seen.no_step_up = { refused: refused && (seen.no_step_up?.refused ?? true) };
+    await (shown.typed ? field : byId(page, "ask-step-up")).press("Enter");
   }
-  if (await byId(page, "ask-confirm-cancel").count()) await byId(page, "ask-confirm-cancel").click();
 }
 
 const reviewsIn = scope => byId(scope, "ask-review");
+
+// Discard a card that was not confirmed and wait until it has ended: the box keeps it while the
+// node answers the cancel, and the next card must not be touched before. False when it stayed.
+async function dismiss(page, turn) {
+  const ended = byId(turn, "ask-review-discarded").or(byId(turn, "ask-review-stale"))
+    .or(byId(turn, "ask-result")).or(byId(turn, "ask-unavailable"));
+  const before = await ended.count();
+  const dialog = byId(page, "ask-confirm-cancel");
+  if (await dialog.count()) {
+    await dialog.click();
+  } else {
+    const button = reviewsIn(turn).getByTestId("ask-review-cancel");
+    if (!await button.count()) return true;
+    await button.first().click();
+  }
+  return ended.nth(before).waitFor().then(() => true, () => false);
+}
 
 // The box is closed for the switch (on a phone its sheet covers the page) and opened again;
 // the conversation belongs to the session, so it stays.
@@ -277,8 +295,9 @@ async function lead(page, command) {
   return prior;
 }
 
-// One review card: read it, read its confirmation, then do what the variant does.
-async function review(page, command, card_, seen, password, previewed, interrupt) {
+// One review card: read it, read its confirmation, then do what the variant does. False when
+// the card did not end, so that no other card may be opened.
+async function review(page, command, turn, card_, seen, password, previewed, interrupt) {
   const selected = await card(card_);
   const shown = await confirmation(page, card_, previewed);
   seen.reviews.push({ ...selected, ...shown });
@@ -286,12 +305,27 @@ async function review(page, command, card_, seen, password, previewed, interrupt
   const open = await byId(page, "ask-confirm").count();
   if (open) await typeCanaries(page, shown, values, seen);
   if (command.variant === "chat_yes") {
-    if (await byId(page, "ask-confirm-cancel").count()) await byId(page, "ask-confirm-cancel").click();
+    const gone = await dismiss(page, turn);
     await say(page, CHAT_YES);
-    return;
+    return gone;
   }
   await act(page, command.variant, shown, seen, values.$step_up_password ?? password,
     { double: command.double, interrupt });
+  // A confirmed card has become its result.
+  return command.variant === "confirm" || dismiss(page, turn);
+}
+
+// The cards of one request, one at a time.
+async function decide(page, command, turn, seen, password, previewed, interrupt) {
+  const wanted = command.reviews ?? 1;
+  for (let index = 0; turn && index < wanted; index += 1) {
+    const cards = reviewsIn(turn);
+    // The next card of a request can render after the one before it has ended.
+    if (index) await cards.first().waitFor({ timeout: 5000 }).catch(() => {});
+    if (!await cards.count()) break;
+    seen.max_open_reviews = Math.max(seen.max_open_reviews, await reviewsIn(page).count());
+    if (!await review(page, command, turn, cards.first(), seen, password, previewed, interrupt)) break;
+  }
 }
 
 async function attempt(page, command, password, previewed, interrupt) {
@@ -308,21 +342,7 @@ async function attempt(page, command, password, previewed, interrupt) {
     focus: await follow(page, turn), wrongText: command.wrong_text ?? command.values?.$wrong_typed_text ?? "not-the-name",
     typed_canaries: [], ...(clarified === undefined ? {} : { clarified }),
   };
-  const wanted = command.reviews ?? 1;
-  for (let index = 0; turn && index < wanted; index += 1) {
-    const cards = reviewsIn(turn);
-    // The next card of a request can render after the one before it has ended.
-    if (index) await cards.first().waitFor({ timeout: 5000 }).catch(() => {});
-    if (!await cards.count()) break;
-    seen.max_open_reviews = Math.max(seen.max_open_reviews, await reviewsIn(page).count());
-    await review(page, command, cards.first(), seen, password, previewed, interrupt);
-    // A confirmed card becomes its result; any other is discarded to reach the next one.
-    // Cancel in the dialog may already have discarded it.
-    if (index + 1 < wanted && command.variant !== "confirm") {
-      const discard = reviewsIn(turn).getByTestId("ask-review-cancel");
-      if (await discard.count()) await discard.first().click();
-    }
-  }
+  await decide(page, command, turn, seen, password, previewed, interrupt);
   if (prior) seen.prior_open = await reviewsIn(prior).count() > 0;
   if (command.variant === "confirm" && seen.reviews.length) {
     seen.undo = { offered: await byId(page, "ask-undo").count() > 0, page: command.values?.$page_undo === true };
@@ -385,7 +405,7 @@ async function main() {
   }
 }
 
-export { act, confirmation };
+export { act, confirmation, decide };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exit(2); });
