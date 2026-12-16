@@ -28,6 +28,7 @@ setup(
     # the code index's pinned tools and npm lockfile (`ragon-admin code setup`), the SWE-bench image
     # digests, the admin action catalogue the runner checks requests against, and the admin job unit.
     package_data={
+        "dreamference.accounts": ["data/common_passwords.txt.gz"],
         "dreamference.admin": ["admin_actions.json", "units/*"],
         "dreamference.cli": ["code_index_pins/*"],
         "dreamference.swe_bench": ["image_digests/*"],
