@@ -423,6 +423,9 @@ impl PromptSource for LivePrompts<'_> {
     fn airgapped_on(&self, thread_id: Option<&str>) -> bool {
         self.on(thread_id)
     }
+    fn automations_enabled(&self) -> bool {
+        crate::ask::configured_automations_enabled(&self.host.codex_home)
+    }
     fn work_folder(&self, cwd: &str) -> bool {
         crate::ask::is_work_folder(&self.ask_root(), Path::new(cwd))
     }
@@ -482,6 +485,7 @@ mod tests {
     #[derive(Default)]
     struct VectorHost {
         airgapped: bool,
+        automations_off: bool,
         repo_checkouts: BTreeMap<String, bool>,
         repo_threads: BTreeMap<String, String>,
         repo_full_access: HashSet<String>,
@@ -512,6 +516,9 @@ mod tests {
         }
         fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
             self.0.airgapped
+        }
+        fn automations_enabled(&self) -> bool {
+            !self.0.automations_off
         }
         fn repo_checkout(&self, cwd: &str) -> Option<bool> {
             self.0.repo_checkouts.get(cwd).copied()
@@ -588,6 +595,7 @@ mod tests {
             let flag = |key: &str| case.get("workspaceSandbox").and_then(|w| w.get(key)).and_then(Value::as_bool).unwrap_or(false);
             let host = VectorHost {
                 airgapped: level == "on",
+                automations_off: case.get("automations").and_then(Value::as_str) == Some("off"),
                 repo_checkouts: pairs(case, "repoCheckouts", |v| v.as_bool().unwrap()),
                 repo_threads: pairs(case, "repoThreads", |v| v.as_str().unwrap().to_string()),
                 repo_full_access: strings(case, "repoFullAccess"),
@@ -627,6 +635,26 @@ mod tests {
                 assert_eq!(held, after, "{name}");
             }
         }
+    }
+
+    /// The production host reads the requirements gate: through `LiveHost` and the real policy, a
+    /// requested `automation_update` is offered by default and dropped once requirements turn it off.
+    #[test]
+    fn live_host_drops_automation_update_when_requirements_turn_it_off() {
+        let home = tempfile::tempdir().unwrap();
+        let offered = |home: &Path| {
+            let host = LiveHost { ragon: PathBuf::from("/bin/true"), project: None, codex_home: home.to_path_buf() };
+            let message = json!({"id": 1, "method": "thread/start", "params": {"cwd": "/work/repo", "windowTools": ["automation_update"]}});
+            let (status, frames) = drive(Arc::new(host), &echo(), &format!("{message}\n"), Default::default());
+            assert_eq!(status, 0);
+            assert_eq!(frames.len(), 1, "{frames:?}");
+            frames[0]["params"].get("dynamicTools").map(|t| t.to_string().contains("automation_update")).unwrap_or(false)
+        };
+        assert!(offered(home.path()));
+        std::fs::write(home.path().join("requirements.toml"), "[features]\nin_app_local_automation = false\n").unwrap();
+        assert!(!offered(home.path()));
+        std::fs::write(home.path().join("requirements.toml"), "[features]\nin_app_local_automation = true\n").unwrap();
+        assert!(offered(home.path()));
     }
 
     #[test]
