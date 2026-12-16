@@ -112,6 +112,7 @@ LINUX: Final[str] = "linux"
 NO_ROOT: Final[str] = "none"
 READ_RISK: Final[str] = "read"
 OP_SHOW: Final[str] = "show"
+OP_AVAILABILITY: Final[str] = "availability"
 OP_JOB_START: Final[str] = "job.start"
 OP_JOB_RECEIPT: Final[str] = "job.receipt"
 OP_JOB_RESERVE: Final[str] = "job.reserve"
@@ -416,6 +417,7 @@ class AdminRunner:
     # Actions with their own result function, added to the built-in ones; the rest go through
     # the parser's Namespace.
     HANDLERS: ClassVar[dict[str, Handler]] = {}
+    _cached_parser: ClassVar[tuple[object, argparse.ArgumentParser] | None] = None
 
     @classmethod
     def handler(cls, action: str) -> Handler | None:
@@ -595,15 +597,30 @@ class AdminRunner:
     # ---- routing: action -> the parser's own subcommand -----------------------------------
 
     @classmethod
+    def _root_parser(cls) -> argparse.ArgumentParser:
+        """The CLI parser, cached across lookups unless `build_parser` was replaced."""
+        from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+        builder = getattr(
+            DreamferenceCLIController.build_parser,
+            "__func__",
+            DreamferenceCLIController.build_parser,
+        )
+        cached = cls._cached_parser
+        if cached is not None and cached[0] is builder:
+            return cached[1]
+        parser = DreamferenceCLIController.build_parser()
+        cls._cached_parser = (builder, parser)
+        return parser
+
+    @classmethod
     def _route(cls, action: str) -> list[tuple[argparse.ArgumentParser, str | None]] | None:
         """The parser chain for an action named like its command path, or None.
 
         Returns:
             `[(parser, name of the subcommand taken from it)]`, the last entry's name None.
         """
-        from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
-
-        current = DreamferenceCLIController.build_parser()
+        current = cls._root_parser()
         chain: list[tuple[argparse.ArgumentParser, str | None]] = []
         for name in action.split("."):
             holder = next(
@@ -928,8 +945,12 @@ class AdminRunner:
             not run. Nothing in it ever holds a secret input.
         """
         op = request.get("op")
-        if isinstance(op, str) and op in JOB_OPS:
-            return cls._job_op(op, request, platform=platform, airgapped=airgapped, lists=lists)
+        if isinstance(op, str) and (op in JOB_OPS or op == OP_AVAILABILITY):
+            return (
+                cls._availability_op(request, platform=platform, airgapped=airgapped)
+                if op == OP_AVAILABILITY
+                else cls._job_op(op, request, platform=platform, airgapped=airgapped, lists=lists)
+            )
         action, inputs = request.get("action"), request.get("inputs", {})
         raw_admin = request.get("admin")
         raw_step = request.get("stepUp")
@@ -979,6 +1000,41 @@ class AdminRunner:
             cls._platform.reset(platform_token)
             cls._step_up.reset(step_token)
             cls._admin.reset(admin_token)
+
+    @classmethod
+    def _availability_op(
+        cls,
+        request: Mapping[str, Any],
+        *,
+        platform: str | None = None,
+        airgapped: bool | None = None,
+    ) -> dict[str, Any]:
+        """Answers `{"op": "availability"}` with this node's live capability inventory."""
+        from dreamference.admin.availability import AdminAvailability, NodeFacts
+
+        raw_source = request.get("hasSource")
+        if raw_source is not None and not isinstance(raw_source, bool):
+            return cls._refused(cls._text("bad_request"), refused="request")
+        resolved_platform = platform or cls._platform.get() or cls.platform_name()
+        has_source = (
+            raw_source if isinstance(raw_source, bool) else cls.source_capabilities()["hasSource"]
+        )
+        is_airgapped = airgapped if airgapped is not None else cls.airgap_level() != AIRGAP_OFF
+        inv = AdminAvailability.inventory(
+            NodeFacts(
+                platform=resolved_platform,
+                has_source=has_source,
+                airgapped=is_airgapped,
+                runner=True,
+            )
+        )
+        return {
+            "ok": True,
+            "summary": f"{inv['counts'].get('ready', 0)} ready action(s)",
+            "fields": inv,
+            "log": [],
+            "once": {},
+        }
 
     @classmethod
     def _accounts_gate(cls, action: str) -> dict[str, Any] | None:
