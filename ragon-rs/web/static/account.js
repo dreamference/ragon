@@ -92,11 +92,10 @@
           var code = error && typeof error === "object" ? error.code : error;
           var detail = error && typeof error === "object" ? (error.message || error.code) : error;
           if (detail) console.warn("Ragon account API " + r.status + ": " + detail);
-          var known = {
-            invalid_password: function () { return t("access.js.currentPasswordWrong", "The current password is wrong."); },
-            last_admin: function () { return t("access.js.lastAdmin", "This is the last admin account. Make another account an admin first."); },
-          }[code];
-          var text = known ? known()
+          // Compare the code as a plain string: a code such as "toString" must not reach an object's
+          // inherited members.
+          var text = code === "invalid_password" ? t("access.js.currentPasswordWrong", "The current password is wrong.")
+            : code === "last_admin" ? t("access.js.lastAdmin", "This is the last admin account. Make another account an admin first.")
             : path === V1 + "/account/password" && code === "invalid_request"
               ? t("access.js.passwordRule", "Fill in both passwords; the new one may be at most 256 characters.")
               : t("access.js.requestFailed", "Request failed ({status}).", { status: r.status });
