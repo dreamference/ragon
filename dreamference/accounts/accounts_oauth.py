@@ -73,6 +73,7 @@ from dreamference.accounts.accounts_store import (
 )
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
+from dreamference.accounts.refresh_rotation import RefreshRotation
 
 GRANT_PASSWORD: Final[str] = "password"
 GRANT_REFRESH: Final[str] = "refresh_token"
@@ -187,6 +188,7 @@ class AccountsOauth:
         self.bindings = AccountsBindings(store)
         self.step_up = AccountsStepUp(store, log=self.log)
         self.usage = AccountsUsage(store)
+        self.rotation = RefreshRotation(store)
         # The fixed routes: path -> (the methods allowed, the answer).
         self.routes: dict[str, tuple[tuple[str, ...], Route]] = {
             "/.well-known/jwks.json": ((GET,), lambda _h, _b: (200, {}, self.signer.jwks())),
@@ -509,11 +511,11 @@ class AccountsOauth:
         return None
 
     def refresh_grant(self, fields: dict[str, Any]) -> Answer:
-        """Codex's refresh: a new access and id token, the refresh token returned unchanged."""
+        """Codex's refresh: a new access and id token and a successor refresh token (rotation)."""
         values = self.text_fields(fields, "refresh_token")
         if values is None or not values[0]:
             return self.oauth_error(400, "invalid_request", "refresh_token is required.")
-        session = self.store.session_for_refresh(values[0])
+        session = self.rotation.redeem(values[0])
         if session is None:
             self.store.audit("refresh", "-", "ragon", "invalid_grant")
             return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
@@ -526,7 +528,11 @@ class AccountsOauth:
             self.store.audit("refresh", "-", "ragon", "invalid_grant")
             return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
         answer = self.token_set(
-            session["user"], client, session["machine"], session["session_id"], values[0]
+            session["user"],
+            client,
+            session["machine"],
+            session["session_id"],
+            session["refresh_token"],
         )
         return 200, {}, answer
 
