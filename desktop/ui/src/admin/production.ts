@@ -46,7 +46,7 @@ function object(value: unknown): ObjectValue {
 // A same-origin POST carries the browser's own Origin. The Electron main process uses GET
 // for the equivalent read messages and keeps the primary's TLS pin and token outside the page.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
-  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs|ask|askSearch|askClear)$/.exec(type);
+  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const token = localStorage.getItem("ragon.account.token");
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
