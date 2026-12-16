@@ -53,6 +53,17 @@ describe("dialog focus", () => {
     expect(document.activeElement).toBe(button("opener"));
   });
 
+  it("returns to an opener that is still disabled once it is enabled again", async () => {
+    act(() => root.render(h(Opener)));
+    button("opener").focus();
+    act(() => button("opener").click());
+    button("opener").disabled = true;
+    button("cancel").focus();
+    act(() => button("cancel").click());
+    await act(async () => { button("opener").disabled = false; });
+    expect(document.activeElement).toBe(button("opener"));
+  });
+
   it("goes to the new area's heading when a route change removed everything the drawer came from", () => {
     host.innerHTML = '<div class="admin-shell"><main><h1>Host</h1></main></div>';
     restoreJobsDrawerFocus(null, "0123abcd");
