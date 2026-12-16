@@ -284,22 +284,36 @@ test("fail closed: fabricated controls, per-node anchors, reference search, revi
     // Anchors: a per-node row for the destination's node wins; other nodes' rows, hidden or duplicate anchors fail closed;
     // a control that is absent never lands on the page heading.
     const located = await page.evaluate(async () => {
-      const { locateControl } = await import("/src/admin/ask/AskBox.tsx");
+      const { locateControl, reveal } = await import("/src/admin/ask/AskBox.tsx");
       const root = document.createElement("div");
       document.body.append(root);
       root.innerHTML = `<h1>Dashboard</h1>
         <button data-ask-id="dashboard.restart" data-ask-node="node-a">A</button>
         <button data-ask-id="dashboard.restart" data-ask-node="node-b">B</button>
         <button data-ask-id="dashboard.hidden" hidden>H</button>
-        <button data-ask-id="dashboard.twice">1</button><button data-ask-id="dashboard.twice">2</button>`;
-      const at = (control, node) => locateControl(root, { area: "dashboard", control, node: { id: node }, place: "" })?.textContent ?? null;
+        <button data-ask-id="dashboard.twice">1</button><button data-ask-id="dashboard.twice">2</button>
+        <ul id="rows"><li><button data-ask-id="node.user.purge" data-ask-row="u1">P1</button></li>
+          <li><button data-ask-id="node.user.purge" data-ask-row="u2">P2</button></li></ul>
+        <details id="fold"><summary>More</summary><button data-ask-id="dashboard.folded">F</button></details>
+        <div hidden><details><summary>x</summary><button data-ask-id="dashboard.gone">G</button></details></div>`;
+      const at = (control, node) => {
+        const found = locateControl(root, { area: "dashboard", control, node: { id: node }, place: "" });
+        return found ? found.id || found.textContent : null;
+      };
       const result = { b: at("dashboard.restart", "node-b"), c: at("dashboard.restart", "node-c"), hidden: at("dashboard.hidden", "node-a"),
         twice: at("dashboard.twice", "node-a"), absent: at("dashboard.absent", "node-a"),
-        page: locateControl(root, { area: "dashboard", node: { id: "node-a" }, place: "" })?.tagName ?? null };
+        page: locateControl(root, { area: "dashboard", node: { id: "node-a" }, place: "" })?.tagName ?? null,
+        // A control on every row of one list reaches the list; a folded control is found and its fold opened.
+        rows: at("node.user.purge", "node-a"), folded: at("dashboard.folded", "node-a"), gone: at("dashboard.gone", "node-a") };
+      const folded = locateControl(root, { area: "dashboard", control: "dashboard.folded", node: { id: "node-a" }, place: "" });
+      if (folded) reveal(folded);
+      result.opened = root.querySelector("#fold").open;
+      result.focused = document.activeElement?.textContent ?? null;
       root.remove();
       return result;
     });
-    assert.deepEqual(located, { b: "B", c: null, hidden: null, twice: null, absent: null, page: "H1" });
+    assert.deepEqual(located, { b: "B", c: null, hidden: null, twice: null, absent: null, page: "H1",
+      rows: "rows", folded: "F", gone: null, opened: true, focused: "F" });
 
     // An account change asked from another node is reviewed and submitted on the primary.
     const primaryId = await page.getByLabel("Target node").inputValue();

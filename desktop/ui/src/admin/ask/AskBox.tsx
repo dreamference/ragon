@@ -7,7 +7,7 @@ import { Dialog } from "../ActionForm";
 import { areas, en, type Area } from "../english";
 import type { AdminTransport, NodeInfo, Session } from "../transport";
 import { AskReview } from "./AskReview";
-import { ReferenceSearch } from "./ReferenceSearch";
+import { knownControl, ReferenceSearch } from "./ReferenceSearch";
 import type { AskPorts, AskReferenceEntry, AskReply, AskTarget, ModelState } from "./port";
 import { resolveProposal, resolveTarget, type ResolvedTarget } from "./resolve";
 import { AskSession, byteLength, limits, type Notice, type Turn } from "./session";
@@ -43,6 +43,14 @@ const focusable = "input, select, textarea, button, a[href], [tabindex]";
 const shown = (element: Element) => !element.closest("[hidden], [aria-hidden='true'], [inert]")
   && (typeof (element as HTMLElement).getClientRects !== "function" || (element as HTMLElement).getClientRects().length > 0);
 
+/** Shown, or folded inside a closed <details> that is itself reachable: reveal() opens the fold. */
+const present = (element: Element): boolean => {
+  if (shown(element)) return true;
+  if (element.closest("[hidden], [aria-hidden='true'], [inert]")) return false;
+  const fold = element.parentElement?.closest("details:not([open])");
+  return fold ? present(fold) : false;
+};
+
 /** At most one element: two candidates are ambiguous and fail closed. */
 const single = <T,>(items: T[]): T | null => items.length === 1 ? items[0] : null;
 
@@ -54,11 +62,17 @@ const single = <T,>(items: T[]): T | null => items.length === 1 ? items[0] : nul
  */
 export function locateControl(root: ParentNode, target: ResolvedTarget & { label?: string }): HTMLElement | null {
   if (!target.control) return root.querySelector<HTMLElement>("h1");
-  const anchors = Array.from(root.querySelectorAll<HTMLElement>(`[data-ask-id="${cssEscape(target.control)}"]`)).filter(shown);
+  const anchors = Array.from(root.querySelectorAll<HTMLElement>(`[data-ask-id="${cssEscape(target.control)}"]`)).filter(present);
   const perNode = anchors.filter(element => element.getAttribute("data-ask-node") === target.node.id);
-  if (perNode.length) return single(perNode);
-  const pageWide = anchors.filter(element => !element.hasAttribute("data-ask-node"));
-  if (anchors.length) return single(pageWide);
+  let candidates = perNode.length ? perNode : anchors.filter(element => !element.hasAttribute("data-ask-node"));
+  // One control on every row of a list (Purge, Revoke): the destination names no row, so it is the list
+  // that holds them all, when there is exactly one (as findAnchor of the page anchors).
+  const rows = candidates.filter(element => element.hasAttribute("data-ask-row"));
+  if (rows.length && rows.length === candidates.length) {
+    const list = rows[0].closest<HTMLElement>("ul, ol, table");
+    candidates = list && rows.every(element => list.contains(element)) ? [list] : [];
+  }
+  if (anchors.length) return single(candidates);
   if (!target.label) return null;
   const labelled = Array.from(root.querySelectorAll<HTMLLabelElement>("label")).filter(label => shown(label) && Array.from(label.childNodes)
     .filter(node => node.nodeType === 3).map(node => node.textContent ?? "").join("").trim() === target.label);
@@ -72,7 +86,9 @@ function cssEscape(value: string): string {
   return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
 }
 
-function reveal(element: HTMLElement): void {
+/** Open every fold around the control, bring it into view, focus it and highlight it for a moment. */
+export function reveal(element: HTMLElement): void {
+  for (let fold = element.closest("details"); fold; fold = fold.parentElement?.closest("details") ?? null) fold.open = true;
   const control = element.matches(focusable) ? element : element.querySelector<HTMLElement>(focusable);
   const target = control ?? element;
   if (!control) target.tabIndex = -1;
@@ -270,8 +286,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
   }
 
   const resolve = (target: AskTarget) => {
-    const known = (page: Area, control: string) => entries?.find(entry => entry.id === control && (entry.page ?? page) === page)?.label;
-    const resolved = resolveTarget(transport, target, node, known);
+    const resolved = resolveTarget(transport, target, node, knownControl(entries));
     if (!resolved || (visible && !visible.includes(resolved.area))) return null;
     const label = resolved.place.includes(" → ") ? resolved.place.split(" → ").slice(1).join(" → ") : undefined;
     return { ...resolved, label };
@@ -304,7 +319,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
         </div>}
       </li>)}
     </ol>
-    {needsReference && <ReferenceSearch {...{ entries, area, t, resolve, go }} />}
+    {needsReference && <ReferenceSearch {...{ entries, t, resolve, go }} />}
     {snap.pending && <p role="status" className="ask-pending" data-testid="ask-pending">{t("admin.ask.thinking")}</p>}
     {snap.notice && <p role={snap.notice.kind === "secret" ? "alert" : "status"} className="ask-notice" data-testid="ask-limit"
       data-notice={snap.notice.kind}>{noticeText(t, snap.notice)}</p>}

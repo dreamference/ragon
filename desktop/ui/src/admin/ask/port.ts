@@ -41,8 +41,12 @@ export type AskReply =
 
 export type ModelState = "ready" | "busy" | "down";
 
-/** One entry of the installed Admin reference (GET assistant/reference): a page, action or field. */
-export interface AskReferenceEntry { id: string; page?: Area; label: string; text?: string }
+/**
+ * One entry of the installed Admin reference (GET assistant/reference): a page, a control or an action.
+ * `page` is where a control lives (`pages` when it sits on several); an action no page presents has none,
+ * so it is never a destination.
+ */
+export interface AskReferenceEntry { id: string; page?: Area; pages?: Area[]; label: string; text?: string }
 
 /** HOOK rel11-ask-ref: the node-local answering path. */
 export interface AskAnswerPort {
