@@ -346,14 +346,27 @@ struct Board {
     /// The state a cancel answers when set (a unit that still stops); `cancelled` otherwise.
     cancel_state: Mutex<Option<String>>,
     down: Mutex<bool>,
+    /// The request ID asked about already names a job start.
+    id_taken: Mutex<bool>,
+    bundle: Mutex<Option<ragon_web_server::admin::BundleDownload>>,
 }
 
 impl JobBoard for Board {
     fn allow_cancel(&self, _request_key: &str) -> ragon_web_server::admin::Boxed<Result<(), JobError>> {
-        Box::pin(async { Ok(()) })
+        let taken = *self.id_taken.lock().unwrap();
+        Box::pin(async move { if taken { Err(JobError::Refused("used".into())) } else { Ok(()) } })
     }
 
     fn recovers_group_locks(&self) -> bool { true }
+
+    fn bundle(&self, _node: Option<&str>, _id: &str, caller_id: &str, _caller_name: &str) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::BundleDownload, ragon_web_server::admin::BundleError>> {
+        let found = if caller_id == "u1" {
+            self.bundle.lock().unwrap().clone().ok_or(ragon_web_server::admin::BundleError::Missing)
+        } else {
+            Err(ragon_web_server::admin::BundleError::Forbidden("another admin"))
+        };
+        Box::pin(async move { found })
+    }
 
     fn list(&self, node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, JobError>> {
         let down = *self.down.lock().unwrap();
@@ -385,6 +398,8 @@ impl JobBoard for Board {
         let found = self.logs.lock().unwrap().get(id).cloned();
         Box::pin(async move {
             let (lines, ended) = found.ok_or(JobError::Missing)?;
+            // Like the runner and the member read: an offset past the end starts over.
+            let from = if from <= lines.len() { from } else { 0 };
             Ok(LogChunk { lines: lines.into_iter().skip(from).collect(), ended })
         })
     }
@@ -1765,6 +1780,18 @@ else:
     assert_eq!(retained[0]["admin"], index[0]["admin"]);
     assert_eq!(retained[0]["admin"]["id"], "u1");
 
+    // The published operation routes read the same member job: record, list and log.
+    let operation = format!("v1/nodes/{N2}/operations/{job_id}");
+    let (status, body) = send(&env, &Spec::get(&operation)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((json_of(&body)["node"].as_str(), json_of(&body)["action"].as_str()), (Some(N2), Some("server.stop")));
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N2}/operations"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["items"][0]["id"].as_str(), Some(job_id.as_str()));
+    let (status, body) = send(&env, &Spec::get(&format!("{operation}/log?after=100"))).await;
+    assert_eq!((status, json_of(&body)["items"].clone()), (StatusCode::OK, json!([])), "{body}");
+    // Another node's path does not show it.
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N3}/operations/{job_id}"))).await.0, StatusCode::NOT_FOUND);
     // Authentic member `done` status strips `once` and releases N2's lock.
     std::fs::write(&mode_file, "done").unwrap();
     let (done_status, done_raw) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
@@ -1773,6 +1800,9 @@ else:
     assert_eq!(done_job["state"], "done");
     assert!(done_job["result"].get("once").is_none());
     assert!(lock_of(&env, N2).await.is_null(), "member terminal state releases the lock");
+    let (status, body) = send(&env, &Spec::get(&operation)).await;
+    assert_eq!((status, json_of(&body)["state"].as_str()), (StatusCode::OK, Some("succeeded")), "{body}");
+    assert!(!body.contains("\"once\""), "{body}");
     // After the job ended, a restarted primary that lost its own receipt refuses an inline
     // retry on N2 via the member's signed receipt, and a matching job retry recovers the first job.
     std::fs::remove_file(store.join("primary-receipts.json")).unwrap();
@@ -2282,4 +2312,127 @@ sys.exit(2)
     let jw = json_of(&body_w);
     assert!(jw["result"]["summary"].as_str().unwrap().starts_with("fresh:"));
     assert_ne!(jw["result"]["summary"], j1["result"]["summary"]);
+}
+
+#[tokio::test]
+async fn operations_list_newest_first_read_by_node_and_refuse_what_they_do_not_know() {
+    let (env, _board) = with_board("operations").await;
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page = json_of(&body);
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), [JOB1, JOB2]);
+    assert_eq!((items[0]["state"].as_str(), items[1]["state"].as_str()), (Some("succeeded"), Some("running")));
+    assert_eq!(items[0]["cancellable"], false);
+    assert_eq!(items[1]["cancellable"], true);
+    assert!(page["nextPageToken"].is_null());
+
+    let (_, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?state=running&pageSize=1"))).await;
+    assert_eq!(json_of(&body)["items"][0]["id"], JOB2);
+    let (_, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=1"))).await;
+    let cursor = json_of(&body)["nextPageToken"].as_str().unwrap().to_owned();
+    let (_, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=1&pageToken={cursor}"))).await;
+    assert_eq!(json_of(&body)["items"][0]["id"], JOB2);
+    let moved = Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=1&state=running&pageToken={cursor}"));
+    assert_eq!(send(&env, &moved).await.0, StatusCode::BAD_REQUEST);
+    for bad in ["notAField=1", "state=done", "pageSize=0", "state=running&state=failed"] {
+        let status = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?{bad}"))).await.0;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/{JOB2}"))).await;
+    assert_eq!((status, json_of(&body)["action"].as_str()), (StatusCode::OK, Some("update.run")));
+    for missing in [format!("v1/nodes/{N1}/operations/{JOB3}"), format!("v1/nodes/{N1}/operations/dddddddddddddddd")] {
+        assert_eq!(send(&env, &Spec::get(&missing)).await.0, StatusCode::NOT_FOUND, "{missing}");
+    }
+    let artifact = Spec::get(&format!("v1/nodes/{N1}/operations/{JOB1}/artifact"));
+    assert_eq!(send(&env, &artifact).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_operation_log_pages_by_sequence_and_a_cancel_is_acknowledged() {
+    let (env, board) = with_board("operation-log").await;
+    board.logs.lock().unwrap().insert(JOB2.into(), (vec!["one".into(), "two".into(), "three".into()], false));
+    let path = format!("v1/nodes/{N1}/operations/{JOB2}/log");
+    let (status, body) = send(&env, &Spec::get(&format!("{path}?pageSize=2"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page = json_of(&body);
+    assert_eq!(page["items"][1]["sequence"], 2);
+    assert_eq!(page["nextPageToken"], "2");
+    let (_, body) = send(&env, &Spec::get(&format!("{path}?pageToken=2"))).await;
+    assert_eq!((json_of(&body)["items"][0]["text"].as_str(), json_of(&body)["items"][0]["sequence"].as_u64()), (Some("three"), Some(3)));
+    let (_, body) = send(&env, &Spec::get(&format!("{path}?after=3"))).await;
+    assert_eq!(json_of(&body)["items"], json!([]));
+    assert_eq!(send(&env, &Spec::get(&format!("{path}?after=x"))).await.0, StatusCode::BAD_REQUEST);
+    for past in ["after=9", "pageToken=9", "after=2147483647"] {
+        let (status, body) = send(&env, &Spec::get(&format!("{path}?{past}"))).await;
+        assert_eq!(status, StatusCode::OK, "{past}: {body}");
+        assert_eq!(json_of(&body), json!({"items": [], "nextPageToken": null}), "{past}");
+    }
+    for huge in ["after=2147483648", "after=18446744073709551615", "pageToken=2147483648"] {
+        assert_eq!(send(&env, &Spec::get(&format!("{path}?{huge}"))).await.0, StatusCode::BAD_REQUEST, "{huge}");
+    }
+    board.logs.lock().unwrap().insert(JOB2.into(), ((0..60).map(|n| n.to_string()).collect(), false));
+    let (_, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(json_of(&body)["items"].as_array().unwrap().len(), 50, "the described default page");
+    board.logs.lock().unwrap().insert(JOB2.into(), (vec!["one".into(), "two".into(), "three".into()], false));
+
+    board.cancel_state.lock().unwrap().replace("running".into());
+    let mut cancel = Spec::post(&format!("v1/nodes/{N1}/operations/{JOB2}:cancel"), json!({}));
+    assert_eq!(send(&env, &cancel).await.0, StatusCode::BAD_REQUEST, "no Idempotency-Key");
+    let mut named = cancel.clone();
+    named.headers.push(("idempotency-key", "not-a-request-id"));
+    assert_eq!(send(&env, &named).await.0, StatusCode::BAD_REQUEST, "the ID is a UUID");
+    cancel.headers.push(("idempotency-key", Box::leak(uuid(77).into_boxed_str())));
+    for kind in ["text/plain", "application/x-www-form-urlencoded"] {
+        let plain = Spec { content_type: kind, ..cancel.clone() };
+        assert_eq!(send(&env, &plain).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{kind}");
+    }
+    assert!(board.cancelled.lock().unwrap().is_empty());
+    let (status, body) = send(&env, &cancel).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(json_of(&body)["state"], "cancelling");
+    assert_eq!(board.cancelled.lock().unwrap().len(), 1);
+    assert_eq!(send(&env, &cancel).await.0, StatusCode::ACCEPTED);
+    assert_eq!(board.cancelled.lock().unwrap().len(), 1, "the retry cancels nothing again");
+    let elsewhere = Spec { path: format!("/api/admin/v1/nodes/{N1}/operations/{JOB3}:cancel"), ..cancel };
+    assert_eq!(send(&env, &elsewhere).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(board.cancelled.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_ended_or_uncancellable_operation_is_never_told_to_stop_and_a_bundle_downloads() {
+    let (env, board) = with_board("operation-ends").await;
+    let (bundle_job, restore) = ("dddddddddddddddd", "eeeeeeeeeeeeeeee");
+    board.entries.lock().unwrap().extend([
+        entry(bundle_job, N1, "diag.bundle", "done", "2026-12-01T11:00:00Z"),
+        entry(restore, N1, "backup.restore", "running", "2026-12-01T12:00:00Z"),
+    ]);
+    let cancel = |id: &str, nonce| {
+        let mut request = Spec::post(&format!("v1/nodes/{N1}/operations/{id}:cancel"), json!({}));
+        request.headers.push(("idempotency-key", Box::leak(uuid(nonce).into_boxed_str())));
+        request
+    };
+    // Also for an ended job: an ID that started a job cannot cancel, and is not used up by trying.
+    *board.id_taken.lock().unwrap() = true;
+    assert_eq!(send(&env, &cancel(JOB1, 81)).await.0, StatusCode::CONFLICT);
+    *board.id_taken.lock().unwrap() = false;
+    let (status, body) = send(&env, &cancel(JOB1, 81)).await;
+    assert_eq!((status, json_of(&body)["state"].as_str()), (StatusCode::ACCEPTED, Some("succeeded")));
+    assert_eq!(send(&env, &cancel(JOB1, 81)).await, (status, body), "a retry gets the first answer");
+    assert_eq!(send(&env, &cancel(bundle_job, 81)).await.0, StatusCode::CONFLICT, "an ID names one cancel");
+    assert_eq!(send(&env, &cancel(restore, 82)).await.0, StatusCode::CONFLICT);
+    let absent = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/ffffffffffffffff"))).await;
+    assert_eq!(absent, (StatusCode::NOT_FOUND, "Not found.\n".to_owned()));
+    assert!(board.cancelled.lock().unwrap().is_empty());
+
+    board.bundle.lock().unwrap().replace(ragon_web_server::admin::BundleDownload {
+        node: N1.into(),
+        file_name: "support.tar.gz".into(),
+        bytes: vec![0x1f, 0x8b, 8, 0],
+    });
+    let artifact = Spec::get(&format!("v1/nodes/{N1}/operations/{bundle_job}/artifact"));
+    let (status, _) = send(&env, &artifact).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(send(&env, &artifact.as_token(BO)).await.0, StatusCode::FORBIDDEN);
 }
