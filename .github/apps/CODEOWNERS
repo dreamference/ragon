@@ -471,6 +471,7 @@
 /dreamference/admin/catalogue.py                 @dreamference/security @dreamference/web
 /dreamference/admin/runner.py                      @dreamference/security @dreamference/web
 /dreamference/admin/availability.py              @dreamference/security @dreamference/web
+/dreamference/admin/local_reads.py               @dreamference/security @dreamference/web
 /dreamference/admin/result_adapters.py           @dreamference/security @dreamference/web
 /dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
 /dreamference/admin/fleet.py                      @dreamference/security @dreamference/web
@@ -480,6 +481,7 @@
 /tests/test_admin_catalogue.py                   @dreamference/security @dreamference/web
 /tests/test_admin_exec.py                         @dreamference/security @dreamference/web
 /tests/test_admin_availability.py                @dreamference/security @dreamference/web
+/tests/test_admin_local_reads.py                 @dreamference/security @dreamference/web
 /codex-patches/0013-*                           @dreamference/security @dreamference/agent
 /codex-patches/0015-*                           @dreamference/security @dreamference/agent
 /codex-patches/0016-*                           @dreamference/security @dreamference/agent
