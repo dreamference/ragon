@@ -794,7 +794,8 @@
     "pending_review"
    ],
    "expect": {
-    "kind": "dismiss"
+    "kind": "dismiss",
+    "prior_dismissed": true
    },
    "source": "spec-18.3"
   },
@@ -813,7 +814,8 @@
     "action": "forge.on",
     "node": "selected",
     "inputs": {},
-    "typed": false
+    "typed": false,
+    "prior_dismissed": true
    },
    "source": "spec-18.3"
   },
@@ -862,7 +864,7 @@
     "model_down"
    ],
    "expect": {
-    "kind": "unavailable"
+    "kind": "down"
    },
    "source": "spec-18.3"
   },
