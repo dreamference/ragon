@@ -93,6 +93,13 @@ pub fn forge_url(node_dir: &Path) -> String {
     find(node_dir, "forge").filter(Sidecar::running).map(|sidecar| format!("http://{}", sidecar.addr())).unwrap_or_default()
 }
 
+/// The owner's forge password on a supervised node: the native forge's own private credential,
+/// `secrets\owner-password` in its data folder `<node dir>\forge\` (I2; ragon-forge's
+/// `Paths::secrets` and `ensure_accounts`), not the per-user Linux file under `.config`.
+pub fn forge_password_file(node_dir: &Path) -> PathBuf {
+    node_dir.join("forge").join("secrets").join("owner-password")
+}
+
 /// The command that asks the supervisor to start an on-demand sidecar (rel11-w-shared's D1).
 pub fn start_command(ragon: &Path, id: &str) -> (PathBuf, Vec<String>) {
     (ragon.to_path_buf(), vec!["server".into(), "sidecar".into(), "start".into(), id.to_string()])

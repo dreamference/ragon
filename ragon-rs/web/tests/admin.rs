@@ -2095,3 +2095,44 @@ async fn a53_cert_list_binds_selected_node_uuid_merges_primary_keys_and_parks_ce
     );
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// rel11-rv4-x-webui: on a supervised Windows node the Admin page's Forge link uses the same
+/// credential and address as `/forge/`: the native forge's own password file and the supervisor's
+/// live state, never a per-user file or a configured address.
+#[tokio::test]
+async fn a_supervised_nodes_forge_link_needs_the_native_forge_running_with_its_credential() {
+    let env = env("forge-native", true, &["studio.local"]).await;
+    let node_dir = env._dir.0.join("node-dir");
+    std::fs::create_dir_all(node_dir.join("node")).unwrap();
+    let state = node_dir.join("node").join("sidecars-state.json");
+    env.server.set_supervised(node_dir.clone());
+    let (_desk_id, desk_secret) = auth::add_device(&env.server.config.state_dir, "desk").unwrap();
+    let control_cookie: &'static str = Box::leak(format!("{}={desk_secret}", auth::DEVICE_COOKIE).into_boxed_str());
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Forge on (record)",
+            "fields": { "nodeId": N1, "host": "studio", "webPort": 3100, "webShared": true, "enabled": true, "running": true, "role": "record", "ownerReady": true }
+        }),
+    };
+    async fn admin_url(env: &Env, cookie: &'static str) -> Value {
+        let mut spec = Spec::post("run", run_body(N1, "forge.status", json!({}), 1));
+        spec.headers.push(("cookie", cookie));
+        let (status, body) = send(env, &spec).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        json_of(&body)["result"]["fields"]["adminUrl"].clone()
+    }
+    let secrets = node_dir.join("forge").join("secrets");
+    // Stopped: unavailable, though the password is there.
+    std::fs::create_dir_all(&secrets).unwrap();
+    std::fs::write(secrets.join("owner-password"), "pw\n").unwrap();
+    std::fs::write(&state, r#"[{"id":"forge","port":3200,"state":"stopped"}]"#).unwrap();
+    assert!(admin_url(&env, control_cookie).await.is_null());
+    // Running without the native credential: unavailable.
+    std::fs::remove_file(secrets.join("owner-password")).unwrap();
+    std::fs::write(&state, r#"[{"id":"forge","port":3200,"state":"running"}]"#).unwrap();
+    assert!(admin_url(&env, control_cookie).await.is_null());
+    // Running with it: the link.
+    std::fs::write(secrets.join("owner-password"), "pw\n").unwrap();
+    assert_eq!(admin_url(&env, control_cookie).await, json!("http://127.0.0.1:3100/forge/"));
+}

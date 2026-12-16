@@ -338,21 +338,22 @@ async fn a_node_without_a_forge_or_with_a_wrong_password_says_so() {
     assert!(body.contains("not answering"), "{body}");
 }
 
-/// rel11-rv3-x-webui finding 2: on a supervised node the route follows the supervisor's state at
-/// each request. Stopped or in a port conflict, the port in the record may be another program's
-/// (here the stand-in holds it): no sign-in and no request reach it. Running: the route works.
+/// rel11-rv3-x-webui finding 2 and rel11-rv4-x-webui's forge finding: on a supervised node the
+/// route follows the supervisor's state at each request, and signs in with the native forge's own
+/// credential (`<node dir>\forge\secrets\owner-password`), the only one a fresh Windows node has.
+/// Stopped or in a port conflict, the port in the record may be another program's (here the
+/// stand-in holds it): no sign-in and no request reach it.
 #[tokio::test]
 async fn a_supervised_node_reaches_its_forge_only_while_the_supervisor_says_running() {
     let scratch = scratch("supervised");
     let (url, seen) = start_stand_in().await;
     let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
-    write_password(&scratch.dir);
     // The configured URL would reach the stand-in; a supervised node never uses it.
     let server = Server::new(config(&scratch.dir, &url, Vec::new())).unwrap();
     let node_dir = scratch.dir.join("node-dir");
     std::fs::create_dir_all(node_dir.join("node")).unwrap();
     let state = node_dir.join("node").join("sidecars-state.json");
-    server.set_supervised(node_dir);
+    server.set_supervised(node_dir.clone());
     let (_, cookie) = device(&server);
 
     for record in [
@@ -369,7 +370,24 @@ async fn a_supervised_node_reaches_its_forge_only_while_the_supervisor_says_runn
         assert_eq!((seen.sign_ins, seen.requests.len()), (0, 0), "{record}: nothing reaches the port");
     }
 
+    // Running, but the native forge has not made its owner yet: a per-user file (the Linux
+    // layout) is not used on a supervised node, and nothing is sent.
     std::fs::write(&state, format!(r#"[{{"id":"forge","port":{port},"state":"running"}}]"#)).unwrap();
+    write_password(&scratch.dir);
+    let (status, _, body) = call(&server, get("/forge/dreamference/ragon", &cookie)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (_, _, forge_status) = call(&server, get("/api/forge", &cookie)).await;
+    assert!(forge_status.contains(r#""available":false"#), "{forge_status}");
+    assert_eq!(seen.lock().unwrap().sign_ins, 0);
+    std::fs::remove_dir_all(scratch.dir.join("user")).unwrap();
+
+    // The credential only in the native forge's layout: the page offers the Code view and the
+    // route signs in with it.
+    let secrets = node_dir.join("forge").join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    std::fs::write(secrets.join("owner-password"), format!("{PASSWORD}\n")).unwrap();
+    let (_, _, forge_status) = call(&server, get("/api/forge", &cookie)).await;
+    assert!(forge_status.contains(r#""available":true"#), "{forge_status}");
     let (status, _, body) = call(&server, get("/forge/dreamference/ragon", &cookie)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "page /dreamference/ragon ");

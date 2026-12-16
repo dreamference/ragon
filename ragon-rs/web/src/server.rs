@@ -216,6 +216,15 @@ impl Server {
         }
     }
 
+    /// The owner's forge password file now: on a supervised node the native forge's own
+    /// (node_sidecars.rs), else the one beside the user's configuration, as before.
+    pub fn forge_password_file(&self) -> Option<PathBuf> {
+        match self.node_dir.get() {
+            Some(dir) => Some(crate::node_sidecars::forge_password_file(dir)),
+            None => crate::forge::password_file(self.config.user_config.as_deref()),
+        }
+    }
+
     /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
     pub fn set_node_ca_dir(&self, dir: PathBuf) {
         let _ = self.node_ca_dir.set(dir);
@@ -826,7 +835,7 @@ async fn monitor_page(State(server): State<Arc<Server>>) -> Response {
 
 /// Whether the page offers its Code view: the node has a forge, and this device may see it.
 async fn forge_status(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    let available = crate::forge::password_file(server.config.user_config.as_deref()).is_some_and(|file| file.is_file());
+    let available = server.forge_password_file().is_some_and(|file| file.is_file());
     let control = crate::forge::may_sign_in(&server.config.state_dir, server.owner_session(&headers), &headers);
     json_response(StatusCode::OK, json!({ "available": available, "control": control, "path": "/forge/" }))
 }
@@ -837,7 +846,7 @@ async fn forge_proxy(State(server): State<Arc<Server>>, request: Request) -> Res
     if !git && !crate::forge::may_sign_in(&server.config.state_dir, server.owner_session(request.headers()), request.headers()) {
         return crate::forge::watch_only();
     }
-    server.forge.handle(server.forge_url().as_deref(), server.config.user_config.as_deref(), request).await
+    server.forge.handle(server.forge_url().as_deref(), server.forge_password_file().as_deref(), request).await
 }
 
 async fn not_found() -> Response {

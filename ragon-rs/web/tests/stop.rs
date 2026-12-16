@@ -1,0 +1,164 @@
+//! A stop request from the node's supervisor ends `ragon web serve` cleanly within web.json's
+//! `stop_grace_s`: a real server process, a client connection open, then the platform's stop
+//! event (SIGTERM on Unix; on Windows Ctrl-Break, which the supervisor's `ask_to_end` sends). The
+//! server must exit 0 by its own handler (the default one would end it at once with another
+//! status), remove its server record and say it stopped.
+//!
+//! The test binary re-runs itself as the server: `server_child` serves when the variables below
+//! are set and does nothing otherwise.
+
+use std::io::Read;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
+use std::time::Duration;
+use std::time::Instant;
+
+use ragon_web_server::auth;
+use ragon_web_server::cli;
+
+const CHILD_HOME: &str = "RAGON_WEB_STOP_TEST_HOME";
+const CHILD_PORT: &str = "RAGON_WEB_STOP_TEST_PORT";
+
+#[test]
+fn server_child() {
+    let (Some(home), Some(port)) = (std::env::var_os(CHILD_HOME), std::env::var(CHILD_PORT).ok()) else {
+        return;
+    };
+    let home = PathBuf::from(home);
+    let environment = cli::Environment {
+        codex_home: home.join(".ragon"),
+        home: home.clone(),
+        ragon: home.join("no-ragon"),
+        child_env: Vec::new(),
+    };
+    let args = ["serve".to_string(), "--port".to_string(), port];
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let code = runtime.block_on(cli::run_cli(&args, environment));
+    assert_eq!(code, 0, "the server's exit code");
+}
+
+/// The descriptor's grace: the supervisor kills the sidecar when it is over.
+fn stop_grace() -> Duration {
+    let descriptor: serde_json::Value = serde_json::from_str(include_str!("../../supervisor/sidecars/web.json")).unwrap();
+    Duration::from_secs(descriptor["stop_grace_s"].as_u64().unwrap())
+}
+
+#[cfg(unix)]
+fn ask_to_stop(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGTERM: i32 = 15;
+    // SAFETY: a plain system call.
+    assert_eq!(unsafe { kill(pid as i32, SIGTERM) }, 0);
+}
+
+/// Ctrl-Break to the server's process group (it was started in a new one, so this test does not
+/// get the event): the console event the supervisor sends.
+#[cfg(windows)]
+fn ask_to_stop(pid: u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+    }
+    const CTRL_BREAK_EVENT: u32 = 1;
+    // SAFETY: a plain Win32 call.
+    assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) }, 0, "{}", std::io::Error::last_os_error());
+}
+
+#[cfg(windows)]
+fn new_process_group(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AllocConsole() -> i32;
+    }
+    // Console events need a console: a test run without one (a service, a runner) makes one,
+    // which the server shares, as a supervised sidecar has its own.
+    // SAFETY: a plain Win32 call; it fails harmlessly when there is a console already.
+    unsafe {
+        AllocConsole();
+    }
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+}
+
+#[cfg(unix)]
+fn new_process_group(_command: &mut Command) {}
+
+#[test]
+fn a_stop_request_from_the_supervisor_ends_the_server_cleanly_within_its_grace() {
+    if std::env::var_os(CHILD_HOME).is_some() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ragon-web-stop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let home = dir.join("home");
+    let node_dir = dir.join("node-dir");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(node_dir.join("node")).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let log_path = dir.join("server.log");
+    let log = std::fs::File::create(&log_path).unwrap();
+
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["server_child", "--exact", "--nocapture", "--test-threads", "1"])
+        .env(CHILD_HOME, &home)
+        .env(CHILD_PORT, port.to_string())
+        // A sidecar of the supervisor, as web.json starts it; nothing of this user's is read.
+        .env("RAGON_NODE_DIR", &node_dir)
+        .env("RAGON_SIDECAR_ID", "web")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
+    new_process_group(&mut command);
+    let mut child = command.spawn().unwrap();
+    let server_file = auth::state_dir(&home.join(".ragon")).join("server.json");
+    let fail = |child: &mut std::process::Child, why: String| -> ! {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("{why}\n{}", std::fs::read_to_string(&log_path).unwrap_or_default());
+    };
+
+    let started = Instant::now();
+    while !server_file.exists() {
+        if let Ok(Some(status)) = child.try_wait() {
+            fail(&mut child, format!("the server ended at start: {status}"));
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            fail(&mut child, "no server record after 60 s".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // A client with a connection open, as a browser keeps one.
+    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    client.write_all(format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
+    let mut answer = [0u8; 12];
+    client.read_exact(&mut answer).unwrap();
+    assert!(answer.starts_with(b"HTTP/1.1 "), "{}", String::from_utf8_lossy(&answer));
+
+    let asked = Instant::now();
+    ask_to_stop(child.id());
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if asked.elapsed() > stop_grace() {
+            fail(&mut child, format!("still running {:?} after the stop request (grace {:?})", asked.elapsed(), stop_grace()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let output = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(status.success(), "ended by its own handler with 0, not the default one: {status}\n{output}");
+    assert!(!server_file.exists(), "the server record is removed\n{output}");
+    assert!(output.contains("Ragon web server stopped."), "{output}");
+    drop(client);
+    let _ = std::fs::remove_dir_all(&dir);
+}
