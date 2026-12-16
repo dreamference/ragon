@@ -1,7 +1,7 @@
 //! `ragon node remote join --code <8 digits>`: enrolling this machine in its node's overlay, on the
 //! node's LAN (specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §4.1).
 //!
-//! The node prints a code with `ragon-admin remote code` and waits. This command finds the node by a
+//! The node prints a code with `ragon node remote code` and waits. This command finds the node by a
 //! browse (off the LAN nothing answers, and it stops there), proves it knows the code without
 //! sending it, checks the node's proof over the bundle it gets back, and then, saying each step
 //! before it runs:
@@ -22,6 +22,11 @@
 //! ```
 //!
 //! HMAC-SHA256 keyed with the code's eight ASCII digits, lowercase hex.
+
+#[path = "remote_enrol.rs"]
+mod enrol_server;
+#[path = "remote_primary.rs"]
+mod primary;
 
 use std::io::Read;
 use std::path::Path;
@@ -57,6 +62,10 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
 
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
        ragon node remote join --bundle-file <file>\n\
+       ragon node remote code | peers | revoke <peer>\n\
+       ragon node remote tunnel\n\
+    Windows node on this LAN: ragon node remote code\n\
+    Linux node managed with ragon-admin:\n\
     On the node, on the same LAN: ragon-admin remote code\n\
        ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store; Windows and macOS: in your own store)
        ragon node remote attach-check <wss://host:port/>   (can this client attach: pinned CA, then the session dial)";
@@ -828,6 +837,7 @@ pub enum Request {
     /// `attach-check <address>`: the RS8 checks and one session dial under the pin.
     AttachCheck { address: String },
     Usage,
+    Primary(primary::Command),
 }
 
 impl Request {
@@ -854,7 +864,7 @@ impl Request {
                     _ => Request::Usage,
                 };
             }
-            _ => return Request::Usage,
+            _ => return primary::Command::parse(args).map(Request::Primary).unwrap_or(Request::Usage),
         }
         while let Some(arg) = rest.next() {
             match arg.as_str() {
@@ -931,13 +941,14 @@ pub async fn run_cli(args: &[String]) -> i32 {
                 }
             };
         }
+        Request::Primary(command) => return primary::run(command.clone()).await,
         Request::Usage => {
             println!("{USAGE}");
             return 2;
         }
     };
     if ragon_node_locator::is_node() {
-        eprintln!("This machine is a node: it joined the overlay at `ragon-admin remote setup`.");
+        eprintln!("This machine is a node. Its own overlay peer is managed during remote setup.");
         return 1;
     }
     let result = match request {
@@ -983,7 +994,7 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
         .json(&serde_json::json!({"nonce": nonce, "proof": client_proof(code, &nonce), "client": client_name}))
         .send()
         .await
-        .map_err(|_| format!("Node {} is not waiting for a code: run `ragon-admin remote code` on it first.", advert.node.name))?;
+        .map_err(|_| format!("Node {} is not waiting for a code: on the Windows node run `ragon node remote code`, or on a Linux node run `ragon-admin remote code`.", advert.node.name))?;
     let status = response.status();
     let answer: serde_json::Value = response.json().await.unwrap_or_default();
     if status.as_u16() == 401 {
@@ -1051,7 +1062,7 @@ async fn enrol(home: &Path, mut node: Node, bundle: &Bundle, network: impl std::
     crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &node).map_err(|e| e.to_string())?;
     Ok(vec![
         format!("✅ Enrolled. Off this LAN, ragon reaches {} as {} while NetBird is connected.", node.name, bundle.overlay_name),
-        "   `netbird status` shows the overlay; on the node, `ragon-admin remote peers` lists this machine.".to_string(),
+        "   `netbird status` shows the overlay; on the node, `ragon node remote peers` lists this machine.".to_string(),
     ])
 }
 

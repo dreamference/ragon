@@ -407,6 +407,8 @@
 /dreamference/remote/hooks_certificate.py       @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_certificate_inventory.py @dreamference/security @dreamference/nodes @dreamference/models
 /tests/test_remote_certificate_inventory.py     @dreamference/security @dreamference/nodes @dreamference/models
+/ragon-rs/src/remote_enrol.rs                    @dreamference/nodes @dreamference/security
+/ragon-rs/src/remote_primary.rs                  @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_join.rs                     @dreamference/nodes
 /ragon-rs/remote-node/                           @dreamference/nodes @dreamference/security
 /scripts/build_netbird_server.sh                 @dreamference/nodes
