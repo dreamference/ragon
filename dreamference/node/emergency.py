@@ -20,7 +20,10 @@ that command's single implementation.
 The code and the passphrase arrive on standard input as JSON, never as arguments.
 """
 
+import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import platform
@@ -32,27 +35,42 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
-from typing import Final
+from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.admin.root_ticket import RootTicket
+from dreamference.cli.host_root_helper_cmds import MANUAL_INSTALL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
-from dreamference.vllm_server.host_root_helper import EMERGENCY_FAILS
-from dreamference.vllm_server.host_root_helper import EMERGENCY_FILE
-from dreamference.vllm_server.host_root_helper import HELPER_PATH
-from dreamference.vllm_server.host_root_helper import STATE_DIR
+from dreamference.vllm_server.host_root_helper import (
+    EMERGENCY_FAILS,
+    EMERGENCY_FILE,
+    HELPER_PATH,
+    STATE_DIR,
+)
+
+if TYPE_CHECKING:
+    from dreamference.admin.backups import AdminBackups
 
 CODE_DIGITS: Final[int] = 8
 CODE_TTL_S: Final[int] = 600
+MAX_PORT: Final[int] = 65535
+HOST_PUNCTUATION: Final[str] = ".-"
+MATCH: Final[str] = "match"
+LINUX: Final[str] = "Linux"
 PROBE_TIMEOUT_S: Final[float] = 3.0
 MAX_SECRET: Final[int] = 256
-VERBS: Final[tuple[str, ...]] = ("status", "restart", "promote")
+STATUS: Final[str] = "status"
+RESTART: Final[str] = "restart"
+VERBS: Final[tuple[str, ...]] = (STATUS, RESTART, "promote")
 MINT_COMMAND: Final[str] = "sudo ragon-admin node emergency-code"
-HELPER_COMMAND: Final[str] = "sudo ragon-admin host root-helper install"
+HELPER_COMMAND: Final[str] = MANUAL_INSTALL
+PAGE_PATH: Final[str] = "/emergency"
 
 MESSAGES: Final[dict[str, str]] = {
     "needs_sudo": f"Run this with sudo at the node itself: {MINT_COMMAND}",
-    "minted": "Emergency code (works once, for 10 minutes; type it on this node's emergency page):",
+    "minted": (
+        f"Emergency code (works once, for 10 minutes; type it on this node's emergency page,"
+        f" {PAGE_PATH} on its ragon web, opened at the node itself):"
+    ),
     "not_secondary": "This node is not a secondary. The emergency page is for a secondary whose primary is down.",
     "no_helper": "Install the root helper first.",
     "unsupported": "The emergency actions need a Linux node. On Windows or a Mac, use the node's terminal.",
@@ -62,6 +80,10 @@ MESSAGES: Final[dict[str, str]] = {
     "primary_up": "The primary still answers. Move the primary with the move-primary wizard on the primary instead.",
     "no_backup": "There is no backup to restore from, so this node cannot become the primary here.",
     "restore_failed": "The newest backup could not be restored: {reason}",
+    "half_promoted": (
+        "The backup {file} was restored, but making this node the primary failed: {reason}"
+        " Finish at the node with: ragon-admin node primary --self"
+    ),
     "restarting": "The model server is restarting with its configured options.",
     "promoted": "This node is the primary now. When the old primary comes back, it joins as a secondary.",
     "bad_input": "The request could not be read.",
@@ -80,13 +102,15 @@ def _tcp_open(host: str, port: int) -> bool:
 def _admin_argv(*args: str) -> list[str]:
     """`ragon-admin <args>`: the user's install (as `ragon web` runs it), else the one on PATH."""
     installed = Path("~/.local/bin/ragon-admin").expanduser()
-    program = str(installed) if installed.exists() else (shutil.which("ragon-admin") or "ragon-admin")
+    program = (
+        str(installed) if installed.exists() else (shutil.which("ragon-admin") or "ragon-admin")
+    )
     return [program, *args]
 
 
 def _spawn_detached(argv: list[str]) -> None:
     """Start a long command in its own session, so it outlives the page's short request."""
-    subprocess.Popen(  # noqa: S603 - a fixed argument list
+    subprocess.Popen(
         argv,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -95,27 +119,54 @@ def _spawn_detached(argv: list[str]) -> None:
     )
 
 
-def _restore_newest(passphrase: str) -> str:
-    """Restore accounts and settings from the newest backup; return its name ("" when none)."""
-    from dreamference.admin.backups import AdminBackups  # noqa: PLC0415 - heavy, only for promote
+def newest_backup(backups: "AdminBackups") -> tuple[str | None, str]:
+    """(destination, file) of the backup to restore: the stored destination's newest, else the newest in any place.
 
-    backups = AdminBackups()
+    A secondary usually has no destination of its own: the primary's backups sit on a share it
+    also mounts (RQ-25.1), so every place `backup.destinations` lists is searched. File names
+    sort by time. (None, "") means there is none.
+    """
     names = backups.backups()
-    if not names:
+    if names:
+        return None, names[0]
+    found = [
+        (name, place)
+        for place in backups.destinations()
+        for name in backups.backups(destination=place)[:1]
+    ]
+    if not found:
+        return None, ""
+    name, place = max(found)
+    return place, name
+
+
+def _restore_newest(passphrase: str, backups: "AdminBackups | None" = None) -> str:
+    """Restore accounts and settings from the newest backup; return its name ("" when none)."""
+    if backups is None:
+        from dreamference.admin.backups import AdminBackups
+
+        backups = AdminBackups()
+    place, name = newest_backup(backups)
+    if not name:
         return ""
-    backups.restore(names[0], passphrase)
-    return names[0]
+    with contextlib.redirect_stdout(io.StringIO()):
+        backups.restore(name, passphrase, destination=place)
+    return name
 
 
 def _become_primary() -> None:
-    """The steps of `ragon-admin node primary --self`."""
-    from dreamference.accounts.accounts_migrate import AccountsMigrate  # noqa: PLC0415
-    from dreamference.node.node_identity import NodeIdentity  # noqa: PLC0415
+    """`ragon-admin node primary --self`, its lines kept off standard output (the page reads JSON there).
 
-    AccountsMigrate.choose_primary(None)
-    AccountsMigrate.advertise()
-    AccountsMigrate.follow_role()
-    AccountsMigrate.provision_service_key(NodeIdentity.read())
+    Raises:
+        RuntimeError: The command refused, with what it said.
+    """
+    from dreamference.accounts.accounts_migrate import AccountsMigrate
+
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        code = AccountsMigrate.run_primary(argparse.Namespace(primary_self=True, primary_id=None))
+    if code != 0:
+        raise RuntimeError(said.getvalue().strip() or f"exit {code}")
 
 
 def _advertisement() -> dict[str, Any]:
@@ -147,10 +198,10 @@ def parse_primary_url(url: object) -> tuple[str, int] | None:
     host, _, port_text = rest.partition(":")
     port = DEFAULT_MODEL_PORT
     if port_text:
-        if not port_text.isdigit() or not 0 < int(port_text) < 65536:
+        if not port_text.isdigit() or not 0 < int(port_text) <= MAX_PORT:
             return None
         port = int(port_text)
-    if not host or not all(ch.isalnum() or ch in ".-" for ch in host):
+    if not host or not all(ch.isalnum() or ch in HOST_PUNCTUATION for ch in host):
         return None
     return host.lower(), port
 
@@ -205,10 +256,12 @@ class Emergency:
     def code_matches(self, code: str) -> bool:
         """Ask the helper's `emergency-check`, which uses the code up (a match works once)."""
         try:
-            answer = RootTicket.call("emergency-check", [], payload=code, helper_path=self.helper_path, run=self.run)
+            answer = RootTicket.call(
+                "emergency-check", [], payload=code, helper_path=self.helper_path, run=self.run
+            )
         except (OSError, subprocess.SubprocessError):
             return False
-        return answer.returncode == 0 and answer.stdout.strip() == "match"
+        return answer.returncode == 0 and answer.stdout.strip() == MATCH
 
     # --- what the page shows ------------------------------------------------------------------
 
@@ -219,6 +272,7 @@ class Emergency:
         return primary, parse_primary_url(advert.get("primary_url"))
 
     def helper_present(self) -> bool:
+        """Whether the root helper is installed and this user may run it without a password."""
         try:
             probe = self.run(
                 RootTicket.command("probe", [], self.helper_path),
@@ -234,7 +288,7 @@ class Emergency:
 
     def _greyed(self) -> dict[str, Any] | None:
         """Why the two changing actions are greyed, or None when they are offered."""
-        if self.system() != "Linux":
+        if self.system() != LINUX:
             return {"reason": MESSAGES["unsupported"], "command": None}
         if not self.helper_present():
             return {"reason": MESSAGES["no_helper"], "command": HELPER_COMMAND}
@@ -244,7 +298,9 @@ class Emergency:
         """The page's status: this node, its primary and whether it answers, the model server."""
         primary, address = self._primary()
         secondary = bool(primary)
-        greyed = self._greyed() if secondary else {"reason": MESSAGES["not_secondary"], "command": None}
+        greyed = (
+            self._greyed() if secondary else {"reason": MESSAGES["not_secondary"], "command": None}
+        )
         actions = {
             verb: {"available": greyed is None, **(greyed or {"reason": None, "command": None})}
             for verb in ("restart", "promote")
@@ -256,7 +312,7 @@ class Emergency:
             "primary": {
                 "id": primary or None,
                 "address": f"{address[0]}:{address[1]}" if address else None,
-                "reachable": bool(address) and self.reachable(*address),
+                "reachable": address is not None and self.reachable(*address),
             },
             "modelServer": {
                 "port": DEFAULT_MODEL_PORT,
@@ -287,36 +343,51 @@ class Emergency:
         self.spawn(_admin_argv("server", "start"))
         return {"ok": True, "summary": MESSAGES["restarting"]}
 
-    def promote(self, code: str, passphrase: str) -> dict[str, Any]:
-        """Restore the newest backup onto this node and make it the primary, after a valid code.
+    def _promote_refusal(self, code: str, passphrase: str) -> str | None:
+        """Why promote is refused, or None after the code matched (and was used up).
 
         The passphrase and the primary's silence are checked before the code, so a refusal for
         those does not use the code up.
         """
         refused = self._refusal()
         if refused:
-            return {"ok": False, "error": refused}
+            return refused
         if not passphrase:
-            return {"ok": False, "error": MESSAGES["no_passphrase"]}
+            return MESSAGES["no_passphrase"]
         _, address = self._primary()
-        if address and self.reachable(*address):
-            return {"ok": False, "error": MESSAGES["primary_up"]}
+        if address is not None and self.reachable(*address):
+            return MESSAGES["primary_up"]
         if not code:
-            return {"ok": False, "error": MESSAGES["no_code"]}
+            return MESSAGES["no_code"]
         if not self.code_matches(code):
-            return {"ok": False, "error": MESSAGES["bad_code"]}
+            return MESSAGES["bad_code"]
+        return None
+
+    def promote(self, code: str, passphrase: str) -> dict[str, Any]:
+        """Restore the newest backup onto this node and make it the primary, after a valid code."""
+        refused = self._promote_refusal(code, passphrase)
+        if refused:
+            return {"ok": False, "error": refused}
         try:
             restored = self.restore_newest(passphrase)
         except Exception as error:  # noqa: BLE001 - the backup layer's refusal, said on the page
-            return {"ok": False, "error": MESSAGES["restore_failed"].format(reason=str(error) or type(error).__name__)}
+            reason = str(error) or type(error).__name__
+            return {"ok": False, "error": MESSAGES["restore_failed"].format(reason=reason)}
         if not restored:
             return {"ok": False, "error": MESSAGES["no_backup"]}
-        self.become_primary()
+        try:
+            self.become_primary()
+        except Exception as error:  # noqa: BLE001 - said on the page with the way to finish
+            reason = str(error) or type(error).__name__
+            return {
+                "ok": False,
+                "error": MESSAGES["half_promoted"].format(file=restored, reason=reason),
+            }
         return {"ok": True, "summary": MESSAGES["promoted"], "restored": restored}
 
     def answer(self, verb: str, stdin_text: str) -> dict[str, Any]:
         """One page request: `verb` with the JSON body the web server passed on standard input."""
-        if verb == "status":
+        if verb == STATUS:
             return self.status()
         try:
             body = json.loads(stdin_text[: MAX_SECRET * 4] or "{}")
@@ -326,11 +397,19 @@ class Emergency:
             return {"ok": False, "error": MESSAGES["bad_input"]}
         code = body.get("code")
         code = code.strip()[:MAX_SECRET] if isinstance(code, str) else ""
-        if verb == "restart":
+        if verb == RESTART:
             return self.restart(code)
         passphrase = body.get("passphrase")
         passphrase = passphrase[:MAX_SECRET] if isinstance(passphrase, str) else ""
         return self.promote(code, passphrase)
 
 
-__all__ = ["CODE_DIGITS", "CODE_TTL_S", "MESSAGES", "STATE_DIR", "VERBS", "Emergency", "parse_primary_url"]
+__all__ = [
+    "CODE_DIGITS",
+    "CODE_TTL_S",
+    "MESSAGES",
+    "STATE_DIR",
+    "VERBS",
+    "Emergency",
+    "parse_primary_url",
+]
