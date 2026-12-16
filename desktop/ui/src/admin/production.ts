@@ -1,4 +1,6 @@
 import policyFile from "../../../../ragon-rs/web/policy.json";
+import { POLICY, adminEffective } from "../../../shared/policy";
+import { catalogueText, type Area } from "./english";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
 import { restRequest } from "./restRequest";
@@ -527,6 +529,44 @@ function allowsOnce(request: Request): boolean {
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
   [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions];
+// The API chooses what is offered. Input types and conditional risk come from the same
+// release catalogue as the transport validators, never from a generated command line.
+const families: Readonly<Record<string, Area>> = {
+  model: "models", "main-model": "models", "diffusion-model": "models", clear: "models",
+  node: "nodes", placement: "nodes", remote: "remote", chat: "messengers", matrix: "messengers",
+  signal: "messengers", update: "updates", monitor: "monitor", services: "services",
+  adapter: "adapters", gmail: "mail", index: "mail",
+};
+// The dedicated Power page owns the helper and running-job checks for these actions.
+const powerIds = new Set(["node.reboot", "node.shutdown"]);
+
+function catalogueForms(offered: ObjectValue, presented: Action[]): Action[] {
+  const existing = new Set(presented.map(action => action.id));
+  const result: Action[] = [];
+  for (const id of Object.keys(offered)) {
+    if (existing.has(id) || powerIds.has(id) || id.startsWith("node.user.") || id.startsWith("node.group.")) continue;
+    const area = families[id.split(".")[0]];
+    const spec = POLICY.adminActions.actions[id];
+    if (!area || !spec || spec.risk !== object(offered[id]).risk) continue;
+    const inputs: Action["inputs"] = {};
+    for (const [name, kind] of Object.entries(spec.inputs)) {
+      if (typeof kind === "string" || (Array.isArray(kind) && kind.every(v => typeof v === "string"))) {
+        inputs[name] = { label: catalogueText.field(name), kind };
+      }
+    }
+    const label = catalogueText.action(id);
+    result.push({
+      id, area, inputs, label, risk: spec.risk, cuts: spec.cuts || spec.when?.some(rule => rule.cuts),
+      when: values => {
+        const { risk } = adminEffective(id, values);
+        return risk === "danger" || risk === "risky" ? risk : undefined;
+      },
+      effect: node => catalogueText.effect(label, node),
+      command: () => catalogueText.operation(id),
+    });
+  }
+  return result;
+}
 
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
   const [inventory, catalogue] = await Promise.all([
@@ -539,6 +579,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const actions = object(catalogue.actions);
   const available = presentedActions().filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
+  available.push(...catalogueForms(actions, available));
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
   const nodeSources = new Map<string, SourceCapability | null>();
