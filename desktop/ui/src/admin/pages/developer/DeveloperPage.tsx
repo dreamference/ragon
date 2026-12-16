@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Confirmation, FieldFrame, describedBy, fieldHint, fieldProblem, keepsDraft, submit } from "../../ActionForm";
+import { Confirmation, FieldFrame, describedBy, fieldHint, fieldProblem, keepsDraft, numberInput, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
 import { en, type Area } from "../../english";
 import {
@@ -57,7 +57,7 @@ export function DeveloperSettings({ node, enabled, onChange }: {
   );
 }
 
-function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText, error, area }: {
+export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText, error, area }: {
   actionId: string;
   area: Action["area"];
   error?: string;
@@ -102,16 +102,18 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
 
   if (base === "bool") {
     return (
-      <label>
-        <input
-          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
-          type="checkbox"
-          checked={value === true}
-          onChange={event => update(event.target.checked)}
-        />
-        {" "}
-        {label}
-      </label>
+      <div className="admin-field" data-field={id}>
+        <label>
+          <input
+            type="checkbox"
+            checked={value === true}
+            onChange={event => update(event.target.checked)}
+          />
+          {" "}
+          {label}
+        </label>
+        {help}
+      </div>
     );
   }
 
@@ -121,8 +123,8 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
       : base.slice("list:one:".length).split("|");
     const selected = Array.isArray(value) ? value : [];
     return (
-      <fieldset {...askAnchor("developer", `${actionId}.${fieldKey}`)} className="admin-list-field">
-        <legend>{label}</legend>
+      <fieldset className="admin-list-field" data-field={id} aria-describedby={describedBy(id, undefined, error)}>
+        <legend>{label}{required && <> <span className="admin-required" aria-hidden="true">{en.fieldRequired}</span></>}</legend>
         {choices.length === 0 ? (
           <p className="admin-help">{text.noRuns}</p>
         ) : (
@@ -147,23 +149,25 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
             );
           })
         )}
+        {help}
+        {error && <p className="admin-field-error" id={`${id}-error`} role="alert">{error}</p>}
       </fieldset>
     );
   }
 
   if (base === "list:sweInstance") {
     return (
-      <label>
-        {label}
+      <FieldFrame id={id} label={label} required={required} help={help} error={error}>
         <input
           {...askAnchor("developer", `${actionId}.${fieldKey}`)}
           type="text"
           aria-label={label}
+          {...aria}
           value={rawText}
           autoComplete="off"
           onChange={event => updateRawText(event.target.value)}
         />
-      </label>
+      </FieldFrame>
     );
   }
 
@@ -180,13 +184,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
         autoComplete="off"
         value={value === undefined || (typeof value === "number" && Number.isNaN(value)) ? "" : String(value)}
         onChange={event =>
-          update(
-            event.target.value === ""
-              ? undefined
-              : range
-                ? event.target.valueAsNumber
-                : event.target.value,
-          )
+          update(range ? numberInput(event.target) : event.target.value === "" ? undefined : event.target.value)
         }
       />
     </FieldFrame>
@@ -208,6 +206,8 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
   const [required, setRequired] = useState(false);
   const [summary, setSummary] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [alerting, setAlerting] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
   const [busy, setBusy] = useState(false);
   const [greyed, setGreyed] = useState(false);
   const active = useRef(false);
@@ -237,6 +237,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
       }
       if (keepsDraft(answer)) {
         setSummary(`${answer.summary} ${en.notDone}`);
+        setAlerting(true);
         return;
       }
       if (answer.job) openJob(answer.job);
@@ -244,7 +245,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
       setInputs({});
       setRawLists({});
     } catch {
-      if (active.current) setSummary(`${en.failed} ${en.notDone}`);
+      if (active.current) { setSummary(`${en.failed} ${en.notDone}`); setAlerting(true); }
     } finally {
       if (active.current) setBusy(false);
     }
@@ -254,12 +255,28 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
     const problems: Record<string, string> = {};
     for (const [key, field] of entries) {
       const base = typeof field.kind === "string" ? field.kind.replace(/\?$/, "") : "";
-      if (base.startsWith("list:")) continue;
+      const required = !(typeof field.kind === "string" && field.kind.endsWith("?"));
+      if (base === "list:sweInstance") {
+        const parsed = parseInstancesInput(rawLists[key] ?? "");
+        if ("error" in parsed) problems[key] = parsed.error;
+        else if (required && parsed.items.length === 0) problems[key] = en.fieldEnter(field.label);
+        continue;
+      }
+      if (base.startsWith("list:")) {
+        const chosen = inputs[key];
+        if (required && !(Array.isArray(chosen) && chosen.length > 0)) problems[key] = en.fieldChoose(field.label);
+        continue;
+      }
       const problem = fieldProblem(field.kind, field.label, inputs[key]);
       if (problem) problems[key] = problem;
     }
     setErrors(problems);
-    if (Object.keys(problems).length > 0) return { error: en.fieldCheck };
+    const first = Object.keys(problems)[0];
+    if (first) {
+      const id = `admin-dev-${action.id}-${first}`.replace(/[^A-Za-z0-9_-]/g, "-");
+      form.current?.querySelector<HTMLElement>(`[data-field="${id}"] input, [data-field="${id}"] select`)?.focus();
+      return { error: en.fieldCheck };
+    }
     const values: Inputs = { ...inputs };
     for (const [key, field] of Object.entries(action.inputs)) {
       const base = typeof field.kind === "string" ? field.kind.replace(/\?$/, "") : "";
@@ -327,6 +344,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
         <p className="admin-help">{text.networkNote}</p>
       )}
       <form
+        ref={form}
         noValidate
         onSubmit={event => {
           event.preventDefault();
@@ -334,8 +352,10 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
           const prepared = buildPreparedInputs();
           if ("error" in prepared) {
             setSummary(prepared.error);
+            setAlerting(true);
             return;
           }
+          setAlerting(false);
           const request: Request = { action: action.id, node: node.id, inputs: prepared.values };
           const risk = inputRisk(action, prepared.values);
           if (risk === "risky" || risk === "danger") setPending(request);
@@ -355,7 +375,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
         <summary>{en.command}</summary>
         <code>{action.command(inputs)}</code>
       </details>
-      {summary && <p role="status">{summary}</p>}
+      {summary && <p role={alerting ? "alert" : "status"}>{summary}</p>}
       {pending && (
         <Confirmation
           action={action}

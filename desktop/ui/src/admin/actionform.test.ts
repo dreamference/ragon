@@ -2,8 +2,8 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ActionForm, Field, fieldHint, fieldProblem, formProblems, keepsDraft } from "./ActionForm";
-import { DeveloperPage } from "./pages/developer/DeveloperPage";
+import { ActionForm, Field, fieldHint, fieldProblem, fixedChoices, formProblems, keepsDraft, numberInput } from "./ActionForm";
+import { DeveloperField, DeveloperPage } from "./pages/developer/DeveloperPage";
 import { mockPrimary, type Session } from "./transport";
 
 const session: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-admin", role: "admin", apiKey: false };
@@ -72,5 +72,37 @@ describe("F15a shared action form field", () => {
     expect(html).toContain("Whole number from 1 to 64.");
     expect(html).toContain("Whole number from 0 to 120.");
     expect(html).toContain('class="admin-required"');
+  });
+  it("treats number text the browser cannot read as an error, not as an empty optional field", () => {
+    expect(numberInput({ value: "", valueAsNumber: Number.NaN, validity: { badInput: true } })).toBeNaN();
+    expect(numberInput({ value: "", valueAsNumber: Number.NaN, validity: { badInput: false } })).toBeUndefined();
+    expect(numberInput({ value: "8", valueAsNumber: 8 })).toBe(8);
+    expect(fieldProblem("int:1..64?", "Workers", numberInput({ value: "", valueAsNumber: Number.NaN, validity: { badInput: true } }))).toBeDefined();
+  });
+
+  it("offers and checks the closed choices of a one: field", () => {
+    expect(fixedChoices("one:fast|safe?")).toEqual(["fast", "safe"]);
+    expect(fixedChoices("pick:models")).toBeUndefined();
+    const html = render(h(Field, { id: "f-mode", kind: "one:fast|safe", label: "Mode", value: undefined, picks: () => [], update: noop }));
+    expect(html).toContain("<select");
+    expect(html).toMatch(/<option[^>]*>fast<\/option>/);
+    expect(html).toMatch(/<option[^>]*>safe<\/option>/);
+    expect(fieldProblem("one:fast|safe", "Mode", "other")).toBeDefined();
+    expect(fieldProblem(["a", "b"], "Mode", "c")).toBeDefined();
+    expect(fieldProblem("one:fast|safe", "Mode", "safe")).toBeUndefined();
+  });
+
+  it("Developer list and checkbox fields carry the required marker, help and their own error", () => {
+    const base = { actionId: "node.user.stop", area: "developer" as const, fieldKey: "name", label: "Models", value: undefined, rawText: "", picks: () => ["a", "b"], update: noop, updateRawText: noop };
+    const list = render(h(DeveloperField, { ...base, kind: "list:pick:models", error: "Choose Models." }));
+    expect(list).toContain('class="admin-required"');
+    expect(list).toMatch(/role="alert"[^>]*>Choose Models\./);
+    expect(list).toContain("The user account whose device, session or API key will be stopped.");
+    const swe = render(h(DeveloperField, { ...base, fieldKey: "device", label: "Instances", kind: "list:sweInstance", error: "Enter Instances." }));
+    expect(swe).toContain('class="admin-required"');
+    expect(swe).toContain('aria-invalid="true"');
+    expect(swe).toMatch(/role="alert"[^>]*>Enter Instances\./);
+    const bool = render(h(DeveloperField, { ...base, fieldKey: "key", label: "Dry run", kind: "bool" }));
+    expect(bool).toContain("The opaque account API key reference to revoke on the primary store.");
   });
 });

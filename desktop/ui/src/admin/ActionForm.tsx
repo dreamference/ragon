@@ -111,6 +111,19 @@ export function fieldRules(kind: string | string[]): FieldRules {
   };
 }
 
+/** The fixed choices a kind names itself (a list, or `one:a|b`); `pick:` lists come from the node instead. */
+export function fixedChoices(kind: string | string[]): string[] | undefined {
+  if (Array.isArray(kind)) return kind;
+  const type = kind.replace(/\?$/, "");
+  return type.startsWith("one:") ? type.slice(4).split("|") : undefined;
+}
+
+/** A number input's draft: empty is "not given", text the browser cannot read as a number is NaN (an error), never "not given". */
+export function numberInput(target: { value: string; valueAsNumber: number; validity?: { badInput?: boolean } }): number | undefined {
+  if (target.validity?.badInput) return Number.NaN;
+  return target.value === "" ? undefined : target.valueAsNumber;
+}
+
 /** The accepted range or format, shown under the field before anything is typed. */
 export function fieldHint(kind: string | string[]): string | undefined {
   const rules = fieldRules(kind);
@@ -127,6 +140,8 @@ export function fieldProblem(kind: string | string[], label: string, value: Inpu
   if (rules.type === "bool") return undefined;
   const empty = value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
   if (empty) return rules.required ? (rules.choice || rules.upload !== undefined ? en.fieldChoose(label) : en.fieldEnter(label)) : undefined;
+  const fixed = fixedChoices(kind);
+  if (fixed && !(typeof value === "string" && fixed.includes(value))) return en.fieldChoose(label);
   if (rules.range) {
     const number = typeof value === "number" ? value : Number(value);
     if (!Number.isInteger(number) || number < rules.range[0] || number > rules.range[1]) return en.fieldRangeError(...rules.range);
@@ -177,7 +192,7 @@ export function Field({ id, kind, label, value, picks, update, error, help, repo
   const { type, required } = rules;
   const hint = fieldHint(kind);
   const aria = { "aria-invalid": error ? true : undefined, "aria-describedby": describedBy(id, hint, error), "aria-required": required || undefined };
-  const options = Array.isArray(kind) ? kind : type.startsWith("pick:") ? picks(type.slice(5)) : null;
+  const options = fixedChoices(kind) ?? (type.startsWith("pick:") ? picks(type.slice(5)) : null);
   if (type === "bool") return <div className="admin-field" data-field={id}><label><input type="checkbox" checked={value === true}
     onChange={event => update(event.target.checked)} />{label}</label>{help}</div>;
   const frame = (control: ReactNode) => <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>{control}</FieldFrame>;
@@ -197,8 +212,7 @@ export function Field({ id, kind, label, value, picks, update, error, help, repo
   return frame(<input type={range ? "number" : type === "secret" ? "password" : type === "time" ? "time" : "text"}
     min={range?.[0]} max={range?.[1]} required={required} autoComplete="off" {...aria}
     maxLength={rules.maxLength} value={value === undefined || (typeof value === "number" && Number.isNaN(value)) ? "" : String(value)}
-    onChange={event => update(event.target.value === "" ? undefined :
-      range ? event.target.valueAsNumber : event.target.value)} />);
+    onChange={event => update(range ? numberInput(event.target) : event.target.value === "" ? undefined : event.target.value)} />);
 }
 
 export function ActionForm({ action, node, session, transport, openJob, unanchored }: {
