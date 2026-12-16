@@ -80,10 +80,10 @@ export function shouldOffer(store: Store | null, primary: string, preview: boole
   return !(loadState(store, primary)?.finished ?? false);
 }
 
-/** The wizard shows in the area it was opened from; choosing another area in the menu closes it (progress stays). */
 /**
  * The wizard shows only in the area it was opened from and only while the primary is the selected
  * node: its actions run on the primary, and the job drawer and the node picker follow the selection.
+ * Choosing another area or node closes it; its progress stays.
  */
 export const wizardShown = (openedAt: string | null, area: string, selected: string, primary: string): boolean =>
   openedAt !== null && openedAt === area && selected === primary;
