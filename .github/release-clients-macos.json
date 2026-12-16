@@ -3,15 +3,23 @@
   "staged_release": "clients-stage-macos-0.9.10.1",
   "files": {
     "Ragon-0.9.10.1-arm64-preview.dmg": "75302247ed82b8b63f73d08f8eb60182161920e7f7973947e6514fcf01bcb74c",
+    "Ragon-0.9.10.1-x64-preview.dmg": "21169a1f5a3fcb4d96ab5d542b630389254a61d65193ab995d226241464b7639",
     "codex-code-mode-host-aarch64-apple-darwin.gz": "d9d79d352787514b60282e19715684f90ba8ab578e876e0b6aa8c49c12884a2c",
+    "codex-code-mode-host-x86_64-apple-darwin.gz": "86bab49b7e0e11030bc11ad89662493c60d831333b171f64e02273a850a673bb",
     "ragon-aarch64-apple-darwin.gz": "d89db4d29258b7a07d0a3374c099b940bf61d2459940d6180ff8e5259391e869",
     "ragon-aarch64-apple-darwin.sha256sums": "d56364235d76a25d9e8e6c2d423413dac0d9f6dfb538d89ec77060fbd9b80775",
     "ragon-code-aarch64-apple-darwin.gz": "a059916252bbc084ac9838d8a54307b84b35da4be1a64d3a39d5ee7b49defa12",
+    "ragon-code-x86_64-apple-darwin.gz": "55a2776b93c7a3f6a64afb836e2b3616acc8529c6d4bdc3580917dc2baf4a9e8",
     "ragon-fetch-aarch64-apple-darwin.gz": "afff43c70293289660d46b366319b6dc414e1e4d3d8861e6a56822c37ce37fd0",
-    "ragon-search-aarch64-apple-darwin.gz": "5a82259145a75a72643caf66513da2ab629a13f4bf93e56a4c8519d66f1d116e"
+    "ragon-fetch-x86_64-apple-darwin.gz": "b574688a6561447155122325cf05535ce281bf7b5d1821714cf3a61aa0676a57",
+    "ragon-search-aarch64-apple-darwin.gz": "5a82259145a75a72643caf66513da2ab629a13f4bf93e56a4c8519d66f1d116e",
+    "ragon-search-x86_64-apple-darwin.gz": "0db2f2f8b9e6c244942685a8ab99007512dd4d19f9f9e34776b85345cbc69ea8",
+    "ragon-x86_64-apple-darwin.gz": "41f3064dcb9b6401ada873bcf5007428320fc8fad7341caab48ed7aa894ffb30",
+    "ragon-x86_64-apple-darwin.sha256sums": "5b4cae8ebe0b3b822630eec659fd2e7633c7f1a21b4b560efb49c787df229857"
   },
   "minos": {
-    "aarch64-apple-darwin": "11.0"
+    "aarch64-apple-darwin": "11.0",
+    "x86_64-apple-darwin": "10.12"
   },
-  "built_on": "our own Macs (client: Apple M5 Max; arm64 dmg: Apple M5 Pro), not a GitHub runner"
+  "built_on": "our own Macs (arm64 client: Apple M5 Max; arm64 dmg: Apple M5 Pro; x86_64 client: cross-compiled on Apple M2 Ultra; x64 dmg: Apple M1 under Rosetta), not a GitHub runner"
 }
