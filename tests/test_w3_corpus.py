@@ -21,7 +21,11 @@ def test_the_wav_conversion_follows_the_documented_convention(tmp_path):
     path = tmp_path / "a.wav"
     path.write_bytes(wav)
     with wave.open(str(path)) as reader:
-        assert (reader.getnchannels(), reader.getsampwidth(), reader.getframerate()) == (1, 2, 16000)
+        assert (reader.getnchannels(), reader.getsampwidth(), reader.getframerate()) == (
+            1,
+            2,
+            16000,
+        )
         frames = reader.readframes(reader.getnframes())
     assert len(wav) == 44 + len(frames)
     assert list(struct.unpack("<7h", frames)) == [0, 32767, -32767, 16383, -16383, 32767, 32766]
@@ -46,7 +50,9 @@ def _synthetic_tree(root, ids):
 
 def test_build_draws_exactly_the_audited_ids_and_records_the_digest_bytes(tmp_path):
     root, out = tmp_path / "tc", tmp_path / "out"
-    reads = _synthetic_tree(root, list(w3_corpus.UTTERANCE_IDS) + list(w3_corpus.CLIP_SOURCE_IDS) + ["1-2-0003"])
+    reads = _synthetic_tree(
+        root, list(w3_corpus.UTTERANCE_IDS) + list(w3_corpus.CLIP_SOURCE_IDS) + ["1-2-0003"]
+    )
     manifest = w3_corpus.build(root, out, read_audio=lambda path: (reads[path], 16000))
     ids = [u["id"] for u in manifest["utterances"]]
     assert ids == list(w3_corpus.UTTERANCE_IDS) and "1-2-0003" not in ids
@@ -67,12 +73,16 @@ def test_build_draws_exactly_the_audited_ids_and_records_the_digest_bytes(tmp_pa
 def test_build_refuses_an_archive_missing_an_audited_id(tmp_path):
     reads = _synthetic_tree(tmp_path / "tc", list(w3_corpus.UTTERANCE_IDS)[:-1])
     with pytest.raises(SystemExit):
-        w3_corpus.build(tmp_path / "tc", tmp_path / "out", read_audio=lambda path: (reads[path], 16000))
+        w3_corpus.build(
+            tmp_path / "tc", tmp_path / "out", read_audio=lambda path: (reads[path], 16000)
+        )
 
 
 def test_the_committed_manifest_is_exactly_the_audited_selection():
     assert [u["id"] for u in MANIFEST["utterances"]] == list(w3_corpus.UTTERANCE_IDS)
-    assert len(set(w3_corpus.UTTERANCE_IDS) | set(w3_corpus.CLIP_SOURCE_IDS)) == len(w3_corpus.UTTERANCE_IDS) + len(w3_corpus.CLIP_SOURCE_IDS)
+    assert len(set(w3_corpus.UTTERANCE_IDS) | set(w3_corpus.CLIP_SOURCE_IDS)) == len(
+        w3_corpus.UTTERANCE_IDS
+    ) + len(w3_corpus.CLIP_SOURCE_IDS)
     used = [i for c in MANIFEST["clips"] for i in c["from"]]
     assert used == list(w3_corpus.CLIP_SOURCE_IDS)[: len(used)]
     assert MANIFEST["convention"] == w3_corpus.CONVENTION
