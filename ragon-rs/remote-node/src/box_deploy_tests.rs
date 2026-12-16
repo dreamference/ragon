@@ -144,8 +144,8 @@ fn deploy_copies_to_a_random_folder_then_runs_the_install_as_root() {
     assert_eq!(fake.calls.len(), 2);
 
     let (upload, archive) = &fake.calls[0];
-    assert_eq!(&upload[..6], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "mybox"]);
-    let command = &upload[6];
+    assert_eq!(&upload[..7], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "--", "mybox"]);
+    let command = &upload[7];
     let folder = command.strip_prefix("umask 077; mkdir ").unwrap().split(' ').next().unwrap();
     assert!(folder.starts_with(STAGE_PREFIX) && folder != F);
     assert_eq!(command, &upload_command(folder));
@@ -191,7 +191,7 @@ fn update_relay_and_remove() {
     update_relay(ssh, "mybox", "relay.example.org", b"C", b"K", &mut fake).unwrap();
     let names: Vec<String> = unpack(fake.calls[0].1.as_ref().unwrap()).into_iter().map(|(n, _, _)| n).collect();
     assert_eq!(names, ["ragon-relay.service", "relay.crt", "relay.key"]);
-    let folder = fake.calls[0].0[6].strip_prefix("umask 077; mkdir ").unwrap().split(' ').next().unwrap().to_string();
+    let folder = fake.calls[0].0[7].strip_prefix("umask 077; mkdir ").unwrap().split(' ').next().unwrap().to_string();
     let script = String::from_utf8(fake.calls[1].1.clone().unwrap()).unwrap();
     assert_eq!(script, fixture("update-relay.sh").replace(F, &folder));
 
@@ -207,7 +207,7 @@ fn probe_and_unit_states_over_ssh() {
     let ssh = Path::new("ssh");
     let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok("arch=x86_64\nroot=no\npackages=apt\nhost_key=\n")] };
     let facts = probe(ssh, "mybox", &mut fake);
-    assert_eq!(fake.calls[0].0[6], PROBE);
+    assert_eq!(fake.calls[0].0[7], PROBE);
     assert!(facts.contains(&("root".to_string(), "no".to_string())));
     assert!(facts.contains(&("arch".to_string(), "amd64".to_string())));
     let mut fake =
@@ -312,4 +312,31 @@ fn the_relay_binary_must_match_its_pin_and_is_kept() {
     assert!(relay_binary(&dirs, "amd64", &mut empty).is_err());
     assert_eq!(empty.asked.len(), 2, "a wrong kept copy goes back to the registry (token, manifest)");
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_destination_that_is_an_option_or_an_address_never_reaches_ssh() {
+    for (destination, why) in [
+        ("-oProxyCommand=calc.exe", "is not an SSH destination"),
+        ("", "is not an SSH destination"),
+        ("my box", "is not an SSH destination"),
+        ("root@192.0.2.10", "is an address"),
+        ("[2001:db8::1]", "is an address"),
+        ("admin@fe80::1%eth0", "is an address"),
+    ] {
+        assert!(ssh_destination_problem(destination).is_some_and(|p| p.contains(why)), "{destination}");
+        let mut fake = FakeSsh { calls: Vec::new(), answers: Vec::new() };
+        let ssh = Path::new("ssh");
+        assert_eq!(probe(ssh, destination, &mut fake)[0].0, "error");
+        assert!(remove(ssh, destination, &mut fake).unwrap_err().contains(why));
+        assert!(update_relay(ssh, destination, "relay.example.org", b"c", b"k", &mut fake).unwrap_err().contains(why));
+        assert!(unit_states(ssh, destination, &mut fake).is_none());
+        assert!(fake.calls.is_empty(), "{destination}: ssh was run");
+    }
+    for fine in ["mybox", "admin@mybox", "box.example.org", "ops@box-1.example.org"] {
+        assert_eq!(ssh_destination_problem(fine), None, "{fine}");
+    }
+    let argv = ssh_argv(Path::new("ssh"), "mybox", "true");
+    assert_eq!(argv[argv.len() - 3..], ["--", "mybox", "true"]);
+    assert!(valid_dns_name("box-1.example.org") && !valid_dns_name("-x.example.org") && !valid_dns_name(&"a".repeat(254)));
 }
