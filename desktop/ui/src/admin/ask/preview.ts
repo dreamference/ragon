@@ -97,7 +97,9 @@ export function previewActions(transport: AdminTransport, audit: PreviewAudit[])
 
 /** The preview's ports; the audit list is exposed for the renderer tests as `window.ragonAskPreviewAudit`. */
 export function previewAsk(transport: AdminTransport): AskPorts {
-  const audit: PreviewAudit[] = [];
-  if (typeof window !== "undefined") (window as unknown as { ragonAskPreviewAudit: PreviewAudit[] }).ragonAskPreviewAudit = audit;
+  // One record per page: React StrictMode builds the ports twice, and both must write to the record the tests read.
+  const host = typeof window !== "undefined" ? window as unknown as { ragonAskPreviewAudit?: PreviewAudit[] } : undefined;
+  const audit: PreviewAudit[] = host?.ragonAskPreviewAudit ?? [];
+  if (host) host.ragonAskPreviewAudit = audit;
   return { answer: previewAnswer(transport), actions: previewActions(transport, audit) };
 }

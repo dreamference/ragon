@@ -94,7 +94,6 @@ export class AskSession {
   private nextId = 1;
   private listeners = new Set<() => void>();
   private snap: AskSnapshot = { turns: [], pending: false };
-  private disposed = false;
 
   constructor(private readonly answer: AskAnswerPort, private readonly now: () => number = Date.now) {}
 
@@ -175,7 +174,7 @@ export class AskSession {
     } catch {
       reply = { kind: "failed" };
     }
-    if (this.disposed || controller.signal.aborted) return;
+    if (controller.signal.aborted) return;
     this.controller = undefined;
     this.settle(turn, reply);
     this.trim();
@@ -239,8 +238,9 @@ export class AskSession {
   }
 
   /** Sign-out, lock or leaving Admin: drop everything and stop the request in flight. */
+  /** End the session: abort the request in flight and forget everything. The store stays usable,
+   *  so a remount (React StrictMode runs effects twice) starts an empty session. */
   dispose(): void {
-    this.disposed = true;
     this.controller?.abort();
     this.controller = undefined;
     this.turns = [];

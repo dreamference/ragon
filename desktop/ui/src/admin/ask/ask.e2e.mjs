@@ -14,7 +14,7 @@ const { chromium } = createRequire(new URL("../../../../electron/package.json", 
 let server, browser, cacheDir, origin;
 before(async () => {
   cacheDir = await mkdtemp(join(tmpdir(), "ask-renderer-"));
-  server = await createServer({ cacheDir, server: { port: 0, hmr: false }, logLevel: "error" });
+  server = await createServer({ cacheDir, server: { port: 0, hmr: false, watch: null }, logLevel: "error" });
   await server.listen();
   origin = new URL(server.resolvedUrls.local[0]).origin;
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
@@ -25,7 +25,7 @@ after(async () => {
   if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
 });
 
-async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1280, height: 800 } } = {}) {
+async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1280, height: 800 }, clock = false } = {}) {
   const context = await browser.newContext({ bypassCSP: true, locale, viewport });
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
@@ -57,6 +57,7 @@ async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1
       throw new Error("Mock host has no running services");
     } };
   }, host);
+  if (clock) await page.clock.install();
   await page.goto(`${origin}/?admin-preview`);
   await page.getByRole("button", { name: "Admin", exact: true }).click();
   await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
@@ -66,16 +67,21 @@ async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1
 const id = (page, testId) => page.getByTestId(testId);
 const focusedTestId = page => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName);
 const audit = page => page.evaluate(() => window.ragonAskPreviewAudit.map(entry => ({ ...entry })));
+// The newest turn's reply, found by its turn id: the box keeps eight pairs, so positions shift as old ones leave.
 async function ask(page, words) {
-  const before = await id(page, "ask-reply").count();
+  const latest = () => page.evaluate(() => [...document.querySelectorAll('[data-testid="ask-turn"]')].at(-1)?.dataset.turn ?? null);
+  const before = await latest();
   await id(page, "ask-input").fill(words);
   await id(page, "ask-input").press("Enter");
-  await id(page, "ask-reply").nth(before).waitFor();
-  return id(page, "ask-reply").nth(before);
+  await page.waitForFunction(previous => {
+    const turn = [...document.querySelectorAll('[data-testid="ask-turn"]')].at(-1);
+    return turn && turn.dataset.turn !== previous && turn.querySelector('[data-testid="ask-reply"]');
+  }, before);
+  return page.locator(`[data-testid="ask-turn"][data-turn="${await latest()}"] [data-testid="ask-reply"]`);
 }
 
 test("desktop panel: shortcut, focus return, roles, limits, untrusted text and trusted confirmation", async () => {
-  const { page, context, errors } = await openAdmin();
+  const { page, context, errors } = await openAdmin({ clock: true });
   try {
     const opener = page.getByRole("button", { name: "Ask Ragon", exact: true });
     assert.equal(await opener.getAttribute("aria-expanded"), "false");
@@ -158,6 +164,12 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     await invite.getByTestId("ask-review-discarded").waitFor();
     assert.deepEqual(await audit(page), [], "words in the chat never confirm");
 
+    // Six questions a minute: the seventh waits, the box says so, and a minute later it goes through.
+    await id(page, "ask-input").fill("Invite a regular user for a day");
+    await id(page, "ask-input").press("Enter");
+    await panel.getByText(/Too many questions this minute\. Try again in \d+ s\./).waitFor();
+    assert.equal(await id(page, "ask-reply").count(), 6);
+    await page.clock.fastForward(61_000);
     const again = await ask(page, "Invite a regular user for a day");
     await again.getByTestId("ask-review-open").click();
     const dialog = page.getByRole("dialog");
@@ -218,8 +230,11 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
 });
 
 test("phone sheet: full screen, Back returns focus, large targets, no sideways scroll", async () => {
-  const { page, context, errors } = await openAdmin({ viewport: { width: 390, height: 844 } });
+  // The app's mode switch sits outside a phone-wide header (as in hosts.e2e.mjs): enter Admin, then narrow.
+  const { page, context, errors } = await openAdmin();
   try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("navigation", { name: "Areas" }).waitFor({ state: "detached" });
     const opener = page.getByRole("button", { name: "Ask Ragon", exact: true });
     await opener.click();
     const sheet = page.getByRole("dialog", { name: "Ask Ragon" });
