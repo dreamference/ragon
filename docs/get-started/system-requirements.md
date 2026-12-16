@@ -17,7 +17,7 @@ See [how to install a node](installation.md#install-node).
 
 ## Run the model on more machines
 
-<p><span class="new-0910">New in 0.9.10</span> 0.9.10 was released in December 2026 and adds full node support on Linux on AMD Ryzen AI Max; the Apple silicon Mac and Windows 11 nodes come in 0.9.10.1, about a week after 0.9.10:</p>
+<p><span class="new-0910">New in 0.9.10</span> 0.9.10 was released in December 2026 and adds full node support on Linux on AMD Ryzen AI Max; the Apple silicon Mac and Windows 11 nodes are available from 0.9.10.1:</p>
 
 | Platform | Hardware | Memory tiers | Images & structured output in 0.9.10 |
 | --- | --- | --- | --- |
