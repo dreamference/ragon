@@ -391,7 +391,9 @@ def linux_box_userland(platform=None, which=None):
 
 
 def test_the_box_scripts_run_only_on_linux_even_when_flock_is_installed():
-    present = lambda name: f"/opt/bin/{name}"
+    def present(name):
+        return f"/opt/bin/{name}"
+
     assert linux_box_userland("linux", present)
     assert not linux_box_userland("darwin", present)
     assert not linux_box_userland("win32", present)
