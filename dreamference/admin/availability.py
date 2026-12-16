@@ -205,18 +205,17 @@ TEXT: Final[dict[str, str]] = {
 }
 
 
-@dataclass(frozen=True)
-class NodeFacts:
-    """Environment facts determining action availability on one node."""
-
-    platform: str
-    has_source: bool
-    airgapped: bool
-    runner: bool = True
-
-
 class AdminAvailability:
     """The availability inventory of the catalogue's actions for one node or assumed environment."""
+
+    @dataclass(frozen=True)
+    class NodeFacts:
+        """Environment facts determining action availability on one node."""
+
+        platform: str
+        has_source: bool
+        airgapped: bool
+        runner: bool = True
 
     @classmethod
     def min_scope(cls, entry: Mapping[str, Any]) -> str | None:
@@ -460,3 +459,6 @@ class AdminAvailability:
     def has_python_runner(cls, platform: str) -> bool:
         """Whether a shipped node of this platform carries the Python `ragon-admin` wheel."""
         return platform == LINUX or platform not in NO_PYTHON_RUNNER_PLATFORMS
+
+
+NodeFacts = AdminAvailability.NodeFacts
