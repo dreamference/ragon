@@ -755,6 +755,8 @@ class AccountsOauth:
             "setup": self.store.first_account_open(),
             "local": self.is_local(headers),
             "node": self.store.primary_name,
+            # The desktop and the terminal show the company choice only when it can be started.
+            "company": self.enterprise.company_on(),
         }
 
     def first_account_refused(self, headers: dict[str, str]) -> str | None:

@@ -42,6 +42,12 @@ def test_the_login_page_asks_whether_to_show_the_company_button(primary):
     assert primary.post("mode") == (200, {"enabled": False})
 
 
+def test_the_setup_page_tells_the_desktop_whether_to_offer_the_company_choice(primary):
+    assert primary.oauth.setup({})["company"] is True
+    primary.state.set_state("mode", "off")
+    assert primary.oauth.setup({})["company"] is False
+
+
 def test_a_codex_device_sign_in_completes_through_a_company_session(primary):
     tokens = primary.first("dana")
     status, _, started = as_json(primary, "/api/accounts/deviceauth/usercode", {"client_id": CODEX})
