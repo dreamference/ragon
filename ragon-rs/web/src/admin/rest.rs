@@ -379,6 +379,8 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
     if status.is_success() || status.is_redirection() || status == StatusCode::NOT_FOUND {
         return response;
     }
+    // A sign-in limit's wait survives the envelope.
+    let wait = response.headers().get(axum::http::header::RETRY_AFTER).cloned();
     let bytes = axum::body::to_bytes(response.into_body(), 65536)
         .await
         .unwrap_or_default();
@@ -423,6 +425,9 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
         reply
             .headers_mut()
             .insert(axum::http::header::RETRY_AFTER, delay.into());
+    }
+    if let Some(value) = wait {
+        reply.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
     }
     reply
 }

@@ -149,7 +149,7 @@ pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Respo
     let target = parts.uri.path_and_query().map(|value| value.as_str().to_string()).unwrap_or_else(|| parts.uri.path().to_string());
     let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0);
     // Behind a proxy on this node the browser is the one it names, so its attempts are not the node's own.
-    let peer = server.sign_in_peer(peer.map(|peer| peer.ip()), &parts.headers).parse().ok().map(|ip| SocketAddr::new(ip, 0));
+    let peer = server.relay_addr(peer, &parts.headers);
     match forward(
         &server,
         parts.method,

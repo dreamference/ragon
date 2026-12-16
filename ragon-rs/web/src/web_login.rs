@@ -202,6 +202,17 @@ impl Login {
         Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
     }
 
+    /// `as_user` for a browser's device code: counted by `peer` (`X-Ragon-Peer`), answered with
+    /// the `Retry-After` of a limit.
+    pub async fn as_user_from(&self, peer: &str, method: &str, path: &str, token: &str, body: Option<&Value>) -> Result<(u16, Value, Option<String>), String> {
+        let bearer = format!("Bearer {token}");
+        let text = body.map(Value::to_string);
+        let headers = [("Authorization", bearer.as_str()), (crate::account::RELAY_HEADER, peer)];
+        let raw = exchange(&self.addr, method, path, &headers, text.as_deref().map(|text| ("application/json", text))).await?;
+        let (status, body) = crate::sidecars::parse_response(&raw)?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
+    }
+
     /// A call to the service on behalf of the signed-in user.
     pub async fn as_user(&self, method: &str, path: &str, token: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let bearer = format!("Bearer {token}");
