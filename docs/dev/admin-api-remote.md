@@ -47,8 +47,8 @@ The rules are those of the specification's "Node-to-node transport and SSH fallb
 | What the sender finds | What it does |
 | --- | --- |
 | The target's API lists the operation | Uses the API with the node key. |
-| The target is a known older version (its `info` answer over the pairing), or its API does not list the operation | Uses SSH and says so. |
-| The target answers 502, 503 or 504 before anything is dispatched | Uses SSH and says so. |
+| The target is a known older version (its `info` answer over the pairing) | Uses SSH and says so (not built yet: nothing reads the version). |
+| The listener answers, but with an error (502, 503 and 504 included) or a list that lacks the operation | Reports it. The list holds only what the key may do, so no SSH. |
 | The endpoint is unreachable before dispatch (refused or timed out; a node enabled with `--no-web`, or whose web UI only listens on itself) | Uses SSH and says so. |
 | A 404 with no trusted version that explains it | Does **not** take it for a missing API: a refusal can be concealed as 404. Reports it. |
 | Certificate or pin does not match | Stops. No SSH. |
