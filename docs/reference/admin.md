@@ -1382,6 +1382,27 @@ Delete a peer: its key is forgotten; it can rejoin only on the LAN.
 |---|---|
 | `peer` | The peer's name or overlay name (or a prefix) |
 
+#### `ragon-admin remote hooks`
+
+The hooks name for KakaoTalk's inbound path: on, off, status.
+
+#### `ragon-admin remote hooks on`
+
+Make hooks.<domain>: DNS, its own certificate, the box's haproxy rule, the tunnel's second port.
+
+| Option | Description |
+|---|---|
+| `--name` | The hooks name (default hooks.<the box's parent domain>) |
+| `--staging` | Test against Let's Encrypt's staging CA; nothing is served or opened. |
+
+#### `ragon-admin remote hooks off`
+
+Close the name: the box and tunnel first, then the records and certificate.
+
+#### `ragon-admin remote hooks status`
+
+Whether the name is open and presents this node's current certificate.
+
 #### `ragon-admin remote certificate`
 
 The control plane's public certificate for the box's name (Let's Encrypt, DNS-01 here).
