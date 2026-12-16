@@ -220,11 +220,15 @@ describe("public Account page in French (findings 1 and 3)", () => {
     }
   });
 
-  it("puts the French sentence first for an API failure and keeps the service's words after it", async () => {
-    const { byId } = page(accountJs, "/account", url => url === "/ragon/v1/users/me"
-      ? [500, { error: { code: "store_unavailable", message: "Store down." } }] : [404, {}], { "ragon.account.token": "sample-token" });
-    await settle();
-    expect(byId("status").textContent).toBe(`${fr("access.js.requestFailed").replace("{status}", "500")} (Store down.)`);
+  it("shows the localized status for a failed profile request", async () => {
+    const expected = fr("access.js.requestFailed").replace("{status}", "500");
+    const bodies = [{ error: { code: "store_unavailable", message: "Store down." } }, { error: "store_unavailable" }, null, NOT_JSON];
+    for (const body of bodies) {
+      const { byId } = page(accountJs, "/account", url => url === "/ragon/v1/users/me"
+        ? [500, body] : [404, {}], { "ragon.account.token": "sample-token" });
+      await settle();
+      expect(byId("status").textContent).toBe(expected);
+    }
   });
 
   it("writes session dates in the page's language", async () => {
