@@ -241,36 +241,53 @@ def test_t27_a_platform_that_cannot_do_it_gets_a_greyed_answer(monkeypatch, plat
 
 
 def test_dashboard_reads_the_tags_fleet_wrote_without_importing_fleet(tmp_path):
-    """The runner reads the file `Fleet` writes (same place, same parsing) in a fresh interpreter in
-    which the fleet module is never imported, so the Windows runner never needs its SSH side."""
+    """The runner reads the tags `Fleet` wrote without importing `Fleet`.
+
+    Same place, same parsing, in a fresh interpreter in which the fleet module is never imported,
+    so the Windows runner never needs its SSH side.
+    """
     import json
     import os
     import subprocess
     import sys
 
+    pytest.importorskip("fcntl")  # Fleet.tag_set takes its lock with fcntl: POSIX only
     home = tmp_path / "home"
     home.mkdir()
+    repo = str(Path(__file__).resolve().parents[1])
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
     env.pop("PYTHONPATH", None)
     seed = (
         "import sys\n"
-        "sys.path.insert(0, %r)\n"
+        "sys.path.insert(0, sys.argv[1])\n"
         "from dreamference.admin.fleet import Fleet\n"
         "Fleet.tag_set('node-a', 'canary', known=['node-a'])\n"
         "Fleet.tag_set('node-a', 'edge', known=['node-a'])\n"
         "print(Fleet.tags_path())\n"
-    ) % str(Path(__file__).resolve().parents[1])
-    written = subprocess.run([sys.executable, "-I", "-c", seed], env=env, capture_output=True, text=True, check=True).stdout.strip()
+    )
+    written = subprocess.run(
+        [sys.executable, "-I", "-c", seed, repo],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
     assert written.startswith(str(home))
     read = (
         "import json, sys\n"
-        "sys.path.insert(0, %r)\n"
+        "sys.path.insert(0, sys.argv[1])\n"
         "from dreamference.admin.runner import AdminRunner\n"
         "tags = AdminRunner._read_fleet_tags()\n"
         "assert 'dreamference.admin.fleet' not in sys.modules\n"
         "print(json.dumps(tags))\n"
-    ) % str(Path(__file__).resolve().parents[1])
-    out = subprocess.run([sys.executable, "-I", "-c", read], env=env, capture_output=True, text=True, check=True).stdout
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", read, repo],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     assert json.loads(out) == {"node-a": ["canary", "edge"]}
 
 
