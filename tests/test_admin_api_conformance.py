@@ -41,14 +41,24 @@ def test_policy_vectors_are_current_and_cover_the_catalogue():
     assert set(_rows()) == set(load_catalogue()["actions"])
 
 
+def test_scopes_match_the_route_registry_once_it_is_in_the_tree():
+    registry = ROOT / "ragon-rs" / "web" / "admin-rest.json"
+    if not registry.is_file():
+        pytest.skip("the route registry has not landed")
+    published = {op["id"]: op.get("scope") for op in json.loads(registry.read_text())}
+    assert {name: row["scope"] for name, row in _rows().items()} == {
+        name: published[name] for name in _rows()
+    }
+
+
 def test_cancel_exclusions_match_the_job_store():
     assert set(policy.NO_CANCEL) == set(NO_CANCEL_ACTIONS)
 
 
-def test_a_key_never_gets_a_no_key_action():
+def test_a_key_never_gets_a_grant_or_a_root_approval():
     actions = load_catalogue()["actions"]
     for name, row in _rows().items():
-        if actions[name].get("noKey"):
+        if actions[name].get("noKey") or actions[name]["root"] != "none":
             assert {case["status"] for case in policy.cases(row)} == {404, 403}, name
 
 
