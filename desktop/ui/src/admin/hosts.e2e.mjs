@@ -1084,7 +1084,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText("1.73 GB (10 GB budget)").waitFor();
       await page.getByText("Repositories use 1.3 GB, above the 1 GB alarm.").waitFor();
       await page.getByText(/Succeeded · forge-20261205-063000/).waitFor();
-      const primaryLink = page.getByRole("link", { name: "Open Forge on Primary" });
+      const primaryLink = page.getByRole("link", { name: "Open forge administration on Primary" });
       assert.equal(await primaryLink.getAttribute("href"), "http://127.0.0.1:3100/forge/");
       await primaryLink.click();
       assert.deepEqual(openedUrls, ["http://127.0.0.1:3100/forge/"]);
@@ -1096,7 +1096,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText("owner/ragon-mirror (private, mirror)").waitFor();
       await page.getByText("450.0 MB (10 GB budget)").waitFor();
       await page.getByText("Newest backup held here: forge-20261204-063000").waitFor();
-      const memberLink = page.getByRole("link", { name: "Open Forge on Member" });
+      const memberLink = page.getByRole("link", { name: "Open forge administration on Member" });
       assert.equal(await memberLink.getAttribute("href"), "http://member.local:3100/forge/");
       await memberLink.click();
       assert.deepEqual(openedUrls, ["http://127.0.0.1:3100/forge/", "http://member.local:3100/forge/"]);
@@ -1112,7 +1112,7 @@ for (const host of ["web", "electron"]) {
       await button("Close").click();
       await page.getByText("Off · Stopped").waitFor();
       await page.getByText("Forge admin pages are unavailable on this node.").waitFor();
-      assert.equal(await page.getByRole("link", { name: "Open Forge on Member" }).count(), 0);
+      assert.equal(await page.getByRole("link", { name: "Open forge administration on Member" }).count(), 0);
 
       // `forge.on` starts job and brings Member Forge back online.
       await button("Turn on Forge").click();
@@ -1124,12 +1124,12 @@ for (const host of ["web", "electron"]) {
       fixture.setLinkMode("unauthorized");
       await target.selectOption(PRIMARY);
       await page.getByText("This session is not authorized to open Forge admin pages.").waitFor();
-      assert.equal(await page.getByRole("link", { name: "Open Forge on Primary" }).count(), 0);
+      assert.equal(await page.getByRole("link", { name: "Open forge administration on Primary" }).count(), 0);
 
       fixture.setLinkMode("spoofed");
       await target.selectOption(MEMBER);
       await page.getByText("Forge admin pages are unavailable on this node.").waitFor();
-      assert.equal(await page.getByRole("link", { name: "Open Forge on Member" }).count(), 0);
+      assert.equal(await page.getByRole("link", { name: "Open forge administration on Member" }).count(), 0);
 
       // Non-Linux member shows platform refusal and disables lifecycle buttons.
       await target.selectOption(MAC_MEMBER);
@@ -1346,6 +1346,12 @@ for (const host of ["web", "electron"]) {
       const nav = page.getByRole("navigation", { name: "Areas" });
       const dialog = page.getByRole("dialog");
       const target = page.getByLabel("Target node");
+      // F21: tool families and long-family steps are folded; open one only when it is closed.
+      const unfold = async (kind, title) => {
+        const fold = page.locator(`details.${kind}`, { has: page.locator(":scope > summary", { hasText: title }) }).first();
+        if (!(await fold.evaluate(element => element.open))) await fold.locator(":scope > summary").click();
+      };
+      const families = async () => { for (const title of ["Egress audit", "Builds from source", "Codex tests", "SWE-bench"]) await unfold("admin-developer-group", title); };
 
       await button("Admin").click();
       await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
@@ -1368,6 +1374,7 @@ for (const host of ["web", "electron"]) {
       await page.getByRole("heading", { name: "Builds from source", exact: true }).waitFor();
       await page.getByRole("heading", { name: "Codex tests", exact: true }).waitFor();
       await page.getByRole("heading", { name: "SWE-bench", exact: true }).waitFor();
+      await families();
       await page.getByText("swebench 5.0.2").waitFor();
       await page.getByText("39 validated · 2 rejected").waitFor();
 
@@ -1382,6 +1389,8 @@ for (const host of ["web", "electron"]) {
 
       // Return to Developer: swe-bench.clean with images raises risk to danger and requires password step-up.
       await nav.getByRole("button", { name: "Developer", exact: true }).click();
+      await families();
+      await unfold("admin-action", "Clean SWE-bench artefacts");
       await page.getByLabel("Also remove instance images").check();
       await button("Clean SWE-bench artefacts").click();
       await dialog.getByLabel("Enter a sample password").fill("sample-dev-proof");
@@ -1400,6 +1409,7 @@ for (const host of ["web", "electron"]) {
       // Non-Linux source node greys Linux-only actions while preserving desktop.build.
       await target.selectOption(MAC_MEMBER);
       await page.getByRole("heading", { name: "Developer on MacMember" }).waitFor();
+      await families();
       await page.getByText("This node runs macOS; this action needs Linux for now.").waitFor();
       await button("Run Codex test suite").click();
       assert.equal(await button("Run Codex test suite").isDisabled(), true);

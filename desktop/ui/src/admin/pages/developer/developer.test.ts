@@ -11,7 +11,8 @@ import {
   parseSourceCapability,
   validateDeveloperInputs,
 } from "./developer";
-import { DeveloperPage, DeveloperSettings } from "./DeveloperPage";
+import { DeveloperPage, DeveloperSettings, RunOutcome } from "./DeveloperPage";
+import { vi } from "vitest";
 
 const admin: Session = {
   reachable: true,
@@ -211,5 +212,33 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
     });
     expect(prod.catalogue(MEMBER).filter(item => item.area === "developer")).toEqual([]);
     await expect(prod.run({ node: MEMBER, action: "codex.build", inputs: {} })).rejects.toThrow();
+  });
+});
+
+describe("F21 Developer tool families", () => {
+  it("folds each tool family under its heading with a short explanation, and SWE-bench steps one by one", () => {
+    const transport = mockPrimary();
+    const html = render(h(DeveloperPage, { node: transport.nodes[0], session: admin, transport, openJob: noop, openArea: noop }));
+    for (const [title, note] of [
+      ["Egress audit", "Checks that a surface sends nothing off the node"],
+      ["Builds from source", "Rebuilds the agent or the desktop app"],
+      ["Codex tests", "Runs the patched agent&#x27;s own test suite"],
+      ["SWE-bench", "Sets up, runs and scores the SWE-bench benchmark"],
+    ]) {
+      expect(html).toContain(`<details class="admin-developer-group" aria-label="${title}"><summary><h3>${title}</h3></summary><p class="admin-help">${note}`);
+    }
+    expect(html).not.toContain("<details open");
+    expect(html).toMatch(/<details class="admin-action" aria-label="[^"]+"><summary><h4>/);
+  });
+
+  it("offers View job after a run that started a job", () => {
+    const openJob = vi.fn();
+    expect(render(h(RunOutcome, { summary: "Build queued.", job: "job-7", openJob }))).toContain("Build queued. <button type=\"button\" data-admin-control=\"developer-view-job\">View job</button>");
+    expect(render(h(RunOutcome, { summary: "Refused.", openJob }))).not.toContain("View job");
+    const element = RunOutcome({ summary: "Build queued.", job: "job-7", openJob })!;
+    const fragment = (element.props.children as { props: { children: unknown[] } }[])[1];
+    const button = fragment.props.children[1] as { props: { onClick(): void } };
+    button.props.onClick();
+    expect(openJob).toHaveBeenCalledExactlyOnceWith("job-7");
   });
 });

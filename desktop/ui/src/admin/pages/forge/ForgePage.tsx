@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { askAnchor } from "../../ask/anchors";
 import { openWebLink } from "../../../bridge";
+import { copyText } from "../../../clipboard";
 import { ActionForm } from "../../ActionForm";
 import { en } from "../../english";
 import type { AdminTransport, NodeInfo, Session } from "../../transport";
@@ -64,6 +65,17 @@ function BackupSection({ backup }: { backup: ForgeBackupState | null }) {
   </>;
 }
 
+/** The forge address folded away under the link, with its own Copy and an announced result. */
+export function ForgeAddress({ url, copy = copyText }: { url: string; copy?(value: string): Promise<boolean> }) {
+  const [copied, setCopied] = useState<boolean>();
+  return <details className="admin-forge-address">
+    <summary>{text.forgeAddress}</summary>
+    <code>{url}</code>{" "}
+    <button type="button" data-admin-control="forge-copy-address" onClick={() => void copy(url).then(setCopied, () => setCopied(false))}>{text.copyAddress}</button>
+    <p role="status">{copied === undefined ? "" : copied ? text.addressCopied : text.copyFailed}</p>
+  </details>;
+}
+
 export function ForgeCardView({ node, status, storage, onOpenLink }: {
   node: string;
   status: ForgeStatus | null;
@@ -104,14 +116,14 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
     <p>{text.repositoryNote}</p>
 
     <h3>{text.adminPages}</h3>
-    {link.url ? <p>
-      <a href={link.url} target="_blank" rel="noopener noreferrer" onClick={event => {
+    {link.url ? <>
+      <p><a href={link.url} target="_blank" rel="noopener noreferrer" data-admin-control="forge-open-admin" onClick={event => {
         if (!onOpenLink) return;
         event.preventDefault();
         onOpenLink(link.url!);
-      }}>{text.openForge(node)}</a>{" "}
-      <code>{link.url}</code>
-    </p> : <p role="status">{link.refusal === "unauthorized" ? text.linkUnauthorized : text.linkUnavailable}</p>}
+      }}>{text.openForge(node)} <span className="admin-help">{text.newTab}</span></a></p>
+      <ForgeAddress url={link.url} />
+    </> : <p role="status">{link.refusal === "unauthorized" ? text.linkUnauthorized : text.linkUnavailable}</p>}
 
     <h3>{text.storage}</h3>
     {storage ? <>
