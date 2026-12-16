@@ -22,7 +22,9 @@ impl Scratch {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let dirs = RemoteDirs::unix(&root);
+        // The installer's private folders (on Windows the code refuses to make them itself).
         fs::create_dir_all(&dirs.state).unwrap();
+        fs::create_dir_all(&dirs.server).unwrap();
         Scratch { root, dirs }
     }
 
@@ -425,6 +427,7 @@ fn due_describe_and_fingerprint() {
     assert!(!due(&scratch.dirs, "remote.example.org") || !lego_certificate.exists());
     fs::create_dir_all(lego_certificate.parent().unwrap()).unwrap();
     fs::write(&lego_certificate, &pem).unwrap();
+    fs::write(lego_certificate.with_extension("key"), b"k").unwrap();
     assert!(due(&scratch.dirs, "remote.example.org"), "lego holds one the control plane does not serve");
     let mut stopped = FakePlane { running: false, restarts: 0, served: VecDeque::new() };
     serve(&scratch.dirs, "remote.example.org", &pem, b"k", &mut stopped, Duration::ZERO, Duration::ZERO).unwrap();
@@ -483,4 +486,54 @@ fn system_run_gives_exactly_the_environment_and_a_deadline() {
     assert_eq!(output.code, 127);
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(SystemRun.run(&["/nonexistent/lego".to_string()], &env, Duration::from_secs(1)).code, 127);
+}
+
+#[test]
+fn an_interrupted_install_is_due_again_and_completed_by_the_next() {
+    let scratch = Scratch::new();
+    let name = "remote.example.org";
+    let pem = leaf_pem(&scratch, "control-plane");
+    let (lego_certificate, lego_key) = files(&scratch.dirs, name, false);
+    fs::create_dir_all(lego_certificate.parent().unwrap()).unwrap();
+    fs::write(&lego_certificate, &pem).unwrap();
+    fs::write(&lego_key, b"new key").unwrap();
+    let mut stopped = FakePlane { running: false, restarts: 0, served: VecDeque::new() };
+    serve(&scratch.dirs, name, b"old certificate", b"old key", &mut stopped, Duration::ZERO, Duration::ZERO).unwrap();
+    // The certificate cannot replace the served one (a non-empty folder stands in for a file the
+    // control plane holds open on Windows): the key moved, the certificate did not.
+    let (served_certificate, served_key) = served_files(&scratch.dirs);
+    fs::remove_file(&served_certificate).unwrap();
+    fs::create_dir(&served_certificate).unwrap();
+    fs::write(served_certificate.join("held"), b"x").unwrap();
+    let error = install(&scratch.dirs, name, &mut stopped).unwrap_err();
+    assert!(error.contains("installs the certificate again"), "{error}");
+    assert_eq!(fs::read(&served_key).unwrap(), b"new key");
+    fs::remove_dir_all(&served_certificate).unwrap();
+    fs::write(&served_certificate, b"old certificate").unwrap();
+    assert!(due(&scratch.dirs, name), "a served pair that is not lego's is due");
+    // A served certificate that is lego's beside a key that is not: due as well.
+    fs::write(&served_certificate, &pem).unwrap();
+    fs::write(&served_key, b"old key").unwrap();
+    assert!(due(&scratch.dirs, name));
+    install(&scratch.dirs, name, &mut stopped).unwrap();
+    assert!(!due(&scratch.dirs, name));
+    let mut left: Vec<_> = fs::read_dir(&scratch.dirs.server).unwrap().map(|e| e.unwrap().file_name()).collect();
+    left.sort();
+    assert_eq!(left, ["tls.crt", "tls.key"], "no staged file left");
+}
+
+#[test]
+fn on_windows_lego_and_the_served_pair_need_the_installers_folders() {
+    // The Windows rule of ca::private_folder (the provisioned root is never created here) as
+    // lego's and serve's folders use it; on Unix both folders are made as on Linux.
+    let scratch = Scratch::new();
+    let mut stopped = FakePlane { running: false, restarts: 0, served: VecDeque::new() };
+    fs::remove_dir_all(&scratch.dirs.state).unwrap();
+    let result = serve(&scratch.dirs, "remote.example.org", b"c", b"k", &mut stopped, Duration::ZERO, Duration::ZERO);
+    if cfg!(windows) {
+        assert!(result.unwrap_err().contains("install"));
+        assert!(!scratch.dirs.server.exists());
+    } else {
+        result.unwrap();
+    }
 }
