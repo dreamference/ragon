@@ -107,6 +107,7 @@ pub fn open(path: &Path) -> Result<Opened, String> {
     if described != named {
         return Err(format!("{MANIFEST} names the sidecars {named:?}; the archive describes {described:?}"));
     }
+    manifest.complete()?;
     Ok(Opened { zip, manifest, descriptors })
 }
 
@@ -381,6 +382,26 @@ mod tests {
         misnamed[0].0 = "bin/sidecars/speech.json";
         write_zip(&zip, &misnamed, None);
         assert!(open(&zip).err().unwrap().contains("file name says"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_archive_without_sidecars_or_without_the_policy_is_refused_and_stages_nothing() {
+        // Review rv4: both agree with their own manifest and would pass every other check.
+        let dir = tmp();
+        let (zip, tree) = (dir.join("a.zip"), dir.join("staging"));
+        write_zip(&zip, &[], None);
+        assert!(open(&zip).err().unwrap().contains("describes no sidecar"));
+        assert!(verify_contents(&zip).unwrap_err().contains("describes no sidecar"));
+        let only_models: Vec<_> = voice_files().into_iter().filter(|(p, _)| !p.starts_with("bin/")).collect();
+        write_zip(&zip, &only_models, None);
+        assert!(stage(&zip, &tree, &dir.join("models")).unwrap_err().contains("describes no sidecar"));
+        assert!(!tree.exists() && !dir.join("models").exists(), "nothing was written");
+        let no_policy: Vec<_> = voice_files().into_iter().filter(|(p, _)| *p != "bin/sidecars/policy.json").collect();
+        write_zip(&zip, &no_policy, None);
+        assert!(open(&zip).err().unwrap().contains("lacks bin/sidecars/policy.json"));
+        assert!(stage(&zip, &tree, &dir.join("models")).unwrap_err().contains("lacks bin/sidecars/policy.json"));
+        assert!(!tree.exists() && !dir.join("models").exists(), "nothing was written");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
