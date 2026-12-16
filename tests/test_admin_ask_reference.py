@@ -137,12 +137,17 @@ def test_the_pending_registry_facts_agree_with_the_registry_once_it_carries_them
                 assert operations[action][key] == value, (action, key)
     for operation in operations.values():
         if operation.get("destructive"):
-            assert generator.REGISTRY_PENDING.get(operation["id"], {}).get("destructive"), operation["id"]
+            assert generator.REGISTRY_PENDING.get(operation["id"], {}).get("destructive"), (
+                operation["id"]
+            )
 
 
 def test_every_destructive_action_needs_the_typed_object(reference, generator):
-    """Spec 18.2 and rows 48, 65-68, 72-76, 80: a destructive action, danger or flagged by the registry (the
-    group removal is risky), asks the administrator to type the affected object in the trusted page."""
+    """Spec 18.2 and rows 48, 65-68, 72-76, 80: a destructive action needs the typed object.
+
+    Danger, or flagged by the registry (the group removal is risky): the administrator types the affected
+    object in the trusted page.
+    """
     by_id = {action["id"]: action for action in reference["actions"]}
     flagged = {a for a, facts in generator.REGISTRY_PENDING.items() if facts.get("destructive")}
     for action in reference["actions"]:
@@ -151,7 +156,10 @@ def test_every_destructive_action_needs_the_typed_object(reference, generator):
         assert confirm.get("destructive", False) is destructive, action["id"]
         if destructive:
             assert confirm["kind"] == "typed", action["id"]
-            assert confirm["typed"]["object"] == "node" or confirm["typed"]["object"] in action["inputs"], action["id"]
+            assert (
+                confirm["typed"]["object"] == "node"
+                or confirm["typed"]["object"] in action["inputs"]
+            ), action["id"]
     group = by_id["node.group.remove"]
     assert group["risk"] == "risky"
     assert group["confirm"]["kind"] == "typed" and group["confirm"]["typed"]["object"] == "group"
@@ -160,8 +168,11 @@ def test_every_destructive_action_needs_the_typed_object(reference, generator):
 
 
 def test_undo_is_the_page_s_own_and_never_invented(reference):
-    """Spec 18.2 page-supported undo and row 72: group removal has none; an inverse is offered only when the
-    catalogue has it and a page presents it, carrying the object over."""
+    """Spec 18.2 page-supported undo and row 72: the page's own undo, never invented.
+
+    Group removal has none; an inverse is offered only when the catalogue has it and a page presents it,
+    carrying the object over.
+    """
     by_id = {action["id"]: action for action in reference["actions"]}
     assert by_id["node.group.remove"]["undo"] is None
     assert by_id["node.user.purge"]["undo"] is None

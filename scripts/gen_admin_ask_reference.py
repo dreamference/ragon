@@ -19,13 +19,12 @@ the committed file is stale or a command path, action or page control is missing
 
 import argparse
 import json
-import os
 import pathlib
 import re
 import sys
 from typing import Any, Final
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
@@ -65,9 +64,19 @@ REGISTRY_PENDING: Final[dict[str, dict[str, Any]]] = {
 # Page-supported undo (spec section 18.2): an action, and the verb of the action on the same object that changes
 # it back. An undo exists only where the catalogue has that action and a page presents it; none is invented.
 UNDO_VERBS: Final[tuple[tuple[str, str], ...]] = (
-    ("on", "off"), ("off", "on"), ("start", "stop"), ("stop", "start"), ("enable", "disable"),
-    ("disable", "enable"), ("drain", "undrain"), ("undrain", "drain"), ("add", "remove"), ("remove", "add"),
-    ("promote", "demote"), ("demote", "promote"), ("remove", "restore"),
+    ("on", "off"),
+    ("off", "on"),
+    ("start", "stop"),
+    ("stop", "start"),
+    ("enable", "disable"),
+    ("disable", "enable"),
+    ("drain", "undrain"),
+    ("undrain", "drain"),
+    ("add", "remove"),
+    ("remove", "add"),
+    ("promote", "demote"),
+    ("demote", "promote"),
+    ("remove", "restore"),
 )
 # The kinds whose value the box never carries: the page's masked control or file picker collects them.
 PAGE_ONLY_KINDS: Final[tuple[str, ...]] = ("secret", "upload:")
@@ -84,6 +93,9 @@ COMMENT: Final[str] = (
     "adminActions key, a page is an areas key of english.ts, a control is the action id, <action>.<field>, "
     "fact.<page>.<name> or <page>.<name>; the DOM carries them as data-ask-page and data-ask-id."
 )
+FLEET_PREFIX: Final = "fleet."
+MANUAL_ROOT: Final = "manual"
+CATALOGUE_BINDING: Final = "catalogue"
 
 
 def _subparsers(parser: argparse.ArgumentParser) -> list[argparse._SubParsersAction]:
@@ -143,7 +155,7 @@ def command_paths(parser: argparse.ArgumentParser | None = None) -> list[dict[st
     return out
 
 
-def _input(kind: Any) -> dict[str, Any]:
+def _input(kind: object) -> dict[str, Any]:
     if isinstance(kind, list):
         return {"kind": "one", "values": kind, "optional": False, "pageOnly": False}
     text = str(kind)
@@ -166,7 +178,7 @@ def _danger_reachable(entry: dict[str, Any]) -> bool:
     )
 
 
-def _registry_fact(operation: dict[str, Any], key: str) -> Any:
+def _registry_fact(operation: dict[str, Any], key: str) -> object:
     if key in operation:
         return operation[key]
     return REGISTRY_PENDING.get(operation["id"], {}).get(key)
@@ -178,9 +190,12 @@ def _destructive(entry: dict[str, Any], operation: dict[str, Any] | None) -> boo
 
 
 def _confirm(entry: dict[str, Any], operation: dict[str, Any] | None) -> dict[str, Any]:
-    """The page's own confirmation for an action: ActionForm's `Confirmation`, and for every destructive action
-    the typed confirmation of the affected object (the node's name for a whole-node action), which the
-    administrator types in the trusted page and the API checks as `confirm: {action, nodeId, target}`."""
+    """The page's own confirmation for an action.
+
+    ActionForm's `Confirmation`, and for every destructive action the typed confirmation of the affected
+    object (the node's name for a whole-node action), which the administrator types in the trusted page and
+    the API checks as `confirm: {action, nodeId, target}`.
+    """
     if entry["risk"] == READ and not entry.get("when"):
         return {"kind": "none"}
     destructive = _destructive(entry, operation)
@@ -191,7 +206,9 @@ def _confirm(entry: dict[str, Any], operation: dict[str, Any] | None) -> dict[st
         "destructive": destructive,
     }
     if destructive or _danger_reachable(entry):
-        target = (operation and _registry_fact(operation, "targetField")) or _typed_object(entry["inputs"])
+        target = (operation and _registry_fact(operation, "targetField")) or _typed_object(
+            entry["inputs"]
+        )
         confirm["typed"] = {
             "accountsOn": "stepUpPassword",
             "accountsOff": "nodeName",
@@ -215,7 +232,9 @@ def _route(operation: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _undo(action: str, entry: dict[str, Any], policy: dict[str, Any], controls_of: dict[str, list[str]]) -> dict[str, Any] | None:
+def _undo(
+    action: str, entry: dict[str, Any], policy: dict[str, Any], controls_of: dict[str, list[str]]
+) -> dict[str, Any] | None:
     """The page's own way back, carrying the object over: the inverse action when a page presents it."""
     stem, _, verb = action.rpartition(".")
     for done, back in UNDO_VERBS:
@@ -229,7 +248,7 @@ def _undo(action: str, entry: dict[str, Any], policy: dict[str, Any], controls_o
 def _scope(action: str) -> str:
     if action.startswith(ACCOUNTS_PREFIXES):
         return "primary"
-    return "fleet" if action == "fleet.run" or action.startswith("fleet.") else "node"
+    return "fleet" if action.startswith(FLEET_PREFIX) else "node"
 
 
 def _cli_help(entry: dict[str, Any] | None) -> dict[str, str]:
@@ -251,7 +270,7 @@ def _not_proposable(entry: dict[str, Any], controls: list[str]) -> str | None:
         return "read-only: the box explains or links, there is nothing to confirm"
     if entry.get("planned"):
         return f"planned: {entry['planned']}"
-    if entry.get("root") == "manual":
+    if entry.get("root") == MANUAL_ROOT:
         return "needs a manual root step on the host"
     if not controls:
         return "no mounted page presents this action: explain the command, no link and no proposal"
@@ -273,7 +292,7 @@ def generate() -> str:
     operations = {
         operation["id"]: operation
         for operation in json.loads(REGISTRY.read_text(encoding="utf-8"))
-        if operation["binding"] == "catalogue"
+        if operation["binding"] == CATALOGUE_BINDING
     }
     by_path = {entry["path"]: entry for entry in commands}
 
@@ -347,8 +366,9 @@ def generate() -> str:
 
 
 def main() -> None:
+    """Writes the generated reference to ragon-rs/web/admin-reference.json."""
     OUTPUT.write_text(generate(), encoding="utf-8")
-    print(f"✅ wrote {OUTPUT.relative_to(ROOT)}")
+    sys.stdout.write(f"✅ wrote {OUTPUT.relative_to(ROOT)}\n")
 
 
 if __name__ == "__main__":
