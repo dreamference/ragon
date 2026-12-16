@@ -440,6 +440,35 @@ pub fn pinned_fleet_inputs(inputs: &Value, members: &[FleetMember]) -> Value {
     Value::Object(fields)
 }
 
+/// Server-issued fleet snapshot identifier bound to the sorted member IDs and their revisions.
+pub fn fleet_snapshot_id(members: &[FleetMember]) -> String {
+    let mut pairs: Vec<(&str, &str)> = members
+        .iter()
+        .map(|member| (member.id.as_str(), member.revision.as_str()))
+        .collect();
+    pairs.sort_unstable();
+    let hex = crate::auth::sha256_hex(&json!(pairs).to_string());
+    format!("snap-{}", &hex[..24])
+}
+
+/// Secret-free terminal or in-flight receipt recorded on a spent review ticket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TicketOutcome {
+    Running,
+    Succeeded { summary: String },
+    Job { job: String },
+    Failed { summary: String },
+}
+
+fn safe_receipt_summary(summary: &str) -> String {
+    let trimmed = summary.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || carries_credential(trimmed) {
+        String::new()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// One prepared review.
 #[derive(Clone, Debug)]
 pub struct Ticket {
@@ -455,13 +484,15 @@ pub struct Ticket {
     pub hash: String,
     pub risk: String,
     pub confirm: Option<String>,
-    /// For `fleet.run`: the reviewed selector (`tag` or `nodes`) and frozen members with revisions.
+    /// For `fleet.run`: the reviewed selector (`tag` or `nodes`), frozen members, and snapshot ID.
     pub selector: Option<Value>,
     pub members: Vec<FleetMember>,
+    pub snapshot: Option<String>,
     pub words: String,
     pub created: u64,
     /// The nonce of the submission that used it.
     pub used: Option<String>,
+    pub outcome: Option<TicketOutcome>,
     pub wrong: u8,
 }
 
@@ -547,30 +578,36 @@ impl Desk {
         false
     }
 
-    /// Dismisses a pending review in the caller's session; never marks a spent or running review cancelled.
-    pub fn cancel(&mut self, user_id: &str, session: &str, id: &str) -> CancelState {
-        let Some(ticket) = self.tickets.get(id) else { return CancelState::Unknown };
+    /// Dismisses a pending review in the caller's session; never marks a spent or running review cancelled,
+    /// and returns any bound secret-free receipt metadata for reconciliation.
+    pub fn cancel(&mut self, user_id: &str, session: &str, id: &str) -> (CancelState, Option<(String, TicketOutcome)>) {
+        let Some(ticket) = self.tickets.get(id) else { return (CancelState::Unknown, None) };
         if ticket.user_id != user_id || ticket.session != session {
-            return CancelState::Unknown;
+            return (CancelState::Unknown, None);
         }
-        if ticket.used.is_some() {
-            return CancelState::Used;
+        if let Some(used_key) = &ticket.used {
+            let state = match &ticket.outcome {
+                Some(TicketOutcome::Running) => CancelState::Running,
+                _ => CancelState::Used,
+            };
+            let receipt = ticket.outcome.clone().map(|outcome| (used_key.clone(), outcome));
+            return (state, receipt);
         }
         if self.active.contains(user_id) {
-            return CancelState::Running;
+            return (CancelState::Running, None);
         }
         self.tickets.remove(id);
-        CancelState::Cancelled
+        (CancelState::Cancelled, None)
     }
 
     /// Notes a wrong typed confirmation; the ticket goes after the third.
     pub fn wrong_confirm(&mut self, id: &str) {
         let burn = match self.tickets.get_mut(id) {
-            Some(ticket) => {
+            Some(ticket) if ticket.used.is_none() => {
                 ticket.wrong += 1;
                 ticket.wrong >= WRONG_CONFIRMS
             }
-            None => false,
+            _ => false,
         };
         if burn {
             self.tickets.remove(id);
@@ -582,9 +619,20 @@ impl Desk {
         match self.tickets.get_mut(id) {
             Some(ticket) if ticket.user_id == user_id && ticket.used.is_none() => {
                 ticket.used = Some(nonce.to_string());
+                ticket.outcome = Some(TicketOutcome::Running);
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Records the secret-free terminal outcome of a spent ticket for lost-acknowledgement reconciliation.
+    pub fn finish(&mut self, user_id: &str, id: &str, nonce: &str, outcome: TicketOutcome) {
+        if let Some(ticket) = self.tickets.get_mut(id)
+            && ticket.user_id == user_id
+            && ticket.used.as_deref() == Some(nonce)
+        {
+            ticket.outcome = Some(outcome);
         }
     }
 
@@ -623,29 +671,29 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
     if let Err(wait) = admin.ask().review_allowed(&caller.user_id, now) {
-        write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: ask rate");
+        write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: ask_rate");
         return failure(StatusCode::TOO_MANY_REQUESTS, text::ASK_RATE, json!({ "refused": "ask_rate", "retryAfter": wait }));
     }
     if admin.ask().is_active(&caller.user_id) {
-        write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: ask busy");
+        write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: ask_busy");
         return failure(StatusCode::CONFLICT, text::ASK_BUSY, json!({ "refused": "ask_busy" }));
     }
-    let bad = |action: &str, why: &str| {
-        write(&unscreened, "-", None, action, json!({}), "read", &format!("refused: {why}"));
-        failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": why }))
+    let bad = |action: &str, code: &'static str, detail: &str| {
+        write(&unscreened, "-", None, action, json!({}), "read", &format!("refused: {code}"));
+        failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": detail }))
     };
     // The words first: a request that cannot be recorded produces nothing, and is never echoed.
     let words = match screen(body.get("words").and_then(Value::as_str).unwrap_or_default()) {
         Ok(words) => words,
         Err(Unrecordable::Credential) => {
-            write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: credential in the request");
+            write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: credential");
             return failure(StatusCode::UNPROCESSABLE_ENTITY, text::ASK_CREDENTIAL, json!({ "refused": "credential", "clearDraft": true }));
         }
         Err(Unrecordable::TooLong) => {
-            write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: request too long");
+            write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: too_long");
             return failure(StatusCode::PAYLOAD_TOO_LARGE, text::ASK_TOO_LONG, json!({ "refused": "too_long", "limit": WORDS_MAX_BYTES }));
         }
-        Err(Unrecordable::Empty) => return bad("admin/askReview", "no words"),
+        Err(Unrecordable::Empty) => return bad("admin/askReview", "empty_words", "no words"),
     };
     let raw_action = body.get("action").and_then(Value::as_str).unwrap_or_default();
     let inputs = body.get("inputs").cloned().unwrap_or_else(|| json!({}));
@@ -654,22 +702,22 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     message.insert("inputs".to_string(), with_page_placeholders(catalogue, raw_action, &inputs));
     let lists = AdminLists::new();
     if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
-        return bad("admin/askReview", &why);
+        return bad("admin/askReview", "invalid_message", &why);
     }
     let Some((action, _)) = catalogue.actions().get_key_value(raw_action) else {
-        return bad("admin/askReview", "not an action of the catalogue");
+        return bad("admin/askReview", "unknown_action", "not an action of the catalogue");
     };
     let action = action.clone();
     if let Err(why) = catalogue.vet_inputs(&action, &with_page_placeholders(catalogue, &action, &inputs), &lists) {
-        return bad(&action, &why);
+        return bad(&action, "invalid_inputs", &why);
     }
     match proposal_refusal(catalogue, &action, &inputs) {
         Some("page input") => {
-            write(&unscreened, "-", None, &action, json!({}), "read", "refused: page input in a proposal");
+            write(&unscreened, "-", None, &action, json!({}), "read", "refused: page_input");
             return failure(StatusCode::BAD_REQUEST, text::ASK_PAGE_INPUT, json!({ "refused": "page_input", "pageInputs": page_fields(catalogue, &action) }));
         }
         Some(_) => {
-            write(&unscreened, "-", None, &action, json!({}), "read", "refused: credential in the request");
+            write(&unscreened, "-", None, &action, json!({}), "read", "refused: credential");
             return failure(StatusCode::UNPROCESSABLE_ENTITY, text::ASK_CREDENTIAL, json!({ "refused": "credential", "clearDraft": true }));
         }
         None => {}
@@ -680,7 +728,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let nodes = parts.fleet.nodes();
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
     let Some(selected) = nodes.iter().find(|known| known.id == raw_node).map(|known| known.id.clone()) else {
-        write(&asked, "-", None, &action, shown, "read", "refused: unknown node");
+        write(&asked, "-", None, &action, shown, "read", "refused: unknown_node");
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
     };
     let effective = super::resolve(server, &asked, &action, &inputs);
@@ -688,13 +736,13 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let accounts = super::is_accounts_action(&action);
     let target = if accounts {
         if caller.owner {
-            write(&asked, &selected, None, &action, shown, &risk, "refused: accounts off");
+            write(&asked, &selected, None, &action, shown, &risk, "refused: accounts_off");
             return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
         }
         match super::authoritative_primary(parts.fleet.as_ref()) {
             Some(primary) => primary,
             None => {
-                write(&asked, &selected, None, &action, shown, &risk, "refused: primary unavailable");
+                write(&asked, &selected, None, &action, shown, &risk, "refused: primary_unavailable");
                 return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
             }
         }
@@ -702,16 +750,19 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         selected.clone()
     };
     let selected_audit = (selected != target).then_some(selected.as_str());
-    let (selector, members) = if action == "fleet.run" {
+    let (selector, members, snapshot) = if action == "fleet.run" {
         match resolve_fleet_members(server, parts.fleet.as_ref(), &inputs) {
-            Ok(members) => (fleet_selector(&inputs), members),
+            Ok(members) => {
+                let snap = fleet_snapshot_id(&members);
+                (fleet_selector(&inputs), members, Some(snap))
+            }
             Err(why) => {
-                write(&asked, &target, selected_audit, &action, shown, &risk, &format!("refused: {why}"));
+                write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale_fleet_targets");
                 return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": why }));
             }
         }
     } else {
-        (None, Vec::new())
+        (None, Vec::new(), None)
     };
     let target_name = nodes.iter().find(|known| known.id == target).map(|known| known.name.clone()).unwrap_or_default();
     let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
@@ -722,6 +773,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             "id": target,
             "name": target_name,
             "scope": "fleet",
+            "snapshot": snapshot,
             "members": members.iter().map(|member| json!({ "id": member.id, "name": member.name, "revision": member.revision })).collect::<Vec<_>>(),
         })
     } else {
@@ -741,9 +793,11 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             confirm: confirm.as_ref().map(|(_, phrase)| phrase.clone()),
             selector,
             members,
+            snapshot,
             words,
             created: now,
             used: None,
+            outcome: None,
             wrong: 0,
         },
     );
@@ -780,13 +834,32 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     if catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     }
-    let (cancelled, state) = match server.admin.ask().cancel(&caller.user_id, &session_of(headers), &id) {
+    let (cancel_state, receipt) = server.admin.ask().cancel(&caller.user_id, &session_of(headers), &id);
+    let (cancelled, state) = match cancel_state {
         CancelState::Cancelled => (true, "cancelled"),
         CancelState::Used => (false, "used"),
         CancelState::Running => (false, "running"),
         CancelState::Unknown => (false, "unknown"),
     };
-    answer(StatusCode::OK, json!({ "ok": true, "cancelled": cancelled, "state": state }))
+    let mut payload = json!({ "ok": true, "cancelled": cancelled, "state": state });
+    if let Some((key, outcome)) = receipt {
+        let receipt_json = match outcome {
+            TicketOutcome::Running => json!({ "idempotencyKey": key, "state": "running" }),
+            TicketOutcome::Succeeded { summary } => json!({
+                "idempotencyKey": key,
+                "state": "succeeded",
+                "summary": safe_receipt_summary(&summary),
+            }),
+            TicketOutcome::Job { job } => json!({ "idempotencyKey": key, "state": "job", "job": job }),
+            TicketOutcome::Failed { summary } => json!({
+                "idempotencyKey": key,
+                "state": "failed",
+                "summary": safe_receipt_summary(&summary),
+            }),
+        };
+        payload["receipt"] = receipt_json;
+    }
+    answer(StatusCode::OK, payload)
 }
 
 #[cfg(test)]
@@ -908,7 +981,7 @@ mod tests {
         let mut desk = Desk::default();
         let ticket = |user: &str, created: u64| Ticket {
             user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
-            risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), words: "w".into(), created, used: None, wrong: 0,
+            risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), created, used: None, outcome: None, wrong: 0,
         };
         desk.open("a".into(), ticket("u1", 0));
         desk.open("b".into(), ticket("u1", 1));
@@ -918,7 +991,13 @@ mod tests {
         assert!(matches!(desk.lookup("u1", "another session", "b"), Lookup::Unknown), "a review stays in its session");
         assert!(desk.spend("u1", "b", "n1"));
         assert!(!desk.spend("u1", "b", "n2"), "a ticket is spent once");
-        assert_eq!(desk.cancel("u1", "s", "b"), CancelState::Used, "a spent ticket is never marked cancelled");
+        assert_eq!(desk.cancel("u1", "s", "b").0, CancelState::Running, "an in-flight ticket reports running");
+        desk.finish("u1", "b", "n1", TicketOutcome::Succeeded { summary: "done".into() });
+        assert_eq!(
+            desk.cancel("u1", "s", "b"),
+            (CancelState::Used, Some(("n1".into(), TicketOutcome::Succeeded { summary: "done".into() }))),
+            "a spent ticket is never marked cancelled and returns its bound receipt"
+        );
         assert!(!desk.burn("u1", "b"), "a spent ticket keeps its replay guard");
         for _ in 0..WRONG_CONFIRMS {
             desk.wrong_confirm("c");
