@@ -56,3 +56,16 @@ it("mounts the structured editor beside Developer settings and preserves typed v
   for (const label of ["Settings group", "Search settings", "Enable Developer area"]) expect(html).toContain(label);
   await expect(transport.run({ node: "n", action: "settings.set", inputs: { section: "server", values: { numSchedulerSteps: 3 } } })).resolves.toMatchObject({ summary: "saved" });
 });
+
+it("reports a completed settings write when only the subsequent read fails", async () => {
+  const { writeSettings } = await import("./SettingsPage");
+  const { mockPrimary } = await import("../../transport");
+  const base = mockPrimary();
+  let writes = 0;
+  const transport = { ...base, run: async () => { writes++; return { ok: true, summary: "Saved." }; },
+    read: async () => { throw Error(); } };
+  const result = await writeSettings(transport, base.primary, "server", { numSchedulerSteps: 3 });
+  expect(result.updated).toBeUndefined();
+  expect(result.note).toContain("Settings saved.");
+  expect(writes).toBe(1);
+});
