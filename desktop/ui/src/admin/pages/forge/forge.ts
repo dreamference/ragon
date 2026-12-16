@@ -1,5 +1,11 @@
 import type { AdminTransport, Result } from "../../transport";
+import { adminLocale, formatAdminNumber, formatDateTime } from "../../../i18n";
 import { forgeText } from "./english";
+
+/** A measurement with a fixed number of decimals, in the current language. */
+export function fixed(value: number, digits: number): string {
+  return formatAdminNumber(value, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false });
+}
 
 const SAFE_NAME = /^[A-Za-z0-9._-]{1,128}$/;
 const REPO_NAME = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._-]{1,100}$/;
@@ -244,10 +250,10 @@ export function parseForgeStorage(raw: unknown): ForgeStorage | null {
   const budgetGb = nonNegativeNumber(obj.budgetGb) ?? DEFAULT_BUDGET_GB;
   const warnings: string[] = [];
   if (repositories > REPOSITORY_ALARM_GB * GB) {
-    warnings.push(forgeText.alarmRepositories((repositories / GB).toFixed(1)));
+    warnings.push(forgeText.alarmRepositories(fixed(repositories / GB, 1)));
   }
   if (total > budgetGb * GB) {
-    warnings.push(forgeText.alarmBudget((total / GB).toFixed(1), budgetGb.toFixed(0)));
+    warnings.push(forgeText.alarmBudget(fixed(total / GB, 1), fixed(budgetGb, 0)));
   }
   return {
     usage: { repositories, logs_artefacts: logsArtefacts, dumps, other, total },
@@ -260,14 +266,15 @@ export function parseForgeStorage(raw: unknown): ForgeStorage | null {
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return forgeText.unavailable;
-  if (bytes >= GB) return `${(bytes / GB).toFixed(2)} GB`;
-  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
-  if (bytes >= 1_000) return `${(bytes / 1_000).toFixed(1)} KB`;
-  return `${Math.trunc(bytes)} B`;
+  if (bytes >= GB) return forgeText.bytesGb(fixed(bytes / GB, 2));
+  if (bytes >= 1_000_000) return forgeText.bytesMb(fixed(bytes / 1_000_000, 1));
+  if (bytes >= 1_000) return forgeText.bytesKb(fixed(bytes / 1_000, 1));
+  return forgeText.bytesB(String(Math.trunc(bytes)));
 }
 
 export function formatEpochUtc(epoch: number | null): string {
   if (epoch === null || !Number.isFinite(epoch) || epoch <= 0) return "";
+  if (adminLocale() !== "en") return `${formatDateTime(epoch * 1000)} UTC`;
   return new Date(epoch * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 

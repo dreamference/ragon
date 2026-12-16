@@ -1,5 +1,6 @@
 // English source for the Energy page; the keys move into the translation table in one step.
-export const energyText = {
+import { localized } from "../../../i18n";
+export const energyText = localized({
   title: "Energy",
   period: "Period", day: "Last day", week: "Last 7 days", month: "Last 30 days", refresh: "Refresh readings",
   watts: "Watts", temperature: "Temperature (°C)", time: "Time", perDay: "Energy per day (Wh)", day_col: "Day",
@@ -13,4 +14,4 @@ export const energyText = {
   quietFrom: "From (HH:MM)", quietTo: "To (HH:MM)", save: "Save quiet hours",
   badTime: "Enter both times as HH:MM, and not the same time twice.",
   saveFailed: "The background quiet hours could not be saved.",
-};
+});

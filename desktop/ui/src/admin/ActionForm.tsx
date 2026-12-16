@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { copyText } from "../clipboard";
+import { translate } from "../i18n";
 import { en } from "./english";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
@@ -30,7 +31,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
   const [proof, setProof] = useState("");
   const danger = stepUp === true || inputRisk(action, inputs) === "danger";
   const ready = !danger || (accounts ? proof.length > 0 : proof === node.name);
-  return <Dialog title={action.label} close={close}>
+  return <Dialog title={translate(action.label)} close={close}>
     <button type="button" onClick={close}>{en.cancel}</button>
     <p>{action.effect(node.name, inputs)}</p>
     {stepUp && <p role="status">{en.stepNeeded}</p>}
@@ -39,7 +40,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
       {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
           onChange={event => setProof(event.target.value)} /></label>}
-      <button className={danger ? "danger-button" : "primary"} disabled={!ready}>{en.page(action.label, node.name)}</button>
+      <button className={danger ? "danger-button" : "primary"} disabled={!ready}>{en.page(translate(action.label), node.name)}</button>
     </form>
   </Dialog>;
 }
@@ -62,9 +63,10 @@ function Field({ kind, label, value, picks, update }: {
   const type = typeof kind === "string" ? kind.replace(/\?$/, "") : "";
   const required = !(typeof kind === "string" && kind.endsWith("?"));
   const options = Array.isArray(kind) ? kind : type.startsWith("pick:") ? picks(type.slice(5)) : null;
+  label = translate(label);
   if (options) return <label>{label}<select aria-label={label} required={required} value={String(value ?? "")}
     onChange={event => update(event.target.value || undefined)}>
-    <option value="">{en.choose}</option>{options.map(item => <option key={item}>{item}</option>)}</select></label>;
+    <option value="">{en.choose}</option>{options.map(item => <option key={item} value={item}>{Object.hasOwn(en.options, item) ? en.options[item] : item}</option>)}</select></label>;
   if (type === "bool") return <label><input type="checkbox" checked={value === true}
     onChange={event => update(event.target.checked)} />{label}</label>;
   const upload = /^upload:(json|sshkey|bundle):(\d+)$/.exec(type);
@@ -139,7 +141,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
           else next[key] = value;
           return next;
         })} />)}
-      <button className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{action.label}</button>
+      <button className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{translate(action.label)}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])

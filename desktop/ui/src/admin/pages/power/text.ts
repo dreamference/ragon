@@ -1,15 +1,16 @@
+import { localized, msg } from "../../../i18n";
 /** Every user-facing string of the Power page (spec 7.3, RQ-30.1, RQ-30.2). English source; keys ready for the translation table. */
-export const powerText = {
+export const powerText = localized({
   title: "Power",
   restart: "Restart service",
-  restartDone: (service: string, node: string) => `Restarted ${service} on ${node}.`,
+  restartDone: (service: string, node: string) => msg("Restarted {service} on {node}.", { service, node }),
   reboot: "Reboot",
   shutdown: "Shut down",
   force: "Force while a job runs",
   refused: (count: number, node: string) =>
-    `${count} job${count === 1 ? " is" : "s are"} running on ${node}. Wait for ${count === 1 ? "it" : "them"}, or tick "Force while a job runs".`,
+    msg("{count, plural, one {# job is running on {node}. Wait for it, or tick \"Force while a job runs\".} other {# jobs are running on {node}. Wait for them, or tick \"Force while a job runs\".}}", { count, node }),
   forceNote: "Forcing ends the running jobs with the machine.",
-  done: (kind: string, node: string) => `${kind} sent to ${node}.`,
+  done: (kind: string, node: string) => msg("{kind} sent to {node}.", { kind, node }),
   failed: "The machine did not accept the request.",
   cuts: "This ends every session on the machine.",
-} as const;
+} as const);

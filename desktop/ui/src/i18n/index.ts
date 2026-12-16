@@ -1,7 +1,8 @@
 import english from "../../i18n/en.json";
-import { placeholders } from "./placeholders";
+import { formatMessage, formatNumber, type MessageValues } from "./format";
 
 export { checkTranslationRow } from "./check";
+export { formatNumber } from "./format";
 
 // Keep the web UI's language metadata inside desktop/ui so it is part of the UI build inputs.
 export const adminLocales = [
@@ -12,22 +13,63 @@ export const adminLocales = [
 export type AdminLocale = (typeof adminLocales)[number];
 export type AdminMessage = keyof typeof english;
 
+/** Each language's own name, as the website's language menu writes it. */
+export const adminLanguageNames: Readonly<Record<AdminLocale, string>> = {
+  en: "English", zh: "简体中文", hi: "हिन्दी", es: "Español", ar: "العربية", fr: "Français",
+  bn: "বাংলা", pt: "Português", id: "Bahasa Indonesia", ur: "اردو", ru: "Русский", de: "Deutsch",
+  ja: "日本語", pcm: "Naijá", mr: "मराठी", vi: "Tiếng Việt", te: "తెలుగు", sw: "Kiswahili",
+  ha: "Hausa", tr: "Türkçe",
+};
+
+/** Where the explicit language choice is kept: read synchronously before the first render in both hosts. */
+export const LANGUAGE_KEY = "ragon.language";
+/** The same choice for pages the server renders before any script runs. */
+export const LANGUAGE_COOKIE = "ragon_language";
+
 type BrowserPreferences = { languages?: readonly string[]; language?: string };
-type MessageValues = Readonly<Record<string, string | number>>;
 type LocaleAttributes = { lang: string; dir: "ltr" | "rtl" };
+type Table = Record<string, unknown>;
 
-const tables = import.meta.glob<Record<string, unknown>>("../../i18n/*.json", {
-  eager: true,
-  import: "default",
-});
+// English ships in the bundle; each other language is its own chunk, fetched once before Admin renders.
+const loaders = import.meta.glob<Table>(["../../i18n/*.json", "!../../i18n/en.json"], { import: "default" });
+const loaded = new Map<AdminLocale, Table>();
 
-function isAdminLocale(code: string): code is AdminLocale {
+export function isAdminLocale(code: unknown): code is AdminLocale {
   return adminLocales.some((locale) => locale === code);
 }
 
+/** The language the person chose in Admin Settings, or null for the browser's. */
+export function storedAdminLanguage(): AdminLocale | null {
+  try {
+    const stored = globalThis.localStorage?.getItem(LANGUAGE_KEY);
+    return isAdminLocale(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep an explicit choice (null returns to the browser's languages). */
+export function storeAdminLanguage(locale: AdminLocale | null): void {
+  // The server renders the sign-in, pairing and account pages before any script runs: it reads this cookie.
+  if (typeof document !== "undefined") {
+    document.cookie = locale
+      ? `${LANGUAGE_COOKIE}=${locale}; Path=/; Max-Age=31536000; SameSite=Strict`
+      : `${LANGUAGE_COOKIE}=; Path=/; Max-Age=0; SameSite=Strict`;
+  }
+  try {
+    if (locale) globalThis.localStorage?.setItem(LANGUAGE_KEY, locale);
+    else globalThis.localStorage?.removeItem(LANGUAGE_KEY);
+  } catch {
+    // Blocked storage: the choice holds for this page only.
+  }
+}
+
+/** The explicit choice first, then the browser's languages in order, then English (the website's rule). */
 export function resolveAdminLocale(
   browser: BrowserPreferences | undefined = typeof navigator === "undefined" ? undefined : navigator,
+  explicit: AdminLocale | null = storedAdminLanguage(),
 ): AdminLocale {
+  if (explicit) return explicit;
   const preferences = browser?.languages?.length ? browser.languages : [browser?.language];
   for (const preference of preferences) {
     const primary = preference?.toLowerCase().split(/[-_]/, 1)[0];
@@ -43,19 +85,112 @@ export function adminLocaleAttributes(locale: AdminLocale): LocaleAttributes {
   };
 }
 
-/** Apply attributes to the Admin container and render all messages as plain text. */
-export function createAdminI18n(locale = resolveAdminLocale()) {
-  const table = tables[`../../i18n/${locale}.json`];
+let current: AdminLocale = "en";
+let reverse: Map<string, string> | null = null;
+
+/** The language Admin texts are shown in now. */
+export function adminLocale(): AdminLocale {
+  return current;
+}
+
+/** Switch the language the localized text modules answer in. */
+export function setAdminLocale(locale: AdminLocale): void {
+  current = locale;
+}
+
+/** Fetch a language's table; until it is in, that language's texts read as English. */
+export async function loadAdminLocale(locale: AdminLocale): Promise<void> {
+  if (locale === "en" || loaded.has(locale)) return;
+  const load = loaders[`../../i18n/${locale}.json`];
+  if (load) loaded.set(locale, await load());
+}
+
+/** Set the page's lang and dir for Admin; returns a function that puts the previous ones back. */
+export function applyAdminDocument(locale: AdminLocale = current, root?: HTMLElement): () => void {
+  const element = root ?? (typeof document === "undefined" ? undefined : document.documentElement);
+  if (!element) return () => {};
+  const before = { lang: element.lang, dir: element.dir };
+  const { lang, dir } = adminLocaleAttributes(locale);
+  element.lang = lang;
+  element.dir = dir;
+  return () => {
+    element.lang = before.lang;
+    element.dir = before.dir;
+  };
+}
+
+// English text to its key. The first key with a given English text names it; equal English shares one translation.
+function keyFor(text: string): string | undefined {
+  if (!reverse) {
+    reverse = new Map();
+    for (const [key, value] of Object.entries(english)) if (!reverse.has(value)) reverse.set(value, key);
+  }
+  return reverse.get(text);
+}
+
+function lookup(locale: AdminLocale, key: string | undefined): string | undefined {
+  if (!key || locale === "en") return undefined;
+  const table = loaded.get(locale);
+  const value = table && Object.hasOwn(table, key) ? table[key] : undefined;
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+/** The current language's text for an English source text; the English itself when it has no row. */
+export function translate(text: string, locale: AdminLocale = current): string {
+  return lookup(locale, keyFor(text)) ?? text;
+}
+
+/**
+ * Format an English message (ICU subset: {name}, plural, select) in the current language.
+ * Numbers follow the language's digits and grouping; text arguments are isolated in RTL languages.
+ */
+export function msg(englishMessage: string, values: MessageValues = {}, locale: AdminLocale = current): string {
+  const message = translate(englishMessage, locale);
+  return formatMessage(message, values, locale, adminLocaleAttributes(locale).dir === "rtl", englishMessage);
+}
+
+/** A date and time in the current language; UTC unless a zone is given. */
+export function formatDateTime(value: Date | number, options: Intl.DateTimeFormatOptions = {}, locale: AdminLocale = current): string {
+  const date = typeof value === "number" ? new Date(value) : value;
+  const tag = locale === "ar" ? "ar-u-nu-latn" : adminLocaleAttributes(locale).lang;
+  return new Intl.DateTimeFormat(tag, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC", ...options }).format(date);
+}
+
+/** A number in the current language. */
+export function formatAdminNumber(value: number, options: Intl.NumberFormatOptions = {}, locale: AdminLocale = current): string {
+  return formatNumber(locale, value, options);
+}
+
+const wrapped = new WeakMap<object, unknown>();
+
+/**
+ * Back an English text module with the current language. Strings are looked up by their English
+ * text when read, nested objects likewise; functions run as written and translate through msg().
+ * The exported shape stays the same, so call sites keep `text.name` and `text.sentence(value)`.
+ */
+export function localized<T extends object>(source: T): T {
+  const known = wrapped.get(source);
+  if (known) return known as T;
+  const proxy = new Proxy(source, {
+    get(target, property, receiver) {
+      const value: unknown = Reflect.get(target, property, receiver);
+      if (typeof value === "string") return translate(value);
+      if (Array.isArray(value) || (value && Object.getPrototypeOf(value) === Object.prototype)) return localized(value as object);
+      return value;
+    },
+  });
+  wrapped.set(source, proxy);
+  return proxy;
+}
+
+/** Plain-text messages of the shared table by key (kept for the original area and shell keys). */
+export function createAdminI18n(locale: AdminLocale = resolveAdminLocale()) {
   return {
     locale,
     attributes: adminLocaleAttributes(locale),
     t(key: AdminMessage, values: MessageValues = {}): string {
-      const localized = table && Object.hasOwn(table, key) ? table[key] : undefined;
-      const message = typeof localized === "string" && localized.trim() ? localized : english[key];
-      return message.replace(placeholders, (_match, name: string) => {
-        if (!Object.hasOwn(values, name)) throw new Error(`Missing placeholder ${name} for ${key}`);
-        return String(values[name]);
-      });
+      const message = lookup(locale, key) ?? english[key];
+      return formatMessage(message, values, locale, false, key);
     },
   };
 }

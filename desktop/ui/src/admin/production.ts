@@ -152,15 +152,15 @@ const summary: Action = {
 };
 
 const groupActions: Action[] = [
-  ["allow", "Allow a group"], ["disallow", "Disallow a group"], ["list", "List allowed groups"],
-  ["member-add", "Add a named member"], ["member-remove", "Remove a named member"],
-  ["member-list", "List named members"],
+  ["allow", en.groupAllow], ["disallow", en.groupDisallow], ["list", en.groupList],
+  ["member-add", en.groupMemberAdd], ["member-remove", en.groupMemberRemove],
+  ["member-list", en.groupMemberList],
 ].map(([verb, label]) => {
   const inputs: Action["inputs"] = {
-    messenger: { label: "Messenger", kind: ["telegram", "discord", "matrix", "signal"] },
+    messenger: { label: en.groupMessenger, kind: ["telegram", "discord", "matrix", "signal"] },
   };
-  if (verb !== "list") inputs.group = { label: "Group ID (include the messenger prefix)", kind: "text:160" };
-  if (verb === "member-add" || verb === "member-remove") inputs.user = { label: "Stable member ID", kind: "text:160" };
+  if (verb !== "list") inputs.group = { label: en.groupId, kind: "text:160" };
+  if (verb === "member-add" || verb === "member-remove") inputs.user = { label: en.groupMember, kind: "text:160" };
   return {
     id: `chat.group.${verb}`, area: "messengers", label, inputs,
     risk: verb.endsWith("list") ? "read" : "risky",
@@ -399,7 +399,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         return {
           ok: false,
           refused: "root_unavailable",
-          summary: "Desktop sandbox profile setup requires the root-helper ticket path or running `ragon-admin desktop install` at the node.",
+          summary: en.desktopRootUnavailable,
         };
       }
       if (isSidecarsActionId(request.action) && reply.status === 502 && reply.body != null) {

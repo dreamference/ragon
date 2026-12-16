@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { adminLocale, adminLocaleAttributes, applyAdminDocument } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
@@ -20,6 +20,7 @@ import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
 import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
 import { KeysPage } from "./pages/keys/KeysPage";
+import { LanguageSettings } from "./LanguageSettings";
 import "./admin.css";
 
 const areaIcons: Record<Area, IconName> = {
@@ -93,14 +94,14 @@ export function AdminPage({
       : <p>{en.unavailable}</p>
     : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />
-    : area === "settings" ? (nodeHasSource
+    : area === "settings" ? <><LanguageSettings />{nodeHasSource
       ? <>
           <DeveloperSettings key={`dev-settings-${node.id}`} node={node} enabled={developerEnabled} onChange={onDeveloperChange ?? (() => {})} />
           {actions.map(action =>
             <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}
         </>
       : actions.length ? actions.map(action =>
-          <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>)
+          <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}</>
     : area === "developer" ? (developerEnabled && nodeHasSource && actions.length > 0
       ? <DeveloperPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
       : <p>{en.unavailable}</p>)
@@ -138,7 +139,10 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const visibleAreas = (Object.keys(areas) as Area[]).filter(id => id !== "developer" || developerVisible);
   const activeArea: Area = area === "developer" && !developerVisible ? "dashboard" : area;
   const job = transport.jobs(node.id).find(item => item.id === jobId);
-  return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined}>
+  // The page takes Admin's language and direction before it paints; leaving Admin puts the app's back.
+  useLayoutEffect(() => applyAdminDocument(adminLocale()), []);
+  const { lang, dir } = adminLocaleAttributes(adminLocale());
+  return <div className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}>
     <aside>{modes}
       {phone && <button className="admin-menu" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en.menu}</button>}
       {(!phone || expanded) && <nav className="settings-nav" aria-label={en.menu}>{visibleAreas.map(id =>

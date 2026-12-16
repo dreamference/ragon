@@ -5,6 +5,7 @@ import { en } from "../../english";
 import type { AdminTransport, NodeInfo, Session } from "../../transport";
 import { forgeText as text } from "./english";
 import {
+  fixed,
   formatBytes,
   formatEpochUtc,
   loadForge,
@@ -91,7 +92,7 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
                       const tags = [repo.private ? text.repositoryPrivate : text.repositoryShared];
                       if (repo.archived) tags.push(text.repositoryArchived);
                       if (repo.mirror) tags.push(text.repositoryMirror);
-                      return `${repo.name} (${tags.join(", ")})`;
+                      return text.repositoryTags(repo.name, tags.join(", "));
                     })
                     .join("; ")}
       </dd>
@@ -116,13 +117,13 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
     {storage ? <>
       <dl>
         <dt>{text.storageTotal}</dt>
-        <dd>{formatBytes(storage.usage.total)} ({text.storageBudget(storage.budgetGb.toFixed(0))})</dd>
+        <dd>{formatBytes(storage.usage.total)} ({text.storageBudget(fixed(storage.budgetGb, 0))})</dd>
         <dt>{text.storageRepositories}</dt><dd>{formatBytes(storage.usage.repositories)}</dd>
         <dt>{text.storageLogs}</dt><dd>{formatBytes(storage.usage.logs_artefacts)}</dd>
         <dt>{text.storageDumps}</dt><dd>{formatBytes(storage.usage.dumps)}</dd>
         <dt>{text.storageOther}</dt><dd>{formatBytes(storage.usage.other)}</dd>
         <dt>{text.storageFree}</dt>
-        <dd>{storage.freeGb !== null ? text.storageFreeGb(storage.freeGb.toFixed(1)) : text.unavailable}</dd>
+        <dd>{storage.freeGb !== null ? text.storageFreeGb(fixed(storage.freeGb, 1)) : text.unavailable}</dd>
       </dl>
       {storage.warnings.map(warning => <p key={warning} role="status">{warning}</p>)}
     </> : <p>{text.storageUnavailable}</p>}

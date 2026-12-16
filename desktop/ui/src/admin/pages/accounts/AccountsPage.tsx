@@ -197,11 +197,11 @@ export function AccountsPage({ node, session, transport, openJob }: {
         {snapshot.users.map(account => {
           const effSess = account.effectiveLimits.sessions === null ? text.unlimited : String(account.effectiveLimits.sessions);
           const effTok = account.effectiveLimits.tokensPerDay === null ? text.unlimited : String(account.effectiveLimits.tokensPerDay);
-          const chats = account.channels.map(ch => ch.kind).join(", ") || "none";
+          const chats = account.channels.map(ch => ch.kind).join(", ") || text.noChats;
           return <li key={account.username}>
-            <strong>{account.username}</strong> · {account.role}
-            {account.group ? ` · group ${account.group}` : ""}
-            {` · limits ${effSess} / ${effTok} · chats ${chats} · last use ${formatEpochUtc(account.lastUse, text.never)}`}
+            <strong>{account.username}</strong> · {account.role === "admin" ? text.roleAdmin : account.role === "user" ? text.roleUser : account.role}
+            {account.group ? text.accountGroup(account.group) : ""}
+            {text.accountUsage(effSess, effTok, chats, formatEpochUtc(account.lastUse, text.never))}
             {account.role === "user" && find("node.user.promote") && <button type="button" disabled={busy}
               onClick={() => dispatch(find("node.user.promote"), roleRequest(node.id, "node.user.promote", account.username, usernames))}>
               {text.promote}

@@ -1,4 +1,5 @@
 // English source for the Labs page and its source: switches are read and written through the shell's transport.
+import { localized } from "../../../i18n";
 import type { AdminTransport } from "../../transport";
 
 export interface LabsSwitch { name: string; on: boolean; effect: string; rollback: string }
@@ -7,7 +8,7 @@ export interface LabsSource {
   set(name: string, on: boolean): Promise<string>;
 }
 
-export const labsEn = {
+export const labsEn = localized({
   title: "Labs",
   intro: "Experimental switches. Every one is off until you switch it on, and each says how to go back.",
   effect: "What it does",
@@ -17,7 +18,9 @@ export const labsEn = {
   failed: "The switch could not be changed.",
   listFailed: "The switches could not be loaded.",
   none: "This node has no experimental switches.",
-};
+  diffusionEffect: "Allows the experimental diffusion sidecar to start alongside the main model on the next server start.",
+  diffusionRollback: "Switch it off here. If the sidecar is running, the next `ragon-admin server start` on this node removes it. Reuse the same `--diffusion-port` if you set a custom port.",
+});
 
 /** The fields of one `labs.list` answer; anything else is dropped, a malformed answer is refused. */
 export function parseSwitches(answer: unknown): LabsSwitch[] {
@@ -48,8 +51,8 @@ export function mockLabs(): LabsSource {
   const state = new Map<string, boolean>([["diffusion_sidecar", false]]);
   const info = {
     diffusion_sidecar: {
-      effect: "Allows the experimental diffusion sidecar to start alongside the main model on the next server start.",
-      rollback: "Switch it off here. If the sidecar is running, the next `ragon-admin server start` on this node removes it. Reuse the same `--diffusion-port` if you set a custom port.",
+      get effect() { return labsEn.diffusionEffect; },
+      get rollback() { return labsEn.diffusionRollback; },
     },
   } as Record<string, { effect: string; rollback: string }>;
   return {
