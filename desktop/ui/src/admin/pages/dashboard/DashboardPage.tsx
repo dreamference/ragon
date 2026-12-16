@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { isolated } from "../../../i18n";
 import { ActionForm, Confirmation, Once } from "../../ActionForm";
 import type { Area } from "../../english";
 import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
@@ -60,7 +61,7 @@ function NodeDetailsList({ card }: { card: NodeCardData }) {
     <dt>{t.memory}</dt><dd>{t.memoryValue(card.memory.usedGb, card.memory.totalGb)}</dd>
     <dt>{t.gpu}</dt><dd>{t.gpuValue(card.gpu.name, card.gpu.inUse)}</dd>
     <dt>{t.temperature}</dt><dd>{t.temperatureValue(card.temperatureC)}</dd>
-    <dt>{t.version}</dt><dd>{card.version}</dd>
+    <dt>{t.version}</dt><dd>{isolated(card.version)}</dd>
     <dt>{t.lastBackup}</dt><dd>{t.backupValue(card.lastBackup.state, card.lastBackup.when)}</dd>
     <dt>{t.bridges}</dt><dd>{formatBridges(card.bridges)}</dd>
   </dl>;
@@ -135,7 +136,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
     { area: "accounts", title: t.tileNames.accounts, detail: session.user ? t.tileSignedIn(session.user) : t.tileLocalAdmin },
     { area: "remote", title: t.tileNames.remote, detail: t.tileEndpoints(state.cards.length) },
     { area: "messengers", title: t.tileNames.messengers, detail: activeBridges.length ? activeBridges.join(", ") : t.bridgesOff },
-    { area: "updates", title: t.tileNames.updates, detail: versions.length ? versions.join(", ") : "—" },
+    { area: "updates", title: t.tileNames.updates, detail: versions.length ? isolated(versions.join(", ")) : "—" },
     { area: "host", title: t.tileNames.host, detail: t.tileWarnings(state.problems.length) },
     { area: "audit", title: t.tileNames.audit, detail: t.tileAudit },
   ];
@@ -234,7 +235,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
             <td>{t.memoryValue(card.memory.usedGb, card.memory.totalGb)}</td>
             <td>{t.gpuValue(card.gpu.name, card.gpu.inUse)}</td>
             <td>{t.temperatureValue(card.temperatureC)}</td>
-            <td>{card.version}</td>
+            <td>{isolated(card.version)}</td>
             <td>{t.backupValue(card.lastBackup.state, card.lastBackup.when)}</td>
             <td>{formatBridges(card.bridges)}</td>
             <td><TagControls card={card} canTag={canTag} busy={state.busy}
