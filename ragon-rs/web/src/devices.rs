@@ -5,8 +5,9 @@
 //! Only this machine's own session may use it: a session comes from `ragon web open`, whose link is
 //! for loopback, so a paired device cannot mint more devices or revoke others. What the QR code
 //! carries is the pairing link (qr.rs): the server's address and a code that works once, for ten
-//! minutes. Served by the server itself, with no script: the forms post back to it, so the page
-//! needs nothing beyond the CSP every page has.
+//! minutes. Served by the server itself; owner forms submit through external `/devices.js`
+//! (same-origin fetch under `Referrer-Policy: no-referrer` and the shared CSP), with a CLI
+//! `<noscript>` fallback.
 
 use crate::auth::Device;
 use crate::qr;
@@ -16,9 +17,17 @@ fn escape(text: &str) -> String {
 }
 
 pub(crate) fn page(title: &str, body: &str) -> String {
+    page_with_script(title, body, None)
+}
+
+fn page_with_script(title: &str, body: &str, script: Option<&str>) -> String {
+    let script_tag = match script {
+        Some(src) => format!("<script src=\"{}\"></script>\n", escape(src)),
+        None => String::new(),
+    };
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<title>{}</title>\n<link rel=\"stylesheet\" href=\"/pair.css\">\n<link rel=\"icon\" href=\"/ragon-app-icon.png\" type=\"image/png\">\n</head>\n<body>\n<main class=\"node-page\">\n{body}\n</main>\n</body>\n</html>\n",
+<title>{}</title>\n<link rel=\"stylesheet\" href=\"/pair.css\">\n<link rel=\"icon\" href=\"/ragon-app-icon.png\" type=\"image/png\">\n</head>\n<body>\n<main class=\"node-page\">\n{body}\n</main>\n{script_tag}</body>\n</html>\n",
         escape(title)
     )
 }
@@ -171,9 +180,15 @@ pub fn owner_page_with_phone(
     now: u64,
     phone: &Phone,
 ) -> String {
-    let mut body = String::from("<h1>Devices</h1>\n<p><a href=\"/\">Back to Ragon</a></p>\n");
-    if let Some(notice) = notice {
-        body.push_str(&format!("<p class=\"error\">{}</p>\n", escape(notice)));
+    let mut body = String::from(
+        "<h1>Devices</h1>\n<p><a href=\"/\">Back to Ragon</a></p>\n\
+<noscript><p class=\"muted\">JavaScript is required to submit forms on this page under Ragon's same-origin policy. \
+From a terminal on this machine, use <code>ragon web pair</code>, <code>ragon web devices --scope &lt;device&gt; watch|control</code>, \
+<code>ragon web revoke &lt;device&gt;</code>, or <code>ragon-admin remote code</code>.</p></noscript>\n",
+    );
+    match notice {
+        Some(notice) => body.push_str(&format!("<p id=\"devices-message\" class=\"error\" role=\"status\">{}</p>\n", escape(notice))),
+        None => body.push_str("<p id=\"devices-message\" class=\"error\" role=\"status\" hidden></p>\n"),
     }
     if lan_names.is_empty() {
         body.push_str(
@@ -218,7 +233,7 @@ paired devices only; then come back here.</p></section>\n",
         body.push_str("</ul>");
     }
     body.push_str("</section>");
-    page("Devices", &body)
+    page_with_script("Devices", &body, Some("/devices.js"))
 }
 
 /// What a paired device sees instead: pairing is done from the Ragon machine itself.
@@ -258,6 +273,8 @@ mod tests {
         assert!(page.contains("&lt;script&gt;") && !page.contains("<script>"));
         assert!(!page.contains("secret-hash"));
         assert!(page.contains("action=\"/devices/pair\"") && page.contains("action=\"/devices/revoke\""));
+        assert!(page.contains("<script src=\"/devices.js\"></script>") && page.contains("<noscript>"));
+        assert!(!device_page().contains("<script") && !super::page("Status", "<p>ok</p>").contains("<script"));
     }
 
     #[test]
