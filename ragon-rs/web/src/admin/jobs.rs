@@ -11,6 +11,8 @@
 //! primary's index and `admin-job status|log|cancel` over the pairing), refused until then.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -170,12 +172,16 @@ struct Ticket {
 
 type BackupCommand = Arc<dyn Fn() -> tokio::process::Command + Send + Sync>;
 
+/// Bounded cache of `(user_id, job_id)` pairs whose inline `admin/job` log tail was audited.
+const AUDITED_LOG_CAP: usize = 4096;
+
 /// Jobs state on the primary: the board and the live tickets.
 pub struct Jobs {
     board: RwLock<Arc<dyn JobBoard>>,
     backup_reader: RwLock<Option<BackupCommand>>,
     backup_reads: tokio::sync::Semaphore,
     tickets: Mutex<HashMap<String, Ticket>>,
+    audited_logs: Mutex<(HashSet<(String, String)>, VecDeque<(String, String)>)>,
     poll: RwLock<Duration>,
     life: RwLock<Duration>,
 }
@@ -187,6 +193,7 @@ impl Jobs {
             backup_reader: RwLock::default(),
             backup_reads: tokio::sync::Semaphore::new(4),
             tickets: Mutex::default(),
+            audited_logs: Mutex::default(),
             poll: RwLock::new(POLL),
             life: RwLock::new(SOCKET_LIFE),
         }
@@ -298,6 +305,27 @@ impl Jobs {
     fn redeem(&self, ticket: &str, job: &str, reach: super::Reach, now: u64) -> Option<(String, String, String)> {
         let held = self.tickets().remove(ticket)?;
         (held.job == job && held.reach == reach && held.expires > now).then_some((held.user_id, held.username, held.node))
+    }
+
+    /// Records the first `admin/job` response that returns log lines for `(user_id, job)` so
+    /// opening/reading a job's log tail writes one audit line without repeating on 2 s polls.
+    fn note_log_audited(&self, user_id: &str, job: &str) -> bool {
+        let mut guard = self
+            .audited_logs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (user_id.to_owned(), job.to_owned());
+        if guard.0.contains(&key) {
+            return false;
+        }
+        if guard.1.len() >= AUDITED_LOG_CAP
+            && let Some(oldest) = guard.1.pop_front()
+        {
+            guard.0.remove(&oldest);
+        }
+        guard.0.insert(key.clone());
+        guard.1.push_back(key);
+        true
     }
 }
 
@@ -487,6 +515,26 @@ async fn one_from_fields(
     match server.admin.jobs.read_one(server, id, caller).await {
         Ok(record) => {
             release_ended(server, std::slice::from_ref(&record));
+            if record
+                .get("log")
+                .and_then(Value::as_array)
+                .is_some_and(|lines| !lines.is_empty())
+                && server.admin.jobs.note_log_audited(&caller.user_id, id)
+            {
+                let node = record.get("node").and_then(Value::as_str).unwrap_or("-");
+                server.admin.write(
+                    caller,
+                    Record {
+                        node,
+                        action: "admin/log",
+                        inputs: json!({}),
+                        risk: "read",
+                        step_up: false,
+                        result: "ok".to_string(),
+                        job: Some(id),
+                    },
+                );
+            }
             super::answer(StatusCode::OK, json!({ "job": record }))
         }
         Err(error) => board_failure(&error),
