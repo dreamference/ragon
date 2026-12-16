@@ -34,11 +34,11 @@ import { SettingsPage } from "./pages/settings/SettingsPage";
 import { KeysPage } from "./pages/keys/KeysPage";
 import { FirstRunOffer, FirstRunReopen, FirstRunWizard } from "./pages/first-run/FirstRunWizard";
 import { browserStore, shouldOffer, wizardShown } from "./pages/first-run/firstRun";
+import { adminHref, adminLocation, areaGroups, matchesArea, navigateAdmin, readAdminRoute, watchAdminRoute } from "./navigation";
+import { CommandPalette } from "./palette/Palette";
 import { useAskBox } from "./ask/AskBox";
 import type { AskPorts } from "./ask/port";
 import { previewAsk } from "./ask/preview";
-import { adminHref, adminLocation, areaGroups, matchesArea, navigateAdmin, readAdminRoute, watchAdminRoute } from "./navigation";
-import { CommandPalette } from "./palette/Palette";
 import "./admin.css";
 
 const areaIcons: Record<Area, IconName> = {
