@@ -31,6 +31,8 @@
 //! - [`public_cert`]: the control plane's public certificate: lego (pinned), DNS-01 in Cloudflare,
 //!   the CAA record, serving and renewing it; [`public_cert_task`], its daily renewal as a Windows
 //!   scheduled task instead of a systemd timer.
+//! - [`inventory`]: the remote rows of the node's certificate inventory (`overlay_ca`,
+//!   `remote_control_plane`, `remote_relay`), each verified against its issuer.
 //! - [`peer`] and [`watch`]: the node's own peer as the `netbird` sidecar reports it, with the
 //!   overlay address in its status detail (the Matrix bridge needs it).
 //!
@@ -45,6 +47,7 @@ pub mod box_deploy;
 pub mod ca;
 pub mod confine;
 pub mod control_plane;
+pub mod inventory;
 pub mod management;
 pub mod paths;
 pub mod peer;
