@@ -13,7 +13,7 @@ import { Icon } from "./icons";
 import { renderMarkdown } from "./markdown";
 import {
   SETTLE_WITHIN, ago, approvalOf, approveAsk, awaitCommand, banner, byDevice, canControl, elsewhere, emptyLive, folderName, foldLive, hub, liveShown,
-  queuedLabel, sendAsk, settleLive, startAsk, startDevices, stopAsk,
+  probeSync, queuedLabel, sendAsk, settleLive, startAsk, startDevices, stopAsk,
   type LiveAnswer, type LiveView, type SyncCommand, type SyncDevice, type SyncStatus, type SyncedItem, type SyncedThread, type WaitingRequest,
 } from "./sync";
 
@@ -36,8 +36,8 @@ export function useSynced(enabled: boolean): { status: SyncStatus | null; count:
     if (!enabled) return;
     let stopped = false;
     void (async () => {
-      // A hub that cannot be reached is a hub that is not there, as a status that is not JSON.
-      const found = await api.status().catch(() => null);
+      // Probe `/api/sync` (200 whether on or off) before reading `/api/sync/status` (404 when off).
+      const found = await probeSync(api);
       if (stopped || !found) return;
       setStatus(found);
       refresh();
