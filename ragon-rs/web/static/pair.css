@@ -64,6 +64,7 @@ li small { display: block; color: var(--muted); }
 [hidden] { display: none; }
 @media (width < 700px) {
   main { padding: 16px; }
+  :is(button, select, textarea), input:not([type="checkbox"], [type="radio"], [type="hidden"]) { min-block-size: 44px; }
   table { table-layout: fixed; }
   td, th { padding-inline: 3px; }
   td button { padding-inline: 3px; }
