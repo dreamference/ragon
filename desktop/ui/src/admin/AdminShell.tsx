@@ -1,3 +1,5 @@
+import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
+import { Icon, type IconName } from "../icons";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
@@ -19,6 +21,15 @@ import { ServerPage } from "./pages/server/ServerPage";
 import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
 import { KeysPage } from "./pages/keys/KeysPage";
 import "./admin.css";
+
+const areaIcons: Record<Area, IconName> = {
+  dashboard: "panelLeft", jobs: "clock", server: "terminal", models: "archive", nodes: "monitor",
+  accounts: "shield", remote: "globe", messengers: "messageSquare", updates: "refresh", host: "monitor",
+  night: "moon", forge: "gitFork", monitor: "activity", services: "plug", adapters: "plug",
+  mail: "messageSquare", storage: "folder", backups: "archive", sidecars: "plug", keys: "shield",
+  settings: "settings", energy: "activity", labs: "code", audit: "file", developer: "terminal",
+};
+
 
 const phoneQuery = "(width < 700px)";
 function watchPhone(update: () => void) {
@@ -128,12 +139,12 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const visibleAreas = (Object.keys(areas) as Area[]).filter(id => id !== "developer" || developerVisible);
   const activeArea: Area = area === "developer" && !developerVisible ? "dashboard" : area;
   const job = transport.jobs(node.id).find(item => item.id === jobId);
-  return <div className="admin-shell">
+  return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined}>
     <aside>{modes}
       {phone && <button className="admin-menu" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en.menu}</button>}
-      {(!phone || expanded) && <nav aria-label={en.menu}>{visibleAreas.map(id =>
+      {(!phone || expanded) && <nav className="settings-nav" aria-label={en.menu}>{visibleAreas.map(id =>
         <button key={id} aria-current={activeArea === id ? "page" : undefined}
-          onClick={() => { setArea(id); setExpanded(false); }}>{areas[id]}</button>)}</nav>}
+          onClick={() => { setArea(id); setExpanded(false); }}><Icon name={areaIcons[id]} />{areas[id]}</button>)}</nav>}
     </aside>
     <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>

@@ -1,4 +1,4 @@
-import stylesCss from "../../styles.css?raw";
+import stylesCss from "../../../../../ragon-rs/web/static/design.css?raw";
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";

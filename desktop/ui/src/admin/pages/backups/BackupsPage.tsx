@@ -146,7 +146,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       <button disabled={busy}>{text.setSchedule}</button>
     </form>}
     {form("backup.now") && <>
-      <button disabled={busy || !status.destination} onClick={() => start("backup.now", nowRequest(node.id))}>
+      <button className="primary" disabled={busy || !status.destination} onClick={() => start("backup.now", nowRequest(node.id))}>
         {busy ? text.running : text.backUpNow}</button>
       {transport.nodes.length > 1 && <button disabled={busy || !status.destination}
         onClick={() => start("backup.now", nowRequest(transport.primary, []))}>{text.backUpAll}</button>}
@@ -170,7 +170,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
         {entries.some(entry => !entry.verified) && <p>{text.unverifiedNote}</p>}
         <label><RestoreSelect entries={entries} /></label>
         <label>{text.restorePassphrase} <input name="passphrase" type="password" autoComplete="off" /></label>
-        <button disabled={busy}>{text.restoreButton}</button></>}
+        <button className="danger-button" disabled={busy}>{text.restoreButton}</button></>}
     </form>}
     {pending && <Confirmation action={pending.action} node={node} accounts={session.accounts} stepUp={required}
       inputs={pending.request.inputs} close={() => { setPending(undefined); setRequired(false); }}

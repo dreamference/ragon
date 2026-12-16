@@ -283,7 +283,7 @@ export function KeysPage({
                         >
                           {text.renewButton}
                         </button>
-                        <button
+                        <button className="danger-button"
                           type="button"
                           disabled
                           aria-disabled="true"
@@ -336,7 +336,7 @@ export function KeysPage({
                         ? ` · ${text.revokedAtLabel} ${formatEpochUtc(entry.revokedAt, text.neverUsed)}`
                         : ""}
                       {isActive && stopAction && (
-                        <button
+                        <button className="danger-button"
                           type="button"
                           disabled={busy}
                           aria-label={text.revokeRegularAria(entry.name, entry.username)}
@@ -372,7 +372,7 @@ export function KeysPage({
                       : ""}
                     {` · ${text.lastUseLabel} ${formatEpochUtc(entry.lastUse, text.neverUsed)}`}
                     {entry.revocable && adminRevokeAction && (
-                      <button
+                      <button className="danger-button"
                         type="button"
                         disabled={busy}
                         aria-label={text.revokeAdminAria(entry.name, entry.username || primaryDisplayName)}

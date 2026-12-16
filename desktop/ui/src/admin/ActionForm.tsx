@@ -39,7 +39,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
       {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
           onChange={event => setProof(event.target.value)} /></label>}
-      <button disabled={!ready}>{en.page(action.label, node.name)}</button>
+      <button className={danger ? "danger-button" : "primary"} disabled={!ready}>{en.page(action.label, node.name)}</button>
     </form>
   </Dialog>;
 }
@@ -139,7 +139,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
           else next[key] = value;
           return next;
         })} />)}
-      <button disabled={busy || greyed}>{action.label}</button>
+      <button className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{action.label}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])
