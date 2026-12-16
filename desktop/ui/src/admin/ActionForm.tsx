@@ -57,8 +57,8 @@ export function Once({ values, close }: { values: Record<string, string>; close(
   </Dialog>;
 }
 
-function Field({ kind, label, value, picks, update, anchor }: {
-  kind: string | string[]; label: string; value: Inputs[string] | undefined; anchor: AskAnchor | Record<string, never>;
+export function Field({ kind, label, value, picks, update, anchor = {} }: {
+  kind: string | string[]; label: string; value: Inputs[string] | undefined; anchor?: AskAnchor | Record<string, never>;
   picks(list: string): string[]; update(value?: Inputs[string]): void;
 }) {
   const type = typeof kind === "string" ? kind.replace(/\?$/, "") : "";
