@@ -131,6 +131,13 @@ const POST_JSON = { method: "POST", headers: { "Content-Type": "application/json
 /** The hub's routes, over `fetch` (a stand-in in the tests). */
 export function hub(fetcher: Fetch = (input, init) => fetch(input, init)) {
   return {
+    /** Whether `ragon sync enable` is on for this node (`GET /api/sync`), answered 200 even when off. */
+    enabled: async (): Promise<boolean> => {
+      const answer = await fetcher("/api/sync").catch(() => null);
+      if (!answer || !answer.ok) return false;
+      const body = (await answer.json().catch(() => null)) as { enabled?: unknown } | null;
+      return body?.enabled === true;
+    },
     /** The hub's state, or null when it is off (every route answers 404 then) or unreachable. */
     status: async (): Promise<SyncStatus | null> => {
       const answer = await fetcher("/api/sync/status").catch(() => null);
@@ -159,6 +166,12 @@ export function hub(fetcher: Fetch = (input, init) => fetch(input, init)) {
 }
 
 export type Hub = ReturnType<typeof hub>;
+
+/** Reads `/api/sync` first so an off hub never triggers a 404 request on `/api/sync/status`. */
+export async function probeSync(client: Hub): Promise<SyncStatus | null> {
+  if (!(await client.enabled())) return null;
+  return client.status().catch(() => null);
+}
 
 /** A message for the thread; with no model named, the device keeps the thread's own. */
 export function sendAsk(thread: string, text: string, model = ""): SyncAsk {

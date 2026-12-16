@@ -333,3 +333,18 @@ async fn a_command_goes_to_the_threads_owner_or_for_a_new_thread_to_the_sync_dev
     let (status, _) = command(&server, &control, json!({ "kind": "send", "thread": "00000000-0000-4000-8000-000000000000", "text": "hi" })).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "an unknown thread has no owner");
 }
+
+#[tokio::test]
+async fn sync_probe_answers_structured_off_without_404_or_writing_disk() {
+    let (scratch, off_server) = world("probe-off", false);
+    let owner = sign_in(&off_server).await;
+    let (status, body) = ask(&off_server, "GET", "/api/sync", &owner, "").await;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "enabled": false })));
+    assert!(!sync_store::hub_dir(&off_server.config.codex_home).exists(), "probing while off writes nothing");
+    drop(scratch);
+
+    let (_scratch_on, on_server) = world("probe-on", true);
+    let on_owner = sign_in(&on_server).await;
+    let (on_status, on_body) = ask(&on_server, "GET", "/api/sync", &on_owner, "").await;
+    assert_eq!((on_status, on_body), (StatusCode::OK, json!({ "enabled": true })));
+}
