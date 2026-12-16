@@ -638,7 +638,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     let admin_path = request.uri().path().starts_with("/api/admin/");
     if (upgrade || changes) && !admin_path && !server.addresses.origin_ok(header_str(headers, header::ORIGIN)) {
         let refusal = page_refusal(
-            StatusCode::FORBIDDEN, headers, (path == "/pair").then_some("Pair device"),
+            StatusCode::FORBIDDEN, headers, path,
             "Requests from other sites are refused.\n",
         );
         return secured(refusal);
@@ -674,7 +674,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
             html(StatusCode::UNAUTHORIZED, &assets::locked_html(server.front_host_ok(headers)))
         } else {
             page_refusal(
-                StatusCode::UNAUTHORIZED, headers, (path == "/devices").then_some("Devices"),
+                StatusCode::UNAUTHORIZED, headers, path,
                 "Sign in first: `ragon web open` on this machine, or pair this device.\n",
             )
         };
@@ -758,15 +758,18 @@ fn secured(mut response: Response) -> Response {
 }
 
 /// Keep plain-text responses for API clients. A browser navigation uses the public page frame.
-fn page_refusal(status: StatusCode, headers: &HeaderMap, page: Option<&str>, message: &str) -> Response {
-    if let Some(title) = page
-        && header_str(headers, header::ACCEPT).is_some_and(|accept| {
-            accept.split(',').any(|item| item.split(';').next().is_some_and(|mime| mime.trim() == "text/html"))
-        })
-    {
-        return html(status, &assets::refusal_page(title, message));
-    }
-    text(status, message)
+fn page_refusal(status: StatusCode, headers: &HeaderMap, path: &str, message: &str) -> Response {
+    let title = match path {
+        "/pair" => "Pair device",
+        "/devices" | "/devices/pair" | "/devices/phone" | "/devices/revoke" | "/devices/scope" => "Devices",
+        _ => return text(status, message),
+    };
+    let wants_html = header_str(headers, header::ACCEPT).is_some_and(|accept| {
+        accept.split(',').any(|item| item.split(';').next().is_some_and(|mime| mime.trim() == "text/html"))
+    });
+    let mut response = if wants_html { html(status, &assets::refusal_page(title, message)) } else { text(status, message) };
+    response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
+    response
 }
 
 fn text(status: StatusCode, body: &str) -> Response {
@@ -802,7 +805,7 @@ async fn bridge_js() -> Response {
 }
 
 async fn pair_css() -> Response {
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/css; charset=utf-8")], assets::PAIR_CSS).into_response()
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=300")], assets::PAIR_CSS).into_response()
 }
 
 /// The node monitor's `status --json`, cached for ten seconds.
