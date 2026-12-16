@@ -24,6 +24,12 @@
 .admin-shell .settings-nav { display: grid; gap: 2px; margin-block-start: 12px; }
 .admin-shell .settings-nav button { display: flex; align-items: center; gap: 10px; }
 .admin-shell .settings-nav svg { color: var(--muted); }
+.admin-shell h1 { margin-block: 0 24px; font-size: 20px; font-weight: 600; }
+.admin-shell h2, .admin-dialog h2 { margin-block: 20px 10px; font-size: 17px; font-weight: 600; }
+.admin-shell h3, .admin-dialog h3 { margin-block: 16px 6px; font-size: 14px; font-weight: 600; }
+.admin-shell > main > label { display: flex; flex-flow: row wrap; align-items: center; gap: 8px; margin-block-end: 16px; }
+.admin-shell :is(p, dd), .admin-dialog p { margin-block: 6px 12px; }
+.admin-shell :is(p, dt, small, summary), .admin-dialog p { color: var(--muted); }
 .admin-areas-search input, .admin-palette input, .admin-palette [role="listbox"],
 .admin-areas-drawer .settings-nav { inline-size: 100%; }
 .admin-areas-group { display: grid; gap: 2px; margin-block: 4px; }
@@ -38,12 +44,6 @@
   inline-size: min(320px, 90vw);
   overflow: auto;
 }
-.admin-shell h1 { margin-block: 0 24px; font-size: 20px; font-weight: 600; }
-.admin-shell h2, .admin-dialog h2 { margin-block: 20px 10px; font-size: 17px; font-weight: 600; }
-.admin-shell h3, .admin-dialog h3 { margin-block: 16px 6px; font-size: 14px; font-weight: 600; }
-.admin-shell > main > label { display: flex; flex-flow: row wrap; align-items: center; gap: 8px; margin-block-end: 16px; }
-.admin-shell :is(p, dd), .admin-dialog p { margin-block: 6px 12px; }
-.admin-shell :is(p, dt, small, summary), .admin-dialog p { color: var(--muted); }
 .admin-shell .admin-preview, .admin-shell main > h1 + p, .admin-shell [role="status"]:not(:empty) {
   padding: 12px 16px;
   background: var(--panel);
