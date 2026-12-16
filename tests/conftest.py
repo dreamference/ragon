@@ -1082,7 +1082,9 @@ _WINDOWS_ONLY_TEST_GROUPS = (
     ),
     (
         "POSIX signals (SIGKILL/SIGHUP/SIGUSR1/SIGALRM...) do not exist on Windows",
-        re.compile(r"signal\.(SIGKILL|SIGHUP|SIGUSR1|SIGUSR2|SIGALRM|SIGSTOP|SIGCONT|SIGPIPE|SIGQUIT|alarm|setitimer)\b"),
+        re.compile(
+            r"signal\.(SIGKILL|SIGHUP|SIGUSR1|SIGUSR2|SIGALRM|SIGSTOP|SIGCONT|SIGPIPE|SIGQUIT|alarm|setitimer)\b"
+        ),
     ),
 )
 

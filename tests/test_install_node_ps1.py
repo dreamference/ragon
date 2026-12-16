@@ -126,13 +126,21 @@ def test_the_node_web_home_is_closed_before_its_advert_is_written() -> None:
     web = re.search(r"function Get-NodeWebCommand\(.*?\n}\n", INSTALL, re.S)
     assert web is not None
     body = web.group(0)
-    assert '"/inheritance:r"' in body and "S-1-5-18:(OI)(CI)(F)" in body and "S-1-5-32-544:(OI)(CI)(F)" in body
+    assert (
+        '"/inheritance:r"' in body
+        and "S-1-5-18:(OI)(CI)(F)" in body
+        and "S-1-5-32-544:(OI)(CI)(F)" in body
+    )
     assert "RagonJob" not in body and "Sandbox" not in body
     # One command, assigned (a foreach over it would run icacls once per argument).
     assert "foreach ($Command in (Get-NodeWebCommand" not in INSTALL
     assert "$Command = Get-NodeWebCommand $Paths $Service" in INSTALL
     closed = INSTALL.index("Close-NodeWebHome $Paths $Tools $NodeServiceAccount")
-    assert closed < INSTALL.index("Set-NodeWeb $Paths $Web | Out-Null") < INSTALL.index('Invoke-NodeNative $Tools.Sc @("start", $NodeServiceName)')
+    assert (
+        closed
+        < INSTALL.index("Set-NodeWeb $Paths $Web | Out-Null")
+        < INSTALL.index('Invoke-NodeNative $Tools.Sc @("start", $NodeServiceName)')
+    )
 
 
 def test_the_web_settings_are_checked_before_anything_is_placed() -> None:
@@ -141,7 +149,7 @@ def test_the_web_settings_are_checked_before_anything_is_placed() -> None:
     checked = INSTALL.index("$WebProblem = Test-NodeWebSettings $NodeWeb")
     assert checked < INSTALL.index("$Healthy = Install-RagonNode $NodePaths")
     # The advert is the file `ragon web` reads on every platform.
-    assert 'web\\.config\\dreamference' in INSTALL and '"node-advertise.json"' in INSTALL
+    assert "web\\.config\\dreamference" in INSTALL and '"node-advertise.json"' in INSTALL
 
 
 def test_the_default_engine_args_name_the_folders_a_model_copy_makes() -> None:

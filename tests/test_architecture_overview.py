@@ -227,13 +227,18 @@ def test_the_launchers_member_crates_are_the_ones_the_overview_lists():
         "web",
         "signal",
         "chat",
+        "model-transfer",
+        "node-package",
         "supervisor",
     }
 
 
 def test_cavemode_is_gone_from_the_patches_and_the_launcher():
     # §3.15: `/cavemode` was removed, its patch 0017 with it.
-    sources = [*(REPO / "codex-patches").glob("*.patch"), *(REPO / "ragon-rs").rglob("*.rs")]
+    sources = [
+        *(REPO / "codex-patches").glob("*.patch"),
+        *(p for p in (REPO / "ragon-rs").rglob("*.rs") if p.is_file()),
+    ]
     assert sources
     assert [
         path for path in sources if "cavemode" in path.read_text(errors="replace").lower()
