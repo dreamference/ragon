@@ -185,6 +185,43 @@ async fn the_proxy_names_the_browser_for_the_gate_and_never_passes_a_mark_the_br
 }
 
 #[tokio::test]
+async fn a_password_sign_in_names_the_browser_or_the_proxys_client() {
+    let scratch = scratch("signin-peer");
+    let (url, seen) = stand_in().await;
+    let mut built = config(&scratch.0, Some(url.clone()));
+    built.accounts_addr = url.trim_start_matches("http://").to_string();
+    let server = Arc::new(Server::new(built).unwrap());
+    let cookie = cookie(&server).await;
+    let phone: std::net::SocketAddr = "192.168.1.30:50000".parse().unwrap();
+    let front: std::net::SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    for (peer, forwarded, named) in [
+        (Some(phone), Some("203.0.113.9"), "x-ragon-peer: 192.168.1.30"),
+        (Some(front), None, "x-ragon-peer: 127.0.0.1"),
+        (Some(front), Some("198.51.100.1, 203.0.113.9"), "x-ragon-peer: 203.0.113.9"),
+        (Some(front), Some("nonsense"), "x-ragon-peer: unknown"),
+        (None, None, "x-ragon-peer: unknown"),
+    ] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(value) = forwarded {
+            request = request.header("x-forwarded-for", value);
+        }
+        let mut request = request.body(Body::from(r#"{"username":"t-alice","password":""}"#)).unwrap();
+        if let Some(address) = peer {
+            request.extensions_mut().insert(axum::extract::ConnectInfo(address));
+        }
+        call(&server, request).await;
+        let sent = seen.lock().unwrap().pop().unwrap().to_ascii_lowercase();
+        assert!(sent.starts_with("post /oauth/token") && sent.contains(named), "{sent}");
+    }
+}
+
+#[tokio::test]
 async fn the_proxy_refuses_without_the_sign_in_and_reports_an_unreachable_service() {
     let scratch = scratch("down");
     // Nothing listens on the discard port.
