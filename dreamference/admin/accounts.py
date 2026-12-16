@@ -37,6 +37,7 @@ ACCOUNTS_PREFIXES: Final[tuple[str, str]] = ("node.user.", "node.group.")
 ACCOUNTS_ACTIONS: Final[frozenset[str]] = frozenset(
     {
         "node.user.list",
+        "node.user.usage",
         "node.user.invite",
         "node.user.invites",
         "node.user.invite-revoke",
@@ -279,6 +280,7 @@ class AdminAccounts:
         routes: dict[str, Callable[[], dict[str, Any]]] = {
             "node.user.list": lambda: self._user_list(store, bool(inputs.get("sessions", False))),
             "node.user.invites": lambda: self._invites_list(store.db),
+            "node.user.usage": lambda: self._usage(store, inputs),
             "node.user.invite": lambda: self._user_invite(store, admin, inputs, stepped=stepped),
             "node.user.invite-revoke": lambda: self._user_invite_revoke(
                 store, admin, str(inputs["invite"])
@@ -305,6 +307,28 @@ class AdminAccounts:
         if route is None:
             raise AccountsError(TEXT["unavailable"])
         return route()
+
+    def _usage(self, store: AccountsStore, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Return primary-held counts for the selected period and grouping."""
+        from dreamference.accounts.usage import BY_GROUP, UsageCounters
+
+        by = inputs["by"]
+        groups = AccountsGroups(self.groups_path).user_groups() if by == BY_GROUP else {}
+        rows = UsageCounters(store).report(inputs["from"], inputs["to"], by, groups)
+        return {
+            "fields": {
+                "rows": [
+                    {
+                        "key": row[by],
+                        "devices": row["devices"],
+                        "sessions": row["sessions"],
+                        "tokens": row["tokens"],
+                        "keys": row["api_keys"],
+                    }
+                    for row in rows
+                ]
+            }
+        }
 
     def _invites_list(self, db: sqlite3.Connection) -> dict[str, Any]:
         invites = self._read_invites(db)
