@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } fr
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, Dialog } from "./ActionForm";
-import { areas, en, type Area } from "./english";
+import { areas, catalogueText, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
@@ -57,6 +57,25 @@ function sourceSnapshotKey(transport: AdminTransport, node: NodeInfo): string {
   return `${cap.hasSource ? 1 : 0}:${cap.codex ? 1 : 0}:${cap.desktop ? 1 : 0}`;
 }
 
+function CatalogueForms({ actions, node, session, transport, openJob }: {
+  actions: ReturnType<AdminTransport["catalogue"]>; node: NodeInfo; session: Session;
+  transport: AdminTransport; openJob(id: string): void;
+}) {
+  const sources = [...new Set(actions.flatMap(action => Object.values(action.inputs)
+    .flatMap(input => typeof input.kind === "string" && input.kind.startsWith("pick:")
+      ? [input.kind.slice(5).replace(/\?$/, "")] : [])))].sort().join(",");
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    if (!sources || !transport.fetchPicks) return;
+    let active = true;
+    void Promise.allSettled(sources.split(",").map(source => transport.fetchPicks!(node.id, source)))
+      .then(() => { if (active) refresh(count => count + 1); });
+    return () => { active = false; };
+  }, [node.id, sources, transport]);
+  return <>{actions.map(action =>
+    <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}</>;
+}
+
 export function AdminPage({
   area, node, session, transport, openJob, openArea, phone = false, save = downloadFile,
   saveBundle = saveBundleFile, developerEnabled = false, onDeveloperChange,
@@ -107,8 +126,16 @@ export function AdminPage({
     : area === "developer" ? (developerEnabled && nodeHasSource && actions.length > 0
       ? <DeveloperPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
       : <p>{en.unavailable}</p>)
-    : actions.length ? actions.map(action =>
-      <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
+    : area === "mail" && actions.length ? <>
+        {catalogueText.mailSections.map(section => {
+          const offered = actions.filter(action => action.id.startsWith(section.prefix));
+          return <section key={section.prefix}><h2>{section.heading}</h2>
+            {offered.length ? <CatalogueForms actions={offered} {...{ node, session, transport, openJob }} />
+              : <p>{section.empty}</p>}
+          </section>;
+        })}
+      </>
+    : actions.length ? <CatalogueForms {...{ actions, node, session, transport, openJob }} /> : <p>{en.unavailable}</p>}
   </>;
 }
 
