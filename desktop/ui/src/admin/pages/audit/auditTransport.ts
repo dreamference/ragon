@@ -1,11 +1,12 @@
 import type { AdminTransport } from "../../transport";
 import type { AuditLine, AuditQuery, AuditSource } from "./auditSource";
 
-const results = ["ok", "failed", "refused"], vias = ["page", "key", "phone"];
+const results = ["ok", "failed", "refused", "cancelled"], vias = ["page", "key", "phone"];
 const text = (value: unknown) => typeof value === "string";
 function lines(answer: unknown): AuditLine[] {
-  if (!Array.isArray(answer)) throw new Error("audit");
-  return answer.map(entry => {
+  const rows = Array.isArray(answer) ? answer : (answer as { rows?: unknown } | null)?.rows;
+  if (!Array.isArray(rows)) throw new Error("audit");
+  return rows.map(entry => {
     const line = entry as Record<string, unknown>;
     if (!entry || !["when", "who", "what", "node"].every(key => text(line[key]))
       || !results.includes(line.result as string) || !vias.includes(line.via as string)) throw new Error("audit");
