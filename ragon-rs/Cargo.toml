@@ -71,6 +71,7 @@ ragon-masking = { path = "masking" }
 # switches it on (src/digest.rs).
 ragon-digest = { path = "digest" }
 ragon-node-locator = { path = "node-locator" }
+ragon-remote-node = { path = "remote-node" }
 if-addrs = "0.15"
 ipnet = "2"
 # Code Mode's `exec` as a function on a server that drops custom tools: the launcher sets the
