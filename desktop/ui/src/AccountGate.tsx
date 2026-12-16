@@ -24,9 +24,23 @@ export interface CompanyStatus {
   code: string | null;
   error: string | null;
   busy: boolean;
+  /** The server's id of the login this code belongs to: only its own completion ends the wait. */
+  loginId?: string | null;
 }
 
 export const COMPANY_IDLE: CompanyStatus = { code: null, error: null, busy: false };
+
+/** The server's `account/login/completed`, as the window saw it. */
+export interface CompanyEnded {
+  seq: number;
+  success: boolean;
+  loginId: string | null;
+}
+
+/** Whether a completion is the one of the login now waiting: a cancelled earlier login's is not. */
+export function endsThisLogin(status: CompanyStatus, ended: CompanyEnded): boolean {
+  return status.loginId != null && ended.loginId === status.loginId;
+}
 
 /** One press of the company button: the code to compare, or the reason it did not start. */
 export async function pressCompany(text: Record<string, string>, company: Company): Promise<{ status: CompanyStatus; timeoutMs: number }> {
@@ -36,7 +50,7 @@ export async function pressCompany(text: Record<string, string>, company: Compan
   } catch (error) {
     answer = { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
-  if (answer.ok) return { status: { code: answer.userCode, error: null, busy: false }, timeoutMs: answer.timeoutMs };
+  if (answer.ok) return { status: { code: answer.userCode, error: null, busy: false, loginId: answer.loginId }, timeoutMs: answer.timeoutMs };
   return { status: { code: null, error: answer.message || say(text, "CompanyDenied"), busy: false }, timeoutMs: 0 };
 }
 
@@ -95,7 +109,7 @@ export function AccountGate(props: {
   /** The company-account choice; absent in a browser and an editor. */
   company?: Company;
   /** The server's `account/login/completed`, as the window saw it: a number that changes and whether it worked. */
-  companyEnded?: { seq: number; success: boolean } | null;
+  companyEnded?: CompanyEnded | null;
   /** For the test renderer: the status to draw first. */
   initial?: Partial<FormStatus>;
   initialCompany?: Partial<CompanyStatus>;
@@ -125,9 +139,10 @@ export function AccountGate(props: {
   useEffect(() => stopTimer, []);
   // The server said the login is over: a failure ends the wait with a word; a success is the account's own update.
   useEffect(() => {
-    if (!props.companyEnded) return;
+    const ended = props.companyEnded;
+    if (!ended || !endsThisLogin(companyStatus, ended)) return;
     stopTimer();
-    setCompanyStatus({ code: null, error: props.companyEnded.success ? null : say(text, "CompanyDenied"), busy: false });
+    setCompanyStatus({ code: null, error: ended.success ? null : say(text, "CompanyDenied"), busy: false });
   }, [props.companyEnded?.seq]);
   const startCompany = async () => {
     if (!props.company || companyStatus.busy || companyStatus.code) return;

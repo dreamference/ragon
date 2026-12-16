@@ -230,7 +230,7 @@ class AccountsDevice:
         with self.lock:
             self.purge()
             entry = self.by_user_code(user_code)
-            if entry is None or entry.denied:
+            if entry is None or entry.denied or entry.user is not None:
                 return False
             entry.user = user_id
             entry.machine = machine
@@ -253,7 +253,7 @@ class AccountsDevice:
         with self.lock:
             self.purge()
             entry = self.by_user_code(user_code)
-            if entry is None:
+            if entry is None or entry.denied or entry.user is not None:
                 return False
             entry.denied = True
             return True
