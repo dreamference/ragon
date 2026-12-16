@@ -10,6 +10,8 @@ server and the gate bind 127.0.0.1 on ports the kernel picks, and every `docker`
 
 import asyncio
 import contextlib
+import http.client
+import io
 import json
 import socket
 import subprocess
@@ -1134,12 +1136,45 @@ def test_the_gate_marks_a_loopback_caller_and_drops_a_forged_mark():
     assert remote.endswith(b"Content-Length: 2\r\n\r\n")
     local = ModelGateService.mark_local(head, True)
     assert local.lower().count(b"x-ragon-local") == 1
-    assert local.endswith(b"X-Ragon-Local: 1\r\n\r\n")
-    assert local.startswith(b"POST /ragon/v1/users HTTP/1.1\r\nHost: box\r\n")
+    assert local.startswith(b"POST /ragon/v1/users HTTP/1.1\r\nX-Ragon-Local: 1\r\nHost: box\r\n")
+    assert local.endswith(b"Content-Length: 2\r\n\r\n")
     for peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "127.0.0.2"):
         assert ModelGateService.is_loopback(peer), peer
     for peer in ("192.168.1.20", "10.0.0.3", "fe80::1%eth0", "", "not-an-address"):
         assert not ModelGateService.is_loopback(peer), peer
+
+
+def accounts_service_headers(head: bytes) -> dict[str, str]:
+    """The headers as the accounts service (http.server) reads them from what the gate sends."""
+    body = head.split(b"\r\n", 1)[1]
+    return {
+        name.lower(): value for name, value in http.client.parse_headers(io.BytesIO(body)).items()
+    }
+
+
+@pytest.mark.parametrize("brk", [b"\n", b"\r"])
+def test_a_remote_client_cannot_smuggle_the_local_mark_past_the_gate(brk):
+    head = (
+        b"POST /ragon/v1/users HTTP/1.1\r\nHost: box" + brk + b"X-Ragon-Local: 1\r\n"
+        b"Accept: */*" + brk + b"x-ragon-local:1\r\nContent-Length: 2\r\n\r\n"
+    )
+    remote = ModelGateService.mark_local(head, False)
+    assert b"ragon-local" not in remote.lower()
+    assert "x-ragon-local" not in accounts_service_headers(remote)
+    assert accounts_service_headers(remote)["content-length"] == "2"
+
+
+def test_a_client_cannot_hide_the_gates_mark_behind_a_line_that_is_no_header():
+    head = (
+        b"POST /ragon/v1/users HTTP/1.1\r\nHost: box\r\n not-a-fold\r\njunk\r\n"
+        b"X-Ragon-Local: 1\r\nContent-Length: 2\r\n\r\n"
+    )
+    local = ModelGateService.mark_local(head, True)
+    assert accounts_service_headers(local)["x-ragon-local"] == "1"
+    assert local.lower().count(b"x-ragon-local") == 1
+    remote = ModelGateService.mark_local(head, False)
+    assert "x-ragon-local" not in accounts_service_headers(remote)
+    assert b"junk" not in remote and b"not-a-fold" not in remote
 
 
 class SocketAt:

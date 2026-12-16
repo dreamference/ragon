@@ -138,6 +138,10 @@ LOCAL_HEADER: Final[bytes] = b"x-ragon-local"
 # The browser's address, which `ragon web` adds when it passes an account request on from the node:
 # such a request is on the node only when that browser is (ragon-rs/web/src/account.rs).
 RELAY_HEADER: Final[bytes] = b"x-ragon-peer"
+# The accounts service (http.server) breaks header lines at a bare CR or LF too.
+HEAD_LINE_BREAK: Final[re.Pattern[bytes]] = re.compile(rb"\r\n|\r|\n")
+# A header line: a token, a colon at once, a value. No fold, no junk.
+HEADER_LINE: Final[re.Pattern[bytes]] = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:")
 ACCOUNT_PREFIXES: Final[tuple[str, ...]] = (
     "/ragon/v1/users",
     "/ragon/v1/bindings",
@@ -1630,16 +1634,20 @@ class ModelGateService:
 
     @classmethod
     def mark_local(cls, head: bytes, local: bool) -> bytes:
-        """Drops any `X-Ragon-Local` the client sent and adds the gate's own for a loopback peer."""
-        lines = head.split(b"\r\n")
-        kept = [lines[0]] + [
+        """Drops any `X-Ragon-Local` the client sent and adds the gate's own for a loopback peer.
+
+        The accounts service breaks lines at a bare CR or LF too and stops at a line that is no
+        header, so the head is split the same way, only header lines are kept and the gate's mark
+        comes first: a client can neither smuggle a mark nor hide the gate's.
+        """
+        lines = HEAD_LINE_BREAK.split(head)
+        kept = [
             line
             for line in lines[1:]
-            if line and line.partition(b":")[0].strip().lower() != LOCAL_HEADER
+            if HEADER_LINE.match(line) and line.partition(b":")[0].lower() != LOCAL_HEADER
         ]
-        if local:
-            kept.append(b"X-Ragon-Local: 1")
-        return b"\r\n".join([*kept, b"", b""])
+        stamps = [b"X-Ragon-Local: 1"] if local else []
+        return b"\r\n".join([lines[0], *stamps, *kept, b"", b""])
 
     async def forward_account(
         self,
