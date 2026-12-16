@@ -83,7 +83,8 @@
     post("/api/auth/login", { username: $("username").value, password: $("password").value, create: !!create }).then(function (r) {
       // The node's own sentence when the first account must be made on the node itself: it names the node
       // and the command to run there, which no table can say for it.
-      if (!r.ok && r.body.error === "first_account_on_node" && r.body.error_description) { say(r.body.error_description, true); return; }
+      // A refusal may come with no JSON or with a JSON null: it then reads as the page's generic text.
+      if (!r.ok && r.body && r.body.error === "first_account_on_node" && r.body.error_description) { say(r.body.error_description, true); return; }
       if (!r.ok) { say(refusal(r.body, signInRefusal(r.body, create)), true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
@@ -112,7 +113,7 @@
     var body = {};
     query.forEach(function (value, name) { body[name] = value; });
     post("/api/auth/authorize", body, s.access_token).then(function (r) {
-      if (r.ok && r.body.redirect_to) { location.href = r.body.redirect_to; return; }
+      if (r.ok && r.body && r.body.redirect_to) { location.href = r.body.redirect_to; return; }
       say(refusal(r.body, t("access.js.notAllowed", "That was not allowed.")), true);
     });
   });
