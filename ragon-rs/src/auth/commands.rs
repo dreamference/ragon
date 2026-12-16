@@ -837,10 +837,16 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
         writeln!(io.out, "Not signed in. Run ragon login, then ragon signal setup: a Signal bridge is bound to your account.")?;
         return Ok(Outcome::done(1));
     };
-    let password = prompt(io.out, io.input, &format!("Password for {username} (to bind Signal {identity} to it): "), true, io.tty)?;
-    if let Err(text) = primary.sign_in(&username, &password).await? {
-        writeln!(io.out, "{text}")?;
-        return Ok(Outcome::done(1));
+    // A person who signs in only with the company account has no password to give: the live session
+    // of this machine is the proof (enterprise sign-in §3, ruling 8). Anyone else re-enters it.
+    if company_only(&primary).await {
+        writeln!(io.out, "Your company sign-in is live on this machine, so no password is asked.")?;
+    } else {
+        let password = prompt(io.out, io.input, &format!("Password for {username} (to bind Signal {identity} to it): "), true, io.tty)?;
+        if let Err(text) = primary.sign_in(&username, &password).await? {
+            writeln!(io.out, "{text}")?;
+            return Ok(Outcome::done(1));
+        }
     }
     // The user's command reads the user's key only (in the user's profile, wherever CODEX_HOME
     // is); the machine store is the supervised bridge's (ragon_chat::bindings::supervised_service_key).
@@ -875,6 +881,17 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
     }
     writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
     Ok(Outcome::done(0))
+}
+
+/// Whether the signed-in account has no local password and a company link: the node says so under
+/// `GET /ragon/v1/users/me/sign-in-methods`. An older node, any error or a password holder is `false`.
+async fn company_only(primary: &Primary) -> bool {
+    let Ok(response) = primary.authed(reqwest::Method::GET, "/ragon/v1/users/me/sign-in-methods").await else { return false };
+    if !response.status().is_success() {
+        return false;
+    }
+    let Ok(doc) = response.json::<Value>().await else { return false };
+    doc.get("password").and_then(Value::as_bool) == Some(false) && doc.get("company").is_some_and(Value::is_object)
 }
 
 /// Creates FILE for a secret, refusing one that exists: mode `0600` on Unix. On Windows the create
