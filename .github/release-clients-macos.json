@@ -1,0 +1,16 @@
+{
+  "version": "0.9.10.1",
+  "staged_release": "clients-stage-macos-0.9.10.1",
+  "files": {
+    "codex-code-mode-host-aarch64-apple-darwin.gz": "d9d79d352787514b60282e19715684f90ba8ab578e876e0b6aa8c49c12884a2c",
+    "ragon-aarch64-apple-darwin.gz": "d89db4d29258b7a07d0a3374c099b940bf61d2459940d6180ff8e5259391e869",
+    "ragon-aarch64-apple-darwin.sha256sums": "d56364235d76a25d9e8e6c2d423413dac0d9f6dfb538d89ec77060fbd9b80775",
+    "ragon-code-aarch64-apple-darwin.gz": "a059916252bbc084ac9838d8a54307b84b35da4be1a64d3a39d5ee7b49defa12",
+    "ragon-fetch-aarch64-apple-darwin.gz": "afff43c70293289660d46b366319b6dc414e1e4d3d8861e6a56822c37ce37fd0",
+    "ragon-search-aarch64-apple-darwin.gz": "5a82259145a75a72643caf66513da2ab629a13f4bf93e56a4c8519d66f1d116e"
+  },
+  "minos": {
+    "aarch64-apple-darwin": "11.0"
+  },
+  "built_on": "our own Mac (Apple M5 Max), not a GitHub runner"
+}
