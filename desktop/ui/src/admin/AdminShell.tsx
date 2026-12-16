@@ -18,6 +18,9 @@ import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
 import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
 import { KeysPage } from "./pages/keys/KeysPage";
+import { useAskBox } from "./ask/AskBox";
+import type { AskPorts } from "./ask/port";
+import { previewAsk } from "./ask/preview";
 import "./admin.css";
 
 const phoneQuery = "(width < 700px)";
@@ -99,9 +102,11 @@ export function AdminPage({
   </>;
 }
 
-export function AdminLayout({ session, transport, modes, phone, initialArea = "dashboard", initialNode, initialDeveloper = false }: {
+export function AdminLayout({ session, transport, modes, phone, initialArea = "dashboard", initialNode, initialDeveloper = false, ask }: {
   session: Session; transport: AdminTransport; modes: ReactNode; phone: boolean;
   initialArea?: Area; initialNode?: string; initialDeveloper?: boolean;
+  /** The Ask Ragon box's answering and action paths; the preview uses sample ones. */
+  ask?: AskPorts;
 }) {
   const [area, setArea] = useState<Area>(initialArea);
   const [target, setTarget] = useState(initialNode ?? transport.primary);
@@ -128,14 +133,17 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const visibleAreas = (Object.keys(areas) as Area[]).filter(id => id !== "developer" || developerVisible);
   const activeArea: Area = area === "developer" && !developerVisible ? "dashboard" : area;
   const job = transport.jobs(node.id).find(item => item.id === jobId);
-  return <div className="admin-shell">
+  const askPorts = useMemo(() => ask ?? (transport.preview ? previewAsk(transport) : undefined), [ask, transport]);
+  const askBox = useAskBox({ ports: askPorts, transport, session, area: activeArea, node, phone, openJob: setJobId, visible: visibleAreas,
+    openArea: (next, nodeId) => { setTarget(nodeId); setArea(next); setExpanded(false); } });
+  return <div className="admin-shell" data-ask-open={(askBox.open && !phone) || undefined}>
     <aside>{modes}
       {phone && <button className="admin-menu" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en.menu}</button>}
       {(!phone || expanded) && <nav aria-label={en.menu}>{visibleAreas.map(id =>
         <button key={id} aria-current={activeArea === id ? "page" : undefined}
           onClick={() => { setArea(id); setExpanded(false); }}>{areas[id]}</button>)}</nav>}
     </aside>
-    <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
+    <main>{askBox.button}<label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
       <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
@@ -146,6 +154,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
           setExpanded(false);
         }} />
     </main>
+    {askBox.panel}
     {job && <Dialog drawer title={en.job} close={() => setJobId(undefined)}>
       <h3>{en.page(job.label, node.name)}</h3><p>{en[job.state]}</p><pre>{job.log.join("\n")}</pre>
       {job.state === "running" && <button onClick={() => { transport.cancel(job.id); setJobId(undefined); }}>{en.stopJob}</button>}

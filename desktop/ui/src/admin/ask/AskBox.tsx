@@ -1,0 +1,352 @@
+// The Ask Ragon box (spec ADMIN_UI 18.1): a labelled button in the Admin header, a panel beside the
+// page (a sheet on a phone), Alt+Shift+A to focus the question, focus back to the opener on dismiss.
+// Model text is rendered as plain text only; links and buttons come from ids resolved on this page.
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import type { AdminLocale } from "../../i18n";
+import { Dialog } from "../ActionForm";
+import { areas, en, type Area } from "../english";
+import { docsLink } from "../help/helpText";
+import type { AdminTransport, NodeInfo, Session } from "../transport";
+import { AskReview } from "./AskReview";
+import type { AskPorts, AskReply, AskTarget, ModelState } from "./port";
+import { resolveTarget, type ResolvedTarget } from "./resolve";
+import { AskSession, byteLength, limits, type Notice, type Turn } from "./session";
+import { askText, isolate, mark, shortcutKeys, type AskT } from "./text";
+import "./ask.css";
+
+export interface AskBoxOptions {
+  ports?: AskPorts;
+  transport: AdminTransport;
+  session: Session;
+  area: Area;
+  node: NodeInfo;
+  phone: boolean;
+  openArea(area: Area, nodeId: string): void;
+  openJob(id: string): void;
+  locale?: AdminLocale;
+  /** The areas this administrator can open now; a destination elsewhere is unavailable. */
+  visible?: readonly Area[];
+}
+
+export interface AskBox {
+  open: boolean;
+  /** The header button and the announcement region; null when no answering path is wired. */
+  button: ReactNode;
+  /** The panel (desktop) or sheet (phone); null while closed. */
+  panel: ReactNode;
+  /** Open the box, optionally with a field selected (field help: `<action>.<field>`). */
+  show(field?: string): void;
+}
+
+const focusable = "input, select, textarea, button, a[href], [tabindex]";
+
+/** Find the control a destination names: its stable anchor first, then its trusted catalogue label. */
+export function locateControl(root: ParentNode, target: ResolvedTarget & { label?: string }): HTMLElement | null {
+  if (target.control) {
+    const anchor = root.querySelector<HTMLElement>(`[data-ask-id="${cssEscape(target.control)}"]`);
+    if (anchor) return anchor;
+  }
+  if (target.label) {
+    for (const label of Array.from(root.querySelectorAll<HTMLLabelElement>("label"))) {
+      const own = Array.from(label.childNodes).filter(node => node.nodeType === 3).map(node => node.textContent ?? "").join("").trim();
+      if (own === target.label) return label.control ?? label.querySelector<HTMLElement>("input, select, textarea") ?? label;
+    }
+    for (const button of Array.from(root.querySelectorAll<HTMLButtonElement>("button"))) {
+      if (button.textContent?.trim() === target.label) return button;
+    }
+    return null;
+  }
+  return root.querySelector<HTMLElement>("h1");
+}
+
+function cssEscape(value: string): string {
+  return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
+}
+
+function reveal(element: HTMLElement): void {
+  const control = element.matches(focusable) ? element : element.querySelector<HTMLElement>(focusable);
+  const target = control ?? element;
+  if (!control) target.tabIndex = -1;
+  target.scrollIntoView?.({ block: "center" });
+  target.focus({ preventScroll: true });
+  element.setAttribute("data-ask-highlight", "");
+  setTimeout(() => element.removeAttribute("data-ask-highlight"), 4000);
+}
+
+export function useAskBox(options: AskBoxOptions): AskBox {
+  const { ports, transport, area, node, phone } = options;
+  const store = useMemo(() => ports ? new AskSession(ports.answer) : null, [ports]);
+  useEffect(() => () => store?.dispose(), [store]);
+  const text = useMemo(() => askText(options.locale), [options.locale]);
+  const [open, setOpen] = useState(false);
+  const [field, setField] = useState<string>();
+  const [focusTick, setFocusTick] = useState(0);
+  const [model, setModel] = useState<ModelState>("ready");
+  const [announce, setAnnounce] = useState("");
+  const [destination, setDestination] = useState<{ target: ResolvedTarget & { label?: string }; seq: number }>();
+  const opener = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const keepFocus = useRef(false);
+  const wasOpen = useRef(false);
+
+  const show = useCallback((selected?: string) => {
+    if (!store) return;
+    const active = document.activeElement;
+    if (!wasOpen.current) {
+      returnTo.current = active instanceof HTMLElement && !active.closest("[data-ask-root]") && active !== document.body ? active : null;
+    }
+    if (selected !== undefined) setField(selected);
+    setOpen(true);
+    setFocusTick(tick => tick + 1);
+  }, [store]);
+
+  const close = useCallback(() => setOpen(false), []);
+
+  useEffect(() => { if (focusTick) input.current?.focus(); }, [focusTick]);
+
+  // Focus goes back to what opened the box; if that is gone (the page changed), to the header button.
+  useEffect(() => {
+    if (wasOpen.current && !open && !keepFocus.current) {
+      const back = returnTo.current?.isConnected ? returnTo.current : opener.current;
+      back?.focus();
+    }
+    keepFocus.current = false;
+    wasOpen.current = open;
+  }, [open]);
+
+  useEffect(() => {
+    if (!store) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.code === "KeyA")) return;
+      // A page dialog (a confirmation) keeps the keyboard; the box waits until it is closed.
+      const modal = document.querySelector("dialog[open]");
+      if (modal && !modal.querySelector("[data-ask-root]")) return;
+      event.preventDefault();
+      show();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [store, show]);
+
+  // A change of page or node invalidates every proposal made for another page or node.
+  useEffect(() => { store?.invalidate(area, node.id); }, [store, area, node.id]);
+
+  // The model's state is read asynchronously; Admin never waits for it.
+  useEffect(() => {
+    if (!open || !ports?.answer.status) return;
+    let live = true;
+    ports.answer.status().then(state => { if (live) setModel(state); }, () => { if (live) setModel("down"); });
+    return () => { live = false; };
+  }, [open, ports]);
+
+  const go = useCallback((target: ResolvedTarget & { label?: string }) => {
+    options.openArea(target.area, target.node.id);
+    if (phone) {
+      keepFocus.current = true;
+      setOpen(false);
+    }
+    setDestination({ target, seq: Date.now() });
+  }, [options, phone]);
+
+  useEffect(() => {
+    if (!destination) return;
+    const { target } = destination;
+    const main = document.querySelector(".admin-shell main");
+    if (!main) return;
+    let settled = false;
+    const attempt = () => {
+      const element = locateControl(main, target);
+      if (!element || settled) return;
+      settled = true;
+      observer.disconnect();
+      reveal(element);
+      setAnnounce(text.t("admin.ask.opened", { place: target.place }));
+    };
+    const observer = new MutationObserver(attempt);
+    observer.observe(main, { childList: true, subtree: true });
+    attempt();
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      observer.disconnect();
+      setAnnounce(text.t("admin.ask.missing", { place: target.place, node: target.node.name }));
+    }, 3000);
+    return () => { observer.disconnect(); clearTimeout(timer); };
+  }, [destination, text]);
+
+  if (!store) return { open: false, button: null, panel: null, show };
+
+  const keys = shortcutKeys();
+  const button = <>
+    <button ref={opener} type="button" className="ask-open" data-testid="ask-open" aria-expanded={open}
+      aria-haspopup={phone ? "dialog" : undefined} aria-keyshortcuts="Alt+Shift+A"
+      title={text.t("admin.ask.shortcut", { keys })} onClick={() => open ? close() : show()}>
+      {text.t("admin.ask.title")}</button>
+    <p role="status" className="ask-sr" data-testid="ask-announce">{announce}</p>
+  </>;
+  if (!open) return { open, button, panel: null, show };
+
+  const body = <AskPanelBody {...{ store, text, phone, area, node, model, field, close, go, input, transport }} visible={options.visible}
+    session={options.session} actions={ports?.actions} openJob={options.openJob}
+    openArea={(next, id) => options.openArea(next as Area, id)} />;
+  const panel = phone
+    ? <Dialog title={text.t("admin.ask.title")} close={close}>{body}</Dialog>
+    : <aside className="ask-panel" aria-labelledby="ask-title" onKeyDown={event => {
+        if (event.key === "Escape" && !(event.target as HTMLElement).closest("dialog")) {
+          event.preventDefault();
+          close();
+        }
+      }}>{body}</aside>;
+  return { open, button, panel, show };
+}
+
+function noticeText(t: AskT, notice: Notice): string {
+  switch (notice.kind) {
+    case "tooLong": return t("admin.ask.tooLong", { limit: notice.limit });
+    case "secret": return t("admin.ask.secret");
+    case "oneAtATime": return t("admin.ask.oneAtATime");
+    case "throttled": return t("admin.ask.throttled", { seconds: notice.seconds });
+    case "trimmed": return t("admin.ask.trimmed");
+  }
+}
+
+function AskPanelBody({ store, text, phone, area, node, model, field, close, go, input, transport, session, actions, openJob, openArea, visible }: {
+  visible?: readonly Area[]; store: AskSession; text: ReturnType<typeof askText>; phone: boolean; area: Area; node: NodeInfo; model: ModelState;
+  field?: string; close(): void; go(target: ResolvedTarget & { label?: string }): void;
+  input: RefObject<HTMLTextAreaElement | null>; transport: AdminTransport; session: Session;
+  actions: AskPorts["actions"]; openJob(id: string): void; openArea(area: string, node: string): void;
+}) {
+  const { t } = text;
+  const snap = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+  const [draft, setDraft] = useState("");
+  const used = byteLength(draft);
+  const over = used > limits.questionBytes;
+  const reference = docsLink(areas[area]);
+  const modelState = model;
+
+  function send(words: string) {
+    const outcome = store.send(words, { area, node: node.id, nodeName: node.name, field, locale: text.locale });
+    // A sent question leaves the box; a draft that looked like a secret is cleared without echo.
+    if (outcome === "sent" || outcome === "secret") setDraft("");
+    input.current?.focus();
+  }
+
+  const resolve = (target: AskTarget) => {
+    const resolved = resolveTarget(transport, target, node);
+    if (!resolved || (visible && !visible.includes(resolved.area))) return null;
+    const label = resolved.place.includes(" → ") ? resolved.place.split(" → ").slice(1).join(" → ") : undefined;
+    return { ...resolved, label };
+  };
+
+  return <div className="ask-body" data-ask-root data-testid="ask-panel" {...text.attributes}>
+    {phone
+      ? <button type="button" className="ask-back" data-testid="ask-close" onClick={close}>{t("admin.ask.back")}</button>
+      : <header className="ask-head">
+          <h2 id="ask-title">{t("admin.ask.title")}</h2>
+          <button type="button" className="ask-close" data-testid="ask-close" aria-label={t("admin.ask.close")}
+            title={t("admin.ask.close")} onClick={close}>×</button>
+        </header>}
+    <p className="ask-context">{isolate(t("admin.ask.context", { area: areas[area], node: mark }), node.name)}</p>
+    {field && <p className="ask-context">{isolate(t("admin.ask.field", { field: mark }), field)}</p>}
+    {modelState !== "ready" && <p role="status" className="ask-state" data-testid={modelState === "busy" ? "ask-busy" : "ask-down"}>
+      {t(modelState === "busy" ? "admin.ask.busy" : "admin.ask.down")}{" "}
+      <a href={reference} target="_blank" rel="noopener noreferrer">{t("admin.ask.reference")}</a></p>}
+    <ol className="ask-log" role="log" aria-live="polite" aria-label={t("admin.ask.log")}>
+      {snap.turns.length === 0 && <li className="ask-intro"><p>{t("admin.ask.intro")}</p><p>{t("admin.ask.sessionOnly")}</p></li>}
+      {snap.turns.map(turn => <li key={turn.id} className="ask-turn">
+        <p className="ask-q"><span className="ask-who">{t("admin.ask.you")}</span> <span dir="auto">{turn.words}</span></p>
+        {turn.reply && <div className="ask-a" data-testid="ask-reply" data-kind={turn.reply.kind}>
+          <span className="ask-who">{t("admin.ask.answer")}</span>
+          <Reply {...{ turn, t, reference, resolve, go, send, transport, session, actions, openJob, openArea, store, node }} />
+        </div>}
+      </li>)}
+    </ol>
+    {snap.pending && <p role="status" className="ask-pending" data-testid="ask-pending">{t("admin.ask.thinking")}</p>}
+    {snap.notice && <p role={snap.notice.kind === "secret" ? "alert" : "status"} className="ask-notice" data-testid="ask-limit"
+      data-notice={snap.notice.kind}>{noticeText(t, snap.notice)}</p>}
+    <form className="ask-form" onSubmit={event => { event.preventDefault(); if (!over) send(draft); }}>
+      <label htmlFor="ask-input">{t("admin.ask.input")}</label>
+      <textarea id="ask-input" ref={input} data-testid="ask-input" rows={3} dir="auto" value={draft}
+        aria-describedby="ask-bytes" aria-invalid={over || undefined} autoComplete="off" spellCheck
+        onChange={event => { setDraft(event.target.value); store.dismissNotice(); }}
+        onKeyDown={event => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            if (!over && !snap.pending) send(draft);
+          }
+        }} />
+      <div className="ask-form-row">
+        <span id="ask-bytes" className="ask-bytes" data-over={over || undefined}>
+          {t("admin.ask.bytes", { used, limit: limits.questionBytes })}</span>
+        <button className="primary" data-testid="ask-send" disabled={!draft.trim() || over || snap.pending}>{t("admin.ask.send")}</button>
+      </div>
+    </form>
+  </div>;
+}
+
+function Reply({ turn, t, reference, resolve, go, send, transport, session, actions, openJob, openArea, store, node }: {
+  turn: Turn; t: AskT; reference: string; resolve(target: AskTarget): (ResolvedTarget & { label?: string }) | null;
+  go(target: ResolvedTarget & { label?: string }): void; send(words: string): void; transport: AdminTransport;
+  session: Session; actions: AskPorts["actions"]; openJob(id: string): void; openArea(area: string, node: string): void;
+  store: AskSession; node: NodeInfo;
+}) {
+  const reply = turn.reply as AskReply | { kind: "failed" };
+  const refLink = <a href={reference} target="_blank" rel="noopener noreferrer">{t("admin.ask.reference")}</a>;
+  const said = "text" in reply && reply.text ? <p className="ask-text" dir="auto">{reply.text}</p> : null;
+  const notes = <>
+    {turn.withheld && <p className="ask-note">{t("admin.ask.withheld")}</p>}
+    {turn.cut && <p className="ask-note">{t("admin.ask.cut", { limit: limits.answerBytes })}</p>}
+  </>;
+  const place = (target: AskTarget, testId: string, label: (place: string) => string) => {
+    const resolved = resolve(target);
+    if (!resolved) {
+      return <p className="ask-note" data-testid="ask-unavailable">
+        {t("admin.ask.missing", { place: areas[target.area as Area] ?? en.admin, node: node.name })} {refLink}</p>;
+    }
+    return <button type="button" className="ask-link" data-testid={testId} data-area={resolved.area}
+      data-control={resolved.control} onClick={() => go(resolved)}>{label(resolved.place)}</button>;
+  };
+  const when = (iso?: string) => {
+    if (!iso) return undefined;
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? undefined
+      : new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" }).format(date);
+  };
+  switch (reply.kind) {
+    case "answer":
+      return <>{said}{notes}
+        {reply.evidence?.length ? <ul className="ask-evidence">{reply.evidence.map((target, index) => <li key={index}>
+          {place(target, "ask-evidence", where => {
+            const time = when(target.observedAt);
+            return time ? t("admin.ask.evidence", { place: where, time }) : t("admin.ask.evidenceUndated", { place: where });
+          })}</li>)}</ul> : null}</>;
+    case "destination":
+      return <>{said}{notes}{place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))}</>;
+    case "refusal":
+      return <>{said}{notes}{reply.target ? place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))
+        : <p className="ask-note">{refLink}</p>}</>;
+    case "question": {
+      const choices = (reply.nodes ?? []).map(id => transport.nodes.find(item => item.id === id)).filter(item => item !== undefined);
+      return <>{said ?? <p>{t("admin.ask.chooseNode")}</p>}{notes}
+        {choices.length > 0 && <div className="ask-choices" role="group" aria-label={t("admin.ask.chooseNode")}>
+          {choices.map(choice => <button type="button" key={choice.id} onClick={() => send(choice.name)}><bdi>{choice.name}</bdi></button>)}
+        </div>}</>;
+    }
+    case "proposal":
+      return <>{said}{notes}
+        <AskReview proposal={reply.proposal} state={turn.proposal ?? "discarded"} outcome={turn.outcome} words={turn.words}
+          {...{ transport, session, actions, t, openJob, openArea }}
+          onState={(next, outcome) => store.setProposal(turn.id, next, outcome)} /></>;
+    case "busy":
+      return <p data-testid="ask-busy">{t("admin.ask.busy")} {refLink}</p>;
+    case "down":
+      return <p data-testid="ask-down">{t("admin.ask.down")} {refLink}</p>;
+    case "throttled":
+      return <p data-testid="ask-limit">{t("admin.ask.throttled", { seconds: Math.max(1, Math.ceil(reply.retryAfterMs / 1000)) })}</p>;
+    case "tooLong":
+      return <p data-testid="ask-limit">{t("admin.ask.tooLong", { limit: reply.limit })}</p>;
+    case "failed":
+      return <p>{t("admin.ask.failed")} {refLink}</p>;
+  }
+}
