@@ -1,8 +1,11 @@
 // English source for the Audit page. Keys are ready to move into the translation table in one step.
 export const auditText = {
   title: "Audit",
-  who: "Who", what: "Action", node: "Node", from: "From (YYYY-MM-DD)", to: "To (YYYY-MM-DD)",
-  result: "Result", anyNode: "Any node", search: "Search", exportPeriod: "Export period",
+  who: "Who", what: "Action", node: "Node", from: "From (UTC)", to: "To (UTC)",
+  result: "Result", anyNode: "Any node", search: "Search", exportPeriod: "Export all events in period…",
+  exportResults: "Export these results", applied: "Applied filters", any: "Any",
+  stale: "These results are stale. The latest search failed.", cancelled: "Cancelled",
+  periodScope: (from: string, to: string) => `All actors, actions, nodes and outcomes from ${from} through ${to} (UTC).`,
   results: { any: "Any", ok: "Succeeded", failed: "Failed", refused: "Refused" },
   via: { page: "Page", key: "Admin API key", phone: "Phone approval" },
   columns: { when: "When", who: "Who", what: "Action", node: "Node", result: "Result", via: "From" },

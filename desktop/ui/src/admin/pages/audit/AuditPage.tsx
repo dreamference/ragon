@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { validRange } from "./auditSource";
 import { askAnchor } from "../../ask/anchors";
 import {
   compareText,
@@ -11,10 +12,11 @@ import {
   type SortState,
 } from "../../TableToolbar";
 import { auditText as t } from "./auditText";
-import { auditController, type AuditLine, type AuditQuery, type AuditSource } from "./auditController";
+import { auditController, searched, type AuditSnapshot, type AuditLine, type AuditQuery, type AuditSource } from "./auditController";
 
 export type AuditSortColumn = keyof typeof t.columns;
 export const AUDIT_PAGE_SIZE = 25;
+const resultText = (line: AuditLine) => line.result === "cancelled" ? t.cancelled : t.results[line.result];
 
 export function AuditResultsTable({
   lines,
@@ -45,7 +47,7 @@ export function AuditResultsTable({
       || line.who.toLowerCase().includes(needle)
       || line.what.toLowerCase().includes(needle)
       || nodeName(line.node).toLowerCase().includes(needle)
-      || t.results[line.result].toLowerCase().includes(needle)
+      || resultText(line).toLowerCase().includes(needle)
       || t.via[line.via].toLowerCase().includes(needle),
     );
 
@@ -54,7 +56,7 @@ export function AuditResultsTable({
     who: (a, b, dir) => compareText(a.who, b.who, dir),
     what: (a, b, dir) => compareText(a.what, b.what, dir),
     node: (a, b, dir) => compareText(nodeName(a.node), nodeName(b.node), dir),
-    result: (a, b, dir) => compareText(t.results[a.result], t.results[b.result], dir),
+    result: (a, b, dir) => compareText(resultText(a), resultText(b), dir),
     via: (a, b, dir) => compareText(t.via[a.via], t.via[b.via], dir),
   };
 
@@ -92,7 +94,7 @@ export function AuditResultsTable({
       <tbody>
         {pageRows.map((l, i) => <tr key={`${l.when}:${l.who}:${l.what}:${startIndex + i}`}>
           <td>{l.when}</td><td>{l.who}</td><td>{l.what}</td>
-          <td>{nodeName(l.node)}</td><td>{t.results[l.result]}</td><td>{t.via[l.via]}</td>
+          <td>{nodeName(l.node)}</td><td>{resultText(l)}</td><td>{t.via[l.via]}</td>
         </tr>)}
       </tbody>
     </table>}
@@ -104,12 +106,24 @@ export function AuditPage({ source, save, initial }: {
   source: AuditSource; save(name: string, text: string): void; initial?: Partial<AuditQuery> & { lines?: AuditLine[] };
 }) {
   const [query, setQuery] = useState<AuditQuery>({ from: "", to: "", result: "any", ...initial });
-  const [lines, setLines] = useState<AuditLine[] | undefined>(initial?.lines);
+  const [result, setResult] = useState<AuditSnapshot | undefined>(initial?.lines && { lines: initial.lines, query });
+  const latest = useRef(0);
+  const lines = result?.lines;
   const [note, setNote] = useState("");
   const set = (patch: Partial<AuditQuery>) => setQuery(previous => ({ ...previous, ...patch }));
   const nodeName = (id: string) => source.nodes.find(node => node.id === id)?.name ?? id;
   const run = auditController(source, save);
-  async function search() { const r = await run.search(query); if (r.lines) setLines(r.lines); setNote(r.note); }
+  async function search() {
+    const id = ++latest.current;
+    const r = await run.search(query);
+    if (id !== latest.current) return;
+    setResult(previous => searched(previous, query, r.lines));
+    setNote(r.note);
+  }
+  function exportResults() {
+    if (!result) return;
+    setNote(run.exportResults(result));
+  }
   async function exportPeriod() { setNote((await run.exportPeriod(query)).note); }
   return <section className="admin-audit">
     <form onSubmit={event => { event.preventDefault(); void search(); }}>
@@ -117,15 +131,22 @@ export function AuditPage({ source, save, initial }: {
       <label>{t.what}<input {...askAnchor("audit", "audit.search.action")} value={query.action ?? ""} autoComplete="off" onChange={e => set({ action: e.target.value || undefined })} /></label>
       <label>{t.node}<select {...askAnchor("audit", "audit.search.node")} aria-label={t.node} value={query.node ?? ""} onChange={e => set({ node: e.target.value || undefined })}>
         <option value="">{t.anyNode}</option>{source.nodes.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</select></label>
-      <label>{t.from}<input {...askAnchor("audit", "audit.search.from")} required value={query.from} onChange={e => set({ from: e.target.value })} /></label>
-      <label>{t.to}<input {...askAnchor("audit", "audit.search.to")} required value={query.to} onChange={e => set({ to: e.target.value })} /></label>
+      <label>{t.from}<input {...askAnchor("audit", "audit.search.from")} type="date" required value={query.from} onChange={e => set({ from: e.target.value })} /></label>
+      <label>{t.to}<input {...askAnchor("audit", "audit.search.to")} type="date" required value={query.to} onChange={e => set({ to: e.target.value })} /></label>
       <label>{t.result}<select {...askAnchor("audit", "audit.search.result")} aria-label={t.result} value={query.result} onChange={e => set({ result: e.target.value as AuditQuery["result"] })}>
         {(Object.keys(t.results) as (keyof typeof t.results)[]).map(r => <option key={r} value={r}>{t.results[r]}</option>)}</select></label>
-      <button>{t.search}</button>
-      <button type="button" onClick={() => void exportPeriod()}>{t.exportPeriod}</button>
+      <button data-admin-control="audit.search">{t.search}</button>
+      {validRange(query.from, query.to) && <p>{t.periodScope(query.from, query.to)}</p>}
+      <button data-admin-control="audit.export-period" disabled={!validRange(query.from, query.to)} type="button" onClick={() => void exportPeriod()}>{t.exportPeriod}</button>
     </form>
     <p {...askAnchor("audit", "fact.audit.retention")}>{t.retention}</p>
     {note && <p role="status">{note}</p>}
+    {result && <section>
+      <h2>{t.applied}</h2>
+      <p>{t.from} {result.query.from} · {t.to} {result.query.to} · {t.who} {result.query.who || t.any} · {t.what} {result.query.action || t.any} · {t.node} {result.query.node ? nodeName(result.query.node) : t.anyNode} · {t.result} {t.results[result.query.result]}</p>
+      {result.stale && <p role="status">{t.stale}</p>}
+      <button data-admin-control="audit.export-results" type="button" onClick={exportResults}>{t.exportResults}</button>
+    </section>}
     {lines && <AuditResultsTable lines={lines} nodeName={nodeName} />}
   </section>;
 }
