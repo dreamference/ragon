@@ -320,7 +320,8 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
 
     expect(adminSlice).toContain(">Administration</h2>");
     expect(adminSlice).toContain("Administrator boundary");
-    expect(adminSlice).toContain('data-admin-control="account-open-admin"');
+    expect(adminSlice).toContain('data-admin-control="account-open-admin">Ragon home</a>');
+    expect(adminSlice).toContain("choose Admin, then Accounts");
     expect(adminSlice).toContain('id="users"');
   });
 });
