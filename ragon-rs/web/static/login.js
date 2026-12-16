@@ -2,6 +2,14 @@
 // JWT kept in local storage until logout, the device code and Forgejo's authorization step.
 (function () {
   "use strict";
+  var I18N = {};
+  try { I18N = JSON.parse(document.getElementById("ragon-i18n").textContent || "{}"); } catch (e) { I18N = {}; }
+  // The text for a key in the page's language (the server's data block), else the English given.
+  var t = function (key, english, values) {
+    var out = I18N[key] || english;
+    Object.keys(values || {}).forEach(function (name) { out = out.split("{" + name + "}").join(values[name]); });
+    return out;
+  };
   var KEY = "ragon.session";
   var path = location.pathname;
   var query = new URLSearchParams(location.search);
@@ -44,7 +52,7 @@
   }
   function signIn(create) {
     post("/api/auth/login", { username: $("username").value, password: $("password").value, create: !!create }).then(function (r) {
-      if (!r.ok) { say(r.body.error_description || "That did not work.", true); return; }
+      if (!r.ok) { say(r.body.error_description || t("access.js.failed", "That did not work."), true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
   }
@@ -55,14 +63,14 @@
     var s = saved();
     localStorage.removeItem(KEY);
     if (s) post("/api/auth/session", null, s.access_token, "DELETE");
-    say("Signed out.", false);
+    say(t("access.js.signedOut", "Signed out."), false);
     show("signin");
   });
   $("do-approve").addEventListener("click", function () {
     var s = saved();
     if (!s) { show("signin"); return; }
     post("/api/auth/device", { user_code: $("user-code").value.replace(/[\s-]/g, "").toUpperCase() }, s.access_token).then(function (r) {
-      say(r.ok ? "Approved. You can go back to the other device." : (r.body.error_description || "That code was not accepted."), !r.ok);
+      say(r.ok ? t("access.js.approved", "Approved. You can go back to the other device.") : (r.body.error_description || t("access.js.codeRejected", "That code was not accepted.")), !r.ok);
     });
   });
   $("do-allow").addEventListener("click", function () {
@@ -72,7 +80,7 @@
     query.forEach(function (value, name) { body[name] = value; });
     post("/api/auth/authorize", body, s.access_token).then(function (r) {
       if (r.ok && r.body.redirect_to) { location.href = r.body.redirect_to; return; }
-      say(r.body.error_description || "That was not allowed.", true);
+      say(r.body.error_description || t("access.js.notAllowed", "That was not allowed."), true);
     });
   });
   if (query.get("user_code")) $("user-code").value = query.get("user_code");

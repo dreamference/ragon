@@ -62,8 +62,11 @@ fn secured_html(body: &'static str, content_type: &'static str) -> Response {
 }
 
 /// `GET /account`.
-pub async fn page() -> Response {
-    secured_html(assets::ACCOUNT_HTML, "text/html; charset=utf-8")
+pub async fn page(headers: axum::http::HeaderMap) -> Response {
+    let body = crate::access_i18n::localize(assets::ACCOUNT_HTML, &headers);
+    let mut response = (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response();
+    crate::access_i18n::vary(&mut response);
+    response
 }
 
 /// `GET /account.js`.

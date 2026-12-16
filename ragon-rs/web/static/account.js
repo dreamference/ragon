@@ -1,6 +1,14 @@
 // The Account page (AUTH §12, §14.4). Every value from the service is put in with textContent.
 (function () {
   "use strict";
+  var I18N = {};
+  try { I18N = JSON.parse(document.getElementById("ragon-i18n").textContent || "{}"); } catch (e) { I18N = {}; }
+  // The text for a key in the page's language (the server's data block), else the English given.
+  var t = function (key, english, values) {
+    var out = I18N[key] || english;
+    Object.keys(values || {}).forEach(function (name) { out = out.split("{" + name + "}").join(values[name]); });
+    return out;
+  };
   var TOKEN = "ragon.account.token";
   var REFRESH = "ragon.account.refresh";
   var $ = function (id) { return document.getElementById(id); };
@@ -25,7 +33,7 @@
         try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
         if (!r.ok) {
           var msg = data && data.error && (data.error.message || data.error);
-          var err = new Error(typeof msg === "string" ? msg : "Request failed (" + r.status + ").");
+          var err = new Error(typeof msg === "string" ? msg : t("access.js.requestFailed", "Request failed ({status}).", { status: r.status }));
           err.status = r.status;
           throw err;
         }
@@ -68,7 +76,7 @@
   }
 
   function showIdentity() {
-    var rows = [["Username", me.username], ["Email", me.email], ["Role", me.role], ["Node", me.primary_name]];
+    var rows = [[t("access.js.username", "Username"), me.username], [t("access.js.email", "Email"), me.email], [t("access.js.role", "Role"), me.role], [t("access.js.node", "Node"), me.primary_name]];
     fill("identity-rows", rows.map(function (pair) {
       var tr = document.createElement("tr");
       var th = document.createElement("th");
@@ -83,10 +91,10 @@
     fill("sessions", list(data, "sessions").map(function (s) {
       var tr = document.createElement("tr");
       cell(tr, s.machine || "");
-      cell(tr, (s.client_id || "") + (s.current ? " (this browser)" : ""));
+      cell(tr, s.current ? t("access.js.thisBrowser", "{client} (this browser)", { client: s.client_id || "" }) : (s.client_id || ""));
       cell(tr, when(s.last_use));
       var td = document.createElement("td");
-      td.appendChild(button("Revoke", function () {
+      td.appendChild(button(t("access.js.revoke", "Revoke"), function () {
         return api("DELETE", "/ragon/v1/users/me/sessions/" + encodeURIComponent(s.id));
       }, "danger-button"));
       tr.appendChild(td);
@@ -101,7 +109,7 @@
       cell(tr, when(k.created));
       cell(tr, when(k.last_use));
       var td = document.createElement("td");
-      td.appendChild(button("Revoke", function () {
+      td.appendChild(button(t("access.js.revoke", "Revoke"), function () {
         return api("DELETE", "/ragon/v1/users/me/keys/" + encodeURIComponent(k.name));
       }, "danger-button"));
       tr.appendChild(td);
@@ -115,7 +123,7 @@
       cell(tr, b.kind || "");
       cell(tr, b.label || b.chat || b.id || "");
       var td = document.createElement("td");
-      td.appendChild(button("Remove", function () {
+      td.appendChild(button(t("access.js.remove", "Remove"), function () {
         return api("DELETE", "/ragon/v1/bindings/" + encodeURIComponent(b.id));
       }, "danger-button"));
       tr.appendChild(td);
@@ -137,21 +145,21 @@
   function showUsers(data) {
     fill("users", list(data, "users").map(function (u) {
       var tr = document.createElement("tr");
-      cell(tr, u.username + (u.service ? " (service)" : ""));
+      cell(tr, u.service ? t("access.js.service", "{user} (service)", { user: u.username }) : u.username);
       cell(tr, u.role);
       var td = document.createElement("td");
       var base = "/ragon/v1/users/" + encodeURIComponent(u.username);
-      td.appendChild(button("Reset", function () {
+      td.appendChild(button(t("access.js.reset", "Reset"), function () {
         return api("POST", base + "/reset").then(function (r) {
           var pw = r && (r.password || r.one_time_password);
-          $("reset-result").textContent = pw ? "One-time password for " + u.username + ": " + pw : "Password reset for " + u.username + ".";
+          $("reset-result").textContent = pw ? t("access.js.oneTimePassword", "One-time password for {user}: {password}", { user: u.username, password: pw }) : t("access.js.passwordReset", "Password reset for {user}.", { user: u.username });
         });
       }));
-      td.appendChild(button(u.role === "admin" ? "Demote" : "Promote", function () {
+      td.appendChild(button(u.role === "admin" ? t("access.js.demote", "Demote") : t("access.js.promote", "Promote"), function () {
         return api("POST", base + (u.role === "admin" ? "/demote" : "/promote"));
       }));
-      td.appendChild(button("Remove", function () {
-        if (!window.confirm("Remove " + u.username + "?")) return null;
+      td.appendChild(button(t("access.js.remove", "Remove"), function () {
+        if (!window.confirm(t("access.js.confirmRemove", "Remove {user}?", { user: u.username }))) return null;
         return api("DELETE", base);
       }, "danger-button"));
       tr.appendChild(td);
@@ -187,7 +195,7 @@
         localStorage.removeItem(TOKEN);
         $("signed-in").hidden = true;
         $("signin").hidden = false;
-        say("Sign in with your Ragon account.");
+        say(t("access.js.signInPrompt", "Sign in with your Ragon account."));
       } else {
         say(e.message, true);
       }
@@ -224,7 +232,7 @@
     }).then(function (r) {
       $("password").value = "";
       if (!r.ok || !r.data.access_token) {
-        say(r.data.error_description || "Sign in failed.", true);
+        say(r.data.error_description || t("access.js.signInFailed", "Sign in failed."), true);
         return null;
       }
       localStorage.setItem(TOKEN, r.data.access_token);
@@ -265,7 +273,7 @@
   $("pair-phone").addEventListener("click", function () {
     api("POST", "/ragon/v1/bindings", {}).then(function (r) {
       var code = r && (r.code || r.pairing_code);
-      $("pairing-code").textContent = code ? "Send this code to the bot from your phone: " + code : "Pairing started.";
+      $("pairing-code").textContent = code ? t("access.js.pairingCode", "Send this code to the bot from your phone: {code}", { code: code }) : t("access.js.pairingStarted", "Pairing started.");
       return refresh();
     }).catch(function (e) { say(e.message, true); });
   });
@@ -275,14 +283,14 @@
     api("POST", "/ragon/v1/users/me/password", { current: $("pw-current").value, "new": $("pw-new").value }).then(function () {
       $("pw-current").value = "";
       $("pw-new").value = "";
-      say("Password changed.");
+      say(t("access.js.passwordChanged", "Password changed."));
     }, function (e) { say(e.message, true); });
   });
 
   $("delete-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
     if (!me || $("delete-confirm").value !== me.username) {
-      say("Type your username to confirm.", true);
+      say(t("access.js.typeUsername", "Type your username to confirm."), true);
       return;
     }
     api("DELETE", "/ragon/v1/users/me").then(function () {

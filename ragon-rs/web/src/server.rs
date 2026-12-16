@@ -36,6 +36,7 @@ use futures::StreamExt;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
+use crate::access_i18n;
 use crate::app_server::AppServer;
 use crate::app_server::Launch;
 use crate::assets;
@@ -638,7 +639,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     ) || (path == "/bridge.js" && server.front_host_ok(headers));
     if !public && !server.authenticated(path, headers) {
         let response = if path == "/" || path == "/index.html" {
-            html(StatusCode::UNAUTHORIZED, &assets::locked_html(server.front_host_ok(headers)))
+            html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), headers))
         } else {
             page_refusal(
                 StatusCode::UNAUTHORIZED, headers, path,
@@ -726,16 +727,20 @@ fn secured(mut response: Response) -> Response {
 
 /// Keep plain-text responses for API clients. A browser navigation uses the public page frame.
 fn page_refusal(status: StatusCode, headers: &HeaderMap, path: &str, message: &str) -> Response {
+    let language = access_i18n::locale(headers);
     let title = match path {
-        "/pair" => "Pair device",
-        "/devices" | "/devices/pair" | "/devices/phone" | "/devices/revoke" | "/devices/scope" => "Devices",
+        "/pair" => access_i18n::text("access.pair.pageTitle", language),
+        "/devices" | "/devices/pair" | "/devices/phone" | "/devices/revoke" | "/devices/scope" => access_i18n::text("access.devices.title", language),
         _ => return text(status, message),
     };
     let wants_html = header_str(headers, header::ACCEPT).is_some_and(|accept| {
         accept.split(',').any(|item| item.split(';').next().is_some_and(|mime| mime.trim() == "text/html"))
     });
-    let mut response = if wants_html { html(status, &assets::refusal_page(title, message)) } else { text(status, message) };
+    let mut response = if wants_html { html(status, &assets::refusal_page_in(&title, message, language)) } else { text(status, message) };
     response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
+    if wants_html {
+        access_i18n::vary(&mut response);
+    }
     response
 }
 
@@ -747,12 +752,19 @@ fn html(status: StatusCode, body: &str) -> Response {
     (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body.to_string()).into_response()
 }
 
+/// A page in the reader's language: the answer depends on `Accept-Language` and the language cookie.
+fn html_localized(status: StatusCode, body: &str) -> Response {
+    let mut response = html(status, body);
+    access_i18n::vary(&mut response);
+    response
+}
+
 fn json_response(status: StatusCode, value: serde_json::Value) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], value.to_string()).into_response()
 }
 
-async fn index() -> Response {
-    html(StatusCode::OK, &assets::index_html())
+async fn index(headers: HeaderMap) -> Response {
+    html_localized(StatusCode::OK, &assets::index_page(&headers))
 }
 
 async fn asset(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
@@ -1560,10 +1572,10 @@ pub fn thread_airgapped_on(thread: Option<&str>, cwd: Option<&std::path::Path>) 
 }
 
 /// `ragon web open`'s link: trades the one-time code for a session cookie.
-async fn login(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
+async fn login(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
     let code = query.get("code").map(String::as_str).unwrap_or_default();
     if !auth::take_login_code(&server.config.state_dir, code) {
-        return html(StatusCode::UNAUTHORIZED, assets::LOGIN_FAILED_HTML);
+        return html_localized(StatusCode::UNAUTHORIZED, &access_i18n::localize(assets::LOGIN_FAILED_HTML, &headers));
     }
     let bridge = query.get("bridge").map(String::as_str) == Some("1");
     let token = server.new_session_with(bridge);
@@ -1576,8 +1588,8 @@ fn same_owner_token(server: &Server, token: &str) -> bool {
 
 /// The sign-in page: one page for the sign-in, the device code and Forgejo's authorization step
 /// (the page reads its own path and query, `signin.js`).
-async fn signin_page() -> Response {
-    html(StatusCode::OK, assets::LOGIN_HTML)
+async fn signin_page(headers: HeaderMap) -> Response {
+    html_localized(StatusCode::OK, &access_i18n::localize(assets::LOGIN_HTML, &headers))
 }
 
 async fn signin_js() -> Response {
@@ -1691,9 +1703,9 @@ fn redirect_with_cookie(cookie: String) -> Response {
 
 /// The pairing form, prefilled when the link carries a code (the Devices page's QR code does). A
 /// GET never pairs anything: the person still presses Pair, so a link preview cannot spend a code.
-async fn pair_page(Query(query): Query<HashMap<String, String>>) -> Response {
+async fn pair_page(headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
     let code = query.get("code").map(String::as_str).filter(|code| devices::is_pairing_code(code));
-    html(StatusCode::OK, &assets::pair_html_with(None, code))
+    html_localized(StatusCode::OK, &assets::pair_page(None, code, &headers))
 }
 
 fn now_secs() -> u64 {
@@ -1703,14 +1715,15 @@ fn now_secs() -> u64 {
 /// The Devices page: this machine's session sees the paired devices and can pair or revoke one;
 /// a paired device is told to do that on the Ragon machine.
 async fn devices_page(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let phone = if server.config.phone_admin.is_some() { devices::Phone::Offer } else { devices::Phone::Hidden };
     html(
         StatusCode::OK,
-        &devices::owner_page_with_phone(&auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
+        &devices::owner_page_with_phone_in(language, &auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
     )
 }
 
@@ -1721,12 +1734,13 @@ const PHONE_BUNDLE_SECONDS: u64 = 60;
 /// it as a QR code (REMOTE_ACCESS §4.2). The bundle file is private to this user, read once and
 /// removed; the key never reaches a log or a URL, and the page answers directly, not by redirect.
 async fn devices_phone(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let Some(admin) = server.config.phone_admin.clone() else {
-        return html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), &server.config.lan_names, None, None, now_secs()));
+        return html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), &server.config.lan_names, None, None, now_secs()));
     };
     let file = state.join(format!("phone-bundle-{}-{}.json", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     let _ = std::fs::create_dir_all(state);
@@ -1736,9 +1750,9 @@ async fn devices_phone(State(server): State<Arc<Server>>, headers: HeaderMap) ->
         Ok(bundle) => (StatusCode::OK, devices::Phone::Bundle(bundle)),
         Err(reason) => (StatusCode::BAD_GATEWAY, devices::Phone::Failed(reason)),
     };
-    html(
+    html_localized(
         status,
-        &devices::owner_page_with_phone(&auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
+        &devices::owner_page_with_phone_in(language, &auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
     )
 }
 
@@ -1767,30 +1781,32 @@ async fn mint_phone_bundle(admin: &Path, file: &Path) -> Result<devices::PhoneBu
 /// A new pairing code, shown with its QR codes. Answered with the page itself (not a redirect),
 /// so the code is never in a URL on this machine.
 async fn devices_pair(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let lan_names = &server.config.lan_names;
     if lan_names.is_empty() {
-        return html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), lan_names, None, None, now_secs()));
+        return html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), lan_names, None, None, now_secs()));
     }
     match auth::issue_pairing_code(state) {
         Ok(code) => {
             let pairing = devices::Pairing { code: &code, port: server.config.port, lan_names };
-            html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), lan_names, Some(&pairing), None, now_secs()))
+            html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), lan_names, Some(&pairing), None, now_secs()))
         }
         Err(err) => {
             let notice = format!("Could not write a pairing code: {err}");
-            html(StatusCode::INTERNAL_SERVER_ERROR, &devices::owner_page(&auth::load_devices(state), lan_names, None, Some(&notice), now_secs()))
+            html_localized(StatusCode::INTERNAL_SERVER_ERROR, &devices::owner_page_in(language, &auth::load_devices(state), lan_names, None, Some(&notice), now_secs()))
         }
     }
 }
 
 /// Revokes one device by its id; its next request is refused.
 async fn devices_revoke(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let id = form.get("device").map(String::as_str).unwrap_or_default();
@@ -1806,13 +1822,14 @@ async fn devices_revoke(State(server): State<Arc<Server>>, headers: HeaderMap, F
     if notice.is_none() {
         return (StatusCode::SEE_OTHER, [(header::LOCATION, "/devices")]).into_response();
     }
-    html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
+    html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
 }
 
 /// Narrows a device to watching other devices' threads, or gives it control again (SYNC §5.1).
 async fn devices_scope(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let id = form.get("device").map(String::as_str).unwrap_or_default();
@@ -1827,11 +1844,11 @@ async fn devices_scope(State(server): State<Arc<Server>>, headers: HeaderMap, Fo
     if notice.is_none() {
         return (StatusCode::SEE_OTHER, [(header::LOCATION, "/devices")]).into_response();
     }
-    html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
+    html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
 }
 
 /// The pairing form: a code from `ragon web pair` and a name for this device.
-async fn pair(State(server): State<Arc<Server>>, Form(form): Form<HashMap<String, String>>) -> Response {
+async fn pair(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
     let code = form.get("code").map(|code| code.trim().to_string()).unwrap_or_default();
     let name = form.get("name").map(String::as_str).unwrap_or_default();
     let state = &server.config.state_dir;
@@ -1854,7 +1871,8 @@ async fn pair(State(server): State<Arc<Server>>, Form(form): Form<HashMap<String
     // Ten wrong codes withdraw every pending one: guessing eight digits takes far more.
     server.pairing_failed();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    html(StatusCode::UNAUTHORIZED, &assets::pair_html(Some("That code is wrong or has expired. Run `ragon web pair` for a new one.")))
+    let wrong = access_i18n::text("access.pair.wrongCode", access_i18n::locale(&headers));
+    html_localized(StatusCode::UNAUTHORIZED, &assets::pair_page(Some(&wrong), None, &headers))
 }
 
 /// A file name a browser sent, made safe to write: its last component, printable, not hidden.
