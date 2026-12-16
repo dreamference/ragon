@@ -3,7 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
-import type { AccountState, FormMode, SignInAnswer } from "./account";
+import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
 import type { Transport } from "./rpc";
 import type { TerminalSession } from "./terminal";
@@ -732,6 +732,9 @@ export const account = {
   state: () => send<AccountState>({ type: "account/state" }),
   signIn: (mode: FormMode, username: string, password: string) => send<SignInAnswer>({ type: "account/signIn", mode, username, password }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
+  /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
+  companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),
+  companyCancel: () => send<{ ok: boolean }>({ type: "account/companyCancel" }),
 };
 
 export const memoryFiles = {

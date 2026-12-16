@@ -39,6 +39,9 @@ export type FromView =
   | { type: "account/state" }
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
   | { type: "account/signOut" }
+  /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
+  | { type: "account/companyStart" }
+  | { type: "account/companyCancel" }
   | { type: "work/target" }
   | { type: "work/airgapped"; thread: string | null }
   /** `/airgapped default <level>` from the composer: the level new threads start at. */
