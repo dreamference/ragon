@@ -1109,6 +1109,8 @@
   "admin.shell.en.languageAutomatic": "Otomatiki: lugha ya kivinjari ({name})",
   "admin.shell.en.languageHelp": "Kurasa za usimamizi, namba na tarehe hutumia lugha hii kwenye kifaa hiki. Otomatiki inafuatia lugha za kivinjari; kama si hivyo, huchaguliwa Kiingereza.",
   "admin.dashboard.dashboardText.fleetCards": "Kadi za nodi",
+  "admin.shell.en.connecting": "Inaunganisha na Usimamizi…",
+  "admin.shell.en.connectFailed": "Usimamizi haukuweza kuungana na nodi kuu.",
   "admin.ask.title": "Uliza Ragon",
   "admin.ask.shortcut": "Njia ya mkato: {keys}",
   "admin.ask.close": "Funga Uliza Ragon",

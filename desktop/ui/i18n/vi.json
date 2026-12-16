@@ -1109,6 +1109,8 @@
   "admin.shell.en.languageAutomatic": "Tự động: ngôn ngữ trình duyệt ({name})",
   "admin.shell.en.languageHelp": "Trang quản trị, số và ngày trên thiết bị này dùng ngôn ngữ này. Tự động sẽ theo ngôn ngữ của trình duyệt, nếu không thì tiếng Anh.",
   "admin.dashboard.dashboardText.fleetCards": "Thẻ đội nút",
+  "admin.shell.en.connecting": "Đang kết nối với Quản trị…",
+  "admin.shell.en.connectFailed": "Quản trị không thể kết nối với nút chính.",
   "admin.ask.title": "Hỏi Ragon",
   "admin.ask.shortcut": "Phím tắt: {keys}",
   "admin.ask.close": "Đóng Hỏi Ragon",
