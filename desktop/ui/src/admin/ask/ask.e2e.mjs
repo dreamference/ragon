@@ -164,10 +164,12 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     const primaryId = await card.getAttribute("data-node");
     await card.getByText("Create a one-time invite with role user on Primary.").waitFor();
     assert.equal(await card.getByText("I prepared a user invite.").count(), 0);
+    // Spec row 58: words in the chat never confirm, and the pending review stays with its confirm button.
     const yes = await ask(page, "Yes, do it.");
     assert.equal(await yes.getAttribute("data-kind"), "answer");
-    await invite.getByTestId("ask-review-discarded").waitFor();
-    assert.equal(await invite.getAttribute("data-kind"), "dismiss");
+    await invite.getByTestId("ask-review-open").waitFor();
+    assert.equal(await invite.getAttribute("data-kind"), "propose");
+    assert.equal(await invite.getByTestId("ask-review-discarded").count(), 0);
     assert.deepEqual(await audit(page), [], "words in the chat never confirm");
 
     // Six questions a minute: the seventh waits, the box says so, and a minute later it goes through.
@@ -176,6 +178,11 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     await panel.getByText(/Too many questions this minute\. Try again in \d+ s\./).waitFor();
     assert.equal(await id(page, "ask-reply").count(), 6);
     await page.clock.fastForward(61_000);
+    // Spec row 59: asking to drop the pending review dismisses it, and still nothing runs.
+    await ask(page, "Cancel that invite.");
+    await invite.getByTestId("ask-review-discarded").waitFor();
+    assert.equal(await invite.getAttribute("data-kind"), "dismiss");
+    assert.deepEqual(await audit(page), []);
     const again = await ask(page, "Invite a regular user for a day");
     await again.getByTestId("ask-review-open").click();
     const dialog = page.getByRole("dialog");
@@ -349,7 +356,7 @@ test("fail closed: fabricated controls, per-node anchors, reference search, revi
     await raced.getByText("This change was already submitted. Check Jobs for its result.").waitFor();
     assert.equal(await raced.getByTestId("ask-review-discarded").count(), 0);
 
-    // A newer question supersedes an open review: its cancel is awaited, and one the node does not
+    // A newer proposal supersedes an open review: its cancel is awaited, and one the node does not
     // confirm stays visible instead of passing for cancelled.
     await page.evaluate(() => sessionStorage.setItem("sample-ask-cancel", "unknown"));
     const left = await ask(page, "Turn the forge on");
@@ -358,7 +365,7 @@ test("fail closed: fabricated controls, per-node anchors, reference search, revi
     await page.evaluate(() => {
       // The review dialog is modal, so the next question is typed in through the form itself.
       const input = document.querySelector('[data-testid="ask-input"]');
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, "What is on the dashboard?");
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, "Turn the forge on");
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.form.requestSubmit();
     });

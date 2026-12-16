@@ -153,6 +153,32 @@ describe("Ask session limits (18.2)", () => {
     expect(session.snapshot().turns[0].reply).toBeDefined();
   });
 
+  it("keeps a pending review through later questions (spec row 58); only a newer proposal or a dismiss ends it (row 59)", async () => {
+    const proposal: AskReply = { kind: "proposal", text: "Prepared.", proposal: { action: "forge.on", node: "primary", inputs: {} } };
+    const replies: Record<string, AskReply> = {
+      "Turn on the forge.": proposal,
+      "Yes, do it.": { kind: "answer", text: "Use the confirm button on the review." },
+      "Cancel that invite.": { kind: "answer", text: "I dropped the pending review.", dismiss: true },
+    };
+    const { port: answer } = port(question => replies[question] ?? proposal);
+    const session = new AskSession(answer);
+    session.send("Turn on the forge.", { ...context, area: "forge" }); await session.idle();
+    const first = session.snapshot().turns[0];
+    session.send("Yes, do it.", { ...context, area: "forge" }); await session.idle();
+    expect(session.snapshot().turns[0].proposal).toBe("open");
+    expect(session.openProposal(first.id)).toBeDefined();
+    session.send("Cancel that invite.", { ...context, area: "forge" }); await session.idle();
+    expect(session.snapshot().turns[0].proposal).toBe("discarded");
+    expect(session.openProposal(first.id)).toBeUndefined();
+
+    session.send("Turn on the forge.", { ...context, area: "forge" }); await session.idle();
+    const third = session.snapshot().turns[3];
+    expect(third.proposal).toBe("open");
+    session.send("Turn on the forge again.", { ...context, area: "forge" }); await session.idle();
+    expect(session.snapshot().turns[3].proposal).toBe("discarded");
+    expect(session.snapshot().turns[4].proposal).toBe("open");
+  });
+
   it("aborts the request in flight when the session ends and drops its late answer", async () => {
     let signal: AbortSignal | undefined;
     const session = new AskSession({ ask: (_q, _c, s) => { signal = s; return new Promise(() => {}); } });
@@ -416,6 +442,10 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
       .toEqual({ kind: "answer", text: "", withheld: true });
     expect(ok({ summary: "Which node do you mean?", clarify: "Which node do you mean?" }))
       .toEqual({ kind: "question", text: "Which node do you mean?" });
+    // The administrator asked to drop the pending review (spec row 59): the box discards it.
+    expect(ok({ summary: "I dropped the pending review.", dismiss: true }))
+      .toEqual({ kind: "answer", text: "I dropped the pending review.", dismiss: true });
+    expect(ok({ summary: "Done.", dismiss: "yes" })).not.toHaveProperty("dismiss");
     // The route's destination names its node and page; a control on several pages goes where the route says.
     expect(ok({ summary: "Here.", referenceIds: ["backup.now"], destination: { node: "second", page: "dashboard", control: "backup.now" } }))
       .toEqual({ kind: "destination", text: "Here.", target: { area: "dashboard", node: "second", control: "backup.now" } });

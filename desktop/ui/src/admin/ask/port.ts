@@ -29,7 +29,8 @@ export interface AskContext {
 }
 
 export type AskReply =
-  | { kind: "answer"; text: string; evidence?: AskTarget[]; withheld?: boolean }
+  /** `dismiss`: the administrator asked to drop the pending review (spec row 59); nothing else ends it but a new proposal. */
+  | { kind: "answer"; text: string; evidence?: AskTarget[]; withheld?: boolean; dismiss?: boolean }
   | { kind: "destination"; text?: string; target: AskTarget }
   | { kind: "proposal"; text?: string; proposal: AskProposal }
   | { kind: "question"; text: string; nodes?: string[] }

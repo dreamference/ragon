@@ -170,8 +170,6 @@ export class AskSession {
       return "throttled";
     }
     this.sent.push(now);
-    // A new question supersedes any review still open: only the latest proposal can be confirmed.
-    for (const turn of this.turns) if (turn.proposal === "open") turn.proposal = "discarded";
     const turn: Turn = { id: this.nextId++, words, area: context.area, node: context.node };
     const history = this.history();
     this.turns.push(turn);
@@ -213,6 +211,14 @@ export class AskSession {
       turn.cut = screened.cut;
     } else {
       turn.reply = reply;
+    }
+    // A pending review stays through later questions ("Yes, do it." points back at its confirm button, row 58).
+    // Only a newer proposal supersedes it (one review confirmable at a time), or the administrator's request to
+    // drop it, which the answering route marks `dismiss` (row 59).
+    const supersedes = turn.reply.kind === "proposal" && !turn.withheld;
+    const dismisses = turn.reply.kind === "answer" && turn.reply.dismiss === true;
+    if (supersedes || dismisses) {
+      for (const other of this.turns) if (other !== turn && other.proposal === "open") other.proposal = "discarded";
     }
     if (turn.reply.kind === "proposal") turn.proposal = turn.withheld ? "discarded" : "open";
   }
