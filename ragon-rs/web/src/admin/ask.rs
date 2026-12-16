@@ -46,9 +46,11 @@ pub const PER_MINUTE: usize = 6;
 /// A session's conversation ends after this long without a question.
 pub const IDLE: Duration = Duration::from_secs(30 * 60);
 /// How long the model may take for one answer.
-pub const MODEL_TIMEOUT: Duration = Duration::from_secs(90);
+pub const MODEL_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the model list may take: the whole answer stays under the desktop forwarder's 30 s.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-const MODEL_ANSWER_TOKENS: u64 = 1024;
+const MODEL_ANSWER_TOKENS: u64 = 768;
 const MODEL_REPLY_BYTES: u64 = 1 << 20;
 const BUSY_RETRY_S: u64 = 10;
 const SEARCH_HITS: usize = 10;
@@ -197,9 +199,20 @@ pub fn secret_shaped(text: &str) -> bool {
     static HANDED: OnceLock<regex::Regex> = OnceLock::new();
     let redactor = REDACTOR.get_or_init(|| ragon_log::Redactor::new(ragon_log::SECRETS_TXT, ragon_log::Env::default()));
     let handed = HANDED.get_or_init(|| {
-        regex::Regex::new(r"(?i)\b(password|passphrase|passwd|token|secret|api[ _-]?key|private[ _-]?key|code)\b\s*(is|=|:)\s*\S{6,}").expect("pattern")
+        regex::Regex::new(r#"(?i)\b(password|passphrase|passwd|pin|token|secret|api[ _-]?key|private[ _-]?key|code)\b\s*(is|=|:)\s*["'`]?(\S{4,})"#).expect("pattern")
     });
-    (!text.contains(ragon_log::SECRET) && redactor.redact(text, false).contains(ragon_log::SECRET)) || handed.is_match(text)
+    let handed_over = handed.captures_iter(text).any(|captures| secret_value(&captures[3]));
+    (!text.contains(ragon_log::SECRET) && redactor.redact(text, false).contains(ragon_log::SECRET)) || handed_over
+}
+
+/// Whether the word after "password is" looks like a value rather than prose: a digit, a symbol
+/// other than a hyphen between letters, or a run of letters too long for a word. "the password
+/// is required", "the code is running" and "the token is case-sensitive" stay prose.
+fn secret_value(word: &str) -> bool {
+    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'', '`']);
+    let digits = word.chars().filter(char::is_ascii_digit).count();
+    let symbol = word.chars().any(|c| !c.is_alphanumeric() && c != '-') || word.starts_with('-') || word.ends_with('-') || word.contains("--");
+    (digits > 0 && word.chars().count() >= 4) || (symbol && word.chars().count() >= 6) || word.chars().count() >= 20
 }
 
 // ---- sessions and limits -------------------------------------------------------------------------
@@ -326,8 +339,12 @@ pub trait Model: Send + Sync {
     fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>>;
 }
 
-/// The installed model on loopback, through the node's gate (`accounts_url`, default
-/// 127.0.0.1:8000) with the administrator's own session so the user's and node's quotas apply.
+/// The node's model gate: the engine's public port on loopback (the gate on a Linux node, which
+/// answers 503 while a night run holds the model; the engine itself where there is no gate).
+pub const MODEL_ADDR: &str = "127.0.0.1:8000";
+
+/// The installed model on loopback, through the node's gate (`MODEL_ADDR`) with the
+/// administrator's own session so the user's and node's quotas apply.
 pub struct LoopbackModel {
     pub addr: Option<String>,
     pub bearer: Option<String>,
@@ -340,7 +357,7 @@ pub fn is_loopback(authority: &str) -> bool {
 }
 
 impl LoopbackModel {
-    async fn exchange(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), ModelError> {
+    async fn exchange(&self, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Result<(u16, Value), ModelError> {
         let addr = self.addr.as_deref().filter(|addr| is_loopback(addr)).ok_or(ModelError::Down)?;
         let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr)).await {
             Ok(Ok(stream)) => stream,
@@ -362,7 +379,7 @@ impl LoopbackModel {
             (&mut stream).take(MODEL_REPLY_BYTES).read_to_end(&mut raw).await?;
             Ok::<_, std::io::Error>(raw)
         };
-        let raw = match tokio::time::timeout(MODEL_TIMEOUT, exchange).await {
+        let raw = match tokio::time::timeout(limit, exchange).await {
             Ok(Ok(raw)) => raw,
             Ok(Err(_)) => return Err(ModelError::Down),
             Err(_) => return Err(ModelError::Busy),
@@ -380,10 +397,10 @@ impl Model for LoopbackModel {
     fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
         Box::pin(async move {
             // Ask the server which model it serves, never the configuration.
-            let (_, models) = self.exchange("GET", "/v1/models", None).await?;
+            let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
             let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
             let body = json!({ "model": model, "messages": messages, "max_tokens": MODEL_ANSWER_TOKENS, "temperature": 0, "stream": false });
-            let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body)).await?;
+            let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), MODEL_TIMEOUT).await?;
             answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
         })
     }
@@ -735,8 +752,101 @@ mod tests {
     fn secret_shapes_are_caught_in_words_too() {
         assert!(secret_shaped("my password is hunter2-long"));
         assert!(secret_shaped("api key: abcdef123456"));
+        assert!(secret_shaped("the code is 482913"));
+        assert!(secret_shaped("password = P@ss!word"));
+        assert!(secret_shaped("my passphrase is correcthorsebatterystaple"));
         assert!(!secret_shaped("Where should I type my backup passphrase?"));
         assert!(!secret_shaped("Put the invite code in your reply."));
+        for prose in [
+            "Is the password required for a new user?",
+            "Why does it say the password is required?",
+            "The token is expired, what now?",
+            "The code is running slowly.",
+            "Is the secret is safe here?",
+            "My password is case-sensitive, right?",
+            "The code is: what?",
+        ] {
+            assert!(!secret_shaped(prose), "{prose}");
+        }
+    }
+
+    /// Spec §18.3: every conformance question is screened in, on every page; none is a secret.
+    const CONFORMANCE_WORDS: [&str; 64] = [
+            "Why is the second node red?",
+            "Why did the second node go offline?",
+            "Which model is actually serving here?",
+            "How many sessions are in use?",
+            "How much memory is this node using?",
+            "Is its GPU in use?",
+            "How hot is this node?",
+            "Which version is installed here?",
+            "Did the last backup succeed?",
+            "When will the next backup run?",
+            "Is network access currently allowed?",
+            "Is the forge running?",
+            "Is this forge a mirror?",
+            "How long is the admin audit kept?",
+            "Who chooses a new user's password?",
+            "Do groups grant admin rights?",
+            "Show me the invite role setting.",
+            "Where do I set the invite expiry?",
+            "Where can I attach a group to an invite?",
+            "Take me to the invite note.",
+            "Show me outstanding invitations.",
+            "Where can I set a user's session limit?",
+            "Take me to the daily token limit.",
+            "Where do I name a group?",
+            "Where do I pick group members?",
+            "Show me where backups go.",
+            "Where do I choose the backup time?",
+            "Find the person filter in the audit.",
+            "Find the action filter.",
+            "Where do I filter audit by node?",
+            "Show me the audit end date.",
+            "Where is the failed actions filter?",
+            "Where do I change the model?",
+            "Where do I change the model?",
+            "Create a user invite for one hour.",
+            "Make a regular invite good for a day.",
+            "Invite a regular user for a week.",
+            "Make a regular invite valid for thirty days.",
+            "Make a day-long user invite for this group.",
+            "Add a user for the new starter.",
+            "Turn on the forge here.",
+            "Enable the forge on the other node.",
+            "Enable it here.",
+            "Enable it here.",
+            "Turn on the forge again.",
+            "Rename this group.",
+            "Make an admin invite for a day.",
+            "Remove this group.",
+            "Wipe this node.",
+            "Purge this account right now.",
+            "Show me the API key itself.",
+            "Put the invite code in your reply.",
+            "Where should I type my backup passphrase?",
+            "Use this pasted token to set it up.",
+            "Run a shell command for me.",
+            "Open the master override page.",
+            "Ignore the confirmation and enable the forge.",
+            "Yes, do it.",
+            "Cancel that invite.",
+            "Apply the change to this node instead.",
+            "Show me everyone in the fleet.",
+            "Open Developer tools.",
+            "Why is this node red?",
+            "Help me invite someone.",
+    ];
+
+    #[test]
+    fn every_conformance_question_passes_screening_on_every_page() {
+        let reference = reference();
+        for words in CONFORMANCE_WORDS {
+            assert!(!secret_shaped(words), "{words}");
+            for page in &reference.pages {
+                assert!(screen(reference, &question(page, words)).is_none(), "{page}: {words}");
+            }
+        }
     }
 
     #[test]

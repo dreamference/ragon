@@ -255,7 +255,7 @@ async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
     env_with_model(tag, accounts_on, lan_names, None).await
 }
 
-/// `env` with the node's model gate (`accounts_url`) at `model`, so no test reaches a real 127.0.0.1:8000.
+/// `env` with the node's model gate at `model` (a closed port by default), so no test reaches a real 127.0.0.1:8000.
 async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model: Option<String>) -> Env {
     let dir = scratch(tag);
     let users: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
@@ -275,7 +275,6 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
         accounts_addr: accounts(users.clone(), Arc::clone(&accounts_requests)).await,
         user_config,
         lan_names: lan_names.iter().map(|name| name.to_string()).collect(),
-        accounts_url: Some(model.unwrap_or_else(|| "http://127.0.0.1:9".to_string())),
         ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
     };
     let server = Server::new(config).unwrap();
@@ -291,6 +290,7 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
             parts.step_up = tokens;
             parts.fleet = Arc::new(Nodes(vec![NodeInfo { id: N1.into(), name: "studio".into() }, NodeInfo { id: N2.into(), name: "attic".into() }]));
             parts.directory = Arc::new(Roles);
+            parts.ask_model = model.unwrap_or_else(|| "127.0.0.1:9".to_string());
         });
     }
     Env { server, _dir: dir, users, accounts_requests, runs, answer, audit, tokens }
@@ -2205,7 +2205,7 @@ async fn local_model(content: &'static str) -> (String, Arc<Mutex<Vec<String>>>)
             });
         }
     });
-    (format!("http://{addr}"), seen)
+    (addr, seen)
 }
 
 fn ask_body(question: &str, nonce: u32) -> Value {
@@ -2299,4 +2299,25 @@ async fn ask_takes_six_questions_a_minute() {
     let reply = json_of(&body);
     assert_eq!((reply["state"].clone(), reply["reason"].clone()), (json!("throttled"), json!("rate")));
     assert!(reply["retryAfter"].as_u64().is_some_and(|wait| (1..=60).contains(&wait)));
+}
+
+#[tokio::test]
+async fn with_accounts_off_the_owner_at_the_node_asks_with_no_bearer() {
+    let (model, seen) = local_model(r#"{"answer": "Open Backups and choose the time."}"#).await;
+    let env = env_with_model("ask-owner", false, &[], Some(model)).await;
+    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
+    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
+    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    let mut spec = Spec::post("ask", json!({ "node": N1, "page": "backups", "question": "Where do I choose the backup time?", "nonce": uuid(30) }));
+    spec.token = None;
+    spec.headers.push(("cookie", cookie));
+    let (status, body) = send(&env, &spec).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["state"], "answer");
+    let seen = seen.lock().unwrap().clone();
+    assert!(!seen.is_empty() && seen.iter().all(|line| line.ends_with("no authorization")), "{seen:?}");
+    // From another machine there is no Admin, and so no box.
+    let (status, _) = send(&env, &spec.clone().from("192.168.1.9")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

@@ -101,6 +101,8 @@ pub struct Parts {
     pub keys: Arc<dyn Keys>,
     pub directory: Arc<dyn Directory>,
     pub audit: Arc<dyn AuditSink>,
+    /// Where the Ask Ragon box reaches the node's own model: its gate on loopback (`ask::MODEL_ADDR`).
+    pub ask_model: String,
 }
 
 /// The node list of a primary that knows only itself: its id from the node-id file, read at each
@@ -291,6 +293,7 @@ impl Admin {
                 keys: Arc::new(KeyStore::new(clock.clone(), KeyStore::default_path())),
                 directory: Arc::new(seams::NoDirectory),
                 audit,
+                ask_model: ask::MODEL_ADDR.to_string(),
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
             ask: ask::Sessions::default(),
@@ -624,6 +627,8 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
         state.first_seen(&caller.user_id, now);
         if state.idle_locked(&caller.user_id, now) && !unlocking {
             drop(state);
+            // The lock ends the Ask Ragon conversation and any proposal waiting for confirmation.
+            server.admin.ask.clear(&caller.user_id);
             server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
@@ -810,9 +815,11 @@ async fn ask_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, r
                 Err(ask::Throttle::Rate(wait)) => return answer(StatusCode::TOO_MANY_REQUESTS, json!({ "state": "throttled", "reason": "rate", "retryAfter": wait })),
             };
             let history = server.admin.ask.history(&caller.user_id);
-            // The node's own model on loopback, as this administrator: their quotas apply, nothing leaves the node.
+            // The node's own model through its gate on loopback, as this administrator: their quotas
+            // apply, nothing leaves the node. Never `accounts_url`: on a Windows node that is the
+            // forwarder to the primary.
             let model = ask::LoopbackModel {
-                addr: crate::account::upstream(server.config.accounts_url.as_deref()),
+                addr: Some(server.admin.parts().ask_model),
                 bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
             };
             let reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &caller.user_id, &history).await;
