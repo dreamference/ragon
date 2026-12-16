@@ -1031,15 +1031,15 @@ mod tests {
         // the failed tree made fails. The failed tree (whose ragon is the one that can retry) is
         // kept, the reason says so, and the restored tree, which runs no sidecar, starts.
         let install = node("restore-fails-legacy");
-        let mut host = host(&install, 0, &[1]);
-        host.failing_restore = true;
-        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        let mut first = host(&install, 0, &[1]);
+        first.failing_restore = true;
+        let outcome = swap(&install, &first, "v0.9.11").unwrap();
         let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
         assert!(reason.contains("sidecar rules were not made again") && reason.contains("kept for the retry"), "{reason}");
         assert!(reason.contains("the firewall service is not running"), "{reason}");
         assert!(restarted);
         assert_eq!(std::fs::read_to_string(install.root.join("failed/bin/ragon.exe")).unwrap(), "new");
-        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "start new", "stop", "start old"]);
+        assert_eq!(*first.calls.borrow(), vec!["jobs", "stop", "start new", "stop", "start old"]);
 
         // A restored tree with sidecars is not started without its rules.
         let install = node("restore-fails-sidecars");
