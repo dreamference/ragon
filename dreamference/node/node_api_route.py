@@ -28,6 +28,9 @@ class NodeApiRoute:
     FIELDS = ("node", "url", "ca", "key")
     TIMEOUT_S = 5.0
     REPLY_MAX = 1024 * 1024
+    PAGE_SIZE = 200
+    PAGES_MAX = 50
+    UNAVAILABLE = (502, 503, 504)
     OTHERS_MASK = 0o077
     HTTPS_PORT = 443
     SCHEME = "https"
@@ -54,13 +57,13 @@ class NodeApiRoute:
             it is readable by others or not this user's, or it does not name this node over HTTPS.
         """
         try:
-            handle = os.open(cls.key_path(node_id), os.O_RDONLY | os.O_NOFOLLOW)
+            handle = os.open(cls.key_path(node_id), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             with os.fdopen(handle, encoding="utf-8") as stream:
                 status = os.fstat(stream.fileno())
-                if (
-                    not stat.S_ISREG(status.st_mode)
-                    or status.st_uid != os.getuid()
-                    or status.st_mode & cls.OTHERS_MASK
+                # Windows has no owner id or group and other bits; the profile folder's ACL guards it.
+                if not stat.S_ISREG(status.st_mode) or (
+                    hasattr(os, "getuid")
+                    and (status.st_uid != os.getuid() or status.st_mode & cls.OTHERS_MASK)
                 ):
                     return None
                 held = json.loads(stream.read(cls.REPLY_MAX))
@@ -88,33 +91,54 @@ class NodeApiRoute:
         held = cls.credential(node_id)
         if held is None:
             return cls.SSH, cls.NO_KEY
-        try:
-            status, body = cls._get(
-                held, f"/api/admin/v1/nodes/{quote(node_id, safe='')}/capabilities"
+        path = (
+            f"/api/admin/v1/nodes/{quote(node_id, safe='')}/capabilities?pageSize={cls.PAGE_SIZE}"
+        )
+        token = ""
+        for _page in range(cls.PAGES_MAX):
+            refused, listed, token = cls._page(
+                held, path + (token and f"&pageToken={quote(token, safe='')}")
             )
-        except ssl.SSLError:
-            return cls.STOP, "its certificate does not match the pinned one"
-        except (OSError, http.client.HTTPException):
-            return cls.SSH, "not reachable"
-        if status != http.client.OK:
-            # A refusal can be concealed as 404, so no status here is taken for a missing API.
-            return cls.STOP, f"it answered {status}"
-        return cls._offered(body, operation)
+            if refused is not None:
+                return refused
+            if operation in listed:
+                # Listed is the API's to answer, including a refusal because it is unavailable.
+                return cls.API, ""
+            if not token:
+                return cls.SSH, f"it does not offer {operation}"
+        return cls.STOP, "its list of operations does not end"
 
     @classmethod
-    def _offered(cls, body: bytes, operation: str) -> tuple[str, str]:
-        """Args: body: The target's `capabilities` answer. operation: The wanted action.
+    def _page(cls, held: dict[str, str], path: str) -> tuple[tuple[str, str] | None, set[str], str]:
+        """One page of the target's `capabilities`.
+
+        Args:
+            held: The credential.
+            path: The page's path and query.
 
         Returns:
-            Tuple[str, str]: `settle`'s answer for a target that answered.
+            Tuple: `settle`'s answer when the page could not be had, else None; then the ids
+            listed and the next page's token.
         """
+        refused, listed, token = None, set(), ""
         try:
-            listed = {item["id"] for item in json.loads(body)["items"] if item.get("available")}
+            status, body = cls._get(held, path)
+            if status in cls.UNAVAILABLE:
+                refused = cls.SSH, f"it is unavailable, {status}"
+            elif status != http.client.OK:
+                # A refusal can be concealed as 404, so no status is taken for a missing API.
+                refused = cls.STOP, f"it answered {status}"
+            else:
+                answered = json.loads(body)
+                listed = {item["id"] for item in answered["items"]}
+                token = str(answered.get("nextPageToken") or "")
+        except ssl.SSLError:
+            refused = cls.STOP, "its certificate does not match the pinned one"
+        except (OSError, http.client.HTTPException):
+            refused = cls.SSH, "not reachable"
         except (ValueError, KeyError, TypeError, AttributeError):
-            return cls.STOP, "its list of operations is not readable"
-        if operation not in listed:
-            return cls.SSH, f"it does not offer {operation}"
-        return cls.API, ""
+            refused = cls.STOP, "its list of operations is not readable"
+        return refused, listed, token
 
     @classmethod
     def fallback_line(cls, name: str, reason: str) -> str:
