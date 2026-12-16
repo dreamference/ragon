@@ -20,6 +20,7 @@
 /docs/nodes/amd-linux.md                       @dreamference/docs
 /docs/dev/desk-view-upstream.md                  @dreamference/docs
 /docs/dev/amd-linux-node.md                      @dreamference/docs
+/docs/dev/admin-api-remote.md                    @dreamference/docs
 /docs/javascripts/copy-markdown.js              @dreamference/docs
 /docs/javascripts/navigation.js                 @dreamference/docs
 /docs/assets/build-route.svg                    @dreamference/docs
@@ -68,6 +69,7 @@
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
 /release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md @dreamference/release
 /tests/test_desk_tasks.py                       @dreamference/quality
+/tests/test_admin_remote_map.py                  @dreamference/quality
 /scripts/desk_eval.py                           @dreamference/quality
 /scripts/browser_eval.py                        @dreamference/quality
 /tests/test_desk_eval.py                        @dreamference/quality
@@ -87,6 +89,7 @@
 /ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent
 /ragon-rs/desk/src/undo/workspace.rs              @dreamference/agent
 /contracts/ragon-rs-automations/                 @dreamference/agent
+/contracts/admin-api/                            @dreamference/quality
 /ragon-rs/desk-env/bin/                           @dreamference/agent
 /ragon-rs/desk-env/bin/desk_check.py              @dreamference/agent
 /ragon-rs/desk-env/bin/desk_check_formats.py      @dreamference/agent
@@ -443,7 +446,13 @@
 /ragon-rs/tests/auth_slash.rs                     @dreamference/security
 /ragon-rs/tests/auth_strings.rs                   @dreamference/security
 /ragon-rs/tests/auth_device.rs                    @dreamference/security
+/ragon-rs/web/examples/admin_openapi.rs          @dreamference/web @dreamference/security
+/ragon-rs/web/admin-rest-types.json              @dreamference/web @dreamference/security
+/ragon-rs/web/src/admin/openapi.rs               @dreamference/web @dreamference/security
 /ragon-rs/web/admin-rest.json                    @dreamference/web @dreamference/security
+/ragon-rs/web/src/admin/discovery.rs             @dreamference/security @dreamference/web
+/ragon-rs/web/src/admin/rest.rs                  @dreamference/security @dreamference/web
+/ragon-rs/web/src/admin/wire_json.rs             @dreamference/security @dreamference/web
 /ragon-rs/web/src/admin/registry.rs              @dreamference/web @dreamference/security
 /ragon-rs/web/policy.json                        @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/account.json               @dreamference/security @dreamference/web @dreamference/desktop
@@ -558,3 +567,4 @@
 /tests/data/sidecar_conformance/w3/librispeech-test-clean-manifest.json @dreamference/quality
 /tests/data/sidecar_conformance/w3/w3_corpus.py @dreamference/quality
 /tests/test_w3_corpus.py @dreamference/quality
+/conformance/admin-api/                          @dreamference/quality

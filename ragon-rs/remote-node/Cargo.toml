@@ -5,8 +5,8 @@
 # container, and the reverse tunnel run as a supervised process instead of a systemd user unit.
 # The supervisor starts those processes from their descriptors (netbird*.json in the supervisor's
 # folder, ragon-rs/supervisor/sidecars/, off until `remote setup` turns them on).
-# Standard library only (and the supervisor's own JSON reader), like the supervisor, so `cargo test` in a copy of this folder needs no
-# Codex workspace and the tests run on Linux.
+# The standard library, the supervisor's own JSON reader and the CA's two crates below, so `cargo
+# test` in a copy of this folder (beside ../supervisor) needs no Codex workspace and runs on Linux.
 [package]
 name = "ragon-remote-node"
 version = "0.1.0"
@@ -20,3 +20,8 @@ path = "src/lib.rs"
 
 [dependencies]
 ragon-supervisor = { path = "../supervisor" }
+# The node's CA (src/ca.rs): the launcher's own versions and backend (rcgen 0.14 on aws-lc-rs,
+# x509-parser 0.18), so linking this crate into ragon.exe adds no second copy of either.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
+time = "0.3"
+x509-parser = "0.18"
