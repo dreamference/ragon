@@ -1178,7 +1178,7 @@ def test_a_browser_that_ragon_web_relays_is_on_the_node_only_when_it_is():
 def test_through_the_gate_the_setup_route_sees_a_caller_on_the_node(accounts_live):
     url = f"http://127.0.0.1:{accounts_live['port']}/ragon/v1/setup"
     with urllib.request.urlopen(url, timeout=10) as response:
-        assert json.loads(response.read()) == {"setup": True, "local": True, "node": "box"}
+        assert json.loads(response.read()) == {"setup": True, "local": True, "node": "box", "company": False}
 
 
 def accounts_unit(monkeypatch, tmp_path, codes=None):
