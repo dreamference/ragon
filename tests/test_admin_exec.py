@@ -3501,17 +3501,18 @@ def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
     requests = (
         "\n".join(
             [
-                json.dumps({"action": "labs.list", "inputs": {}}),
+                json.dumps({"action": "labs.list", "inputs": {}, "_rid": 11}),
                 json.dumps(
                     {
                         "action": "labs.set",
                         "inputs": {"switch": "sample", "on": True},
                         "admin": {"id": "a1", "username": "alice"},
+                        "_rid": 12,
                     }
                 ),
                 json.dumps({"action": "diag.bundle", "inputs": {"node": "node-a"}}),
                 json.dumps({"op": "job.start", "action": "backup.now", "inputs": {}}),
-                json.dumps({"action": "host.root-helper.install", "inputs": {}}),
+                json.dumps({"action": "host.root-helper.install", "inputs": {}, "_rid": 15}),
             ]
         )
         + "\n"
@@ -3521,12 +3522,16 @@ def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
     assert code == 0
     lines = [json.loads(line) for line in stdout.getvalue().strip().splitlines()]
     assert lines[0] == {"ready": True, "mode": "read-only"}
-    assert lines[1]["ok"] is True
+    assert lines[1]["ok"] is True and lines[1]["_rid"] == 11
     assert "switches" in lines[1]["fields"]
-    assert lines[2]["ok"] is False and lines[2]["refused"] == "read_only_worker"
+    assert (
+        lines[2]["ok"] is False
+        and lines[2]["refused"] == "read_only_worker"
+        and lines[2]["_rid"] == 12
+    )
     assert lines[3]["ok"] is False and lines[3]["refused"] == "read_only_worker"
     assert lines[4]["ok"] is False and lines[4]["refused"] == "read_only_worker"
-    assert lines[5]["ok"] is True and "command" in lines[5]["fields"]
+    assert lines[5]["ok"] is True and "command" in lines[5]["fields"] and lines[5]["_rid"] == 15
     assert (
         AdminRunner.main(
             io.StringIO(""), io.StringIO(), job_id="0123456789abcdef", read_worker=True
