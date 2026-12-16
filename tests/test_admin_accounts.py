@@ -330,3 +330,19 @@ def test_invites_reset_groups_limits_stop_and_lifecycle(
     assert primary_env.run("node.user.purge", {"name": "ana"}, step_up=False)["ok"] is False
     purged = primary_env.run("node.user.purge", {"name": "ana"}, step_up=True)
     assert purged["ok"] is True
+
+
+def test_usage_period_returns_only_primary_counts(primary_env: PrimaryAccountsEnv) -> None:
+    from datetime import UTC, datetime
+
+    day = datetime.now(UTC).date().isoformat()
+    store = primary_env.open_store()
+    try:
+        store.record_usage(primary_env.admin["username"], "web", 12, 3)
+    finally:
+        store.db.close()
+    answer = primary_env.run("node.user.usage", {"from": day, "to": day, "by": "day"})
+    assert answer["ok"]
+    assert answer["fields"]["rows"] == [
+        {"key": day, "devices": 0, "sessions": 0, "tokens": 15, "keys": 0}
+    ]
