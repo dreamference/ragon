@@ -1,0 +1,75 @@
+// The Ask Ragon box's two ports (spec ADMIN_UI section 18). The box renders; it never reaches an Admin
+// route by itself. Answers come from the node-local answering path; a change runs only through the
+// action port, and only from the page's trusted confirmation.
+import type { AdminLocale } from "../../i18n";
+import type { Area } from "../english";
+import type { Inputs, Request, Result, StepUpRequired } from "../transport";
+
+/** A place in Admin: an area, optionally a node and a stable control id (`<action>.<field>` or `<action>`). */
+export interface AskTarget { area: Area; node?: string; control?: string; observedAt?: string }
+
+/** A structured change the model suggests. It names ids only; the page supplies every label and effect. */
+export interface AskProposal { action: string; node: string; inputs: Inputs }
+
+/** One question and its reply, as the session keeps them (plain text only, secret-screened). */
+export interface AskPair { words: string; reply: string }
+
+/** What the answering path sees: ids of the visible page, never page text, form values or secrets. */
+export interface AskContext {
+  area: Area;
+  node: string;
+  nodeName: string;
+  field?: string;
+  locale: AdminLocale;
+  history: readonly AskPair[];
+}
+
+export type AskReply =
+  | { kind: "answer"; text: string; evidence?: AskTarget[] }
+  | { kind: "destination"; text?: string; target: AskTarget }
+  | { kind: "proposal"; text?: string; proposal: AskProposal }
+  | { kind: "question"; text: string; nodes?: string[] }
+  | { kind: "refusal"; text: string; target?: AskTarget }
+  | { kind: "busy"; retryAfterMs?: number }
+  | { kind: "down" }
+  | { kind: "throttled"; retryAfterMs: number }
+  | { kind: "tooLong"; limit: number };
+
+export type ModelState = "ready" | "busy" | "down";
+
+/** HOOK rel11-ask-ref: the node-local answering path. */
+export interface AskAnswerPort {
+  ask(question: string, context: AskContext, signal: AbortSignal): Promise<AskReply>;
+  status?(): Promise<ModelState>;
+}
+
+/**
+ * The primary's review of one proposal (rel11-ask-actions `admin/askReview`): it resolves the target,
+ * the risk, the step-up rule and the phrase the administrator must type. Single use, short-lived.
+ */
+export interface AskTicket {
+  ticket: string;
+  target: { id: string; name: string; scope?: "node" | "fleet" | "primary" };
+  risk: "change" | "risky" | "danger";
+  stepUp?: boolean;
+  /** The exact text to type: the affected object, else the target node's name. */
+  confirm?: { kind: "object" | "node"; phrase: string };
+  /** Secret or file inputs the page's own masked controls collect at confirmation. */
+  pageInputs?: string[];
+  /** The page-supported inverse, offered after success as a new proposal. */
+  undo?: AskProposal;
+}
+
+/**
+ * HOOK rel11-ask-actions: the confirmed-action path. `review` asks the primary to vet a proposal;
+ * `execute` runs it through the ordinary `admin/run` with the ticket and the typed phrase, with the
+ * same checks as a click, recording the origin "asked through the box" and the administrator's words.
+ * Step-up as in ActionForm's `submit`: a proof is traded for a step-up token first.
+ */
+export interface AskActionPort {
+  review(proposal: AskProposal, words: string): Promise<AskTicket | { refused: string }>;
+  execute(request: Request, ticket: AskTicket, typed: string | undefined, proof?: string): Promise<Result | StepUpRequired>;
+  cancel?(ticket: AskTicket): Promise<void>;
+}
+
+export interface AskPorts { answer: AskAnswerPort; actions?: AskActionPort }

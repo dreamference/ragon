@@ -1,0 +1,255 @@
+// The box's session: memory only, bounded, one request in flight (spec ADMIN_UI 18.2, owner ruling
+// 2026-12-16: the conversation lives for the Admin session only). Nothing here is persisted.
+import type { AskAnswerPort, AskContext, AskPair, AskProposal, AskReply } from "./port";
+
+export const limits = {
+  questionBytes: 2048,
+  answerBytes: 4096,
+  historyPairs: 8,
+  historyBytes: 32 * 1024,
+  perMinute: 6,
+  windowMs: 60_000,
+} as const;
+
+const encoder = new TextEncoder();
+export const byteLength = (text: string): number => encoder.encode(text).length;
+
+/** Cut at a character boundary so the result is at most `limit` UTF-8 bytes. */
+export function cutToBytes(text: string, limit: number): string {
+  if (byteLength(text) <= limit) return text;
+  let out = "";
+  let used = 0;
+  for (const char of text) {
+    const size = byteLength(char);
+    if (used + size > limit) break;
+    out += char;
+    used += size;
+  }
+  return out;
+}
+
+// Credential shapes: keys, tokens, private keys, "password: ..." and one-time codes. A false positive
+// only asks the administrator to rephrase; a miss would put a secret into the model's context.
+const secretShapes: readonly RegExp[] = [
+  /\bsk-[A-Za-z0-9_-]{8,}/,
+  /-----BEGIN [A-Z0-9 ]*(PRIVATE KEY|CERTIFICATE)-----/,
+  /\bey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+  /\b(gh[pousr]_|github_pat_|xox[abprs]-|AKIA|AIza)[A-Za-z0-9_-]{10,}/,
+  /\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key)\s*(is|[:=])\s*\S{4,}/i,
+  /\b(code|otp|pin|one[ -]time)\D{0,16}\b\d{6,8}\b/i,
+  /\bssh-(rsa|ed25519|dss) [A-Za-z0-9+/]{40,}/,
+];
+
+function highEntropyWord(word: string): boolean {
+  if (word.length < 24 || !/^[A-Za-z0-9+/=_-]+$/.test(word)) return false;
+  const classes = [/[a-z]/, /[A-Z]/, /\d/].filter(shape => shape.test(word)).length;
+  return classes >= 3 || (classes >= 2 && word.length >= 32 && /\d/.test(word));
+}
+
+/** True when the text looks like it carries a credential, key or one-time code. */
+export function looksSecret(text: string): boolean {
+  return secretShapes.some(shape => shape.test(text)) || text.split(/\s+/).some(highEntropyWord);
+}
+
+/** Model output, made safe for display: plain text, no credential shapes, at most the answer limit. */
+export function screenText(text: string): { text: string; withheld: boolean; cut: boolean } {
+  const clean = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+  if (looksSecret(clean)) return { text: "", withheld: true, cut: false };
+  const cut = cutToBytes(clean, limits.answerBytes);
+  return { text: cut, withheld: false, cut: cut !== clean };
+}
+
+export type ProposalState = "open" | "stale" | "discarded" | "done";
+
+export interface Turn {
+  id: number;
+  words: string;
+  /** Undefined while the answer is pending. */
+  reply?: AskReply | { kind: "failed" };
+  withheld?: boolean;
+  cut?: boolean;
+  proposal?: ProposalState;
+  outcome?: string;
+  /** Where the question was asked: a proposal is valid only for this area and node. */
+  area: string;
+  node: string;
+}
+
+export type Notice =
+  | { kind: "tooLong"; limit: number }
+  | { kind: "secret" }
+  | { kind: "oneAtATime" }
+  | { kind: "throttled"; seconds: number }
+  | { kind: "trimmed" };
+
+export interface AskSnapshot { turns: readonly Turn[]; pending: boolean; notice?: Notice }
+
+export type SendOutcome = "sent" | "empty" | "tooLong" | "secret" | "busy" | "throttled";
+
+export class AskSession {
+  private turns: Turn[] = [];
+  private notice?: Notice;
+  private controller?: AbortController;
+  private sent: number[] = [];
+  private nextId = 1;
+  private listeners = new Set<() => void>();
+  private snap: AskSnapshot = { turns: [], pending: false };
+  private disposed = false;
+
+  constructor(private readonly answer: AskAnswerPort, private readonly now: () => number = Date.now) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  snapshot = (): AskSnapshot => this.snap;
+
+  private changed(): void {
+    this.snap = { turns: [...this.turns], pending: this.controller !== undefined, notice: this.notice };
+    for (const listener of this.listeners) listener();
+  }
+
+  /** The bounded, plain-text history the answering path may read. */
+  history(): AskPair[] {
+    return this.turns.filter(turn => turn.reply && turn.reply.kind !== "failed")
+      .map(turn => ({ words: turn.words, reply: replyText(turn.reply as AskReply) }));
+  }
+
+  dismissNotice(): void {
+    if (!this.notice) return;
+    this.notice = undefined;
+    this.changed();
+  }
+
+  /** Validate and start one request. Returns at once; `idle()` resolves when the answer has settled. */
+  send(raw: string, context: Omit<AskContext, "history">): SendOutcome {
+    const words = raw.trim();
+    if (!words) return "empty";
+    if (byteLength(words) > limits.questionBytes) {
+      this.notice = { kind: "tooLong", limit: limits.questionBytes };
+      this.changed();
+      return "tooLong";
+    }
+    if (looksSecret(words)) {
+      this.notice = { kind: "secret" };
+      this.changed();
+      return "secret";
+    }
+    if (this.controller) {
+      this.notice = { kind: "oneAtATime" };
+      this.changed();
+      return "busy";
+    }
+    const now = this.now();
+    this.sent = this.sent.filter(time => now - time < limits.windowMs);
+    if (this.sent.length >= limits.perMinute) {
+      const seconds = Math.max(1, Math.ceil((this.sent[0] + limits.windowMs - now) / 1000));
+      this.notice = { kind: "throttled", seconds };
+      this.changed();
+      return "throttled";
+    }
+    this.sent.push(now);
+    // A new question supersedes any review still open: only the latest proposal can be confirmed.
+    for (const turn of this.turns) if (turn.proposal === "open") turn.proposal = "discarded";
+    const turn: Turn = { id: this.nextId++, words, area: context.area, node: context.node };
+    const history = this.history();
+    this.turns.push(turn);
+    this.notice = undefined;
+    const controller = new AbortController();
+    this.controller = controller;
+    this.changed();
+    this.inflight = this.request(turn, words, { ...context, history }, controller);
+    return "sent";
+  }
+
+  private inflight: Promise<void> = Promise.resolve();
+
+  /** Resolves when no request is in flight. */
+  idle(): Promise<void> { return this.inflight; }
+
+  private async request(turn: Turn, words: string, context: AskContext, controller: AbortController): Promise<void> {
+    let reply: AskReply | { kind: "failed" };
+    try {
+      reply = await this.answer.ask(words, context, controller.signal);
+    } catch {
+      reply = { kind: "failed" };
+    }
+    if (this.disposed || controller.signal.aborted) return;
+    this.controller = undefined;
+    this.settle(turn, reply);
+    this.trim();
+    this.changed();
+  }
+
+  private settle(turn: Turn, reply: AskReply | { kind: "failed" }): void {
+    if (reply.kind === "throttled") {
+      this.notice = { kind: "throttled", seconds: Math.max(1, Math.ceil(reply.retryAfterMs / 1000)) };
+    }
+    if ("text" in reply && typeof reply.text === "string") {
+      const screened = screenText(reply.text);
+      turn.reply = { ...reply, text: screened.text } as AskReply;
+      turn.withheld = screened.withheld;
+      turn.cut = screened.cut;
+    } else {
+      turn.reply = reply;
+    }
+    if (turn.reply.kind === "proposal") turn.proposal = turn.withheld ? "discarded" : "open";
+  }
+
+  /** Evict whole oldest pairs beyond eight pairs or 32 KiB. */
+  private trim(): void {
+    let trimmed = false;
+    const size = () => this.turns.reduce((sum, turn) =>
+      sum + byteLength(turn.words) + byteLength(turn.reply && turn.reply.kind !== "failed" ? replyText(turn.reply) : ""), 0);
+    while (this.turns.length > limits.historyPairs || (this.turns.length > 1 && size() > limits.historyBytes)) {
+      this.turns.shift();
+      trimmed = true;
+    }
+    if (trimmed && !this.notice) this.notice = { kind: "trimmed" };
+  }
+
+  /** The page or node changed: no proposal from before may still be confirmed. */
+  invalidate(area: string, node: string): void {
+    let any = false;
+    for (const turn of this.turns) {
+      if (turn.proposal === "open" && (turn.area !== area || turn.node !== node)) {
+        turn.proposal = "stale";
+        any = true;
+      }
+    }
+    if (any) this.changed();
+  }
+
+  setProposal(id: number, state: Exclude<ProposalState, "open">, outcome?: string): void {
+    const turn = this.turns.find(item => item.id === id);
+    if (!turn || turn.proposal === undefined || turn.proposal === "done") return;
+    // A submitted change always records its result, even if the page changed while it ran.
+    if (state !== "done" && turn.proposal !== "open") return;
+    turn.proposal = state;
+    // The page's result stays on the card; it is never part of the history the model reads.
+    if (outcome !== undefined) turn.outcome = outcome;
+    this.changed();
+  }
+
+  /** The open proposal of a turn, if it is still the one the administrator may confirm. */
+  openProposal(id: number): AskProposal | undefined {
+    const turn = this.turns.find(item => item.id === id);
+    return turn?.proposal === "open" && turn.reply?.kind === "proposal" ? turn.reply.proposal : undefined;
+  }
+
+  /** Sign-out, lock or leaving Admin: drop everything and stop the request in flight. */
+  dispose(): void {
+    this.disposed = true;
+    this.controller?.abort();
+    this.controller = undefined;
+    this.turns = [];
+    this.sent = [];
+    this.notice = undefined;
+    this.changed();
+  }
+}
+
+export function replyText(reply: AskReply): string {
+  return "text" in reply && typeof reply.text === "string" ? reply.text : "";
+}

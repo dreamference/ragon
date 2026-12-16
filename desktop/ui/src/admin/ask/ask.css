@@ -1,0 +1,63 @@
+/* The Ask Ragon box only. Tokens come from the shared stylesheet (src/styles.css); logical
+   properties throughout so Arabic and Urdu mirror the layout. */
+.admin-shell[data-ask-open] { grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr) minmax(18rem, 24rem); }
+.admin-shell main > .ask-open { float: inline-end; margin-inline-start: .75rem; }
+.ask-open[aria-expanded="true"] { background: var(--selected); }
+.ask-sr { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
+
+.ask-panel { display: flex; min-block-size: 0; border-inline-start: 1px solid var(--line); background: var(--panel); }
+.ask-body { display: flex; flex-direction: column; gap: .5rem; flex: 1; min-block-size: 0; min-inline-size: 0; padding: 1rem; box-sizing: border-box; }
+.ask-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.ask-head h2 { margin: 0; font-size: 1rem; }
+.ask-close { min-inline-size: 44px; min-block-size: 44px; font-size: 1.25rem; line-height: 1; }
+.ask-back { align-self: start; min-block-size: 44px; }
+.ask-context, .ask-note, .ask-bytes, .ask-intro { color: var(--muted); margin: 0; }
+.ask-state { margin: 0; padding: .5rem .75rem; border-radius: 8px; background: var(--notice); color: var(--text); }
+
+.ask-log { list-style: none; margin: 0; padding: 0; flex: 1; overflow-y: auto; display: grid; align-content: start; gap: .75rem; }
+.ask-turn { display: grid; gap: .35rem; }
+.ask-q, .ask-a > p, .ask-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ask-q { justify-self: end; max-inline-size: 90%; padding: .4rem .65rem; border-radius: 10px; background: var(--accent-soft); }
+.ask-a { display: grid; gap: .4rem; padding: .5rem .65rem; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); }
+.ask-who { font-size: .75rem; font-weight: 600; color: var(--muted); }
+.ask-q .ask-who { display: block; }
+.ask-evidence { margin: 0; padding-inline-start: 1rem; }
+.ask-link { justify-self: start; text-align: start; min-block-size: 44px; }
+.ask-choices { display: flex; flex-wrap: wrap; gap: .4rem; }
+.ask-choices button { min-block-size: 44px; }
+
+.ask-review { display: grid; gap: .4rem; padding: .75rem; border: 1px solid var(--line-strong); border-inline-start: 4px solid var(--accent); border-radius: 8px; background: var(--canvas); }
+.ask-review[data-risk="risky"], .ask-review[data-risk="danger"] { border-inline-start-color: var(--danger); }
+.ask-review h3 { margin: 0; font-size: .95rem; }
+.ask-review p { margin: 0; }
+.ask-review dl { display: grid; gap: .2rem; margin: 0; }
+.ask-review dl div { display: flex; gap: .5rem; }
+.ask-review dt { color: var(--muted); }
+.ask-review dd { margin: 0; overflow-wrap: anywhere; }
+.ask-risk { font-weight: 600; }
+.ask-review[data-risk="danger"] .ask-risk { color: var(--danger); }
+.ask-review-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+.ask-review-buttons button { min-block-size: 44px; }
+.ask-result { display: grid; gap: .4rem; margin: 0; }
+
+.ask-pending, .ask-notice { margin: 0; }
+.ask-notice[data-notice="secret"] { color: var(--danger); }
+.ask-form { display: grid; gap: .35rem; }
+.ask-form textarea { inline-size: 100%; box-sizing: border-box; resize: vertical; min-block-size: 4.5rem; font: inherit; }
+.ask-form textarea[aria-invalid="true"] { border-color: var(--danger); }
+.ask-form-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.ask-form-row button { min-block-size: 44px; min-inline-size: 5rem; }
+.ask-bytes[data-over] { color: var(--danger); }
+
+[data-ask-highlight] { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; box-shadow: 0 0 0 6px var(--focus-ring); }
+
+/* Phone: the box is a full-screen sheet (the shared dialog), its body filling it. */
+.admin-dialog .ask-body { inline-size: 100%; padding: 0; }
+.admin-dialog .ask-form { flex: none; align-content: start; }
+@media (width < 700px) {
+  .admin-shell[data-ask-open] { grid-template-columns: 1fr; }
+  .admin-shell main > .ask-open { float: none; display: block; margin: 0 0 .75rem; min-block-size: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-ask-highlight] { transition: outline-color .3s, box-shadow .3s; }
+}

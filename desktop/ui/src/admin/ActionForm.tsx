@@ -23,23 +23,32 @@ export async function submit(transport: AdminTransport, request: Request, proof?
 }
 
 /** `stepUp` is the primary's `stepUp required` answer: the password field shows whatever the input risk said. */
-export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close }: {
+export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close, typed: phrase }: {
   action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean; stepUp?: boolean;
-  confirm(proof: string): void; close(): void;
+  confirm(proof: string, typed?: string): void; close(): void;
+  /** Ask Ragon box: also require typing this exact phrase (the affected object or node), unless the page already asks for the node's name. */
+  typed?: { label: string; phrase: string };
 }) {
   const [proof, setProof] = useState("");
+  const [typed, setTyped] = useState("");
   const danger = stepUp === true || inputRisk(action, inputs) === "danger";
-  const ready = !danger || (accounts ? proof.length > 0 : proof === node.name);
+  const askPhrase = phrase !== undefined && !(danger && !accounts && phrase.phrase === node.name);
+  const ready = (!danger || (accounts ? proof.length > 0 : proof === node.name)) && (!askPhrase || typed === phrase.phrase);
+  const box = phrase !== undefined;
   return <Dialog title={action.label} close={close}>
-    <button type="button" onClick={close}>{en.cancel}</button>
+    <button type="button" onClick={close} data-testid={box ? "ask-confirm-cancel" : undefined}>{en.cancel}</button>
     <p>{action.effect(node.name, inputs)}</p>
     {stepUp && <p role="status">{en.stepNeeded}</p>}
     {action.cuts && <p>{en.disconnect(node.name)}</p>}
-    <form onSubmit={event => { event.preventDefault(); if (ready) confirm(proof); }}>
+    <form onSubmit={event => { event.preventDefault(); if (ready) confirm(proof, askPhrase ? typed : danger && !accounts ? proof : undefined); }}>
       {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
+          data-testid={box && !accounts && !askPhrase ? "ask-confirm-typed" : undefined}
           onChange={event => setProof(event.target.value)} /></label>}
-      <button disabled={!ready}>{en.page(action.label, node.name)}</button>
+      {askPhrase && <label>{phrase.label}
+        <input required type="text" value={typed} autoComplete="off" spellCheck={false} data-testid="ask-confirm-typed"
+          onChange={event => setTyped(event.target.value)} /></label>}
+      <button disabled={!ready} data-testid={box ? "ask-confirm" : undefined}>{en.page(action.label, node.name)}</button>
     </form>
   </Dialog>;
 }
