@@ -5,6 +5,13 @@
 //! The operating-system name is a parameter, so the Windows and macOS rules run here; the runs on
 //! the real systems are later box rows.
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -138,7 +145,7 @@ fn plan(os: &str, home: &Path, port: u16) -> Result<attach::Plan, Refusal> {
 
 // -- attach against the stand-in node --------------------------------------------------------------
 
-#[tokio::test(flavor = "multi_thread")]
+#[test]
 async fn a_pinned_node_accepts_the_session_connection_on_every_client_system() {
     let home = tempfile::tempdir().unwrap();
     let gate = ca("node ca");
@@ -155,7 +162,7 @@ async fn a_pinned_node_accepts_the_session_connection_on_every_client_system() {
     assert!(requests.iter().all(|r| r.contains(&format!("Bearer {BEARER}")) && r.starts_with("GET / HTTP/1.1")));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[test]
 async fn a_squatter_under_another_ca_sees_no_bearer() {
     let home = tempfile::tempdir().unwrap();
     pin(home.path(), &ca("the real node ca"));
@@ -165,7 +172,7 @@ async fn a_squatter_under_another_ca_sees_no_bearer() {
     assert!(seen.lock().unwrap().is_empty(), "the squatter read application bytes");
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[test]
 async fn a_certificate_for_another_name_sees_no_bearer() {
     let home = tempfile::tempdir().unwrap();
     let gate = ca("node ca");
@@ -176,7 +183,7 @@ async fn a_certificate_for_another_name_sees_no_bearer() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[test]
 async fn a_plain_listener_on_a_wss_address_never_gets_the_bearer() {
     let home = tempfile::tempdir().unwrap();
     pin(home.path(), &ca("node ca"));
@@ -189,7 +196,7 @@ async fn a_plain_listener_on_a_wss_address_never_gets_the_bearer() {
     assert!(!got.windows(6).any(|w| w == b"Bearer"));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[test]
 async fn only_a_websocket_upgrade_counts() {
     let home = tempfile::tempdir().unwrap();
     let gate = ca("node ca");
@@ -201,7 +208,7 @@ async fn only_a_websocket_upgrade_counts() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[test]
 async fn upgrade_requires_both_protocol_headers() {
     let home = tempfile::tempdir().unwrap();
     let gate = ca("node ca");
@@ -220,7 +227,7 @@ async fn upgrade_requires_both_protocol_headers() {
     attach::probe(&plan("macos", home.path(), addr.port()).unwrap(), BEARER).await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[test]
 async fn system_roots_are_never_used() {
     // The stand-in's CA is in no store anywhere; only the pin could make this pass. With the pin of
     // another CA the dial fails, so nothing but the pin decides.
