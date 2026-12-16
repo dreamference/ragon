@@ -2,17 +2,23 @@
 // Every value from the service is put in with textContent.
 (function () {
   "use strict";
+  var I18N = {};
+  try { I18N = JSON.parse(document.getElementById("ragon-i18n").textContent || "{}"); } catch (e) { I18N = {}; }
+  // The text for a key in the page's language (the server's data block), else the English given.
+  var t = function (key, english, values) {
+    var out = I18N[key] || english;
+    Object.keys(values || {}).forEach(function (name) { out = out.split("{" + name + "}").join(values[name]); });
+    return out;
+  };
   var TOKEN = "ragon.account.token";
   var REFRESH = "ragon.account.refresh";
   var V1 = "/api/admin/v1";
   var TEXT = {
-    signInPrompt: "Sign in with your Ragon account.",
-    signInFailed: "Sign in failed.",
-    passwordChanged: "Password changed.",
-    confirmUsername: "Type your username to confirm.",
-    pairingStarted: "Pairing started.",
-    sendCodePrefix: "Send this code to the bot from your phone: ",
-    thisBrowser: "this browser",
+    signInPrompt: t("access.js.signInPrompt", "Sign in with your Ragon account."),
+    signInFailed: t("access.js.signInFailed", "Sign in failed."),
+    passwordChanged: t("access.js.passwordChanged", "Password changed."),
+    confirmUsername: t("access.js.typeUsername", "Type your username to confirm."),
+    pairingStarted: t("access.js.pairingStarted", "Pairing started."),
     unknownMachine: "Unknown machine",
     sessionClient: "session",
     revokeNoList: "No active sessions were listed. Revoking all sessions will end every active session on your account, including this browser if signed in with a session.",
@@ -61,11 +67,11 @@
       init.body = JSON.stringify(body);
     }
     return fetch(path, init).then(function (r) {
-      return r.text().then(function (t) {
-        var data = parseJson(t);
+      return r.text().then(function (raw) {
+        var data = parseJson(raw);
         if (!r.ok) {
           var msg = data && (data.error_description || (data.error && (data.error.message || data.error)));
-          var err = new Error(typeof msg === "string" ? msg : "Request failed (" + r.status + ").");
+          var err = new Error(typeof msg === "string" ? msg : t("access.js.requestFailed", "Request failed ({status}).", { status: r.status }));
           err.status = r.status;
           err.code = data && data.error && data.error.code;
           throw err;
@@ -77,14 +83,14 @@
 
   function probeMe() {
     return fetch(V1 + "/account", { method: "GET", headers: authHeaders() }).then(function (r) {
-      return r.text().then(function (t) {
-        var data = parseJson(t);
+      return r.text().then(function (raw) {
+        var data = parseJson(raw);
         if (r.status === 401) {
           return { signedIn: false, profile: null };
         }
         if (!r.ok) {
           var msg = data && data.error && (data.error.message || data.error);
-          var err = new Error(typeof msg === "string" ? msg : "Request failed (" + r.status + ").");
+          var err = new Error(typeof msg === "string" ? msg : t("access.js.requestFailed", "Request failed ({status}).", { status: r.status }));
           err.status = r.status;
           throw err;
         }
@@ -141,7 +147,7 @@
   }
 
   function showIdentity() {
-    var rows = [["Username", me.username], ["Email", me.email], ["Role", me.role], ["Node", me.primary_name]];
+    var rows = [[t("access.js.username", "Username"), me.username], [t("access.js.email", "Email"), me.email], [t("access.js.role", "Role"), me.role], [t("access.js.node", "Node"), me.primary_name]];
     fill("identity-rows", rows.map(function (pair) {
       var tr = document.createElement("tr");
       var th = document.createElement("th");
@@ -157,10 +163,10 @@
     fill("sessions", currentSessions.map(function (s) {
       var tr = document.createElement("tr");
       cell(tr, s.machine || "");
-      cell(tr, (s.client_id || "") + (s.current ? " (" + TEXT.thisBrowser + ")" : ""));
+      cell(tr, s.current ? t("access.js.thisBrowser", "{client} (this browser)", { client: s.client_id || "" }) : (s.client_id || ""));
       cell(tr, when(s.last_use || s.lastUse));
       var td = document.createElement("td");
-      td.appendChild(button("Revoke", function () {
+      td.appendChild(button(t("access.js.revoke", "Revoke"), function () {
         return api("DELETE", V1 + "/account/sessions/" + encodeURIComponent(s.id), undefined, {
           "Admin-Confirm-Target": String(s.id)
         });
@@ -197,7 +203,7 @@
     fill("revoke-all-list", currentSessions.map(function (s) {
       var li = document.createElement("li");
       var label = (s.machine || TEXT.unknownMachine) + " · " + (s.client_id || TEXT.sessionClient);
-      if (s.current) label += " (" + TEXT.thisBrowser + ")";
+      if (s.current) label = t("access.js.thisBrowser", "{client} (this browser)", { client: label });
       if (s.last_use) label += " · " + when(s.last_use);
       li.textContent = label;
       return li;
@@ -214,7 +220,7 @@
       cell(tr, when(k.created || k.createdAt));
       cell(tr, when(k.last_use || k.lastUse));
       var td = document.createElement("td");
-      td.appendChild(button("Revoke", function () {
+      td.appendChild(button(t("access.js.revoke", "Revoke"), function () {
         return api("DELETE", V1 + "/account/keys/" + encodeURIComponent(k.name), undefined, {
           "Admin-Confirm-Target": String(k.name)
         });
@@ -230,7 +236,7 @@
       cell(tr, b.kind || "");
       cell(tr, b.label || b.chat || b.id || "");
       var td = document.createElement("td");
-      td.appendChild(button("Remove", function () {
+      td.appendChild(button(t("access.js.remove", "Remove"), function () {
         return api("DELETE", V1 + "/account/bindings/" + encodeURIComponent(b.id), undefined, {
           "Admin-Confirm-Target": String(b.id)
         });
@@ -256,7 +262,7 @@
   function showUsers(data) {
     fill("users", list(data, "users").map(function (u) {
       var tr = document.createElement("tr");
-      cell(tr, u.username + (u.service ? " (service)" : ""));
+      cell(tr, u.service ? t("access.js.service", "{user} (service)", { user: u.username }) : u.username);
       cell(tr, u.role);
       return tr;
     }));
@@ -408,7 +414,7 @@
   $("pair-phone").addEventListener("click", function () {
     api("POST", V1 + "/account/bindings", {}).then(function (r) {
       var code = (r && r.once && r.once.code) || (r && (r.code || r.pairing_code));
-      $("pairing-code").textContent = code ? TEXT.sendCodePrefix + code : TEXT.pairingStarted;
+      $("pairing-code").textContent = code ? t("access.js.pairingCode", "Send this code to the bot from your phone: {code}", { code: code }) : TEXT.pairingStarted;
       return refresh();
     }).catch(function (e) { say(e.message, true); });
   });

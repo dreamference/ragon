@@ -9,6 +9,8 @@
 //! (same-origin fetch under `Referrer-Policy: no-referrer` and the shared CSP), with a CLI
 //! `<noscript>` fallback.
 
+use crate::access_i18n::text;
+use crate::access_i18n::text_with;
 use crate::auth::Device;
 use crate::qr;
 
@@ -17,16 +19,33 @@ fn escape(text: &str) -> String {
 }
 
 pub(crate) fn page(title: &str, body: &str) -> String {
-    page_with_script(title, body, None)
+    page_in("en", title, body)
 }
 
-fn page_with_script(title: &str, body: &str, script: Option<&str>) -> String {
+/// The page frame in a language: `lang` and `dir` of `<html>`; `title` and `body` are already in it.
+pub(crate) fn page_in(language: &str, title: &str, body: &str) -> String {
+    page_with_script_in(language, title, body, None)
+}
+
+pub(crate) fn page_with_script_in(language: &str, title: &str, body: &str, script: Option<&str>) -> String {
     let script_tag = match script {
-        Some(src) => format!("<script src=\"{}\"></script>\n", escape(src)),
+        Some(src) => {
+            let block = if language == "en" { String::new() } else { crate::access_i18n::json_block(language) };
+            format!("{block}<script src=\"{}\"></script>\n", escape(src))
+        }
         None => String::new(),
     };
+    let html_open = if language == "en" {
+        "<html lang=\"en\">".to_string()
+    } else {
+        format!(
+            "<html lang=\"{}\" dir=\"{}\">",
+            crate::access_i18n::lang_attr(language),
+            crate::access_i18n::dir_attr(language)
+        )
+    };
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+        "<!doctype html>\n{html_open}\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
 <title>{}</title>\n<link rel=\"stylesheet\" href=\"/pair.css\">\n<link rel=\"icon\" href=\"/ragon-app-icon.png\" type=\"image/png\">\n</head>\n<body>\n<main class=\"node-page\">\n{body}\n</main>\n{script_tag}</body>\n</html>\n",
         escape(title)
     )
@@ -34,12 +53,18 @@ fn page_with_script(title: &str, body: &str, script: Option<&str>) -> String {
 
 /// How long ago a time was, for people.
 pub fn ago(seconds: u64, now: u64) -> String {
+    ago_in("en", seconds, now)
+}
+
+/// [`ago`] in a language.
+pub fn ago_in(language: &str, seconds: u64, now: u64) -> String {
     let elapsed = now.saturating_sub(seconds);
+    let count = |key: &str, n: u64| text_with(key, language, &[("n", &n.to_string())]);
     match elapsed {
-        0..=59 => "just now".to_string(),
-        60..=3599 => format!("{} min ago", elapsed / 60),
-        3600..=86_399 => format!("{} h ago", elapsed / 3600),
-        _ => format!("{} days ago", elapsed / 86_400),
+        0..=59 => text("access.devices.justNow", language),
+        60..=3599 => count("access.devices.minAgo", elapsed / 60),
+        3600..=86_399 => count("access.devices.hAgo", elapsed / 3600),
+        _ => count("access.devices.daysAgo", elapsed / 86_400),
     }
 }
 
@@ -50,30 +75,39 @@ pub struct Pairing<'a> {
     pub lan_names: &'a [String],
 }
 
-fn pairing_section(pairing: &Pairing) -> String {
+fn pairing_section(pairing: &Pairing, language: &str) -> String {
     let code = pairing.code;
     let spaced = format!("{} {}", &code[..code.len().min(4)], &code[code.len().min(4)..]);
     let names = qr::ordered(pairing.lan_names);
     let Some((first, others)) = names.split_first() else {
-        return format!("<section><h2>Pairing code</h2><p class=\"code\">{}</p></section>", escape(&spaced));
+        return format!("<section><h2>{}</h2><p class=\"code\">{}</p></section>", text("access.devices.pairingCode", language), escape(&spaced));
     };
     let label = |name: &str| {
-        if qr::is_tailscale(name) { format!("{} (Tailscale)", escape(name)) } else { escape(name) }
+        if qr::is_tailscale(name) {
+            text_with("access.devices.tailscaleName", language, &[("name", &escape(name))])
+        } else {
+            escape(name)
+        }
     };
     let link = qr::pairing_link(first, pairing.port, code);
     let image = qr::svg(&link).unwrap_or_default();
     let mut html = format!(
-        "<section><h2>Scan this with the other device</h2>\
+        "<section><h2>{}</h2>\
 <div class=\"qr\">{image}</div>\
 <p class=\"code\">{}</p>\
-<p>Or open <span class=\"link\">{}</span> on it and type the code. It works once, for ten minutes, for one device; the device stays paired until you revoke it here.</p>\
-<p>This code is for {}.</p>",
+<p>{}</p>\
+<p>{}</p>",
+        text("access.devices.scanHeading", language),
         escape(&spaced),
-        escape(&link.replace(&format!("?code={code}"), "")),
-        label(first)
+        text_with(
+            "access.devices.openOnIt",
+            language,
+            &[("link", &format!("<span class=\"link\">{}</span>", escape(&link.replace(&format!("?code={code}"), ""))))]
+        ),
+        text_with("access.devices.codeFor", language, &[("name", &label(first))])
     );
     if !others.is_empty() {
-        html.push_str("<details><summary>The other device is on another network? Other addresses of this machine</summary>");
+        html.push_str(&format!("<details><summary>{}</summary>", text("access.devices.otherNetwork", language)));
         for name in others {
             let link = qr::pairing_link(name, pairing.port, code);
             html.push_str(&format!(
@@ -90,7 +124,12 @@ fn pairing_section(pairing: &Pairing) -> String {
 
 /// The page for this machine's own session.
 pub fn owner_page(devices: &[Device], lan_names: &[String], pairing: Option<&Pairing>, notice: Option<&str>, now: u64) -> String {
-    owner_page_with_phone(devices, lan_names, pairing, notice, now, &Phone::Hidden)
+    owner_page_in("en", devices, lan_names, pairing, notice, now)
+}
+
+/// [`owner_page`] in a language.
+pub fn owner_page_in(language: &str, devices: &[Device], lan_names: &[String], pairing: Option<&Pairing>, notice: Option<&str>, now: u64) -> String {
+    owner_page_with_phone_in(language, devices, lan_names, pairing, notice, now, &Phone::Hidden)
 }
 
 /// What the "Phone on the overlay" section shows (REMOTE_ACCESS §4.2).
@@ -133,38 +172,45 @@ impl PhoneBundle {
     }
 }
 
-fn phone_section(phone: &Phone) -> String {
+fn phone_section(phone: &Phone, language: &str) -> String {
     let steps = |overlay: &str| {
         format!(
-            "<ol>\n<li>Install NetBird's mobile app and Element X.</li>\n\
-<li>In NetBird choose <em>Self-hosted</em> and enter the management URL and the setup key shown here.</li>\n\
-<li>Once NetBird shows Connected, run <code>ragon-admin matrix start</code> on this machine if Matrix is not running yet.</li>\n\
-<li>In Element X choose <em>Change account provider</em> and enter <code>{}</code>, then create the account.</li>\n</ol>\n",
-            escape(overlay)
+            "<ol>\n<li>{}</li>\n<li>{}</li>\n<li>{}</li>\n<li>{}</li>\n</ol>\n",
+            text("access.devices.phoneStep1", language),
+            text("access.devices.phoneStep2", language),
+            text("access.devices.phoneStep3", language),
+            text_with("access.devices.phoneStep4", language, &[("overlay", &escape(overlay))])
         )
     };
-    let section = |inner: &str| format!("<section><h2>Phone on the overlay</h2>\n{inner}</section>\n");
+    let section = |inner: &str| format!("<section><h2>{}</h2>\n{inner}</section>\n", text("access.devices.phoneHeading", language));
     match phone {
         Phone::Hidden => String::new(),
         Phone::Offer => section(&format!(
-            "<p>Enrols a phone in this node's overlay and shows the Matrix steps, with no terminal. The setup key works once, for ten minutes.</p>\n{}\
-<form method=\"post\" action=\"/devices/phone\"><button type=\"submit\">Show the phone's QR code</button></form>",
-            steps("the node's overlay name")
+            "<p>{}</p>\n{}\
+<form method=\"post\" action=\"/devices/phone\"><button type=\"submit\">{}</button></form>",
+            text("access.devices.phoneOffer", language),
+            steps(&text("access.devices.overlayName", language)),
+            text("access.devices.showPhoneQr", language)
         )),
         Phone::Failed(reason) => section(&format!("<p class=\"error\">{}</p>", escape(reason))),
         Phone::Bundle(bundle) => {
             let qr = qr::svg(&bundle.qr_text()).unwrap_or_default();
             let ca = match &bundle.ca {
                 Some(ca) => format!(
-                    "<details><summary>The node's certificate authority</summary><p>Install it on the phone first (iOS: as a profile, then Certificate Trust Settings).</p><pre>{}</pre></details>\n",
+                    "<details><summary>{}</summary><p>{}</p><pre>{}</pre></details>\n",
+                    text("access.devices.caSummary", language),
+                    text("access.devices.caInstall", language),
                     escape(ca)
                 ),
-                None => "<p>No certificate to install: the control plane's certificate is public.</p>\n".to_string(),
+                None => format!("<p>{}</p>\n", text("access.devices.noCa", language)),
             };
             section(&format!(
-                "<div class=\"qr\">{qr}</div>\n<p class=\"link\">Management URL: <code>{}</code><br>Setup key: <code>{}</code></p>\n{ca}{}",
-                escape(&bundle.management_url),
-                escape(&bundle.setup_key),
+                "<div class=\"qr\">{qr}</div>\n<p class=\"link\">{}</p>\n{ca}{}",
+                text_with(
+                    "access.devices.bundle",
+                    language,
+                    &[("url", &escape(&bundle.management_url)), ("key", &escape(&bundle.setup_key))]
+                ),
                 steps(&bundle.overlay_name)
             ))
         }
@@ -180,69 +226,111 @@ pub fn owner_page_with_phone(
     now: u64,
     phone: &Phone,
 ) -> String {
-    let mut body = String::from(
-        "<h1>Devices</h1>\n<p><a href=\"/\">Back to Ragon</a></p>\n\
-<noscript><p class=\"muted\">JavaScript is required to submit forms on this page under Ragon's same-origin policy. \
-From a terminal on this machine, use <code>ragon web pair</code>, <code>ragon web devices --scope &lt;device&gt; watch|control</code>, \
-<code>ragon web revoke &lt;device&gt;</code>, or <code>ragon-admin remote code</code>.</p></noscript>\n",
+    owner_page_with_phone_in("en", devices, lan_names, pairing, notice, now, phone)
+}
+
+/// [`owner_page_with_phone`] in a language.
+pub fn owner_page_with_phone_in(
+    language: &str,
+    devices: &[Device],
+    lan_names: &[String],
+    pairing: Option<&Pairing>,
+    notice: Option<&str>,
+    now: u64,
+    phone: &Phone,
+) -> String {
+    let noscript = crate::access_i18n::translate_message(
+        "JavaScript is required to submit forms on this page under Ragon's same-origin policy. From a terminal on this machine, use <code>ragon web pair</code>, <code>ragon web devices --scope &lt;device&gt; watch|control</code>, <code>ragon web revoke &lt;device&gt;</code>, or <code>ragon-admin remote code</code>.",
+        language,
+    );
+    let mut body = format!(
+        "<h1>{}</h1>\n<p><a href=\"/\">{}</a></p>\n<noscript><p class=\"muted\">{noscript}</p></noscript>\n",
+        text("access.devices.title", language),
+        text("access.devices.back", language)
     );
     match notice {
-        Some(notice) => body.push_str(&format!("<p id=\"devices-message\" class=\"error\" role=\"status\">{}</p>\n", escape(notice))),
+        Some(notice) => body.push_str(&format!(
+            "<p id=\"devices-message\" class=\"error\" role=\"status\">{}</p>\n",
+            escape(&crate::access_i18n::translate_message(notice, language))
+        )),
         None => body.push_str("<p id=\"devices-message\" class=\"error\" role=\"status\" hidden></p>\n"),
     }
     if lan_names.is_empty() {
-        body.push_str(
-            "<section><h2>Pair a phone or another device</h2><p>This server answers on loopback only, so no other device can reach it. \
-On an advertised node, <code>ragon-admin node enable</code> serves the web UI to the local network (and over Tailscale), \
-paired devices only; then come back here.</p></section>\n",
-        );
+        body.push_str(&format!(
+            "<section><h2>{}</h2><p>{}</p></section>\n",
+            text("access.devices.pairHeading", language),
+            text("access.devices.loopbackOnly", language)
+        ));
     } else if let Some(pairing) = pairing {
-        body.push_str(&pairing_section(pairing));
+        body.push_str(&pairing_section(pairing, language));
     } else {
-        body.push_str(
-            "<section><h2>Pair a phone or another device</h2>\
-<p>Shows a QR code the other device scans to open its pairing page here, with a code that works once, for ten minutes.</p>\
-<form method=\"post\" action=\"/devices/pair\"><button type=\"submit\">Show a pairing code</button></form></section>\n",
-        );
+        body.push_str(&format!(
+            "<section><h2>{}</h2>\
+<p>{}</p>\
+<form method=\"post\" action=\"/devices/pair\"><button type=\"submit\">{}</button></form></section>\n",
+            text("access.devices.pairHeading", language),
+            text("access.devices.pairOffer", language),
+            text("access.devices.showCode", language)
+        ));
     }
-    body.push_str(&phone_section(phone));
-    body.push_str("<section><h2>Paired devices</h2>\n");
+    body.push_str(&phone_section(phone, language));
+    body.push_str(&format!("<section><h2>{}</h2>\n", text("access.devices.pairedHeading", language)));
     if devices.is_empty() {
-        body.push_str("<p>None yet.</p>");
+        body.push_str(&format!("<p>{}</p>", text("access.devices.none", language)));
     } else {
         body.push_str("<ul>");
         for device in devices {
             // Every pairing may control other devices' threads (SYNC §5.1); one can be narrowed to
             // watching, and widened again.
             let (kind, scope, other, label) = match device.scope {
-                crate::auth::Scope::Control => (device.kind, "can control threads", "watch", "Watch only"),
-                crate::auth::Scope::Watch => (device.kind, "watches only", "control", "Allow control"),
+                crate::auth::Scope::Control => (device.kind, "access.devices.canControl", "watch", "access.devices.watchOnly"),
+                crate::auth::Scope::Watch => (device.kind, "access.devices.watchesOnly", "control", "access.devices.allowControl"),
             };
-            let kind = if kind == crate::auth::DeviceKind::Sync { "sync agent, " } else { "" };
+            let kind = if kind == crate::auth::DeviceKind::Sync { text("access.devices.syncAgent", language) } else { String::new() };
+            let line = text_with(
+                "access.devices.deviceLine",
+                language,
+                &[
+                    ("kind", &escape(&kind)),
+                    ("scope", &escape(&text(scope, language))),
+                    ("paired", &escape(&ago_in(language, device.created, now))),
+                    ("used", &escape(&ago_in(language, device.last_used, now))),
+                ],
+            );
+            let label = text(label, language);
             body.push_str(&format!(
-                "<li><span>{}<small>{kind}{scope}; paired {}, last used {}</small></span>\
+                "<li><span>{}<small>{line}</small></span>\
 <form method=\"post\" action=\"/devices/scope\"><input type=\"hidden\" name=\"device\" value=\"{}\"><input type=\"hidden\" name=\"scope\" value=\"{other}\"><button type=\"submit\">{label}</button></form>\
-<form method=\"post\" action=\"/devices/revoke\"><input type=\"hidden\" name=\"device\" value=\"{}\"><button class=\"danger-button\" type=\"submit\">Revoke</button></form></li>",
+<form method=\"post\" action=\"/devices/revoke\"><input type=\"hidden\" name=\"device\" value=\"{}\"><button class=\"danger-button\" type=\"submit\">{}</button></form></li>",
                 escape(&device.name),
-                ago(device.created, now),
-                ago(device.last_used, now),
                 escape(&device.id),
-                escape(&device.id)
+                escape(&device.id),
+                text("access.devices.revoke", language)
             ));
         }
         body.push_str("</ul>");
     }
     body.push_str("</section>");
-    page_with_script("Devices", &body, Some("/devices.js"))
+    page_with_script_in(language, &text("access.devices.title", language), &body, Some("/devices.js"))
 }
 
 /// What a paired device sees instead: pairing is done from the Ragon machine itself.
 pub fn device_page() -> String {
-    page(
-        "Devices",
-        "<h1>Devices</h1>\n<p class=\"error\">Only a session opened on the Ragon machine itself may pair or revoke devices.</p>\n\
-<p>Open this page on that machine (<code>ragon web open</code>), or run <code>ragon web pair</code> there.</p>\n\
-<p><a href=\"/\">Back to Ragon</a> · <a href=\"/pair\">Pair this device</a></p>",
+    device_page_in("en")
+}
+
+/// [`device_page`] in a language.
+pub fn device_page_in(language: &str) -> String {
+    let title = text("access.devices.title", language);
+    page_in(
+        language,
+        &title,
+        &format!(
+            "<h1>{title}</h1>\n<p class=\"error\">{}</p>\n<p><a href=\"/\">{}</a> · <a href=\"/pair\">{}</a></p>",
+            text("access.devices.pairElsewhere", language),
+            text("access.devices.back", language),
+            crate::access_i18n::translate_message("Pair this device", language)
+        ),
     )
 }
 
@@ -305,10 +393,10 @@ mod tests {
         )
         .unwrap();
         assert!(bundle.ca.is_none());
-        let html = phone_section(&Phone::Bundle(&bundle));
+        let html = phone_section(&Phone::Bundle(&bundle), "en");
         assert!(html.contains("<svg") && html.contains("&lt;k&gt;") && !html.contains("<k>"));
         assert!(html.contains("public") && html.contains("<code>ragon-a.b</code>"));
-        assert!(phone_section(&Phone::Hidden).is_empty());
+        assert!(phone_section(&Phone::Hidden, "en").is_empty());
     }
 
     #[test]
