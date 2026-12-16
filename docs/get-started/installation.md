@@ -56,16 +56,6 @@ What happens next:
 1. The installer installs the terminal client and the desktop app, and finds your node on the network. (`--no-app` leaves the desktop app out.)
 2. Then run this in a project: `cd ~/project && ragon`
 
-### Updating a release {#updating-a-release}
-
-`ragon update` replaces the programs: `ragon`, its helpers (`ragon-search`, `ragon-fetch`, `ragon-code`, `ragon-docs`, the Signal bridge) and the desktop app. It does not change `ragon-admin`, the Python package on a node, so after `ragon update` on a node `ragon-admin --version` still shows the old release. To bring `ragon-admin` to the same release, run the release installer again; it installs the release's package into the node's existing Python environment:
-
-```bash
-curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
-```
-
-The order of the two does not matter, and each is safe to repeat. A client has no `ragon-admin`, so `ragon update` is all it needs.
-
 ### Windows: the client and desktop app {#install-windows}
 
 !!! warning "Preview"
@@ -95,6 +85,16 @@ Before installing a node in 0.9.10, you can check your hardware offline with `fi
     ```
 
 - **Linux on AMD Ryzen AI Max node** (<span class="new-0910">New in 0.9.10</span>): an Ubuntu 24.04 x86-64 machine with an **AMD Ryzen AI Max+ 395** and **64 GB or more of memory** (with the firmware graphics memory carve-out set to **64 GB** on a 128 GB machine or **36 to 40 GB** on a 64 GB machine, never `Auto`) installs with `--role node`. Read its setup guide first: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
+
+## Updating a release {#updating-a-release}
+
+`ragon update` replaces the programs: `ragon`, its helpers (`ragon-search`, `ragon-fetch`, `ragon-code`, `ragon-docs`, the Signal bridge) and the desktop app. It does not change `ragon-admin`, the Python package on a node, so after `ragon update` on a node `ragon-admin --version` still shows the old release. To bring `ragon-admin` to the same release, run the release installer again; it installs the release's package into the node's existing Python environment:
+
+```bash
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
+```
+
+The order of the two does not matter, and each is safe to repeat. A client has no `ragon-admin`, so `ragon update` is all it needs.
 
 ## Install from a checkout
 
