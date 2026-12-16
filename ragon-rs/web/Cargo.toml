@@ -17,6 +17,7 @@ path = "src/lib.rs"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
+flate2 = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 # The `/forge/` proxy's client to the node's forge on loopback (forge.rs); axum's own hyper.
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }

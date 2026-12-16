@@ -3492,3 +3492,49 @@ def test_group_control_runs_the_audited_cli_only_on_the_primary(monkeypatch):
     monkeypatch.setattr(AdminAccounts, "owns_primary", lambda self: True)
     assert AdminRunner.run(request, platform="linux", airgapped=False)["ok"]
     assert calls == [["chat", "matrix", "group", "members", "add", "matrix:!room", "member"]]
+
+
+def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
+    import io
+    import json
+
+    requests = (
+        "\n".join(
+            [
+                json.dumps({"action": "labs.list", "inputs": {}, "_rid": 11}),
+                json.dumps(
+                    {
+                        "action": "labs.set",
+                        "inputs": {"switch": "sample", "on": True},
+                        "admin": {"id": "a1", "username": "alice"},
+                        "_rid": 12,
+                    }
+                ),
+                json.dumps({"action": "diag.bundle", "inputs": {"node": "node-a"}}),
+                json.dumps({"op": "job.start", "action": "backup.now", "inputs": {}}),
+                json.dumps({"action": "host.root-helper.install", "inputs": {}, "_rid": 15}),
+            ]
+        )
+        + "\n"
+    )
+    stdout = io.StringIO()
+    code = AdminRunner.main(io.StringIO(requests), stdout, read_worker=True)
+    assert code == 0
+    lines = [json.loads(line) for line in stdout.getvalue().strip().splitlines()]
+    assert lines[0] == {"ready": True, "mode": "read-only"}
+    assert lines[1]["ok"] is True and lines[1]["_rid"] == 11
+    assert "switches" in lines[1]["fields"]
+    assert (
+        lines[2]["ok"] is False
+        and lines[2]["refused"] == "read_only_worker"
+        and lines[2]["_rid"] == 12
+    )
+    assert lines[3]["ok"] is False and lines[3]["refused"] == "read_only_worker"
+    assert lines[4]["ok"] is False and lines[4]["refused"] == "read_only_worker"
+    assert lines[5]["ok"] is True and "command" in lines[5]["fields"] and lines[5]["_rid"] == 15
+    assert (
+        AdminRunner.main(
+            io.StringIO(""), io.StringIO(), job_id="0123456789abcdef", read_worker=True
+        )
+        == 1
+    )

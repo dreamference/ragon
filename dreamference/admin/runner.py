@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import contextvars
 import http.client
+import io
 import json
 import os
 import re
@@ -87,7 +88,18 @@ TEXT: Final[dict[str, str]] = {
         "Certificate renewal and revocation are unavailable pending authoritative provider"
         " enforcement."
     ),
+    "read_only_worker": "The warm read-only worker refuses state-changing or job operations.",
 }
+
+READ_WORKER_GREETING: Final[str] = '{"ready":true,"mode":"read-only"}\n'
+READ_WORKER_RID_KEY: Final[str] = "_rid"
+_NEWLINE: Final[str] = "\n"
+NON_WARM_READ_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"diag.bundle", "audit.egress", "node.fetch", "fleet.run", "main-model.inspect"}
+)
+PURE_INSTRUCTION_READS: Final[frozenset[str]] = frozenset(
+    {"host.root-helper.status", "host.root-helper.install", "host.root-helper.remove"}
+)
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 ADMIN_FIELD: Final[str] = "admin"
@@ -4313,23 +4325,141 @@ class AdminRunner:
     # ---- the command ---------------------------------------------------------------------------
 
     @classmethod
+    def _is_read_worker_request(cls, request: Mapping[str, Any]) -> bool:
+        """Whether `request` is permitted on the persistent read-only worker."""
+        op = request.get("op")
+        if op == OP_JOB_RECEIPT:
+            return request.get("inline") is True
+        if op is not None and op != OP_SHOW:
+            return False
+        action = request.get("action")
+        inputs = request.get("inputs", {})
+        if (
+            not isinstance(action, str)
+            or not isinstance(inputs, Mapping)
+            or action in NON_WARM_READ_ACTIONS
+            or request.get("stepUp") is True
+        ):
+            return False
+        section = catalogue.load_catalogue()
+        if action not in section["actions"]:
+            return False
+        entry = section["actions"][action]
+        if entry.get("inherit") is not None:
+            return False
+        eff = catalogue.effective(action, inputs, section)
+        root_ok = eff["root"] == NO_ROOT or action in PURE_INSTRUCTION_READS
+        return eff["risk"] == READ_RISK and not eff["long"] and not eff["cuts"] and root_ok
+
+    @staticmethod
+    def _read_worker_line(source: TextIO, cap: int) -> tuple[str | None, bool]:
+        """Reads one newline-terminated request up to `cap` UTF-8 bytes; `(None, False)` on EOF."""
+        chunks: list[str] = []
+        used = 0
+        overflow = False
+        while True:
+            ch = source.read(1)
+            if ch == "":
+                return (None, False) if used == 0 and not overflow else ("", True)
+            if ch == _NEWLINE:
+                return ("" if overflow else "".join(chunks), overflow)
+            if not overflow:
+                used += len(ch.encode("utf-8"))
+                if used > cap:
+                    overflow = True
+                else:
+                    chunks.append(ch)
+
+    @classmethod
+    def _eval_read_worker_line(cls, raw: str, overflow: bool) -> dict[str, Any]:
+        """Validates and executes one read-worker line with isolated output and reset state."""
+        if overflow:
+            return cls._refused(cls._text("too_large"), refused="request")
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            return cls._refused(cls._text("bad_request"), refused="request")
+        if not isinstance(parsed, dict):
+            return cls._refused(cls._text("bad_request"), refused="request")
+        req_id = parsed.pop(READ_WORKER_RID_KEY, None)
+        if not cls._is_read_worker_request(parsed):
+            refused_ans = dict(
+                cls._refused(cls._text("read_only_worker"), refused="read_only_worker")
+            )
+            if isinstance(req_id, int | str) and not isinstance(req_id, bool):
+                refused_ans[READ_WORKER_RID_KEY] = req_id
+            return refused_ans
+        cls._once.set(None)
+        cls._admin.set(None)
+        cls._step_up.set(False)
+        cls._platform.set(None)
+        cls._job_id.set(None)
+        try:
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                result = dict(cls.run(parsed))
+                if isinstance(req_id, int | str) and not isinstance(req_id, bool):
+                    result[READ_WORKER_RID_KEY] = req_id
+                return result
+        finally:
+            cls._once.set(None)
+            cls._admin.set(None)
+            cls._step_up.set(False)
+            cls._platform.set(None)
+            cls._job_id.set(None)
+
+    @classmethod
+    def run_read_worker(
+        cls,
+        stdin: TextIO | None = None,
+        stdout: TextIO | None = None,
+    ) -> int:
+        """Runs the persistent read-only NDJSON worker loop (`ragon-admin admin-exec --read-worker`).
+
+        Args:
+            stdin: Request stream; `sys.stdin` when absent.
+            stdout: Response stream; `sys.stdout` when absent.
+
+        Returns:
+            0 when standard input closes cleanly.
+        """
+        source, sink = stdin or sys.stdin, stdout or sys.stdout
+        sink.write(READ_WORKER_GREETING)
+        sink.flush()
+        while True:
+            raw, overflow = cls._read_worker_line(source, MAX_REQUEST_BYTES)
+            if raw is None:
+                return 0
+            answer = cls._eval_read_worker_line(raw, overflow)
+            sink.write(json.dumps(answer, ensure_ascii=False, separators=(",", ":")) + "\n")
+            sink.flush()
+
+    @classmethod
     def main(
         cls,
         stdin: TextIO | None = None,
         stdout: TextIO | None = None,
         *,
         job_id: str | None = None,
+        read_worker: bool = False,
     ) -> int:
-        """`ragon-admin admin-exec`: one request on standard input, or `--job <id>` in a unit.
+        """`ragon-admin admin-exec`: one request, `--read-worker`, or `--job <id>` in a unit.
 
         Args:
             stdin: The input stream; `sys.stdin` when absent.
             stdout: The output stream; `sys.stdout` when absent.
             job_id: The queued job's id when launched by `ragon-admin-job@<id>.service`.
+            read_worker: Run as the persistent read-only NDJSON worker.
 
         Returns:
             0 whenever an answer was written (or `--job` ended `done`), 1 otherwise.
         """
+        if read_worker and job_id is not None:
+            return 1
+        if read_worker:
+            return cls.run_read_worker(stdin, stdout)
         if job_id is not None:
             return cls.execute_job(job_id)
         from dreamference.node.move_primary import MAX_STEP_BYTES, MovePrimary

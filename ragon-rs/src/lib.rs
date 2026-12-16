@@ -160,14 +160,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge",
+    "ide-bridge", "admin-exec",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "admin-exec",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -463,6 +463,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "uninstall"
     {
         std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
+    }
+    // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
+    if let Some(index) = subcommand
+        && user_args[index] == "admin-exec"
+    {
+        std::process::exit(ragon_web_server::admin::native_runner::run_cli(
+            &user_args[index + 1..],
+        ));
     }
     // `server` is the Windows or Mac node's model server under its supervisor
     // (supervisor_windows.rs, supervisor_macos.rs).
