@@ -129,8 +129,8 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const [jobId, setJobId] = useState<string>();
   const [developerOn, setDeveloperOn] = useState(initialDeveloper);
   const [firstRunStore] = useState(browserStore);
-  const [firstRunOffer, setFirstRunOffer] = useState(() => shouldOffer(firstRunStore, transport.primary, transport.preview === true));
   const [firstRunAt, setFirstRunAt] = useState<Area | null>(null);
+  const [, setFirstRunSaved] = useState(0);
   const node = transport.nodes.find(item => item.id === target) ?? transport.nodes[0];
   const subscribeSources = useMemo(
     () => transport.watchSourceCapability ?? (() => () => {}),
@@ -150,7 +150,11 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const developerVisible = developerOn && nodeHasSource;
   const visibleAreas = (Object.keys(areas) as Area[]).filter(id => id !== "developer" || developerVisible);
   const activeArea: Area = area === "developer" && !developerVisible ? "dashboard" : area;
-  useEffect(() => { if (firstRunAt !== null && firstRunAt !== activeArea) setFirstRunAt(null); }, [activeArea, firstRunAt]);
+  const firstRunOpen = wizardShown(firstRunAt, activeArea, node.id, transport.primary);
+  useEffect(() => { if (firstRunAt !== null && !firstRunOpen) setFirstRunAt(null); }, [firstRunAt, firstRunOpen]);
+  const firstRunOffer = firstRunAt === null && activeArea === "dashboard"
+    && shouldOffer(firstRunStore, transport.primary, transport.preview === true);
+  const openFirstRun = (from: Area) => { setTarget(transport.primary); setJobId(undefined); setFirstRunAt(from); };
   const job = transport.jobs(node.id).find(item => item.id === jobId);
   const askPorts = useMemo(() => ask ?? (transport.preview ? previewAsk(transport) : undefined), [ask, transport]);
   const askBox = useAskBox({ ports: askPorts, transport, session, area: activeArea, node, phone, openJob: setJobId, visible: visibleAreas,
@@ -165,10 +169,10 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     <main>{askBox.button}<label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
-      {firstRunOffer && firstRunAt === null && activeArea === "dashboard" && <FirstRunOffer
+      {firstRunOffer && <FirstRunOffer
         node={transport.nodes.find(item => item.id === transport.primary) ?? node} store={firstRunStore}
-        primary={transport.primary} start={() => { setFirstRunOffer(false); setFirstRunAt(activeArea); }} later={() => setFirstRunOffer(false)} />}
-      {wizardShown(firstRunAt, activeArea) ? <FirstRunWizard node={transport.nodes.find(item => item.id === transport.primary) ?? node}
+        primary={transport.primary} start={() => openFirstRun("dashboard")} later={() => setFirstRunSaved(n => n + 1)} />}
+      {firstRunOpen ? <FirstRunWizard node={node}
         {...{ session, transport }} store={firstRunStore} openJob={setJobId} close={() => setFirstRunAt(null)}
         openArea={next => { setFirstRunAt(null); setTarget(transport.primary); setArea(next); }} />
       : <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
@@ -179,7 +183,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
           setExpanded(false);
         }} />}
       {firstRunAt === null && activeArea === "settings" &&
-        <FirstRunReopen store={firstRunStore} primary={transport.primary} open={() => setFirstRunAt("settings")} />}
+        <FirstRunReopen store={firstRunStore} primary={transport.primary} open={() => openFirstRun("settings")} />}
     </main>
     {askBox.panel}
     {job && <Dialog drawer title={en.job} close={() => setJobId(undefined)}>
