@@ -29,7 +29,7 @@ export async function submit(transport: AdminTransport, request: Request, proof?
 // Field with or without the `anchor` prop the page anchors give it.
 const unanchored: { anchor: Record<string, never> } = { anchor: {} };
 
-export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close, typed: phrase, box = phrase !== undefined, busy = false, fields = [] }: {
+export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close, typed: phrase, box = phrase !== undefined, busy = false, fields = [], verb }: {
   action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean; stepUp?: boolean;
   confirm(proof: string, typed?: string, collected?: Inputs): void; close(): void;
   /** Ask Ragon box: also require typing this exact phrase (the affected object or node), unless the page already asks for the node's name. */
@@ -40,6 +40,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
   busy?: boolean;
   /** Secret and file inputs this dialog collects with the page's own masked controls (never from the chat). */
   fields?: readonly string[];
+  verb?: string;
 }) {
   const [proof, setProof] = useState("");
   const [typed, setTyped] = useState("");
@@ -76,7 +77,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
       {askPhrase && <label>{phrase.label}
         <input required type="text" value={typed} autoComplete="off" spellCheck={false} data-testid="ask-confirm-typed" data-phrase={phrase.phrase}
           onChange={event => setTyped(event.target.value)} /></label>}
-      <button className={danger ? "danger-button" : "primary"} disabled={!ready} data-testid={box ? "ask-confirm" : undefined}>{en.page(action.label, node.name)}</button>
+      <button className={danger ? "danger-button" : "primary"} disabled={!ready} data-testid={box ? "ask-confirm" : undefined}>{verb ?? en.page(action.label, node.name)}</button>
     </form>
   </Dialog>;
 }

@@ -308,8 +308,7 @@ const families: Readonly<Record<string, Area>> = {
 // The dedicated Power page owns the helper and running-job checks for these actions.
 const powerIds = new Set(["node.reboot", "node.shutdown"]);
 
-// IDs with a subordinate target use its stable identifier for typed confirmation.
-// Operations on the selected node use that node's identifier.
+// Identify the affected object for the confirmation button. The step-up proof belongs to the selected node.
 const subjectFields: Record<string, string> = {
   "node.remove": "name", "node.promote": "name", "node.power-cycle": "name", "node.start": "name", "node.stop": "name",
   "node.drain": "name", "node.undrain": "name", "node.balancer.add": "name", "node.balancer.remove": "name",
@@ -349,7 +348,7 @@ function catalogueForms(offered: ObjectValue, presented: Action[]): Action[] {
         unavailable: spec.planned ? catalogueText.planned : undefined,
         target: (node, values) => {
           const chosen = values[subjectFields[id]];
-          return Array.isArray(chosen) ? chosen.join(", ") : typeof chosen === "string" && chosen ? chosen : node.id;
+          return Array.isArray(chosen) ? chosen.join(", ") : typeof chosen === "string" && chosen ? chosen : node.name;
         },
         validate: (values, picks) => {
           if (spec.oneOf && spec.oneOf.filter(group => group.some(field =>
