@@ -7,7 +7,7 @@ This starts one real backup on the node and tries to cancel it: never point it a
 data or uptime matters. `--disposable` repeats the node ID to say so.
 
 Keys, from the environment only: RAGON_ADMIN_KEY (operate scope, may start a backup);
-optionally RAGON_ADMIN_READ_KEY (read scope), RAGON_ADMIN_OTHER_KEY (operate scope, another
+optionally RAGON_ADMIN_READ_KEY (read scope, same account), RAGON_ADMIN_OTHER_KEY (operate scope, another
 account) and RAGON_ADMIN_FULL_KEY (admin scope; its requests are all ones the node must refuse).
 A check whose key is not given is `unavailable`, not a pass. No key, response body or node data
 goes into the report. Standard library only.
@@ -97,6 +97,11 @@ class Suite:
         plain = {**fresh(), "Content-Type": "text/plain"}
         self.check("jsonOnly", (415,), "POST", "backups:now", body=backup, headers=plain)
         clean = {"node": self.node, "kind": "caches"}
+        named = {"action": "storage.clean", "target": self.node, "nodeId": self.node}
+        beyond = {**clean, "confirm": named}
+        self.check(
+            "operateKeyCannotAdmin", (403,), "POST", "storage:clean", body=beyond, headers=fresh()
+        )
         self.check("confirmRequired", (428,), "POST", "storage:clean", "full", clean, fresh())
         other = {"action": "storage.clean", "target": "another-node", "nodeId": self.node}
         wrong = {**clean, "confirm": other}
@@ -127,10 +132,17 @@ class Suite:
         if read is not None and read[1].get("id") != job:
             self.record("operationIsTheOneAsked", "fail", "another operation id")
         self.check("operationIsPrivate", (404,), "GET", here, "other")
-        self.check("readKeyCannotCancel", (403,), "POST", f"{here}:cancel", "read", {})
-        self.check("othersCannotCancel", (404,), "POST", f"{here}:cancel", "other", {})
-        # A backup that has ended, or cannot be cancelled, answers without cancelling.
-        self.check("cancel", (202, 409), "POST", f"{here}:cancel", body={})
+        # Cancel is a command, so it needs its own request ID. A key that may not run the
+        # action does not see the job either: 403 and 404 are both refusals.
+        stop = f"{here}:cancel"
+        for name, expected, key in (
+            ("readKeyCannotCancel", (403, 404), "read"),
+            ("othersCannotCancel", (404,), "other"),
+            # A backup that has ended is answered without cancelling.
+            ("cancel", (202, 409), "operate"),
+        ):
+            fresh = {"Idempotency-Key": str(uuid.uuid4())}
+            self.check(name, expected, "POST", stop, key, {}, fresh)
         self.check("log", (200,), "GET", f"{here}/log")
         self.check("noArtifact", (200, 404), "GET", f"{here}/artifact")
 
