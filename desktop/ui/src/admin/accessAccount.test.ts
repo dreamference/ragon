@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest";
 import ACCOUNT_HTML from "../../../../ragon-rs/web/static/account.html?raw";
 import ACCOUNT_JS from "../../../../ragon-rs/web/static/account.js?raw";
 
+describe("account page tables", () => {
+  it("has no header cell without a name", () => {
+    expect(ACCOUNT_HTML).not.toMatch(/<th>\s*<\/th>/);
+  });
+});
+
 interface FakeNode {
   tagName: string;
   id: string;
