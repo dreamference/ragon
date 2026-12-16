@@ -634,18 +634,27 @@ function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeIn
   return result;
 }
 
+function coalesceLockKey(message: AdminMessage): string | null {
+  switch (message.type) {
+    case "admin/job":
+    case "admin/jobs":
+    case "admin/nodes":
+    case "admin/catalogue":
+    case "admin/pick":
+      return JSON.stringify(message);
+    default:
+      return null;
+  }
+}
+
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
-  const [inventory, catalogue] = await Promise.all([
-    send({ type: "admin/nodes" }).then(successful),
-    send({ type: "admin/catalogue" }).then(successful),
-  ]);
-  const nodes = nodesFrom(inventory);
-  if (nodes.length === 0) throw new Error(en.failed);
-  const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
-  const actions = object(catalogue.actions);
-  const available = presentedActions().filter(action =>
-    Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
-  available.push(...catalogueForms(actions, available, nodes));
+  let inventory: ObjectValue = { primary: "primary", nodes: [] };
+  let nodes: NodeInfo[] = [{ id: "primary", name: "Primary", state: "unknown" }];
+  let primary = "primary";
+  let actions: ObjectValue = {};
+  let available: Action[] = [];
+  let bootstrapPending = false;
+
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
   const jobListeners = new Set<() => void>();
@@ -671,44 +680,117 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     }
     notifyJobs();
   };
-  const hasJobsMessage =
-    catalogue.messages !== null &&
-    typeof catalogue.messages === "object" &&
-    !Array.isArray(catalogue.messages) &&
-    Object.hasOwn(catalogue.messages, "admin/jobs");
-  if (hasJobsMessage) {
-    await send({ type: "admin/jobs", state: "all" })
-      .then(reply => {
-        if (reply.status >= 200 && reply.status < 300 && reply.body !== null && typeof reply.body === "object" && !Array.isArray(reply.body)) {
-          ingestJobs((reply.body as ObjectValue).jobs);
-        }
-      })
-      .catch(() => {});
-  }
 
   let idleLock: IdleLockState = { locked: false, busy: false, error: "" };
   const idleListeners = new Set<() => void>();
-  const lockedWaiters: { message: AdminMessage; resolve(answer: Answer): void; reject(error: Error): void }[] = [];
+  interface LockedWaiter {
+    key: string | null;
+    message: AdminMessage;
+    promise?: Promise<Answer>;
+    resolve(answer: Answer): void;
+    reject(error: Error): void;
+  }
+  const lockedWaiters: LockedWaiter[] = [];
   const setIdle = (next: IdleLockState) => {
     idleLock = next;
     for (const listener of idleListeners) listener();
   };
-  const call = async (message: AdminMessage): Promise<Answer> => {
-    const reply = await send(message);
-    if (reply.status !== 423 || message.type === "admin/unlock") return reply;
-    setIdle({ locked: true, busy: false, error: "" });
-    return new Promise<Answer>((resolve, reject) => {
-      lockedWaiters.push({ message, resolve, reject });
-    });
-  };
 
   const nodeSources = new Map<string, SourceCapability | null>();
-  for (const node of nodes) {
-    const seeded = capabilityFromNode(node);
-    if (seeded) nodeSources.set(node.id, seeded);
-  }
   const sourceListeners = new Set<() => void>();
   const sourceInFlight = new Map<string, Promise<SourceCapability | null>>();
+
+  const loadBootstrap = async (): Promise<"ok" | "locked"> => {
+    const [nodesReply, catalogueReply] = await Promise.all([
+      send({ type: "admin/nodes" }),
+      send({ type: "admin/catalogue" }),
+    ]);
+    if (nodesReply.status === 423 || catalogueReply.status === 423) {
+      return "locked";
+    }
+    const nextInventory = successful(nodesReply);
+    const nextCatalogue = successful(catalogueReply);
+    const nextNodes = nodesFrom(nextInventory);
+    if (nextNodes.length === 0) throw new Error(en.failed);
+    inventory = nextInventory;
+    nodes = nextNodes;
+    primary = nextNodes.some(node => node.id === nextInventory.primary)
+      ? String(nextInventory.primary)
+      : nextNodes[0].id;
+    actions = object(nextCatalogue.actions);
+    available = presentedActions().filter(
+      action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk,
+    );
+    available.push(...catalogueForms(actions, available, nextNodes));
+    for (const node of nextNodes) {
+      const seeded = capabilityFromNode(node);
+      if (seeded) nodeSources.set(node.id, seeded);
+    }
+    const hasJobsMessage =
+      nextCatalogue.messages !== null &&
+      typeof nextCatalogue.messages === "object" &&
+      !Array.isArray(nextCatalogue.messages) &&
+      Object.hasOwn(nextCatalogue.messages, "admin/jobs");
+    if (hasJobsMessage) {
+      await send({ type: "admin/jobs", state: "all" })
+        .then(reply => {
+          if (reply.status === 423) {
+            setIdle({ locked: true, busy: false, error: "" });
+            return;
+          }
+          if (
+            reply.status >= 200 &&
+            reply.status < 300 &&
+            reply.body !== null &&
+            typeof reply.body === "object" &&
+            !Array.isArray(reply.body)
+          ) {
+            ingestJobs((reply.body as ObjectValue).jobs);
+          }
+        })
+        .catch(() => {});
+    }
+    return "ok";
+  };
+
+  const initialBoot = await loadBootstrap();
+  if (initialBoot === "locked") {
+    bootstrapPending = true;
+    idleLock = { locked: true, busy: false, error: "", bootstrap: true };
+  }
+
+  const parkLocked = (message: AdminMessage): Promise<Answer> => {
+    const key = coalesceLockKey(message);
+    if (key !== null) {
+      const existing = lockedWaiters.find(item => item.key === key);
+      if (existing?.promise) return existing.promise;
+    }
+    let resolveFn!: (answer: Answer) => void;
+    let rejectFn!: (error: Error) => void;
+    const waiter: LockedWaiter = {
+      key,
+      message,
+      resolve: answer => resolveFn(answer),
+      reject: error => rejectFn(error),
+    };
+    const promise = new Promise<Answer>((resolve, reject) => {
+      resolveFn = resolve;
+      rejectFn = reject;
+    });
+    waiter.promise = promise;
+    lockedWaiters.push(waiter);
+    return promise;
+  };
+
+  const call = async (message: AdminMessage): Promise<Answer> => {
+    if (idleLock.locked && message.type !== "admin/unlock") {
+      return parkLocked(message);
+    }
+    const reply = await send(message);
+    if (reply.status !== 423 || message.type === "admin/unlock") return reply;
+    setIdle({ locked: true, busy: false, error: "", ...(bootstrapPending ? { bootstrap: true } : {}) });
+    return parkLocked(message);
+  };
   const recordSource = (node: string, next: SourceCapability | null) => {
     const prev = nodeSources.get(node);
     if (
@@ -816,15 +898,25 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     const latest = jobs.get(id) ?? current;
     const nextStateRaw = (reply.body as ObjectValue).state;
     const nextState: JobState =
-      typeof nextStateRaw === "string" && nextStateRaw === "running"
+      nextStateRaw === "queued" || nextStateRaw === "running" || nextStateRaw === "cancelling"
         ? "cancelling"
-        : "cancelled";
+        : nextStateRaw === "done" ||
+            nextStateRaw === "failed" ||
+            nextStateRaw === "interrupted" ||
+            nextStateRaw === "cancelled"
+          ? nextStateRaw
+          : "cancelled";
     jobs.set(id, { ...latest, state: nextState, cancelError: undefined });
     notifyJobs();
   };
 
   return {
-    nodes, primary,
+    get nodes() {
+      return nodes;
+    },
+    get primary() {
+      return primary;
+    },
     sourceCapability: node => nodeSources.get(node) ?? null,
     watchSourceCapability(listener) {
       sourceListeners.add(listener);
@@ -1020,15 +1112,15 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     },
     async unlock(password) {
       if (!password) {
-        setIdle({ locked: true, busy: false, error: en.idleUnlockFailed });
+        setIdle({ locked: true, busy: false, error: en.idleUnlockFailed, ...(bootstrapPending ? { bootstrap: true } : {}) });
         return false;
       }
-      setIdle({ locked: true, busy: true, error: "" });
+      setIdle({ locked: true, busy: true, error: "", ...(bootstrapPending ? { bootstrap: true } : {}) });
       let reply: Answer;
       try {
         reply = await send({ type: "admin/unlock", password });
       } catch {
-        setIdle({ locked: true, busy: false, error: en.failed });
+        setIdle({ locked: true, busy: false, error: en.failed, ...(bootstrapPending ? { bootstrap: true } : {}) });
         return false;
       }
       const ok =
@@ -1039,8 +1131,29 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         !Array.isArray(reply.body) &&
         (reply.body as ObjectValue).ok === true;
       if (!ok) {
-        setIdle({ locked: true, busy: false, error: errorMessage(reply.body, en.idleUnlockFailed) });
+        setIdle({
+          locked: true,
+          busy: false,
+          error: errorMessage(reply.body, en.idleUnlockFailed),
+          ...(bootstrapPending ? { bootstrap: true } : {}),
+        });
         return false;
+      }
+      if (bootstrapPending) {
+        let loaded: "ok" | "locked";
+        try {
+          loaded = await loadBootstrap();
+        } catch {
+          setIdle({ locked: true, busy: false, error: en.failed, bootstrap: true });
+          return false;
+        }
+        if (loaded === "locked") {
+          setIdle({ locked: true, busy: false, error: en.idleUnlockFailed, bootstrap: true });
+          return false;
+        }
+        bootstrapPending = false;
+        for (const listener of sourceListeners) listener();
+        notifyJobs();
       }
       setIdle({ locked: false, busy: false, error: "" });
       const pending = lockedWaiters.splice(0, lockedWaiters.length);
@@ -1050,11 +1163,14 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       return true;
     },
     dismissIdleLock() {
-      setIdle({ locked: false, busy: false, error: "" });
+      setIdle({ locked: false, busy: false, error: "", ...(bootstrapPending ? { bootstrap: true } : {}) });
       const pending = lockedWaiters.splice(0, lockedWaiters.length);
       for (const item of pending) {
         item.reject(new Error(en.failed));
       }
+    },
+    reopenIdleLock() {
+      setIdle({ locked: true, busy: false, error: "", ...(bootstrapPending ? { bootstrap: true } : {}) });
     },
     async jobStatus(id: string): Promise<BundleJobStatus | null> {
       if (!JOB_ID_RE.test(id)) throw new Error(en.failed);
