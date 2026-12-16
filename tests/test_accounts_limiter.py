@@ -11,12 +11,14 @@ from dreamference.accounts.accounts_admin import AccountsAdmin
 from dreamference.accounts.accounts_device import AccountsDevice
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_limiter import AccountsLimiter
+from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_secondary import RETRY_AFTER, AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_source import AccountsSource
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
+from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.service_key import ServiceKey
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -418,3 +420,31 @@ def test_a_secondary_forwards_the_address_with_its_key_and_keeps_retry_after(mon
     assert seen[-1]["x-ragon-node-key"] == "sk-ragon-mine"
     node.handle("POST", "/oauth/token", HERE, b"x")
     assert seen[-1]["x-ragon-client-address"] == "127.0.0.1"
+
+
+def test_pinning_a_primary_keeps_the_node_s_service_key(monkeypatch):
+    seen = []
+
+    def ask(self, method, path, headers, body=b""):
+        seen.append((method, path, json.loads(body)))
+        return 201, {"created": True, "key": "sk-ragon-from-primary"}
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE))
+    monkeypatch.setattr(AccountsSecondary, "ask", ask)
+    entry = {"address": "192.0.2.1", "port": "8000"}
+    AccountsMigrate.register_node_key(entry, NODE)
+    AccountsMigrate.register_node_key(entry, NODE)
+    assert seen == [("POST", "/ragon/v1/nodes", {"node_id": NODE})], "once: the key is kept"
+    assert ServiceKey.read() == "sk-ragon-from-primary"
+    assert ServiceKey.path().stat().st_mode & 0o077 == 0
+
+
+def test_a_primary_that_is_down_does_not_fail_the_pin(monkeypatch, capsys):
+    def ask(self, method, path, headers, body=b""):
+        raise OSError("down")
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE))
+    monkeypatch.setattr(AccountsSecondary, "ask", ask)
+    AccountsMigrate.register_node_key({"address": "192.0.2.1"}, NODE)
+    assert ServiceKey.read() is None
+    assert "No service key" in capsys.readouterr().out
