@@ -47,7 +47,7 @@ def another_run_step() -> str:
         for s in data["jobs"]["build"]["steps"]
         if s.get("name") == "Client binaries (another run)"
     )
-    return step["run"].replace("${{ matrix.target }}", TARGET)
+    return step["run"].replace("${{ env.TARGET }}", TARGET)
 
 
 def artifact(

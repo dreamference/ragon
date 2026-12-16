@@ -58,14 +58,21 @@ def granted(data: dict[Any, Any]) -> list[dict[str, str]]:
 
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
-    assert set(jobs) == {"validate", "build", "release"}
+    assert set(jobs) == {"validate", "mac-clients", "build", "release"}
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
-    assert jobs["release"]["needs"] == ["validate", "build"]
+    assert jobs["release"]["needs"] == ["validate", "build", "mac-clients"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
     # Every input the release dispatch takes for its builds reaches the shared workflow.
     inputs = trigger(workflow("release.yml"))["workflow_dispatch"]["inputs"]
     passed = jobs["build"]["with"]
-    for name in set(inputs) - {"prerelease", "draft", "generated_notes", "allow_fewer_assets"}:
+    # mac_clients goes to the mac-clients job, whose lists then reach the build.
+    for name in set(inputs) - {
+        "prerelease",
+        "draft",
+        "generated_notes",
+        "allow_fewer_assets",
+        "mac_clients",
+    }:
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
 
 
@@ -76,7 +83,10 @@ def test_only_the_release_job_can_write_and_only_a_dispatch_starts_it() -> None:
     assert release["permissions"] == {"contents": "read"}
     for name, job in release["jobs"].items():
         writes = {key for key, value in job.get("permissions", {}).items() if value == "write"}
-        assert not writes or name == "release", name
+        # And mac-clients, which only reads the draft holding the Mac files staged from our own Mac
+        # (only a token that can write sees a draft): contents alone, no environment, no secret.
+        reader = job.get("permissions") == {"contents": "write"} and "environment" not in job
+        assert not writes or name == "release" or (name == "mac-clients" and reader), name
     assert release["jobs"]["release"]["permissions"]["contents"] == "write"
     # An input reaches shell code only as a validated boolean; any other goes through env.
     inputs = trigger(release)["workflow_dispatch"]["inputs"]
