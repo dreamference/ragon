@@ -27,6 +27,10 @@
    "label": "Accounts"
   },
   {
+   "id": "usage",
+   "label": "Usage"
+  },
+  {
    "id": "remote",
    "label": "Remote access"
   },
