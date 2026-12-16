@@ -184,9 +184,12 @@ impl Login {
     }
 
     /// A company sign-in step (`enterprise.rs`), naming the browser's address for the rate limits.
-    pub async fn enterprise(&self, step: &str, body: &Value, peer: &str) -> Result<(u16, Value), String> {
+    /// `bearer` is the signed-in browser's own `Authorization`, which linking needs.
+    pub async fn enterprise(&self, step: &str, body: &Value, peer: &str, bearer: Option<&str>) -> Result<(u16, Value), String> {
         let path = format!("/internal/enterprise/{step}");
-        call(&self.addr, "POST", &path, &[("X-Ragon-Peer", peer)], Some(("application/json", &body.to_string()))).await
+        let mut headers = vec![("X-Ragon-Peer", peer)];
+        headers.extend(bearer.map(|bearer| ("Authorization", bearer)));
+        call(&self.addr, "POST", &path, &headers, Some(("application/json", &body.to_string()))).await
     }
 
     /// A call to the service on behalf of the signed-in user.

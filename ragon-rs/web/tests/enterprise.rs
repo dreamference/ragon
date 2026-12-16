@@ -58,6 +58,12 @@ async fn accounts(seen: Seen) -> String {
                     Some("test") => (200, json!({ "ok": true, "purpose": "test", "message": "The test passed.", "identity": { "issuer": "https://idp.test", "subject": "ab\u{2026}yz" } })),
                     _ => (200, json!({ "ok": false, "purpose": "signin", "message": "<b>No</b> such sign-in." })),
                 }
+            } else if first.contains("/internal/enterprise/first") {
+                match body["username"].as_str() {
+                    Some("") => (200, json!({ "label": "Example", "suggested": "dana" })),
+                    Some("taken") => (409, json!({ "error": "name-taken" })),
+                    _ => (200, json!({ "access_token": "at1", "refresh_token": "rt1" })),
+                }
             } else if body["handle"] == "handle-1" {
                 (200, json!({ "access_token": "at1", "refresh_token": "rt1" }))
             } else {
@@ -168,6 +174,27 @@ async fn the_session_is_fetched_with_the_cookie_and_the_cookie_is_cleared() {
     assert_eq!(got.status(), StatusCode::OK);
     assert!(cookie_of(&got).contains("Max-Age=0"));
     assert!(text(got).await.contains("at1"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_first_sign_in_keeps_the_cookie_until_the_account_exists() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    let cookie = "ragon_enterprise=handle-1";
+
+    let none = send(&server, post("/auth/enterprise/first", origin, "", json!({}))).await;
+    assert_eq!(none.status(), StatusCode::BAD_REQUEST);
+    let shown = send(&server, post("/auth/enterprise/first", origin, cookie, json!({}))).await;
+    assert!(shown.headers().get(header::SET_COOKIE).is_none());
+    assert!(text(shown).await.contains("dana"));
+    let taken = send(&server, post("/auth/enterprise/first", origin, cookie, json!({ "username": "taken" }))).await;
+    assert_eq!(taken.status(), StatusCode::CONFLICT);
+    assert!(taken.headers().get(header::SET_COOKIE).is_none());
+    let made = send(&server, post("/auth/enterprise/first", origin, cookie, json!({ "username": "dana" }))).await;
+    assert!(cookie_of(&made).contains("Max-Age=0"));
+    assert!(text(made).await.contains("at1"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
