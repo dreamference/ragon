@@ -57,29 +57,42 @@ export function SettingsPage({ node, transport, editable }: { node: string; tran
   </section>;
 }
 
+async function readSettings(transport: AdminTransport, node: string, section: string): Promise<SettingsAnswer> {
+  const data = await transport.read(node, "settings.get", { section }) as SettingsAnswer;
+  if (!data || !Array.isArray(data.fields) || typeof data.raw !== "string" ||
+    !data.fields.every(f => f && typeof f.name === "string" && typeof f.help === "string" &&
+      (f.kind === "bool" ? typeof f.value === "boolean" : rangeOf(f.kind) !== null && typeof f.value === "number"))) throw Error();
+  return data;
+}
+
+export async function writeSettings(transport: AdminTransport, node: string, section: string, values: Values) {
+  const reply = await transport.run({ node, action: "settings.set", inputs: { section, values } });
+  if ("stepUp" in reply || reply.ok === false || reply.greyed) throw Error();
+  try { return { updated: await readSettings(transport, node, section), note: reply.summary }; }
+  catch { return { updated: undefined, note: t.savedRefreshFailed }; }
+}
+
 function SettingsGroup({ section, node, transport, editable, filter }: {
   section: string; node: string; transport: AdminTransport; editable: boolean; filter: string;
 }) {
   const [answer, setAnswer] = useState<SettingsAnswer>();
   const [failed, setFailed] = useState(false);
+  const [stale, setStale] = useState(false);
+  const [reload, setReload] = useState(0);
   useEffect(() => {
     let active = true;
-    void transport.read(node, "settings.get", { section }).then(raw => {
-      const data = raw as SettingsAnswer;
-      if (!data || !Array.isArray(data.fields) || typeof data.raw !== "string" ||
-        !data.fields.every(f => f && typeof f.name === "string" && typeof f.help === "string" &&
-          (f.kind === "bool" ? typeof f.value === "boolean" : rangeOf(f.kind) !== null && typeof f.value === "number"))) throw Error();
-      if (active) setAnswer(data);
+    void readSettings(transport, node, section).then(data => {
+      if (active) { setAnswer(data); setStale(false); setFailed(false); }
     }).catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [node, transport, section]);
+  }, [node, transport, section, reload]);
   if (!answer) return <p role="status">{failed ? t.failed : t.loading}</p>;
   const apply = async (values: Values) => {
-    const reply = await transport.run({ node, action: "settings.set", inputs: { section, values } });
-    if ("stepUp" in reply || reply.ok === false || reply.greyed) throw Error();
-    const updated = await transport.read(node, "settings.get", { section }) as SettingsAnswer;
-    setAnswer(updated);
-    return reply.summary;
+    const result = await writeSettings(transport, node, section, values);
+    if (result.updated) setAnswer(result.updated);
+    else setStale(true);
+    return result.note;
   };
-  return <SettingsForm {...{ section, answer, filter }} apply={editable ? apply : undefined} />;
+  return <>{stale && <button data-admin-control={`settings.reload.${section}`} onClick={() => setReload(count => count + 1)}>{t.reload}</button>}
+    <SettingsForm {...{ section, answer, filter }} apply={editable && !stale ? apply : undefined} /></>;
 }
