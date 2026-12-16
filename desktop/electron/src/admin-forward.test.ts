@@ -211,10 +211,27 @@ describe("what the forwarder sends on v1", () => {
     expect(seen[0].headers).toMatchObject({ Authorization: `Bearer ${TARGET.token}`, "Idempotency-Key": NONCE });
   });
 
-  it("says to update a primary without v1, and does not try the old route", async () => {
-    const { seen, forwarder } = recorder(404);
+  const primary = (statuses: Record<string, number>) => {
+    const seen: string[] = [];
+    const forwarder = new AdminForwarder(async () => TARGET, async request => {
+      const path = new URL(request.url).pathname;
+      seen.push(path);
+      return { status: statuses[path] ?? 404, body: "" };
+    }, async () => CA);
+    return { seen, forwarder };
+  };
+
+  it("says to update a primary without v1, and does not send the command to the old route", async () => {
+    const { seen, forwarder } = primary({ "/api/admin/catalogue": 200 });
     await expect(forwarder.forward(run)).rejects.toThrow("Update the primary node");
-    expect(seen).toHaveLength(1);
+    expect(seen).not.toContain("/api/admin/run");
+  });
+
+  it("passes on a 404 from a primary that has v1, or that admits nothing", async () => {
+    for (const statuses of [{ "/api/admin/v1/session": 200 }, {}]) {
+      const { forwarder } = primary(statuses as Record<string, number>);
+      expect((await forwarder.forward(run)).status).toBe(404);
+    }
   });
 });
 
