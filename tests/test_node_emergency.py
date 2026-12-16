@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,7 @@ from dreamference.node.emergency import (
     Emergency,
     _become_primary,
     _restore_newest,
-    newest_backup,
+    backup_candidates,
     parse_primary_url,
 )
 
@@ -239,21 +240,31 @@ def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_
     (roots / "nas").mkdir(parents=True)
     mounted = {str((roots / "nas").resolve())}
 
-    def node(home: Path) -> AdminBackups:
+    def node(home: Path, hour: int) -> AdminBackups:
         return AdminBackups(
             home,
             is_mount=lambda p: str(p.resolve()) in mounted,
             mount_source=lambda p: "cifs://nas/backups:/" if str(p.resolve()) in mounted else None,
+            clock=lambda: datetime(2026, 12, 4, hour, 0, tzinfo=UTC),
         )
 
     _backup_home(tmp_path / "primary", roots, accounts=True)
-    primary = node(tmp_path / "primary")
+    primary = node(tmp_path / "primary", 9)
     primary.set_destination("nas", "correct horse battery")
     primary.run()
+    (primary_file,) = primary.backups()
+    _backup_home(tmp_path / "other-member", roots, accounts=False)
+    other = node(tmp_path / "other-member", 11)
+    other.set_destination("nas", "correct horse battery")
+    other.run()
     _backup_home(tmp_path / "member", roots, accounts=False)
-    member = node(tmp_path / "member")
+    member = node(tmp_path / "member", 12)
     assert member.backups() == []
-    assert newest_backup(member) == ("nas", primary.backups()[0])
+    candidates = backup_candidates(member)
+    assert [place for place, _ in candidates] == ["nas", "nas"]
+    assert candidates[1][1] == primary_file and candidates[0][1] > primary_file, (
+        "a member's is newer"
+    )
 
     emergency, seen = make(tmp_path)
     emergency.restore_newest = lambda passphrase: _restore_newest(passphrase, member)
@@ -263,7 +274,7 @@ def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_
 
     emergency.run = FakeHelper()
     answer = emergency.promote("12345678", "correct horse battery")
-    assert answer["ok"] is True and answer["restored"] == primary.backups()[0]
+    assert answer["ok"] is True and answer["restored"] == primary_file
     assert seen["promoted"] == 1
     with contextlib.closing(sqlite3.connect(member.accounts_path)) as conn:
         assert conn.execute("select name from users").fetchall() == [("first-admin",)]
