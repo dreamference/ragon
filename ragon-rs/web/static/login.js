@@ -149,16 +149,22 @@
     });
   }
   $("do-company").addEventListener("click", startCompany);
-  post("/auth/enterprise/mode").then(function (r) { $("company-box").hidden = !(r.ok && r.body.enabled === true); });
+  post("/auth/enterprise/mode", null, null, "GET").then(function (r) { $("company-box").hidden = !(r.ok && r.body.enabled === true); });
 
   // A company identity new to this node: its one step is the choice of a name (400/409 keep the page).
   function firstStep(name) {
     return post("/auth/enterprise/first", name ? { username: name } : {});
   }
+  var firstReturn = "";
   function finishFirst() {
     firstStep($("first-name").value.trim()).then(function (r) {
       if (r.ok && r.body.access_token) {
-        store(r.body).then(function () { say("", false); afterSignIn(); });
+        store(r.body).then(function () {
+          say("", false);
+          // A person who began on /device goes back there; only the two known pages are followed.
+          if (firstReturn === "/device" || firstReturn === "/device?company=1") { location.href = "/device"; return; }
+          afterSignIn();
+        });
         return;
       }
       var err = r.body && r.body.error;
@@ -174,6 +180,7 @@
     history.replaceState(null, "", path);
     return firstStep("").then(function (r) {
       if (!r.ok) { say(t(r.body && r.body.error === "expired" ? "expired" : "refused"), true); return null; }
+      firstReturn = r.body.return_to || "";
       $("first-name").value = r.body.suggested || "";
       if (r.body.label) $("first-intro").textContent = t("provider") + r.body.label + ". " + t("first");
       show("first");
@@ -188,7 +195,10 @@
     if (query.get("company") !== "1") return fresh();
     history.replaceState(null, "", path);
     return post("/auth/enterprise/session").then(function (r) {
-      return r.ok ? store(r.body) : fresh();
+      // A failed handoff never falls back to a session an earlier person left in this browser.
+      if (r.ok) return store(r.body);
+      say(t(r.body && r.body.error === "expired" ? "expired" : "refused"), true);
+      return null;
     });
   }
 
