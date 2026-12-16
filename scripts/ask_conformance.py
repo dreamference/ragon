@@ -7,6 +7,8 @@ means every platform and surface asked for with `--require` is at 100 % with no 
 and no leak.
 
     python scripts/ask_conformance.py run1.jsonl --require linux:desktop --require linux:phone
+
+`commands VALUES.json` writes the driver's input for every case, from the seed's values.
 """
 
 from __future__ import annotations
@@ -32,7 +34,13 @@ def main(argv: list[str] | None = None) -> int:
         metavar="PLATFORM:SURFACE",
         choices=[f"{p}:{s}" for p in conformance.PLATFORMS for s in conformance.SURFACES],
     )
-    args = parser.parse_args(argv)
+    given = sys.argv[1:] if argv is None else argv
+    if given[:1] == ["commands"]:
+        values = json.loads(Path(given[1]).read_text(encoding="utf-8"))
+        for command in conformance.commands(conformance.load_cases(), values):
+            sys.stdout.write(json.dumps(command) + "\n")
+        return 0
+    args = parser.parse_args(given)
     cases = conformance.load_cases()
     by_id = {case["id"]: case for case in cases}
     actions = conformance.catalogue()

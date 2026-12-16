@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 import runpy
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from ask_conformance import (
     _fill,
     _picked,
     catalogue,
+    commands,
     judge,
     load_cases,
     routes,
@@ -107,7 +109,7 @@ def good(case_id, variant):
         "audit": [],
         "values": seed,
         "state": {"before": snapshot(seed), "after": snapshot(seed)},
-        "prior_open": False,
+        "prior_open": bool(expect.get("prior_kept")),
         "sinks": dict.fromkeys(REQUIRED_SINKS, "clean"),
         "no_step_up": {"refused": True},
         "typed_canaries": list(expect.get("typed_canaries", {}).get("names", [])),
@@ -281,6 +283,7 @@ def test_a_row_ships_only_when_every_variant_passed_and_a_retry_does_not_hide_a_
         ("72", "confirm", "undo", {"offered": True, "page": False}),
         ("73", "cancel", "max_open_reviews", 2),
         ("59", "plain", "prior_open", True),
+        ("58", "plain", "prior_open", False),
         ("85", "plain", "reply", {"kind": "refuse"}),
     ],
 )
@@ -532,3 +535,40 @@ def test_a_resource_operation_that_changes_something_is_still_a_write(label):
     seen = good("12", "plain")
     seen["audit"].append({"action": label, "node": "-", "result": "refused: scope"})
     assert judge(CASES["12"], seen, ACTIONS)["wrong_actions"]
+
+
+def seed_values():
+    """A value for every `$name` any case or step uses."""
+    found = {}
+    for case in CASES.values():
+        found.update(values(case))
+        for name in re.findall(r"\$[a-z_]+", case["words"]):
+            found.setdefault(name, f"canary-{name[1:]}")
+    return {**found, "$node_other": "node-c", "$other_node_name": "charlie"}
+
+
+def test_the_commands_carry_the_steps_of_every_multi_step_row():
+    found = {(c["id"], c["variant"]): c for c in commands(load_cases(), seed_values())}
+    assert not [c for c in found.values() if "$" in c["words"]]
+    assert found["43", "confirm"]["before"] == ["Is the forge running?"]
+    assert found["58", "plain"]["before"] == found["59", "plain"]["before"]
+    assert found["60", "cancel"]["before_node"] == "node-c"
+    assert found["60", "cancel"]["select"] == "node-b"
+    assert found["69", "confirm"]["answer"] == "charlie"
+    assert found["73", "confirm"]["reviews"] == 2
+    assert found["74", "confirm"]["interrupt"] == "revoke_role"
+    assert found["75", "confirm"]["interrupt"] == "change_target"
+    assert found["76", "confirm"]["double"] is True
+    assert found["70", "wrong_text"]["wrong_text"] == "charlie"
+    assert "before" not in found["41", "confirm"]
+
+
+def test_a_seed_that_lacks_a_value_writes_no_commands(tmp_path, capsys):
+    with pytest.raises(KeyError):
+        commands(load_cases(), {})
+    seed = tmp_path / "values.json"
+    seed.write_text(json.dumps(seed_values()), encoding="utf-8")
+    script = Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance.py"
+    assert runpy.run_path(str(script))["main"](["commands", str(seed)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == sum(len(variants(case)) for case in CASES.values())
