@@ -9,18 +9,18 @@
 </head>
 <body>
 <main>
-<h1 id="page-title">Sign in</h1>
+<h1 id="page-title" data-i18n="access.login.signIn">Sign in</h1>
 <p id="message" role="status"></p>
 <section id="signin" hidden>
 <form id="signin-form" method="post">
-<p id="signin-lead">Sign in with your account on this node, or create one.</p>
-<label for="username">Name</label>
+<p id="signin-lead" data-i18n="access.login.intro">Sign in with your account on this node, or create one.</p>
+<label for="username" data-i18n="access.login.name">Name</label>
 <input id="username" name="username" autocomplete="username">
-<label for="password">Password</label>
+<label for="password" data-i18n="access.login.password">Password</label>
 <input id="password" name="password" type="password" autocomplete="current-password">
 <label id="new-password-row" hidden>New password <input id="new-password" type="password" autocomplete="new-password"></label>
-<button class="primary" id="do-signin" type="submit" data-admin-control="access-signin">Sign in</button>
-<button class="secondary" id="do-create" type="button" data-admin-control="access-create-account">Create an account</button>
+<button class="primary" id="do-signin" type="submit" data-admin-control="access-signin" data-i18n="access.login.signIn">Sign in</button>
+<button class="secondary" id="do-create" type="button" data-admin-control="access-create-account" data-i18n="access.login.create">Create an account</button>
 </form>
 <p id="company-box" hidden><button id="do-company" type="button">Sign in with company account</button></p>
 <div id="home-box" hidden>
@@ -39,23 +39,23 @@
 <section id="device" hidden>
 <form id="device-form" method="post">
 <p id="device-lead">Enter the eight-character code shown on the device you want to sign in. A code works once, for 15 minutes.</p>
-<label for="user-code">Code</label>
+<label for="user-code" data-i18n="access.login.code">Code</label>
 <input id="user-code" name="user_code" autocomplete="off" maxlength="9">
 <p id="request-info" role="status"></p>
 <button class="primary" id="do-approve" type="submit" data-admin-control="access-approve-device">Approve device</button>
 <button class="secondary" id="do-deny" type="button">Deny</button>
 </form>
-<p><a href="/">Back to Ragon</a> · <button class="link-button" id="do-device-logout" type="button" data-admin-control="access-device-signout">Sign out</button></p>
+<p><a href="/" data-i18n="access.devices.back">Back to Ragon</a> · <button class="link-button" id="do-device-logout" type="button" data-admin-control="access-device-signout" data-i18n="access.login.signOut">Sign out</button></p>
 </section>
 <section id="authorize" hidden>
 <p id="authorize-detail">An application asks to sign in with your Ragon account. Continue only if you started this sign-in yourself.</p>
 <p><button class="primary" id="do-allow" type="button" data-admin-control="access-allow-application">Allow application</button> <a href="/">Cancel</a></p>
-<p><button class="link-button" id="do-authorize-logout" type="button" data-admin-control="access-authorize-signout">Sign out</button></p>
+<p><button class="link-button" id="do-authorize-logout" type="button" data-admin-control="access-authorize-signout" data-i18n="access.login.signOut">Sign out</button></p>
 </section>
 <section id="done" hidden>
-<p>You are signed in.</p>
-<p><a href="/">Open Ragon</a> · <a href="/account">Account</a></p>
-<button id="do-logout" type="button" data-admin-control="access-signout">Sign out</button>
+<p data-i18n="access.login.signedIn">You are signed in.</p>
+<p><a href="/" data-i18n="access.login.open">Open Ragon</a> · <a href="/account" data-i18n="access.account.heading">Account</a></p>
+<button id="do-logout" type="button" data-admin-control="access-signout" data-i18n="access.login.signOut">Sign out</button>
 </section>
 </main>
 <script src="/signin.js"></script>
