@@ -916,7 +916,7 @@ fn clean_display_name(raw: &str) -> Option<String> {
     }
 }
 
-fn server_node_name(server: &Server, headers: &HeaderMap) -> Option<String> {
+fn server_node_name(server: &Server) -> Option<String> {
     if let Some(config_path) = server.config.user_config.as_deref()
         && let Some(dir) = config_path.parent()
         && let Ok(raw) = std::fs::read_to_string(dir.join("node-advertise.json"))
@@ -933,26 +933,21 @@ fn server_node_name(server: &Server, headers: &HeaderMap) -> Option<String> {
     {
         return Some(label.clone());
     }
-    if let Some(local) = server.config.lan_names.iter().find_map(|n| n.strip_suffix(".local")).filter(|s| !s.is_empty()) {
+    if let Some(local) = server
+        .config
+        .lan_names
+        .iter()
+        .find_map(|n| n.strip_suffix(".local"))
+        .filter(|s| s.bytes().any(|b| b.is_ascii_alphabetic()))
+    {
         return Some(local.to_string());
     }
-    if let Some(first) = server.config.lan_names.first().filter(|s| !s.is_empty()) {
-        return Some(first.clone());
-    }
-    header_str(headers, header::HOST).and_then(|host| {
-        let host = host.trim();
-        let name = if let Some(rest) = host.strip_prefix('[') {
-            rest.split(']').next().unwrap_or_default()
-        } else {
-            host.split(':').next().unwrap_or_default()
-        };
-        (!name.is_empty()).then(|| name.trim_end_matches(".local").to_string())
-    })
+    Some(crate::cli::node_label())
 }
 
 /// The same, as a page.
-async fn monitor_page(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    let node_name = server_node_name(&server, &headers);
+async fn monitor_page(State(server): State<Arc<Server>>) -> Response {
+    let node_name = server_node_name(&server);
     let Some(program) = server.config.monitor.as_deref() else {
         return html(
             StatusCode::NOT_FOUND,

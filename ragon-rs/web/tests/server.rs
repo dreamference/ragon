@@ -2400,10 +2400,10 @@ async fn placeholder_leads_with_unavailable_message_and_links_install_guide() {
 #[cfg(unix)]
 #[tokio::test]
 async fn status_page_names_the_node_offers_retry_and_way_back_without_scripts() {
-    let scratch = scratch("status-node-scope");
-    let mut cfg = config(&scratch.dir, 3100, vec!["node-alpha".to_string(), "node-alpha.local".to_string()]);
-    cfg.monitor = Some(fake_monitor(&scratch.dir));
-    cfg.user_config = Some(scratch.dir.join("dreamference.toml"));
+    let dir = scratch("status-node-scope");
+    let mut cfg = config(&dir.dir, 3100, vec!["node-alpha".to_string(), "node-alpha.local".to_string()]);
+    cfg.monitor = Some(fake_monitor(&dir.dir));
+    cfg.user_config = Some(dir.dir.join("dreamference.toml"));
     let server = Server::new(cfg).unwrap();
     let cookie = sign_in(&server).await;
     let get_status = || {
@@ -2421,13 +2421,31 @@ async fn status_page_names_the_node_offers_retry_and_way_back_without_scripts() 
     assert!(page.contains("href=\"/\""), "must offer way back: {page}");
     assert!(!page.contains("<script"), "{page}");
 
-    std::fs::write(scratch.dir.join("node-advertise.json"), r#"{"display_name":"Studio Primary"}"#).unwrap();
+    std::fs::write(dir.dir.join("node-advertise.json"), r#"{"display_name":"Studio Primary"}"#).unwrap();
     let (status, _, named_page) = call(&server, get_status()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(named_page.contains("Studio Primary"), "must prefer configured display_name: {named_page}");
 
-    std::fs::write(scratch.dir.join("node-advertise.json"), r#"{"display_name":"bad/name"}"#).unwrap();
+    std::fs::write(dir.dir.join("node-advertise.json"), r#"{"display_name":"bad/name"}"#).unwrap();
     let (status, _, fallback_page) = call(&server, get_status()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(fallback_page.contains("node-alpha") && !fallback_page.contains("bad/name"), "{fallback_page}");
+
+    // Loopback-only server with empty lan_names falls back to the machine's host name, not 127.0.0.1.
+    let loopback_scratch = scratch("status-loopback-host");
+    let mut loopback_cfg = config(&loopback_scratch.dir, 3100, Vec::new());
+    loopback_cfg.monitor = Some(fake_monitor(&loopback_scratch.dir));
+    let loopback_server = Server::new(loopback_cfg).unwrap();
+    let loopback_cookie = sign_in(&loopback_server).await;
+    let loopback_req = Request::builder()
+        .uri("/status")
+        .header(header::HOST, "127.0.0.1:3100")
+        .header(header::COOKIE, &loopback_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, loopback_page) = call(&loopback_server, loopback_req).await;
+    assert_eq!(status, StatusCode::OK);
+    let machine_host = ragon_web_server::cli::node_label();
+    assert!(loopback_page.contains(&machine_host), "expected machine host {machine_host}: {loopback_page}");
+    assert!(!loopback_page.contains("127.0.0.1"), "must not fall back to request Host 127.0.0.1: {loopback_page}");
 }
