@@ -3492,3 +3492,35 @@ def test_group_control_runs_the_audited_cli_only_on_the_primary(monkeypatch):
     monkeypatch.setattr(AdminAccounts, "owns_primary", lambda self: True)
     assert AdminRunner.run(request, platform="linux", airgapped=False)["ok"]
     assert calls == [["chat", "matrix", "group", "members", "add", "matrix:!room", "member"]]
+
+
+def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkeypatch, tmp_path):
+    """Row S06: `swe-bench.status` returns local picker lists cleanly without Docker or ModelGate probes."""
+    from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+    from dreamference.swe_bench import swe_bench_docker, swe_bench_settings
+    from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
+
+    monkeypatch.setattr(CodexBrandedBuilder, "has_source", classmethod(lambda cls: True))
+    results_dir = tmp_path / "swe-s06"
+    monkeypatch.setattr(swe_bench_settings, "RESULTS_DIR", results_dir)
+    (results_dir / "lists").mkdir(parents=True)
+    (results_dir / "lists" / "phone-slice.txt").write_text(
+        "astropy__astropy-12907\n", encoding="utf-8"
+    )
+    SweBenchRunStore("s06-run").write_manifest({"dataset": "verified"})
+
+    docker_calls: list[object] = []
+
+    def _forbid_docker(*args, **_kwargs):
+        docker_calls.append(args)
+        raise FileNotFoundError("docker not installed")
+
+    monkeypatch.setattr(swe_bench_docker.subprocess, "run", _forbid_docker)
+
+    out = AdminRunner.run(
+        {"action": "swe-bench.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert out["ok"] is True
+    assert docker_calls == []
+    assert "s06-run" in out["fields"]["runs"]
+    assert "phone-slice.txt" in out["fields"]["lists"]

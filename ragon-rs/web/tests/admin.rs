@@ -2154,3 +2154,52 @@ async fn a_supervised_nodes_forge_link_needs_the_native_forge_running_with_its_c
     std::fs::write(secrets.join("owner-password"), "pw\n").unwrap();
     assert_eq!(admin_url(&env, control_cookie).await, json!("http://127.0.0.1:3100/forge/"));
 }
+
+#[tokio::test]
+async fn s06_unavailable_member_energy_read_and_swe_bench_pick_answer_structured_unavailable() {
+    let env = env("s06-reads", true, &[]).await;
+
+    // 1. Member without telemetry / unreachable on `energy.show` answers 200 structured unavailable, not 502.
+    let reason = "node-beta is off the network. The action was not sent.";
+    *env.answer.lock().unwrap() = RunAnswer::Failed { reason: reason.into() };
+    let (status, body) = send(
+        &env,
+        &Spec::post("run", run_body(N2, "energy.show", json!({ "node": N2, "period": "24h" }), 1)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let parsed = json_of(&body);
+    assert_eq!(parsed["ok"], json!(true));
+    assert_eq!(parsed["result"]["fields"]["telemetry_unavailable"], json!(true));
+    assert_eq!(parsed["result"]["fields"]["telemetry_reason"], json!(reason));
+    assert_eq!(parsed["result"]["fields"]["quiet_hours_unavailable"], json!(true));
+
+    // 2. Member hop reply carrying both `greyed: true` and `refused` preserves `greyed` as Result, not 502.
+    let hop_line = json!({
+        "ok": false,
+        "greyed": true,
+        "refused": "platform",
+        "reason": "Power telemetry is unavailable on this platform.",
+        "summary": "Power telemetry is unavailable on this platform."
+    })
+    .to_string();
+    assert!(matches!(
+        ragon_web_server::admin::hop::reply(&hop_line),
+        Some(ragon_web_server::admin::hop::Reply::Result(_))
+    ));
+
+    // 3. `admin/pick` for SWE-bench lists answers structured empty/unavailable 200 when the underlying read fails,
+    //    while still failing closed with 502 on unsafe path-traversal items.
+    *env.answer.lock().unwrap() = RunAnswer::Failed {
+        reason: "The node did not confirm the action's result.".into(),
+    };
+    let (pick_status, pick_body) = send(
+        &env,
+        &Spec::post("pick", json!({ "node": N1, "list": "swe-bench.runs" })),
+    )
+    .await;
+    assert_eq!(pick_status, StatusCode::OK, "{pick_body}");
+    let pick_json = json_of(&pick_body);
+    assert_eq!(pick_json["items"], json!([]));
+    assert_eq!(pick_json["unavailable"], json!(true));
+}
