@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useEffect, useRef, useState, type ReactNode } from "react";
 import { copyText } from "../clipboard";
 import { en } from "./english";
 import { askAnchor, type AskAnchor } from "./ask/anchors";
@@ -63,7 +63,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
       event.preventDefault();
       if (ready) confirm(proof, askPhrase ? typed : danger && !accounts ? proof : undefined, own.length ? collected : undefined);
     }}>
-      {own.map(name => <Field {...unanchored} key={name} kind={action.inputs[name].kind} label={action.inputs[name].label} value={collected[name]}
+      {own.map(name => <Field {...unanchored} key={name} id={`confirm-${name}`} kind={action.inputs[name].kind} label={action.inputs[name].label} value={collected[name]}
         picks={() => []} update={value => setCollected(current => {
           const next = { ...current };
           if (value === undefined) delete next[name]; else next[name] = value;
@@ -183,23 +183,25 @@ export function describedBy(id: string, hint?: string, error?: string): string |
   return [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(" ") || undefined;
 }
 
-export function Field({ id, kind, label, value, picks, update, error, help, report }: {
-  id: string; kind: string | string[]; label: string; value: Inputs[string] | undefined;
+export function Field({ id: given, kind, label, value, picks, update, error, help, report, anchor = {} }: {
+  id?: string; kind: string | string[]; label: string; value: Inputs[string] | undefined;
   picks(list: string): string[]; update(value?: Inputs[string]): void;
-  error?: string; help?: ReactNode; report?(problem?: string): void;
+  error?: string; help?: ReactNode; report?(problem?: string): void; anchor?: AskAnchor | Record<string, never>;
 }) {
+  const own = useId();
+  const id = given ?? own;
   const rules = fieldRules(kind);
   const { type, required } = rules;
   const hint = fieldHint(kind);
   const aria = { "aria-invalid": error ? true : undefined, "aria-describedby": describedBy(id, hint, error), "aria-required": required || undefined };
   const options = fixedChoices(kind) ?? (type.startsWith("pick:") ? picks(type.slice(5)) : null);
-  if (type === "bool") return <div className="admin-field" data-field={id}><label><input type="checkbox" checked={value === true}
+  if (type === "bool") return <div className="admin-field" data-field={id}><label><input {...anchor} type="checkbox" checked={value === true}
     onChange={event => update(event.target.checked)} />{label}</label>{help}</div>;
   const frame = (control: ReactNode) => <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>{control}</FieldFrame>;
-  if (options) return frame(<select aria-label={label} required={required} value={String(value ?? "")} {...aria}
+  if (options) return frame(<select {...anchor} aria-label={label} required={required} value={String(value ?? "")} {...aria}
     onChange={event => update(event.target.value || undefined)}>
     <option value="">{en.choose}</option>{options.map(item => <option key={item}>{item}</option>)}</select>);
-  if (rules.upload !== undefined) return frame(<input type="file" required={required} {...aria}
+  if (rules.upload !== undefined) return frame(<input {...anchor} type="file" required={required} {...aria}
     accept={type.startsWith("upload:json") ? ".json" : undefined} onChange={event => {
       const file = event.target.files?.[0];
       const limit = rules.upload!;
@@ -209,7 +211,7 @@ export function Field({ id, kind, label, value, picks, update, error, help, repo
       update(file && !tooBig ? file : undefined);
     }} />);
   const range = rules.range;
-  return frame(<input type={range ? "number" : type === "secret" ? "password" : type === "time" ? "time" : "text"}
+  return frame(<input {...anchor} type={range ? "number" : type === "secret" ? "password" : type === "time" ? "time" : "text"}
     min={range?.[0]} max={range?.[1]} required={required} autoComplete="off" {...aria}
     maxLength={rules.maxLength} value={value === undefined || (typeof value === "number" && Number.isNaN(value)) ? "" : String(value)}
     onChange={event => update(range ? numberInput(event.target) : event.target.value === "" ? undefined : event.target.value)} />);
@@ -289,6 +291,7 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
       else void run(request);
     }}>
       {Object.entries(action.inputs).map(([key, field]) => <Field key={key} id={`${base}-${key}`} {...field} value={inputs[key]}
+        anchor={anchorOf(fieldKey(action.id, key))}
         error={errors[key]} help={<Help action={action} field={key} />}
         report={problem => setErrors(previous => {
           const next = { ...previous };
@@ -310,7 +313,7 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
             return next;
           });
         }} />)}
-      <button className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{action.label}</button>
+      <button {...anchorOf(action.id)} className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{action.label}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])
