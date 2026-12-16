@@ -151,7 +151,7 @@ fn remove_sidecar_rules(service: &str) -> String {
 /// rule). A rule that cannot be made removes what this run made and fails the script, so the
 /// rules of the last good run, blocks included, stay as they were.
 pub fn sidecar_script(service: &str, rules: &[SidecarRule]) -> String {
-    let mut script = String::from("$ErrorActionPreference = 'Stop'; $g = '.' + [guid]::NewGuid().ToString('N').Substring(0, 8); $made = @(); $n = ''; try {");
+    let mut script = String::from("$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $g = '.' + [guid]::NewGuid().ToString('N').Substring(0, 8); $made = @(); $n = ''; try {");
     for r in rules {
         let n = ps(&sidecar_rule_name(service, &r.id, &r.port_name));
         let new = match r.block {
@@ -266,6 +266,8 @@ mod tests {
         assert!(s.contains("$made += $n;") && s.contains("[string]$_.Enabled -eq 'True'"), "{s}");
         assert!(s.contains("-Protocol TCP -LocalPort 3100 -Program 'C:\\R\\ragon.exe' -Profile Private,Domain"), "{s}");
         assert!(!s.contains("Public") && s.ends_with("exit 0"));
+        // No progress records on the redirected stderr (module load), so a failure stays one line.
+        assert!(s.starts_with("$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"), "{s}");
         // No sidecar on the LAN: the script only removes.
         assert!(!sidecar_script("ragon-node", &[]).contains("New-NetFirewallRule"));
         assert!(sidecar_script("a[b]", &[]).contains("StartsWith('Ragon-Node-a[b]-SC-',"));
