@@ -19,6 +19,18 @@ function currentOpener(): HTMLElement | null {
   return active instanceof HTMLElement && active !== document.body && !active.closest("dialog") ? active : lastOutside;
 }
 
+/** Focus the control now, or once the reload that keeps it disabled ends, unless focus has moved on. */
+function focusWhenEnabled(control: HTMLElement): void {
+  control.focus();
+  if (!control.matches(":disabled")) return;
+  const watch = new MutationObserver(() => {
+    if (control.matches(":disabled")) return;
+    watch.disconnect();
+    if (document.activeElement === document.body) control.focus();
+  });
+  watch.observe(control, { attributes: true, attributeFilter: ["disabled"] });
+}
+
 export function Dialog({ title, close, children, drawer, className = "", id, onKeyDown, describedBy }: {
   drawer?: boolean; title: string; close(): void; children: ReactNode; className?: string; id?: string;
   onKeyDown?: React.KeyboardEventHandler<HTMLDialogElement>; describedBy?: string;
@@ -32,7 +44,7 @@ export function Dialog({ title, close, children, drawer, className = "", id, onK
     return () => {
       element?.close();
       // The node has already left the page here, so the browser cannot return focus by itself.
-      if (opener?.isConnected) opener.focus();
+      if (opener?.isConnected) focusWhenEnabled(opener);
     };
   }, [opener]);
   return <dialog id={id} className={`admin-dialog ${className}`.trimEnd()} ref={dialog} data-drawer={drawer || undefined} aria-modal="true" aria-label={title}
