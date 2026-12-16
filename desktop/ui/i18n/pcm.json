@@ -197,7 +197,7 @@
   "admin.dashboard.dashboardText.removeTag": "Remove the tag {tag}",
   "admin.dashboard.dashboardText.cardsView": "Cards",
   "admin.dashboard.dashboardText.tableView": "Table",
-  "admin.dashboard.dashboardText.fleetToolbar": "Fleet control side",
+  "admin.dashboard.dashboardText.fleetToolbar": "Control for di fleet",
   "admin.dashboard.dashboardText.searchNodes": "Search for node",
   "admin.dashboard.dashboardText.searchPlaceholder": "Name, model, version or tag for am",
   "admin.dashboard.dashboardText.filterState": "State filter",
