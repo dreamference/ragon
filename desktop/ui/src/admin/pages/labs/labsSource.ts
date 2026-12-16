@@ -40,7 +40,8 @@ export function transportLabs(transport: AdminTransport, node: string): LabsSour
     async set(name, on) {
       if (transport.fetchPicks && !(await transport.fetchPicks(node, "labs.list")).includes(name)) throw new Error(labsEn.failed);
       const answer = await transport.run({ node, action: "labs.set", inputs: { switch: name, on } });
-      if ("stepUp" in answer) throw new Error(labsEn.failed);
+      // A refusal, a greyed (unavailable) answer or ok:false changed nothing: the row must say so, never "Saved".
+      if ("stepUp" in answer || answer.ok === false || answer.greyed === true || answer.refused !== undefined) throw new Error(labsEn.failed);
       return answer.summary;
     },
   };
