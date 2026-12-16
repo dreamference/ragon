@@ -558,6 +558,135 @@ async fn a_node_without_remote_access_shows_no_phone_section() {
     assert!(!page.contains("<svg"));
 }
 
+#[tokio::test]
+async fn browser_devices_forms_submit_same_origin_fetch_while_origin_null_form_posts_stay_refused() {
+    let scratch = scratch("devices-x9");
+    let mut cfg = config(&scratch.dir, 3100, vec!["node.local".to_string()]);
+    #[cfg(unix)]
+    {
+        cfg.phone_admin = Some(fake_admin(&scratch.dir));
+    }
+    let server = Server::new(cfg).unwrap();
+
+    // Pair one throwaway browser device first so scope and revoke forms appear on /devices.
+    let initial_code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    let (pair_status, pair_headers, _) = call(&server, pair_form(&initial_code, "tablet")).await;
+    assert_eq!(pair_status, StatusCode::SEE_OTHER);
+    let device_cookie = pair_headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let device_id = auth::load_devices(&server.config.state_dir)[0].id.clone();
+
+    let owner = sign_in(&server).await;
+
+    // 1. Owner loads GET /devices: Referrer-Policy stays no-referrer, external /devices.js is linked,
+    //    no inline <script> exists, and a <noscript> CLI fallback message is rendered.
+    let (status, headers, page_body) = call(
+        &server,
+        request("GET", "/devices").header(header::COOKIE, &owner).body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    assert!(!headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("script-src 'self' 'unsafe-inline'"));
+    assert!(page_body.contains("<script src=\"/devices.js\"></script>"), "{page_body}");
+    assert!(!page_body.contains("<script>"), "{page_body}");
+    assert!(page_body.contains("<noscript>") && page_body.contains("ragon web pair") && page_body.contains("ragon web revoke"), "{page_body}");
+    assert!(page_body.contains("action=\"/devices/pair\""), "{page_body}");
+    assert!(page_body.contains("action=\"/devices/scope\""), "{page_body}");
+    assert!(page_body.contains("action=\"/devices/revoke\""), "{page_body}");
+    #[cfg(unix)]
+    assert!(page_body.contains("action=\"/devices/phone\""), "{page_body}");
+
+    // 2. /devices.js is NOT public (guard() not loosened) and requires the owner session.
+    let (anon_js_status, _, _) = call(&server, request("GET", "/devices.js").body(Body::empty()).unwrap()).await;
+    assert_eq!(anon_js_status, StatusCode::UNAUTHORIZED);
+    let (dev_page_status, _, dev_page_body) = call(
+        &server,
+        request("GET", "/devices").header(header::COOKIE, &device_cookie).body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(dev_page_status, StatusCode::FORBIDDEN);
+    assert!(!dev_page_body.contains("/devices.js"), "{dev_page_body}");
+    let (dev_js_status, _, _) = call(
+        &server,
+        request("GET", "/devices.js").header(header::COOKIE, &device_cookie).body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(dev_js_status, StatusCode::FORBIDDEN);
+
+    let (js_status, js_headers, js_body) = call(
+        &server,
+        request("GET", "/devices.js").header(header::COOKIE, &owner).body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(js_status, StatusCode::OK);
+    assert_eq!(js_headers[header::REFERRER_POLICY], "no-referrer");
+    assert_eq!(js_headers[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+    assert!(js_body.contains("fetch(") && js_body.contains("same-origin"), "{js_body}");
+    assert!(!js_body.contains("innerHTML"), "{js_body}");
+
+    // 3. Raw HTML form POSTs under Referrer-Policy: no-referrer send `Origin: null` (or omit/spoof Origin)
+    //    and MUST stay refused 403 across all 4 routes with zero state change.
+    let scope_body = format!("device={device_id}&scope=watch");
+    let revoke_body = format!("device={device_id}");
+    let forms: [(&str, &str); 4] = [
+        ("/devices/pair", ""),
+        ("/devices/phone", ""),
+        ("/devices/scope", &scope_body),
+        ("/devices/revoke", &revoke_body),
+    ];
+    for (uri, form_body) in forms {
+        for bad_origin in [Some("null"), None, Some("http://evil.example")] {
+            let mut builder = request("POST", uri)
+                .header(header::COOKIE, &owner)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            if let Some(origin) = bad_origin {
+                builder = builder.header(header::ORIGIN, origin);
+            }
+            let (refused_status, refused_headers, refused_body) = call(&server, builder.body(Body::from(form_body.to_string())).unwrap()).await;
+            assert_eq!(refused_status, StatusCode::FORBIDDEN, "{uri} origin={bad_origin:?}: {refused_body}");
+            assert_eq!(refused_headers[header::REFERRER_POLICY], "no-referrer");
+        }
+    }
+    let pairing_dir = server.config.state_dir.join("pairing");
+    assert!(!pairing_dir.exists() || std::fs::read_dir(&pairing_dir).unwrap().next().is_none(), "no pairing code minted by 403 refusals");
+    let devices_after_refusals = auth::load_devices(&server.config.state_dir);
+    assert_eq!(devices_after_refusals.len(), 1);
+    assert_eq!(devices_after_refusals[0].scope, auth::Scope::Control);
+
+    // 4. Same-origin script fetch POSTs (concrete Origin, no Referer, Accept: text/html) succeed for all 4 routes.
+    let fetch_post = |uri: &str, form_body: &str| {
+        request("POST", uri)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::COOKIE, &owner)
+            .header(header::ACCEPT, "text/html")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form_body.to_string()))
+            .unwrap()
+    };
+
+    let (pair_ok_status, _, pair_ok_html) = call(&server, fetch_post("/devices/pair", "")).await;
+    assert_eq!(pair_ok_status, StatusCode::OK);
+    assert_eq!(shown_code(&pair_ok_html).len(), 8);
+    assert!(pair_ok_html.contains("<svg") && pair_ok_html.contains("<script src=\"/devices.js\"></script>"), "{pair_ok_html}");
+
+    #[cfg(unix)]
+    {
+        let (phone_ok_status, _, phone_ok_html) = call(&server, fetch_post("/devices/phone", "")).await;
+        assert_eq!(phone_ok_status, StatusCode::OK);
+        assert!(phone_ok_html.contains("<svg") && phone_ok_html.contains("KEY-1234") && phone_ok_html.contains("<script src=\"/devices.js\"></script>"), "{phone_ok_html}");
+    }
+
+    let (scope_ok_status, scope_ok_headers, _) = call(&server, fetch_post("/devices/scope", &scope_body)).await;
+    assert_eq!(scope_ok_status, StatusCode::SEE_OTHER);
+    assert_eq!(scope_ok_headers[header::LOCATION], "/devices");
+    assert_eq!(auth::load_devices(&server.config.state_dir)[0].scope, auth::Scope::Watch);
+
+    let (revoke_ok_status, revoke_ok_headers, _) = call(&server, fetch_post("/devices/revoke", &revoke_body)).await;
+    assert_eq!(revoke_ok_status, StatusCode::SEE_OTHER);
+    assert_eq!(revoke_ok_headers[header::LOCATION], "/devices");
+    assert!(auth::load_devices(&server.config.state_dir).is_empty());
+}
+
 /// An attachment the disk took only part of is an error, not a saved file: run in a child process
 /// of this test binary whose files may not grow past 1 MiB, as a full disk refuses a write.
 #[cfg(unix)]
