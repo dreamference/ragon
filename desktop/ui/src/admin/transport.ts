@@ -146,6 +146,10 @@ export interface Result { summary: string; fields?: Record<string, unknown>; ok?
 /** The primary's answer to a run without a valid step-up token (spec 3.5): nothing ran. */
 export interface StepUpRequired { stepUp: "required"; risk: "risky" | "danger" }
 export const needsStepUp = (answer: Result | StepUpRequired): answer is StepUpRequired => "stepUp" in answer;
+/** A refused Admin answer: the message stays generic, the status tells a wrong proof (403) from a lockout (429) or an outage. */
+export class AdminAnswerError extends Error {
+  constructor(message: string, readonly status: number, readonly needsPassword = false) { super(message); }
+}
 export type ReadAction = "audit.search" | "audit.export" | "dashboard.summary" | "metrics.history" | "alerts.list";
 export interface AdminTransport {
   nodes: NodeInfo[];
