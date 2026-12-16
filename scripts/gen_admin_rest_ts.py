@@ -40,6 +40,8 @@ export interface AdminRoute {
   dangerWhen?: readonly { field: string; equals?: string | boolean; present?: boolean }[];
   /** The input a confirmation would name is a list, which v1 cannot confirm. */
   listTarget?: boolean;
+  /** The success body keeps the command's answer whole (outcome) or names its job (operation). */
+  answers?: "outcome" | "operation";
 }
 """
 
@@ -72,6 +74,9 @@ def render(operations: list[dict], actions: dict) -> str:
             for parameter in operation.get("parameters", [])
         ):
             entry["confirmHeader"] = True
+        schemas = [body.get("schema") for _, body in sorted(operation.get("success", {}).items())]
+        if schemas in (["Outcome"], ["Operation"]):
+            entry["answers"] = schemas[0].lower()
         if operation["id"] in actions:
             entry.update(policy_facts(actions[operation["id"]]))
             target = (
