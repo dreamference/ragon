@@ -133,7 +133,9 @@ def test_runner_night_status_projects_queued_work(tmp_path, monkeypatch):
     from dreamference.admin.runner import AdminRunner
     from dreamference.night_shift.night_shift_queue import NightShiftQueue
     from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
+    from dreamference.vllm_server.model_gate import ModelGate
 
+    monkeypatch.setattr(ModelGate, "paused_until", staticmethod(lambda: None))
     monkeypatch.setattr(NightShiftQueue, "night_dir", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(NightShiftScheduler, "is_enabled", staticmethod(lambda: True))
     monkeypatch.setattr(
