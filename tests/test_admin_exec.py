@@ -2032,7 +2032,7 @@ def test_inline_action_is_refused_when_request_key_is_reserved_or_bound_to_a_job
                     "inline": True,
                 }
             )["refused"]
-            == "ownership"
+            == "intent_changed"
         )
     assert inline_effects == []
     assert sum(args[0] == "start" for args in calls) == 1
