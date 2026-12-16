@@ -18,7 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ragon_remote_node::confine;
-use ragon_remote_node::control_plane::{render_config, server_command, ServerConfig};
+use ragon_remote_node::control_plane::{first_start_command, program_name, render_config, ServerConfig};
 use ragon_remote_node::management::{self, Transport};
 use ragon_remote_node::paths::RemoteDirs;
 
@@ -101,12 +101,17 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
     let binary = PathBuf::from(std::env::var_os("NETBIRD_SERVER_BIN").expect("NETBIRD_SERVER_BIN names the server built by scripts/build_netbird_server.sh"));
     assert!(binary.is_file(), "{} is not a file", binary.display());
     assert!(have("openssl") && have("curl"), "openssl and curl are needed");
-    // Without it the first start may not hand out a token: anyone reaching the port would own it.
-    let confined = confine::prove(&binary).expect("run this test in a network namespace with only loopback (bwrap --unshare-net)");
     let home = std::env::temp_dir().join(format!("ragon-remote-node-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let dirs = RemoteDirs::unix(&home);
     std::fs::create_dir_all(dirs.server_data()).unwrap();
+    // The built server where an install keeps it, under the name the first start runs.
+    let install = home.join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    let program = install.join(program_name(false));
+    std::fs::copy(&binary, &program).unwrap();
+    // Without it the first start may not hand out a token: anyone reaching the port would own it.
+    let confined = confine::prove(&program).expect("run this test in a network namespace with only loopback (bwrap --unshare-net)");
 
     let key = dirs.server_key().to_string_lossy().into_owned();
     let crt = dirs.server_certificate().to_string_lossy().into_owned();
@@ -127,9 +132,9 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
     config.metrics_port = free_port();
     std::fs::write(dirs.server_config(), render_config(&config, &dirs).unwrap()).unwrap();
 
-    let install = binary.parent().unwrap();
-    let mut command = server_command(install, &dirs, false, Some(&confined));
-    command.program = binary.clone();
+    // The proof is bound to the program: the first start runs exactly the proven file.
+    let command = first_start_command(&install, &dirs, false, &confined).unwrap();
+    assert_eq!(command.program, program);
     let log = std::fs::File::create(home.join("server.log")).unwrap();
     let child = Command::new(&command.program)
         .args(&command.args)

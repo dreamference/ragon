@@ -7,11 +7,11 @@ Remote access (NetBird) on a node without Python or Docker: the Windows node fir
 | Piece | Module or file | Owner |
 |--|--|--|
 | Native `netbird-server` build | `scripts/build_netbird_server.sh` | rel11-w-netbird |
-| Control plane: config, command line, first start, management API | `control_plane.rs`, `confine.rs`, `management.rs`, `sidecars/netbird-server.json` | rel11-w-netbird |
+| Control plane: config, command line, first start, management API | `control_plane.rs`, `confine.rs`, `management.rs`, `../supervisor/sidecars/netbird-server.json` | rel11-w-netbird |
 | Paths of the remote state | `paths.rs` | rel11-w-netbird (add helpers freely, keep the existing names) |
 | CA and certificates (rcgen), public certificate and its renewal task | new modules, e.g. `ca.rs`, `public_cert.rs` | rel11-w-remote-server |
-| Box deploy and the reverse tunnel sidecar | `tunnel.rs`, `sidecars/netbird-tunnel.json`, new `box_deploy.rs` | rel11-w-remote-server |
-| The node's own peer and the `netbird` watcher sidecar | `peer.rs`, `watch.rs`, `sidecars/netbird.json` | rel11-w-remote-client |
+| Box deploy and the reverse tunnel sidecar | `tunnel.rs`, `../supervisor/sidecars/netbird-tunnel.json`, new `box_deploy.rs` | rel11-w-remote-server |
+| The node's own peer and the `netbird` watcher sidecar | `peer.rs`, `watch.rs`, `../supervisor/sidecars/netbird.json` | rel11-w-remote-client |
 | Launcher wiring `ragon node remote …`, the HTTPS `Transport`, enrolment listener, peers, revoke, status, remove | `ragon-rs/src/` (launcher), not this crate | rel11-w-remote-client |
 | Box proofs (W7 rows in the Windows proofs list) and W7 integration | | rel11-w-netbird |
 
@@ -32,14 +32,16 @@ A change to a module someone else owns goes through that owner (an inbox line). 
   - `OVERLAY_DOMAIN` (netbird.selfhosted);
   - environment: `SETUP_PAT_ENV`, `GEOLOCATION_OFF_ENV`.
 - `ServerConfig::new(dns_name, relay_name, secret, store_key)`, then `render_config(&config, &dirs) -> Result<String, Refused>`.
-- `server_command(install_dir, &dirs, windows, first_start: Option<&Confined>) -> Command { program, args, env }`. Pass `Some` only for the first start. The supervised start (the descriptor) is the same command with `None`.
+- `server_command(install_dir, &dirs, windows) -> Command { program, args, env }`: the supervised start (the descriptor's command); it never hands out a setup token.
+- `first_start_command(install_dir, &dirs, windows, &Confined) -> Result<Command, String>`: the first start, with the setup switch. The proof must be for exactly the program the command runs (`Confined::is_for`: the same file once resolved); a proof read back for another file is refused, and the command runs the proven path.
 - `management_url(dns)`, `relay_address(relay)`, `program_name(windows)`, `node_peer_name(node_id)` (`ragon-<id>`), `overlay_name(node_id)` (`ragon-<id>.netbird.selfhosted`).
 
 ### `confine`
 - `Confined` is the proof the first start needs. Outside this crate's tests only `prove(program) -> Result<Confined, String>` makes one, and it is the shared supervisor's read-back alone, `ragon_supervisor::confine::prove(program)` (rel11-w-shared, merged into this branch from rel11/w-shared 8ebb6651); it takes no evidence from its caller. A refusal keeps the shared reason and adds that the first start waits.
   - Windows: the active firewall policy holds an enabled, unnarrowed block of exactly this program inbound and outbound on every profile, the firewall service runs with every profile on, and no enabled allow rule overrides block rules; a refused or failed read refuses.
   - Linux: this process's network namespace lists only `lo` (the bwrap integration test). Elsewhere nothing is proven.
-- The descriptor `sidecars/netbird-server.json` is `confined` (I1), so the shared install gives the program an unnarrowed inbound and outbound block on every profile (`ragon_supervisor::sidecar_run::firewall_rules`, `firewall::Block::BOTH`), each tier checked on its own by `tests/confined_descriptor.rs`. Its Windows `box_proof` tests (ignored, elevated) make the rules on the real firewall and read the proof back, also with either block switched off.
+- `Confined::program()` is the program the read-back was for; `Confined::how()` the evidence text.
+- The descriptor `../supervisor/sidecars/netbird-server.json` is `confined` (I1), so the shared install gives the program an unnarrowed inbound and outbound block on every profile (`ragon_supervisor::sidecar_run::firewall_rules`, `firewall::Block::BOTH`), each tier checked on its own by `tests/confined_descriptor.rs`. Its Windows `box_proof` tests (ignored, elevated) make the rules on the real firewall and read the proof back, also with either block switched off.
 
 ### `management` (NetBird's REST API over a caller-supplied HTTPS)
 - `trait Transport { fn request(&mut self, method, path, body: Option<&str>, token: Option<&str>) -> (u16, String) }`. It sends `Authorization: Token <token>` and returns status 0 when nothing answered. The launcher's implementation (reqwest and rustls, CA pinned) belongs to rel11-w-remote-client.
@@ -73,13 +75,13 @@ A change to a module someone else owns goes through that owner (an inbox line). 
 - **Setup order.** The first setup runs in this order, then hands the token to the secret store (Q63), never to a file or a command line:
   1. `render_config`;
   2. `confine::prove`;
-  3. start `server_command(.., Some(&proof))`;
+  3. start `first_start_command(.., &proof)?`;
   4. wait for `setup_required() == Some(true)`;
   5. `first_setup`, then `renew_token`;
   6. stop;
   7. the supervised start.
 - **Air-gapped start.** Every start of the server sets `GEOLOCATION_OFF_ENV`; the descriptor does too.
-- **Descriptors.** The three descriptors stay in `sidecars/` here until the supervisor can leave a sidecar off until `remote setup` turns it on. The supervisor starts every descriptor in its own folder (spec §0.6).
+- **Descriptors.** The three descriptors ship in the supervisor's folder `ragon-rs/supervisor/sidecars/` (I1), which the installer copies beside the supervisor, so a normal install plans them and makes the control plane's two blocks (`tests/confined_descriptor.rs` loads that folder with the supervisor's own loader). The node policy keeps all three off until `remote setup` turns them on (spec §0.6).
 
 ## Rules for every piece
 
