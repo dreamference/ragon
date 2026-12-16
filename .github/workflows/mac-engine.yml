@@ -3,9 +3,10 @@
 # /usr/local/lib/ragon (specs/DREAMFERENCE_MAC_NODE.md §6; scripts/mac_engine_tarball.py).
 #
 # Called by release-build.yml (`build_mac_engine`). The engine source is the ragon-engine commit this
-# repository pins as its submodule (or `engine_ref`), fetched with a read token because the
-# repository is private. Built on the macOS runner (the MACOS_RUNNER variable's, else macos-15) with
-# Ninja and Homebrew's ICU, PCRE2 and nlohmann-json.
+# repository pins as its submodule (or `engine_ref`), fetched without a token: the repository is
+# public. Built on the macOS runner (the MACOS_RUNNER variable's, else macos-26: the engine's
+# Metal 4 needs the macOS 26 SDK, which macos-15's default Xcode lacks) with Ninja and
+# Homebrew's ICU, PCRE2 and nlohmann-json.
 #
 # Signing follows the clients (docs/dev/macos-signing.md): when a release asks for it (`sign`) and
 # the Apple secrets are in the `release` environment, the serve and its libraries are signed with
@@ -18,7 +19,7 @@ on:
   workflow_call:
     inputs:
       macos_runner:
-        description: "mac (the MACOS_RUNNER variable's runner, if set) or github (macos-15)"
+        description: "mac (the MACOS_RUNNER variable's runner, if set) or github (macos-26)"
         type: string
         default: mac
       version:
@@ -33,71 +34,86 @@ on:
         description: "Sign and notarise with the Developer ID when the release environment has the Apple secrets"
         type: boolean
         default: false
-    # A called workflow sees a repository secret only when its caller passes it; an environment secret
-    # of `release` reaches the job through `environment:` below and wins over a passed one.
-    secrets:
-      RAGON_ENGINE_READ_TOKEN:
-        description: "Read token for dreamference/ragon-engine (private)"
-        required: false
 
 permissions:
   contents: read
 
 jobs:
+  # Staged or built (scripts/mac_engine_stage.py): a release whose version is exactly the one
+  # .github/release-engine-macos.json pins ships the tarball built on our own Mac and staged as an
+  # asset of a draft release; the release job (release.yml) downloads it and refuses it on any
+  # SHA-256 mismatch, so no Mac runner is needed. Any other version builds below. On Linux: deciding
+  # needs no Mac.
+  pin:
+    name: Mac engine (staged or built)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      staged: ${{ steps.decide.outputs.staged }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github/release-engine-macos.json
+            scripts/mac_engine_stage.py
+          sparse-checkout-cone-mode: false
+      - name: Staged or built
+        id: decide
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+        run: |
+          submodule="$(git ls-tree HEAD ragon-engine | awk '{print $3}')"
+          decision="$(python3 scripts/mac_engine_stage.py decide --version "$INPUT_VERSION" \
+            --engine-ref "$ENGINE_REF" --submodule "$submodule")"
+          echo "$decision" | tee -a "$GITHUB_OUTPUT"
+          if [[ "$decision" == "staged=true" ]]; then
+            echo "::notice::$INPUT_VERSION ships the Mac engine staged in .github/release-engine-macos.json (built on our own Mac); nothing is built here."
+          fi
+
   build:
     name: Mac engine (Apple silicon)
-    runs-on: ${{ fromJSON((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-15"') }}
+    needs: [pin]
+    if: ${{ needs.pin.outputs.staged != 'true' }}
+    runs-on: ${{ fromJSON((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-26"') }}
     # The Apple secrets live only in the release environment (main and release/* only); asked for
     # only when signing is.
     environment: ${{ inputs.sign && 'release' || '' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      # The engine repository is private: without its read token a dry run says so and builds no
-      # tarball; a release (sign) refuses, since install.sh would find nothing to install.
-      - name: Engine read token
+      # The engine commit: `engine_ref`, else the commit this repository pins as its submodule.
+      - name: Engine commit
         id: engine
         env:
-          ENGINE_TOKEN: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
-          SIGN: ${{ inputs.sign }}
           ENGINE_REF: ${{ inputs.engine_ref }}
         run: |
-          if [[ -z "$ENGINE_TOKEN" ]]; then
-            if [[ "$SIGN" == "true" ]]; then
-              echo "::error::The RAGON_ENGINE_READ_TOKEN secret is not set: a release cannot build the Mac engine."
-              exit 1
-            fi
-            echo "::warning::RAGON_ENGINE_READ_TOKEN is not set: the Mac engine tarball is not built."
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           ref="$ENGINE_REF"
           if [[ -z "$ref" ]]; then
             ref="$(git ls-tree HEAD ragon-engine | awk '{print $3}')"
           fi
           [[ -n "$ref" ]] || { echo "::error::no ragon-engine commit is pinned"; exit 1; }
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "build=true" >> "$GITHUB_OUTPUT"
       - name: Check out the engine
-        if: ${{ steps.engine.outputs.build == 'true' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: dreamference/ragon-engine
           ref: ${{ steps.engine.outputs.ref }}
-          token: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
           path: engine-src
       - name: Build tools
-        if: ${{ steps.engine.outputs.build == 'true' }}
         run: |
           brew install --quiet ninja
           for formula in cmake pkg-config nlohmann-json pcre2 icu4c; do
             brew list --formula "$formula" > /dev/null 2>&1 || brew install --quiet "$formula"
           done
+      # The Metal build links XGrammar (structured output, the engine's cmake/grammar.cmake): the
+      # engine's own script builds its pinned release under ~/ragon-deps/xgrammar, where CMake looks.
+      - name: XGrammar
+        run: JOBS="$(sysctl -n hw.ncpu)" engine-src/scripts/build_xgrammar.sh
       # Signed or not (scripts/macos/signing_gate.sh): signing asked for and all six Apple secrets
       # set. Before the build, so the tarball's files are signed as they are packed.
       - name: Apple signing
         id: apple
-        if: ${{ steps.engine.outputs.build == 'true' }}
         env:
           SIGN: ${{ inputs.sign }}
           APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
@@ -118,7 +134,6 @@ jobs:
       # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
       # writes its SHA256SUMS line beside it.
       - name: Build and pack the engine
-        if: ${{ steps.engine.outputs.build == 'true' }}
         env:
           CMAKE_GENERATOR: Ninja
           INPUT_VERSION: ${{ inputs.version }}
@@ -148,7 +163,6 @@ jobs:
           rm -rf "$staging" "$staging.zip"
       # Only the tarball: SHA256SUMS lists it with every other release file.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ steps.engine.outputs.build == 'true' }}
         with:
           name: ragon-engine-macos-arm64
           path: dist/ragon-engine-macos-arm64-*.tar.gz

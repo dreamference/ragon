@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — AI mafi ci gaba a kan na&#x27;urorin da ka mallaka</title>
-<meta name="description" content="Yana aiki cikakke tare da Claude da OpenAI. Ragon wakilin shirye-shirye ne, mataimakin hira da manhajar tebur da ke aiki a DGX Spark naka, kuma (Sabon a 0.9.10) a Mac masu Apple silicon da Windows 11 ko Linux masu AMD Ryzen AI Max. Babu abin da ke fita zuwa girgije: babu asusun girgije, babu kuɗin alama kuma babu bibiya.">
+<meta name="description" content="Yana aiki cikakke tare da Claude da OpenAI. Ragon wakilin shirye-shirye ne, mataimakin hira da manhajar tebur da ke aiki a DGX Spark naka, kuma (Sabon a 0.9.10) a Linux masu AMD Ryzen AI Max (Mac masu Apple silicon da Windows 11 daga 0.9.10.1). Babu abin da ke fita zuwa girgije: babu asusun girgije, babu kuɗin alama kuma babu bibiya.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/ha/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — AI mafi ci gaba a kan na&#x27;urorin da ka mallaka. Yana aiki cikakke tare da Claude da OpenAI.">
-<meta property="og:description" content="Yana aiki cikakke tare da Claude da OpenAI. Ragon wakilin shirye-shirye ne, mataimakin hira da manhajar tebur da ke aiki a DGX Spark naka, kuma (Sabon a 0.9.10) a Mac masu Apple silicon da Windows 11 ko Linux masu AMD Ryzen AI Max. Babu abin da ke fita zuwa girgije: babu asusun girgije, babu kuɗin alama kuma babu bibiya.">
+<meta property="og:description" content="Yana aiki cikakke tare da Claude da OpenAI. Ragon wakilin shirye-shirye ne, mataimakin hira da manhajar tebur da ke aiki a DGX Spark naka, kuma (Sabon a 0.9.10) a Linux masu AMD Ryzen AI Max (Mac masu Apple silicon da Windows 11 daga 0.9.10.1). Babu abin da ke fita zuwa girgije: babu asusun girgije, babu kuɗin alama kuma babu bibiya.">
 <meta property="og:url" content="https://ragon.dreamference.ai/ha/">
 <meta property="og:locale" content="ha_NG">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>AI mafi ci gaba a kan na'urorin da ka mallaka. Yana aiki cikakke tare da Claude da OpenAI.</h1>
-<p class="lede">Ragon mataimakin lamba ne, mataimakin hira da manhajar tebur da ke aiki a DGX Spark naka (ko na'ura mai dacewa), kuma — Sabon a 0.9.10 — a Mac masu Apple silicon da Windows 11 ko Linux masu AMD Ryzen AI Max. Babu abin da ake turawa girgije: babu asusun girgije, babu kuɗi ga kowane amfani, kuma babu bibiya.</p>
+<p class="lede">Ragon mataimakin lamba ne, mataimakin hira da manhajar tebur da ke aiki a DGX Spark naka (ko na'ura mai dacewa), kuma — Sabon a 0.9.10 — a Linux masu AMD Ryzen AI Max (Mac masu Apple silicon da Windows 11 mai AMD Ryzen AI Max daga 0.9.10.1). Babu abin da ake turawa girgije: babu asusun girgije, babu kuɗi ga kowane amfani, kuma babu bibiya.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">Shigar</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Takardu</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># yana sauke samfurin sau ɗaya (~20 GB), sannan ya fara bayar da shi</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># shi ke nan</span></pre></div>
-<p class="note">Mai shigarwa yana shigar da 0.9.9.2 har sai an yi wa 0.9.10 alama; 0.9.10 zai fito a watan Disamba 2026. Yau yana aiki a NVIDIA DGX Spark da na'urori masu dacewa, kuma a 0.9.10 yana aiki a Mac masu Apple silicon da tsarin AMD Ryzen AI Max (64 GB farko, 128 GB cikakke). Rubutun yana gwada kowane saukewa da lambar tabbatarwa kuma yana nuna kowane umarnin <code>sudo</code> kafin ya gudanar da shi. Za ka iya <a href="https://github.com/dreamference/ragon/blob/main/install.sh">karanta rubutun da farko</a>.</p>
+<p class="note">An fitar da 0.9.10 a watan Disamba 2026. Mai shigarwa yana shigar da shi. Yana aiki a NVIDIA DGX Spark da na'urori masu dacewa, kuma tun daga 0.9.10 yana aiki a tsarin AMD Ryzen AI Max a Linux (64 GB farko, 128 GB cikakke; Mac masu Apple silicon da Windows 11 daga 0.9.10.1). Rubutun yana gwada kowane saukewa da lambar tabbatarwa kuma yana nuna kowane umarnin <code>sudo</code> kafin ya gudanar da shi. Za ka iya <a href="https://github.com/dreamference/ragon/blob/main/install.sh">karanta rubutun da farko</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Clients na Mac da Linux</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Yana aiki a DGX Spark, tare da (Sabon a 0.9.10) Apple silicon da AMD Ryzen AI Max</h3>
+<h3>Yana aiki a DGX Spark, tare da (Sabon a 0.9.10) AMD Ryzen AI Max a Linux</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark da na'urori masu dacewa suna raba haɗaɗɗiyar ƙwaƙwalwa ta 128 GB da DGX OS 7. Sabon a 0.9.10 (0.9.10 zai fito a watan Disamba 2026): Ragon yana kuma aiki a matsayin kumburi a Mac masu Apple silicon (M5 Max da M5 Pro) da Windows 11 ko Linux masu AMD Ryzen AI Max (64 GB farko, 128 GB cikakke; ana ƙin na'urorin 32 GB da saƙo a GiB; ginin Apple da AMD suna ƙin hoto a 0.9.10, inda shigarwar hoto a Mac za ta zo a 0.9.11).</p>
+<p class="sub flush">DGX Spark da na'urori masu dacewa suna raba haɗaɗɗiyar ƙwaƙwalwa ta 128 GB da DGX OS 7. Sabon a 0.9.10 (an fito a watan Disamba 2026): Ragon yana kuma aiki a matsayin kumburi a Linux masu AMD Ryzen AI Max (64 GB farko, 128 GB cikakke; ana ƙin na'urorin 32 GB da saƙo a GiB; ginin AMD yana ƙin hoto a 0.9.10). Kumburin Mac mai Apple silicon (M5 Max da M5 Pro) da kumburin Windows 11 a AMD Ryzen AI Max za su zo a 0.9.10.1, inda shigarwar hoto a Mac za ta zo a 0.9.11.</p>
 </div>
 </div>
 </section>
@@ -369,11 +369,11 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>Tambayoyi</h2>
 <details><summary>Shin ina buƙatar DGX Spark?</summary>
-<p>Yau (0.9.9.2), DGX Spark ne ke gudanar da samfurin. Sabon a 0.9.10 (0.9.10 zai fito a watan Disamba 2026): Ragon yana kuma gudanar da samfurin da cikakken tallafi a Mac masu Apple silicon (M5 Max da M5 Pro, 64 GB ko 128 GB) da Windows 11 ko Linux masu AMD Ryzen AI Max (64 GB ko 128 GB). Kowace kwamfutar Linux, macOS ko Windows 11 tana iya haɗuwa a matsayin abokin ciniki (Windows yana amfani da <a href="#install">layin PowerShell</a>).</p></details>
+<p>DGX Spark ne ke gudanar da samfurin. Sabon a 0.9.10 (an fitar da shi a watan Disamba 2026): Ragon yana kuma gudanar da samfurin da cikakken tallafi a Linux masu AMD Ryzen AI Max (64 GB ko 128 GB); Mac masu Apple silicon (M5 Max da M5 Pro, 64 GB ko 128 GB) da Windows 11 mai AMD Ryzen AI Max za su zo a 0.9.10.1. Kowace kwamfutar Linux, macOS ko Windows 11 tana iya haɗuwa a matsayin abokin ciniki (Windows yana amfani da <a href="#install">layin PowerShell</a>).</p></details>
 <details><summary>Da gaske kyauta ne?</summary>
 <p>Eh. Ragon buɗaɗɗen tushe ne a ƙarƙashin AGPL, kuma weights ɗin samfurin kyauta ne. Abin da kake kashewa kawai shi ne wutar lantarki.</p></details>
 <details><summary>Me nake buƙata baya ga na'urar?</summary>
-<p>A DGX Spark: DGX OS 7 ko Ubuntu 24.04, Docker mai NVIDIA Container Toolkit, Python 3 da Git. Sabon a 0.9.10: a Linux mai AMD Ryzen AI Max, Ubuntu 24.04 mai keɓance GPU a firmware da Docker; a Apple silicon Mac, macOS 26 ko sama; a Windows 11 mai AMD Ryzen AI Max, PowerShell. <code>ragon-admin host check</code> yana nuna abin da babu.</p></details>
+<p>A DGX Spark: DGX OS 7 ko Ubuntu 24.04, Docker mai NVIDIA Container Toolkit, Python 3 da Git. Sabon a 0.9.10: a Linux mai AMD Ryzen AI Max, Ubuntu 24.04 mai keɓance GPU a firmware da Docker; a Apple silicon Mac, macOS 27.2 ko sama; a Windows 11 mai AMD Ryzen AI Max, PowerShell. <code>ragon-admin host check</code> yana nuna abin da babu.</p></details>
 <details><summary>Shin wani abu yana kai intanet?</summary>
 <p>Abin da kai ko wakili kuka nema kawai, kamar binciken yanar gizo ta SearXNG a na'urarka, da saukewa na farko. <code>/airgapped on</code> yana kashe duka.</p></details>
 <details><summary>Wane samfuri yake gudanarwa?</summary>
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Manhajar desktop</a></li>
 <li><a href="#workflows">Gwada waɗannan tukuna</a></li>
 <li><a href="#surfaces">Abin da za ka samu</a></li>
-<li><a href="#machines">Yana aiki a DGX Spark, tare da (Sabon a 0.9.10) Apple silicon da AMD Ryzen AI Max</a></li>
+<li><a href="#machines">Yana aiki a DGX Spark, tare da (Sabon a 0.9.10) AMD Ryzen AI Max a Linux</a></li>
 </ul>
 </div>
 <div class="footer-col">

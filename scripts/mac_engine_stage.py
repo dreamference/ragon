@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""The Mac engine tarball staged for a release, and the pin the release checks it against.
+
+A release whose version is the one .github/release-engine-macos.json pins does not build the Mac
+engine on a runner: mac-engine.yml skips its build, and the release job takes the tarball staged as
+an asset of the draft release the pin names (a draft makes no tag and is not public), refusing it
+unless its SHA-256 and the SHA-256 of its bin/ragon-serve are the pinned ones. It then goes through
+the checksum check, the asset check, SHA256SUMS and its signature like any other build's file.
+Any other version (a release candidate, a dry run) builds the engine as before.
+
+    mac_engine_stage.py decide --version V [--engine-ref REF] [--submodule SHA]
+        prints staged=true or staged=false (for $GITHUB_OUTPUT); fails if the pin's version is V
+        but its engine commit is not the one the release builds
+    mac_engine_stage.py fetch --version V --repo OWNER/NAME --out DIR
+        downloads the staged tarball with `gh api` (GH_TOKEN) into DIR and checks it against the
+        pin; a tarball off the pin is removed again
+    mac_engine_stage.py check TARBALL
+        checks a tarball against the pin
+
+The checks are tested on Linux in tests/test_mac_engine_workflow.py.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PIN = ROOT / ".github" / "release-engine-macos.json"
+SERVE = "bin/ragon-serve"
+HEX64 = re.compile(r"[0-9a-f]{64}")
+HEX40 = re.compile(r"[0-9a-f]{40}")
+KEYS = (
+    "version",
+    "engine_commit",
+    "asset",
+    "staged_release",
+    "tarball_sha256",
+    "ragon_serve_sha256",
+    "minos",
+    "built_on",
+)
+
+
+def load_pin(path: Path = PIN) -> dict:
+    pin = json.loads(path.read_text())
+    missing = [k for k in KEYS if not pin.get(k)]
+    if missing:
+        raise SystemExit(f"{path.name} lacks {', '.join(missing)}")
+    if pin["asset"] != f"ragon-engine-macos-arm64-{pin['version']}.tar.gz":
+        raise SystemExit(
+            f"{path.name}: the asset {pin['asset']} is not the one of {pin['version']}"
+        )
+    if not HEX40.fullmatch(pin["engine_commit"]):
+        raise SystemExit(f"{path.name}: engine_commit is not a full commit id")
+    for key in ("tarball_sha256", "ragon_serve_sha256"):
+        if not HEX64.fullmatch(pin[key]):
+            raise SystemExit(f"{path.name}: {key} is not a SHA-256")
+    return pin
+
+
+def staged(pin: dict, version: str, engine_ref: str = "", submodule: str = "") -> bool:
+    """True when this release takes the staged tarball: its version is exactly the pinned one."""
+    if version != pin["version"]:
+        return False
+    ref = engine_ref or submodule
+    if ref and ref != pin["engine_commit"]:
+        raise SystemExit(
+            f"{version} builds ragon-engine {ref}, but the staged tarball is {pin['engine_commit']}"
+        )
+    return True
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def check(tarball: Path, pin: dict) -> None:
+    """Refuses a tarball whose SHA-256, or whose bin/ragon-serve's, is not the pinned one."""
+    if tarball.name != pin["asset"]:
+        raise SystemExit(f"{tarball.name} is not the pinned asset {pin['asset']}")
+    got = sha256(tarball.read_bytes())
+    if got != pin["tarball_sha256"]:
+        raise SystemExit(f"{tarball.name} is {got}, the pin is {pin['tarball_sha256']}")
+    with tarfile.open(tarball) as tar:
+        member = tar.extractfile(SERVE)
+        if member is None:
+            raise SystemExit(f"{tarball.name} has no {SERVE}")
+        serve = sha256(member.read())
+    if serve != pin["ragon_serve_sha256"]:
+        raise SystemExit(
+            f"{SERVE} in {tarball.name} is {serve}, the pin is {pin['ragon_serve_sha256']}"
+        )
+
+
+def gh_api(path: str, *headers: str) -> bytes:
+    cmd = ["gh", "api", path]
+    for h in headers:
+        cmd += ["-H", h]
+    return subprocess.run(cmd, check=True, capture_output=True).stdout
+
+
+def fetch(pin: dict, repo: str, out: Path) -> Path:
+    releases = json.loads(gh_api(f"repos/{repo}/releases?per_page=100"))
+    stage = [r for r in releases if r.get("draft") and r.get("name") == pin["staged_release"]]
+    if len(stage) != 1:
+        raise SystemExit(f"{len(stage)} draft releases named {pin['staged_release']} in {repo}")
+    assets = [a for a in stage[0]["assets"] if a["name"] == pin["asset"]]
+    if len(assets) != 1:
+        raise SystemExit(f"{pin['staged_release']} has no asset {pin['asset']}")
+    out.mkdir(parents=True, exist_ok=True)
+    tarball = out / pin["asset"]
+    tarball.write_bytes(
+        gh_api(
+            f"repos/{repo}/releases/assets/{assets[0]['id']}", "Accept: application/octet-stream"
+        )
+    )
+    try:
+        check(tarball, pin)
+    except SystemExit:
+        tarball.unlink()
+        raise
+    return tarball
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--pin", type=Path, default=PIN)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("decide")
+    d.add_argument("--version", required=True)
+    d.add_argument("--engine-ref", default="")
+    d.add_argument("--submodule", default="")
+    f = sub.add_parser("fetch")
+    f.add_argument("--version", required=True)
+    f.add_argument("--repo", required=True)
+    f.add_argument("--out", type=Path, required=True)
+    c = sub.add_parser("check")
+    c.add_argument("tarball", type=Path)
+    args = ap.parse_args(argv)
+    pin = load_pin(args.pin)
+    if args.cmd == "decide":
+        print(
+            f"staged={'true' if staged(pin, args.version, args.engine_ref, args.submodule) else 'false'}"
+        )
+    elif args.cmd == "fetch":
+        if not staged(pin, args.version):
+            raise SystemExit(f"{args.pin.name} pins {pin['version']}, not {args.version}")
+        tarball = fetch(pin, args.repo, args.out)
+        print(
+            f"{tarball.name} sha256 {pin['tarball_sha256']} (ragon-serve {pin['ragon_serve_sha256']}): the staged tarball"
+        )
+    else:
+        check(args.tarball, pin)
+        print(f"{args.tarball.name}: the pinned tarball")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

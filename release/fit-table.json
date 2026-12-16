@@ -48,7 +48,7 @@
         "cpu_brand_re": "^Apple M5"
       },
       "engine": true,
-      "min_os": "26.0"
+      "min_os": "27.2"
     },
     {
       "id": "apple-m2",

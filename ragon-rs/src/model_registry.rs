@@ -180,6 +180,20 @@ mod tests {
     }
 
     #[test]
+    fn the_folders_a_model_copy_carries_are_the_senders() {
+        let r = ModelRegistry::bundled().unwrap();
+        let vector: serde_json::Value = serde_json::from_str(include_str!("../vectors/model-sync-folders.json")).unwrap();
+        let want: Vec<(String, String)> = vector["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["repo"].as_str().unwrap().to_string(), f["revision"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(r.sync_folders(vector["model"].as_str().unwrap()), Some(want));
+        assert_eq!(r.sync_folders("another-model"), None);
+    }
+
+    #[test]
     fn refuses_a_newer_schema() {
         let text = include_str!("../vectors/model-registry.json")
             .replacen("\"schema_version\": 1", "\"schema_version\": 2", 1);

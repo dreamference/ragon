@@ -90,5 +90,5 @@ After the first signed release: update `docs/desktop.md` (On a Mac: the Open Any
 ## Not verified yet
 
 
-- The Mac engine tarball in `mac-engine.yml`: no run exists (no engine token, no Apple secrets). Unverified: that the hardened runtime lets the Metal `ragon-serve` compile its kernels from source at start (no entitlement is given beyond the default), and that the notary accepts the bundled Homebrew libraries.
+- The Mac engine tarball in `mac-engine.yml`: no run exists (no Apple secrets; the engine is public and fetched without a token). Unverified: that the hardened runtime lets the Metal `ragon-serve` compile its kernels from source at start (no entitlement is given beyond the default), and that the notary accepts the bundled Homebrew libraries.
 No signed run exists until the secrets do. From the code, not a run: that `allow-jit` alone lets `codex-code-mode-host` run a cell on Intel and Apple silicon (the V8 source says so; no CI step drives the host's protocol), that dictation works under the hardened runtime with the two microphone entries, and that osx-sign 2.7.1's per-file entitlements land as `mac/entitlements.mjs` says (`tests/test_macos_signing.py` checks the mapping; the signed run prints each one).

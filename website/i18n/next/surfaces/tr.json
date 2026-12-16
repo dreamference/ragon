@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "Bir telefon sohbeti: bir soru ve makineden bir durum satırı",
   "surfaces.phone.status": "Deponuzdaki testler çalıştırılıyor",
   "surfaces.remote.title": "Başka bir bilgisayar",
-  "surfaces.remote.body": "Linux, macOS ve Windows 11 çalışan diğer bilgisayarlarınız, yerel ağınızdaki DGX Spark veya (0.9.10'da yeni) Apple silicon Mac ya da AMD Ryzen AI Max düğümündeki modeli kullanabilir.",
+  "surfaces.remote.body": "Linux, macOS ve Windows 11 çalışan diğer bilgisayarlarınız, yerel ağınızdaki DGX Spark veya (0.9.10'da yeni) AMD Ryzen AI Max'li Linux düğümündeki modeli kullanabilir.",
   "surfaces.remote.alt": "Bir çizgiyle DGX Spark'a bağlı bir dizüstü bilgisayar",
   "surfaces.remote.client": "Dizüstü",
   "surfaces.remote.server": "DGX Spark",

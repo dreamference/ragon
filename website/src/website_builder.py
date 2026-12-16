@@ -584,7 +584,7 @@ class WebsiteBuilder:
             strings: The language's strings.
 
         Returns:
-            The OS label: translated ``fc.os.any`` for ``"any"``, ``macOS N+`` when the
+            The OS label: translated ``fc.os.any`` for ``"any"``, ``macOS N.M+`` when the
             family declares ``min_os``, otherwise ``Linux``, ``macOS`` or ``Windows``.
         """
         os_name = str(row.get("os", ""))
@@ -592,7 +592,7 @@ class WebsiteBuilder:
             return strings["fc.os.any"]
         min_os = families.get(row["family"], {}).get("min_os")
         if os_name == "macos" and isinstance(min_os, str) and min_os:
-            return f"macOS {min_os.split('.')[0]}+"
+            return f"macOS {min_os}+"
         return {"linux": "Linux", "macos": "macOS", "windows": "Windows"}.get(os_name, os_name)
 
     @classmethod

@@ -18,7 +18,7 @@
   "fc.not_measured": "aún no medido",
   "fc.os.any": "Windows o Linux",
   "fc.compare.apple_m5_max": "Novedad en 0.9.10: con proyecciones Q4 activas por defecto, la escritura de respuestas cortas alcanza 103.1 tok/s (medido el 6 de diciembre de 2026; optimizaciones de velocidad en pruebas finales). Sin entrada de imagen en 0.9.10 (llega en 0.9.11).",
-  "fc.compare.amd_windows": "Novedad en 0.9.10: lee y escribe entre 1.6 y 2.0 veces más rápido que un ejecutor local general en el mismo equipo; carga en caliente en 5.63 s y memoria en reposo a 32K de 24.74 GiB (medido el 6 de diciembre de 2026; prueba prolongada en fase final).",
+  "fc.compare.amd_windows": "Novedad en 0.9.10 (el motor; el nodo Windows llega en 0.9.10.1): lee y escribe entre 1.6 y 2.0 veces más rápido que un ejecutor local general en el mismo equipo; carga en caliente en 5.63 s y memoria en reposo a 32K de 24.74 GiB (medido el 6 de diciembre de 2026; prueba prolongada en fase final).",
   "fc.reason.full": "Este equipo ({chip}, {memory}, {os}) ejecuta Ragon como nodo completo.",
   "fc.reason.entry": "Este equipo ({chip}, {memory}, {os}) ejecuta Ragon como nodo de entrada: la misma velocidad por conversación que el modelo de 128 GB, con menos conversaciones a la vez.",
   "fc.reason.client_memory": "{memory} no bastan para alojar el modelo con margen de trabajo; este equipo puede usar Ragon como cliente de un nodo.",
@@ -27,7 +27,7 @@
   "fc.reason.client_os": "El motor de Mac necesita macOS {min_os} o posterior; este Mac tiene macOS {os_version}. Tras actualizarlo ejecutará Ragon como nodo.",
   "fc.reason.client_chip": "El servidor de modelos de Ragon aún no funciona en este chip; este equipo puede usar Ragon como cliente de un nodo.",
   "fc.reason.client_chip_generation": "Ragon aún no se ha verificado en esta generación de chips ({chip}); por ahora puede usar Ragon como cliente de un nodo.",
-  "fc.next.install_node": "Instale el nodo mediante install.sh --role node (o install.ps1 en Windows).",
+  "fc.next.install_node": "Instale el nodo mediante install.sh --role node (el nodo Windows, install.ps1 -Role node, llega en 0.9.10.1).",
   "fc.next.install_client": "Instale el cliente mediante install.sh (o install.ps1 en Windows) y conéctese a un nodo de su red.",
   "fc.next.free_disk": "Libere unos {disk_short_gb} GB más de espacio en disco antes de instalar el nodo.",
   "fc.full": "Este equipo ({chip}, {memory}, {os}) ejecuta Ragon como nodo completo.",
@@ -38,7 +38,7 @@
   "fc.client_os": "El motor de Mac necesita macOS {min_os} o posterior; este Mac tiene macOS {os_version}. Tras actualizarlo ejecutará Ragon como nodo.",
   "fc.client_chip": "El servidor de modelos de Ragon aún no funciona en este chip; este equipo puede usar Ragon como cliente de un nodo.",
   "fc.client_chip_generation": "Ragon aún no se ha verificado en esta generación de chips ({chip}); por ahora puede usar Ragon como cliente de un nodo.",
-  "fc.next_node": "Instale el nodo mediante install.sh --role node (o install.ps1 en Windows).",
+  "fc.next_node": "Instale el nodo mediante install.sh --role node (el nodo Windows, install.ps1 -Role node, llega en 0.9.10.1).",
   "fc.next_client": "Instale el cliente mediante install.sh (o install.ps1 en Windows) y conéctese a un nodo de su red.",
   "fc.next_free_disk": "Libere unos {disk_short_gb} GB más de espacio en disco antes de instalar el nodo."
 }

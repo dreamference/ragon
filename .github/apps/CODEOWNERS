@@ -107,6 +107,7 @@
 /.github/CODEOWNERS                             @dreamference/quality
 /.github/pull_request_template.md               @dreamference/docs
 /.github/ISSUE_TEMPLATE/                        @dreamference/docs
+/.github/release-engine-macos.json               @dreamference/release
 /install.sh                                     @dreamference/release
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release
@@ -130,6 +131,7 @@
 /scripts/package_windows_engine.ps1             @dreamference/release
 /scripts/plugin_mirror.py                       @dreamference/release
 /tests/test_plugin_mirror.py                    @dreamference/release
+/scripts/mac_engine_stage.py                    @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
 /scripts/release_matrix.py                    @dreamference/release
 /scripts/release_on_green.py                    @dreamference/release
@@ -383,6 +385,7 @@
 /ragon-rs/vectors/metal-recipes.json             @dreamference/nodes
 /ragon-rs/src/model_registry.rs                   @dreamference/nodes
 /ragon-rs/vectors/model-registry.json            @dreamference/nodes
+/ragon-rs/vectors/model-sync-folders.json        @dreamference/nodes
 /ragon-rs/src/node_command.rs                    @dreamference/nodes
 /ragon-rs/src/node_pairing.rs                    @dreamference/nodes
 /ragon-rs/src/node_model_transfer.rs             @dreamference/nodes

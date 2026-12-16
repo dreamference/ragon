@@ -108,7 +108,9 @@ pub fn lock_held(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    lock_held_in(&meta.ino().to_string(), || std::fs::read_to_string("/proc/locks").ok())
+    lock_held_in(&meta.ino().to_string(), || {
+        std::fs::read_to_string("/proc/locks").ok()
+    })
 }
 
 /// `lock_held` with the reader passed in: up to `PROC_LOCKS_READS` reads, stopping at the first that

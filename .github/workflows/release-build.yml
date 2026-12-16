@@ -65,7 +65,7 @@ on:
         type: boolean
         default: true
       build_mac_engine:
-        description: "Build the Mac node's engine tarball (mac-engine.yml); needs the engine read token to build anything"
+        description: "Build the Mac node's engine tarball (mac-engine.yml); built from the public ragon-engine at the pinned commit"
         type: boolean
         default: true
       engine_ref:
@@ -76,11 +76,6 @@ on:
         description: "Sign and notarise the macOS builds with the Developer ID when the release environment has the Apple secrets"
         type: boolean
         default: false
-    # Passed on to mac-engine.yml; a called workflow sees a repository secret only when passed.
-    secrets:
-      RAGON_ENGINE_READ_TOKEN:
-        description: "Read token for dreamference/ragon-engine (private)"
-        required: false
     outputs:
       mac_signed:
         description: "true when mac-preview signed, notarised and stapled the dmgs"
@@ -480,7 +475,7 @@ jobs:
       sign: ${{ inputs.sign }}
 
   # The Mac node's engine, ragon-engine-macos-arm64-<version>.tar.gz (scripts/mac_engine_tarball.py),
-  # which install.sh --role node checks against SHA256SUMS. Needs RAGON_ENGINE_READ_TOKEN and, to be
+  # which install.sh --role node checks against SHA256SUMS. Needs no secret to build; to be
   # Developer ID signed, the Apple secrets (docs/dev/macos-signing.md).
   mac-engine:
     needs: [test]
@@ -491,8 +486,6 @@ jobs:
       macos_runner: ${{ inputs.macos_runner }}
       engine_ref: ${{ inputs.engine_ref }}
       sign: ${{ inputs.sign }}
-    secrets:
-      RAGON_ENGINE_READ_TOKEN: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
 
   # The Mac desktop app: the Electron app with the macOS ragon of `ragon-clients` inside, one dmg per
   # architecture, named Ragon-<version>-<arch>-preview.dmg. Signed with the Developer ID,

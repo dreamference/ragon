@@ -20,6 +20,7 @@ pub mod json;
 pub mod macos_guard;
 pub mod macos_launchd;
 pub mod macos_power;
+pub mod model_inbox;
 pub mod probe;
 pub mod process;
 pub mod sidecar;

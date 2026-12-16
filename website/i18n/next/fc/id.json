@@ -18,7 +18,7 @@
   "fc.not_measured": "belum diukur",
   "fc.os.any": "Windows atau Linux",
   "fc.compare.apple_m5_max": "Baru di 0.9.10: berkat proyeksi Q4 aktif secara bawaan, penulisan jawaban singkat mencapai 103.1 tok/s (diukur 6 Desember 2026; optimasi kecepatan dalam pengujian akhir). Tanpa input gambar di 0.9.10 (hadir di 0.9.11).",
-  "fc.compare.amd_windows": "Baru di 0.9.10: membaca dan menulis 1.6 hingga 2.0 kali kecepatan pelari lokal umum di mesin yang sama; muat hangat 5.63 s dan memori diam 32K sebesar 24.74 GiB (diukur 6 Desember 2026; uji ketahanan dalam pengujian akhir).",
+  "fc.compare.amd_windows": "Baru di 0.9.10 (mesinnya; node Windows hadir di 0.9.10.1): membaca dan menulis 1.6 hingga 2.0 kali kecepatan pelari lokal umum di mesin yang sama; muat hangat 5.63 s dan memori diam 32K sebesar 24.74 GiB (diukur 6 Desember 2026; uji ketahanan dalam pengujian akhir).",
   "fc.reason.full": "Mesin ini ({chip}, {memory}, {os}) menjalankan Ragon sebagai node penuh.",
   "fc.reason.entry": "Mesin ini ({chip}, {memory}, {os}) menjalankan Ragon sebagai node awal: kecepatan per percakapan sama seperti model 128 GB, namun jumlah percakapan serentak lebih sedikit.",
   "fc.reason.client_memory": "{memory} tidak cukup untuk memuat model beserta ruang kerja; mesin ini dapat memakai Ragon sebagai klien suatu node.",
@@ -27,7 +27,7 @@
   "fc.reason.client_os": "Mesin Mac memerlukan macOS {min_os} atau lebih baru; Mac ini menjalankan macOS {os_version}. Setelah pembaruan, perangkat akan menjalankan Ragon sebagai node.",
   "fc.reason.client_chip": "Server model Ragon belum berjalan di chip ini; mesin ini dapat memakai Ragon sebagai klien suatu node.",
   "fc.reason.client_chip_generation": "Ragon belum diperiksa pada generasi chip ini ({chip}); sementara waktu perangkat dapat memakai Ragon sebagai klien suatu node.",
-  "fc.next.install_node": "Pasang node melalui install.sh --role node (atau install.ps1 di Windows).",
+  "fc.next.install_node": "Pasang node melalui install.sh --role node (node Windows, install.ps1 -Role node, hadir di 0.9.10.1).",
   "fc.next.install_client": "Pasang klien melalui install.sh (atau install.ps1 di Windows) lalu hubungkan ke node di jaringan setempat.",
   "fc.next.free_disk": "Kosongkan sekitar {disk_short_gb} GB lagi ruang diska sebelum memasang node.",
   "fc.full": "Mesin ini ({chip}, {memory}, {os}) menjalankan Ragon sebagai node penuh.",
@@ -38,7 +38,7 @@
   "fc.client_os": "Mesin Mac memerlukan macOS {min_os} atau lebih baru; Mac ini menjalankan macOS {os_version}. Setelah pembaruan, perangkat akan menjalankan Ragon sebagai node.",
   "fc.client_chip": "Server model Ragon belum berjalan di chip ini; mesin ini dapat memakai Ragon sebagai klien suatu node.",
   "fc.client_chip_generation": "Ragon belum diperiksa pada generasi chip ini ({chip}); sementara waktu perangkat dapat memakai Ragon sebagai klien suatu node.",
-  "fc.next_node": "Pasang node melalui install.sh --role node (atau install.ps1 di Windows).",
+  "fc.next_node": "Pasang node melalui install.sh --role node (node Windows, install.ps1 -Role node, hadir di 0.9.10.1).",
   "fc.next_client": "Pasang klien melalui install.sh (atau install.ps1 di Windows) lalu hubungkan ke node di jaringan setempat.",
   "fc.next_free_disk": "Kosongkan sekitar {disk_short_gb} GB lagi ruang diska sebelum memasang node."
 }

@@ -1,6 +1,6 @@
 # Admin mode
 
-<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming in December 2026; until it is tagged, the release installer installs 0.9.9.2, where node administration runs from the terminal with <code>ragon-admin</code>.</p>
+<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 was released in December 2026. Admin mode adds node administration in the browser and the desktop app; <code>ragon-admin</code> still runs it from the terminal.</p>
 
 **Admin** is the third top-bar view (**Ask / Work / Admin**) in [`ragon web`](web.md) and the [desktop app](desktop/use.md). It gives accounts with the `admin` role one screen to inspect and operate a single node or a paired fleet without opening an SSH session on each machine.
 

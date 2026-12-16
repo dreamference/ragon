@@ -1,0 +1,17 @@
+{
+  "model": "qwen3.8-27b-nvfp4-dflash2",
+  "folders": [
+    {
+      "repo": "RadixArk/Qwen3.8-27B-NVFP4",
+      "revision": "52d1adc5f38aa5ebf099c29ed7025ba34cfbb854"
+    },
+    {
+      "repo": "dreamference/qwen3.8-27b-dflash2-nvfp4-scalesearch",
+      "revision": "models-2026-11-01"
+    },
+    {
+      "repo": "dreamference/qwen3.8-27b-sparse-head",
+      "revision": "models-2026-11-01"
+    }
+  ]
+}

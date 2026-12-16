@@ -32,11 +32,11 @@
 #            server is not installed until its image is pinned, and it asks for /dev/kfd,
 #            /dev/dri/renderD* and the groups video and render. Every other machine gets the client.
 #
-# A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6) is a preview until it passes its gate (G1): it
-# is installed only with RAGON_MAC_NODE_PREVIEW=1, and `--role node --dry-run` runs its checks and
-# prints every step, changing nothing and asking for no password. The checks come first and every
+# A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6) comes in Ragon 0.9.10.1: until then it is
+# installed only with RAGON_MAC_NODE_PREVIEW=1 (internal, for the node's own proofs), and
+# `--role node --dry-run` runs its checks and prints every step, changing nothing and asking for no password. The checks come first and every
 # refusal ends "Nothing was installed.": an Apple M5 or later (an M1 or M2 is refused, as the
-# engine refuses it), macOS 26 or later (the engine's release floor), memory by the Metal
+# engine refuses it), macOS 27.2 or later (the engine's release floor), memory by the Metal
 # recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
 # Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and
 # cable or Wi-Fi are reported. Then, with one sudo named up front: the engine tarball (checked
@@ -327,7 +327,7 @@ MAC_ROLE_USER="_ragon"
 # The application firewall's tool (macOS); the tests point it elsewhere.
 MAC_FIREWALL="${RAGON_MAC_FIREWALL:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 MAC_MIN_CHIP=5          # Apple M5 or later; an M1 or M2 is refused, as the engine does
-MAC_MIN_MACOS=26        # the engine release's floor (the fit table's min_os)
+MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
 # The model's pins: the same snapshot the GB10's server start downloads (the hardware registry; a
@@ -370,9 +370,11 @@ mac_node_checks() {
 
     value="$(probe sw_vers -productVersion)"
     major="${value%%.*}"
+    minor="${value#*.}"; [ "$minor" = "$value" ] && minor=0; minor="${minor%%.*}"
     case "$major" in
         ''|*[!0-9]*) refuse_mac "macOS version unknown (sw_vers answered '$value'); the engine needs macOS $MAC_MIN_MACOS or later" ;;
-        *) if [ "$major" -ge "$MAC_MIN_MACOS" ]; then say "  ✅ macOS $value"
+        *) case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
+           if [ "$major" -gt "${MAC_MIN_MACOS%%.*}" ] || { [ "$major" -eq "${MAC_MIN_MACOS%%.*}" ] && [ "$minor" -ge "${MAC_MIN_MACOS#*.}" ]; }; then say "  ✅ macOS $value"
            else refuse_mac "macOS $value: the engine needs macOS $MAC_MIN_MACOS or later"; fi ;;
     esac
 
@@ -439,7 +441,7 @@ mac_node_checks() {
 # What an install does, for --dry-run: every step, in order, and the one sudo for the middle ones.
 mac_plan() {
     say ""
-    say "📋 An install (RAGON_MAC_NODE_PREVIEW=1 bash install.sh --role node) would:"
+    say "📋 A Mac node install (bash install.sh --role node, from Ragon 0.9.10.1) would:"
     if [ "$APP" = 1 ]; then
         say "  1. install the client: ragon and its commands in $INSTALL_DIR/bin, the desktop app"
     else
@@ -594,11 +596,11 @@ MAC_NODE=0
 if [ "$DRY_RUN" = 1 ] && [ "$MAC_NODE" = 0 ]; then
     fail "--dry-run shows what a Mac node install would check and change (--role node on macOS); there is no plan to show for a $ROLE on this machine. Nothing was installed."
 fi
-# A Mac node is a preview until it passes its gate (G1: a restart with nobody logged in, the node up
-# by itself): refused unless asked for by name; --dry-run only looks. Every refusal is before any change.
+# The Mac node comes in Ragon 0.9.10.1 (its gate rows wait for the owner): refused unless asked for
+# by name; --dry-run only looks. Every refusal is before any change.
 if [ "$MAC_NODE" = 1 ]; then
     if [ "$DRY_RUN" = 0 ] && [ "${RAGON_MAC_NODE_PREVIEW:-0}" != 1 ]; then
-        fail "macOS cannot be a Ragon node yet: the Mac node is a preview until it passes its gate. Install the client here (--role client, the default) and point it at your GB10; \`bash install.sh --role node --dry-run\` shows what a Mac node install would check and change. Nothing was installed."
+        fail "the Mac node comes in Ragon 0.9.10.1; on macOS this release installs the client (--role client, the default), which uses a node on your network; \`bash install.sh --role node --dry-run\` shows what a Mac node install would check and change. Nothing was installed."
     fi
     mac_node_checks
     if [ -n "$MAC_REFUSALS" ]; then

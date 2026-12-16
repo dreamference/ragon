@@ -18,7 +18,7 @@
   "fc.not_measured": "dem never check am",
   "fc.os.any": "Windows abi Linux",
   "fc.compare.apple_m5_max": "New for 0.9.10: as Q4 projection dey on by default, short-answer writing dey reach 103.1 tok/s (dem measure am 6 December 2026; speed port dem dey final testing). Picture input no dey for 0.9.10 (e dey come for 0.9.11).",
-  "fc.compare.amd_windows": "New for 0.9.10: e dey read and write 1.6 reach 2.0 times faster pass general local runner for di same machine; warm load na 5.63 s and 32K idle memory na 24.74 GiB (dem measure am 6 December 2026; soak test dey final testing).",
+  "fc.compare.amd_windows": "New for 0.9.10 (di engine; di Windows node go come for 0.9.10.1): e dey read and write 1.6 reach 2.0 times faster pass general local runner for di same machine; warm load na 5.63 s and 32K idle memory na 24.74 GiB (dem measure am 6 December 2026; soak test dey final testing).",
   "fc.reason.full": "Dis machine ({chip}, {memory}, {os}) dey run Ragon as full node.",
   "fc.reason.entry": "Dis machine ({chip}, {memory}, {os}) dey run Ragon as entry node: na di same speed for each chat like di 128 GB model, just say di chats for one time go dey fewer.",
   "fc.reason.client_memory": "{memory} no reach to hold di model wit space to work; dis machine fit use Ragon as client for one node.",
@@ -27,7 +27,7 @@
   "fc.reason.client_os": "Di Mac engine need macOS {min_os} abi newer one; dis Mac get macOS {os_version}. Once you update am, e go run Ragon as node.",
   "fc.reason.client_chip": "Ragon model server never dey run for dis chip; dis machine fit use Ragon as client for one node.",
   "fc.reason.client_chip_generation": "Dem never check Ragon for dis chip generation ({chip}); for now e fit use Ragon as client for one node.",
-  "fc.next.install_node": "Install di node wit install.sh --role node (abi install.ps1 for Windows).",
+  "fc.next.install_node": "Install di node wit install.sh --role node (di Windows node, install.ps1 -Role node, go come for 0.9.10.1).",
   "fc.next.install_client": "Install di client wit install.sh (abi install.ps1 for Windows) make you connect am to node wey dey your network.",
   "fc.next.free_disk": "Komot like {disk_short_gb} GB extra space for disk before you install di node.",
   "fc.full": "Dis machine ({chip}, {memory}, {os}) dey run Ragon as full node.",
@@ -38,7 +38,7 @@
   "fc.client_os": "Di Mac engine need macOS {min_os} abi newer one; dis Mac get macOS {os_version}. Once you update am, e go run Ragon as node.",
   "fc.client_chip": "Ragon model server never dey run for dis chip; dis machine fit use Ragon as client for one node.",
   "fc.client_chip_generation": "Dem never check Ragon for dis chip generation ({chip}); for now e fit use Ragon as client for one node.",
-  "fc.next_node": "Install di node wit install.sh --role node (abi install.ps1 for Windows).",
+  "fc.next_node": "Install di node wit install.sh --role node (di Windows node, install.ps1 -Role node, go come for 0.9.10.1).",
   "fc.next_client": "Install di client wit install.sh (abi install.ps1 for Windows) make you connect am to node wey dey your network.",
   "fc.next_free_disk": "Komot like {disk_short_gb} GB extra space for disk before you install di node."
 }

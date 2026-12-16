@@ -15,7 +15,7 @@
   "compare.ragon.cost": "فی ٹوکن کوئی چارج نہیں؛ لاگت مشین اور اس کی بجلی ہے۔",
   "compare.ragon.offline": "جی ہاں، یہ مکمل طور پر آپ کی مشین پر چلتا ہے۔",
   "compare.ragon.open": "جی ہاں، GNU Affero General Public License v3 یا بعد کا۔",
-  "compare.ragon.platforms": "DGX Spark، نیز (0.9.10 میں نیا) Apple silicon Mac اور AMD Ryzen AI Max پر Windows 11 یا Linux؛ Linux، Mac اور Windows 11 پر کلائنٹس۔",
+  "compare.ragon.platforms": "DGX Spark، نیز (0.9.10 میں نیا) AMD Ryzen AI Max پر Linux، اور (0.9.10.1) Apple silicon Mac اور AMD Ryzen AI Max پر Windows 11؛ Linux، Mac اور Windows 11 پر کلائنٹس۔",
   "compare.claude.where": "ایپ مقامی طور پر چلتی ہے اور نیٹ ورک کے ذریعے ماڈل کو ڈیٹا بھیجتی ہے۔",
   "compare.claude.leaves": "تمام پرامپٹس اور ماڈل کے آؤٹ پٹ، TLS کے ذریعے؛ استعمال کے میٹرکس اور خرابی کی رپورٹیں ماخذ میں بیان کی گئی ہیں۔",
   "compare.claude.account": "Pro، Max، Ultra، Team، Enterprise یا Console اکاؤنٹ۔",

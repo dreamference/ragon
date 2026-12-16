@@ -196,9 +196,6 @@ jobs:
       # secrets are in the release environment; unsigned as before while they are not
       # (docs/dev/macos-signing.md).
       sign: true
-    # The Mac engine's read token, a repository secret: workflow_call passes none unless named.
-    secrets:
-      RAGON_ENGINE_READ_TOKEN: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
 
   release:
     needs: [validate, build]
@@ -227,6 +224,8 @@ jobs:
             ragon-rs/release-key-transition.pub.sig
             scripts/release_notes.py
             specs/DREAMFERENCE_RELEASE_${{ inputs.version }}.md
+            .github/release-engine-macos.json
+            scripts/mac_engine_stage.py
           sparse-checkout-cone-mode: false
           path: source
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -251,6 +250,30 @@ jobs:
             exit 0
           fi
           find artifacts -type f -name '*.ps1' -print -delete
+      # The Mac engine built on our own Mac (scripts/mac_engine_stage.py): for the version
+      # .github/release-engine-macos.json pins, mac-engine.yml built nothing, and the tarball comes from
+      # the draft release the pin names (only a token that can write sees a draft, so here and not in
+      # the read-only build), refused on any SHA-256 mismatch of the tarball or its ragon-serve. Only the
+      # tarball, as the build uploads it; SHA256SUMS then lists it like every build's files.
+      - name: The staged Mac engine
+        id: mac_stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          decision="$(python3 source/scripts/mac_engine_stage.py --pin source/.github/release-engine-macos.json decide --version "$VERSION")"
+          echo "$decision" >> "$GITHUB_OUTPUT"
+          if [[ "$decision" != "staged=true" ]]; then
+            echo "The Mac engine of $VERSION is built by mac-engine.yml."
+            exit 0
+          fi
+          if find artifacts -type f -name 'ragon-engine-macos-arm64-*' | grep -q .; then
+            echo "::error::mac-engine.yml built a Mac engine although $VERSION ships the staged one"
+            exit 1
+          fi
+          python3 source/scripts/mac_engine_stage.py --pin source/.github/release-engine-macos.json \
+            fetch --version "$VERSION" --repo "$GITHUB_REPOSITORY" --out artifacts/ragon-engine-macos-arm64
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("commit=" + p["engine_commit"][:8]); print("minos=" + p["minos"])' \
+            source/.github/release-engine-macos.json >> "$GITHUB_OUTPUT"
       # Every build's own checksum file (ragon-<target>.sha256sums and the like, written where the
       # build ran, the self-hosted Windows runner among them) checked against the files downloaded
       # here, before anything is signed.
@@ -363,6 +386,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # true when mac-preview signed, notarised and stapled the dmgs (the Apple secrets were set).
           MAC_SIGNED: ${{ needs.build.outputs.mac_signed }}
+          # true when the Mac engine is the tarball staged from our own Mac (step mac_stage).
+          MAC_ENGINE_STAGED: ${{ steps.mac_stage.outputs.staged }}
+          MAC_ENGINE_COMMIT: ${{ steps.mac_stage.outputs.commit }}
+          MAC_ENGINE_MINOS: ${{ steps.mac_stage.outputs.minos }}
           SKIP_RELEASE_NOTES: ${{ needs.validate.outputs.skip_release_notes }}
         run: |
           # GitHub's generated notes come last (the "Full Changelog" line); --notes-file is prepended.
@@ -400,6 +427,15 @@ jobs:
               echo "### Windows desktop app (preview, unsigned)"
               echo
               echo "\`Ragon-Setup-${VERSION}-arm64.exe\` (Windows on Arm) and \`Ragon-Setup-${VERSION}-x64.exe\` (x86-64) install a preview of the desktop app for Windows 11, with ragon.exe inside, for you alone (no administrator), with a Start menu entry; Windows' Apps list uninstalls it. They are not signed: SmartScreen warns the first time (More info, then Run anyway), and Smart App Control must be off. Check the installer against SHA256SUMS first."
+              echo
+            } >> notes.md
+          fi
+          # The Mac engine's build record, when it is the tarball staged from our own Mac.
+          if [[ "$MAC_ENGINE_STAGED" == "true" ]]; then
+            {
+              echo "### Mac engine build record"
+              echo
+              echo "The macOS engine was built on our own Mac (Apple M5) from ragon-engine ${MAC_ENGINE_COMMIT}, not on a GitHub runner. \`ragon-engine-macos-arm64-${VERSION}.tar.gz\` is the tarball staged from that build and checked against .github/release-engine-macos.json before it was listed in SHA256SUMS; it needs macOS ${MAC_ENGINE_MINOS} or later."
               echo
             } >> notes.md
           fi

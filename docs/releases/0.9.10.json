@@ -1,0 +1,11 @@
+{
+  "version": "0.9.10",
+  "benchmark": "SWE-bench Verified",
+  "night": "rel10-final-night-1211",
+  "tasks": 83,
+  "solved": 60,
+  "previous_version": "0.9.9",
+  "previous_solved": 56,
+  "p_value": 0.503,
+  "wall_hours": 11.7
+}

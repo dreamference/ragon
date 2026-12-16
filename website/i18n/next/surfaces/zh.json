@@ -14,7 +14,7 @@
   "surfaces.phone.alt": "手机聊天：一个问题和来自本机的状态行",
   "surfaces.phone.status": "正在运行代码仓库中的测试",
   "surfaces.remote.title": "另一台电脑",
-  "surfaces.remote.body": "运行 Linux、macOS 与 Windows 11 的其他电脑可在局域网内使用你 DGX Spark 上的模型，或（0.9.10 新增）使用 Apple silicon Mac 或 AMD Ryzen AI Max 节点上的模型。",
+  "surfaces.remote.body": "运行 Linux、macOS 与 Windows 11 的其他电脑可在局域网内使用你 DGX Spark 上的模型，或（0.9.10 新增）使用搭载 AMD Ryzen AI Max 的 Linux 节点上的模型。",
   "surfaces.remote.alt": "一台笔记本通过一条线连接到 DGX Spark",
   "surfaces.remote.client": "笔记本",
   "surfaces.remote.server": "DGX Spark",
