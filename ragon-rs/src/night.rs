@@ -51,7 +51,7 @@ pub enum Request {
     /// `apply <id> --attempt N`: one kept attempt's diff (`logs/<id>-aN.diff`), all or nothing.
     ApplyAttempt(String, u32),
     Drop(String),
-    /// Hands over what is queued for a node and collects what a node holds (a Windows client's
+    /// Hands over what is queued for a node and collects what a node holds (a client's
     /// sender, night_send.rs).
     Send,
     Report,
@@ -317,13 +317,13 @@ fn printable(line: &str) -> String {
 /// Why a task cannot be queued on this machine, if it cannot: the runner is `ragon-admin night
 /// run`, which exists only on a node, so on a client a queued task would wait for a night that
 /// never comes (specs/DREAMFERENCE_RAGON_NODE.md §10). Reading the queue is not refused. A task
-/// for `--on <node>` is let through on a Windows client, whose launcher hands it over itself
+/// for `--on <node>` is let through on a client without ragon-admin, whose launcher hands it over itself
 /// (night_send.rs); elsewhere the sender is `ragon-admin night run` (§13.3) and the answer names it.
 pub fn client_refusal(request: &Request, is_node: bool) -> Option<String> {
-    client_refusal_for(request, is_node, cfg!(windows))
+    client_refusal_for(request, is_node, crate::night_send::is_sender(is_node))
 }
 
-/// [`client_refusal`], with whether this launcher is the sender given (a Windows client).
+/// [`client_refusal`], with whether this launcher is the sender given (a client without ragon-admin).
 pub fn client_refusal_for(request: &Request, is_node: bool, sender: bool) -> Option<String> {
     if is_node {
         return None;
@@ -351,8 +351,9 @@ pub(crate) fn runner_present() -> bool {
         || ragon_node_locator::home_dir().is_some_and(|home| home.join(".local/bin/ragon-admin").exists())
 }
 
-/// [`run`], and on a Windows client the sender's part (night_send.rs): a task queued `--on <node>`
-/// is handed over at once, and `/night list` and `/night show` first ask the nodes about what they hold.
+/// [`run`], and on a client without ragon-admin the sender's part (night_send.rs): a task queued
+/// `--on <node>` is handed over at once, and `/night list` and `/night show` first ask the nodes
+/// about what they hold.
 fn run_as_client(dir: &Path, request: Request, cwd: &Path) -> Vec<String> {
     if !crate::night_send::is_sender(runner_present()) {
         return run(dir, request, cwd);
@@ -1060,13 +1061,13 @@ fn next_window_line_from(codex_home: Option<&Path>, home: Option<&Path>, config:
                 .and_then(|text| window_from_toml(&text))
         })
         .unwrap_or_else(|| DEFAULT_WINDOW.to_string());
-    not_enabled_line(&window, cfg!(windows))
+    not_enabled_line(&window, crate::night_send::is_sender(runner_present()))
 }
 
-/// The line for a machine whose own queue no timer runs. A Windows client has no `ragon-admin` and
-/// no runner of its own: only tasks queued with `--on <node>` run, on that node.
-fn not_enabled_line(window: &str, windows: bool) -> String {
-    if windows {
+/// The line for a machine whose own queue no timer runs. A client without `ragon-admin` (the sender)
+/// has no runner of its own: only tasks queued with `--on <node>` run, on that node.
+fn not_enabled_line(window: &str, sender: bool) -> String {
+    if sender {
         return "This machine does not run Night Shift itself: tasks queued with `--on <node>` run on that node, in its window.".into();
     }
     format!("Night Shift is not enabled; `ragon-admin night enable` runs the queue every night, {window}.")
