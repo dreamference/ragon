@@ -323,11 +323,15 @@ def test_the_refetch_on_an_unknown_kid_is_bounded_to_once_a_minute(jwt, clock, p
     clock.advance(10)
     for _ in range(20):
         assert held(secondary, "no-such-kid")
-    assert primary.reads == 1  # inside the minute: nothing
-    clock.advance(JWKS_UNKNOWN_KID_S)
+    assert primary.reads == 2  # one read for the first unknown key id, none for the other 19
+    clock.advance(JWKS_UNKNOWN_KID_S - 1)
     for _ in range(20):
         held(secondary, "no-such-kid")
     assert primary.reads == 2
+    clock.advance(1)
+    for _ in range(20):
+        held(secondary, "no-such-kid")
+    assert primary.reads == 3
 
 
 def test_the_key_set_is_re_read_every_hour_and_kept_when_the_primary_is_down(jwt, clock, pair):
@@ -366,7 +370,6 @@ def test_the_gate_names_the_unknown_kid_when_it_re_reads(jwt, clock):
     asyncio.run(gate.keys(token(jwt, clock)))
     jwt.keyset.rotate_and_retire_now()
     fresh = token(jwt, clock)
-    gate.jwks = (gate.jwks[0] - 61, gate.jwks[1], gate.jwks[2])
     asked.clear()
     asyncio.run(gate.keys(fresh))
     assert asked[0] == f"/.well-known/jwks.json?kid={header_kid(fresh)}"
@@ -376,3 +379,63 @@ def test_an_old_member_is_one_that_does_not_advertise_the_release():
     assert not AccountsKeySet.can_reread(None) and not AccountsKeySet.can_reread("0.9.10")
     assert not AccountsKeySet.can_reread("garbage")
     assert AccountsKeySet.can_reread("0.9.11-dev.3") and AccountsKeySet.can_reread("0.10.0")
+
+
+def test_the_gate_re_reads_an_unknown_kid_inside_its_cache_and_at_most_once_a_minute(
+    jwt, clock, monkeypatch
+):
+    now = [1000.0]
+    monkeypatch.setattr("dreamference.vllm_server.model_gate_auth.time.monotonic", lambda: now[0])
+    reads = []
+
+    class Gate(ModelGateAuth):
+        async def fetch(self, target, bearer=None):
+            if "jwks" in target:
+                reads.append(target)
+            return 200, ({"issuer": ISSUER} if "openid" in target else jwt.jwks())
+
+    gate = Gate(None, ("127.0.0.1", 1))
+    old = token(jwt, clock)
+    asyncio.run(gate.keys(old))
+    jwt.keyset.rotate_and_retire_now()
+    fresh = token(jwt, clock)
+    now[0] += 1  # a client refreshed and retried a second later: still inside the 60 s cache
+    document, _issuer = asyncio.run(gate.keys(fresh))
+    assert header_kid(fresh) in {key["kid"] for key in document["keys"]}
+    assert reads[-1].endswith(f"?kid={header_kid(fresh)}") and len(reads) == 2
+    for _ in range(20):  # a flood of made-up key ids costs one read a minute
+        asyncio.run(gate.keys(forged_kid_token("nobody")))
+    assert len(reads) == 2
+    now[0] += 60
+    asyncio.run(gate.keys(forged_kid_token("nobody")))
+    assert len(reads) == 3
+
+
+def test_the_first_unknown_kid_after_startup_or_an_hourly_read_is_re_read_at_once(jwt, clock, pair):
+    secondary, primary = pair
+    held(secondary)  # the first read, at the clock's "now"
+    jwt.keyset.rotate_and_retire_now()
+    fresh = token(jwt, clock)
+    document = secondary.handle("GET", f"{JWKS_PATH}?kid={header_kid(fresh)}", {}, b"")[2]
+    assert primary.reads == 2 and header_kid(fresh) in {key["kid"] for key in document["keys"]}
+    for _ in range(5):  # the bound counts unknown-kid reads, not every read
+        held(secondary, "no-such-kid")
+    assert primary.reads == 2
+    clock.advance(JWKS_REFRESH_S)
+    held(secondary)  # the hourly read
+    assert primary.reads == 3
+    jwt.keyset.rotate_and_retire_now()
+    held(secondary, header_kid(token(jwt, clock)))  # right after the hourly read
+    assert primary.reads == 4
+
+
+def test_a_leftover_new_key_file_does_not_block_rotate_and_retire(jwt, tmp_path):
+    (tmp_path / "state" / "signing-key-new.pem").write_bytes(b"left by an interrupted attempt")
+    before = jwt.kid
+    assert jwt.keyset.rotate_and_retire_now()["current"]["kid"] != before
+    assert not (tmp_path / "state" / "signing-key-new.pem").exists()
+
+
+def forged_kid_token(kid):
+    head = AccountsJwt.b64url(json.dumps({"alg": "RS256", "kid": kid}).encode())
+    return f"{head}.e30.AAAA"

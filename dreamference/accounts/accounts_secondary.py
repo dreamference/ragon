@@ -89,6 +89,8 @@ class AccountsSecondary:
         self.clock = clock
         self.jwks_document: dict[str, Any] | None = None
         self.jwks_fetched: float | None = None
+        # The last re-read an unknown key id caused: the minute's bound counts these alone.
+        self.jwks_unknown_at = float("-inf")
         self.cache: dict[str, tuple[float, Answer]] = {}
 
     @classmethod
@@ -292,18 +294,21 @@ class AccountsSecondary:
         now = self.clock()
         if self.jwks_document is None:
             return self.read_keys(now, keep=False)
-        if now - (self.jwks_fetched or 0.0) >= JWKS_REFRESH_S or self.unknown_kid(kid, now):
+        unknown = self.unknown_kid(kid, now)
+        if unknown:
+            self.jwks_unknown_at = now
+        if unknown or now - (self.jwks_fetched or 0.0) >= JWKS_REFRESH_S:
             self.read_keys(now, keep=True)
         return 200, {}, self.jwks_document
 
     def unknown_kid(self, kid: str | None, now: float) -> bool:
-        """True when `kid` is not in the held set and the last read is a minute old."""
+        """True when `kid` is not in the held set and no unknown-kid re-read ran this minute."""
         if not kid or self.jwks_document is None:
             return False
         held = {
             key.get("kid") for key in self.jwks_document.get("keys", []) if isinstance(key, dict)
         }
-        return kid not in held and now - (self.jwks_fetched or 0.0) >= JWKS_UNKNOWN_KID_S
+        return kid not in held and now - self.jwks_unknown_at >= JWKS_UNKNOWN_KID_S
 
     def read_keys(self, now: float, keep: bool) -> Answer:
         """One read of the primary's JWKS into the held set; `keep` leaves it alone on a failure."""

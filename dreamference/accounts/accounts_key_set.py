@@ -418,6 +418,8 @@ class AccountsKeySet:
             self.ensure_envelope(self.current_path)
             now = self.clock()
             old = self.current_kid
+            with contextlib.suppress(FileNotFoundError):
+                (self.dir / "signing-key-new.pem").unlink()  # an interrupted attempt's leftover
             fresh = self.write_key(self.dir / "signing-key-new.pem")
             for name in (NEXT_FILE, RETIRING_FILE):
                 with contextlib.suppress(FileNotFoundError):

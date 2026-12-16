@@ -102,6 +102,8 @@ class ModelGateAuth:
         self.accounts = accounts
         self.cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self.jwks: tuple[float, dict[str, Any], str] | None = None
+        # When a key id the kept set lacked last made a re-read (monotonic seconds).
+        self.unknown_kid_at = float("-inf")
         self.unauthenticated: dict[tuple[str, str, str], int] = {}
 
     # -- the rules -----------------------------------------------------------------------------
@@ -312,13 +314,24 @@ class ModelGateAuth:
         a secondary's accounts service re-reads the primary's key set on a key id it does not hold.
         """
         now = time.monotonic()
-        if self.jwks is not None and now - self.jwks[0] < CACHE_TTL_S:
-            return self.jwks[1], self.jwks[2]
         kid = self.token_kid(token) if token else None
-        target = "/.well-known/jwks.json"
-        if kid and not (
-            self.jwks and any(k.get("kid") == kid for k in self.jwks[1].get("keys", []))
+        # Only a held set can lack a key id: the first read is an ordinary one.
+        unknown = bool(kid) and self.jwks is not None
+        if unknown and self.jwks is not None:
+            unknown = not any(k.get("kid") == kid for k in self.jwks[1].get("keys", []))
+        fresh = self.jwks is not None and now - self.jwks[0] < CACHE_TTL_S
+        if (
+            self.jwks is not None
+            and fresh
+            and not (unknown and now - self.unknown_kid_at >= CACHE_TTL_S)
         ):
+            # A key id the kept set lacks is re-read inside the cache too (a client that replaced
+            # its access token after a rotate-and-retire must not wait out the 60 s), bounded to
+            # one such read a minute so made-up key ids cost nothing.
+            return self.jwks[1], self.jwks[2]
+        target = "/.well-known/jwks.json"
+        if unknown and kid:
+            self.unknown_kid_at = now
             target += "?kid=" + urllib.parse.quote(kid, safe="")
         status, jwks = await self.fetch(target)
         _, config = await self.fetch("/.well-known/openid-configuration")
