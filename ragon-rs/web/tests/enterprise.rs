@@ -58,6 +58,13 @@ async fn accounts(seen: Seen) -> String {
                     Some("test") => (200, json!({ "ok": true, "purpose": "test", "message": "The test passed.", "identity": { "issuer": "https://idp.test", "subject": "ab\u{2026}yz" } })),
                     _ => (200, json!({ "ok": false, "purpose": "signin", "message": "<b>No</b> such sign-in." })),
                 }
+            } else if first.contains("/internal/enterprise/home/start") {
+                (200, json!({ "user_code": "ABCD-EFGH", "verification_uri": "https://primary.test/device", "expires_in": 300 }))
+            } else if first.contains("/internal/enterprise/home/take") {
+                match body["handle"].as_str() {
+                    Some(h) if h.len() >= 24 && body["origin"] == "127.0.0.1:3100" => (200, json!({ "access_token": "home-at", "refresh_token": "home-rt" })),
+                    _ => (400, json!({ "error": "authorization_pending" })),
+                }
             } else if first.contains("/internal/enterprise/mode") {
                 (200, json!({ "enabled": true, "label": "must not pass through" }))
             } else if first.contains("/internal/enterprise/first") {
@@ -218,6 +225,47 @@ async fn the_login_page_learns_only_whether_to_show_the_button() {
     let answer = send(&server, get("/auth/enterprise/mode", "")).await;
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(answer.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
-    assert_eq!(text(answer).await, json!({ "enabled": true }).to_string());
+    assert_eq!(text(answer).await, json!({ "enabled": true, "home": false }).to_string());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_home_gets_a_code_and_a_cookie_and_takes_its_session_once() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    let started = send(&server, post("/auth/enterprise/home/start", origin, "", json!({}))).await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let cookie = cookie_of(&started);
+    assert!(cookie.contains("ragon_home=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict") && cookie.contains("Max-Age=300"), "{cookie}");
+    let handle = cookie.split(';').next().unwrap().to_string();
+    let body = text(started).await;
+    assert!(body.contains("ABCD-EFGH") && !body.contains(handle.trim_start_matches("ragon_home=")), "{body}");
+    // The accounts service got the handle and this origin, never a cookie of the browser's.
+    let sent = seen.lock().unwrap().iter().find(|(line, _, _)| line.contains("home/start")).cloned().unwrap();
+    assert_eq!(sent.2["origin"], "127.0.0.1:3100");
+    let foreign = send(&server, post("/auth/enterprise/home/start", "https://evil.test", "", json!({}))).await;
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    let none = send(&server, post("/auth/enterprise/home/session", origin, "", json!({}))).await;
+    assert_eq!(none.status(), StatusCode::BAD_REQUEST);
+    let got = send(&server, post("/auth/enterprise/home/session", origin, &handle, json!({}))).await;
+    assert_eq!(got.status(), StatusCode::OK);
+    assert!(cookie_of(&got).contains("Max-Age=0"));
+    assert!(text(got).await.contains("home-at"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_home_drops_the_tokens_of_an_account_it_does_not_serve() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), "{\"user_id\":\"someone-else\",\"username\":\"x\"}\n").unwrap();
+    let origin = "http://127.0.0.1:3100";
+    let handle = format!("ragon_home={}", "a".repeat(32));
+    let got = send(&server, post("/auth/enterprise/home/session", origin, &handle, json!({}))).await;
+    assert_eq!(got.status(), StatusCode::FORBIDDEN);
+    let body = text(got).await;
+    assert!(body.contains("wrong-account") && !body.contains("home-at"), "{body}");
     let _ = std::fs::remove_dir_all(dir);
 }

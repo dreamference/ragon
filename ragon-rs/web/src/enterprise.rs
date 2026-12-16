@@ -42,6 +42,8 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/auth/enterprise/session",
     "/auth/enterprise/first",
     "/auth/enterprise/mode",
+    "/auth/enterprise/home/start",
+    "/auth/enterprise/home/session",
     "/auth/enterprise/test",
     "/auth/enterprise/test.js",
 ];
@@ -73,6 +75,8 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/auth/enterprise/session", post(session))
         .route("/auth/enterprise/first", post(first))
         .route("/auth/enterprise/mode", get(mode))
+        .route("/auth/enterprise/home/start", post(home_start))
+        .route("/auth/enterprise/home/session", post(home_session))
         .route("/auth/enterprise/test", get(test_page))
         .route("/auth/enterprise/test.js", get(test_js))
 }
@@ -249,12 +253,84 @@ async fn first(
 }
 
 /// Whether the login page shows the company button: the mode is Optional or Required and the
-/// provider is set up. It says nothing else, and answers without a credential.
-async fn mode(State(server): State<Arc<Server>>, extensions: Extensions) -> Response {
-    let Ok((_, answer)) = server.login.enterprise("mode", &json!({}), &peer(&extensions), None).await else {
-        return json_answer(StatusCode::OK, &json!({ "enabled": false }));
+/// provider is set up. It says nothing else, and answers without a credential. `home` is true for
+/// a page served at another origin than the provider's redirect: it signs in by a home
+/// transaction (`home_start`, `home_session`).
+async fn mode(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
+    let host = headers.get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let Ok((_, answer)) = server.login.enterprise("mode", &json!({ "host": host }), &peer(&extensions), None).await else {
+        return json_answer(StatusCode::OK, &json!({ "enabled": false, "home": false }));
     };
-    let mut response = json_answer(StatusCode::OK, &json!({ "enabled": answer["enabled"].as_bool().unwrap_or(false) }));
+    let mut response = json_answer(
+        StatusCode::OK,
+        &json!({ "enabled": answer["enabled"].as_bool().unwrap_or(false), "home": answer["home"].as_bool().unwrap_or(false) }),
+    );
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// The cookie that names a home's own handle: only this browser holds it, and only the hash of it
+/// reaches the accounts service.
+const HOME_COOKIE: &str = "ragon_home";
+const HOME_SECONDS: u64 = 300;
+
+fn home_cookie(response: &mut Response, value: &str, max_age: u64) {
+    let cookie = format!("{HOME_COOKIE}={value}; Secure; HttpOnly; SameSite=Strict; Path=/auth/enterprise/home; Max-Age={max_age}");
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+}
+
+fn home_origin(headers: &HeaderMap) -> String {
+    headers.get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default().to_ascii_lowercase()
+}
+
+/// A home at another origin starts its sign-in: a code to enter in the primary's browser. The
+/// handle is made here and kept in a cookie; the accounts service holds only its hash and this
+/// origin.
+async fn home_start(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
+    let handle = crate::auth::random_hex(24);
+    let wanted = json!({ "handle": handle, "origin": home_origin(&headers) });
+    let Ok((status, answer)) = server.login.enterprise("home/start", &wanted, &peer(&extensions), None).await else {
+        return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
+    };
+    let ok = status == 200;
+    let mut response = json_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), &answer);
+    if ok {
+        home_cookie(&mut response, &handle, HOME_SECONDS);
+    }
+    response
+}
+
+/// The home's one fetch: while the person has not decided, the accounts service's word
+/// (`authorization_pending`); once approved, the token set, but only for the account this home
+/// serves. Any other account's tokens are dropped unread and the code is spent.
+async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
+    let cookies = headers.get(header::COOKIE).and_then(|value| value.to_str().ok());
+    let handle = crate::auth::cookie(cookies, HOME_COOKIE).unwrap_or_default().to_string();
+    if handle.is_empty() {
+        return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "expired_token", "error_description": "Start again." }));
+    }
+    let wanted = json!({ "handle": handle, "origin": home_origin(&headers) });
+    let Ok((status, answer)) = server.login.enterprise("home/take", &wanted, &peer(&extensions), None).await else {
+        return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
+    };
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    if let Some(token) = answer["access_token"].as_str()
+        && status == StatusCode::OK
+    {
+        let mismatch = server.served_account().is_some() && server.verify_served(token).await.is_none();
+        let mut response = if mismatch {
+            json_answer(StatusCode::FORBIDDEN, &json!({ "error": "wrong-account", "error_description": "That company account is not the one this home serves." }))
+        } else {
+            json_answer(StatusCode::OK, &answer)
+        };
+        home_cookie(&mut response, "", 0);
+        return response;
+    }
+    let mut response = json_answer(status, &answer);
+    if answer["error"].as_str() != Some("authorization_pending") {
+        home_cookie(&mut response, "", 0);
+    }
     response
 }
