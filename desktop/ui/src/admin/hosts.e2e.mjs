@@ -2231,7 +2231,7 @@ for (const host of ["web", "electron"]) {
         await page.getByRole("heading", { name: heading, exact: true }).waitFor();
       }
       await page.getByText("128.0 MiB").waitFor();
-      // F20: settings fold under each service row's "Settings and restart".
+      // F20: settings fold under each service row's "More actions and settings".
       // Open every row so the folded controls (Start, Restart, settings) are in the accessibility tree.
       for (const fold of await page.locator("details.admin-sidecar-more").all()) {
         if (!(await fold.evaluate(element => element.open))) await fold.locator(":scope > summary").click();
@@ -2249,7 +2249,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText("This node is air-gapped.").first().waitFor();
 
       // Local non-Net sidecar (`voice.start`) still starts a job while air-gapped.
-      // F20: a running service shows Stop up front; Start and Restart sit in its folded "Settings and restart".
+      // F20: a running service shows Stop up front; Start and Restart sit in its folded "More actions and settings".
       const voiceMore = page.locator("details.admin-sidecar-more", { has: page.locator(":scope > summary", { hasText: "Voice" }) }).first();
       if (!(await voiceMore.evaluate(element => element.open))) await voiceMore.locator(":scope > summary").click();
       await button("Start voice sidecar").click();

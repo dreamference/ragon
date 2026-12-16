@@ -197,12 +197,30 @@ describe("F20 Sidecars service rows", () => {
     expect(front).toContain("<dt>Memory</dt>");
     expect(front.match(/<button/g)?.length).toBe(1);
     expect(front).toContain('data-admin-control="sidecar-google-stop"');
-    expect(folded).toContain("<summary>Settings and restart: ");
+    expect(folded).toContain("<summary>More actions and settings: ");
     expect(folded).toContain('data-admin-control="sidecar-google-restart"');
     expect(folded).toContain("<dt>Settings</dt>");
     const off = row(false).split('<details class="admin-sidecar-more">')[0];
     expect(off).toContain('data-admin-control="sidecar-google-start"');
     expect(off.match(/<button/g)?.length).toBe(1);
+  });
+
+  it("puts the air-gap note once, next to the up-front button air-gap disables", () => {
+    const transport = mockPrimary();
+    const node = transport.nodes[0];
+    const actionsById = new Map(transport.catalogue(node.id).map(action => [action.id, action]));
+    const row = (running: boolean, airgapped: boolean) => render(renderSidecarCard({
+      id: "google", node, airgapped, noSiglip: false, setNoSiglip: () => {}, busyKey: null, greyedActions: {},
+      actionsById, message: "", triggerAction: () => {},
+      card: { id: "google", running, enabled: true, state: running ? "running" : "stopped", memoryBytes: 0, settings: {} } as never,
+    })).split('<details class="admin-sidecar-more">');
+    for (const running of [true, false]) {
+      const [front, fold] = row(running, true);
+      expect(front).toContain(`data-admin-control="sidecar-google-${running ? "stop" : "start"}" disabled=""`);
+      expect(front).toContain("This node is air-gapped.");
+      expect(fold).not.toContain("This node is air-gapped.");
+    }
+    expect(row(true, false).join("")).not.toContain("This node is air-gapped.");
   });
 
   it("keeps the air-gap policy as its own section above the services", async () => {
