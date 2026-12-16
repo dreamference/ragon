@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import english from "../../i18n/en.json";
 import { formatMessage } from "../i18n/format";
 import {
-  adminLanguageNames, adminLocales, dateTag, formatDateTime, isolated, loadAdminLocale, msg, resolveAdminLocale, setAdminLocale, storeAdminLanguage, translate,
+  adminLanguageNames, adminLocales, dateTag, formatDateTime, isolated, loadAdminLocale, msg, resolveAdminLocale, setAdminLocale, storeAdminLanguage, storedAdminLanguage, translate,
   type AdminLocale,
 } from "../i18n";
 import { AdminLayout, AdminPage } from "./AdminShell";
@@ -164,4 +164,48 @@ describe("Admin in the reader's language", () => {
     expect(dateTag("ja", () => "M12")).toBe("ja");
     expect(dateTag("ar", () => "M12")).toBe("ar-u-nu-latn");
   });
+
+  it("keeps Admin and the public pages on one choice when only the cookie or only local storage survives", () => {
+    const store = new Map<string, string>();
+    let jar = "";
+    const local = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key) };
+    const page = { get cookie() { return jar; }, set cookie(line: string) {
+      const [pair] = line.split(";");
+      jar = [...jar.split(/;\s*/).filter(item => item && !item.startsWith("ragon_language=")), ...(line.includes("Max-Age=0") ? [] : [pair])].join("; ");
+    } };
+    Object.defineProperty(globalThis, "localStorage", { value: local, configurable: true });
+    Object.defineProperty(globalThis, "document", { value: page, configurable: true });
+    try {
+      // The cookie alone (local storage cleared): Admin follows it, as the server does, and both stores hold it again.
+      jar = "other=1; ragon_language=ar";
+      expect(resolveAdminLocale({ languages: ["en-US"] })).toBe("ar");
+      storeAdminLanguage(storedAdminLanguage());
+      expect(store.get("ragon.language")).toBe("ar");
+      // Local storage alone (the cookie expired): the cookie is written back for the server.
+      jar = "other=1";
+      store.set("ragon.language", "ja");
+      storeAdminLanguage(storedAdminLanguage());
+      expect(jar).toContain("ragon_language=ja");
+      // Back to the browser's languages clears both.
+      storeAdminLanguage(null);
+      expect(jar).not.toContain("ragon_language");
+      expect(resolveAdminLocale({ languages: ["de"] })).toBe("de");
+    } finally {
+      Reflect.deleteProperty(globalThis, "localStorage");
+      Reflect.deleteProperty(globalThis, "document");
+    }
+  });
+
+  it("prints the fleet counts in every Arabic plural form on the Dashboard", () => {
+    setAdminLocale("ar");
+    const counts = [0, 1, 2, 5, 23, 100];
+    expect(new Set(counts.map(count => dashboardText.noProblems(count))).size).toBe(counts.length);
+    expect(dashboardText.showingNodes(2, 3)).not.toBe(dashboardText.showingNodes(2, 5));
+    for (const count of [0, 5, 23, 100]) {
+      expect(dashboardText.noProblems(count)).toContain(String(count));
+      expect(dashboardText.showingNodes(2, count)).toContain(String(count));
+    }
+  });
 });
+
