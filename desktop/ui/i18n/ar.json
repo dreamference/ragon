@@ -1109,6 +1109,8 @@
   "admin.shell.en.languageAutomatic": "تلقائي: لغة المتصفح ({name})",
   "admin.shell.en.languageHelp": "تستخدِم صفحات الإدارة والأرقام والتواريخ هذه اللغة على هذا الجهاز. يتبع الوضع التلقائي لغات المتصفح، وإلا تُستخدم الإنجليزية.",
   "admin.dashboard.dashboardText.fleetCards": "بطاقات أسطول العقد",
+  "admin.shell.en.connecting": "جارٍ الاتصال بالإدارة…",
+  "admin.shell.en.connectFailed": "تعذّر على الإدارة الاتصال بالعقدة الأساسية.",
   "admin.ask.title": "اسأل Ragon",
   "admin.ask.shortcut": "الاختصار: {keys}",
   "admin.ask.close": "إغلاق اسأل Ragon",

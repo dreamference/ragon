@@ -1109,6 +1109,8 @@
   "admin.shell.en.languageAutomatic": "Автоматически: язык браузера ({name})",
   "admin.shell.en.languageHelp": "Страницы администратора, числа и даты на этом устройстве отображаются на этом языке. При автонастройке используется язык(и) браузера, иначе — английский.",
   "admin.dashboard.dashboardText.fleetCards": "Карточки узлов",
+  "admin.shell.en.connecting": "Подключение к Админ-панели…",
+  "admin.shell.en.connectFailed": "Админ-панели не удалось подключиться к основному узлу.",
   "admin.ask.title": "Спросить Ragon",
   "admin.ask.shortcut": "Сочетание клавиш: {keys}",
   "admin.ask.close": "Закрыть «Спросить Ragon»",
