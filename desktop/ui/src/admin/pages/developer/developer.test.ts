@@ -114,6 +114,8 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
     const devPage = render(
       h(DeveloperPage, { node: transport.nodes[0], session: admin, transport, openJob: noop, openArea: noop }),
     );
+    // The sections sit one level below the page heading.
+    expect([...devPage.matchAll(/<h3([^>]*)>/g)].every(match => match[1] === ' aria-level="2"')).toBe(true);
     expect(devPage).toContain("Egress audit");
     expect(devPage).toContain("Builds from source");
     expect(devPage).toContain("Codex tests");

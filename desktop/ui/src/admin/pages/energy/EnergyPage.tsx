@@ -196,7 +196,7 @@ export function EnergyStatusNotice({ unavailableReason, error }: { unavailableRe
 /** Background quiet hours as a labelled settings section: the current interval in UTC, then the editor. */
 export function QuietHoursSection({ saved, children }: { saved: QuietHours | null | undefined; children: ReactNode }) {
   return <section className="admin-quiet-hours" aria-label={t.quietTitle}>
-    <h3>{t.quietTitle}</h3>
+    <h3 aria-level={2}>{t.quietTitle}</h3>
     <p role="status">{saved ? t.quietNow(saved.from, saved.to) : saved === null ? t.off : ""}</p>
     <p className="admin-help">{t.quietNote}</p>
     {children}
@@ -210,7 +210,7 @@ export function EnergyLayout({ view, error, quiet, controls }: { view: EnergyRea
     {view && <EnergySummary view={view} />}
     {quiet}
     <section className="admin-energy-history" aria-label={t.history}>
-      <h3>{t.history}</h3>
+      <h3 aria-level={2}>{t.history}</h3>
       {controls}
       {view && <EnergyHistory view={view} />}
     </section>

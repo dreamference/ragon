@@ -312,7 +312,7 @@ export function TypedActionCard({ action, node, session, transport, picksOf, ope
   const unavailable = action.catalogueForm?.unavailable;
   return (
     <section className="admin-action" aria-label={action.label}>
-      {!action.catalogueForm && <h4>{action.label}</h4>}
+      {!action.catalogueForm && <h4 aria-level={3}>{action.label}</h4>}
       {NETWORK_DEVELOPER_ACTIONS.has(action.id) && (
         <p className="admin-help">{text.networkNote}</p>
       )}
@@ -460,7 +460,7 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
 
       {egressActions.length > 0 && (
         <section className="admin-developer-group" aria-label={text.sectionEgress}>
-          <h3>{text.sectionEgress}</h3>
+          <h3 aria-level={2}>{text.sectionEgress}</h3>
           {egressActions.map(action => (
             <TypedActionCard
               key={`${node.id}-${action.id}`}
@@ -472,7 +472,7 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
 
       {buildActions.length > 0 && (
         <section className="admin-developer-group" aria-label={text.sectionBuilds}>
-          <h3>{text.sectionBuilds}</h3>
+          <h3 aria-level={2}>{text.sectionBuilds}</h3>
           {buildActions.map(action => (
             <TypedActionCard
               key={`${node.id}-${action.id}`}
@@ -484,7 +484,7 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
 
       {codexTestActions.length > 0 && (
         <section className="admin-developer-group" aria-label={text.sectionCodexTests}>
-          <h3>{text.sectionCodexTests}</h3>
+          <h3 aria-level={2}>{text.sectionCodexTests}</h3>
           {codexTestActions.map(action => (
             <TypedActionCard
               key={`${node.id}-${action.id}`}
@@ -496,9 +496,9 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
 
       {sweActions.length > 0 && (
         <section className="admin-developer-group" aria-label={text.sectionSweBench}>
-          <h3>{text.sectionSweBench}</h3>
+          <h3 aria-level={2}>{text.sectionSweBench}</h3>
           <section className="admin-swe-status" aria-label={text.sweBenchStatusHeading}>
-            <h4>{text.sweBenchStatusHeading}</h4>
+            <h4 aria-level={3}>{text.sweBenchStatusHeading}</h4>
             {sweStatus?.greyedReason ? (
               <p role="status">{sweStatus.greyedReason}</p>
             ) : sweStatus ? (
