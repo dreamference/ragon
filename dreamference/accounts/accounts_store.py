@@ -27,6 +27,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
+from dreamference.accounts.accounts_password_policy import AccountsPasswordPolicy
 
 # What `password_state` answers.
 PASSWORD_OK: Final[str] = "ok"
@@ -179,6 +180,7 @@ class AccountsStore:
         self.path = path or self.default_path()
         self.primary_name = primary_name or socket.gethostname()
         self.audit_sink = audit_sink or self._journal
+        self.policy = AccountsPasswordPolicy(self)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, STORE_MODE)
         os.close(fd)
@@ -285,6 +287,8 @@ class AccountsStore:
         """
         self.check_username(name)
         self.check_password(password)
+        if not service:
+            self.policy.require(password, name)
         if self.db.execute(
             "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL", (name.lower(),)
         ).fetchone():
@@ -306,18 +310,32 @@ class AccountsStore:
             ),
         )
         self.db.commit()
+        self.policy.after_new_password(user_id)
         self.audit("create", name, "admin", "ok")
         return self._public(self._row(name))
 
+    def has_empty_password(self, row: sqlite3.Row) -> bool:
+        """Whether the account's password is the empty one."""
+        try:
+            self._hasher.verify(row["password_hash"], "")
+        except (VerificationError, InvalidHashError):
+            return False
+        return True
+
     def verify_password(
-        self, name: str, password: str, client: str = "cli"
+        self, name: str, password: str, client: str = "cli", *, keep_empty: bool = False
     ) -> dict[str, Any] | None:
         """Checks a password sign-in; a service account is refused here.
+
+        While company sign-in is on, an empty password does not sign in (`keep_empty` is for a
+        password change by a person already signed in) and a below-policy one is flagged; a
+        local admin's must be changed first (specs/DREAMFERENCE_ENTERPRISE_AUTH.md §6.3).
 
         Args:
             name: The username (any case).
             password: The password, possibly empty.
             client: The client kind, for the audit line.
+            keep_empty: Accept the empty password although the policy is on.
 
         Returns:
             dict[str, Any] | None: The user, or None when the sign-in fails.
@@ -333,6 +351,12 @@ class AccountsStore:
         except (VerificationError, InvalidHashError):
             self.audit("signin", name, client, "invalid_grant")
             return None
+        if self.policy.active():
+            if not password and not keep_empty:
+                self.audit("signin", name, client, "invalid_grant")
+                return None
+            if self.policy.signed_in(row, password):
+                row = self._row(name)
         self.audit("signin", name, client, "ok")
         return self._public(row)
 
@@ -378,11 +402,13 @@ class AccountsStore:
         row = self._row(name)
         if row["password_hash"] == NO_PASSWORD_HASH:
             raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
+        self.policy.require(password, row["username"])
         self.db.execute(
             "UPDATE users SET password_hash = ?, must_change = 0 WHERE user_id = ?",
             (self._hasher.hash(password), row["user_id"]),
         )
         self.db.commit()
+        self.policy.after_new_password(row["user_id"])
         self.audit("password", row["username"], "user", "ok")
 
     def reset_password(self, name: str, first: bool = False) -> str:
@@ -409,6 +435,7 @@ class AccountsStore:
             (time.time(), row["user_id"]),
         )
         self.db.commit()
+        self.policy.after_new_password(row["user_id"])
         self.audit("reset", row["username"], "admin", "ok")
         return one_time
 

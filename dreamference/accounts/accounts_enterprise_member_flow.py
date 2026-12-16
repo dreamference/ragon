@@ -95,7 +95,7 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         """The session's user, once their non-empty password proved the local side.
 
         Raises:
-            EnterpriseError: `unauthorized`, `no-password`, `locked` or `wrong-password`.
+            EnterpriseError: `unauthorized`, `no-password`, `locked`, `wrong-password` or `below-policy`.
         """
         user, session_id = self.caller(headers) or ({}, None)
         if session_id is None or user["service"]:
@@ -111,6 +111,8 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
             raise EnterpriseError("locked", "Too many wrong passwords. Try again in ten minutes.")
         if result != OK:
             raise EnterpriseError("wrong-password", "The password is wrong.")
+        if reason := self.state.accounts.policy.problem(password, user["username"]):
+            raise EnterpriseError("below-policy", f"Change your password first: {reason}")
         return user, session_id
 
     def start_link(self, headers: dict[str, str], password: str) -> dict[str, Any]:
@@ -135,7 +137,7 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         except EnterpriseError as error:
             self.event("oidc-link", "-", error.code)
             statuses = {"unauthorized": 401, "locked": 429, "rate-limited": 429,
-                        "no-password": 403, "wrong-password": 403}  # fmt: skip
+                        "no-password": 403, "wrong-password": 403, "below-policy": 403}  # fmt: skip
             return statuses.get(error.code, 400), {
                 "error": error.code,
                 "error_description": str(error),

@@ -978,7 +978,10 @@ class AccountsOauth:
         current, new = values
         if not self.step_up.has_credential(user["username"]):
             return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
-        if self.store.verify_password(user["username"], current, client="ragon") is None:
+        if (
+            self.store.verify_password(user["username"], current, client="ragon", keep_empty=True)
+            is None
+        ):
             return self.api_error(403, "invalid_password", "The current password is wrong.")
         try:
             self.store.set_password(user["username"], new)
