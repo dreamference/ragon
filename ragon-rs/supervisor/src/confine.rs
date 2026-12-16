@@ -65,19 +65,20 @@ fn by_namespace(net_dev: &str) -> Result<Confined, String> {
 
 /// The read-back, as one JSON object: the firewall service's state, each profile's switch, every
 /// sidecar block rule of the active policy with its filters, and how many enabled allow rules
-/// override block rules. Read-only; a rule the account cannot read is missing, so it fails closed.
+/// override block rules (one query over every rule's security filter, then the few that override).
+/// Read-only; a read the account is refused fails the script, so it fails closed with the reason.
 #[cfg_attr(not(windows), allow(dead_code))]
 const READ_BACK: &str = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
     $fw = [string](Get-Service -Name MpsSvc).Status; \
     $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object { [pscustomobject]@{ Name = [string]$_.Name; Enabled = [string]$_.Enabled } }); \
-    $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'Ragon-Node-*-SC-*-block-*' } | ForEach-Object { \
+    $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore | Where-Object { $_.Name -like 'Ragon-Node-*-SC-*-block-*' } | ForEach-Object { \
       $a = $_ | Get-NetFirewallApplicationFilter; $q = $_ | Get-NetFirewallPortFilter; $d = $_ | Get-NetFirewallAddressFilter; \
       $t = $_ | Get-NetFirewallInterfaceTypeFilter; $i = $_ | Get-NetFirewallInterfaceFilter; $s = $_ | Get-NetFirewallServiceFilter; \
       [pscustomobject]@{ Name = [string]$_.Name; Enabled = [string]$_.Enabled; Direction = [string]$_.Direction; Action = [string]$_.Action; Profile = [string]$_.Profile; \
         Program = [string]$a.Program; Package = [string]$a.Package; Protocol = [string]$q.Protocol; LocalPort = [string]($q.LocalPort -join ','); RemotePort = [string]($q.RemotePort -join ','); \
         LocalAddress = [string]($d.LocalAddress -join ','); RemoteAddress = [string]($d.RemoteAddress -join ','); InterfaceType = [string]$t.InterfaceType; \
         Interface = [string]($i.InterfaceAlias -join ','); Service = [string]$s.Service } }); \
-    $overrides = @(Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Action Allow -ErrorAction SilentlyContinue | Get-NetFirewallSecurityFilter | Where-Object { $_.OverrideBlockRules }).Count; \
+    $overrides = @(Get-NetFirewallSecurityFilter -PolicyStore ActiveStore -All | Where-Object { $_.OverrideBlockRules } | Get-NetFirewallRule | Where-Object { [string]$_.Enabled -eq 'True' -and [string]$_.Action -eq 'Allow' }).Count; \
     ConvertTo-Json -Compress -Depth 4 -InputObject ([pscustomobject]@{ Firewall = $fw; Profiles = $profiles; Rules = $rules; Overrides = $overrides })";
 
 #[cfg(windows)]
@@ -269,6 +270,18 @@ mod tests {
         // ConvertTo-Json writes a list of one as the object itself.
         let single = format!(r#"{{"Firewall":"Running","Profiles":[{{"Name":"Domain","Enabled":"True"}},{{"Name":"Private","Enabled":"True"}},{{"Name":"Public","Enabled":"True"}}],"Rules":{},"Overrides":0}}"#, both[0]);
         assert!(judge(program, &single).unwrap_err().contains("no outbound block rule"));
+    }
+
+    /// The read-back reads the active store only, never changes anything, and does not hide a
+    /// refused read (an access error fails it instead of reading as "no rule").
+    #[test]
+    fn the_read_back_reads_what_is_in_force_and_changes_nothing() {
+        assert_eq!(READ_BACK.matches("-PolicyStore ActiveStore").count(), 3, "{READ_BACK}");
+        for verb in ["New-", "Set-", "Remove-", "Enable-", "Disable-", "Rename-", "Copy-"] {
+            assert!(!READ_BACK.contains(verb), "{verb} in {READ_BACK}");
+        }
+        assert!(!READ_BACK.contains("SilentlyContinue }") && !READ_BACK.contains("-ErrorAction SilentlyContinue"), "{READ_BACK}");
+        assert!(READ_BACK.starts_with("$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"));
     }
 
     /// The real path on Linux: this process, on the host, is refused (the host has interfaces
