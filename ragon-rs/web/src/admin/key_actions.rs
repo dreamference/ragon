@@ -64,12 +64,16 @@ pub async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, act
         "admin.key.mint" => {
             let name = inputs.get("name").and_then(Value::as_str).unwrap_or_default();
             let expires = inputs.get("expires").and_then(Value::as_str).unwrap_or_default();
+            let scope = match inputs.get("scope").map(|v| serde_json::from_value(v.clone())).transpose() {
+                Ok(scope) => scope,
+                Err(_) => return failed("Unknown Admin key scope."),
+            };
             let actions: Vec<String> = inputs.get("actions").and_then(Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
             let catalogue = &server.policy.admin_actions;
             if live_rules(server, caller, token).await.is_none() {
                 return failed("The accounts service did not list the admin keys.");
             }
-            let life = match parts.keys.check_mint(catalogue, &caller.user_id, name, &actions, expires) {
+            let life = match parts.keys.check_mint(catalogue, &caller.user_id, name, &actions, expires, scope) {
                 Ok(life) => life,
                 Err(error) => return failed(&mint_error(&error)),
             };
@@ -82,8 +86,8 @@ pub async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, act
                 _ => return failed("The accounts service did not make the key."),
             };
             let hash = crate::auth::sha256_hex(&key);
-            match parts.keys.record(catalogue, &caller.user_id, &caller.username, name, &hash, &actions, expires) {
-                Ok(record) => RunAnswer::Done { result: json!({ "ok": true, "name": record.name, "once": { "key": key }, "actions": record.actions, "expires": record.expires }) },
+            match parts.keys.record(catalogue, &caller.user_id, &caller.username, name, &hash, &actions, expires, scope) {
+                Ok(record) => RunAnswer::Done { result: json!({ "ok": true, "name": record.name, "once": { "key": key }, "actions": record.actions, "scope": record.scope, "expires": record.expires }) },
                 Err(error) => {
                     // No rules, no key: the accounts key goes again.
                     revoke(server, token, &hash).await;
@@ -177,6 +181,8 @@ pub(super) async fn inventory_for_admin(
             "accountId": account_id,
             "username": username,
             "actions": actions,
+            "scope": record.display_scope(),
+            "legacy": record.scope.is_none(),
             "created": record.created,
             "expires": record.expires,
             "lastUse": record.last_use,
