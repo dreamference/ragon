@@ -11,7 +11,7 @@
 <h1 id="page-title">Sign in</h1>
 <p id="message" role="status"></p>
 <section id="signin" hidden>
-<form id="signin-form">
+<form id="signin-form" method="post">
 <p id="signin-lead">Sign in with your account on this node, or create one.</p>
 <label for="username">Name</label>
 <input id="username" name="username" autocomplete="username">
@@ -29,7 +29,7 @@
 <button class="primary" id="do-first" type="button">Continue</button>
 </section>
 <section id="device" hidden>
-<form id="device-form">
+<form id="device-form" method="post">
 <p id="device-lead">Enter the eight-character code shown on the device you want to sign in. A code works once, for 15 minutes.</p>
 <label for="user-code">Code</label>
 <input id="user-code" name="user_code" autocomplete="off" maxlength="9">
