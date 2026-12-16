@@ -36,7 +36,7 @@
 # installed only with RAGON_MAC_NODE_PREVIEW=1 (internal, for the node's own proofs), and
 # `--role node --dry-run` runs its checks and prints every step, changing nothing and asking for no password. The checks come first and every
 # refusal ends "Nothing was installed.": an Apple M5 or later (an M1 or M2 is refused, as the
-# engine refuses it), macOS 26 or later (the engine's release floor), memory by the Metal
+# engine refuses it), macOS 27.2 or later (the engine's release floor), memory by the Metal
 # recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
 # Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and
 # cable or Wi-Fi are reported. Then, with one sudo named up front: the engine tarball (checked
@@ -327,7 +327,7 @@ MAC_ROLE_USER="_ragon"
 # The application firewall's tool (macOS); the tests point it elsewhere.
 MAC_FIREWALL="${RAGON_MAC_FIREWALL:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 MAC_MIN_CHIP=5          # Apple M5 or later; an M1 or M2 is refused, as the engine does
-MAC_MIN_MACOS=26        # the engine release's floor (the fit table's min_os)
+MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
 # The model's pins: the same snapshot the GB10's server start downloads (the hardware registry; a
@@ -370,9 +370,11 @@ mac_node_checks() {
 
     value="$(probe sw_vers -productVersion)"
     major="${value%%.*}"
+    minor="${value#*.}"; [ "$minor" = "$value" ] && minor=0; minor="${minor%%.*}"
     case "$major" in
         ''|*[!0-9]*) refuse_mac "macOS version unknown (sw_vers answered '$value'); the engine needs macOS $MAC_MIN_MACOS or later" ;;
-        *) if [ "$major" -ge "$MAC_MIN_MACOS" ]; then say "  ✅ macOS $value"
+        *) case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
+           if [ "$major" -gt "${MAC_MIN_MACOS%%.*}" ] || { [ "$major" -eq "${MAC_MIN_MACOS%%.*}" ] && [ "$minor" -ge "${MAC_MIN_MACOS#*.}" ]; }; then say "  ✅ macOS $value"
            else refuse_mac "macOS $value: the engine needs macOS $MAC_MIN_MACOS or later"; fi ;;
     esac
 
