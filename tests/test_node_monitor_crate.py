@@ -81,7 +81,7 @@ def test_every_unit_the_monitor_watches_is_a_unit_the_product_writes():
         p.read_text(errors="replace")
         for root in ("dreamference", "ragon-rs", "ragon-web-rs", "scripts")
         for p in (REPO / root).rglob("*")
-        if p.suffix in (".py", ".rs", ".sh") and "node-monitor" not in p.parts
+        if p.suffix in (".py", ".rs", ".sh") and "node-monitor" not in p.parts and p.is_file()
     )
     for unit in watched:
         assert unit.rsplit(".", 1)[0] in written, unit
