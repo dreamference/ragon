@@ -21,9 +21,11 @@
   max-inline-size: 64rem;
   margin-inline: auto;
 }
+.admin-brand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.admin-brand > .mark { flex: none; margin-inline-start: 4px; }
 .admin-shell .settings-nav { display: grid; gap: 2px; margin-block-start: 12px; }
 .admin-shell .settings-nav button { display: flex; align-items: center; gap: 10px; }
-.admin-shell .settings-nav svg { color: var(--muted); }
+.admin-shell .settings-nav svg { flex: none; color: var(--muted); }
 .admin-shell h1 { margin-block: 0 24px; font-size: 20px; font-weight: 600; }
 .admin-shell h2, .admin-dialog h2 { margin-block: 20px 10px; font-size: 17px; font-weight: 600; }
 .admin-shell h3, .admin-dialog h3 { margin-block: 16px 6px; font-size: 14px; font-weight: 600; }
@@ -127,7 +129,11 @@
 @media (width < 700px) {
   .admin-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .admin-shell > aside { max-block-size: 48dvh; border-inline-end: 0; border-block-end: 1px solid var(--line); }
-  .admin-shell > main { padding: 16px 14px 32px; }
+  .admin-shell > main, main.admin-shell > section { padding: 16px 14px 32px; }
+  .admin-shell > main > label > select { inline-size: 100%; }
+  :is(.admin-shell, .admin-dialog) :is(button, select, summary),
+  :is(.admin-shell, .admin-dialog) input:not([type="checkbox"], [type="radio"], [type="hidden"]) { min-block-size: 44px; }
+  .admin-shell summary { align-content: center; }
   .admin-shell table { table-layout: fixed; }
   .admin-shell td, .admin-shell th { padding-inline: 3px; }
   .admin-shell td button { padding-inline: 4px; }
@@ -135,6 +141,8 @@
     display: flex;
     flex-direction: column;
     align-items: start;
+    overflow: auto;
+    overscroll-behavior: contain;
     inset: 0;
     margin: 0;
     inline-size: 100%;
@@ -143,5 +151,6 @@
     max-block-size: 100dvh;
     border-radius: 0;
   }
-  .admin-dialog form { flex: 1; align-content: space-between; inline-size: 100%; }
+  .admin-dialog > * { flex-shrink: 0; }
+  .admin-dialog form { inline-size: 100%; }
 }

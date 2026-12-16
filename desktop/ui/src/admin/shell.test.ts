@@ -107,9 +107,10 @@ describe("T15 shared renderer", () => {
 
   it("starts the phone layout on Dashboard with the menu collapsed", () => {
     const html = render(h(AdminLayout, { session: admin, modes: null, transport: mockPrimary(), phone: true }));
-    expect(html.match(/<aside>.*?<\/aside>/)?.[0]).toMatchInlineSnapshot(
-      `"<aside><button class="admin-menu" aria-expanded="false">Areas</button></aside>"`
-    );
+    const sidebar = html.match(/<aside>.*?<\/aside>/)?.[0] ?? "";
+    expect(sidebar).toContain('<svg class="mark"');
+    expect(sidebar).toContain('<button class="admin-menu" aria-expanded="false">Areas</button>');
+    expect(sidebar).not.toContain("<nav");
     expect(html).toContain("Target node");
     expect(html).toContain("Dashboard on Primary");
   });

@@ -404,6 +404,8 @@ html[data-host="electron"] .work.review-open .thread-pane .bar { padding-right: 
 .dialog-buttons { display: flex; gap: 6px; margin-top: 14px; align-items: center; }
 /* The window's own account (AccountGate.tsx): the dialog's error and the header's chip. */
 .account-gate { width: min(420px, calc(100vw - 32px)); }
+.account-gate > header { justify-content: flex-start; gap: 8px; }
+.account-gate > header .mark { flex: none; }
 .account-gate .field input[aria-invalid="true"] { border-color: var(--danger); }
 .account-error { color: var(--danger); font-size: 13px; margin: 6px 0 0; }
 .account-chip { display: inline-flex; gap: 6px; align-items: center; }
