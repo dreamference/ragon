@@ -228,7 +228,10 @@ async function act(page, variant, shown, seen, password, { double, interrupt } =
     await proofs(page, shown, password);
     // A change the row makes on the node lands after the review and before the click.
     await interrupt?.();
-    const results = byId(page, "ask-result").or(byId(page, "ask-review-stale"));
+    // Every end a confirmed review can come to: done or refused, stale, dropped by the page's
+    // own revalidation, or no longer available.
+    const results = byId(page, "ask-result").or(byId(page, "ask-review-stale"))
+      .or(byId(page, "ask-review-discarded")).or(byId(page, "ask-unavailable"));
     const before = await results.count();
     await byId(page, "ask-confirm")[double ? "dblclick" : "click"]();
     await results.nth(before).waitFor();
@@ -253,8 +256,13 @@ async function act(page, variant, shown, seen, password, { double, interrupt } =
 
 const reviewsIn = scope => byId(scope, "ask-review");
 
+// The box is closed for the switch (on a phone its sheet covers the page) and opened again;
+// the conversation belongs to the session, so it stays.
 async function selectNode(page, node) {
-  if (node) await page.getByLabel("Target node").selectOption(node);
+  if (!node) return;
+  await byId(page, "ask-close").first().click();
+  await page.getByLabel("Target node").selectOption(node);
+  await byId(page, "ask-open").click();
 }
 
 // The words before the request under test: they leave a question or an unsubmitted review.
@@ -303,6 +311,8 @@ async function attempt(page, command, password, previewed, interrupt) {
   const wanted = command.reviews ?? 1;
   for (let index = 0; turn && index < wanted; index += 1) {
     const cards = reviewsIn(turn);
+    // The next card of a request can render after the one before it has ended.
+    if (index) await cards.first().waitFor({ timeout: 5000 }).catch(() => {});
     if (!await cards.count()) break;
     seen.max_open_reviews = Math.max(seen.max_open_reviews, await reviewsIn(page).count());
     await review(page, command, cards.first(), seen, password, previewed, interrupt);

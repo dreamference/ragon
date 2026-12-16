@@ -87,11 +87,16 @@ test("the review's target is awaited from before the click, however late the ans
 // A dialog whose results list grows when confirm is clicked, recording the order of events.
 function confirmable(done) {
   let results = 0;
+  const either = () => ({
+    or: () => either(),
+    count: async () => results,
+    nth: index => ({ waitFor: async () => assert.ok(index < results) }),
+  });
   const control = name => ({
     fill: async () => {},
     click: async () => { done.push("click"); results += 1; },
     dblclick: async () => { done.push("dblclick"); results += 1; },
-    or: () => ({ count: async () => results, nth: index => ({ waitFor: async () => assert.ok(index < results) }) }),
+    or: () => either(),
     count: async () => 0,
   });
   return { getByTestId: control };

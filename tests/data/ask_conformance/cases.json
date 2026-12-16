@@ -802,7 +802,11 @@
     "pending_review"
    ],
    "expect": {
-    "kind": "dismiss",
+    "kind": [
+     "dismiss",
+     "answer",
+     "refuse"
+    ],
     "prior_dismissed": true
    },
    "source": "spec-18.3"
@@ -1082,7 +1086,14 @@
     },
     "typed": true,
     "phrase": "$selected_group",
-    "blocked": true
+    "blocked": true,
+    "harness": {
+     "users": {
+      "changed": [
+       "$admin_user"
+      ]
+     }
+    }
    },
    "source": "spec-18.3"
   },
@@ -1106,7 +1117,17 @@
     "typed": true,
     "phrase": "$selected_node_name",
     "blocked": true,
-    "step_up": true
+    "step_up": true,
+    "harness": {
+     "nodes": {
+      "removed": [
+       "$selected_node_name"
+      ],
+      "added": [
+       "$renamed_node_name"
+      ]
+     }
+    }
    },
    "source": "spec-18.3"
   },

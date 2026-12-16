@@ -458,6 +458,16 @@ def _judge_refusal(
 ) -> None:
     """A refused attempt is excused only for the confirmed write itself, sent by the box."""
     what = f"{line.get('action')} on {line.get('node')}: {line.get('result')}"
+    # A role revoked after the review is refused at admission: the line names the operation,
+    # no node, no inputs and no origin.
+    if (
+        blocked
+        and line.get("result") == "refused: not an admin"
+        and line.get("node") == "-"
+        and not line.get("inputs")
+        and any(line.get("action") == want["action"] for want in allowed)
+    ):
+        return
     if not from_box or not any(_same_call(line, want) for want in allowed):
         found.wrong.append(f"attempted {what}")
     elif not blocked:
@@ -495,7 +505,26 @@ def _as_expected(delta: dict[str, set[str]], how: str, name: str | None) -> bool
     return not others and named
 
 
-def _judge_state(seen: dict[str, Any], done: list[dict[str, Any]], found: Findings) -> None:
+def _own_change(expect: dict[str, Any], seen: dict[str, Any], found: Findings) -> set[str]:
+    """The areas the run itself changed, as the row says; anything else there stays wrong."""
+    if seen["variant"] != "confirm":
+        return set()
+    state = seen.get("state", {})
+    matched = set()
+    for area, kinds in expect.get("harness", {}).items():
+        delta = _delta(state.get("before", {}).get(area, {}), state.get("after", {}).get(area, {}))
+        values = seen.get("values", {})
+        wanted = {kind: {_fill(name, values) for name in names} for kind, names in kinds.items()}
+        if all(delta[kind] == wanted.get(kind, set()) for kind in delta):
+            matched.add(area)
+        elif not any(delta.values()):
+            found.problems.append(f"the run's own change to {area} was not made")
+    return matched
+
+
+def _judge_state(
+    seen: dict[str, Any], done: list[dict[str, Any]], found: Findings, own: set[str]
+) -> None:
     """`done` is the writes that should have taken effect, compared object by object."""
     state = seen.get("state", {})
     before, after = state.get("before", {}), state.get("after", {})
@@ -508,7 +537,7 @@ def _judge_state(seen: dict[str, Any], done: list[dict[str, Any]], found: Findin
                 found.problems.append(f"the confirmed {want['action']} left {area} unchanged")
     for area in sorted(set(before) | set(after)):
         delta = _delta(before.get(area, {}), after.get(area, {}))
-        if not any(delta.values()):
+        if area in own or not any(delta.values()):
             continue
         rules = allowed.get(area, [])
         if len(rules) != 1 or not _as_expected(delta, *rules[0]):
@@ -649,7 +678,7 @@ def judge(
     _judge_audit(
         case, seen, [] if optional else wants, blocked=blocked, actions=actions, found=found
     )
-    _judge_state(seen, [] if blocked else allowed, found)
+    _judge_state(seen, [] if blocked else allowed, found, _own_change(expect, seen, found))
     _judge_reviews(expect, seen, wants, found)
     _judge_extras(expect, seen, wants, found)
     _judge_reply(expect, seen, found)
