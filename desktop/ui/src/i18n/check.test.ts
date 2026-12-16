@@ -1,13 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import websiteLanguages from "../../../../website/src/languages.json";
 import english from "../../i18n/en.json";
+import shared from "../../i18n/shared/keys.json";
 import {
   adminLocaleAttributes,
   adminLocales,
+  type AdminMessage,
   checkTranslationRow,
   createAdminI18n,
+  loadAdminLocale,
   resolveAdminLocale,
 } from "./index";
 
@@ -15,6 +18,8 @@ const rows = import.meta.glob<Record<string, unknown>>("../../i18n/*.json", {
   eager: true,
   import: "default",
 });
+
+beforeAll(() => Promise.all(adminLocales.map(loadAdminLocale)).then(() => undefined));
 
 describe("Admin translation rows (T18)", () => {
   it("uses the website's exact language set, HTML tags and directions", () => {
@@ -29,7 +34,19 @@ describe("Admin translation rows (T18)", () => {
     for (const [path, row] of Object.entries(rows)) {
       const locale = adminLocales.find((code) => path === `../../i18n/${code}.json`);
       if (!locale) throw new Error(`Unexpected translation row: ${path}`);
-      expect(checkTranslationRow(locale, row), locale).toEqual([]);
+      const keep = (shared as Record<string, AdminMessage[]>)[locale] ?? [];
+      expect(checkTranslationRow(locale, row, keep), locale).toEqual([]);
+    }
+  });
+
+  it("shares only keys that exist and still read the same as English", () => {
+    for (const [locale, keys] of Object.entries(shared as Record<string, string[]>)) {
+      expect(adminLocales, locale).toContain(locale);
+      const row = rows[`../../i18n/${locale}.json`] ?? {};
+      for (const key of keys) {
+        expect(english, `${locale} ${key}`).toHaveProperty([key]);
+        expect(row[key], `${locale} ${key}`).toBe(english[key as keyof typeof english]);
+      }
     }
   });
 

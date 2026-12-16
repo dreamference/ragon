@@ -1,26 +1,27 @@
+import { localized, msg } from "../../../i18n";
 /** English source for the Placement page. Keys are ready to move into i18n/en.json in one step. */
-export const placementText = {
+export const placementText = localized({
   "admin.placement.title": "Fleet placement",
   "admin.placement.nodes": "Nodes",
   "admin.placement.recent": "Where recent tasks went",
   "admin.placement.accepts": "Accepts sessions",
   "admin.placement.reserved": "Reserved for",
   "admin.placement.reservedNone": "Anyone",
-  "admin.placement.reservedGroup": (name: string) => `Group ${name}`,
-  "admin.placement.reservedUser": (name: string) => `User ${name}`,
+  "admin.placement.reservedGroup": (name: string) => msg("Group {name}", { name }),
+  "admin.placement.reservedUser": (name: string) => msg("User {name}", { name }),
   "admin.placement.drainUnavailable": "Drain controls are unavailable on this installation.",
   "admin.placement.drain": "Drain",
   "admin.placement.undrain": "Undrain",
   "admin.placement.drained": "Drained",
-  "admin.placement.drainConfirm": (node: string) => `Drain ${node}? It takes no new sessions and waits for the running ones to end.`,
-  "admin.placement.undrainConfirm": (node: string) => `Undrain ${node}? It takes new sessions again.`,
+  "admin.placement.drainConfirm": (node: string) => msg("Drain {node}? It takes no new sessions and waits for the running ones to end.", { node }),
+  "admin.placement.undrainConfirm": (node: string) => msg("Undrain {node}? It takes new sessions again.", { node }),
   "admin.placement.confirm": "Confirm", "admin.placement.cancel": "Cancel",
   "admin.placement.save": "Save",
   "admin.placement.loading": "Loading the placement rules.",
   "admin.placement.failed": "The placement rules could not be read.",
   "admin.placement.setFailed": "The placement rule was not saved.",
   "admin.placement.empty": "No task has been placed yet.",
-  "admin.placement.on": (node: string) => `Placed on ${node}.`,
+  "admin.placement.on": (node: string) => msg("Placed on {node}.", { node }),
   "admin.placement.noNode": "Not placed on any node.",
-  "admin.placement.skipped": (node: string, why: string) => `${node}: ${why}`,
-} as const;
+  "admin.placement.skipped": (node: string, why: string) => msg("{node}: {why}", { node, why }),
+} as const);

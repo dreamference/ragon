@@ -2,10 +2,10 @@ import { PowerPage } from "./pages/power/PowerPage";
 import { NightPage } from "./pages/night/NightPage";
 import { transportNight } from "./pages/night/api";
 import { StoragePage } from "./pages/storage/StoragePage";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { NodePlacement } from "./pages/placement/Placement";
 import { MovePage } from "./pages/nodes/move/MovePage";
-import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
+import { adminLocale, adminLocaleAttributes, applyAdminDocument } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { CheckStatus } from "./CheckStatus";
@@ -39,6 +39,7 @@ import { CommandPalette } from "./palette/Palette";
 import { useAskBox } from "./ask/AskBox";
 import type { AskPorts } from "./ask/port";
 import { previewAsk } from "./ask/preview";
+import { LanguageSettings } from "./LanguageSettings";
 import "./admin.css";
 
 const areaIcons: Record<Area, IconName> = {
@@ -227,13 +228,13 @@ export function AdminPage({
       : unavailable
     : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />
-    : area === "settings" && (nodeHasSource || actions.length > 0) ? <>
+    : area === "settings" ? <><LanguageSettings />{(nodeHasSource || actions.length > 0) ? <>
         {actions.some(action => action.id === "settings.get") &&
           <SettingsPage key={node.id} node={node.id} transport={transport} editable={actions.some(action => action.id === "settings.set")} />}
         {nodeHasSource && <DeveloperSettings node={node} enabled={developerEnabled} onChange={onDeveloperChange ?? (() => {})} />}
         {actions.filter(action => action.id !== "settings.get" && action.id !== "settings.set").map(action =>
           <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
-      </>
+      </> : unavailable}</>
     : area === "developer" ? (developerEnabled && nodeHasSource && actions.length > 0
       ? <DeveloperPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
       : unavailable)
@@ -429,8 +430,11 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     {shown.size === 0 && <p role="status">{areaMenu.none}</p>}
   </nav>;
   const drawerOpen = phone && expanded;
+  // The page takes Admin's language and direction before it paints; leaving Admin puts the app's back.
+  useLayoutEffect(() => applyAdminDocument(adminLocale()), []);
+  const { lang, dir } = adminLocaleAttributes(adminLocale());
   if (idleState.bootstrap) {
-    return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined}>
+    return <div className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}>
       <aside>{modes}</aside>
       <main>
         <p role="status">{en.idleLockNotice}</p>
@@ -448,7 +452,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
       {idleState.locked && <IdleUnlockDialog transport={transport} state={idleState} />}
     </div>;
   }
-  return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined} data-ask-open={(askBox.open && !phone) || undefined}>
+  return <div className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined} data-ask-open={(askBox.open && !phone) || undefined}>
     <aside>{modes}
       <CommandPalette catalogue={transport.catalogue(node.id)} visibleAreas={visibleAreas} choose={command => {
         openArea(command.area);
