@@ -1,5 +1,5 @@
 {
- "comment": "Every legacy Admin call left in the Admin pages and the desktop app, and the v1 operation that replaces it. `live`: the node serves the v1 route on next/0.9.11; `waiting`: it does not yet. tests/test_admin_ui_calls.py lets the counts only fall.",
+ "comment": "The forwarder's old-route references go through one helper (`oldRoute`), so a new caller of it is not counted: review those by hand. One is the old `catalogue` read that tells a primary without v1 from a refusal. Every legacy Admin call left in the Admin pages and the desktop app, and the v1 operation that replaces it. `live`: the node serves the v1 route on next/0.9.11; `waiting`: it does not yet. tests/test_admin_ui_calls.py lets the counts only fall.",
  "calls": [
   {
    "message": "admin/run",
