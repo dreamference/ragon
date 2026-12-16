@@ -539,7 +539,13 @@ def test_more_than_a_fifth_and_three_people_hold_the_round(rig):
 
 def test_the_guard_waits_for_the_whole_round(rig):
     crowd(rig, 10)
-    rig.provider.refused.update({"sub-user09", "sub-user08", "sub-user07"})
+    rig.recheck.open_round(rig.clock.now)
+    order = [
+        row[0]
+        for row in rig.db.execute("SELECT user_id FROM enterprise_recheck_round ORDER BY slot")
+    ]
+    names = {made["user"]["user_id"]: name for name, made in rig.people.items()}
+    rig.provider.refused.update("sub-" + names[user_id] for user_id in order[-3:])
     rig.recheck.tick()  # the first slot: a yes
     assert (
         rig.db.execute(
