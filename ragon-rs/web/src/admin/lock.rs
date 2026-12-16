@@ -17,8 +17,10 @@ pub fn group_wide(action: &str, inputs: &Value) -> bool {
     action == "node.primary" && inputs.get("primaryId").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
 }
 
-/// How long a nonce is kept.
+/// How long a legacy `/api/admin/run` nonce is kept.
 pub const NONCE_KEEP: u64 = 10 * 60;
+/// How long an official Admin REST v1 `Idempotency-Key` receipt and intent claim are retained (24 hours).
+pub const REST_RECEIPT_KEEP: u64 = 24 * 60 * 60;
 /// How long an admin counts as on the page after the last request.
 pub const PRESENT_FOR: u64 = 60;
 /// Admin locks after this long without admin activity (RQ-37.1).
@@ -118,8 +120,14 @@ impl State {
 
     /// The first answer to a nonce already used by this user for `node`, `action` and `job`.
     pub fn peek(&mut self, user_id: &str, nonce: &str, node: &str, action: &str, job: bool, now: u64) -> Claim {
+        self.peek_for(user_id, nonce, node, action, job, now, NONCE_KEEP)
+    }
+
+    /// Same as [`State::peek`], with an explicit retention window (e.g. [`REST_RECEIPT_KEEP`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn peek_for(&mut self, user_id: &str, nonce: &str, node: &str, action: &str, job: bool, now: u64, keep: u64) -> Claim {
         let list = self.nonces.entry(user_id.to_string()).or_default();
-        list.retain(|entry| now.saturating_sub(entry.at) < NONCE_KEEP);
+        list.retain(|entry| now.saturating_sub(entry.at) < keep);
         match list.iter().find(|entry| entry.nonce == nonce) {
             None => Claim::Fresh,
             Some(entry) if entry.node != node || entry.action != action || entry.job != job => Claim::Conflict,
@@ -132,7 +140,13 @@ impl State {
 
     /// Uses a nonce: `Fresh` only the first time, atomically.
     pub fn claim(&mut self, user_id: &str, nonce: &str, node: &str, action: &str, job: bool, now: u64) -> Claim {
-        match self.peek(user_id, nonce, node, action, job, now) {
+        self.claim_for(user_id, nonce, node, action, job, now, NONCE_KEEP)
+    }
+
+    /// Same as [`State::claim`], with an explicit retention window (e.g. [`REST_RECEIPT_KEEP`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn claim_for(&mut self, user_id: &str, nonce: &str, node: &str, action: &str, job: bool, now: u64, keep: u64) -> Claim {
+        match self.peek_for(user_id, nonce, node, action, job, now, keep) {
             Claim::Fresh => {
                 self.nonces.entry(user_id.to_string()).or_default().push(NonceEntry {
                     at: now,

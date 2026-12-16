@@ -505,6 +505,12 @@ pub enum CancelState {
     Unknown,
 }
 
+/// Server-bound correlation digest pairing a server-minted review ticket with a client `Idempotency-Key`.
+/// Two different reviews sharing a client UUID never produce the same `receiptId`, and the raw ticket stays unlogged.
+pub fn ask_receipt_id(ticket_id: &str, idempotency_key: &str) -> String {
+    crate::auth::sha256_hex(&format!("ask-receipt-v1:{ticket_id}:{idempotency_key}"))
+}
+
 /// The Admin session a request belongs to: a digest of its credential (the Bearer token, or the
 /// node's own session cookie with accounts off). Never stored or shown in the clear.
 pub fn session_of(headers: &HeaderMap) -> String {
@@ -554,11 +560,33 @@ impl Desk {
         admit_rate(&mut self.submissions, user_id, now)
     }
 
-    /// Keeps `ticket` as the administrator's one pending review, dropping any earlier unused one.
+    /// Keeps `ticket` as the administrator's one pending review, dropping any earlier unused one
+    /// while retaining spent reviews across the 24-hour REST receipt window.
     pub fn open(&mut self, id: String, ticket: Ticket) {
         let now = ticket.created;
-        self.tickets.retain(|_, held| held.user_id != ticket.user_id || (held.used.is_some() && now.saturating_sub(held.created) < TICKET_LIFETIME * 2));
-        self.tickets.retain(|_, held| now.saturating_sub(held.created) < TICKET_LIFETIME * 2);
+        let retain_spent = super::lock::REST_RECEIPT_KEEP;
+        self.tickets.retain(|_, held| {
+            if held.used.is_some() {
+                now.saturating_sub(held.created) < retain_spent
+            } else {
+                held.user_id != ticket.user_id && now.saturating_sub(held.created) < TICKET_LIFETIME * 2
+            }
+        });
+        let user_spent: usize = self
+            .tickets
+            .values()
+            .filter(|held| held.user_id == ticket.user_id && held.used.is_some())
+            .count();
+        if user_spent >= 128
+            && let Some(oldest_key) = self
+                .tickets
+                .iter()
+                .filter(|(_, held)| held.user_id == ticket.user_id && held.used.is_some())
+                .min_by_key(|(_, held)| held.created)
+                .map(|(k, _)| k.clone())
+        {
+            self.tickets.remove(&oldest_key);
+        }
         self.tickets.insert(id, ticket);
     }
 
@@ -729,7 +757,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
     let Some(selected) = nodes.iter().find(|known| known.id == raw_node).map(|known| known.id.clone()) else {
         write(&asked, "-", None, &action, shown, "read", "refused: unknown_node");
-        return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
+        return failure(StatusCode::BAD_REQUEST, text::UNKNOWN_NODE, json!({ "refused": "unknown_node" }));
     };
     let effective = super::resolve(server, &asked, &action, &inputs);
     let risk = effective.risk.clone();
@@ -843,16 +871,19 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     };
     let mut payload = json!({ "ok": true, "cancelled": cancelled, "state": state });
     if let Some((key, outcome)) = receipt {
+        let bound_receipt_id = ask_receipt_id(&id, &key);
         let receipt_json = match outcome {
-            TicketOutcome::Running => json!({ "idempotencyKey": key, "state": "running" }),
+            TicketOutcome::Running => json!({ "idempotencyKey": key, "receiptId": bound_receipt_id, "state": "running" }),
             TicketOutcome::Succeeded { summary } => json!({
                 "idempotencyKey": key,
+                "receiptId": bound_receipt_id,
                 "state": "succeeded",
                 "summary": safe_receipt_summary(&summary),
             }),
-            TicketOutcome::Job { job } => json!({ "idempotencyKey": key, "state": "job", "job": job }),
+            TicketOutcome::Job { job } => json!({ "idempotencyKey": key, "receiptId": bound_receipt_id, "state": "job", "job": job }),
             TicketOutcome::Failed { summary } => json!({
                 "idempotencyKey": key,
+                "receiptId": bound_receipt_id,
                 "state": "failed",
                 "summary": safe_receipt_summary(&summary),
             }),

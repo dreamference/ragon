@@ -22,6 +22,7 @@ use serde_json::json;
 
 use super::Clock;
 use super::Keys;
+use super::registry::{Scope, OPERATIONS, Binding};
 use crate::policy::AdminCatalogue;
 use crate::policy::duration_seconds;
 
@@ -60,6 +61,8 @@ pub struct KeyRecord {
     /// key of the same name (or an ordinary key of an admin) never inherits the rules.
     pub key_hash: String,
     pub actions: BTreeSet<String>,
+    /// Absent on keys minted under the legacy exact-action policy.
+    pub scope: Option<Scope>,
     pub created: u64,
     pub expires: u64,
     /// The last time the key passed a check (kept in memory only).
@@ -68,12 +71,29 @@ pub struct KeyRecord {
 
 impl KeyRecord {
     fn to_json(&self) -> Value {
-        json!({ "name": self.name, "userId": self.user_id, "username": self.username, "keyHash": self.key_hash, "actions": self.actions, "created": self.created, "expires": self.expires })
+        json!({ "name": self.name, "userId": self.user_id, "username": self.username, "keyHash": self.key_hash, "actions": self.actions, "scope": self.scope, "created": self.created, "expires": self.expires })
     }
 
     /// The record as a list answers it: names, sets and times, never the key or its hash.
     pub fn shown(&self) -> Value {
-        json!({ "name": self.name, "actions": self.actions, "created": self.created, "expires": self.expires, "lastUse": self.last_use })
+        json!({ "name": self.name, "actions": self.actions, "scope": self.display_scope(), "legacy": self.scope.is_none(), "created": self.created, "expires": self.expires, "lastUse": self.last_use })
+    }
+
+    pub(super) fn permits(&self, catalogue: &AdminCatalogue, op: &super::registry::Operation) -> bool {
+        self.actions.contains(&op.id) && match self.scope {
+            Some(scope) => scoped_action(catalogue, &op.id, scope),
+            None => catalogue.key_may_hold(&op.id) && !op.destructive,
+        }
+    }
+
+    pub(super) fn display_scope(&self) -> Scope {
+        self.scope.unwrap_or_else(|| {
+            if self.actions.iter().all(|id| OPERATIONS.iter().any(|op| &op.id == id && op.scope == Some(Scope::Read))) {
+                Scope::Read
+            } else {
+                Scope::Operate
+            }
+        })
     }
 
     fn from_json(value: &Value) -> Option<KeyRecord> {
@@ -85,6 +105,10 @@ impl KeyRecord {
             // A record without a hash (written before keys were bound to their value) never matches.
             key_hash: text("keyHash")?,
             actions: value.get("actions")?.as_array()?.iter().filter_map(|item| item.as_str().map(str::to_string)).collect(),
+            scope: match value.get("scope") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(serde_json::from_value(value.clone()).ok()?),
+            },
             created: value.get("created")?.as_u64()?,
             expires: value.get("expires")?.as_u64()?,
             last_use: None,
@@ -131,6 +155,10 @@ impl KeyStore {
 
     /// Whether a key of this form and set could be minted now (everything `mint` checks but the write).
     pub fn check(&self, catalogue: &AdminCatalogue, user_id: &str, name: &str, actions: &[String], expires: &str) -> Result<u64, MintError> {
+        self.check_scoped(catalogue, user_id, name, actions, expires, None)
+    }
+
+    fn check_scoped(&self, catalogue: &AdminCatalogue, user_id: &str, name: &str, actions: &[String], expires: &str, scope: Option<Scope>) -> Result<u64, MintError> {
         let name_ok = !name.is_empty() && name.len() <= 63 && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
         if !name_ok {
             return Err(MintError::Name);
@@ -142,7 +170,11 @@ impl KeyStore {
             if !catalogue.actions().contains_key(action) {
                 return Err(MintError::Actions(action.chars().take(80).collect()));
             }
-            if !catalogue.key_may_hold(action) {
+            let permitted = match scope {
+                None => catalogue.key_may_hold(action),
+                Some(scope) => scoped_action(catalogue, action, scope),
+            };
+            if !permitted {
                 return Err(MintError::Forbidden(action.clone()));
             }
         }
@@ -164,14 +196,25 @@ impl KeyStore {
     /// and a failed write leaves the store as it was.
     #[allow(clippy::too_many_arguments)]
     pub fn mint(&self, catalogue: &AdminCatalogue, user_id: &str, username: &str, name: &str, key_hash: &str, actions: &[String], expires: &str) -> Result<KeyRecord, MintError> {
+        self.mint_scoped(catalogue, user_id, username, name, key_hash, actions, expires, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_scoped(&self, catalogue: &AdminCatalogue, user_id: &str, username: &str, name: &str, key_hash: &str, actions: &[String], expires: &str, scope: Option<Scope>) -> Result<KeyRecord, MintError> {
         let now = self.clock.now();
         {
             let mut records = self.lock();
             records.retain(|_, record| now < record.expires);
         }
-        let life = self.check(catalogue, user_id, name, actions, expires)?;
+        let life = self.check_scoped(catalogue, user_id, name, actions, expires, scope)?;
         let mut records = self.lock();
-        let record = KeyRecord { name: name.to_string(), user_id: user_id.to_string(), username: username.to_string(), key_hash: key_hash.to_string(), actions: actions.iter().cloned().collect(), created: now, expires: now + life, last_use: None };
+        if records.get(&(user_id.into(), name.into())).is_some_and(|r| now < r.expires) {
+            return Err(MintError::Taken);
+        }
+        if records.values().filter(|r| now < r.expires).count() >= MAX_KEYS {
+            return Err(MintError::Full);
+        }
+        let record = KeyRecord { scope, name: name.to_string(), user_id: user_id.to_string(), username: username.to_string(), key_hash: key_hash.to_string(), actions: actions.iter().cloned().collect(), created: now, expires: now + life, last_use: None };
         let key = (user_id.to_string(), name.to_string());
         let before = records.insert(key.clone(), record.clone());
         if let Err(error) = self.save(&records) {
@@ -221,26 +264,52 @@ impl KeyStore {
     }
 }
 
+/// The scope ceiling never grants an action by itself. Credential issuance, root approval,
+/// and inherited commands require separate human or target-specific authority.
+pub(super) fn scoped_action(catalogue: &AdminCatalogue, action: &str, scope: Scope) -> bool {
+    let Some(entry) = catalogue.actions().get(action) else { return false };
+    if entry["noKey"] == true || entry["root"] != "none" || entry.get("inherit").is_some()
+    {
+        return false;
+    }
+    OPERATIONS.iter().any(|op| op.binding == Binding::Catalogue && op.id == action
+        && (!op.destructive || scope == Scope::Admin)
+        && op.scope.is_some_and(|minimum| scope >= minimum))
+}
+
 impl Keys for KeyStore {
     fn allows(&self, key_name: &str, user_id: &str, key_hash: &str, action: &str) -> bool {
         let now = self.clock.now();
         let mut records = self.lock();
         let Some(record) = records.get_mut(&(user_id.to_string(), key_name.to_string())) else { return false };
-        let ok = now < record.expires && crate::auth::same_secret(&record.key_hash, key_hash) && record.actions.contains(action);
+        let ok = record.scope.is_none() && now < record.expires && crate::auth::same_secret(&record.key_hash, key_hash) && record.actions.contains(action);
         if ok {
             record.last_use = Some(now);
         }
         ok
     }
 
-    fn check_mint(&self, catalogue: &AdminCatalogue, user_id: &str, name: &str, actions: &[String], expires: &str) -> Result<u64, MintError> {
+    fn scoped_grant(&self, name: &str, user_id: &str, key_hash: &str, action: &str) -> Option<Scope> {
         let now = self.clock.now();
-        self.lock().retain(|_, record| now < record.expires);
-        self.check(catalogue, user_id, name, actions, expires)
+        let mut records = self.lock();
+        let record = records.get_mut(&(user_id.into(), name.into()))?;
+        let scope = record.scope?;
+        if now >= record.expires || !crate::auth::same_secret(&record.key_hash, key_hash)
+            || !record.actions.contains(action) {
+            return None;
+        }
+        record.last_use = Some(now);
+        Some(scope)
     }
 
-    fn record(&self, catalogue: &AdminCatalogue, user_id: &str, username: &str, name: &str, key_hash: &str, actions: &[String], expires: &str) -> Result<KeyRecord, MintError> {
-        self.mint(catalogue, user_id, username, name, key_hash, actions, expires)
+    fn check_mint(&self, catalogue: &AdminCatalogue, user_id: &str, name: &str, actions: &[String], expires: &str, scope: Option<Scope>) -> Result<u64, MintError> {
+        let now = self.clock.now();
+        self.lock().retain(|_, record| now < record.expires);
+        self.check_scoped(catalogue, user_id, name, actions, expires, scope)
+    }
+
+    fn record(&self, catalogue: &AdminCatalogue, user_id: &str, username: &str, name: &str, key_hash: &str, actions: &[String], expires: &str, scope: Option<Scope>) -> Result<KeyRecord, MintError> {
+        self.mint_scoped(catalogue, user_id, username, name, key_hash, actions, expires, scope)
     }
 
     fn list(&self, user_id: &str) -> Vec<KeyRecord> {
@@ -294,6 +363,27 @@ mod tests {
 
     fn set(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn persisted_scope_never_upgrades_a_legacy_or_invalid_record() {
+        let (store, _) = store();
+        let catalogue = &Policy::embedded().admin_actions;
+        let old = store.mint(catalogue, "principal", "operator", "legacy", "digest", &set(&["status"]), "1d").unwrap();
+        let mut saved = old.to_json();
+        saved.as_object_mut().unwrap().remove("scope");
+        assert_eq!(KeyRecord::from_json(&saved).unwrap().scope, None);
+        saved["scope"] = json!("invalid");
+        assert!(KeyRecord::from_json(&saved).is_none());
+        let scoped = store.mint_scoped(catalogue, "principal", "operator", "maintenance", "digest", &set(&["node.user.remove"]), "1d", Some(Scope::Admin)).unwrap();
+        assert_eq!(KeyRecord::from_json(&scoped.to_json()).unwrap().scope, Some(Scope::Admin));
+        assert!(!store.allows("maintenance", "principal", "digest", "node.user.remove"));
+        assert_eq!(store.scoped_grant("maintenance", "principal", "other", "node.user.remove"), None);
+        assert!(store.revoke("principal","maintenance","digest").unwrap());
+        assert_eq!(store.scoped_grant("maintenance", "principal", "digest", "node.user.remove"), None);
+        for action in ["admin.key.mint", "node.join-code", "node.user.reset", "forge.password", "fleet.run"] {
+            assert!(!scoped_action(catalogue, action, Scope::Admin));
+        }
     }
 
     #[test]

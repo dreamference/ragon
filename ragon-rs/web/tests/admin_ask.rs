@@ -18,12 +18,18 @@ use std::sync::Mutex;
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;
+use axum::http::HeaderMap;
 use axum::http::Request;
 use axum::http::StatusCode;
 use axum::http::header;
 use ragon_web_server::admin::AuditSink;
+use ragon_web_server::admin::Boxed;
 use ragon_web_server::admin::Directory;
 use ragon_web_server::admin::Fleet;
+use ragon_web_server::admin::JobBoard;
+use ragon_web_server::admin::JobError;
+use ragon_web_server::admin::KeyStore;
+use ragon_web_server::admin::LogChunk;
 use ragon_web_server::admin::NodeInfo;
 use ragon_web_server::admin::RunAnswer;
 use ragon_web_server::admin::RunRequest;
@@ -202,11 +208,52 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                     .lines()
                     .find_map(|line| line.strip_prefix("Authorization: Bearer ").map(|token| token.trim().to_string()))
                     .unwrap_or_default();
-                let found = users.lock().unwrap().get(&token).cloned();
-                let (status, body) = match found {
-                    Some(profile) if head.starts_with("GET /internal/admin/identity ") => ("200 OK", profile.to_string()),
-                    Some(_) if head.starts_with("POST /ragon/v1/users/me/step-up ") => ("200 OK", "{}".to_string()),
-                    _ => ("401 Unauthorized", "{}".to_string()),
+                let fields = || {
+                    head.split("\r\n\r\n")
+                        .nth(1)
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                        .unwrap_or_default()
+                };
+                let (status, body) = {
+                    let mut table = users.lock().unwrap();
+                    let found = table.get(&token).cloned();
+                    let is_key = |profile: &Value| profile["admin_key"] == true;
+                    match found {
+                        Some(profile) if head.starts_with("GET /internal/admin/identity ") => {
+                            if is_key(&profile) && (profile["role"] != "admin" || profile["disabled"] == true) {
+                                table.remove(&token);
+                                ("401 Unauthorized", "{}".to_string())
+                            } else {
+                                ("200 OK", profile.to_string())
+                            }
+                        }
+                        Some(_) if head.starts_with("POST /ragon/v1/users/me/step-up ") => ("200 OK", "{}".to_string()),
+                        Some(profile) if head.starts_with("GET /internal/admin/keys ") => {
+                            let hashes: Vec<String> = table
+                                .iter()
+                                .filter(|(_, key)| is_key(key) && key["user_id"] == profile["user_id"])
+                                .map(|(key, _)| auth::sha256_hex(key))
+                                .collect();
+                            ("200 OK", json!({ "hashes": hashes }).to_string())
+                        }
+                        Some(mut profile) if head.starts_with("POST /internal/admin/keys ") => {
+                            let req = fields();
+                            let name = req["name"].as_str().unwrap_or("key");
+                            let key = format!("rgn-{name}-secret-{}", table.len());
+                            profile["admin_key"] = json!(true);
+                            profile["key_name"] = json!(name);
+                            table.insert(key.clone(), profile);
+                            ("200 OK", json!({ "key": key }).to_string())
+                        }
+                        Some(profile) if head.starts_with("DELETE /internal/admin/keys ") => {
+                            let req = fields();
+                            table.retain(|key, candidate| {
+                                !(is_key(candidate) && candidate["user_id"] == profile["user_id"] && auth::sha256_hex(key) == req["hash"])
+                            });
+                            ("200 OK", json!({ "revoked": 1 }).to_string())
+                        }
+                        _ => ("401 Unauthorized", "{}".to_string()),
+                    }
                 };
                 let reply = format!(
                     "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -283,6 +330,8 @@ struct Spec {
     path: String,
     token: Option<&'static str>,
     peer: IpAddr,
+    omit_origin: bool,
+    raw_payload: Option<(&'static str, String)>,
     body: Option<Value>,
     headers: Vec<(&'static str, String)>,
 }
@@ -294,6 +343,8 @@ impl Spec {
             path: format!("/api/admin/{path}"),
             token: Some(ANA),
             peer: LOOPBACK_PEER,
+            omit_origin: false,
+            raw_payload: None,
             body: Some(body),
             headers: Vec::new(),
         }
@@ -305,9 +356,22 @@ impl Spec {
             path: format!("/api/admin/{path}"),
             token: Some(ANA),
             peer: LOOPBACK_PEER,
+            omit_origin: false,
+            raw_payload: None,
             body: None,
             headers: Vec::new(),
         }
+    }
+
+    fn without_origin(mut self) -> Spec {
+        self.omit_origin = true;
+        self
+    }
+
+    fn with_raw_body(mut self, content_type: &'static str, payload: &str) -> Spec {
+        self.body = None;
+        self.raw_payload = Some((content_type, payload.to_string()));
+        self
     }
 
     fn as_token(mut self, token: &'static str) -> Spec {
@@ -341,33 +405,50 @@ impl Spec {
     }
 }
 
-async fn send_to(server: Arc<Server>, spec: Spec) -> (StatusCode, String) {
+async fn send_full_to(server: Arc<Server>, spec: Spec) -> (StatusCode, HeaderMap, String) {
     let host = host_authority();
     let origin = origin_header();
     let mut builder = Request::builder()
         .method(spec.method)
         .uri(&spec.path)
-        .header(header::HOST, &host)
-        .header(header::ORIGIN, &origin);
+        .header(header::HOST, &host);
+    if !spec.omit_origin {
+        builder = builder.header(header::ORIGIN, &origin);
+    }
     if let Some(token) = spec.token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }
     for (name, value) in &spec.headers {
         builder = builder.header(*name, value.as_str());
     }
-    let body = match &spec.body {
-        Some(value) => {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
-            Body::from(value.to_string())
+    let body = if let Some((content_type, raw)) = spec.raw_payload {
+        builder = builder.header(header::CONTENT_TYPE, content_type);
+        Body::from(raw)
+    } else {
+        match &spec.body {
+            Some(value) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(value.to_string())
+            }
+            None => Body::empty(),
         }
-        None => Body::empty(),
     };
     let mut request = builder.body(body).unwrap();
     request.extensions_mut().insert(ConnectInfo(SocketAddr::new(spec.peer, 50000)));
     let response = server::router(server).oneshot(request).await.unwrap();
     let status = response.status();
+    let headers = response.headers().clone();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+    (status, headers, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn send_to(server: Arc<Server>, spec: Spec) -> (StatusCode, String) {
+    let (status, _, body) = send_full_to(server, spec).await;
+    (status, body)
+}
+
+async fn send_full(env: &Env, spec: &Spec) -> (StatusCode, HeaderMap, String) {
+    send_full_to(env.server.clone(), spec.clone()).await
 }
 
 async fn send(env: &Env, spec: &Spec) -> (StatusCode, String) {
@@ -1076,8 +1157,8 @@ async fn rv3_server_receipt_identity_isolates_reviews_intents_and_credentials() 
     assert_eq!(json_of(&b2)["result"]["summary"], "box-7d");
     assert_eq!(runs(&env), 4);
 
-    // Durable job receipt check: after in-memory cache eviction, a different review reusing the same UUID
-    // must NOT match the earlier review's durable `local_receipt` (`request_key` binds ticket + canonical intent).
+    // Durable job receipt check: after 601s (past legacy 10m NONCE_KEEP, within 24h v1 retention),
+    // a changed intent / different review reusing the same UUID MUST return 409 CONFLICT with zero extra runs.
     *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedfacecafebeef".into(), member: false };
     let job_card_1 = reviewed(&env, &review("Pause night shift for an hour.", N1, "fleet.run", json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] }))).await;
     let job_submit_1 = ask_run(N1, "fleet.run", json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] }), 420, &ticket(&job_card_1), Some("studio"));
@@ -1085,15 +1166,13 @@ async fn rv3_server_receipt_identity_isolates_reviews_intents_and_credentials() 
     assert_eq!(js1, StatusCode::ACCEPTED, "{jb1}");
     assert_eq!(runs(&env), 5);
     env.server.admin.finished(N1, "feedfacecafebeef");
-    // Advance past NONCE_KEEP (600s) so only `Recorder::local_receipt` remains, then open a fresh review for `2h` reusing UUID 420.
     env.server.admin.clock.advance(601);
     *env.answer.lock().unwrap() = RunAnswer::Started { job: "1122334455667788".into(), member: false };
     let job_card_2 = reviewed(&env, &review("Pause night shift for two hours.", N1, "fleet.run", json!({ "action": "night.pause", "inputs": { "for": "2h" }, "nodes": [N1] }))).await;
     let job_submit_2 = ask_run(N1, "fleet.run", json!({ "action": "night.pause", "inputs": { "for": "2h" }, "nodes": [N1] }), 420, &ticket(&job_card_2), Some("studio"));
     let (js2, jb2) = send(&env, &job_submit_2).await;
-    assert_eq!(js2, StatusCode::ACCEPTED, "{jb2}");
-    assert_eq!(json_of(&jb2)["job"], "1122334455667788", "new review must not receive the earlier review's durable job receipt");
-    assert_eq!(runs(&env), 6);
+    assert_eq!(js2, StatusCode::CONFLICT, "changed intent under the same credential, node and UUID must conflict across retention: {jb2}");
+    assert_eq!(runs(&env), 5, "conflicting UUID reuse after 601s must not dispatch a second job");
 }
 
 // Round-2 finding 4: refusal audit persists fixed reason codes and never writes unknown caller field names or diagnostics.
@@ -1157,10 +1236,11 @@ async fn rv3_primary_submitted_account_review_retains_selected_member_in_audit()
     let (status, body) = send(&env, &ok_primary).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(runs(&env), 1);
+    let expected_receipt = auth::sha256_hex(&format!("ask-receipt-v1:{}:{}", ticket(&card), uuid(512)));
     let done = last_audit(&env);
     assert_eq!(
         (done["node"].as_str(), done["selectedNode"].as_str(), done["result"].as_str(), done["receiptId"].as_str()),
-        (Some(N1), Some(N2), Some("ok"), Some(uuid(512).as_str()))
+        (Some(N1), Some(N2), Some("ok"), Some(expected_receipt.as_str()))
     );
     let (replay_s, _) = send(&env, &ok_primary).await;
     assert_eq!(replay_s, StatusCode::OK);
@@ -1238,4 +1318,435 @@ async fn rv3_official_named_rest_actions_cancel_receipts_and_fleet_snapshots() {
         (cancel_job["receipt"]["idempotencyKey"].as_str(), cancel_job["receipt"]["state"].as_str(), cancel_job["receipt"]["job"].as_str()),
         (Some(uuid(605).as_str()), Some("job"), Some("abcdef0123456789"))
     );
+}
+
+#[derive(Default)]
+struct MemoryBoard(Mutex<HashMap<String, Value>>);
+
+impl JobBoard for MemoryBoard {
+    fn list(&self, node: Option<&str>) -> Boxed<Result<Vec<Value>, JobError>> {
+        let items: Vec<Value> = self
+            .0
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|entry| node.is_none_or(|wanted| entry["node"].as_str() == Some(wanted)))
+            .cloned()
+            .collect();
+        Box::pin(async move { Ok(items) })
+    }
+
+    fn job(&self, id: &str) -> Boxed<Result<Value, JobError>> {
+        let found = self.0.lock().unwrap().get(id).cloned().ok_or(JobError::Missing);
+        Box::pin(async move { found })
+    }
+
+    fn cancel(&self, _node: &str, id: &str, _by_id: &str, _by_name: &str) -> Boxed<Result<Value, JobError>> {
+        let mut map = self.0.lock().unwrap();
+        let Some(entry) = map.get_mut(id) else {
+            return Box::pin(async { Err(JobError::Missing) });
+        };
+        entry["state"] = json!("cancelled");
+        let out = entry.clone();
+        Box::pin(async move { Ok(out) })
+    }
+
+    fn log(&self, _node: &str, _id: &str, _from: usize) -> Boxed<Result<LogChunk, JobError>> {
+        Box::pin(async { Ok(LogChunk::default()) })
+    }
+}
+
+fn rest_post_key(node: &str, path: &str, body: Value, id: u32) -> Spec {
+    let mut request = Spec::post(&format!("v1/nodes/{node}/{path}"), body);
+    request.headers.push(("idempotency-key", uuid(id)));
+    request
+}
+
+async fn mint_rest_key(env: &Env, scope: &str, actions: &[&str], id: u32) -> &'static str {
+    let request = rest_post_key(
+        N1,
+        "admin-keys:mint",
+        json!({
+            "name": format!("k-{scope}-{id}"),
+            "scope": scope,
+            "actions": actions,
+            "expires": "1d",
+            "confirm": { "action": "admin.key.mint", "nodeId": N1, "target": format!("k-{scope}-{id}") }
+        }),
+        id,
+    )
+    .with_step_up("good");
+    let (status, body) = send(env, &request).await;
+    assert_eq!(status, StatusCode::OK, "admin.key.mint failed for {scope}: {body}");
+    let key = json_of(&body)["result"]["once"]["key"]
+        .as_str()
+        .expect("minted one-time key")
+        .to_string();
+    Box::leak(key.into_boxed_str())
+}
+
+// Round-3 finding 1: durable command identity retains the original claim across receipt retention (past 10m)
+// and refuses any changed intent or different review under the same `(credential, execution node, UUID)` with 409.
+
+#[tokio::test]
+async fn rv4_durable_command_identity_retains_conflict_across_receipt_lifetime() {
+    let env = env("rv4-durable-command-id", true).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00000001".into(), member: false };
+    let card_1 = reviewed(
+        &env,
+        &review(
+            "Pause night shift for an hour.",
+            N1,
+            "fleet.run",
+            json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] }),
+        ),
+    )
+    .await;
+    let submit_1 = ask_run(
+        N1,
+        "fleet.run",
+        json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] }),
+        701,
+        &ticket(&card_1),
+        Some("studio"),
+    );
+    let (s1, b1) = send(&env, &submit_1).await;
+    assert_eq!(s1, StatusCode::ACCEPTED, "{b1}");
+    assert_eq!(runs(&env), 1);
+    env.server.admin.finished(N1, "feedface00000001");
+
+    // Advance 601s (beyond 600s NONCE_KEEP, inside 24h retention), keeping the session active via `catalogue`.
+    env.server.admin.clock.advance(601);
+    assert_eq!(send(&env, &Spec::get("catalogue")).await.0, StatusCode::OK);
+
+    // Changed intent (new review for 2h, and also a different action) under the same credential, node and UUID 701 MUST return 409 CONFLICT.
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00000002".into(), member: false };
+    let card_2 = reviewed(
+        &env,
+        &review(
+            "Pause night shift for two hours.",
+            N1,
+            "fleet.run",
+            json!({ "action": "night.pause", "inputs": { "for": "2h" }, "nodes": [N1] }),
+        ),
+    )
+    .await;
+    let collide_changed_inputs = ask_run(
+        N1,
+        "fleet.run",
+        json!({ "action": "night.pause", "inputs": { "for": "2h" }, "nodes": [N1] }),
+        701,
+        &ticket(&card_2),
+        Some("studio"),
+    );
+    let (c1_status, c1_body) = send(&env, &collide_changed_inputs).await;
+    assert_eq!(c1_status, StatusCode::CONFLICT, "changed intent after 601s must return 409, got: {c1_body}");
+    assert_eq!(runs(&env), 1);
+
+    // Advance another 2400s (total 3001s, keeping session active): identical retry of Review 1 still replays, and another action still conflicts.
+    env.server.admin.clock.advance(1200);
+    assert_eq!(send(&env, &Spec::get("catalogue")).await.0, StatusCode::OK);
+    env.server.admin.clock.advance(1200);
+    let (retry_s, retry_b) = send(&env, &submit_1).await;
+    assert!(matches!(retry_s, StatusCode::OK | StatusCode::ACCEPTED), "{retry_b}");
+    assert_eq!(runs(&env), 1);
+
+    let collide_changed_action = rest_post_key(N1, "messengers/chat:stop", json!({}), 701);
+    let (c2_status, c2_body) = send(&env, &collide_changed_action).await;
+    assert_eq!(c2_status, StatusCode::CONFLICT, "different action reusing UUID 701 on N1 must return 409, got: {c2_body}");
+    assert_eq!(runs(&env), 1);
+}
+
+// Round-3 finding 2: a newly issued `admin`-scoped key with an explicit eligible destructive grant and
+// matching `confirm` target completes its named operation, while `read`/`operate`/unconfirmed/wrong-target/Ask-review key calls are refused.
+
+#[tokio::test]
+async fn rv4_named_api_admin_key_executes_granted_destructive_action_with_target_confirm_and_blocks_review() {
+    let env = env("rv4-admin-key-grants", true).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+
+    let read_key = mint_rest_key(&env, "read", &["status"], 710).await;
+    let operate_key = mint_rest_key(&env, "operate", &["chat.stop", "swe-bench.clean"], 711).await;
+    let admin_key = mint_rest_key(&env, "admin", &["node.user.remove", "swe-bench.clean"], 712).await;
+
+    let before = runs(&env);
+    let target = "account-7";
+    let confirmed_body = json!({
+        "name": target,
+        "confirm": { "action": "node.user.remove", "nodeId": N1, "target": target }
+    });
+
+    // Negative cases: read key, operate key, member node authority, missing confirm (428), wrong confirm.target (400),
+    // interactive session without step-up (428), admin key supplying Admin-Review (403), and admin key calling assistant/reviews (404).
+    for (node, tok, body, expected) in [
+        (N1, read_key, confirmed_body.clone(), StatusCode::FORBIDDEN),
+        (N1, operate_key, confirmed_body.clone(), StatusCode::FORBIDDEN),
+        (N2, admin_key, confirmed_body.clone(), StatusCode::FORBIDDEN),
+        (N1, admin_key, json!({ "name": target }), StatusCode::PRECONDITION_REQUIRED),
+        (
+            N1,
+            admin_key,
+            json!({ "name": target, "confirm": { "action": "node.user.remove", "nodeId": N1, "target": "wrong-target" } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (N1, ANA, confirmed_body.clone(), StatusCode::PRECONDITION_REQUIRED),
+    ] {
+        let mut req = rest_post_key(node, "accounts:remove", body, 713).as_token(tok);
+        if tok != ANA {
+            req = req.without_origin();
+        }
+        let (st, text) = send(&env, &req).await;
+        assert_eq!(st, expected, "unexpected status for {node}: {text}");
+        assert_eq!(runs(&env), before);
+    }
+
+    let mut with_review_header = rest_post_key(N1, "accounts:remove", confirmed_body.clone(), 714)
+        .as_token(admin_key)
+        .without_origin();
+    with_review_header.headers.push(("admin-review", uuid(799)));
+    assert_eq!(send(&env, &with_review_header).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        send(&env, &review("Remove account-7.", N1, "node.user.remove", json!({ "name": target })).as_token(admin_key)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(runs(&env), before);
+
+    // Positive case: admin-scoped key with explicit destructive grant and matching target confirmation succeeds without Origin or interactive step-up.
+    let ok_req = rest_post_key(N1, "accounts:remove", confirmed_body, 715)
+        .as_token(admin_key)
+        .without_origin();
+    let (ok_status, ok_body) = send(&env, &ok_req).await;
+    assert_eq!(ok_status, StatusCode::OK, "{ok_body}");
+    assert_eq!(runs(&env), before + 1);
+    let rec = last_audit(&env);
+    assert_eq!(
+        (rec["key"].as_str(), rec["user"].as_str(), rec["node"].as_str(), rec["action"].as_str(), rec["result"].as_str()),
+        (Some("k-admin-712"), Some("ana"), Some(N1), Some("node.user.remove"), Some("ok"))
+    );
+    assert!(!rec.to_string().contains(admin_key));
+
+    // Conditional danger (`swe-bench.clean` with `images: true`) is refused to `operate` (403) and succeeds for `admin` with target confirmation.
+    let cond_body = json!({
+        "run": "run-a",
+        "images": true,
+        "confirm": { "action": "swe-bench.clean", "nodeId": N1, "target": "run-a" }
+    });
+    assert_eq!(
+        send(&env, &rest_post_key(N1, "developer/swe-bench:clean", cond_body.clone(), 716).as_token(operate_key).without_origin()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(&env, &rest_post_key(N1, "developer/swe-bench:clean", cond_body, 717).as_token(admin_key).without_origin()).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(runs(&env), before + 2);
+}
+
+// Round-3 finding 3: early refusals in `rest::command` (invalid inputs, missing Idempotency-Key, wrong Content-Type)
+// preserve verified `Admin-Review` attribution (`origin: "asked through the box"`, screened `ask`, `selectedNode`, bound `receiptId`)
+// while retaining fixed reason codes and `inputs: {}`.
+
+#[tokio::test]
+async fn rv4_early_named_route_refusals_preserve_verified_review_attribution_and_selected_member() {
+    let env = env("rv4-early-refusal-attribution", true).await;
+    let words = "Invite one member while viewing attic.";
+    let card = reviewed(&env, &review(words, N2, "node.user.invite", json!({ "role": "user", "expires": "1d" }))).await;
+    let tok = ticket(&card);
+
+    // 1. Invalid catalogue inputs (with an unknown field name canary) on primary `N1` with `Admin-Review`.
+    let mut bad_inputs = Spec::post(
+        &format!("v1/nodes/{N1}/accounts:invite"),
+        json!({ "role": "user", "expires": "999y", "CanaryEarlyField99": "CanaryEarlyVal99", "confirmPhrase": "studio" }),
+    );
+    bad_inputs.headers.push(("idempotency-key", uuid(720)));
+    bad_inputs.headers.push(("admin-review", tok.clone()));
+    assert_eq!(send(&env, &bad_inputs).await.0, StatusCode::BAD_REQUEST);
+    let a1 = last_audit(&env);
+    let expected_r1 = auth::sha256_hex(&format!("ask-receipt-v1:{tok}:{}", uuid(720)));
+    assert_eq!(
+        (
+            a1["node"].as_str(),
+            a1["selectedNode"].as_str(),
+            a1["origin"].as_str(),
+            a1["asked"].as_str(),
+            a1["result"].as_str(),
+            a1["receiptId"].as_str(),
+            &a1["inputs"],
+        ),
+        (
+            Some(N1),
+            Some(N2),
+            Some(ORIGIN),
+            Some(words),
+            Some("refused: invalid_inputs"),
+            Some(expected_r1.as_str()),
+            &json!({}),
+        )
+    );
+
+    // 2. Missing `Idempotency-Key` header.
+    let mut missing_key = Spec::post(
+        &format!("v1/nodes/{N1}/accounts:invite"),
+        json!({ "role": "user", "expires": "1d", "confirmPhrase": "studio" }),
+    );
+    missing_key.headers.push(("admin-review", tok.clone()));
+    assert_eq!(send(&env, &missing_key).await.0, StatusCode::BAD_REQUEST);
+    let a2 = last_audit(&env);
+    assert_eq!(
+        (a2["node"].as_str(), a2["selectedNode"].as_str(), a2["origin"].as_str(), a2["asked"].as_str(), a2["result"].as_str(), &a2["inputs"]),
+        (Some(N1), Some(N2), Some(ORIGIN), Some(words), Some("refused: invalid_request"), &json!({}))
+    );
+
+    // 3. Unsupported `Content-Type: text/plain`.
+    let mut wrong_ct = Spec::post(&format!("v1/nodes/{N1}/accounts:invite"), json!({}))
+        .with_raw_body("text/plain", "CanaryRawBody99");
+    wrong_ct.headers.push(("idempotency-key", uuid(721)));
+    wrong_ct.headers.push(("admin-review", tok.clone()));
+    assert_eq!(send(&env, &wrong_ct).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let a3 = last_audit(&env);
+    assert_eq!(
+        (a3["node"].as_str(), a3["selectedNode"].as_str(), a3["origin"].as_str(), a3["asked"].as_str(), a3["result"].as_str(), &a3["inputs"]),
+        (Some(N1), Some(N2), Some(ORIGIN), Some(words), Some("refused: unsupported_media_type"), &json!({}))
+    );
+
+    let all = audit_text(&env);
+    assert!(!all.contains("CanaryEarlyField99") && !all.contains("CanaryEarlyVal99") && !all.contains("CanaryRawBody99") && !all.contains(&tok));
+    assert_eq!(runs(&env), 0);
+}
+
+// Round-3 finding 4: accepted long v1 operations return `202`, `Location`, and the registered `Operation` representation,
+// and clients recover status/outcomes via `GET /api/admin/v1/nodes/{nodeId}/operations/{id}` (`getOperation`).
+
+#[tokio::test]
+async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_get_operation() {
+    let env = env("rv4-public-operation", true).await;
+    let board = Arc::new(MemoryBoard::default());
+    env.server.admin.jobs.set_board(board.clone());
+
+    let job_id = "abcdef0123456789";
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: job_id.into(), member: false };
+    let inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] });
+    let card = reviewed(&env, &review("Pause night shift.", N1, "fleet.run", inputs.clone())).await;
+    let submit = ask_run(N1, "fleet.run", inputs, 730, &ticket(&card), Some("studio"));
+
+    let (status, headers, body) = send_full(&env, &submit).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let expected_loc = format!("/api/admin/v1/nodes/{N1}/operations/{job_id}");
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(expected_loc.as_str()),
+        "202 response must carry Location header"
+    );
+    let op = json_of(&body);
+    assert_eq!(
+        (op["id"].as_str(), op["node"].as_str(), op["action"].as_str(), op["state"].as_str(), op["cancellable"].as_bool()),
+        (Some(job_id), Some(N1), Some("fleet.run"), Some("queued"), Some(true))
+    );
+    for required_field in ["submittedAt", "startedAt", "endedAt", "result", "error", "children"] {
+        assert!(op.get(required_field).is_some(), "missing Operation.{required_field} in {body}");
+    }
+
+    // Populate board record and follow `Location` across `running`, `done` -> `succeeded`, `failed`, `interrupted` -> `failed`, and `unknown` -> 502.
+    let op_path = format!("v1/nodes/{N1}/operations/{job_id}");
+    board.0.lock().unwrap().insert(
+        job_id.into(),
+        json!({
+            "id": job_id,
+            "node": N1,
+            "action": "fleet.run",
+            "state": "running",
+            "started": "2026-12-16T15:00:00Z",
+            "ended": null,
+            "children": ["1111111111111111"]
+        }),
+    );
+    let (rs, rb) = send(&env, &Spec::get(&op_path)).await;
+    assert_eq!(rs, StatusCode::OK, "{rb}");
+    assert_eq!((json_of(&rb)["state"].as_str(), json_of(&rb)["children"][0].as_str()), (Some("running"), Some("1111111111111111")));
+
+    board.0.lock().unwrap().insert(
+        job_id.into(),
+        json!({
+            "id": job_id,
+            "node": N1,
+            "action": "fleet.run",
+            "state": "done",
+            "started": "2026-12-16T15:00:00Z",
+            "ended": "2026-12-16T15:00:05Z",
+            "result": { "ok": true, "summary": "Night shift paused on 1 node.", "once": { "token": "NeverLeakJobOnce88" } }
+        }),
+    );
+    let (ds, db) = send(&env, &Spec::get(&op_path)).await;
+    assert_eq!(ds, StatusCode::OK, "{db}");
+    assert!(!db.contains("NeverLeakJobOnce88"));
+    let done_op = json_of(&db);
+    assert_eq!(
+        (done_op["state"].as_str(), done_op["result"]["summary"].as_str(), done_op["result"]["changed"].as_bool()),
+        (Some("succeeded"), Some("Night shift paused on 1 node."), Some(true))
+    );
+
+    board.0.lock().unwrap().insert(
+        job_id.into(),
+        json!({
+            "id": job_id,
+            "node": N1,
+            "action": "fleet.run",
+            "state": "interrupted",
+            "started": "2026-12-16T15:00:00Z",
+            "ended": "2026-12-16T15:00:09Z",
+            "error": "Node restarted mid-operation."
+        }),
+    );
+    let (is, ib) = send(&env, &Spec::get(&op_path)).await;
+    assert_eq!(is, StatusCode::OK, "{ib}");
+    let int_op = json_of(&ib);
+    assert_eq!(
+        (int_op["state"].as_str(), int_op["error"]["code"].as_str(), int_op["error"]["message"].as_str()),
+        (Some("failed"), Some("operation_interrupted"), Some("Node restarted mid-operation."))
+    );
+
+    board.0.lock().unwrap().insert(
+        job_id.into(),
+        json!({
+            "id": job_id,
+            "node": N1,
+            "action": "fleet.run",
+            "state": "unknown",
+            "started": "2026-12-16T15:00:00Z",
+            "ended": null
+        }),
+    );
+    let (us, ub) = send(&env, &Spec::get(&op_path)).await;
+    assert_eq!(us, StatusCode::BAD_GATEWAY, "unknown member job state must not masquerade as succeeded: {ub}");
+
+    // Wrong node path does not expose the operation.
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N2}/operations/{job_id}"))).await.0, StatusCode::NOT_FOUND);
+}
+
+// Round-3 finding 7 (server side): audit `receiptId` and `reviews:cancel` `receipt.receiptId` bind `(review.ticket, Idempotency-Key)`
+// so two reviews sharing the same client UUID never share a fallback receipt identifier.
+
+#[tokio::test]
+async fn rv4_audit_receipt_id_is_bound_to_server_review_ticket_and_never_collides_on_shared_nonce() {
+    let env = env("rv4-bound-receipt-id", true).await;
+    let card_a = reviewed(&env, &review("Stop chat first.", N1, "chat.stop", json!({}))).await;
+    let tok_a = ticket(&card_a);
+    let submit_a = ask_run(N1, "chat.stop", json!({}), 740, &tok_a, Some("studio"));
+    assert_eq!(send(&env, &submit_a).await.0, StatusCode::OK);
+    let audit_a = last_audit(&env);
+    let expected_a = auth::sha256_hex(&format!("ask-receipt-v1:{tok_a}:{}", uuid(740)));
+    assert_eq!(audit_a["receiptId"].as_str(), Some(expected_a.as_str()));
+    let (_, cancel_a) = send(&env, &ask_cancel(&tok_a)).await;
+    assert_eq!(json_of(&cancel_a)["receipt"]["receiptId"].as_str(), Some(expected_a.as_str()));
+
+    // Second review (from another session `ANA_AGAIN`, reusing client UUID 740) produces a distinct server-bound `receiptId`.
+    let card_b = reviewed(&env, &review("Stop chat second.", N1, "chat.stop", json!({})).as_token(ANA_AGAIN)).await;
+    let tok_b = ticket(&card_b);
+    let submit_b = ask_run(N1, "chat.stop", json!({}), 740, &tok_b, Some("studio")).as_token(ANA_AGAIN);
+    assert_eq!(send(&env, &submit_b).await.0, StatusCode::OK);
+    let audit_b = last_audit(&env);
+    let expected_b = auth::sha256_hex(&format!("ask-receipt-v1:{tok_b}:{}", uuid(740)));
+    assert_eq!(audit_b["receiptId"].as_str(), Some(expected_b.as_str()));
+    assert_ne!(expected_a, expected_b);
 }
