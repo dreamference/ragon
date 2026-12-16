@@ -30,7 +30,6 @@ export function AuditPage({ source, save, initial }: {
   }
   async function exportPeriod() { setNote((await run.exportPeriod(query)).note); }
   return <section className="admin-audit">
-    <h2>{t.title}</h2>
     <form onSubmit={event => { event.preventDefault(); void search(); }}>
       <label>{t.who}<input {...askAnchor("audit", "audit.search.who")} value={query.who ?? ""} autoComplete="off" onChange={e => set({ who: e.target.value || undefined })} /></label>
       <label>{t.what}<input {...askAnchor("audit", "audit.search.action")} value={query.action ?? ""} autoComplete="off" onChange={e => set({ action: e.target.value || undefined })} /></label>
