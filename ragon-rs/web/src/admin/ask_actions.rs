@@ -29,7 +29,9 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::LazyLock;
 
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
+use axum::http::header;
 use axum::response::Response;
 use regex::Regex;
 use serde_json::Value;
@@ -45,6 +47,7 @@ use super::text;
 use crate::policy::AdminCatalogue;
 use crate::policy::AdminLists;
 use crate::server::Server;
+use crate::server::header_str;
 
 /// How long a review stays valid, in seconds.
 pub const TICKET_LIFETIME: u64 = 300;
@@ -271,6 +274,8 @@ pub fn new_ticket_id() -> String {
 #[derive(Clone, Debug)]
 pub struct Ticket {
     pub user_id: String,
+    /// The Admin session that asked: a review never outlives or leaves it (sign-out, a new sign-in).
+    pub session: String,
     /// The node the page had selected.
     pub node: String,
     /// The node the action changes, resolved here (the primary for an account action).
@@ -285,6 +290,13 @@ pub struct Ticket {
     /// The nonce of the submission that used it.
     pub used: Option<String>,
     pub wrong: u8,
+}
+
+/// The Admin session a request belongs to: a digest of its credential (the Bearer token, or the
+/// node's own session cookie with accounts off). Never stored or shown in the clear.
+pub fn session_of(headers: &HeaderMap) -> String {
+    let credential = header_str(headers, header::AUTHORIZATION).or_else(|| header_str(headers, header::COOKIE)).unwrap_or_default();
+    crate::auth::sha256_hex(credential)
 }
 
 /// What a submission's ticket says.
@@ -334,9 +346,9 @@ impl Desk {
         self.tickets.insert(id, ticket);
     }
 
-    pub fn lookup(&self, user_id: &str, id: &str) -> Lookup {
+    pub fn lookup(&self, user_id: &str, session: &str, id: &str) -> Lookup {
         match self.tickets.get(id) {
-            Some(ticket) if ticket.user_id == user_id => Lookup::Found(ticket.clone()),
+            Some(ticket) if ticket.user_id == user_id && ticket.session == session => Lookup::Found(ticket.clone()),
             _ => Lookup::Unknown,
         }
     }
@@ -396,7 +408,7 @@ impl Desk {
 
 /// `admin/askReview`: the box's proposal, resolved and bound here, answered with what the trusted
 /// page shows and the phrase it makes the administrator type.
-pub(super) fn review(server: &Server, caller: &Caller, bytes: &[u8]) -> Response {
+pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> Response {
     let admin = &server.admin;
     let catalogue = &server.policy.admin_actions;
     let now = admin.clock.now();
@@ -492,6 +504,7 @@ pub(super) fn review(server: &Server, caller: &Caller, bytes: &[u8]) -> Response
         id.clone(),
         Ticket {
             user_id: caller.user_id.clone(),
+            session: session_of(headers),
             node: node.clone(),
             target: target.clone(),
             target_name: target_name.clone(),
@@ -632,20 +645,21 @@ mod tests {
     fn one_review_at_a_time_and_six_a_minute() {
         let mut desk = Desk::default();
         let ticket = |user: &str, created: u64| Ticket {
-            user_id: user.into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
+            user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
             risk: "danger".into(), confirm: Some("studio".into()), words: "w".into(), created, used: None, wrong: 0,
         };
         desk.open("a".into(), ticket("u1", 0));
         desk.open("b".into(), ticket("u1", 1));
         desk.open("c".into(), ticket("u2", 1));
-        assert!(matches!(desk.lookup("u1", "a"), Lookup::Unknown), "a new review replaces the pending one");
-        assert!(matches!(desk.lookup("u2", "b"), Lookup::Unknown), "another admin's ticket is unknown");
+        assert!(matches!(desk.lookup("u1", "s", "a"), Lookup::Unknown), "a new review replaces the pending one");
+        assert!(matches!(desk.lookup("u2", "s", "b"), Lookup::Unknown), "another admin's ticket is unknown");
+        assert!(matches!(desk.lookup("u1", "another session", "b"), Lookup::Unknown), "a review stays in its session");
         assert!(desk.spend("u1", "b", "n1"));
         assert!(!desk.spend("u1", "b", "n2"), "a ticket is spent once");
         for _ in 0..WRONG_CONFIRMS {
             desk.wrong_confirm("c");
         }
-        assert!(matches!(desk.lookup("u2", "c"), Lookup::Unknown));
+        assert!(matches!(desk.lookup("u2", "s", "c"), Lookup::Unknown));
         for second in 0..PER_MINUTE as u64 {
             assert!(desk.review_allowed("u1", second).is_ok());
         }
@@ -656,7 +670,7 @@ mod tests {
         desk.end("u1");
         assert!(desk.begin("u1"));
         desk.forget_user("u1");
-        assert!(matches!(desk.lookup("u1", "b"), Lookup::Unknown));
+        assert!(matches!(desk.lookup("u1", "s", "b"), Lookup::Unknown));
         let id = new_ticket_id();
         assert!(id.len() == 36 && id.as_bytes()[14] == b'4' && id == id.to_ascii_lowercase());
     }

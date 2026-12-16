@@ -702,7 +702,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
                 return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
             };
-            if rest == "askReview" { ask_actions::review(&server, &caller, &bytes) } else { ask_actions::cancel(&server, &caller, &bytes) }
+            if rest == "askReview" { ask_actions::review(&server, &caller, &headers, &bytes) } else { ask_actions::cancel(&server, &caller, &bytes) }
         }
         (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
         (&Method::GET, "job") => jobs::one(&server, &caller, &head.uri).await,
@@ -1666,7 +1666,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     let asked;
     let caller = match ask_id.as_deref() {
         Some(id) => {
-            let words = match admin.ask().lookup(&caller.user_id, id) {
+            let words = match admin.ask().lookup(&caller.user_id, &ask_actions::session_of(headers), id) {
                 ask_actions::Lookup::Found(ticket) => ticket.words,
                 ask_actions::Lookup::Unknown => String::new(),
             };
@@ -1757,7 +1757,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     let ask = match ask_id.as_deref() {
         None => None,
         Some(id) => {
-            let ticket = match admin.ask().lookup(&caller.user_id, id) {
+            let ticket = match admin.ask().lookup(&caller.user_id, &ask_actions::session_of(headers), id) {
                 ask_actions::Lookup::Found(ticket) => ticket,
                 ask_actions::Lookup::Unknown => return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: unknown review", json!({ "refused": "ask_unknown" })),
             };

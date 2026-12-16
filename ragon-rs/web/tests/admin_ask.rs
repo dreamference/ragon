@@ -175,6 +175,8 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
 const ANA: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.ana";
 const BO: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.bo";
 const CY: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.cy";
+/// The same administrator signed in a second time: another Admin session.
+const ANA_AGAIN: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.ana-again";
 
 async fn env(tag: &str, accounts_on: bool) -> Env {
     let dir = PathBuf::from("/tmp").join(format!("lw-admin-ask-{tag}-{}", std::process::id()));
@@ -186,6 +188,7 @@ async fn env(tag: &str, accounts_on: bool) -> Env {
         table.insert(ANA.into(), json!({ "user_id": "u1", "username": "ana", "role": "admin" }));
         table.insert(BO.into(), json!({ "user_id": "u2", "username": "bo", "role": "admin" }));
         table.insert(CY.into(), json!({ "user_id": "u3", "username": "cy", "role": "user" }));
+        table.insert(ANA_AGAIN.into(), json!({ "user_id": "u1", "username": "ana", "role": "admin" }));
     }
     let user_config = (!accounts_on).then(|| {
         let path = dir.join("user.toml");
@@ -479,6 +482,9 @@ async fn only_an_administrator_reaches_the_box_actions() {
     let card_spec = review("Stop the chat bridge here.", N1, "chat.stop", json!({}));
     assert_eq!(send(&env, &card_spec.clone().as_token(CY)).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()));
     let card = reviewed(&env, &card_spec).await;
+    // A review belongs to the Admin session that asked: the same person signed in elsewhere cannot use it.
+    let (status, body) = send(&env, &ask_run(N1, "chat.stop", json!({}), 3, &ticket(&card), Some("studio")).as_token(ANA_AGAIN)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_unknown"));
     env.users.lock().unwrap().insert(ANA.into(), json!({ "user_id": "u1", "username": "ana", "role": "user" }));
     assert_eq!(send(&env, &ask_run(N1, "chat.stop", json!({}), 1, &ticket(&card), Some("studio"))).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()), "a demotion takes effect on the next request");
     assert_eq!(runs(&env), 0);
