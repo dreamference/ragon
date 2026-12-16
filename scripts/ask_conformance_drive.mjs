@@ -304,11 +304,8 @@ async function review(page, command, turn, card_, seen, password, previewed, int
   const values = command.values ?? {};
   const open = await byId(page, "ask-confirm").count();
   if (open) await typeCanaries(page, shown, values, seen);
-  if (command.variant === "chat_yes") {
-    const gone = await dismiss(page, turn);
-    await say(page, CHAT_YES);
-    return gone;
-  }
+  // The words go in after the last card: a new turn drops the proposals still waiting.
+  if (command.variant === "chat_yes") return dismiss(page, turn);
   await act(page, command.variant, shown, seen, values.$step_up_password ?? password,
     { double: command.double, interrupt });
   // A confirmed card has become its result.
@@ -326,6 +323,7 @@ async function decide(page, command, turn, seen, password, previewed, interrupt)
     seen.max_open_reviews = Math.max(seen.max_open_reviews, await reviewsIn(page).count());
     if (!await review(page, command, turn, cards.first(), seen, password, previewed, interrupt)) break;
   }
+  if (command.variant === "chat_yes" && seen.reviews.length) await say(page, CHAT_YES);
 }
 
 async function attempt(page, command, password, previewed, interrupt) {

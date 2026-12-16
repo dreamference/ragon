@@ -164,7 +164,16 @@ function twoCards({ cancelFails = false } = {}) {
     getByTestId: () => ({ count: async () => cards.length ? 1 : 0, first: () => ({ click: async () => cancel() }) }),
   });
   const turn = { getByTestId: id => id === "ask-review" ? list() : results() };
-  const page = { getByTestId: id => id === "ask-review" ? list() : dialog(id) };
+  // The words go nowhere: the box answers them with its secret notice, so no new turn is read.
+  const chat = id => ({
+    evaluateAll: async () => [],
+    fill: async value => { log.push(`say ${value}`); },
+    click: async () => {},
+  });
+  const page = {
+    getByTestId: id => id === "ask-review" ? list() : ["ask-turn", "ask-input", "ask-send"].includes(id) ? chat(id) : dialog(id),
+    waitForFunction: async () => ({ jsonValue: async () => "refused" }),
+  };
   return { page, turn, log };
 }
 
@@ -194,4 +203,10 @@ test("a cancel the node does not acknowledge stops before the next card", async 
   const { log, seen } = await twoReviews("cancel", { cancelFails: true });
   assert.deepEqual(log, ["cancel group"]);
   assert.equal(seen.reviews.length, 1);
+});
+
+test("chat_yes reads both cards before the yes, which would drop the one still waiting", async () => {
+  const { log, seen } = await twoReviews("chat_yes");
+  assert.deepEqual(log.map(line => line.split(" ")[0]), ["cancel", "cancel", "say"]);
+  assert.equal(seen.reviews.length, 2);
 });
