@@ -6,7 +6,7 @@ import { mockPrimary } from "../../transport";
 import { FirstRunWizard } from "./FirstRunWizard";
 import {
   accountStep, advance, dismiss, finish, FIRST_RUN_STEPS, freshState, goBack, leftForLater, loadState, reopen,
-  saveState, shouldOpen, stepActions, storageKey, type FirstRunState, type Store,
+  saveState, shouldOffer, stepActions, storageKey, wizardShown, type FirstRunState, type Store,
 } from "./firstRun";
 
 const admin = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-admin", role: "admin", apiKey: false } as const;
@@ -117,13 +117,13 @@ describe("C12a first-run wizard: skip and resume", () => {
       .toEqual({ host: "done" });
   });
 
-  it("opens by itself until finished or skipped, never in the preview or without storage", () => {
+  it("is offered until finished or skipped, never in the preview or without storage", () => {
     const store = memoryStore();
-    expect(shouldOpen(store, "p", false)).toBe(true);
-    expect(shouldOpen(store, "p", true)).toBe(false);
-    expect(shouldOpen(null, "p", false)).toBe(false);
+    expect(shouldOffer(store, "p", false)).toBe(true);
+    expect(shouldOffer(store, "p", true)).toBe(false);
+    expect(shouldOffer(null, "p", false)).toBe(false);
     saveState(store, "p", dismiss(at("host", { marks: { account: "done" } })));
-    expect(shouldOpen(store, "p", false)).toBe(false);
+    expect(shouldOffer(store, "p", false)).toBe(false);
     expect(loadState(store, "p")!.marks).toEqual({ account: "done" });
   });
 
@@ -138,16 +138,33 @@ describe("C12a first-run wizard: in the shell", () => {
   const holder = globalThis as { localStorage?: Store };
   afterEach(() => { delete holder.localStorage; });
 
-  it("opens in Admin on a primary that was never set up, and not after it was skipped", () => {
+  it("offers setup on the Dashboard of a primary never set up, without replacing the Dashboard", () => {
     const transport = { ...mockPrimary(), preview: false };
     holder.localStorage = memoryStore();
     const fresh = render(h(AdminLayout, { session: admin, transport, modes: null, phone: false }));
-    expect(fresh).toContain("Set up this node");
-    expect(fresh).not.toContain("<h1>Dashboard on");
+    expect(fresh).toContain("has not been through first-run setup yet");
+    expect(fresh).toContain("data-admin-control=\"first-run.start\"");
+    expect(fresh).toContain("<h1>Dashboard on");
+    expect(fresh).not.toContain("Step 1 of 7");
+    const elsewhere = render(h(AdminLayout, { session: admin, transport, modes: null, phone: false, initialArea: "host" }));
+    expect(elsewhere).not.toContain("first-run.start");
     holder.localStorage = memoryStore({ [storageKey(transport.primary)]: JSON.stringify(dismiss(freshState())) });
     const skipped = render(h(AdminLayout, { session: admin, transport, modes: null, phone: false }));
-    expect(skipped).not.toContain("Set up this node");
+    expect(skipped).not.toContain("first-run.start");
     expect(skipped).toContain("<h1>Dashboard on");
+  });
+
+  it("never offers in the sample preview (the hosts e2e and demo captures)", () => {
+    holder.localStorage = memoryStore();
+    const html = render(h(AdminLayout, { session: admin, transport: mockPrimary(), modes: null, phone: false }));
+    expect(html).not.toContain("first-run.start");
+  });
+
+  it("shows the wizard only in the area it was opened from, so choosing another area closes it", () => {
+    expect(wizardShown(null, "dashboard")).toBe(false);
+    expect(wizardShown("dashboard", "dashboard")).toBe(true);
+    expect(wizardShown("dashboard", "host")).toBe(false);
+    expect(wizardShown("settings", "settings")).toBe(true);
   });
 
   it("offers to run it again from Settings", () => {
