@@ -36,11 +36,9 @@ export function isJobCancellable(job: Pick<Job, "state" | "action" | "cancellabl
 
 export function isJobRetryable(job: Pick<Job, "state" | "action" | "inputs">): boolean {
   if (job.state !== "failed" && job.state !== "interrupted") return false;
-  if (!job.action) return false;
-  if (job.inputs) {
-    for (const value of Object.values(job.inputs)) {
-      if (value === "<secret>") return false;
-    }
+  if (!job.action || !job.inputs) return false;
+  for (const value of Object.values(job.inputs)) {
+    if (value === "<secret>") return false;
   }
   return true;
 }
