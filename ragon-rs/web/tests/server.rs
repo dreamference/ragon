@@ -368,6 +368,42 @@ async fn ten_wrong_codes_withdraw_the_pending_one() {
     assert!(auth::load_devices(&server.config.state_dir).is_empty());
 }
 
+#[tokio::test]
+async fn pair_page_labels_optional_device_name_serves_pair_script_and_titles_results() {
+    let scratch = scratch("pair-x3");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+
+    let (status, _, form_html) = call(&server, request("GET", "/pair").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(form_html.contains("Name for this device (optional)"), "{form_html}");
+    assert!(form_html.contains("<script src=\"/pair.js\"></script>"), "{form_html}");
+
+    let (status, headers, script) = call(&server, request("GET", "/pair.js").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
+    assert!(script.contains("fetch(\"/pair\""), "{script}");
+
+    let (status, _, rejected_html) = call(&server, pair_form("00000000", "phone")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(rejected_html.contains("<title>Pairing code not accepted - Ragon</title>"), "{rejected_html}");
+    assert!(rejected_html.contains("<h1>Pairing code not accepted</h1>"), "{rejected_html}");
+    assert!(!rejected_html.to_ascii_lowercase().contains("expired"), "{rejected_html}");
+
+    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    let pairing_dir = server.config.state_dir.join("pairing");
+    for entry in std::fs::read_dir(&pairing_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::write(&path, r#"{"expires":1}"#).unwrap();
+        }
+    }
+    let (status, _, expired_html) = call(&server, pair_form(&code, "phone")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(expired_html.contains("<title>Pairing code expired - Ragon</title>"), "{expired_html}");
+    assert!(expired_html.contains("<h1>Pairing code expired</h1>"), "{expired_html}");
+    assert!(expired_html.to_ascii_lowercase().contains("expired"), "{expired_html}");
+}
+
 /// The eight digits the Devices page shows, from its `class="code"` paragraph.
 fn shown_code(page: &str) -> String {
     let start = page.find("class=\"code\">").expect("the page shows a code") + "class=\"code\">".len();
@@ -2450,29 +2486,4 @@ async fn status_page_names_the_node_offers_retry_and_way_back_without_scripts() 
     let machine_host = ragon_web_server::cli::node_label();
     assert!(loopback_page.contains(&machine_host), "expected machine host {machine_host}: {loopback_page}");
     assert!(!loopback_page.contains("127.0.0.1"), "must not fall back to request Host 127.0.0.1: {loopback_page}");
-}
-
-#[tokio::test]
-async fn pair_page_labels_optional_device_name_serves_pair_script_and_titles_results() {
-    let scratch = scratch("pair-x3");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-
-    let (status, _, form_html) = call(&server, request("GET", "/pair").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(form_html.contains("Name for this device (optional)"), "{form_html}");
-    assert!(form_html.contains("<script src=\"/pair.js\"></script>"), "{form_html}");
-
-    let (status, headers, script) = call(&server, request("GET", "/pair.js").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
-    assert!(script.contains("fetch(\"/pair\""), "{script}");
-
-    let (status, _, rejected_html) = call(&server, pair_form("00000000", "phone")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(rejected_html.contains("<title>Pairing code not accepted - Ragon</title>"), "{rejected_html}");
-    assert!(rejected_html.contains("<h1>Pairing code not accepted</h1>"), "{rejected_html}");
-
-    let expired_html = ragon_web_server::assets::pair_html(Some("That pairing code has expired. Run `ragon web pair` for a new one."));
-    assert!(expired_html.contains("<title>Pairing code expired - Ragon</title>"), "{expired_html}");
-    assert!(expired_html.contains("<h1>Pairing code expired</h1>"), "{expired_html}");
 }
