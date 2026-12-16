@@ -770,7 +770,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         notice::say(&line);
     }
-    // A Windows client's sender (night_send.rs): tasks queued for a node and tasks a node holds are
+    // A client's sender (night_send.rs, no ragon-admin here): tasks queued for a node and tasks a node holds are
     // looked after in a thread nobody waits for.
     if interactive
         && night_send::is_sender(night::runner_present())
