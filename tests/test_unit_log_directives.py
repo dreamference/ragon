@@ -33,6 +33,16 @@ RUST_UNIT_FILES = {
     "ragon-rs/chat/src/cli.rs": "chat",
 }
 
+# Files that READ a service unit someone else wrote and write none, each with what it reads and
+# why. Their own code (the `#[cfg(test)] mod tests` fixtures aside) may name `ExecStart=` only to
+# parse it: see test_a_unit_reader_only_parses_execstart.
+RUST_UNIT_READERS = {
+    "ragon-rs/src/remote_join.rs": (
+        "reads netbird.service, which NetBird's own installer writes, to tell which program the "
+        "registered NetBird service runs (ragon repairs and starts only its own client); writes no unit"
+    ),
+}
+
 
 def _python_units() -> dict[str, str]:
     units: dict[str, str] = {}
@@ -152,7 +162,23 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "vllm_server/network_retry_forever",
         )
     }
-    assert found <= known | python_known, found - known - python_known
+    readers = {Path(p) for p in RUST_UNIT_READERS}
+    assert found <= known | python_known | readers, found - known - python_known - readers
+
+
+@pytest.mark.parametrize("path,reason", sorted(RUST_UNIT_READERS.items()))
+def test_a_unit_reader_only_parses_execstart(path, reason):
+    """A reader is allowed only while it stays one.
+
+    Outside its test fixtures every line naming `ExecStart=` parses it (`strip_prefix`) or is a
+    comment, so no unit text is built there.
+    """
+    assert reason.strip()
+    code = (ROOT / path).read_text().split("\n#[cfg(test)]\nmod tests {")[0]
+    named = [line.strip() for line in code.splitlines() if "ExecStart=" in line]
+    assert named, f"{path} names no ExecStart= any more: take it off RUST_UNIT_READERS"
+    for line in named:
+        assert line.startswith("//") or 'strip_prefix("ExecStart=")' in line, f"{path}: {line}"
 
 
 def test_the_root_helpers_bridge_unit_carries_the_log_directives():
