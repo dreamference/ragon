@@ -15,6 +15,8 @@ export const en = {
   page: (area: string, node: string) => `${area} on ${node}`,
   command: "Show command", cancel: "Cancel", close: "Close", copy: "Copy", copied: "Copied",
   once: "Shown once", onceHint: "Copy this value before closing.", password: "Enter a sample password",
+  accountPassword: "Your account password",
+  stepRefused: "Nothing was changed: what you typed was not accepted. Check it and try again.",
   nameCheck: (node: string) => `Type ${node} to confirm.`,
   disconnect: (node: string) => `Your connection to ${node} will drop. The page reconnects when it is back.`,
   failed: "The action could not be completed.", noJobs: "No jobs for this node.", job: "Job details",
