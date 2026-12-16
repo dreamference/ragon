@@ -1,3 +1,4 @@
+import type { Inputs } from "../../transport";
 import { placementText as t } from "./text";
 
 export type ReservedFor = { kind: "group" | "user"; name: string } | null;
@@ -10,7 +11,7 @@ export interface PlacementView { nodes: NodeRule[]; recent: Placement[] }
 
 /** Carries one admin action to the primary. The page never sees a node id, a token or a path. */
 export interface PlacementTransport {
-  run(action: "placement.show" | "placement.set" | "node.drain" | "node.undrain", inputs: Record<string, unknown>): Promise<unknown>;
+  run(action: "placement.show" | "placement.set" | "node.drain" | "node.undrain", inputs: Inputs): Promise<unknown>;
 }
 export type Loaded = { phase: "loading" } | { phase: "ready"; view: PlacementView } | { phase: "failed" };
 
@@ -28,8 +29,8 @@ export async function loadPlacement(transport: PlacementTransport): Promise<Load
 
 /** The stored rule for a node; `null` reservedFor clears the reservation. */
 export async function setRule(transport: PlacementTransport, node: string, accepts: boolean, reservedFor: ReservedFor): Promise<boolean> {
-  const inputs: Record<string, unknown> = { node, accepts };
-  if (reservedFor) inputs.reservedFor = { [reservedFor.kind]: reservedFor.name };
+  const inputs: Inputs = { node, accepts };
+  if (reservedFor) inputs[reservedFor.kind === "group" ? "reservedGroup" : "reservedUser"] = reservedFor.name;
   try { await transport.run("placement.set", inputs); return true; } catch { return false; }
 }
 

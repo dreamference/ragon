@@ -1,20 +1,22 @@
-import { useEffect, useState } from "react";
+import { Confirmation, Dialog, submit } from "../../ActionForm";
+import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
+import { useEffect, useMemo, useState } from "react";
 import { loadPlacement, placementLines, reservedLabel, setDrain, setRule, type Loaded, type PlacementTransport, type PlacementView } from "./placementFlow";
 import { placementText as t } from "./text";
 
 /** The view of a loaded page, with no hooks: the page and the tests share it. */
-export function PlacementBody({ view, toggleAccepts, toggleDrain }: {
-  view: PlacementView; toggleAccepts(node: string, accepts: boolean): void; toggleDrain(node: string, drain: boolean): void;
+export function PlacementBody({ view, toggleAccepts, toggleDrain, offered }: {
+  view: PlacementView; offered?(id: string): boolean; toggleAccepts(node: string, accepts: boolean): void; toggleDrain(node: string, drain: boolean): void;
 }) {
   return <>
     <h3>{t["admin.placement.nodes"]}</h3>
     <table><tbody>{view.nodes.map(n => <tr key={n.node}>
       <th scope="row">{n.node}</th>
-      <td><label><input type="checkbox" checked={n.accepts} onChange={e => toggleAccepts(n.node, e.target.checked)} />
+      <td><label><input data-admin-control="placement.accepts" type="checkbox" disabled={offered && !offered("placement.set")} checked={n.accepts} onChange={e => toggleAccepts(n.node, e.target.checked)} />
         {t["admin.placement.accepts"]}</label></td>
       <td>{t["admin.placement.reserved"]}: {reservedLabel(n.reservedFor)}</td>
       <td>{n.drained && <span>{t["admin.placement.drained"]} </span>}
-        <button type="button" onClick={() => toggleDrain(n.node, !n.drained)}>
+        <button data-admin-control="placement.drain" type="button" disabled={offered && !offered(n.drained ? "node.undrain" : "node.drain")} onClick={() => toggleDrain(n.node, !n.drained)}>
           {n.drained ? t["admin.placement.undrain"] : t["admin.placement.drain"]}</button></td>
     </tr>)}</tbody></table>
     <h3>{t["admin.placement.recent"]}</h3>
@@ -23,8 +25,8 @@ export function PlacementBody({ view, toggleAccepts, toggleDrain }: {
   </>;
 }
 
-export function Placement({ node, transport, confirm }: {
-  node: string; transport: PlacementTransport; confirm(line: string): Promise<boolean>;
+export function Placement({ node, transport, confirm, offered }: {
+  node: string; transport: PlacementTransport; offered?(id: string): boolean; confirm(line: string): Promise<boolean>;
 }) {
   const [state, setState] = useState<Loaded>({ phase: "loading" });
   const [error, setError] = useState(false);
@@ -36,9 +38,49 @@ export function Placement({ node, transport, confirm }: {
     {state.phase === "loading" && <p role="status">{t["admin.placement.loading"]}</p>}
     {state.phase === "failed" && <p role="alert">{t["admin.placement.failed"]}</p>}
     {error && <p role="alert">{t["admin.placement.setFailed"]}</p>}
-    {state.phase === "ready" && <PlacementBody view={state.view}
+    {state.phase === "ready" && <PlacementBody offered={offered} view={state.view}
       toggleAccepts={(name, accepts) => { const row = state.view.nodes.find(n => n.node === name);
         void setRule(transport, name, accepts, row?.reservedFor ?? null).then(after); }}
       toggleDrain={(name, drain) => { void setDrain(transport, name, drain, confirm).then(after); }} />}
   </section>;
+}
+
+export function NodePlacement({ node, session, transport }: { node: NodeInfo; session: Session; transport: AdminTransport }) {
+  const [dialog, setDialog] = useState<{ action: Action; request: Request; target: NodeInfo; finish(value?: string): void }>();
+  const [approval, setApproval] = useState<{ line: string; finish(approved: boolean): void }>();
+  const api = useMemo<PlacementTransport>(() => ({
+    async run(id, inputs) {
+      const action = transport.catalogue(node.id).find(entry => entry.id === id);
+      if (!action) throw Error();
+      if (id === "placement.show") return transport.read(node.id, id, {});
+      const field = id === "placement.set" ? "node" : "name";
+      const matches = transport.nodes.filter(item => item.name === inputs[field] || item.id === inputs[field]);
+      if (matches.length !== 1) throw Error();
+      const target = matches[0];
+      const request = { node: node.id, action: id, inputs: { ...inputs, [field]: target.id } };
+      const prompt = () => new Promise<string | undefined>(finish =>
+        setDialog({ action, target, request, finish }));
+      const first = await transport.run(request);
+      if (!("stepUp" in first)) {
+        if (first.ok === false || first.greyed) throw Error();
+        return first;
+      }
+      const proof = await prompt();
+      if (!proof) throw Error();
+      const result = await submit(transport, request, proof);
+      if ("stepUp" in result || result.ok === false || result.greyed) throw Error();
+      return result;
+    },
+  }), [transport, node.id]);
+  const finish = (value?: string) => { dialog?.finish(value); setDialog(undefined); };
+  const decide = (approved: boolean) => { approval?.finish(approved); setApproval(undefined); };
+  return <><Placement node={node.name} transport={api} confirm={line => new Promise(finish => setApproval({ line, finish }))}
+    offered={id => transport.catalogue(node.id).some(entry => entry.id === id)} />
+    {approval && <Dialog title={t["admin.placement.nodes"]} close={() => decide(false)}>
+      <p>{approval.line}</p>
+      <button data-admin-control="placement.cancel" onClick={() => decide(false)}>{t["admin.placement.cancel"]}</button>
+      <button data-admin-control="placement.confirm" onClick={() => decide(true)}>{t["admin.placement.confirm"]}</button>
+    </Dialog>}
+    {dialog && <Confirmation action={dialog.action} node={dialog.target} inputs={dialog.request.inputs}
+      accounts={session.accounts} stepUp close={() => finish()} confirm={finish} />}</>;
 }
