@@ -15,6 +15,7 @@ export const moveText = {
   rollback: "If any step fails, every change is rolled back and nothing moves.",
   cuts: (from: string, to: string) =>
     `Your connection to ${from} will drop. The page reconnects when it is back, or open Admin mode on ${to}.`,
+  localConfirm: (primary: string) => `Type ${primary} to confirm the move.`,
   stepUp: "Type your password again to move the primary.",
   running: (to: string) => `Moving the primary to ${to}…`,
   steps: {

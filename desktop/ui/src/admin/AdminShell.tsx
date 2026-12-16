@@ -1,3 +1,5 @@
+import { NodePlacement } from "./pages/placement/Placement";
+import { MovePage } from "./pages/nodes/move/MovePage";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
@@ -97,6 +99,15 @@ export function AdminPage({
     : area === "host" ? actions.some(action => action.id === "host.check" || action.id === "diag.bundle")
       ? <HostPage key={node.id} {...{ node, session, transport, openJob, openArea }} saveBundle={saveBundle} />
       : <p>{en.unavailable}</p>
+    : area === "nodes" && actions.some(action => action.id === "placement.show" || action.id === "node.primary") ? <>
+        {actions.some(action => action.id === "placement.show") && <NodePlacement {...{ node, session, transport }} />}
+        {actions.some(action => action.id === "node.primary") && transport.moveJob &&
+          <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
+            transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
+        {actions.filter(action => !(action.id === "node.primary" || actions.some(a => a.id === "placement.show") &&
+          ["placement.show", "placement.set", "node.drain", "node.undrain"].includes(action.id))).map(action =>
+          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+      </>
     : area === "sidecars" ? actions.some(action =>
         action.id === "airgap.status" || action.id === "searxng.status" || action.id === "images.status" || action.id === "voice.status")
       ? <SidecarsPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
