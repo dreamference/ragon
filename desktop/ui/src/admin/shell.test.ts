@@ -494,12 +494,16 @@ it("renders each offered catalogue family and retains conditional risk and targe
   expect(transport.catalogue("n").some(a => a.id === "node.remove")).toBe(false);
 });
 
-it("labels mail and indexing separately when only one service is offered", async () => {
+it.each([
+  ["index.status", "Index status"],
+  ["index", "Index"],
+])("labels mail and indexing separately when only %s is offered", async (id, label) => {
   const { POLICY } = await import("../../../shared/policy");
   const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
     { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
-    { status: 200, body: { actions: { "index.status": POLICY.adminActions.actions["index.status"] } } }, true);
+    { status: 200, body: { actions: { [id]: POLICY.adminActions.actions[id] } } }, true);
   const html = render(h(AdminPage, { area: "mail", node: transport.nodes[0], transport, session: admin, openJob: noop }));
   expect(html).toMatch(/<h2>Mail<\/h2><p>No mail actions are available on this node\.<\/p>/);
-  expect(html).toMatch(/<h2>Indexing<\/h2>.*Index status/);
+  expect(html).toContain("<h2>Indexing</h2>");
+  expect(html).toContain(`>${label}</button>`);
 });
