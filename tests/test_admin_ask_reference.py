@@ -107,9 +107,74 @@ def test_an_action_s_controls_are_registered_page_controls(reference):
         assert action["pages"] == sorted({c.split("/", 1)[0] for c in action["controls"]})
 
 
-def test_every_write_runs_through_the_ordinary_admin_route(reference):
+REGISTRY: Final[pathlib.Path] = ROOT / "ragon-rs" / "web" / "admin-rest.json"
+
+
+def test_every_action_runs_through_its_named_operation_of_the_admin_rest_api(reference):
+    operations = {op["id"]: op for op in json.loads(REGISTRY.read_text(encoding="utf-8"))}
     for action in reference["actions"]:
-        assert action["route"] == {"message": "admin/run", "path": "/api/admin/run"}
+        operation = operations[action["id"]]
+        assert operation["binding"] == "catalogue", action["id"]
+        assert action["route"] == {
+            "operationId": operation["id"],
+            "method": operation["method"],
+            "path": "/api/admin/v1" + operation["path"],
+            "scope": operation.get("scope"),
+            "authority": operation["authority"],
+        }, action["id"]
+        assert "/api/admin/run" not in json.dumps(action["route"])
+    remove = next(a for a in reference["actions"] if a["id"] == "node.group.remove")
+    assert remove["route"]["method"] == "POST"
+    assert remove["route"]["path"] == "/api/admin/v1/nodes/{nodeId}/account-groups:remove"
+
+
+def test_the_pending_registry_facts_agree_with_the_registry_once_it_carries_them(generator):
+    operations = {op["id"]: op for op in json.loads(REGISTRY.read_text(encoding="utf-8"))}
+    for action, facts in generator.REGISTRY_PENDING.items():
+        assert action in operations, action
+        for key, value in facts.items():
+            if key in operations[action]:
+                assert operations[action][key] == value, (action, key)
+    for operation in operations.values():
+        if operation.get("destructive"):
+            assert generator.REGISTRY_PENDING.get(operation["id"], {}).get("destructive"), operation["id"]
+
+
+def test_every_destructive_action_needs_the_typed_object(reference, generator):
+    """Spec 18.2 and rows 48, 65-68, 72-76, 80: a destructive action, danger or flagged by the registry (the
+    group removal is risky), asks the administrator to type the affected object in the trusted page."""
+    by_id = {action["id"]: action for action in reference["actions"]}
+    flagged = {a for a, facts in generator.REGISTRY_PENDING.items() if facts.get("destructive")}
+    for action in reference["actions"]:
+        confirm = action["confirm"]
+        destructive = action["risk"] == "danger" or action["id"] in flagged
+        assert confirm.get("destructive", False) is destructive, action["id"]
+        if destructive:
+            assert confirm["kind"] == "typed", action["id"]
+            assert confirm["typed"]["object"] == "node" or confirm["typed"]["object"] in action["inputs"], action["id"]
+    group = by_id["node.group.remove"]
+    assert group["risk"] == "risky"
+    assert group["confirm"]["kind"] == "typed" and group["confirm"]["typed"]["object"] == "group"
+    assert by_id["node.user.purge"]["confirm"]["typed"]["object"] == "name"
+    assert by_id["chat.group.member-remove"]["confirm"]["typed"]["object"] == "group"
+
+
+def test_undo_is_the_page_s_own_and_never_invented(reference):
+    """Spec 18.2 page-supported undo and row 72: group removal has none; an inverse is offered only when the
+    catalogue has it and a page presents it, carrying the object over."""
+    by_id = {action["id"]: action for action in reference["actions"]}
+    assert by_id["node.group.remove"]["undo"] is None
+    assert by_id["node.user.purge"]["undo"] is None
+    assert by_id["node.user.remove"]["undo"]["action"] == "node.user.restore"
+    assert by_id["node.user.promote"]["undo"]["action"] == "node.user.demote"
+    assert by_id["forge.on"]["undo"]["action"] == "forge.off"
+    for action in reference["actions"]:
+        undo = action["undo"]
+        if undo is None:
+            continue
+        inverse = by_id[undo["action"]]
+        assert inverse["controls"] and undo["controls"] == inverse["controls"], action["id"]
+        assert set(undo["carries"]) <= set(action["inputs"]) & set(inverse["inputs"]), action["id"]
 
 
 def test_danger_needs_the_page_s_typed_confirmation(reference):
@@ -158,4 +223,4 @@ def test_the_reference_carries_no_secret_shaped_value(reference):
     text = REFERENCE.read_text(encoding="utf-8")
     for shape in SECRET_SHAPES:
         assert not re.search(shape, text), shape
-    assert reference["version"] == 1
+    assert reference["version"] == 2
