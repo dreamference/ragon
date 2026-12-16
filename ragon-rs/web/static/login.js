@@ -4,6 +4,7 @@
 (function () {
   "use strict";
   var KEY = "ragon.session";
+  var BASE = "/api/admin/v1/access";
   var TEXT = {
     headingSignin: "Sign in",
     headingSignedIn: "Signed in",
@@ -95,7 +96,7 @@
     if (!useAppSession) {
       return Promise.resolve({ ok: true, session: session, body: {} });
     }
-    return request("/api/auth/session", { refresh_token: set.refresh_token }, set.access_token, "POST").then(function (r) {
+    return request(BASE + "/session", { refresh_token: set.refresh_token }, set.access_token, "POST").then(function (r) {
       if (!r.ok) {
         if ((path === "/device" || path === "/oauth/authorize") && r.status === 403) {
           return { ok: true, session: session, body: {} };
@@ -111,11 +112,11 @@
   function fresh() {
     var s = saved();
     if (!s || !s.refresh_token) return Promise.resolve(null);
-    return request("/api/auth/refresh", { refresh_token: s.refresh_token }, null, "POST").then(function (r) {
+    return request(BASE + "/refresh", { refresh_token: s.refresh_token }, null, "POST").then(function (r) {
       if (!r.ok) { localStorage.removeItem(KEY); return null; }
       return store(r.body).then(function (res) {
         if (!res.ok) {
-          say(res.body.error_description || TEXT.wrongAccount, true);
+          say(res.body.error_description || (res.body.error && res.body.error.message) || TEXT.wrongAccount, true);
           return null;
         }
         return res.session;
@@ -151,11 +152,11 @@
     show("done");
   }
   function signIn(create) {
-    request("/api/auth/login", { username: $("username").value, password: $("password").value, create: !!create }, null, "POST").then(function (r) {
-      if (!r.ok) { say(r.body.error_description || TEXT.failed, true); return; }
+    request(BASE + "/logins", { username: $("username").value, password: $("password").value, create: !!create }, null, "POST").then(function (r) {
+      if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || TEXT.failed, true); return; }
       store(r.body).then(function (res) {
         if (!res.ok) {
-          say(res.body.error_description || TEXT.wrongAccount, true);
+          say(res.body.error_description || (res.body.error && res.body.error.message) || TEXT.wrongAccount, true);
           show("signin");
           return;
         }
@@ -167,16 +168,16 @@
   function signOut() {
     var s = saved();
     localStorage.removeItem(KEY);
-    if (s && s.access_token) request("/api/auth/session", null, s.access_token, "DELETE");
+    if (s && s.access_token) request(BASE + "/session", null, s.access_token, "DELETE");
     say(TEXT.signedOut, false);
     show("signin");
   }
   function approveDevice() {
     var s = saved();
     if (!s) { show("signin"); return; }
-    request("/api/auth/device", { user_code: $("user-code").value.replace(/[\s-]/g, "").toUpperCase() }, s.access_token, "POST").then(function (r) {
+    request(BASE + "/device-approvals", { user_code: $("user-code").value.replace(/[\s-]/g, "").toUpperCase() }, s.access_token, "POST").then(function (r) {
       if (r.ok) remember("");
-      say(r.ok ? TEXT.approved : (r.body.error_description || TEXT.codeRejected), !r.ok);
+      say(r.ok ? TEXT.approved : (r.body.error_description || (r.body.error && r.body.error.message) || TEXT.codeRejected), !r.ok);
     });
   }
   function loadAuthorizeContext() {
@@ -222,9 +223,9 @@
       if (!s) { show("signin"); return; }
       var body = {};
       query.forEach(function (value, name) { body[name] = value; });
-      request("/api/auth/authorize", body, s.access_token, "POST").then(function (r) {
+      request(BASE + "/authorizations", body, s.access_token, "POST").then(function (r) {
         if (r.ok && r.body.redirect_to) { location.href = r.body.redirect_to; return; }
-        say(r.body.error_description || TEXT.notAllowed, true);
+        say(r.body.error_description || (r.body.error && r.body.error.message) || TEXT.notAllowed, true);
       });
     });
   }
@@ -244,7 +245,7 @@
   $("do-deny").addEventListener("click", function () {
     var s = saved();
     if (!s) { show("signin"); return; }
-    request("/api/auth/device", { user_code: codeValue(), decision: "deny" }, s.access_token, "POST").then(function (r) {
+    request(BASE + "/device-approvals", { user_code: codeValue(), decision: "deny" }, s.access_token, "POST").then(function (r) {
       if (r.ok) remember("");
       say(r.ok ? t("denied") : (r.body.error_description || (r.body.error && r.body.error.message) || t("refused")), !r.ok);
     });
