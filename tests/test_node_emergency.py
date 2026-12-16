@@ -4,6 +4,8 @@ import argparse
 import contextlib
 import hashlib
 import json
+import os
+import shutil
 import sqlite3
 import subprocess
 from datetime import UTC, datetime
@@ -14,6 +16,7 @@ import pytest
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.admin.backups import AdminBackups
 from dreamference.cli.emergency_cmds import EmergencyCommand
+from dreamference.node import emergency as emergency_module
 from dreamference.node.emergency import (
     CODE_TTL_S,
     MESSAGES,
@@ -21,10 +24,13 @@ from dreamference.node.emergency import (
     _become_primary,
     _restore_newest,
     backup_candidates,
+    gate_address,
     parse_primary_url,
+    restart_argv,
 )
 
 NOW = 1_800_000_000
+MODEL_PORT = 8123
 
 
 class FakeHelper:
@@ -52,7 +58,7 @@ class FakeHelper:
         return subprocess.CompletedProcess(argv, 1, "no match\n", "")
 
 
-def make(
+def make(  # noqa: PLR0913 - one keyword per situation a test sets up
     tmp_path: Path,
     *,
     helper: FakeHelper | None = None,
@@ -60,6 +66,8 @@ def make(
     primary: str = "primary-id",
     primary_up: bool = False,
     backups: tuple[str, ...] = ("backup-2.enc",),
+    url: bool = True,
+    located: str | None = None,
 ) -> tuple[Emergency, dict]:
     seen: dict = {"spawned": [], "restored": [], "promoted": 0}
 
@@ -71,7 +79,7 @@ def make(
         seen["promoted"] += 1
 
     advert = (
-        {"primary": primary, "primary_url": "https://primary.local:8000"}
+        {"primary": primary, **({"primary_url": "https://primary.local:8000"} if url else {})}
         if primary
         else {"auth": "primary"}
     )
@@ -83,8 +91,11 @@ def make(
         system=lambda: system,
         advertisement=lambda: advert,
         own_id=lambda: "member-id",
-        reachable=lambda host, _port: primary_up if host == "primary.local" else True,
+        reachable=lambda host, port: port == MODEL_PORT if host == "127.0.0.1" else primary_up,
         spawn=seen["spawned"].append,
+        model_port=lambda: MODEL_PORT,
+        locate=lambda _node: located,
+        has_backup=lambda: bool(backups),
         restore_newest=restore,
         become_primary=become,
     )
@@ -96,7 +107,8 @@ def test_mint_needs_root_and_writes_what_the_helper_reads(tmp_path):
     with pytest.raises(PermissionError):
         emergency.mint(euid=1000)
     assert not Path(emergency.code_file).exists()
-    Path(emergency.fails_file).parent.mkdir(parents=True)
+    Path(emergency.fails_file).parent.mkdir(parents=True, mode=0o755)
+    Path(emergency.fails_file).parent.chmod(0o755)
     Path(emergency.fails_file).write_text("4\n")
     code = emergency.mint(euid=0)
     assert code.isdigit() and len(code) == 8
@@ -105,6 +117,8 @@ def test_mint_needs_root_and_writes_what_the_helper_reads(tmp_path):
     assert int(expires) == NOW + CODE_TTL_S
     assert oct(Path(emergency.code_file).stat().st_mode & 0o777) == "0o600"
     assert not Path(emergency.fails_file).exists(), "a new code starts a new count of wrong tries"
+    assert oct(Path(emergency.code_file).parent.stat().st_mode & 0o777) == "0o700"
+    assert Path(f"{emergency.code_file}.lock").exists(), "written under the helper's lock"
 
 
 def test_status_needs_no_code_and_offers_the_two_actions(tmp_path):
@@ -117,7 +131,7 @@ def test_status_needs_no_code_and_offers_the_two_actions(tmp_path):
         "address": "primary.local:8000",
         "reachable": False,
     }
-    assert status["modelServer"]["running"] is True
+    assert status["modelServer"] == {"port": MODEL_PORT, "running": True}
     assert status["actions"]["restart"] == {"available": True, "reason": None, "command": None}
     assert status["actions"]["promote"]["available"] is True
     assert helper.checks == [], "status never touches the code"
@@ -158,9 +172,9 @@ def test_restart_without_a_code_or_with_a_wrong_or_used_code_is_refused(tmp_path
     assert emergency.restart("") == {"ok": False, "error": MESSAGES["no_code"]}
     assert emergency.restart("00000000") == {"ok": False, "error": MESSAGES["bad_code"]}
     assert seen["spawned"] == []
-    assert emergency.restart("12345678") == {"ok": True, "summary": MESSAGES["restarting"]}
-    assert seen["spawned"] == [[seen["spawned"][0][0], "server", "start"]]
-    assert seen["spawned"][0][0].endswith("ragon-admin")
+    answer = emergency.restart("12345678")
+    assert answer["ok"] is True and str(MODEL_PORT) in answer["summary"]
+    assert seen["spawned"] == [restart_argv(MODEL_PORT)]
     assert emergency.restart("12345678") == {"ok": False, "error": MESSAGES["bad_code"]}, (
         "a code works once"
     )
@@ -187,10 +201,43 @@ def test_promote_is_refused_while_the_primary_answers(tmp_path):
     assert helper.checks == [] and seen["promoted"] == 0
 
 
-def test_promote_without_a_backup_does_not_take_over(tmp_path):
-    emergency, seen = make(tmp_path, backups=())
+def test_promote_without_a_backup_does_not_take_over_or_use_the_code(tmp_path):
+    helper = FakeHelper()
+    emergency, seen = make(tmp_path, helper=helper, backups=())
     assert emergency.promote("12345678", "pass") == {"ok": False, "error": MESSAGES["no_backup"]}
-    assert seen["promoted"] == 0
+    assert seen["promoted"] == 0 and helper.checks == []
+
+
+def test_a_primary_pinned_by_id_only_is_found_where_it_advertises(tmp_path):
+    helper = FakeHelper()
+    emergency, seen = make(
+        tmp_path, helper=helper, url=False, located="https://[fd00::2]:8000", primary_up=True
+    )
+    status = emergency.status()
+    assert status["primary"] == {"id": "primary-id", "address": "[fd00::2]:8000", "reachable": True}
+    assert emergency.promote("12345678", "pass") == {"ok": False, "error": MESSAGES["primary_up"]}
+    assert helper.checks == [] and seen["promoted"] == 0
+    silent, seen = make(tmp_path, url=False, located=None)
+    assert silent.status()["primary"] == {"id": "primary-id", "address": None, "reachable": False}
+    assert silent.promote("12345678", "pass")["ok"] is True and seen["promoted"] == 1
+
+
+def test_gate_address_reads_what_find_primary_writes():
+    assert gate_address("https://primary.lan:8000") == ("primary.lan", 8000)
+    assert gate_address("https://[fe80::1%25eth0]:8443") == ("fe80::1%eth0", 8443)
+    assert gate_address("https://10.0.0.5") == ("10.0.0.5", 8000)
+    for bad in (None, "http://primary.lan:8000", "https://", "https://h:99999"):
+        assert gate_address(bad) is None
+
+
+def test_restart_stops_the_server_then_starts_it_on_the_configured_port(tmp_path, monkeypatch):
+    log = tmp_path / "calls"
+    fake = tmp_path / "ragon-admin"
+    fake.write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(emergency_module, "_admin_argv", lambda *args: [str(fake), *args])
+    subprocess.run(restart_argv(8123), check=True, timeout=30)
+    assert log.read_text().splitlines() == ["server stop --port 8123", "server start --port 8123"]
 
 
 def test_a_failed_restore_says_why_and_does_not_take_over(tmp_path):
@@ -346,3 +393,67 @@ def test_cli_emergency_code_refuses_without_root_and_status_answers_json(
     assert json.loads(capsys.readouterr().out)["secondary"] is True
     assert EmergencyCommand.handles("emergency") and EmergencyCommand.handles("emergency-code")
     assert not EmergencyCommand.handles("primary")
+
+
+PAGE_SCRIPT = Path(__file__).resolve().parents[1] / "ragon-rs" / "web" / "static" / "emergency.js"
+FAKE_PAGE = """
+const vm = require("node:vm");
+const fs = require("node:fs");
+const elements = {};
+const element = id => (elements[id] ??= {
+  id, textContent: "", hidden: false, disabled: false, handlers: {},
+  addEventListener(kind, handler) { this.handlers[kind] = handler; },
+  append(...parts) { this.textContent += parts.map(String).join(""); },
+});
+for (const id of ["emergency-restart", "emergency-promote"]) {
+  const fields = ["code", "passphrase", "submit"].map(name => ({ name, value: "x", disabled: false }));
+  const named = Object.fromEntries(fields.map(field => [field.name, field]));
+  Object.assign(element(id), { elements: Object.assign(fields, named), reset() {} });
+}
+const status = { node: "member-id", primary: { id: "primary-id", reachable: false },
+  modelServer: { port: 8000, running: true },
+  actions: { restart: { available: true }, promote: { available: true } } };
+const replies = [];
+globalThis.document = { getElementById: element, createElement: () => element("code") };
+globalThis.fetch = async (url, options = {}) => {
+  replies.push(`${options.method || "GET"} ${url}`);
+  if (options.method === "POST") return { ok: true, json: async () => ({ ok: true, summary: "now primary" }) };
+  if (replies.some(line => line.startsWith("POST"))) return { ok: false, status: 404, json: async () => ({}) };
+  return { ok: true, json: async () => status };
+};
+vm.runInThisContext(fs.readFileSync(process.argv[2], "utf8"));
+(async () => {
+  await new Promise(done => setTimeout(done, 20));
+  const form = element("emergency-promote");
+  form.handlers.submit({ preventDefault() {}, currentTarget: form });
+  await new Promise(done => setTimeout(done, 20));
+  element("emergency-refresh").handlers.click();
+  await new Promise(done => setTimeout(done, 20));
+  console.log(JSON.stringify({
+    result: element("emergency-result").textContent,
+    primary: element("emergency-primary").textContent,
+    disabled: ["emergency-restart", "emergency-promote"].every(id => [...element(id).elements].every(f => f.disabled)),
+    requests: replies,
+  }));
+})();
+"""
+
+
+def test_the_page_keeps_the_promote_result_and_disables_its_forms(tmp_path):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs node to run the page's script")
+    node = os.path.realpath(node)  # a link under ~/.local/bin counts as the install's
+    harness = tmp_path / "page.js"
+    harness.write_text(FAKE_PAGE, encoding="utf-8")
+    run = subprocess.run(
+        [node, str(harness), str(PAGE_SCRIPT)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    page = json.loads(run.stdout.strip().splitlines()[-1])
+    assert page["result"] == "now primary", "the 404 of the next status read must not replace it"
+    assert page["primary"] == "This node" and page["disabled"] is True
+    assert page["requests"] == ["GET /api/emergency", "POST /api/emergency/promote"]
