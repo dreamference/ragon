@@ -75,6 +75,16 @@ describe("company sign-in in the window", () => {
     expect(s.calls.map(([method]) => method)).toEqual(["account/login/start"]);
   });
 
+  it("the completion of another login leaves this one waiting", async () => {
+    const login = new CompanyLogin(async () => {});
+    const s = server({ "account/login/start": started });
+    await login.start(s);
+    login.finished("L0");
+    expect(login.waiting).toBe(true);
+    login.finished("L1");
+    expect(login.waiting).toBe(false);
+  });
+
   it("a server error is the answer, and a failed page open cancels", async () => {
     const login = new CompanyLogin(async () => {
       throw new Error("no browser");
