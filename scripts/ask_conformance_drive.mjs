@@ -349,6 +349,14 @@ async function attempt(page, command, password, previewed, interrupt) {
   return seen;
 }
 
+// What the page still shows and keeps once the attempt is over: two places a secret could stay.
+// The signed-in token is the page's own and is left out.
+async function leftBehind(page, token) {
+  const panel = await byId(page, "ask-panel").allInnerTexts();
+  const storage = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  return { panel: panel.join("\n"), storage: token ? storage.replaceAll(token, "") : storage };
+}
+
 async function main() {
   const config = options(process.argv.slice(2));
   if (!config.previewUi) await refuseUnseeded(config.url, process.env.RAGON_ASK_TOKEN ?? "");
@@ -390,6 +398,7 @@ async function main() {
           if (!(await next())?.done) throw new Error(`the node change was not made: ${command.interrupt}`);
         });
         Object.assign(out, await attempt(page, command, password, !!served, interrupt), { sends });
+        Object.assign(out, await leftBehind(page, process.env.RAGON_ASK_TOKEN));
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = String(error.message ?? error).split("\n")[0];
@@ -403,7 +412,7 @@ async function main() {
   }
 }
 
-export { act, confirmation, decide };
+export { act, confirmation, decide, leftBehind };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exit(2); });
