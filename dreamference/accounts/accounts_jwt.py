@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -25,6 +26,7 @@ ALGORITHM: Final[str] = "RS256"
 OPENAI_AUTH_CLAIM: Final[str] = "https://api.openai.com/auth"
 RAGON_AUTH_CLAIM: Final[str] = "https://ragon.dev/auth"
 JWT_PARTS: Final[int] = 3
+CRITICAL_HEADER: Final[str] = "crit"
 
 
 class AccountsJwt:
@@ -149,27 +151,56 @@ class AccountsJwt:
         Returns:
             dict[str, Any] | None: Its claims, or None for anything not valid now.
         """
-        parts = token.split(".")
-        if len(parts) != JWT_PARTS:
-            return None
-        try:
-            header = json.loads(self.b64url_decode(parts[0]))
-            claims = json.loads(self.b64url_decode(parts[1]))
-            signature = self.b64url_decode(parts[2])
-            self.public.verify(
-                signature, f"{parts[0]}.{parts[1]}".encode(), padding.PKCS1v15(), hashes.SHA256()
-            )
-        except (ValueError, InvalidSignature):
-            return None
-        if not isinstance(header, dict) or header.get("alg") != ALGORITHM:
-            return None
-        if not isinstance(claims, dict) or claims.get("iss") != self.issuer:
+        claims = self.verified_claims(token, lambda _header: self.public)
+        if claims is None or claims.get("iss") != self.issuer:
             return None
         clock = int(time.time()) if now is None else now
         exp = claims.get("exp")
         if not isinstance(exp, int) or exp <= clock:
             return None
         return claims
+
+    @classmethod
+    def verified_claims(
+        cls, token: str, key_for: Callable[[dict[str, Any]], rsa.RSAPublicKey | None]
+    ) -> dict[str, Any] | None:
+        """Checks a compact JWT's RS256 signature with the key `key_for` picks by its header.
+
+        The one signature check of the primary's own tokens and of an enterprise provider's ID
+        tokens. Only RS256 is accepted, whatever the header asks; a `crit` header is refused and
+        key locations in the header (`jku`, `x5u`, `jwk`) are never read.
+
+        Args:
+            token: The compact JWT.
+            key_for: Returns the public key for a decoded header, or None for an unknown one.
+
+        Returns:
+            dict[str, Any] | None: The claims (none of them checked), or None.
+        """
+        parts = token.split(".")
+        if len(parts) != JWT_PARTS:
+            return None
+        try:
+            header = json.loads(cls.b64url_decode(parts[0]))
+            if (
+                not isinstance(header, dict)
+                or header.get("alg") != ALGORITHM
+                or CRITICAL_HEADER in header
+            ):
+                return None
+            key = key_for(header)
+            if key is None:
+                return None
+            key.verify(
+                cls.b64url_decode(parts[2]),
+                f"{parts[0]}.{parts[1]}".encode(),
+                padding.PKCS1v15(),
+                hashes.SHA256(),
+            )
+            claims = json.loads(cls.b64url_decode(parts[1]))
+        except (ValueError, InvalidSignature):
+            return None
+        return claims if isinstance(claims, dict) else None
 
     def jwks(self) -> dict[str, Any]:
         """Returns the public key as a JWK Set, for `/.well-known/jwks.json`."""
