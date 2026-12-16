@@ -11,9 +11,7 @@ and nothing is chowned silently.
 
 from __future__ import annotations
 
-import grp
 import os
-import pwd
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -151,6 +149,10 @@ class HostMountSources:
         Returns:
             str: The message, ending with the `sudo chown -R` line to run.
         """
+        # pwd and grp exist only on POSIX; the package must import on Windows too.
+        import grp
+        import pwd
+
         try:
             owner = pwd.getpwuid(folder.stat().st_uid).pw_name
         except (KeyError, OSError):
