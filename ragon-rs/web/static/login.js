@@ -103,10 +103,12 @@
     if (!s) { show("signin"); return; }
     var code = codeValue();
     if (checked !== code) {
-      post(BASE.replace("/api/admin/v1/access", "/api/auth") + "/device-lookup", { user_code: code }, s.access_token).then(function (r) {
-        if (!r.ok) { say(r.body.error_description || t("refused"), true); return; }
+      post(BASE + "/device-approvals", { user_code: code, decision: "check" }, s.access_token).then(function (r) {
+        if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || t("refused"), true); return; }
         var ago = new Date(r.body.requested_at * 1000).toLocaleTimeString();
-        $("request-info").textContent = t("check").replace("{0}", r.body.origin || r.body.client || t("unknownClient")).replace("{1}", ago);
+        var who = r.body.client || t("unknownClient");
+        if (r.body.machine) who += ", " + r.body.machine;
+        $("request-info").textContent = t("check").replace("{0}", who).replace("{1}", ago);
         checked = code;
         say("", false);
       });
@@ -181,7 +183,8 @@
     post("/auth/enterprise/home/start").then(function (r) {
       if (!r.ok) { say(r.body.error === "rate-limited" ? t("wait") : t("refused"), true); return; }
       $("home-code").textContent = t("homeCode") + r.body.user_code;
-      $("home-open").href = r.body.verification_uri + "?user_code=" + encodeURIComponent(r.body.user_code);
+      // Only a web address is followed; anything else leaves the link unset.
+      if (/^https?:\/\//i.test(r.body.verification_uri || "")) $("home-open").href = r.body.verification_uri + "?user_code=" + encodeURIComponent(r.body.user_code);
       $("home-box").hidden = false;
       $("home-cancel").focus();
       say("", false);

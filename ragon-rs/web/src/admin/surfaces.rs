@@ -634,15 +634,20 @@ pub(super) async fn pre_admit(
                     Ok(f) => f,
                     Err(r) => return r,
                 };
+            let mut check = false;
             let deny = match fields.get("decision") {
                 None => false,
                 Some(Value::String(d)) if d == "approve" => false,
                 Some(Value::String(d)) if d == "deny" => true,
+                Some(Value::String(d)) if d == "check" => {
+                    check = true;
+                    false
+                }
                 Some(_) => {
                     return err(
                         StatusCode::BAD_REQUEST,
                         "invalid_request",
-                        "decision must be approve or deny.",
+                        "decision must be approve, deny or check.",
                     );
                 }
             };
@@ -658,6 +663,8 @@ pub(super) async fn pre_admit(
                 );
             };
             let named = server.sign_in_peer(peer.map(|peer| peer.ip()), &head.headers);
+            // A check is read only: who asks, from where and since when, for the person to compare.
+            let path = if check { "/oauth/device/lookup" } else { "/oauth/device/approve" };
             let body = if deny {
                 json!({ "user_code": code, "decision": "deny" })
             } else {
@@ -665,7 +672,7 @@ pub(super) async fn pre_admit(
             };
             match server
                 .login
-                .as_user_from(&named, "POST", "/oauth/device/approve", token, Some(&body))
+                .as_user_from(&named, "POST", path, token, Some(&body))
                 .await
             {
                 Ok((st, mut upstream, wait)) => {
@@ -677,7 +684,7 @@ pub(super) async fn pre_admit(
                         }
                         return refused;
                     }
-                    let state = if deny { "denied" } else { "approved" };
+                    let state = if check { "checked" } else if deny { "denied" } else { "approved" };
                     if let Some(m) = upstream.as_object_mut() {
                         m.entry("state").or_insert_with(|| json!(state));
                         no_store(answer(StatusCode::OK, Value::Object(m.clone())))

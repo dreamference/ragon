@@ -97,6 +97,10 @@ async fn accounts() -> String {
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer bt1") {
                     // Another account's JWT.
                     (200, json!({ "username": "bea", "user_id": 8, "role": "user", "binding_verified": false }))
+                } else if first.starts_with("POST /oauth/device/lookup") && bearer_ok {
+                    // The browser's address must reach the accounts service for its per-source limits.
+                    let named = text.to_ascii_lowercase().contains("x-ragon-peer: ");
+                    (200, json!({ "client": "Codex", "machine": if named { "peer-named" } else { "" }, "requested_at": 1, "expires_in": 60 }))
                 } else if first.starts_with("POST /oauth/device/approve") && bearer_ok {
                     if body.contains("\"deny\"") {
                         (200, json!({ "approved": false, "denied": true }))
@@ -721,6 +725,18 @@ async fn signin_script_and_v1_access_routes_sign_in_refresh_attach_and_approve_d
     assert_eq!(st_deny, StatusCode::OK, "{body_deny}");
     let denied: Value = serde_json::from_str(&body_deny).unwrap();
     assert_eq!((denied["state"].as_str(), denied["approved"].as_bool()), (Some("denied"), Some(false)));
+    let (st_check, body_check) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/device-approvals",
+            Some("at1"),
+            json!({ "user_code": "ABCD1234", "decision": "check" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_check, StatusCode::OK, "{body_check}");
+    let checked: Value = serde_json::from_str(&body_check).unwrap();
+    assert_eq!((checked["state"].as_str(), checked["client"].as_str(), checked["machine"].as_str()), (Some("checked"), Some("Codex"), Some("peer-named")));
     let (st_bad, _) = call(
         &server,
         post_json(
