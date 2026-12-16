@@ -21,7 +21,11 @@
 //! - [`control_plane`]: NetBird's combined server (management, signal and private DNS) as a native
 //!   process on loopback (`netbird-server`): its configuration and its command line.
 //! - [`tunnel`]: the reverse tunnel to the box (`ssh -N -R`) as a native process
-//!   (`netbird-tunnel`), on Windows' own OpenSSH client.
+//!   (`netbird-tunnel`), on Windows' own OpenSSH client; [`tunnel_key`], its own key and
+//!   known-hosts file, closed to the engine's account; [`tunnel_run`], the sidecar's body (ssh
+//!   started again ten seconds after it exits, as the Linux unit's `Restart=always`).
+//! - [`box_deploy`]: the box deployed, updated and removed over the user's SSH, its files rendered
+//!   here byte for byte as on Linux and the relay binary read from its pinned image without Docker.
 //! - [`management`]: NetBird's management API as the node uses it (first setup, the node's token,
 //!   setup keys, peers, revocation), over the caller's HTTPS.
 //! - [`public_cert`]: the control plane's public certificate: lego (pinned), DNS-01 in Cloudflare,
@@ -37,6 +41,7 @@
 //! Pure where it can be: the functions take the paths and names they need, so the tests run on
 //! every platform.
 
+pub mod box_deploy;
 pub mod ca;
 pub mod confine;
 pub mod control_plane;
@@ -46,4 +51,6 @@ pub mod peer;
 pub mod public_cert;
 pub mod public_cert_task;
 pub mod tunnel;
+pub mod tunnel_key;
+pub mod tunnel_run;
 pub mod watch;
