@@ -23,6 +23,7 @@ use crate::agent::WebTarget;
 use crate::hub::Hub;
 use crate::hub::HubConfig;
 use crate::store;
+use crate::matrix_sidecar::MatrixSidecar;
 use crate::discord;
 use crate::store::DiscordConfig;
 use crate::store::DiscordState;
@@ -70,6 +71,14 @@ pub struct Environment {
 }
 
 impl Environment {
+    fn for_command(mut self, args: &[String]) -> Result<Self, String> {
+        if let Some(home) = matrix_node_home(args)? {
+            self.codex_home = home.join(".ragon");
+            self.home = home;
+        }
+        Ok(self)
+    }
+
     pub fn dir(&self) -> PathBuf {
         store::chat_dir(&self.codex_home)
     }
@@ -208,6 +217,12 @@ pub fn user_airgapped(user_config: &Path) -> bool {
 /// Whether `args` has words after what its command takes: `ragon chat stop now` and
 /// `ragon chat telegram off --yes` (or `discord off --yes`) are refused, not run as `stop` and `off`.
 fn has_extra_words(args: &[String]) -> bool {
+    if crate::matrix_node::matches(args) {
+        return crate::matrix_node::Args::parse(args).is_err();
+    }
+    if MatrixSidecar::matches(args) {
+        return args.len() != 5;
+    }
     let takes = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
         (Some("serve" | "start" | "stop" | "status"), _) => 1,
         (Some("telegram" | "discord"), Some("setup" | "pair" | "users" | "off")) => 2,
@@ -222,10 +237,22 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     if has_extra_words(args) {
         return false;
     }
-    matches!(
+    crate::matrix_node::matches(args) || MatrixSidecar::matches(args) || matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
         (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
     )
+}
+
+/// Both launcher role checks and chat settings use the same machine web home for supervised Matrix.
+fn matrix_node_home(args: &[String]) -> Result<Option<PathBuf>, String> {
+    let dir = if crate::matrix_node::matches(args) {
+        crate::matrix_node::Args::parse(args)?.data
+    } else if MatrixSidecar::matches(args) {
+        MatrixSidecar::parse(args)?.data_dir
+    } else {
+        return Ok(None);
+    };
+    dir.parent().map(|root| Some(root.join("web"))).ok_or_else(|| "Matrix has no node data directory".into())
 }
 
 /// Refuses a bridge-starting command on a secondary node with the spec's one-line message (§2.2).
@@ -237,7 +264,8 @@ pub fn check_primary_role(
     if !is_bridge_command(args) {
         return Ok(());
     }
-    match ragon_node_locator::node_role(home) {
+    let node_home = matrix_node_home(args)?;
+    match ragon_node_locator::node_role(node_home.as_deref().unwrap_or(home)) {
         ragon_node_locator::NodeRole::Single | ragon_node_locator::NodeRole::Primary => Ok(()),
         ragon_node_locator::NodeRole::Secondary { primary_id } => {
             let name = browse(&primary_id)
@@ -266,9 +294,21 @@ pub async fn run_cli_with_browse(
         eprintln!("{refusal}");
         return 2;
     }
+    let environment = match environment.for_command(args) {
+        Ok(env) => env,
+        Err(e) => { eprintln!("{e}"); return 2; }
+    };
     let dir = environment.dir();
     match args.first().map(String::as_str) {
-        Some("serve") => serve(&environment).await,
+        Some("serve") if crate::matrix_node::matches(args) => crate::matrix_node::run(args, environment).await,
+        Some("serve") if MatrixSidecar::matches(args) => match MatrixSidecar::parse(args) {
+            Ok(sidecar) => serve(&environment, Some(sidecar)).await,
+            Err(error) => {
+                eprintln!("{error}");
+                2
+            }
+        },
+        Some("serve") => serve(&environment, None).await,
         Some("start") => start(&environment),
         // Disabled as well as stopped, so it stays off across a reboot until `ragon chat start`.
         Some("stop") => match systemctl(&["disable", "--now", UNIT_NAME]) {
@@ -323,12 +363,18 @@ pub async fn run_cli_with_browse(
     }
 }
 
-async fn serve(environment: &Environment) -> i32 {
-    let dir = environment.dir();
-    let telegram_config = TelegramConfig::load(&dir);
+pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidecar>) -> i32 {
+    let dir = sidecar.as_ref().map_or_else(|| environment.dir(), |matrix| matrix.data_dir.clone());
     let matrix_config = MatrixConfig::load(&dir);
-    let discord_config = DiscordConfig::load(&dir);
-    let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
+    if sidecar.is_some() && matrix_config.is_none() && matches!(MatrixConfig::path(&dir).try_exists(), Ok(false)) {
+        eprintln!("Matrix bridge is not configured");
+        return crate::matrix_node::NOT_CONFIGURED;
+    }
+    let (telegram_config, discord_config, hooks_config) = if sidecar.is_some() {
+        (None, None, None)
+    } else {
+        (TelegramConfig::load(&dir), DiscordConfig::load(&dir), crate::hooks::HooksConfig::load(&environment.home))
+    };
     if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && hooks_config.is_none() {
         eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, or `ragon-admin matrix start`.");
         return 1;
@@ -336,22 +382,27 @@ async fn serve(environment: &Environment) -> i32 {
     if let Some(line) = crate::bindings::settle_pairings(&dir, environment.accounts) {
         eprintln!("{line}");
     }
-    let accounts = environment.accounts_mode();
+    let accounts = crate::bindings::accounts_mode(&dir, environment.accounts);
     eprintln!("{}", mode_line(environment.accounts, accounts));
     let (agent, commands) = AgentHandle::channel();
     let (events_tx, events) = mpsc::unbounded_channel();
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
     let user_config = environment.user_config();
-    let state_for_users = ragon_web_server::auth::state_dir(&environment.codex_home);
-    let ragon_for_users = environment.ragon.clone();
+    let web_home = environment.codex_home.clone();
+    let web_state = ragon_web_server::auth::state_dir(&web_home);
+    let web_program = sidecar.is_none().then(|| environment.ragon.clone());
+    let state_for_users = web_state.clone();
+    let ragon_for_users = web_program.clone();
     let events_for_users = events_tx.clone();
-    let mut hub = Hub::new(hub_config(environment), agent, Box::new(move || user_airgapped(&user_config)));
+    let mut settings = hub_config(environment);
+    settings.dir = dir.clone();
+    let mut hub = Hub::new(settings, agent, Box::new(move || user_airgapped(&user_config)));
     if accounts {
-        let codex_home = environment.codex_home.clone();
+        let codex_home = web_home;
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
         hub = hub.with_user_links(Box::new(move |key| {
             let (handle, commands) = AgentHandle::channel();
-            let target = WebTarget { state: state_for_users.clone(), ragon: Some(ragon_for_users.clone()), key: Some(key.to_string()) };
+            let target = WebTarget { state: state_for_users.clone(), ragon: ragon_for_users.clone(), key: Some(key.to_string()) };
             tokio::spawn(crate::agent::run_link(target, commands, events_for_users.clone()));
             handle
         }));
@@ -381,9 +432,17 @@ async fn serve(environment: &Environment) -> i32 {
         hub.add_adapter("telegram", out_tx);
         adapters += 1;
     }
+    let mut matrix_health = None;
     if let Some(config) = matrix_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
-        match crate::matrix::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts).await {
+        let started = if let Some(sidecar) = &sidecar {
+            sidecar.start(&config, inbound_tx.clone(), out_rx, accounts).await.map(|health| {
+                matrix_health = Some(health);
+            })
+        } else {
+            crate::matrix::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts).await
+        };
+        match started {
             Ok(()) => {
                 hub.add_adapter("matrix", out_tx);
                 adapters += 1;
@@ -430,10 +489,14 @@ async fn serve(environment: &Environment) -> i32 {
         let _ = tokio::signal::ctrl_c().await;
         return 0;
     }
-    let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None };
+    let target = WebTarget { state: web_state, ragon: web_program, key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
     tokio::select! {
+        Err(error) = crate::matrix_sidecar::health(matrix_health) => {
+            eprintln!("Matrix bridge health listener: {error}");
+            return 1;
+        }
         () = hub.run(inbound, events) => {}
         _ = tokio::signal::ctrl_c() => {}
     }
@@ -874,6 +937,63 @@ mod tests {
         let text = unit_text(Path::new("/home/u/.local/bin/ragon"));
         assert!(text.contains("ExecStart=/home/u/.local/bin/ragon chat serve\n"));
         assert!(text.contains("After=ragon-web.service\n"));
+    }
+
+    #[tokio::test]
+    async fn supervised_matrix_uses_the_node_for_role_settings_and_bridge_isolation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("bridge-matrix");
+        let node = tmp.path().join("web");
+        let cfg = node.join(".config/dreamference");
+        let profile = tmp.path().join("profile");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let env = Environment { home: profile.clone(), codex_home: profile.join(".ragon"), ragon: tmp.path().join("unused"), accounts: None };
+        let dir = data.display().to_string();
+        let state = tmp.path().join("state").display().to_string();
+        let program = tmp.path().join("server").display().to_string();
+        let address = std::net::Ipv4Addr::new(100, 64, 0, 9).to_string();
+        let bridge = ["serve", "--matrix-sidecar", "6168", &dir, &address].map(str::to_owned);
+        let role = cfg.join("node-advertise.json");
+        std::fs::write(&role, r#"{"primary":"remote-primary"}"#).unwrap();
+        for args in [
+            bridge.to_vec(),
+            ["serve", "--matrix-node", "bridge", "6168", &dir, &state].map(str::to_owned).to_vec(),
+            ["serve", "--matrix-node", "homeserver", "8448", &dir, &state, &program].map(str::to_owned).to_vec(),
+        ] {
+            assert!(check_primary_role(&args, &profile, &|_| None).is_err());
+            assert_eq!(run_cli(&args, env.clone()).await, 2);
+        }
+        std::fs::remove_file(role).unwrap();
+        std::fs::write(cfg.join("config.toml"), r#"ragon_airgapped = "on"
+[chat]
+approval_timeout_s = 81
+"#).unwrap();
+        let scoped = env.clone().for_command(&bridge).unwrap();
+        assert_eq!(scoped.codex_home, node.join(".ragon"));
+        assert_eq!(hub_config(&scoped).approval_timeout, Duration::from_secs(81));
+        if std::env::var_os(ragon_airgapped::ENV_VAR).is_none() {
+            assert!(user_airgapped(&scoped.user_config()));
+        }
+        assert_eq!(env.clone().for_command(&["serve".into()]).unwrap().home, profile);
+
+        // A usable KW6 configuration would keep a hooks-only normal chat alive.
+        let hooks = crate::hooks::folder(&node);
+        std::fs::create_dir_all(&hooks).unwrap();
+        let port = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap().port();
+        std::fs::write(hooks.join(crate::hooks::SETTINGS_FILE), serde_json::json!({"enabled":true, "port":port}).to_string()).unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["hooks.invalid".into()]).unwrap();
+        std::fs::write(hooks.join(crate::hooks::CERT_FILE), cert.cert.pem()).unwrap();
+        std::fs::write(hooks.join(crate::hooks::KEY_FILE), cert.signing_key.serialize_pem()).unwrap();
+        let secret = hooks.join(crate::hooks::SECRET_FILE);
+        std::fs::write(&secret, "a".repeat(43)).unwrap();
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(crate::hooks::HooksConfig::load(&node).is_some());
+        std::fs::write(MatrixConfig::path(&data), "{}").unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), run_cli(&bridge, env)).await.unwrap(), 1);
     }
 
     #[test]
