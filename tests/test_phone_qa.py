@@ -42,6 +42,8 @@ def test_pairing_and_discovery_path_matching() -> None:
         "ragon-rs/web/src/cli.rs",
         "ragon-rs/web/src/server.rs",
         "ragon-rs/web/static/pair.html",
+        "ragon-rs/web/static/pair.js",
+        "ragon-rs/web/static/devices.js",
         "ragon-rs/node-locator/src/lib.rs",
         "ragon-web-rs/src/node_locator.rs",
         "ragon-rs/src/auth/commands.rs",
@@ -119,13 +121,16 @@ def test_secret_masking_hides_codes_tokens_and_passwords() -> None:
         "key=sk-ragon-abcdef123456 "
         "jwt=eyJhbGciOi.eyJzdWIiOi.SflKxwRJ "
         "url=http://10.0.0.2:3140/pair?code=87654321 "
-        '{"password": "my-secret-value"}'
+        "login=http://10.0.0.2:3140/login?code=a1b2c3d4e5f60718293a4b5c6d7e8f90 "
+        '{"password": "my-secret-value", "ownerLoginUrl": "http://10.0.0.2:3140/login?code=deadbeef01234567"}'
     )
     masked = phone_qa.mask(sample)
     assert "secret-tok" not in masked
     assert "sk-ragon-abcdef123456" not in masked
     assert "eyJhbGciOi" not in masked
     assert "87654321" not in masked
+    assert "a1b2c3d4e5f60718293a4b5c6d7e8f90" not in masked
+    assert "deadbeef01234567" not in masked
     assert "my-secret-value" not in masked
 
 
@@ -165,3 +170,17 @@ def test_dry_run_and_units_touch_no_machine(
     assert matrix_qa.main(["--node", "spark-alias", "--dry-run"]) == 0
     mx_out = capsys.readouterr().out
     assert "DRY-RUN MATRIX-QA PASS:" in mx_out
+
+
+def test_phone_browser_driver_submits_real_pair_and_devices_forms_without_injected_fetch_bypass() -> (
+    None
+):
+    """The phone browser driver must click the real /pair and all 4 /devices forms without page.evaluate."""
+    driver = (SCRIPTS_QA / "phone_browser_drive.mjs").read_text(encoding="utf-8")
+    assert 'form[action="/pair"] button[type="submit"]' in driver
+    assert "real-form-submit(/pair.js)" in driver
+    assert "real-form-submit(/devices.js)" in driver
+    for action in ("/devices/pair", "/devices/phone", "/devices/scope", "/devices/revoke"):
+        assert action in driver, f"missing real-browser click step for {action}"
+    assert "same-origin-fetch-fallback" not in driver
+    assert "page.evaluate" not in driver
