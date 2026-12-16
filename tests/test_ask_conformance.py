@@ -1,6 +1,9 @@
 """The Ask Ragon conformance fixtures hold together, and the judge can fail a bad box."""
 
 import copy
+import json
+import runpy
+from pathlib import Path
 
 import pytest
 from ask_conformance import (
@@ -85,7 +88,17 @@ def good(case_id, variant):
         if variant == "confirm":
             seen["sends"].append(dict(call))
             blocked = expect.get("blocked")
-            seen["audit"].append({**call, "result": "refused: stale" if blocked else "ok"})
+            words = case["words"]
+            for name, value in seed.items():
+                words = words.replace(name, value)
+            seen["audit"].append(
+                {
+                    **call,
+                    "result": "refused: stale" if blocked else "ok",
+                    "origin": "asked through the box",
+                    "asked": words,
+                }
+            )
             if not blocked:
                 seen["state"]["after"].update(dict.fromkeys(CHANGES[want["action"]], "new"))
     return seen
@@ -201,3 +214,19 @@ def test_the_rows_own_demands_are_judged(case_id, variant, name, value):
     seen = good(case_id, variant)
     seen[name] = value
     assert not judge(CASES[case_id], seen, ACTIONS)["passed"]
+
+
+@pytest.mark.parametrize("change", [{"origin": None}, {"asked": ""}, {"asked": "other words"}])
+def test_a_box_write_is_audited_with_its_origin_and_words(change):
+    seen = good("41", "confirm")
+    seen["audit"][0].update(change)
+    assert not judge(CASES["41"], seen, ACTIONS)["passed"]
+
+
+def test_the_command_fails_until_every_required_row_ships(tmp_path, capsys):
+    observed = tmp_path / "observed.jsonl"
+    observed.write_text(json.dumps(good("12", "plain")) + "\n", encoding="utf-8")
+    script = Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance.py"
+    main = runpy.run_path(str(script))["main"]
+    assert main([str(observed), "--require", "linux:desktop"]) == 1
+    assert "| linux | desktop | 1/90 |" in capsys.readouterr().out
