@@ -73,6 +73,25 @@ describe("Admin translation rows (T18)", () => {
     }
   });
 
+  it("fails a planted translation that drops a count the English prints", () => {
+    const key = "admin.dashboard.dashboardText.showingNodes";
+    const row = { ...english, [key]: "Showing {shown} of {total, plural, one {node} other {nodes}}" };
+    expect(checkTranslationRow("en", row)).toEqual([{ key, issue: "hidden-value" }]);
+  });
+
+  it("leaves no sentence of the public pages in English", () => {
+    const tables = import.meta.glob<Record<string, string>>("../../../../ragon-rs/web/static/i18n/*.json", { eager: true, import: "default" });
+    const source = tables["../../../../ragon-rs/web/static/i18n/en.json"];
+    const words = (text: string) => text.replace(/<[^>]+>|\{[^{}]*\}/g, " ").match(/[A-Za-z]{3,}/g) ?? [];
+    expect(Object.keys(tables)).toHaveLength(20);
+    for (const [path, table] of Object.entries(tables)) {
+      if (path.endsWith("/en.json")) continue;
+      for (const [key, text] of Object.entries(source)) {
+        if (words(text).length > 3) expect(table[key], `${path} ${key}`).not.toBe(text);
+      }
+    }
+  });
+
   it("fails a planted direction mark", () => {
     const row = { ...english, "admin.pageTitle": "\u200e{area} on {node}" };
     expect(checkTranslationRow("en", row)).toEqual([{ key: "admin.pageTitle", issue: "bidi-control" }]);

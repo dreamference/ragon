@@ -138,6 +138,21 @@ export function visibleText(source: string): string {
   return walk(parseMessage(source));
 }
 
+/** The arguments a reader sees: plain arguments, and plural counts whose "other" case prints "#". */
+export function shownArguments(source: string): Set<string> {
+  const shown = new Set<string>();
+  const prints = (nodes: MessageNode[]): boolean => nodes.some((node) => node.kind === "number");
+  const walk = (nodes: MessageNode[]) => {
+    for (const node of nodes) {
+      if (node.kind === "argument") shown.add(node.name);
+      if (node.kind === "plural" && prints(node.cases.other ?? [])) shown.add(node.name);
+      if (node.kind === "plural" || node.kind === "select") Object.values(node.cases).forEach(walk);
+    }
+  };
+  walk(parseMessage(source));
+  return shown;
+}
+
 /** Plural case labels a message uses, per plural argument. */
 export function pluralCases(source: string): Map<string, string[]> {
   const found = new Map<string, string[]>();

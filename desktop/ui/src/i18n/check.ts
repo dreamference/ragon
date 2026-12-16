@@ -1,10 +1,10 @@
 import english from "../../i18n/en.json";
-import { messageArguments, parseMessage, pluralCases, visibleText } from "./format";
+import { messageArguments, parseMessage, pluralCases, shownArguments, visibleText } from "./format";
 import type { AdminLocale, AdminMessage } from "./index";
 
 export type TranslationIssue = {
   key: string;
-  issue: "missing" | "unknown" | "empty" | "invalid" | "placeholders" | "too-long" | "untranslated" | "bidi-control";
+  issue: "missing" | "unknown" | "empty" | "invalid" | "placeholders" | "too-long" | "untranslated" | "bidi-control" | "hidden-value";
 };
 
 // The arguments a translation reads must be the English ones. A language without plural forms may
@@ -81,6 +81,12 @@ export function checkTranslationRow(
       continue;
     }
     parseMessage(message);
+    // A count or value the English prints ("Showing {shown} of # nodes") is printed in every language.
+    const shown = shownArguments(message);
+    if ([...shownArguments(source[key])].some((name) => !shown.has(name))) {
+      issues.push({ key, issue: "hidden-value" });
+      continue;
+    }
     if (Array.from(visibleText(message)).length > characterLimit(key, visibleText(source[key]))) {
       issues.push({ key, issue: "too-long" });
     }
