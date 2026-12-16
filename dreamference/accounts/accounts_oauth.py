@@ -24,8 +24,8 @@ from dreamference.accounts.accounts_enterprise_flow import (
 )
 from dreamference.accounts.accounts_enterprise_member_flow import (
     FIRST_PATH,
-    MODE_PATH,
     METHODS_PATH,
+    MODE_PATH,
     AccountsEnterpriseMemberFlow,
 )
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
@@ -102,6 +102,7 @@ BASIC_SCHEME: Final[str] = "basic"
 RESPONSE_TYPE_CODE: Final[str] = "code"
 CHALLENGE_S256: Final[str] = "S256"
 QUERY_MARK: Final[str] = "?"
+DECISION_DENY: Final[str] = "deny"
 # `LOCAL_HEADER` is set by the gate, only for a peer on the node's own loopback (it drops any
 # copy a client sends): the first account is made on the node itself (AUTH §8.6).
 MAX_DAYS: Final[int] = 366
@@ -746,7 +747,7 @@ class AccountsOauth:
         wait = self.limiter.code_wait(source, DEVICE)
         if wait:
             return self.limits.after(unknown, wait)
-        if fields.get("decision") == "deny":
+        if fields.get("decision") == DECISION_DENY:
             if not self.device.deny(user_code.strip()):
                 self.limiter.code_failed(source, DEVICE)
                 return unknown

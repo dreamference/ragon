@@ -54,7 +54,9 @@ def test_a_codex_device_sign_in_completes_through_a_company_session(primary):
     assert status == 200 and isinstance(started["interval"], str)
     poll = {"device_auth_id": started["device_auth_id"], "user_code": started["user_code"]}
     assert as_json(primary, "/api/accounts/deviceauth/token", poll)[0] == 403
-    status, _, answer = as_json(primary, APPROVE, {"user_code": started["user_code"]}, tokens["access_token"])
+    status, _, answer = as_json(
+        primary, APPROVE, {"user_code": started["user_code"]}, tokens["access_token"]
+    )
     assert (status, answer) == (200, {"approved": True})
     status, _, ready = as_json(primary, "/api/accounts/deviceauth/token", poll)
     assert status == 200
@@ -97,3 +99,18 @@ def test_denying_ends_the_poll_with_access_denied_and_needs_a_session(primary):
     grant = {"grant_type": GRANT, "device_code": started["device_code"], "client_id": STANDARD}
     assert form(primary, "/oauth/token", grant)[2]["error"] == "access_denied"
     assert as_json(primary, APPROVE, deny, tokens["access_token"])[0] == 400
+
+
+def test_a_decided_code_cannot_be_approved_or_denied_again_by_another_person(primary):
+    primary.first("fay")
+    _, _, started = form(primary, "/oauth/device/code", {"client_id": STANDARD})
+    code = started["user_code"]
+    assert primary.oauth.device.approve(code, "user-a") is True
+    assert primary.oauth.device.approve(code, "user-b") is False
+    assert primary.oauth.device.deny(code) is False
+    entry = primary.oauth.device.by_user_code(code)
+    assert (entry.user, entry.denied) == ("user-a", False)
+    _, _, other = form(primary, "/oauth/device/code", {"client_id": STANDARD})
+    assert primary.oauth.device.deny(other["user_code"]) is True
+    assert primary.oauth.device.deny(other["user_code"]) is False
+    assert primary.oauth.device.approve(other["user_code"], "user-b") is False
