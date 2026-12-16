@@ -5,17 +5,9 @@
 <meta name="viewport" content="width=device-width">
 <title>Account - Ragon</title>
 <link rel="stylesheet" href="/pair.css">
-<style>
-  section { margin: 1.5rem 0; }
-  table { border-collapse: collapse; width: 100%; }
-  td, th { text-align: left; padding: .25rem .5rem; border-bottom: 1px solid #8884; }
-  pre { white-space: pre-wrap; word-break: break-all; padding: .5rem; background: #8882; }
-  .error { color: #b00020; }
-  [hidden] { display: none; }
-</style>
 </head>
 <body>
-<main>
+<main class="account-page">
   <h1>Account</h1>
   <p id="status" role="status"></p>
 
@@ -23,7 +15,7 @@
     <h2>Sign in</h2>
     <label>Username <input id="username" autocomplete="username"></label>
     <label>Password <input id="password" type="password" autocomplete="current-password"></label>
-    <button type="submit">Sign in</button>
+    <button class="primary" type="submit">Sign in</button>
   </form>
 
   <div id="signed-in" hidden>
@@ -36,7 +28,7 @@
     <section>
       <h2>Sessions</h2>
       <table><thead><tr><th>Machine</th><th>Client</th><th>Last use</th><th></th></tr></thead><tbody id="sessions"></tbody></table>
-      <p><button id="revoke-all" type="button">Revoke all sessions</button></p>
+      <p><button class="danger-button" id="revoke-all" type="button">Revoke all sessions</button></p>
     </section>
 
     <section>
@@ -85,7 +77,7 @@
       <h2>Delete account</h2>
       <form id="delete-form">
         <label>Type your username to confirm <input id="delete-confirm"></label>
-        <button type="submit">Delete my account</button>
+        <button class="danger-button" type="submit">Delete my account</button>
       </form>
     </section>
   </div>

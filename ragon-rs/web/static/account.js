@@ -80,9 +80,10 @@
     return isNaN(d.getTime()) ? String(val) : d.toLocaleString();
   }
 
-  function button(label, action) {
+  function button(label, action, className) {
     var b = document.createElement("button");
     b.type = "button";
+    if (className) b.className = className;
     b.textContent = label;
     b.addEventListener("click", function () {
       Promise.resolve(action()).then(refresh, function (e) { say(e.message, true); });
@@ -119,7 +120,7 @@
         return api("DELETE", V1 + "/account/sessions/" + encodeURIComponent(s.id), undefined, {
           "Admin-Confirm-Target": String(s.id)
         });
-      }));
+      }, "danger-button"));
       tr.appendChild(td);
       return tr;
     }));
@@ -136,7 +137,7 @@
         return api("DELETE", V1 + "/account/keys/" + encodeURIComponent(k.name), undefined, {
           "Admin-Confirm-Target": String(k.name)
         });
-      }));
+      }, "danger-button"));
       tr.appendChild(td);
       return tr;
     }));
@@ -152,7 +153,7 @@
         return api("DELETE", V1 + "/account/bindings/" + encodeURIComponent(b.id), undefined, {
           "Admin-Confirm-Target": String(b.id)
         });
-      }));
+      }, "danger-button"));
       tr.appendChild(td);
       return tr;
     }));
@@ -200,7 +201,7 @@
       td.appendChild(button("Remove", function () {
         if (!window.confirm("Remove " + u.username + "?")) return null;
         return adminAccountCommand(":remove", "node.user.remove", u.username);
-      }));
+      }, "danger-button"));
       tr.appendChild(td);
       return tr;
     }));
