@@ -31,6 +31,9 @@ JWT_PARTS: Final[int] = 3
 class AccountsJwt:
     """Signs and checks the primary's JWTs and publishes its key as a JWKS."""
 
+    # False for the Admin envelope signer (`AccountsEnvelopeJwt`): its key never rolls over.
+    ROLLING = True
+
     def __init__(
         self,
         key_path: Path,
@@ -55,7 +58,7 @@ class AccountsJwt:
         self.issuer = issuer
         self.node_id = node_id
         self.primary_name = primary_name
-        self.keyset = AccountsKeySet(key_path, clock, journal)
+        self.keyset = AccountsKeySet(key_path, clock, journal, rolling=self.ROLLING)
 
     @property
     def key(self) -> rsa.RSAPrivateKey:

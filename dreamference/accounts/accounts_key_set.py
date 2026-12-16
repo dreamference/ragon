@@ -50,6 +50,7 @@ DAY_S: Final[int] = 86400
 # A refused automatic rollover is tried again after this long (the fleet may have been upgraded).
 REFUSED_RETRY_S: Final[int] = 3600
 CURRENT_SINCE: Final[str] = "current_since"
+ENVELOPE_FILE: Final[str] = "admin-envelope-key.pem"
 STATE_FILE: Final[str] = "signing-keys.json"
 NEXT_FILE: Final[str] = "signing-key-next.pem"
 RETIRING_FILE: Final[str] = "signing-key-retiring.pem"
@@ -70,6 +71,7 @@ class AccountsKeySet:
         clock: Callable[[], float] = time.time,
         journal: Callable[[str], None] | None = None,
         members: Members | None = None,
+        rolling: bool = True,
     ) -> None:
         """Loads the set, adopting an existing single key as the current one.
 
@@ -78,7 +80,9 @@ class AccountsKeySet:
             clock: Seconds since the epoch; tests drive it.
             journal: Receives one line per step; never a key. Silent when None.
             members: The paired members and their releases, for the old-member refusal.
+            rolling: False for a key that never rolls over (the Admin envelope key).
         """
+        self.rolling = rolling
         self.dir = current_path.parent
         self.current_path = current_path
         self.clock = clock
@@ -145,6 +149,25 @@ class AccountsKeySet:
             handle.write(pem)
         public = key.public_key()
         return SigningKey(cls.kid_of(public), key, public)
+
+    @classmethod
+    def ensure_envelope(cls, current_path: Path) -> Path:
+        """The Admin envelope key beside `current_path`: made as a copy of the current key.
+
+        Members pin the envelope's public key, so a rollover must find the copy already made:
+        `stage` and `rotate_and_retire_now` call this before they change the current key.
+        A copy another process made first stands; with no current key there is nothing to copy.
+        """
+        target = current_path.parent / ENVELOPE_FILE
+        if target.exists() or not current_path.exists():
+            return target
+        try:
+            fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, KEY_MODE)
+        except FileExistsError:
+            return target
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(current_path.read_bytes())
+        return target
 
     def adopt(self) -> None:
         """Creates the first key, or takes the existing single one as current (an upgrade).
@@ -235,7 +258,7 @@ class AccountsKeySet:
     def auto_due(self, now: float) -> bool:
         """Whether the automatic rollover should start."""
         days = int(self.state.get("auto_days") or 0)
-        if days <= 0 or self.state.get("next"):
+        if not self.rolling or days <= 0 or self.state.get("next"):
             return False
         return now - self.since() >= days * DAY_S
 
@@ -336,9 +359,12 @@ class AccountsKeySet:
 
     def stage(self, now: float, automatic: bool = False, acknowledge: bool = False) -> SigningKey:
         """Creates the next key and lists it; it signs `NEXT_LEAD_S` later. Locked, after `load()`."""
+        if not self.rolling:
+            raise KeySetError("this key does not roll over")
         if self.state.get("next"):
             raise KeySetError("a rollover is already under way")
         self.check_fleet(acknowledge)
+        self.ensure_envelope(self.current_path)
         with contextlib.suppress(FileNotFoundError):
             (self.dir / NEXT_FILE).unlink()  # a leftover of a crashed attempt
         staged = self.write_key(self.dir / NEXT_FILE)
@@ -366,6 +392,8 @@ class AccountsKeySet:
         Raises:
             KeySetError: A rollover is under way, or a member cannot re-read the key set.
         """
+        if not self.rolling:
+            raise KeySetError("this key does not roll over")
         with self.locked():
             self.load()
             self.stage(self.clock(), acknowledge=acknowledge)
@@ -382,9 +410,12 @@ class AccountsKeySet:
         Raises:
             KeySetError: A member that cannot re-read the key set is paired and no acknowledgement.
         """
+        if not self.rolling:
+            raise KeySetError("this key does not roll over")
         with self.locked():
             self.load()
             self.check_fleet(acknowledge)
+            self.ensure_envelope(self.current_path)
             now = self.clock()
             old = self.current_kid
             fresh = self.write_key(self.dir / "signing-key-new.pem")
