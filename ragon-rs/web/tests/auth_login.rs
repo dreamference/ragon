@@ -814,5 +814,52 @@ async fn a_token_the_browser_no_longer_holds_is_never_replaced_by_the_sessions()
     let (status, _) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(server.login.current_refresh("rt1"), "rt1", "a replay of the replaced token goes through unchanged");
-    assert_eq!(server.login.current_refresh("rt4"), "rt4");
+    assert_eq!(server.login.current_refresh("rt4"), "rt4");}
+
+#[tokio::test]
+async fn signin_routes_have_task_headings_session_gate_and_verified_authorize_info() {
+    let (server, _dir) = server_for("task-headings").await;
+
+    // Unpaired /signin: task heading "Sign in", no data-app-session="1".
+    let (status, body) = call(&server, req("GET", "/signin").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("<h1") && body.contains(">Sign in</h1>"), "{body}");
+    assert!(!body.contains("data-app-session=\"1\""), "{body}");
+
+    // Paired/owner /signin: task heading "Sign in" AND data-app-session="1".
+    let code = ragon_web_server::auth::issue_login_code(&server.config.state_dir).unwrap();
+    let login_res = server::router(server.clone())
+        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let cookie = login_res.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+
+    let (status, body) = call(&server, req("GET", "/signin").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(">Sign in</h1>") && body.contains("data-app-session=\"1\""), "{body}");
+
+    // /device and /oauth/authorize: task headings "Approve a device" and "Allow an application", NEVER data-app-session="1".
+    let (status, body) = call(&server, req("GET", "/device").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(">Approve a device</h1>") && !body.contains("data-app-session=\"1\""), "{body}");
+
+    let (status, body) = call(&server, req("GET", "/oauth/authorize?client_id=forgejo").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(">Allow an application</h1>") && !body.contains("data-app-session=\"1\""), "{body}");
+
+    // /pair and used /login link: task headings "Pair this device" and "Link expired" with single-use copy and way back.
+    let (status, pair_body) = call(&server, req("GET", "/pair").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(pair_body.contains("<h1>Pair this device</h1>") && pair_body.contains("ten minutes") && pair_body.contains("href=\"/\""), "{pair_body}");
+
+    let (status, expired_body) = call(&server, req("GET", "/login?code=used").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(expired_body.contains("<h1>Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/pair\""), "{expired_body}");
+
+    // Unverified authorize lookup fails closed to verified=false without echoing untrusted client_id.
+    let (status, info_body) = call(&server, req("GET", "/api/auth/authorize?client_id=UntrustedApp&redirect_uri=https://evil.invalid/cb").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let parsed: Value = serde_json::from_str(&info_body).unwrap();
+    assert_eq!(parsed["verified"], false);
+    assert!(!info_body.contains("UntrustedApp"));
 }

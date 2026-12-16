@@ -5,9 +5,32 @@
   "use strict";
   var KEY = "ragon.session";
   var BASE = "/api/admin/v1/access";
+  var UI = {
+    headingSignin: "Sign in",
+    headingSignedIn: "Signed in",
+    headingDevice: "Approve a device",
+    headingAuthorize: "Allow an application",
+    leadSignin: "Sign in with your account on this node, or create one.",
+    leadDeviceSignin: "Sign in with your Ragon account to approve the device.",
+    leadAuthorizeSignin: "Sign in with your Ragon account to review this application request.",
+    authorizeGeneric: "An application asks to sign in with your Ragon account. Continue only if you started this sign-in yourself.",
+    allowGeneric: "Allow application",
+    allowNamedPrefix: "Allow ",
+    failed: "That did not work.",
+    wrongAccount: "This ragon web belongs to another account.",
+    signedOut: "Signed out.",
+    approved: "Approved. You can go back to the other device.",
+    codeRejected: "That code was not accepted.",
+    notAllowed: "That was not allowed."
+  };
   var path = location.pathname;
   var query = new URLSearchParams(location.search);
   var $ = function (id) { return document.getElementById(id); };
+  var useAppSession = Boolean(
+    document.documentElement &&
+    document.documentElement.dataset &&
+    document.documentElement.dataset.appSession === "1"
+  );
 
   // English, Portuguese, Spanish, German and French, as the launcher's own text (auth/strings.rs).
   var TEXT = {
@@ -48,36 +71,92 @@
   }
   function say(text, bad) {
     var box = $("message");
+    if (!box) return;
     box.textContent = text;
     box.className = bad ? "bad" : "ok";
+  }
+  function setHeading(title) {
+    var h1 = $("page-title") || (document.querySelector ? document.querySelector("h1") : null);
+    if (h1) h1.textContent = title;
+    document.title = title + " - Ragon";
   }
   function post(url, body, token, method) {
     var headers = {};
     if (body) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = "Bearer " + token;
     return fetch(url, { method: method || "POST", headers: headers, body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, body: j }; }); });
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; }); });
   }
   function store(set) {
     var session = { access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now() };
     localStorage.setItem(KEY, JSON.stringify(session));
-    return post(BASE + "/session", { refresh_token: set.refresh_token }, set.access_token).then(function () { return session; });
+    if (!useAppSession) {
+      return Promise.resolve({ ok: true, session: session, body: {} });
+    }
+    return post(BASE + "/session", { refresh_token: set.refresh_token }, set.access_token).then(function (r) {
+      if (!r.ok) {
+        if ((path === "/device" || path === "/oauth/authorize") && r.status === 403) {
+          return { ok: true, session: session, body: {} };
+        }
+        if (r.status === 401 || r.status === 403) {
+          localStorage.removeItem(KEY);
+        }
+        return { ok: false, session: null, body: r.body || {} };
+      }
+      return { ok: true, session: session, body: r.body || {} };
+    });
   }
   function fresh() {
     var s = saved();
     if (!s || !s.refresh_token) return Promise.resolve(null);
     return post(BASE + "/refresh", { refresh_token: s.refresh_token }).then(function (r) {
       if (!r.ok) { localStorage.removeItem(KEY); return null; }
-      return store(r.body);
+      return store(r.body).then(function (res) {
+        if (!res.ok) {
+          say(res.body.error_description || (res.body.error && res.body.error.message) || UI.wrongAccount, true);
+          return null;
+        }
+        return res.session;
+      });
     });
   }
+  function updateSigninContext() {
+    var lead = $("signin-lead");
+    if (path === "/device") {
+      setHeading(UI.headingDevice);
+      if (lead) lead.textContent = UI.leadDeviceSignin;
+    } else if (path === "/oauth/authorize") {
+      setHeading(UI.headingAuthorize);
+      if (lead) lead.textContent = UI.leadAuthorizeSignin;
+    } else {
+      setHeading(UI.headingSignin);
+      if (lead) lead.textContent = UI.leadSignin;
+    }
+  }
   function show(id) {
-    ["signin", "first", "device", "authorize", "done"].forEach(function (name) { $(name).hidden = name !== id; });
+    ["signin", "first", "device", "authorize", "done"].forEach(function (name) {
+      var el = $(name);
+      if (el) el.hidden = name !== id;
+    });
+    if (id === "signin") updateSigninContext();
+    else if (id === "device") setHeading(UI.headingDevice);
+    else if (id === "authorize") setHeading(UI.headingAuthorize);
+    else if (id === "done") setHeading(UI.headingSignedIn);
   }
   function afterSignIn() {
     if (path === "/device") { show("device"); return; }
     if (path === "/oauth/authorize") { show("authorize"); return; }
     show("done");
+  }
+  // The v1 routes say why in `error.message`; the older ones in `error_description`.
+  function why(body, otherwise) {
+    return body.error_description || (body.error && body.error.message) || otherwise;
+  }
+  function signedIn(res) {
+    if (res.ok) return true;
+    say(why(res.body, UI.wrongAccount), true);
+    show("signin");
+    return false;
   }
   function signIn(create) {
     var request = { username: $("username").value, password: $("password").value, create: !!create };
@@ -89,24 +168,29 @@
         say("Choose a new password to sign in.", true);
         return;
       }
-      if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || "That did not work.", true); return; }
-      store(r.body).then(function () { say("", false); afterSignIn(); });
+      if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || UI.failed, true); return; }
+      store(r.body).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } });
     });
   }
 
-  $("do-signin").addEventListener("click", function () { signIn(false); });
-  $("do-create").addEventListener("click", function () { signIn(true); });
-  $("do-logout").addEventListener("click", function () {
+  function signOut() {
     var s = saved();
     localStorage.removeItem(KEY);
-    if (s) post(BASE + "/session", null, s.access_token, "DELETE");
-    say("Signed out.", false);
+    if (s && s.access_token) post(BASE + "/session", null, s.access_token, "DELETE");
+    say(UI.signedOut, false);
     show("signin");
+  }
+  if ($("signin-form")) {
+    $("signin-form").addEventListener("submit", function (ev) { ev.preventDefault(); signIn(false); });
+  }
+  if ($("do-create")) $("do-create").addEventListener("click", function () { signIn(true); });
+  ["do-logout", "do-device-logout", "do-authorize-logout"].forEach(function (id) {
+    if ($(id)) $(id).addEventListener("click", signOut);
   });
   // Approve checks the request first: who asks, from where and since when. A second press allows it.
   var checked = "";
-  $("user-code").addEventListener("input", function () { checked = ""; $("request-info").textContent = ""; });
-  $("do-approve").addEventListener("click", function () {
+  if ($("user-code")) $("user-code").addEventListener("input", function () { checked = ""; $("request-info").textContent = ""; });
+  function approveDevice() {
     var s = saved();
     if (!s) { show("signin"); return; }
     var code = codeValue();
@@ -124,10 +208,27 @@
     }
     post(BASE + "/device-approvals", { user_code: code }, s.access_token).then(function (r) {
       if (r.ok) remember("");
-      say(r.ok ? "Approved. You can go back to the other device." : (r.body.error_description || (r.body.error && r.body.error.message) || "That code was not accepted."), !r.ok);
+      say(r.ok ? UI.approved : (r.body.error_description || (r.body.error && r.body.error.message) || UI.codeRejected), !r.ok);
     });
-  });
-  $("do-allow").addEventListener("click", function () {
+  }
+  if ($("device-form")) {
+    $("device-form").addEventListener("submit", function (ev) { ev.preventDefault(); approveDevice(); });
+  }
+  function loadAuthorizeContext() {
+    if (path !== "/oauth/authorize") return;
+    var detail = $("authorize-detail");
+    var allowBtn = $("do-allow");
+    if (detail) detail.textContent = UI.authorizeGeneric;
+    if (allowBtn) allowBtn.textContent = UI.allowGeneric;
+    var ds = document.documentElement && document.documentElement.dataset ? document.documentElement.dataset : {};
+    if (typeof ds.authorizeApp === "string" && ds.authorizeApp) {
+      var hostText = typeof ds.authorizeHost === "string" && ds.authorizeHost ? " on " + ds.authorizeHost : "";
+      if (detail) detail.textContent = ds.authorizeApp + hostText + " asks to sign in with your Ragon account.";
+      if (allowBtn) allowBtn.textContent = UI.allowNamedPrefix + ds.authorizeApp;
+    }
+  }
+
+  if ($("do-allow")) $("do-allow").addEventListener("click", function () {
     var s = saved();
     if (!s) { show("signin"); return; }
     var body = {};
@@ -135,7 +236,7 @@
     post(BASE + "/authorizations", body, s.access_token).then(function (r) {
       var target = r.body && (r.body.redirect || r.body.redirect_to);
       if (r.ok && target) { location.href = target; return; }
-      say(r.body.error_description || (r.body.error && r.body.error.message) || "That was not allowed.", true);
+      say(r.body.error_description || (r.body.error && r.body.error.message) || UI.notAllowed, true);
     });
   });
   // The company round trip leaves the page, so the code being approved waits in this tab only.
@@ -146,11 +247,11 @@
   function remembered() {
     try { return sessionStorage.getItem(CODE_KEY) || ""; } catch (e) { return ""; }
   }
-  if (query.get("user_code")) $("user-code").value = query.get("user_code");
-  else if (path === "/device" && remembered()) $("user-code").value = remembered();
+  if (query.get("user_code") && $("user-code")) $("user-code").value = query.get("user_code");
+  else if (path === "/device" && remembered() && $("user-code")) $("user-code").value = remembered();
 
   function codeValue() { return $("user-code").value.replace(/[\s-]/g, "").toUpperCase(); }
-  $("do-deny").addEventListener("click", function () {
+  if ($("do-deny")) $("do-deny").addEventListener("click", function () {
     var s = saved();
     if (!s) { show("signin"); return; }
     post(BASE + "/device-approvals", { user_code: codeValue(), decision: "deny" }, s.access_token).then(function (r) {
@@ -160,11 +261,15 @@
   });
 
   // Company sign-in: the button shows only when the node says it is on.
-  $("do-company").textContent = t("company");
-  $("do-deny").textContent = t("deny");
-  $("do-first").textContent = t("next");
-  $("first-intro").textContent = t("first");
-  $("first-name").previousSibling.textContent = t("name") + " ";
+  // A page without the company sign-in elements keeps the plain sign-in.
+  var hasCompany = Boolean($("do-company"));
+  if (hasCompany) {
+    $("do-company").textContent = t("company");
+    $("do-deny").textContent = t("deny");
+    $("do-first").textContent = t("next");
+    $("first-intro").textContent = t("first");
+    if ($("first-name").previousSibling) $("first-name").previousSibling.textContent = t("name") + " ";
+  }
   // A home at another origin cannot take the provider's redirect: it shows a code to approve at the
   // main server and fetches its session once, with a cookie only this browser holds.
   var isHome = false, homeTimer = null;
@@ -176,7 +281,7 @@
   function pollHome(deadline, wait) {
     homeTimer = setTimeout(function () {
       post("/auth/enterprise/home/session").then(function (r) {
-        if (r.ok && r.body.access_token) { stopHome(); store(r.body).then(function (s) { return s; }).then(function () { say("", false); afterSignIn(); }); return; }
+        if (r.ok && r.body.access_token) { stopHome(); store(r.body).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } }); return; }
         var err = r.body && r.body.error;
         if (err === "authorization_pending" || err === "slow_down") {
           if (Date.now() < deadline) pollHome(deadline, 5000); else { stopHome(); say(t("codeExpired"), true); }
@@ -207,15 +312,17 @@
       say(r.body.error === "rate-limited" ? t("wait") : t("refused"), true);
     });
   }
-  $("do-company").addEventListener("click", startCompany);
-  $("home-open").textContent = t("homeOpen");
-  $("home-cancel").textContent = t("homeCancel");
-  $("home-wait").textContent = t("homeWait");
-  $("home-cancel").addEventListener("click", function () { stopHome(); $("do-company").focus(); });
-  post("/auth/enterprise/mode", null, null, "GET").then(function (r) {
-    $("company-box").hidden = !(r.ok && r.body.enabled === true);
-    isHome = r.ok && r.body.home === true;
-  });
+  if (hasCompany) {
+    $("do-company").addEventListener("click", startCompany);
+    $("home-open").textContent = t("homeOpen");
+    $("home-cancel").textContent = t("homeCancel");
+    $("home-wait").textContent = t("homeWait");
+    $("home-cancel").addEventListener("click", function () { stopHome(); $("do-company").focus(); });
+    post("/auth/enterprise/mode", null, null, "GET").then(function (r) {
+      $("company-box").hidden = !(r.ok && r.body.enabled === true);
+      isHome = r.ok && r.body.home === true;
+    });
+  }
 
   // A company identity new to this node: its one step is the choice of a name (400/409 keep the page).
   function firstStep(name) {
@@ -225,7 +332,8 @@
   function finishFirst() {
     firstStep($("first-name").value.trim()).then(function (r) {
       if (r.ok && r.body.access_token) {
-        store(r.body).then(function () {
+        store(r.body).then(function (res) {
+          if (!signedIn(res)) return;
           say("", false);
           // A person who began on /device goes back there; only the two known pages are followed.
           if (firstReturn === "/device" || firstReturn === "/device?company=1") { location.href = "/device"; return; }
@@ -240,8 +348,10 @@
       else { say(t(err === "expired" ? "expired" : "refused"), true); show("signin"); }
     });
   }
-  $("do-first").addEventListener("click", finishFirst);
-  $("first-name").addEventListener("keydown", function (e) { if (e.key === "Enter") finishFirst(); });
+  if (hasCompany) {
+    $("do-first").addEventListener("click", finishFirst);
+    $("first-name").addEventListener("keydown", function (e) { if (e.key === "Enter") finishFirst(); });
+  }
   function askFirst() {
     history.replaceState(null, "", path);
     return firstStep("").then(function (r) {
@@ -262,11 +372,13 @@
     history.replaceState(null, "", path);
     return post("/auth/enterprise/session").then(function (r) {
       // A failed handoff never falls back to a session an earlier person left in this browser.
-      if (r.ok) return store(r.body);
+      if (r.ok) return store(r.body).then(function (res) { return signedIn(res) ? res.session : "pending"; });
       say(t(r.body && r.body.error === "expired" ? "expired" : "refused"), true);
       return null;
     });
   }
+
+  loadAuthorizeContext();
 
   company().then(function (s) {
     if (s === "pending") return;
