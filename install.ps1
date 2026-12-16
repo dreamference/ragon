@@ -13,7 +13,8 @@ that folder on your PATH, with no administrator rights. Then Windows asks once f
 the sandbox the agent's commands run in (which /airgapped on needs), to let ragon find nodes on
 Private networks, and to run the egress audit; -NoSandbox skips that, and declining leaves a working
 client without a sandbox. The model runs on a Ragon node on your network (a DGX Spark or another
-GB10): `ragon` finds it by itself.
+GB10): `ragon` finds it by itself. A Windows PC as a node (-Role node) comes in Ragon 0.9.10.1;
+this release refuses that role and installs nothing.
 
 It also installs the desktop app, from the release's Ragon-Setup-<version>-<arm64|x64>.exe
 (checked against SHA256SUMS), silently and for you alone, under
@@ -626,6 +627,22 @@ function Invoke-NodeSidecars($Paths, $Tools, $Expect) {
 # to place next to ragon.exe; $Expect holds the SHA-256 each was checked with (Binaries, by file
 # name) and the engine zip's (Engine): both are checked again once copied where users cannot write.
 # $TrustedAlso: owner SIDs Test-NodePreflight accepts besides the system's (the installing user).
+# The engine's arguments when -EngineArgs names none: the default model from the folders
+# `ragon-admin node sync-model <node> qwen3.8-27b-nvfp4-dflash2` puts in the models folder, one
+# per repository, named after it (ragon-rs/vectors/model-sync-folders.json; the receiver is
+# ragon-rs/supervisor/src/model_inbox.rs). Until the copy arrives the engine does not start.
+$DefaultModelFolders = @{
+    Model = "Qwen3.8-27B-NVFP4"; Served = "RadixArk/Qwen3.8-27B-NVFP4"
+    Draft = "qwen3.8-27b-dflash2-nvfp4-scalesearch"; SparseHead = "qwen3.8-27b-sparse-head"
+}
+function Get-DefaultEngineArgs([string]$Models, [int]$Port) {
+    $F = $DefaultModelFolders
+    return @("--model", (Join-Path $Models $F.Model), "--served-model-name", $F.Served,
+        "--host", "0.0.0.0", "--port", "$Port", "--max-context", "131072",
+        "--draft", (Join-Path $Models $F.Draft), "--draft-block", "12", "--sessions", "2",
+        "--sparse-head-dir", (Join-Path $Models $F.SparseHead))
+}
+
 function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [string]$EngineZip, $Tools, $Hooks,
                            [string[]]$ServerArgs, [string[]]$EngineArgs, [string]$SshdConfig, [int]$Port, [int]$WaitSeconds,
                            $Expect, [string[]]$TrustedAlso = @(), $Web = @{}) {
@@ -834,6 +851,15 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
 $Repo = if ($env:RAGON_RELEASE_REPO) { $env:RAGON_RELEASE_REPO } else { "dreamference/ragon" }
 $Api = if ($env:RAGON_RELEASE_API) { $env:RAGON_RELEASE_API } else { "https://api.github.com" }
 $InstallDir = if ($env:RAGON_INSTALL_DIR) { $env:RAGON_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\Ragon\bin" }
+
+# -- the node role is not offered in 0.9.10 --------------------------------------------------------
+#
+# 0.9.10 ships the Windows client and the engine; the Windows node follows in 0.9.10.1. The refusal
+# comes before anything is fetched or placed. Removing a node installed earlier still works, and
+# RAGON_WINDOWS_NODE_EARLY=1 lets the node's own box proofs install it (docs/dev/install-modes.md).
+if ($Role -eq "node" -and -not $Uninstall -and $env:RAGON_WINDOWS_NODE_EARLY -ne "1") {
+    Fail "the Windows node comes in Ragon 0.9.10.1; the client and the engine work now (install the client with -Role client). Nothing was installed."
+}
 
 # -- which machine ---------------------------------------------------------------------------
 
@@ -1563,6 +1589,7 @@ if ($Role -eq "node") {
     Say "Installing the node under $($NodePaths.Root) (state under $($NodePaths.State))"
     try {
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
+        if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb
     } finally {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
@@ -1576,7 +1603,7 @@ if ($Role -eq "node") {
             Say "  ragon sidecars commit-models --models $($NodePaths.Models) keeps the new ones, ragon sidecars rollback-models --models $($NodePaths.Models) puts the old ones back."
         }
     }
-    Say "Weights: copy the model's folders into $($NodePaths.Models) and name them in -EngineArgs, then Restart-Service ragon-node (sync-model to a Windows node is not built yet)."
+    Say "Weights: from a Linux node, ragon-admin node sync-model <this node> qwen3.8-27b-nvfp4-dflash2 copies them into $($NodePaths.Models) and restarts the engine on them."
     # The job account's password: the first pairing's ssh login asks for it once. Shown here only.
     if ($script:NodeJobPassword) {
         Say "Pairing: on the primary, ragon node add asks once for the password of $NodeJobAccount on this PC:"

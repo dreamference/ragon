@@ -7,7 +7,9 @@ wall time of the run. Only numbers tied to a release are published.
 !!! note "How to read these numbers"
     Measured on a DGX Spark with the project's harness; it compares configurations, it is not a leaderboard score.
 
-No release has a published result yet.
+| Release | Benchmark | Solved | Previous default | Difference | p-value | Wall time |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.9.10 | SWE-bench Verified | 60 of 83 | 0.9.9: 56 of 83 | +4 | 0.503 | 11.7 h |
 
 ## Every number, with its history
 

@@ -61,7 +61,7 @@ function Invoke-TestInstall([string]$ExpectedError, [string[]]$ExpectedCalls,
 $Saved = @{}
 foreach ($Name in @("RAGON_FIT_FIXTURES", "RAGON_INSTALL_DIR", "RAGON_NODE_PROGRAM_FILES",
                      "RAGON_NODE_PROGRAM_DATA", "RAGON_NODE_LINK_ROOT", "SystemRoot",
-                     "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432")) {
+                     "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "RAGON_WINDOWS_NODE_EARLY")) {
     $Saved[$Name] = [Environment]::GetEnvironmentVariable($Name)
 }
 try {
@@ -112,6 +112,20 @@ try {
     $Calls = New-Object 'System.Collections.Generic.List[string]'
     $Verify = @("metadata", "SHA256SUMS.sig", "SHA256SUMS")
     $Check = $Verify + @("fit.ps1")
+
+    # 0.9.10 does not offer the Windows node: -Role node is refused before any download, and an
+    # uninstall still runs. The node's box proofs set RAGON_WINDOWS_NODE_EARLY=1, as the cases
+    # below do.
+    $env:RAGON_WINDOWS_NODE_EARLY = ""
+    $Messages = Invoke-TestInstall "the Windows node comes in Ragon 0.9.10.1; the client and the engine work now" @()
+    Assert-Equal ($Messages[-1] -like "*Nothing was installed.") $true
+    Assert-Equal @(Get-ChildItem -LiteralPath $Temp | Where-Object { $_.Name -notin @("release", "test-key", "test-key.pub") }).Count 0
+    $Entry = Join-Path $Temp "install.ps1"
+    [IO.File]::WriteAllText($Entry, $Installer)
+    $Messages = Invoke-TestInstall "" @("uninstall") -FromFile -Uninstall
+    Assert-Equal ($Messages[0] -like "*Removed the node: fixture node*") $true
+    Remove-Item -LiteralPath $Entry
+    $env:RAGON_WINDOWS_NODE_EARLY = "1"
 
     $Companion = Join-Path $Release "fit.ps1"
     $FitWithDiskRule = (Get-Content -LiteralPath $Fit -Raw) -replace '("disk_needed_gb": )\d+', '${1}120'

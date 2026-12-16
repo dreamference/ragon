@@ -138,7 +138,7 @@ def test_the_text_answer_names_the_tier(case, tmp_path):
 
 def test_the_text_of_the_full_mac_is_the_spec_text(tmp_path):
     out = _run("m5max-128-macos26", tmp_path).stdout
-    assert "  Apple M5 Max, 40-core GPU · 128 GB · macOS 26.2 · 412 GB free" in out
+    assert "  Apple M5 Max, 40-core GPU · 128 GB · macOS 27.2 · 412 GB free" in out
     assert "This Mac runs Ragon as a full node." in out
     assert "reading   about 934 tokens/s   (a 32,000-token prompt in about 34 s)   measured" in out
     assert "writing   about 81 tokens/s   measured" in out
@@ -161,7 +161,7 @@ def test_a_short_disk_keeps_the_tier_and_says_how_much(tmp_path):
 
 def test_client_sentences(tmp_path):
     assert (
-        "macOS 26 or later; this Mac has macOS 15.4. After an update it runs Ragon as a full node."
+        "macOS 27.2 or later; this Mac has macOS 15.4. After an update it runs Ragon as a full node."
         in (_run("m5max-128-macos15", tmp_path).stdout)
     )
     assert "48 GB is under study" in _run("m5pro-48-macos26", tmp_path).stdout
@@ -281,6 +281,17 @@ def test_an_old_macos_on_a_small_mac_does_not_promise_a_node(tmp_path):
     assert "After an update it can use Ragon as a client of a node." in got["text"]
     got = _variant("m5max-128-macos15", tmp_path / "b", sw_vers="\n")
     assert "its macOS version could not be read" in got["text"]
+
+
+def test_the_macos_floor_is_27_2_and_compares_major_and_minor(tmp_path):
+    for i, version in enumerate(("26.4", "27.1")):
+        got = _variant("m5max-128-macos26", tmp_path / f"r{i}", sw_vers=f"{version}\n")
+        assert "The Mac engine needs macOS 27.2 or later" in got["text"]
+        assert got["json"]["tier"] == "client"
+    for i, version in enumerate(("27.2", "27.2.1", "28.0")):
+        got = _variant("m5max-128-macos26", tmp_path / f"a{i}", sw_vers=f"{version}\n")
+        assert "The Mac engine needs" not in got["text"]
+        assert got["json"]["tier"] == "full"
 
 
 def test_a_reading_under_the_smallest_step_is_not_unknown_memory(tmp_path):

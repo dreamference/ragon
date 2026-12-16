@@ -33,7 +33,7 @@ the answer. The recipe follows
 ### ragon-serve, the default engine
 
 The default model is served by **ragon-serve**, the server of
-[ragon-engine](https://github.com/dreamference/ragon-engine). In 0.9.9.2 it serves the DGX Spark (CUDA); <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming in December 2026) brings `ragon-serve` to Apple silicon Macs (Metal), Windows 11 on AMD Ryzen AI Max (native HIP) and Linux on AMD Ryzen AI Max (`ragon-serve-hip`).
+[ragon-engine](https://github.com/dreamference/ragon-engine). In 0.9.9.2 it serves the DGX Spark (CUDA); <strong class="new-0910">New in 0.9.10</strong> (released in December 2026) brings `ragon-serve` to Apple silicon Macs (Metal; the Mac node comes in 0.9.10.1), Windows 11 on AMD Ryzen AI Max (native HIP; the engine package ships in 0.9.10, the Windows node comes in 0.9.10.1, about a week after 0.9.10) and Linux on AMD Ryzen AI Max (`ragon-serve-hip`).
 SGLang is one flag away on DGX Spark (see [Going back to SGLang](#going-back-to-sglang)); `--engine ragon` names
 ragon-serve explicitly.
 
@@ -52,7 +52,7 @@ What it gives you:
 
 #### Structured output and image input by platform
 
-<p><strong class="new-0910">New in 0.9.10</strong> Capabilities per node backend in 0.9.10 (0.9.10 is coming in December 2026):</p>
+<p><strong class="new-0910">New in 0.9.10</strong> Capabilities per node backend in 0.9.10 (released in December 2026):</p>
 
 | Node platform | Engine backend | Structured JSON output | Image input |
 | --- | --- | --- | --- |

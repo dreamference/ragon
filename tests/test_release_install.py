@@ -890,7 +890,7 @@ def test_a_laptop_that_is_not_a_gb10_gets_the_client_built_for_it(
 
 
 def test_a_mac_is_not_installed_as_a_node_without_the_preview_flag(tmp_path, release_server):
-    # The Mac node is a preview until its gate passes (tests/test_install_mac_node.py has the rest):
+    # The Mac node comes in 0.9.10.1 (tests/test_install_mac_node.py has the rest):
     # refused before anything is asked of the release.
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")

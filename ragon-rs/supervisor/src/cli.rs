@@ -22,6 +22,9 @@
 //! - `run --jobs-dir D` (and `start`/`install` with it) also runs the node's job queue in D as a
 //!   thread of the supervisor (src/job_runner.rs): jobs outlive the SSH session that sent them.
 //! - `job <verb> ...` is the node's job commands (src/job_cli.rs).
+//! - With `--jobs-dir` the supervisor also takes in the model copies the forced command stages in
+//!   D's inbox (src/model_inbox.rs): a thread copies each into `models` beside the state directory
+//!   while the engine serves, and the loop stops the engine only to swap the folders in.
 
 use std::path::{Path, PathBuf};
 #[cfg(not(unix))]
@@ -353,13 +356,34 @@ pub fn supervise(opts: &Options, stop: &AtomicBool) -> i32 {
 
 /// [`supervise`] with the processes and the state hook of [`NodeHooks`].
 pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
-    let Some(jobs_dir) = opts.jobs_dir.clone() else { return supervise_engine(opts, stop, hooks) };
+    let Some(jobs_dir) = opts.jobs_dir.clone() else { return supervise_engine(opts, stop, hooks, None) };
+    // The model adopter: not joined at exit, since a copy into `models` may take minutes; one cut
+    // short leaves its staged copy ready, and the next start takes it in again.
+    let (swap_tx, swap_rx) = std::sync::mpsc::channel::<crate::model_inbox::SwapRequest>();
+    let adopter_stop = std::sync::Arc::new(AtomicBool::new(false));
+    {
+        let (jobs_dir, models, log, adopter_stop) = (jobs_dir.clone(), models_dir(opts), opts.state_dir.join(SUPERVISOR_LOG), adopter_stop.clone());
+        std::thread::spawn(move || {
+            crate::model_inbox::adopter_loop(
+                &jobs_dir,
+                &models,
+                &adopter_stop,
+                &|req| swap_tx.send(req).map_err(|_| "the supervisor is stopping".to_string()),
+                &|line| append_log(&log, &line),
+            )
+        });
+    }
     // The job runner stops with the supervisor: the service's stop control or the stop file.
     let runner_stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let runner = crate::job_cli::spawn_runner_thread(scope, jobs_dir, &runner_stop);
-        let code = supervise_engine(opts, stop, hooks);
+        let code = supervise_engine(opts, stop, hooks, Some(&swap_rx));
         runner_stop.store(true, Ordering::SeqCst);
+        adopter_stop.store(true, Ordering::SeqCst);
+        // A swap asked for as the loop ended is answered, so the adopter does not wait for it.
+        while let Ok(req) = swap_rx.try_recv() {
+            let _ = req.done.send(Err("the supervisor stopped".to_string()));
+        }
         if let Some(runner) = runner {
             let _ = runner.join();
         }
@@ -367,12 +391,31 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     })
 }
 
+/// Where the engine's model folders are: `models` beside the state directory
+/// (`%ProgramData%\Ragon\models` on the Windows node).
+pub fn models_dir(opts: &Options) -> PathBuf {
+    opts.state_dir.parent().map(|p| p.join("models")).unwrap_or_else(|| opts.state_dir.join("models"))
+}
+
+/// Appends one line to a log in the state directory: a service's standard error goes nowhere.
+fn append_log(log: &Path, line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+        let _ = writeln!(f, "server run: {line}");
+    }
+}
+
 /// Whether the hooks hear the reported state now: on a change, and again every `recheck`.
 fn on_state_due(changed: bool, recheck: Option<Duration>, since_told: Duration) -> bool {
     changed || recheck.is_some_and(|every| since_told >= every)
 }
 
-fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
+fn supervise_engine(
+    opts: &Options,
+    stop: &AtomicBool,
+    hooks: &mut dyn NodeHooks,
+    swaps: Option<&std::sync::mpsc::Receiver<crate::model_inbox::SwapRequest>>,
+) -> i32 {
     if let Err(e) = std::fs::create_dir_all(&opts.state_dir) {
         eprintln!("server run: cannot create {}: {e}", opts.state_dir.display());
         return 1;
@@ -463,6 +506,14 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
             write_status(opts, &url, &sup.snapshot(Instant::now()), None, None);
             hooks.on_state("stopped", false);
             return 0;
+        }
+        // A model copy ready to go in place: the engine stops for the swap only.
+        while let Some(req) = swaps.and_then(|rx| rx.try_recv().ok()) {
+            sup.stop();
+            write_status(opts, &url, &sup.snapshot(Instant::now()), Some(me), None);
+            let swapped = crate::model_inbox::swap(&req.prepared, &req.tag, Duration::from_secs(60));
+            sup.resume();
+            let _ = req.done.send(swapped);
         }
         let mut wait = sup.tick(Instant::now());
         for (start, id) in crate::sidecar_run::take_requests(&opts.state_dir) {

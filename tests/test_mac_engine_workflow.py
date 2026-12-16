@@ -1,18 +1,30 @@
 """The release workflow's Mac engine job: it builds, signs and lists the Mac node's engine tarball.
 
 The workflow is read, never run (docs/dev/macos-signing.md has what is not verified without a Mac
-runner, the engine token and the Apple secrets).
+runner and the Apple secrets).
 """
 
 from __future__ import annotations
 
-import re
+import hashlib
+import importlib.util
+import io
+import json
+import tarfile
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
+PIN = ROOT / ".github" / "release-engine-macos.json"
+
+_spec = importlib.util.spec_from_file_location(
+    "mac_engine_stage", ROOT / "scripts" / "mac_engine_stage.py"
+)
+stage = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(stage)
 
 
 def load(name: str) -> dict:
@@ -44,29 +56,27 @@ def test_the_release_build_calls_the_engine_job_with_the_version_runner_and_sign
     assert inputs["engine_ref"]["default"] == ""
 
 
-def test_the_engine_is_the_pinned_submodule_commit_fetched_with_a_read_token():
-    token = step("Engine read token")
-    assert "git ls-tree HEAD ragon-engine" in token["run"]
-    assert token["env"]["ENGINE_TOKEN"] == "${{ secrets.RAGON_ENGINE_READ_TOKEN }}"
+def test_the_engine_is_the_pinned_submodule_commit_fetched_without_a_token():
+    # dreamference/ragon-engine is public: a token that GitHub rejects fails the checkout even of a
+    # public repository (run 49659246036), so none is sent.
+    engine = step("Engine commit")
+    assert "git ls-tree HEAD ragon-engine" in engine["run"]
+    assert engine["env"] == {"ENGINE_REF": "${{ inputs.engine_ref }}"}
     checkout = step("Check out the engine")
     assert checkout["with"]["repository"] == "dreamference/ragon-engine"
-    assert checkout["with"]["token"] == "${{ secrets.RAGON_ENGINE_READ_TOKEN }}"
     assert checkout["with"]["ref"] == "${{ steps.engine.outputs.ref }}"
-    # A release without the token fails; a dry run warns and builds nothing.
-    assert re.search(r'"\$SIGN" == "true" \]\]; then\s+echo "::error::', token["run"])
-    assert "::warning::" in token["run"] and "build=false" in token["run"]
+    assert "token" not in checkout["with"]
+    # Every step builds: nothing waits on a token any more.
+    assert not any("outputs.build" in str(s.get("if", "")) for s in steps())
 
 
-def test_the_read_token_is_passed_on_every_workflow_call_hop():
-    # A called workflow sees a repository secret only when its caller names it: without these the
-    # release fails "not set" with the secret in place.
-    passed = {"RAGON_ENGINE_READ_TOKEN": "${{ secrets.RAGON_ENGINE_READ_TOKEN }}"}
-    for called in ("mac-engine.yml", "release-build.yml"):
-        declared = load(called)[True]["workflow_call"]["secrets"]["RAGON_ENGINE_READ_TOKEN"]
-        assert declared["required"] is False
-    assert load("release-build.yml")["jobs"]["mac-engine"]["secrets"] == passed
-    assert load("release.yml")["jobs"]["build"]["secrets"] == passed
-    # The dry run stays secret-free (test_release_dry_run.py): it warns and builds no tarball.
+def test_no_workflow_passes_an_engine_token():
+    for name in ("mac-engine.yml", "release-build.yml", "release.yml", "release-dry-run.yml"):
+        assert "RAGON_ENGINE_READ_TOKEN" not in (WORKFLOWS / name).read_text()
+    assert "secrets" not in load("mac-engine.yml")[True]["workflow_call"]
+    assert "secrets" not in load("release-build.yml")[True]["workflow_call"]
+    assert "secrets" not in load("release-build.yml")["jobs"]["mac-engine"]
+    assert "secrets" not in load("release.yml")["jobs"]["build"]
     assert "secrets" not in load("release-dry-run.yml")["jobs"]["build"]
 
 
@@ -82,6 +92,13 @@ def test_the_build_is_metal_ninja_and_the_tarball_script_then_signing_and_notary
     tools = step("Build tools")["run"]
     for formula in ("ninja", "cmake", "nlohmann-json", "pcre2", "icu4c"):
         assert formula in tools
+    # cmake/grammar.cmake stops the Metal configure without the XGrammar prebuilt.
+    assert (
+        names.index("Build tools")
+        < names.index("XGrammar")
+        < names.index("Build and pack the engine")
+    )
+    assert "engine-src/scripts/build_xgrammar.sh" in step("XGrammar")["run"]
 
 
 def test_only_the_tarball_is_uploaded_so_sha256sums_lists_it():
@@ -110,3 +127,144 @@ def test_a_signed_build_without_a_version_fails():
     run = step("Build and pack the engine")["run"]
     assert '"$SIGN" == "true" && -z "$INPUT_VERSION"' in run
     assert step("Build and pack the engine")["env"]["SIGN"] == "${{ inputs.sign }}"
+
+
+def test_the_hosted_fallback_has_the_macos_26_sdk():
+    # device.mm uses MTLLanguageVersion4_0 (Metal 4): macos-15's default Xcode cannot compile it.
+    job = load("mac-engine.yml")["jobs"]["build"]
+    assert "'\"macos-26\"'" in job["runs-on"]
+
+
+# --- The tarball built on our own Mac, staged for the release the pin names ---------------------
+
+
+def tarball(path: Path, serve: bytes = b"serve") -> Path:
+    with tarfile.open(path, "w:gz") as tar:
+        info = tarfile.TarInfo("bin/ragon-serve")
+        info.size = len(serve)
+        tar.addfile(info, io.BytesIO(serve))
+    return path
+
+
+def pin_for(path: Path, serve: bytes = b"serve", version: str = "0.9.10") -> dict:
+    return {
+        "version": version,
+        "engine_commit": "7014eb5d68c24d7551055a6594c162b21624be55",
+        "asset": f"ragon-engine-macos-arm64-{version}.tar.gz",
+        "staged_release": f"engine-stage-macos-{version}",
+        "tarball_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "ragon_serve_sha256": hashlib.sha256(serve).hexdigest(),
+        "minos": "27.2",
+        "built_on": "our own Mac (Apple M5), not a GitHub runner",
+    }
+
+
+def test_the_pin_names_the_staged_tarball_and_where_it_was_built():
+    pin = stage.load_pin(PIN)
+    assert set(pin) == set(stage.KEYS)
+    assert pin["asset"] == f"ragon-engine-macos-arm64-{pin['version']}.tar.gz"
+    assert pin["staged_release"] == f"engine-stage-macos-{pin['version']}"
+    assert pin["built_on"] == "our own Mac (Apple M5), not a GitHub runner"
+    owners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text()
+    assert "/.github/release-engine-macos.json" in owners
+    assert "/scripts/mac_engine_stage.py" in owners
+
+
+def test_a_pin_without_a_sha256_is_refused(tmp_path):
+    pin = json.loads(PIN.read_text())
+    pin["tarball_sha256"] = "7aaf08cd"
+    (tmp_path / "pin.json").write_text(json.dumps(pin))
+    with pytest.raises(SystemExit, match="tarball_sha256 is not a SHA-256"):
+        stage.load_pin(tmp_path / "pin.json")
+
+
+def test_only_the_pinned_version_is_staged():
+    pin = stage.load_pin(PIN)
+    assert stage.staged(pin, pin["version"])
+    assert stage.staged(pin, pin["version"], submodule=pin["engine_commit"])
+    for other in ("", f"{pin['version']}-rc.94", f"{pin['version']}-dev.12", "0.9.11"):
+        assert not stage.staged(pin, other)
+    # The pinned version building another engine than the staged one stops the release.
+    with pytest.raises(SystemExit, match="but the staged tarball is"):
+        stage.staged(pin, pin["version"], engine_ref="0" * 40)
+
+
+def test_the_pinned_tarball_is_taken(tmp_path):
+    path = tarball(tmp_path / "ragon-engine-macos-arm64-0.9.10.tar.gz")
+    stage.check(path, pin_for(path))
+
+
+def test_a_tarball_off_the_pin_is_refused(tmp_path):
+    path = tarball(tmp_path / "ragon-engine-macos-arm64-0.9.10.tar.gz")
+    pin = pin_for(path)
+    with pytest.raises(SystemExit, match="the pin is"):
+        stage.check(path, dict(pin, tarball_sha256="0" * 64))
+    with pytest.raises(SystemExit, match=r"bin/ragon-serve in .* the pin is"):
+        stage.check(path, dict(pin, ragon_serve_sha256="0" * 64))
+    other = tarball(tmp_path / "ragon-engine-macos-arm64-0.9.9.tar.gz")
+    with pytest.raises(SystemExit, match="is not the pinned asset"):
+        stage.check(other, pin_for(other))
+
+
+def test_a_download_off_the_pin_is_refused_and_removed(tmp_path, monkeypatch):
+    good = tarball(tmp_path / "good.tar.gz")
+    pin = dict(pin_for(good), asset="ragon-engine-macos-arm64-0.9.10.tar.gz")
+    bad = tarball(tmp_path / "bad.tar.gz", b"another serve").read_bytes()
+    release = {
+        "draft": True,
+        "name": pin["staged_release"],
+        "assets": [{"name": pin["asset"], "id": 7}],
+    }
+
+    def gh_api(path: str, *headers: str) -> bytes:
+        return json.dumps([release]).encode() if "releases?" in path else body
+
+    monkeypatch.setattr(stage, "gh_api", gh_api)
+    out = tmp_path / "artifacts"
+    body = bad
+    with pytest.raises(SystemExit, match="the pin is"):
+        stage.fetch(pin, "owner/repo", out)
+    assert list(out.iterdir()) == []
+    body = good.read_bytes()
+    got = stage.fetch(pin, "owner/repo", out)
+    assert got.read_bytes() == body
+    # Only the tarball: the build path uploads no sums file either, so the release's asset list
+    # stays the same whichever way the engine came.
+    assert [p.name for p in out.iterdir()] == [pin["asset"]]
+    # Only a draft of the pinned name is the stage.
+    release["draft"] = False
+    with pytest.raises(SystemExit, match="0 draft releases"):
+        stage.fetch(pin, "owner/repo", out)
+
+
+def test_the_staged_version_builds_nothing_on_a_mac():
+    jobs = load("mac-engine.yml")["jobs"]
+    assert jobs["pin"]["runs-on"] == "ubuntu-latest"
+    decide = next(s for s in jobs["pin"]["steps"] if s.get("id") == "decide")
+    assert "scripts/mac_engine_stage.py decide" in decide["run"]
+    assert jobs["pin"]["outputs"]["staged"] == "${{ steps.decide.outputs.staged }}"
+    assert jobs["build"]["needs"] == ["pin"]
+    assert jobs["build"]["if"] == "${{ needs.pin.outputs.staged != 'true' }}"
+
+
+def test_the_release_job_takes_the_staged_tarball_before_the_checks():
+    job = load("release.yml")["jobs"]["release"]
+    assert job["permissions"]["contents"] == "write"
+    names = [str(s.get("name", s.get("uses", ""))) for s in job["steps"]]
+    download = next(i for i, n in enumerate(names) if n.startswith("actions/download-artifact"))
+    staged = names.index("The staged Mac engine")
+    assert download < staged < names.index("Check the builds' checksums")
+    assert staged < names.index("Write and sign SHA256SUMS")
+    assert staged < names.index("Check the assets against the previous release")
+    run = job["steps"][staged]["run"]
+    assert "mac_engine_stage.py --pin source/.github/release-engine-macos.json" in run
+    assert "--out artifacts/ragon-engine-macos-arm64" in run
+    assert job["steps"][staged]["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    sparse = job["steps"][0]["with"]["sparse-checkout"]
+    assert ".github/release-engine-macos.json" in sparse and "scripts/mac_engine_stage.py" in sparse
+    publish = job["steps"][names.index("Publish GitHub release")]
+    assert publish["env"]["MAC_ENGINE_STAGED"] == "${{ steps.mac_stage.outputs.staged }}"
+    assert (
+        "The macOS engine was built on our own Mac (Apple M5) from ragon-engine "
+        "${MAC_ENGINE_COMMIT}, not on a GitHub runner." in publish["run"]
+    )

@@ -51,7 +51,7 @@ def test_install_page_has_the_commands_byte_exact_and_one_section_per_system() -
         assert f"\n{command}\n" in text, command
     for anchor in SYSTEM_ANCHORS:
         assert "{#" + anchor + "}" in text, anchor
-    assert "Coming in 0.9.10" in text
+    assert "new in 0.9.10" in text
     top = text.split("## Install from a checkout")[0]
     assert (
         top.index("{#install-node}") < top.index("{#install-linux}") < top.index("{#install-macos}")

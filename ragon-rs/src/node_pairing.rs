@@ -353,6 +353,14 @@ pub enum Served {
     /// [`NIGHT_REFUSAL`] as the JSON error the sender reads, so its task fails with that reason
     /// instead of waiting for a node that will never work it.
     Night(Vec<String>),
+    /// `model-receive <key> <bytes>`: a model's cache folders as a tar on standard input
+    /// (`ragon-admin node sync-model`), received into the Windows node's models folder by
+    /// ragon_supervisor::model_inbox; elsewhere refused with [`MODEL_REFUSAL`].
+    Model(String, String),
+    /// Inventory of verified files available for a model copy.
+    ModelHave(String),
+    /// `model-sync-version <key>` (probe) and `model-sync-v2 <key>`: the verified-file transfer
+    /// (node_model_transfer.rs); a sender falls back to `model-have`/`model-receive` when refused.
     ModelTransfer { key: String, probe: bool },
 }
 
@@ -360,6 +368,10 @@ pub enum Served {
 /// another machine: nothing there works them.
 pub const NIGHT_REFUSAL: &str = "Night Shift does not take tasks from other machines on this node in this version; \
 run the task on a Linux or Windows node, or here with `ragon night add` and `ragon night run`.";
+
+/// What a node without the receiver says to `model-receive` (exit 2, a refusal).
+pub const MODEL_REFUSAL: &str = "This node does not receive model copies in this version; \
+copy the model's folders by hand (see the node's install notes).";
 
 /// The operations a paired key may ask for and how each is carried out; None refuses. Arguments
 /// are passed as words, never through a shell, and none may look like an option.
@@ -374,6 +386,10 @@ pub fn route(words: &[String]) -> Option<Served> {
         ("unpair", []) => Some(Served::Unpair),
         ("status" | "start" | "stop", []) => Some(Served::Server(vec![operation.clone()])),
         ("night-submit" | "night-status" | "night-cancel" | "night-fetched", [_]) => Some(Served::Night(words.to_vec())),
+        ("model-have", [key]) if word(key) => Some(Served::ModelHave(key.clone())),
+        ("model-receive", [key, size]) if word(key) && !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(Served::Model(key.clone(), size.clone()))
+        }
         (op, args) if JOB_OPERATIONS.contains(&op) && args.len() <= 2 && args.iter().all(word) => Some(Served::Server(words.to_vec())),
         // `git push` and `git fetch` of a job repository (the job's commit, a Night Shift task's
         // base, the result branch): git names it as `'/jobs/<name>.git'`; the supervisor checks
@@ -469,10 +485,58 @@ pub fn run_serve_job(args: &[String]) -> i32 {
             if removed { 0 } else { 1 }
         }
         Served::Night(words) => serve_night(&words),
+        Served::Model(key, size) => serve_model(&key, Some(&size)),
+        Served::ModelHave(key) => serve_model(&key, None),
         Served::Server(words) => {
             let Ok(exe) = std::env::current_exe() else { return 1 };
             Command::new(exe).arg("server").args(words).status().ok().and_then(|s| s.code()).unwrap_or(1)
         }
+    }
+}
+
+/// `model-receive <key> <bytes>`: the copy on standard input, into the service's models folder
+/// once the service has taken it in. Exit 0 with one JSON line, 1 when the copy failed, 2 when it
+/// was refused, as the Linux node's receiver.
+fn serve_model(key: &str, size: Option<&str>) -> i32 {
+    #[cfg(windows)]
+    {
+        use ragon_supervisor::model_inbox::{self, Wanted};
+        let registry = crate::model_registry::ModelRegistry::bundled();
+        let wanted: Option<Vec<Wanted>> = registry
+            .ok()
+            .and_then(|r| r.sync_folders(key))
+            .map(|folders| folders.into_iter().map(|(repo, revision)| Wanted { repo, revision }).collect());
+        let jobs = ragon_supervisor::job_cli::default_jobs_dir();
+        let Some(size) = size else {
+            let Some(wanted) = wanted else {
+                eprintln!("Unknown model key {key:?}");
+                return 2;
+            };
+            println!("{}", serde_json::json!({"have": model_inbox::model_have(&jobs, key, &wanted)}));
+            return 0;
+        };
+        let answer = model_inbox::serve_receive(
+            &jobs,
+            key,
+            size,
+            wanted.as_deref(),
+            model_inbox::free_space(&jobs),
+            std::io::stdin().lock(),
+            &|dir| model_inbox::make_private_dir(dir, ragon_supervisor::cli::DEFAULT_SERVICE_NAME),
+            model_inbox::ADOPT_WAIT,
+        );
+        if answer.code == 0 {
+            println!("{}", answer.line);
+        } else {
+            eprintln!("{}", answer.line);
+        }
+        answer.code
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, size);
+        eprintln!("❌ {MODEL_REFUSAL}");
+        2
     }
 }
 
@@ -803,11 +867,25 @@ mod tests {
         assert_eq!(route(&words(&["night-submit", "eyJpZCI6MX0="])), Some(Served::Night(words(&["night-submit", "eyJpZCI6MX0="]))));
         assert_eq!(route(&words(&["night-status", "20261125-1000-abc"])), Some(Served::Night(words(&["night-status", "20261125-1000-abc"]))));
         assert_eq!(route(&words(&["night-submit"])), None);
+        assert_eq!(
+            route(&words(&["model-receive", "qwen3.8-27b-nvfp4-dflash2", "21952000000"])),
+            Some(Served::Model("qwen3.8-27b-nvfp4-dflash2".into(), "21952000000".into()))
+        );
+        assert_eq!(route(&words(&["model-have", "the-key"])), Some(Served::ModelHave("the-key".into())));
+        for refused in [&["model-have"][..], &["model-have", "a/b"], &["model-have", "k", "extra"], &["model-receive", "k"][..], &["model-receive", "k", "-1"], &["model-receive", "k", "1e9"], &["model-receive", "--k", "5"], &["model-receive", "a/b", "5"], &["model-receive", "k", "5", "x"]] {
+            assert_eq!(route(&words(refused)), None, "{refused:?}");
+        }
         // git's own request, as sshd hands it over: the path quoted, with a leading slash from an ssh:// URL.
         for request in ["git-receive-pack '/jobs/demo-1a2b.git'", "git-upload-pack 'jobs/demo-1a2b.git'"] {
             let asked = split_request(request).unwrap();
             assert_eq!(route(&asked), Some(Served::Server(asked.clone())), "{request}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn nodes_without_an_inventory_return_the_forced_command_refusal_code() {
+        assert_eq!(serve_model("the-key", None), 2);
     }
 
     #[test]

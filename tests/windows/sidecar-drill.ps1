@@ -62,6 +62,9 @@ $Text = [IO.File]::ReadAllText((Resolve-Path $Installer).Path)
 $Swapped = [regex]::Replace($Text, "(?m)^\`$ReleaseKeys = @\(.*\)\r?$", "`$ReleaseKeys = @('$Public')")
 if ($Swapped -eq $Text) { throw "install.ps1 has no `$ReleaseKeys line to replace" }
 [IO.File]::WriteAllText($Copy, $Swapped)
+# Until the Windows node ships, install.ps1 refuses -Role node unless RAGON_WINDOWS_NODE_EARLY=1
+# (docs/dev/install-modes.md); this drill is one of the node's box proofs.
+$env:RAGON_WINDOWS_NODE_EARLY = "1"
 function Install-Drill([string[]]$More) {
     $Out = Invoke-Native { & powershell -NoProfile -ExecutionPolicy Bypass -File $Copy -Role node @More 2>&1 }
     $Code = $LASTEXITCODE

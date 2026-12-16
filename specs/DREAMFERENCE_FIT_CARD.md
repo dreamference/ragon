@@ -53,7 +53,7 @@ Each has a recommended default (first). The questions file of the job that wrote
 
 A machine's tier is decided by three facts, in this order. The first that fails decides.
 
-1. **A supported engine for the chip family.** The node engine runs on: the NVIDIA GB10 (Linux, CUDA); the AMD `Ryzen AI Max+ 395` / `gfx1151` (Windows 11 and Linux); Apple silicon with a measured row (today the M5 family) on **the newest macOS** the Metal engine needs (Metal 4 / MSL 4.0; macOS 26 or later; the check names the version from the release table, not from code). Anything else is a **client** of a node.
+1. **A supported engine for the chip family.** The node engine runs on: the NVIDIA GB10 (Linux, CUDA); the AMD `Ryzen AI Max+ 395` / `gfx1151` (Windows 11 and Linux); Apple silicon with a measured row (today the M5 family) on **the newest macOS** the Metal engine needs (Metal 4 / MSL 4.0; macOS 27.2 or later; the check names the version from the release table, not from code). Anything else is a **client** of a node.
 2. **Memory.** Nominal unified memory, rounded as in §3.3:
    - **128 GB: full.** The model, the drafter and the paged KV pool with room for many conversations [M].
    - **64 GB: entry.** The same per-conversation speed as the 128 GB machine of the same chip, fewer conversations (§4). On a 64 GB Mac the default is two conversations of 131,072 tokens each, dropping to one by itself when apps hold memory (owner ruling of 2026-12-08, in force after that night's run).
@@ -69,11 +69,11 @@ The fit check, the installer and the card all use the same rule, written once in
 
 Each answer is one plain sentence, from a fixed list (translated with the site's strings), filled with the facts read. Examples (English):
 
-- full: "This Mac (Apple M5 Max, 128 GB, macOS 26.2) runs Ragon as a full node."
+- full: "This Mac (Apple M5 Max, 128 GB, macOS 27.2) runs Ragon as a full node."
 - entry: "This machine (AMD Ryzen AI Max+ 395, 64 GB, Windows 11) runs Ragon as an entry node: the same speed per conversation as the 128 GB model, with fewer conversations at once."
-- warning, memory (a 32 GB Mac): "This Mac (Apple M5 Pro, 32 GB, macOS 26.2) can run Ragon as a node, but the model leaves almost no room: expect one short conversation, close large apps, and Ragon may stop a request to keep the Mac responsive. Using it as a client of a larger node is faster."
+- warning, memory (a 32 GB Mac): "This Mac (Apple M5 Pro, 32 GB, macOS 27.2) can run Ragon as a node, but the model leaves almost no room: expect one short conversation, close large apps, and Ragon may stop a request to keep the Mac responsive. Using it as a client of a larger node is faster."
 - client, memory: "24 GB is not enough to hold the model with room to work; this machine can use Ragon as a client of a node."
-- client, OS: "The Mac engine needs macOS 26 or later; this Mac has macOS 15.1. After an update it runs Ragon as an entry node."
+- client, OS: "The Mac engine needs macOS 27.2 or later; this Mac has macOS 15.1. After an update it runs Ragon as an entry node."
 - client, chip: "Ragon's model server does not run on this chip yet; this machine can use Ragon as a client of a node."
 - client, chip generation: "Ragon has not yet been checked on this chip generation (Apple M4); for now it can use Ragon as a client of a node." (FC2)
 
@@ -99,12 +99,12 @@ The table lives in the repository as `release/fit-table.json` (schema in §5) an
 | Chip family | Memory | OS | Tier | Reading tok/s | Writing tok/s | First token 2K | Conversations at once | Source |
 |---|---|---|---|---|---|---|---|---|
 | NVIDIA GB10 | 128 GB | Linux | full | about 2,190 [M] | 65-70 [M] | [?] | 10 (paged KV, 32 GiB pool, the 10-conversation mix) [M] | GB10 speed lanes 2026-11-21; paged fair test 2026-11-30 |
-| Apple M5 Max | 128 GB | macOS 26+ | full | 934 [M] | 80.6 [M] | 2.4 s [M] | 14 at 65K [E] (computed from the server's plan) | Mac comparison table 2026-11-30 |
-| Apple M5 Pro | 64 GB | macOS 26+ | entry | 434 [M] | 45.6 [M] | [?] | 2 at 131,072 by default, 1 when apps hold memory (owner ruling of 2026-12-08) | Metal speed on the 64 GB mini 2026-11 |
+| Apple M5 Max | 128 GB | macOS 27.2 or newer | full | 934 [M] | 80.6 [M] | 2.4 s [M] | 14 at 65K [E] (computed from the server's plan) | Mac comparison table 2026-11-30 |
+| Apple M5 Pro | 64 GB | macOS 27.2 or newer | entry | 434 [M] | 45.6 [M] | [?] | 2 at 131,072 by default, 1 when apps hold memory (owner ruling of 2026-12-08) | Metal speed on the 64 GB mini 2026-11 |
 | AMD Ryzen AI Max+ 395 | 128 GB | Windows 11 | full | 508 [M] | 38 without drafter [M]; with drafter [?] | 3.8 s [M] | [?] (4 streams measured: 34 tok/s total) | Windows comparison table 2026-11-30 |
 | AMD Ryzen AI Max+ 395 | 128 GB | Linux | full | 333-337 [M] (agent-long run) | within 1 % of Windows [M] | [?] | [?] | 1.0 speed bars plan 2026-11-23 |
 | AMD Ryzen AI Max+ 395 | 64 GB | Windows 11 / Linux | entry | as the 128 GB row [E] (same chip) | as the 128 GB row [E] | as the 128 GB row [E] | 2 [E] | the entry-node plan |
-| Apple M2 Ultra | 128 GB | macOS 26+ | client only until the Apple8 fix lands (FC2) | — | — | — | — | the M2 Ultra setup 2026-11-30 (wrong text before the fix) |
+| Apple M2 Ultra | 128 GB | macOS 27.2 or newer | client only until the Apple8 fix lands (FC2) | — | — | — | — | the M2 Ultra setup 2026-11-30 (wrong text before the fix) |
 
 Rules for the table (the honesty rules, §8, made concrete):
 
@@ -140,7 +140,7 @@ Where a comparison shows a loss on a row the product cares about (the second tur
   },
   "families": [
     {"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
-    {"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M5"}, "engine": true, "min_os": "26.0"},
+    {"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M5"}, "engine": true, "min_os": "27.2"},
     {"id": "apple-m2", "match": {"os": "macos", "cpu_brand_re": "^Apple M2"}, "engine": false, "reason": "chip_generation"},
     {"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
   ],
@@ -203,7 +203,7 @@ Each probe goes through one function per fact, and the scripts read a fixture di
 
 ```
 Ragon fit check (release 0.9.11)
-  Apple M5 Max, 40-core GPU · 128 GB · macOS 26.2, 412 GB free
+  Apple M5 Max, 40-core GPU · 128 GB · macOS 27.2, 412 GB free
 
   Tier: full node
   This Mac runs Ragon as a full node.
@@ -279,7 +279,7 @@ Exactly these fields, nothing else:
 | Tagline | Frontier AI on hardware you own. Fully compatible with Claude and OpenAI. | fixed, translated |
 | Chip | Apple M5 Max, 40-core GPU | the fit check's facts |
 | Memory | 128 GB | nominal (§3.3) |
-| OS | macOS 26.2 | name and version, no build string |
+| OS | macOS 27.2 | name and version, no build string |
 | Release | Ragon 0.9.11 | the launcher's version |
 | Tier | full node | §3 |
 | Reading | 912 tokens/s (8,000-token prompt) | step 2 |
@@ -321,7 +321,7 @@ All tests run on stand-ins; none reads the real machine's hardware or talks to a
 | Part | Test | Stand-in | Where it runs |
 |---|---|---|---|
 | Table | schema; every [M] cell has its measurement file; every [E] names an [M] base and a known rule; no host name or address in the measurement files; the rules block's tiers agree with §3 | the JSON | pytest, any dev box (Linux) and CI |
-| `fit.sh` | one fixture directory per family and OS listed here: GB10 (Linux), AMD `gfx1151` Linux with a carve-out, M5 Max 128 on macOS 26, M5 Pro 64, an M5 Pro 32 and a 48 GB Mac (warning tier), M4 Pro 24 on macOS 15 (client: OS and chip generation), M2 Ultra 128 (client until the fix), an x86 Linux laptop 32 GB, a 96 GB machine (entry by rounding), disk short; each asserts tier, reason key, expectations, `--json` | `RAGON_FIT_FIXTURES` | pytest under `sh` and `dash` on Linux; the macOS fixtures also under `/bin/sh` on the macOS CI runner (`mac-preview.yml`) |
+| `fit.sh` | one fixture directory per family and OS listed here: GB10 (Linux), AMD `gfx1151` Linux with a carve-out, M5 Max 128 on macOS 27.2, M5 Pro 64, an M5 Pro 32 and a 48 GB Mac (warning tier), M4 Pro 24 on macOS 15 (client: OS and chip generation), M2 Ultra 128 (client until the fix), an x86 Linux laptop 32 GB, a 96 GB machine (entry by rounding), disk short; each asserts tier, reason key, expectations, `--json` | `RAGON_FIT_FIXTURES` | pytest under `sh` and `dash` on Linux; the macOS fixtures also under `/bin/sh` on the macOS CI runner (`mac-preview.yml`) |
 | `fit.ps1` | the same families for Windows: AMD 128 with a 96 GB carve-out (reports 32 GB), AMD 64, an NVIDIA PC, an Arm laptop; text read on Linux as `tests/test_install_ps1.py` does, and run under Windows PowerShell 5.1 in `windows.yml` with the fixtures | `RAGON_FIT_FIXTURES` | pytest on Linux; `windows.yml` on GitHub's Windows runner |
 | No network | the scripts contain no network command (§6.1); `fit.sh` runs in `unshare -rn` (no interfaces) and still answers | none | pytest on Linux |
 | No identifiers | fixtures plant a host name, user name, serial, MAC, IP and path; none appears in any output | fixtures | pytest; cargo test |

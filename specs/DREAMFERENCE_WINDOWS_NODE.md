@@ -95,7 +95,7 @@ Two further owner answers (2026-11-06): the install takes **one UAC elevation**,
 | Advertisement | Avahi file, `_ragon-node._tcp` | `mdns-sd` responder in the supervisor, or `DnsServiceRegister`; firewall rules | Browse tested, advertise never |
 | Pairing | `NodePairing` over SSH | Same protocol, Win32-OpenSSH | To verify |
 | Jobs | Forced command, systemd user unit, memory cap, time limit, bubblewrap | Forced command `ragon node serve-job`; Job Object, memory cap, time limit, Windows sandbox | To build |
-| Model sync | tar over SSH | The same tar stream received by Rust (`tar.exe` ships with Windows) | To build |
+| Model sync | tar over SSH | The same tar stream received by Rust (`ragon-rs/supervisor/src/model_inbox.rs`) into flat folders `models\<repository name>`, every file hashed on arrival and again as the service copies it in; the engine stops only for the swap | Built (box proof: §7 G10) |
 | Night Shift | Python, systemd timer, `flock`, worktrees | `ragon night run` in Rust; Task Scheduler; same queue format (RAGON_WINDOWS_ARM §13) | Designed |
 | Search | SearXNG container | §4.3 | Open (WN2) |
 | Speech | speaches CPU container, `faster-whisper-small` | §4.3 | Open (WN2) |

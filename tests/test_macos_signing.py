@@ -203,11 +203,9 @@ def test_the_release_asks_for_signing_and_says_which_mac_app_it_carries() -> Non
     assert built["ragon-clients"]["with"]["sign"] == "${{ inputs.sign }}"
     assert built["desktop-mac"]["with"]["sign"] == "${{ inputs.sign }}"
     # Environment secrets reach a called job through its own `environment`, not from the caller.
-    # The one secret the release passes down is the engine read token, a repository secret that
-    # the Mac engine job cannot reach otherwise; never `inherit`, never a signing secret.
-    assert jobs["build"]["secrets"] == {
-        "RAGON_ENGINE_READ_TOKEN": "${{ secrets.RAGON_ENGINE_READ_TOKEN }}"
-    }
+    # The release passes no secret down (the engine repository is public); never `inherit`, never
+    # a signing secret.
+    assert "secrets" not in jobs["build"]
     for called in (built["ragon-clients"], built["desktop-mac"]):
         assert "secrets" not in called
     outputs = trigger(build)["workflow_call"]["outputs"]  # type: ignore[index]
