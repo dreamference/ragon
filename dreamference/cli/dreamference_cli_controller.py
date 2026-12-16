@@ -179,6 +179,7 @@ _ARG_MATRIX: Final[str] = "matrix"
 _ARG_NIGHT: Final[str] = "night"
 _ARG_USER: Final[str] = "user"
 _ARG_NODE: Final[str] = "node"
+_ARG_ACCOUNTS: Final[str] = "accounts"
 _ARG_NVFP4: Final[str] = "nvfp4"
 _ARG_OK: Final[str] = "ok"
 _ARG_ON: Final[str] = "on"
@@ -2555,6 +2556,7 @@ class DreamferenceCLIController:
         audit_egress_parser.add_argument("--ragon-docs-bin", default=None, help=argparse.SUPPRESS)
 
         # Command: ragon-admin node (offer this machine to the local network as a Ragon node)
+        AccountsAdmin.add_unlock_parser(subparsers)
         node_parser = subparsers.add_parser(
             "node",
             help="Advertise this machine on the local network so clients find it with no address typed",
@@ -5207,6 +5209,9 @@ class DreamferenceCLIController:
             from dreamference.swe_bench.swe_bench_command import SweBenchCommand
 
             sys.exit(SweBenchCommand.dispatch(args))
+
+        elif args.command == _ARG_ACCOUNTS:
+            sys.exit(AccountsAdmin.run_unlock(args))
 
         elif args.command == _ARG_NODE:
             from dreamference.node import NodeAdvertiser
