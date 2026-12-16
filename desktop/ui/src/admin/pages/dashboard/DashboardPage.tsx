@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ActionForm, Confirmation, Once } from "../../ActionForm";
+import { askAnchor } from "../../ask/anchors";
 import type { Area } from "../../english";
 import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
 import { dashboardFor, type DashboardSnapshot } from "./dashboardController";
@@ -44,7 +45,7 @@ function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
       event.preventDefault();
       if (draft.trim()) { onTagSet(card.id, draft); setDraft(""); }
     }}>
-      <input aria-label={`${t.newTag} for ${card.name}`} value={draft} placeholder={t.newTag}
+      <input {...askAnchor("dashboard", "fleet.tag.set.tag", card.id)} aria-label={`${t.newTag} for ${card.name}`} value={draft} placeholder={t.newTag}
         autoComplete="off" onChange={event => setDraft(event.target.value)} />
       <button type="submit" disabled={busy || !draft.trim()}>{t.addTag}</button>
     </form>}
@@ -54,15 +55,15 @@ function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
 function NodeDetailsList({ card }: { card: NodeCardData }) {
   const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
   return <dl className="admin-node-fields">
-    <dt>State</dt><dd>{statusText}</dd>
-    <dt>{t.servedModel}</dt><dd>{card.model ?? t.noModel}</dd>
-    <dt>{t.sessionsInUse}</dt><dd>{card.sessions}</dd>
-    <dt>{t.memory}</dt><dd>{t.memoryValue(card.memory.usedGb, card.memory.totalGb)}</dd>
-    <dt>{t.gpu}</dt><dd>{t.gpuValue(card.gpu.name, card.gpu.inUse)}</dd>
-    <dt>{t.temperature}</dt><dd>{t.temperatureValue(card.temperatureC)}</dd>
-    <dt>{t.version}</dt><dd>{card.version}</dd>
-    <dt>{t.lastBackup}</dt><dd>{t.backupValue(card.lastBackup.state, card.lastBackup.when)}</dd>
-    <dt>{t.bridges}</dt><dd>{formatBridges(card.bridges)}</dd>
+    <dt>State</dt><dd {...askAnchor("dashboard", "fact.dashboard.state", card.id)}>{statusText}</dd>
+    <dt>{t.servedModel}</dt><dd {...askAnchor("dashboard", "fact.dashboard.served-model", card.id)}>{card.model ?? t.noModel}</dd>
+    <dt>{t.sessionsInUse}</dt><dd {...askAnchor("dashboard", "fact.dashboard.sessions", card.id)}>{card.sessions}</dd>
+    <dt>{t.memory}</dt><dd {...askAnchor("dashboard", "fact.dashboard.memory", card.id)}>{t.memoryValue(card.memory.usedGb, card.memory.totalGb)}</dd>
+    <dt>{t.gpu}</dt><dd {...askAnchor("dashboard", "fact.dashboard.gpu", card.id)}>{t.gpuValue(card.gpu.name, card.gpu.inUse)}</dd>
+    <dt>{t.temperature}</dt><dd {...askAnchor("dashboard", "fact.dashboard.temperature", card.id)}>{t.temperatureValue(card.temperatureC)}</dd>
+    <dt>{t.version}</dt><dd {...askAnchor("dashboard", "fact.dashboard.version", card.id)}>{card.version}</dd>
+    <dt>{t.lastBackup}</dt><dd {...askAnchor("dashboard", "fact.dashboard.last-backup", card.id)}>{t.backupValue(card.lastBackup.state, card.lastBackup.when)}</dd>
+    <dt>{t.bridges}</dt><dd {...askAnchor("dashboard", "fact.dashboard.bridges", card.id)}>{formatBridges(card.bridges)}</dd>
   </dl>;
 }
 
@@ -144,10 +145,10 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
     : state.message;
 
   return <div className="admin-dashboard">
-    <section className="admin-dashboard-problems" aria-label={t.problemsTitle}>
+    <section {...askAnchor("dashboard", "fact.dashboard.problems")} className="admin-dashboard-problems" aria-label={t.problemsTitle}>
       <h2>{t.problemsTitle}</h2>
       {state.problems.length === 0 ? <p>{t.noProblems(state.cards.length)}</p> : <ul>
-        {state.problems.map(problem => <li key={problem.id} data-problem-kind={problem.kind}>
+        {state.problems.map(problem => <li key={problem.id} data-ask-part="fact.dashboard.problems" data-ask-node={problem.nodeId} data-problem-kind={problem.kind}>
           <span><strong>{problem.message}</strong>{problem.detail ? ` ${problem.detail}` : ""}</span>{" "}
           {problem.fix && <button type="button" disabled={state.busy}
             onClick={() => handlers.onFix(problem.id)}>{problem.fix.label}</button>}{" "}
@@ -166,10 +167,10 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
           onClick={() => handlers.onViewMode("table")}>{t.tableView}</button>
       </div>
       <label>{t.searchNodes}
-        <input aria-label={t.searchNodes} value={state.filter.search} placeholder={t.searchPlaceholder}
+        <input {...askAnchor("dashboard", "dashboard.search")} aria-label={t.searchNodes} value={state.filter.search} placeholder={t.searchPlaceholder}
           autoComplete="off" onChange={event => handlers.onSearch(event.target.value)} /></label>
       <label>{t.filterState}
-        <select aria-label={t.filterState} value={state.filter.state}
+        <select {...askAnchor("dashboard", "dashboard.filter-state")} aria-label={t.filterState} value={state.filter.state}
           onChange={event => handlers.onStateFilter(event.target.value as FleetFilter["state"])}>
           <option value="all">{t.allStates}</option>
           <option value="online">{t.onlineOnly}</option>
@@ -177,7 +178,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
           <option value="problems">{t.withProblems}</option>
         </select></label>
       <label>{t.filterTag}
-        <select aria-label={t.filterTag} value={state.filter.tag}
+        <select {...askAnchor("dashboard", "dashboard.filter-tag")} aria-label={t.filterTag} value={state.filter.tag}
           onChange={event => handlers.onTagFilter(event.target.value)}>
           <option value="">{t.allTags}</option>
           {state.tags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
@@ -185,7 +186,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
       <p>{t.showingNodes(state.filtered.length, state.cards.length)}</p>
       {fleetRunEntry && <div className="admin-fleet-actions">
         <label>{t.fleetAction}
-          <select aria-label={t.fleetAction} value={state.fleetAction}
+          <select {...askAnchor("dashboard", "fleet.run.action")} aria-label={t.fleetAction} value={state.fleetAction}
             onChange={event => handlers.onFleetAction(event.target.value)}>
             {fleetChoices.map(choice => <option key={choice} value={choice}>{choice}</option>)}
           </select></label>
@@ -223,20 +224,20 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
           const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
           const points = nodeChartPoints(periodSeries[card.id] ?? [], state.metric);
           return <tr key={card.id} data-node={card.id} data-status={card.status}>
-            <td><input type="checkbox" aria-label={t.selectNode(card.name)}
+            <td><input {...askAnchor("dashboard", "dashboard.select-node", card.id)} type="checkbox" aria-label={t.selectNode(card.name)}
               checked={state.selectedNodes.includes(card.id)}
               onChange={() => handlers.onToggleSelect(card.id)} /></td>
             <th scope="row">{card.name} ({card.role === "primary" ? t.primaryRole : t.memberRole})
               {!card.paired && <div>{t.unpairedNotice}: <code>{t.unpairedCommand(card.name)}</code></div>}</th>
-            <td>{statusText}</td>
-            <td>{card.model ?? t.noModel}</td>
-            <td>{card.sessions}</td>
-            <td>{t.memoryValue(card.memory.usedGb, card.memory.totalGb)}</td>
-            <td>{t.gpuValue(card.gpu.name, card.gpu.inUse)}</td>
-            <td>{t.temperatureValue(card.temperatureC)}</td>
-            <td>{card.version}</td>
-            <td>{t.backupValue(card.lastBackup.state, card.lastBackup.when)}</td>
-            <td>{formatBridges(card.bridges)}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.state", card.id)}>{statusText}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.served-model", card.id)}>{card.model ?? t.noModel}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.sessions", card.id)}>{card.sessions}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.memory", card.id)}>{t.memoryValue(card.memory.usedGb, card.memory.totalGb)}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.gpu", card.id)}>{t.gpuValue(card.gpu.name, card.gpu.inUse)}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.temperature", card.id)}>{t.temperatureValue(card.temperatureC)}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.version", card.id)}>{card.version}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.last-backup", card.id)}>{t.backupValue(card.lastBackup.state, card.lastBackup.when)}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.bridges", card.id)}>{formatBridges(card.bridges)}</td>
             <td><TagControls card={card} canTag={canTag} busy={state.busy}
               onTagSet={handlers.onTagSet} onTagRemove={handlers.onTagRemove} /></td>
             <td><Sparkline width={84} height={24} points={points}
@@ -248,12 +249,12 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
     <section className="admin-fleet-charts" aria-label={t.chartsTitle}>
       <h2>{t.chartsTitle}</h2>
       <label>{t.metricLabel}
-        <select aria-label={t.metricLabel} value={state.metric}
+        <select {...askAnchor("dashboard", "dashboard.metric")} aria-label={t.metricLabel} value={state.metric}
           onChange={event => handlers.onMetric(event.target.value as MetricKind)}>
           {metricKinds.map(kind => <option key={kind} value={kind}>{t.metrics[kind]}</option>)}
         </select></label>
       <label>{t.periodLabel}
-        <select aria-label={t.periodLabel} value={state.period}
+        <select {...askAnchor("dashboard", "dashboard.period")} aria-label={t.periodLabel} value={state.period}
           onChange={event => void handlers.onPeriod(event.target.value as ChartPeriod)}>
           {chartPeriods.map(period => <option key={period} value={period}>{t.periods[period]}</option>)}
         </select></label>

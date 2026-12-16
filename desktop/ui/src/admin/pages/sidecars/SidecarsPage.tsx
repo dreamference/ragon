@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Confirmation, submit } from "../../ActionForm";
 import { en } from "../../english";
+import { askAnchor } from "../../ask/anchors";
 import type { Action, AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
 import { sidecarsText as text } from "./english";
 import {
@@ -189,9 +190,9 @@ export function SidecarsPage({ node, session, transport, openJob, openArea }: {
       <p>{text.airgapStaysLocal}</p>
       <dl>
         <dt>{text.airgapState}</dt>
-        <dd>{snapshot ? (airgapped ? text.airgapOn : text.airgapOff) : text.unavailable}</dd>
+        <dd {...askAnchor("sidecars", "fact.sidecars.mode")}>{snapshot ? (airgapped ? text.airgapOn : text.airgapOff) : text.unavailable}</dd>
         <dt>{text.airgapConfigured}</dt>
-        <dd>{snapshot ? (snapshot.configured === "on" ? text.airgapOn : text.airgapOff) : text.unavailable}</dd>
+        <dd {...askAnchor("sidecars", "fact.sidecars.configured-mode")}>{snapshot ? (snapshot.configured === "on" ? text.airgapOn : text.airgapOff) : text.unavailable}</dd>
         <dt>{text.lastAuditLabel}</dt>
         <dd>{snapshot ? formatAuditSummary(snapshot.lastAudit) : text.unavailable}</dd>
       </dl>
@@ -199,6 +200,7 @@ export function SidecarsPage({ node, session, transport, openJob, openArea }: {
       {snapshot && !snapshot.configWritable && <p role="status">{text.airgapUnwritable}</p>}
       {airgapSet ? <>
         <button
+          {...askAnchor("sidecars", "airgap.set")}
           type="button"
           disabled={Boolean(busyKey) || Boolean(snapshot && !snapshot.configWritable)}
           onClick={() =>
@@ -377,6 +379,7 @@ function renderSidecarCard({
           {start && (
             <label>
               <input
+                {...askAnchor("sidecars", "images.start.noSiglip")}
                 type="checkbox"
                 checked={noSiglip}
                 onChange={event => setNoSiglip(event.target.checked)}

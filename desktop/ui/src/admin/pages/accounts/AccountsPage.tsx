@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { copyText } from "../../../clipboard";
 import { Confirmation, Dialog, submit } from "../../ActionForm";
+import { askAnchor } from "../../ask/anchors";
 import { en } from "../../english";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
 import {
@@ -191,7 +192,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
     {message && <p role="status">{message}</p>}
     {problem && <p role="alert">{problem}</p>}
 
-    <section aria-label={text.usersHeading}>
+    <section {...askAnchor("accounts", "node.user.list")} aria-label={text.usersHeading}>
       <h2>{text.usersHeading}</h2>
       {snapshot.users.length === 0 ? <p>{text.noUsers}</p> : <ul>
         {snapshot.users.map(account => {
@@ -229,7 +230,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
       </ul>}
     </section>
 
-    {find("node.user.invite") && <section aria-label={text.inviteHeading}>
+    {find("node.user.invite") && <section {...askAnchor("accounts", "node.user.invite")} aria-label={text.inviteHeading}>
       <h2>{text.inviteHeading}</h2>
       <form onSubmit={event => {
         event.preventDefault();
@@ -248,20 +249,20 @@ export function AccountsPage({ node, session, transport, openJob }: {
           setProblem(text.failed);
         }
       }}>
-        <label>{text.inviteRole} <select name="role" defaultValue="user">
+        <label>{text.inviteRole} <select {...askAnchor("accounts", "node.user.invite.role")} name="role" defaultValue="user">
           {inviteRoles.map(role => <option key={role} value={role}>{role}</option>)}
         </select></label>
-        <label>{text.inviteExpires} <select name="expires" defaultValue="24h">
+        <label>{text.inviteExpires} <select {...askAnchor("accounts", "node.user.invite.expires")} name="expires" defaultValue="24h">
           {inviteDurations.map(dur => <option key={dur} value={dur}>{dur}</option>)}
         </select></label>
-        <label>{text.inviteGroup} <select name="group" defaultValue="">
+        <label>{text.inviteGroup} <select {...askAnchor("accounts", "node.user.invite.group")} name="group" defaultValue="">
           <option value="">{text.inviteNoGroup}</option>
           {groupNames.map(g => <option key={g} value={g}>{g}</option>)}
         </select></label>
-        <label>{text.inviteNote} <input name="note" type="text" maxLength={200} autoComplete="off" /></label>
+        <label>{text.inviteNote} <input {...askAnchor("accounts", "node.user.invite.note")} name="note" type="text" maxLength={200} autoComplete="off" /></label>
         <button disabled={busy}>{text.createInvite}</button>
       </form>
-      <h3>{text.openInvites}</h3>
+      <h3 {...askAnchor("accounts", "node.user.invites")}>{text.openInvites}</h3>
       {snapshot.invites.length === 0 ? <p>{text.noInvites}</p> : <ul>
         {snapshot.invites.map(inv => <li key={inv.id}>
           {inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · expires {formatEpochUtc(inv.expires)}
@@ -273,7 +274,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
       </ul>}
     </section>}
 
-    {find("node.user.reset") && <section aria-label={text.resetHeading}>
+    {find("node.user.reset") && <section {...askAnchor("accounts", "node.user.reset")} aria-label={text.resetHeading}>
       <h2>{text.resetHeading}</h2>
       <form onSubmit={event => {
         event.preventDefault();
@@ -288,12 +289,12 @@ export function AccountsPage({ node, session, transport, openJob }: {
           setProblem(text.failed);
         }
       }}>
-        <label>{text.resetAccount} <select value={resetUser} required
+        <label>{text.resetAccount} <select {...askAnchor("accounts", "node.user.reset.name")} value={resetUser} required
           onChange={e => { setResetUser(e.target.value); setResetChannel(""); }}>
           <option value="">{text.choose}</option>
           {usernames.map(name => <option key={name} value={name}>{name}</option>)}
         </select></label>
-        {selectedResetAccount && (selectedResetAccount.channels.length > 0 ? <label>{text.resetChannel} <select
+        {selectedResetAccount && (selectedResetAccount.channels.length > 0 ? <label>{text.resetChannel} <select {...askAnchor("accounts", "node.user.reset.channel")}
           value={resetChannel} required onChange={e => setResetChannel(e.target.value)}>
           <option value="">{text.choose}</option>
           {selectedResetAccount.channels.map(ch => <option key={ch.id} value={ch.id}>{ch.kind} ({ch.id.slice(0, 8)})</option>)}
@@ -304,7 +305,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
       </form>
     </section>}
 
-    {find("node.user.limits") && <section aria-label={text.limitsHeading}>
+    {find("node.user.limits") && <section {...askAnchor("accounts", "node.user.limits")} aria-label={text.limitsHeading}>
       <h2>{text.limitsHeading}</h2>
       <form onSubmit={event => {
         event.preventDefault();
@@ -315,19 +316,19 @@ export function AccountsPage({ node, session, transport, openJob }: {
           setProblem(text.failed);
         }
       }}>
-        <label>{text.limitsAccount} <select value={limitsUser} required onChange={e => setLimitsUser(e.target.value)}>
+        <label>{text.limitsAccount} <select {...askAnchor("accounts", "node.user.limits.name")} value={limitsUser} required onChange={e => setLimitsUser(e.target.value)}>
           <option value="">{text.choose}</option>
           {usernames.map(name => <option key={name} value={name}>{name}</option>)}
         </select></label>
-        <label>{text.maxSessions} <input type="number" min={0} max={64} value={limitsSessions}
+        <label>{text.maxSessions} <input {...askAnchor("accounts", "node.user.limits.sessions")} type="number" min={0} max={64} value={limitsSessions}
           onChange={e => setLimitsSessions(e.target.value)} /></label>
-        <label>{text.maxTokens} <input type="number" min={0} max={100_000_000} value={limitsTokens}
+        <label>{text.maxTokens} <input {...askAnchor("accounts", "node.user.limits.tokensPerDay")} type="number" min={0} max={100_000_000} value={limitsTokens}
           onChange={e => setLimitsTokens(e.target.value)} /></label>
         <button disabled={busy || !limitsUser}>{text.saveLimits}</button>
       </form>
     </section>}
 
-    <section aria-label={text.groupsHeading}>
+    <section {...askAnchor("accounts", "node.group.list")} aria-label={text.groupsHeading}>
       <h2>{text.groupsHeading}</h2>
       {snapshot.groups.length === 0 ? <p>{text.noGroups}</p> : <ul>
         {snapshot.groups.map(grp => <li key={grp.name}>
@@ -348,24 +349,24 @@ export function AccountsPage({ node, session, transport, openJob }: {
           setProblem(text.failed);
         }
       }}>
-        <label>{text.groupName} <input value={groupName} required onChange={e => setGroupName(e.target.value)} autoComplete="off" /></label>
-        <fieldset><legend>{text.groupMembers}</legend>
+        <label>{text.groupName} <input {...askAnchor("accounts", "node.group.set.group")} value={groupName} required onChange={e => setGroupName(e.target.value)} autoComplete="off" /></label>
+        <fieldset {...askAnchor("accounts", "node.group.set.members")}><legend>{text.groupMembers}</legend>
           {usernames.map(name => <label key={name}>
-            <input type="checkbox" checked={groupMembers.includes(name)} onChange={e => {
+            <input data-ask-part="node.group.set.members" type="checkbox" checked={groupMembers.includes(name)} onChange={e => {
               setGroupMembers(prev => e.target.checked ? [...prev, name] : prev.filter(m => m !== name));
             }} />
             {name}
           </label>)}
         </fieldset>
-        <label>{text.groupSessions} <input type="number" min={0} max={64} value={groupSessions}
+        <label>{text.groupSessions} <input {...askAnchor("accounts", "node.group.set.sessions")} type="number" min={0} max={64} value={groupSessions}
           onChange={e => setGroupSessions(e.target.value)} /></label>
-        <label>{text.groupTokens} <input type="number" min={0} max={100_000_000} value={groupTokens}
+        <label>{text.groupTokens} <input {...askAnchor("accounts", "node.group.set.tokensPerDay")} type="number" min={0} max={100_000_000} value={groupTokens}
           onChange={e => setGroupTokens(e.target.value)} /></label>
         <button disabled={busy || !groupName.trim()}>{text.saveGroup}</button>
       </form>}
     </section>
 
-    {find("node.user.stop") && <section aria-label={text.stopHeading}>
+    {find("node.user.stop") && <section {...askAnchor("accounts", "node.user.stop")} aria-label={text.stopHeading}>
       <h2>{text.stopHeading}</h2>
       <form onSubmit={event => {
         event.preventDefault();
@@ -380,17 +381,17 @@ export function AccountsPage({ node, session, transport, openJob }: {
           setProblem(text.failed);
         }
       }}>
-        <label>{text.stopAccount} <select value={stopUser} required
+        <label>{text.stopAccount} <select {...askAnchor("accounts", "node.user.stop.name")} value={stopUser} required
           onChange={e => { setStopUser(e.target.value); setStopTarget(""); }}>
           <option value="">{text.choose}</option>
           {usernames.map(name => <option key={name} value={name}>{name}</option>)}
         </select></label>
-        <label>{text.stopKind} <select value={stopKind}
+        <label>{text.stopKind} <select {...askAnchor("accounts", "accounts.stop-kind")} value={stopKind}
           onChange={e => { setStopKind(e.target.value as "device" | "session"); setStopTarget(""); }}>
           <option value="device">{text.stopDevice}</option>
           <option value="session">{text.stopSession}</option>
         </select></label>
-        <label>{text.stopTarget} <select value={stopTarget} required onChange={e => setStopTarget(e.target.value)}>
+        <label>{text.stopTarget} <select {...askAnchor("accounts", "accounts.stop-target")} value={stopTarget} required onChange={e => setStopTarget(e.target.value)}>
           <option value="">{text.choose}</option>
           {selectedStopAccount && (stopKind === "device"
             ? selectedStopAccount.devices.map(dev => <option key={dev} value={dev}>{dev}</option>)
@@ -400,7 +401,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
       </form>
     </section>}
 
-    <section aria-label={text.keysHeading}>
+    <section {...askAnchor("accounts", "accounts.keys")} aria-label={text.keysHeading}>
       <h2>{text.keysHeading}</h2>
       <p>{text.keysNote}</p>
       {snapshot.keysUnavailable ? <p role="alert">{text.keysUnavailable}</p>
@@ -417,7 +418,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
         </ul>}
     </section>
 
-    <section aria-label={text.removedHeading}>
+    <section {...askAnchor("accounts", "accounts.removed")} aria-label={text.removedHeading}>
       <h2>{text.removedHeading}</h2>
       {snapshot.removed.length === 0 ? <p>{text.noRemoved}</p> : <ul>
         {snapshot.removed.map(entry => <li key={entry.selector}>

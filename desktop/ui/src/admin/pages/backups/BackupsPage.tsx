@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { askAnchor } from "../../ask/anchors";
 import { Confirmation, submit } from "../../ActionForm";
 import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
 import { backupsText as text } from "./english";
@@ -23,13 +24,13 @@ import {
 export function BackupsView({ status, node }: { status: BackupStatus; node: string }) {
   return <section className="admin-backups" aria-label={text.title}>
     <h2>{text.title} · {node}</h2>
-    <p>{text.destination}: {status.destination || text.noDestination}</p>
-    <p>{status.fingerprint ? text.fingerprint(status.fingerprint) : text.noKey}</p>
+    <p {...askAnchor("backups", "fact.backups.destination")}>{text.destination}: {status.destination || text.noDestination}</p>
+    <p {...askAnchor("backups", "fact.backups.key")}>{status.fingerprint ? text.fingerprint(status.fingerprint) : text.noKey}</p>
     <p>{text.keyNote}</p>
-    <p>{status.schedule ? `${text.every[status.schedule.every]} · ${status.schedule.at} ${text.scheduleZone}` : text.noNext}
+    <p {...askAnchor("backups", "fact.backups.next-run")}>{status.schedule ? `${text.every[status.schedule.every]} · ${status.schedule.at} ${text.scheduleZone}` : text.noNext}
       {status.next && ` · ${text.next(formatUtc(status.next))}`}</p>
     <h3>{text.last}</h3>
-    <p>{status.last ? `${status.last.ok ? text.lastOk : text.lastFailed}: ${status.last.message} (${formatUtc(status.last.at)})` : text.noLast}</p>
+    <p {...askAnchor("backups", "fact.backups.last-result")}>{status.last ? `${status.last.ok ? text.lastOk : text.lastFailed}: ${status.last.message} (${formatUtc(status.last.at)})` : text.noLast}</p>
   </section>;
 }
 
@@ -48,7 +49,7 @@ export function formatRestoreLabel(entry: BackupEntry): string {
 
 /** Pick list of restorable backups, showing `createdAt` in UTC and verified vs unverified status. */
 export function RestoreSelect({ entries }: { entries: readonly BackupEntry[] }) {
-  return <select name="backup" required defaultValue="">
+  return <select {...askAnchor("backups", "backup.restore.backup")} name="backup" required defaultValue="">
     <option value="">{text.restoreChoose}</option>
     {entries.map(entry => <option key={entry.file} value={entry.file}>
       {formatRestoreLabel(entry)}
@@ -127,10 +128,10 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       try { start("backup.destination", destinationRequest(node.id, String(data.get("destination") ?? ""), places, first, again)); }
       catch { setProblem(text.failed); }
     }}>
-      <label>{text.destination} <select name="destination" required defaultValue="">
+      <label>{text.destination} <select {...askAnchor("backups", "backup.destination.destination")} name="destination" required defaultValue="">
         <option value="">{text.choose}</option>{places.map(name => <option key={name}>{name}</option>)}</select></label>
-      <label>{text.passphrase} <input name="first" type="password" autoComplete="off" required /></label>
-      <label>{text.again} <input name="again" type="password" autoComplete="off" required /></label>
+      <label>{text.passphrase} <input {...askAnchor("backups", "backup.destination.passphrase")} name="first" type="password" autoComplete="off" required /></label>
+      <label>{text.again} <input data-ask-part="backup.destination.passphrase" name="again" type="password" autoComplete="off" required /></label>
       <button disabled={busy}>{text.setDestination}</button>
     </form>}
     {form("backup.set") && <form onSubmit={event => {
@@ -140,13 +141,13 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       catch { setProblem(text.failed); }
     }}>
       <h3>{text.schedule}</h3>
-      <label><select name="every" defaultValue={status.schedule?.every ?? "day"}>
+      <label><select {...askAnchor("backups", "backup.set.every")} name="every" defaultValue={status.schedule?.every ?? "day"}>
         {everyChoices.map(choice => <option key={choice} value={choice}>{text.every[choice]}</option>)}</select></label>
-      <label>{text.at} <input name="at" type="time" required defaultValue={status.schedule?.at ?? "02:30"} /></label>
+      <label>{text.at} <input {...askAnchor("backups", "backup.set.at")} name="at" type="time" required defaultValue={status.schedule?.at ?? "02:30"} /></label>
       <button disabled={busy}>{text.setSchedule}</button>
     </form>}
     {form("backup.now") && <>
-      <button disabled={busy || !status.destination} onClick={() => start("backup.now", nowRequest(node.id))}>
+      <button {...askAnchor("backups", "backup.now")} disabled={busy || !status.destination} onClick={() => start("backup.now", nowRequest(node.id))}>
         {busy ? text.running : text.backUpNow}</button>
       {transport.nodes.length > 1 && <button disabled={busy || !status.destination}
         onClick={() => start("backup.now", nowRequest(transport.primary, []))}>{text.backUpAll}</button>}
@@ -169,7 +170,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       {entries.length === 0 ? <p>{text.restoreNone}</p> : <>
         {entries.some(entry => !entry.verified) && <p>{text.unverifiedNote}</p>}
         <label><RestoreSelect entries={entries} /></label>
-        <label>{text.restorePassphrase} <input name="passphrase" type="password" autoComplete="off" /></label>
+        <label>{text.restorePassphrase} <input {...askAnchor("backups", "backup.restore.passphrase")} name="passphrase" type="password" autoComplete="off" /></label>
         <button disabled={busy}>{text.restoreButton}</button></>}
     </form>}
     {pending && <Confirmation action={pending.action} node={node} accounts={session.accounts} stepUp={required}

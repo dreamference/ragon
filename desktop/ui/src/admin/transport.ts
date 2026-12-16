@@ -174,6 +174,9 @@ const actions: Action[] = [
   ...keysActions,
 ];
 
+/** The actions the preview presents (the Ask reference's page side reads these with production's). */
+export const previewActions = (): Action[] => actions;
+
 const sampleSeries = (seed: number) => Array.from({ length: 12 }, (_, idx) => ({
   ts: 1_764_800_000 + idx * 300,
   sessions: (idx + seed) % 5,
