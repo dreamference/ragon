@@ -688,6 +688,23 @@ fn fleet_node<'a>(question: &'a Question, named: &str) -> Option<&'a str> {
 
 const WHICH_NODE: &str = "Which node should this run on? Name it by its node id.";
 
+/// Whether `text` holds `needle` as a whole word (case-insensitive; a name of fewer than 3 characters
+/// never matches, so a short name cannot hide in ordinary words).
+fn mentions(text: &str, needle: &str) -> bool {
+    let (text, needle) = (text.to_lowercase(), needle.trim().to_lowercase());
+    if needle.chars().count() < 3 {
+        return false;
+    }
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    text.match_indices(&needle).any(|(at, _)| edge(text[..at].chars().next_back()) && edge(text[at + needle.len()..].chars().next()))
+}
+
+/// The fleet nodes the administrator's own words name, by id or by name. Only the words count: a node
+/// name is free text, so this can withhold a proposal, never choose a target.
+fn named_nodes<'a>(question: &'a Question) -> Vec<&'a str> {
+    question.fleet.iter().filter(|node| mentions(&question.words, &node.id) || mentions(&question.words, &node.name)).map(|node| node.id.as_str()).collect()
+}
+
 /// Checks what the model wrote against the reference, the node's facts, the fleet and the catalogue;
 /// keeps only what passes. The body is the API's Proposal; `review` stays null here and is minted by the
 /// route for a proposal that passed. A clarifying question never carries a proposal.
@@ -720,7 +737,16 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
                     clarify = WHICH_NODE.to_string();
                 }
             }
-            (Some(node), Ok((action, inputs))) => proposal = Some(Proposed { node: node.to_string(), action, inputs }),
+            (Some(node), Ok((action, inputs))) => {
+                // The words name a node: the target must be exactly that one, whatever the model wrote
+                // (or left out); two named nodes, or another target, are a question back.
+                let named = named_nodes(question);
+                if named.is_empty() || named == [node] {
+                    proposal = Some(Proposed { node: node.to_string(), action, inputs });
+                } else if clarify.is_empty() {
+                    clarify = WHICH_NODE.to_string();
+                }
+            }
         }
     }
     if !clarify.is_empty() {
@@ -1265,6 +1291,30 @@ mod tests {
         assert_eq!(go.body["referenceIds"], json!(["forge.on"]));
         let nowhere = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"forge.on","goPage":"forge","goNode":"node-9"}"#);
         assert!(nowhere.body.get("destination").is_none());
+    }
+
+    #[test]
+    fn a_node_the_words_name_must_be_the_target_whatever_the_model_writes() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("forge", "Turn on the forge on node-2.");
+        let omitted = checked(reference, &catalogue, &q, r#"{"answer":"Review it.","propose":{"action":"forge.on","inputs":{}}}"#);
+        assert!(omitted.proposal.is_none(), "the model left the node out: never the node in view");
+        assert_eq!(omitted.body["clarify"], WHICH_NODE);
+        let other = checked(reference, &catalogue, &q, r#"{"answer":"Review it.","propose":{"action":"forge.on","node":"node-1","inputs":{}}}"#);
+        assert!(other.proposal.is_none());
+        let named = checked(reference, &catalogue, &q, r#"{"answer":"Review it.","propose":{"action":"forge.on","node":"node-2","inputs":{}}}"#);
+        assert_eq!(named.proposal.unwrap().node, "node-2");
+        q.words = "node-2".into();
+        let reply = checked(reference, &catalogue, &q, r#"{"answer":"Review it.","propose":{"action":"forge.on","inputs":{}}}"#);
+        assert!(reply.proposal.is_none(), "the answer to 'which node?' binds the target too");
+        q.words = "Turn on the forge on node-1 and node-2.".into();
+        let both = checked(reference, &catalogue, &q, r#"{"answer":"Review it.","propose":{"action":"forge.on","node":"node-2","inputs":{}}}"#);
+        assert!(both.proposal.is_none(), "two named nodes are a question back");
+        q.words = "Turn on the forge on the primary.".into();
+        let by_name = checked(reference, &catalogue, &q, r#"{"answer":"Review it.","propose":{"action":"forge.on","inputs":{}}}"#);
+        assert_eq!(by_name.proposal.unwrap().node, "node-1", "named by its name, the node in view");
+        assert!(mentions("on attic.", "attic") && !mentions("attics", "attic") && !mentions("on n2", "n2"));
     }
 
     #[test]

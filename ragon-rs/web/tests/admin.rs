@@ -2415,6 +2415,11 @@ async fn rest_account_review_refuses_an_unknown_selected_node_before_resolving_t
 
 /// A stand-in for the node's model behind its gate: every request line and Authorization is kept.
 async fn local_model(content: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    model_gate("200 OK", content).await
+}
+
+/// `local_model` whose chat answers carry `status` (a busy gate says 503).
+async fn model_gate(status: &'static str, content: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -2444,13 +2449,13 @@ async fn local_model(content: &'static str) -> (String, Arc<Mutex<Vec<String>>>)
                 let first = text.lines().next().unwrap_or_default().to_string();
                 let auth = text.lines().find(|line| line.to_ascii_lowercase().starts_with("authorization:")).unwrap_or("no authorization").to_string();
                 log.lock().unwrap().push(format!("{first} | {auth}"));
-                let body = if first.starts_with("GET /v1/models") {
-                    json!({ "data": [{ "id": "installed" }] })
+                let (status, body) = if first.starts_with("GET /v1/models") {
+                    ("200 OK", json!({ "data": [{ "id": "installed" }] }))
                 } else {
-                    json!({ "choices": [{ "message": { "content": content } }] })
-                }
-                .to_string();
-                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    (status, json!({ "choices": [{ "message": { "content": content } }] }))
+                };
+                let body = body.to_string();
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = stream.write_all(reply.as_bytes()).await;
             });
         }
@@ -2519,6 +2524,13 @@ async fn ask_proposes_for_the_named_fleet_node_with_a_review_and_withholds_it_wh
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!((json_of(&body)["review"].clone(), json_of(&body)["clarify"].clone()), (Value::Null, json!("Which forge do you mean?")));
 
+    let (model, _) = local_model(r#"{"answer": "Review it.", "propose": {"action": "forge.on", "inputs": {}}}"#).await;
+    let env = env_with_model("ask-named", true, &[], Some(model)).await;
+    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "forge", "question": "Turn on the forge on attic." }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["review"], Value::Null, "attic is N2: never a review for the node in view");
+    assert!(json_of(&body)["clarify"].is_string());
+
     let (model, _) = local_model(r#"{"answer": "Review it.", "propose": {"action": "forge.on", "node": "node-9", "inputs": {}}}"#).await;
     let env = env_with_model("ask-outside", true, &[], Some(model)).await;
     let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "forge", "question": "Turn on the forge on node-9." }))).await;
@@ -2530,9 +2542,12 @@ async fn ask_proposes_for_the_named_fleet_node_with_a_review_and_withholds_it_wh
 async fn ask_is_for_interactive_admins_only() {
     let (model, seen) = local_model(r#"{"answer": "x"}"#).await;
     let env = env_with_model("ask-admins", true, &[], Some(model)).await;
+    let key = rest_key(&env, "admin", &["node.user.remove"], 90).await;
     for spec in [ask(ask_body("How do I add a user?")), Spec::get("v1/assistant/reference")] {
-        let (status, text) = send(&env, &spec.as_token(CY)).await;
-        assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+        for token in [CY, key] {
+            let (status, text) = send(&env, &spec.clone().as_token(token)).await;
+            assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND), "a user or an admin key");
+        }
     }
     assert!(seen.lock().unwrap().is_empty());
 }
@@ -2571,6 +2586,12 @@ async fn ask_with_the_model_down_or_busy_is_the_api_s_503_and_the_reference_stil
     assert!(items.iter().any(|item| item["id"] == "backup.restore"), "the page's own search has the whole reference");
     let (status, body) = send(&env, &Spec::get("v1/assistant/reference?pageToken=0.bad")).await;
     assert_eq!((status, json_of(&body)["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid_page_token")));
+    // A busy gate: the API's 503 with the box's own Retry-After, through the REST error rewrite.
+    let (model, _) = model_gate("503 Service Unavailable", "").await;
+    let env = env_with_model("ask-busy", true, &[], Some(model)).await;
+    let (status, headers, body) = send_head(&env, &ask(ask_body("How do I restore a backup?"))).await;
+    assert_eq!((status, json_of(&body)["error"]["code"].clone()), (StatusCode::SERVICE_UNAVAILABLE, json!("model_busy")));
+    assert_eq!(headers.get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()), Some("10"));
 }
 
 #[tokio::test]
@@ -2613,7 +2634,7 @@ async fn ask_takes_six_questions_a_minute_per_session() {
     let (status, headers, body) = send_head(&env, &ask(ask_body("How do I add a user?"))).await;
     assert_eq!((status, json_of(&body)["error"]["code"].clone()), (StatusCode::TOO_MANY_REQUESTS, json!("too_many_questions")));
     let wait: u64 = headers.get(header::RETRY_AFTER).unwrap().to_str().unwrap().parse().unwrap();
-    assert!((1..=60).contains(&wait));
+    assert!((50..=60).contains(&wait), "the handler's wait, not a default: {wait}");
     let (status, body) = send(&env, &ask(ask_body("How do I add a user?")).as_token(BO)).await;
     assert_eq!(status, StatusCode::OK, "another session has its own minute: {body}");
 }
