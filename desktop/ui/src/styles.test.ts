@@ -7,6 +7,8 @@
 
 import { describe, expect, it } from "vitest";
 
+import admin from "./admin/admin.css?inline";
+import logo from "../../../ragon-rs/web/static/ragon-app-icon.png?inline";
 import design from "../../../ragon-rs/web/static/design.css?raw";
 import fonts from "./fonts.css?raw";
 import entry from "./main.tsx?raw";
@@ -43,6 +45,11 @@ const SPEC_TOKENS = [
 const rules = css.replace(/\r\n/g, "\n").replace(/\/\*[\s\S]*?\*\//g, "");
 
 describe("the look", () => {
+  it("embeds the shared Admin logo for the development renderer", () => {
+    expect(logo).toMatch(/^data:image\/png;base64,/);
+    expect(admin).toContain(logo);
+  });
+
   it("loads the same design sheet as the public Admin pages", () => {
     expect(entry).toContain('import "../../../ragon-rs/web/static/design.css";');
     expect(workspace).not.toMatch(/^\s*--canvas:/m);
