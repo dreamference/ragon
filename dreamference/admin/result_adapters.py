@@ -325,13 +325,7 @@ class AdminResultAdapters:
                 or "Certificate inventory is unavailable for this node."
             )
             raise AdminAdapterError("certificates_unavailable", msg, status=HTTP_UNAVAILABLE)
-        if (
-            schema == SCHEMA_KEYS
-            and fields.get("regularKeysUnavailable") is True
-            and not any(
-                k in fields and fields[k] is not None for k in ("keys", "regularKeys", "items")
-            )
-        ):
+        if schema == SCHEMA_KEYS and fields.get("regularKeysUnavailable") is True:
             msg = str(envelope.get("summary") or "API key inventory is unavailable for this node.")
             raise AdminAdapterError("keys_unavailable", msg, status=HTTP_UNAVAILABLE)
         required = REQUIRED_SCHEMA_FIELDS.get(schema)

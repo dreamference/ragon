@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
 from pathlib import Path
 
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import AccountsGroups
-from dreamference.admin.availability import READY, AdminAvailability, NodeFacts
+from dreamference.admin.availability import NOT_WIRED, READY, AdminAvailability, NodeFacts
 from dreamference.admin.result_adapters import AdaptContext, AdminResultAdapters
 from dreamference.admin.runner import AdminRunner
 from dreamference.audit.admin_audit import AdminAudit
@@ -43,12 +44,13 @@ def test_newly_wired_reads_are_ready_in_availability_inventory() -> None:
         "storage.usage",
         "storage.clean",
         "alerts.list",
-        "alerts.set",
         "placement.show",
-        "placement.set",
     ):
         assert inv["actions"][action]["state"] == READY, action
         assert inv["actions"][action]["handler"] is True, action
+    for unwired_write in ("alerts.set", "placement.set"):
+        assert inv["actions"][unwired_write]["state"] == NOT_WIRED, unwired_write
+        assert inv["actions"][unwired_write]["handler"] is False, unwired_write
 
 
 def test_audit_search_and_export_roundtrip(monkeypatch, tmp_path: Path) -> None:
@@ -137,23 +139,42 @@ def test_logs_storage_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: 
     node_id = _seed_home(monkeypatch, tmp_path)
     home = Path(tmp_path / "home")
     state = home / ".local" / "state" / "dreamference"
-    (state / "vllm-8000.log").write_text("boot line 1\nboot line 2\n", encoding="utf-8")
+    (state / "vllm-8000.log").write_text(
+        "boot line 1\nheader Authorization: Bearer sk-ragon-DUMMYTOKEN1234\n",
+        encoding="utf-8",
+    )
 
     codex_db = home / ".ragon" / "logs_2.sqlite"
     with sqlite3.connect(codex_db) as conn:
-        conn.execute("CREATE TABLE logs (msg TEXT)")
-        conn.execute("INSERT INTO logs VALUES ('mcp ready')")
+        conn.execute("CREATE TABLE logs (ts TEXT, msg TEXT)")
+        conn.execute(
+            "INSERT INTO logs VALUES ('t0', 'Authorization: Bearer sk-ragon-DUMMY9999"
+            " prompt=private question')"
+        )
+        conn.execute(
+            "INSERT INTO logs VALUES ('t1', 'span{server_name=docs_mcp}"
+            " Authorization: Bearer sk-ragon-DUMMY1111 prompt=private question"
+            " Service initialized as client')"
+        )
 
     srv_logs = AdminRunner.run(
         {"action": "logs", "inputs": {"which": "server", "port": 8000, "lines": 10}}
     )
     assert srv_logs["ok"] is True
     log_schema = AdminResultAdapters.adapt("Log", srv_logs)
-    assert [item["text"] for item in log_schema["items"]] == ["boot line 1", "boot line 2"]
+    srv_texts = [item["text"] for item in log_schema["items"]]
+    assert srv_texts[0] == "boot line 1"
+    assert "sk-ragon-DUMMYTOKEN1234" not in srv_texts[1]
+    assert "Bearer" not in srv_texts[1]
 
     mcp_logs = AdminRunner.run({"action": "logs", "inputs": {"which": "mcp", "lines": 10}})
     assert mcp_logs["ok"] is True
-    assert "mcp ready" in mcp_logs["fields"]["items"][0]["text"]
+    mcp_texts = [item["text"] for item in mcp_logs["fields"]["items"]]
+    assert mcp_texts == ["docs_mcp: Service initialized as client"]
+    joined_mcp = " ".join(mcp_texts)
+    assert "sk-ragon-" not in joined_mcp
+    assert "Bearer" not in joined_mcp
+    assert "private question" not in joined_mcp
 
     usage = AdminRunner.run({"action": "storage.usage", "inputs": {"node": node_id}})
     assert usage["ok"] is True
@@ -180,8 +201,48 @@ def test_logs_storage_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: 
     assert active.exists()
 
 
+def test_storage_clean_unused_images_checks_docker_exit_status(monkeypatch, tmp_path: Path) -> None:
+    node_id = _seed_home(monkeypatch, tmp_path)
+
+    def _docker_fail(*_args, **_kwargs):
+        return subprocess.CompletedProcess(["docker"], returncode=1, stdout="", stderr="denied")
+
+    monkeypatch.setattr("dreamference.admin.local_reads.subprocess.run", _docker_fail)
+    prune_failed = AdminRunner.run(
+        {"action": "storage.clean", "inputs": {"node": node_id, "kind": "unusedImages"}},
+        platform="linux",
+    )
+    assert prune_failed["ok"] is False
+    assert prune_failed["refused"] == "command_failed"
+
+    def _docker_missing(*_args, **_kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr("dreamference.admin.local_reads.subprocess.run", _docker_missing)
+    prune_missing = AdminRunner.run(
+        {"action": "storage.clean", "inputs": {"node": node_id, "kind": "unusedImages"}},
+        platform="linux",
+    )
+    assert prune_missing["ok"] is False
+    assert prune_missing["refused"] == "unavailable"
+
+    def _docker_ok(*_args, **_kwargs):
+        return subprocess.CompletedProcess(
+            ["docker"], returncode=0, stdout="Total: 0B\n", stderr=""
+        )
+
+    monkeypatch.setattr("dreamference.admin.local_reads.subprocess.run", _docker_ok)
+    prune_ok = AdminRunner.run(
+        {"action": "storage.clean", "inputs": {"node": node_id, "kind": "unusedImages"}},
+        platform="linux",
+    )
+    assert prune_ok["ok"] is True
+    assert prune_ok["fields"]["changed"] is True
+
+
 def test_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: Path) -> None:
     node_id = _seed_home(monkeypatch, tmp_path)
+    state = Path(tmp_path / "home/.local/state/dreamference")
     set_alerts = AdminRunner.run(
         {
             "action": "alerts.set",
@@ -193,17 +254,14 @@ def test_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: Path) -> None
         },
         platform="linux",
     )
-    assert set_alerts["ok"] is True
+    assert set_alerts["ok"] is False
+    assert set_alerts.get("greyed") is True
+    assert not (state / "admin-alerts.json").exists()
+
     listed_alerts = AdminRunner.run({"action": "alerts.list", "inputs": {}})
     assert listed_alerts["ok"] is True
-    assert listed_alerts["fields"]["channels"]["disk-full"] == "dashboardAndPhone"
-    assert listed_alerts["fields"]["quietFrom"] == "22:00"
-
-    bad_alerts = AdminRunner.run(
-        {"action": "alerts.set", "inputs": {"quietFrom": "22:00"}},
-        platform="linux",
-    )
-    assert bad_alerts["ok"] is False
+    assert listed_alerts["fields"]["channels"]["disk-full"] == "dashboard"
+    assert listed_alerts["fields"]["quietFrom"] is None
 
     set_place = AdminRunner.run(
         {
@@ -212,25 +270,30 @@ def test_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: Path) -> None
         },
         platform="linux",
     )
-    assert set_place["ok"] is True
+    assert set_place["ok"] is False
+    assert set_place.get("greyed") is True
+    assert not (state / "admin-placement.json").exists()
+
+    peer_id = "22222222-2222-4222-8222-222222222222"
+    (state / "placement.json").write_text(
+        json.dumps(
+            {
+                "node_id": node_id,
+                "role": "primary",
+                "capacity": 0,
+                "peers": [{"node_id": peer_id, "capacity": 8}],
+            }
+        ),
+        encoding="utf-8",
+    )
     shown_place = AdminRunner.run({"action": "placement.show", "inputs": {}})
     assert shown_place["ok"] is True
-    assert shown_place["fields"]["nodes"][0]["accepts"] is False
-    assert shown_place["fields"]["nodes"][0]["reservedUser"] == "alice"
-    assert shown_place["fields"]["nodes"][0]["reservedGroup"] is None
-    assert shown_place["fields"]["nodes"][0]["reservedFor"] == {
-        "kind": "user",
-        "name": "alice",
-    }
-
-    unknown_place = AdminRunner.run(
-        {
-            "action": "placement.set",
-            "inputs": {"node": "22222222-2222-4222-8222-222222222222", "accepts": True},
-        },
-        platform="linux",
-    )
-    assert unknown_place["ok"] is False and unknown_place["refused"] == "inputs"
+    by_id = {row["id"]: row for row in shown_place["fields"]["nodes"]}
+    assert by_id[node_id]["accepts"] is False
+    assert by_id[node_id]["reservedUser"] is None
+    assert by_id[node_id]["reservedGroup"] is None
+    assert by_id[node_id]["reservedFor"] is None
+    assert by_id[peer_id]["accepts"] is True
 
     adv_path = Path(tmp_path / "home/.config/dreamference/node-advertise.json")
     adv_path.write_text(
