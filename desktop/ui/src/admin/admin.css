@@ -29,6 +29,8 @@
 .admin-areas-group { display: grid; gap: 2px; margin-block: 4px; }
 .admin-areas-group-label { padding: 4px 10px; color: var(--muted); font-size: 12px; }
 .admin-areas-group a { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.admin-palette [role="listbox"] { border: 0; background: transparent; }
+.admin-palette [role="option"] + [role="option"] { border-block-start: 0; }
 .admin-areas-current, .admin-palette-hint { font-size: 13px; }
 .admin-dialog.admin-areas-drawer[open] {
   margin-inline-start: 0;
