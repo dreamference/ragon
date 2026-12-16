@@ -260,14 +260,14 @@ export function AccountsPeopleSection({
       onSearch={value => { setSearch(value); setPage(1); }}
       filters={<>
         <label>{text.filterRole}
-          <select aria-label={text.filterRole} data-admin-control="accounts-people.filter-role" value={roleFilter}
+          <select aria-label={text.filterRole} {...askAnchor("accounts", "accounts.filter-role")} data-admin-control="accounts-people.filter-role" value={roleFilter}
             onChange={event => { setRoleFilter(event.target.value as "all" | "user" | "admin"); setPage(1); }}>
             <option value="all">{text.allRoles}</option>
             <option value="user">{text.roleUser}</option>
             <option value="admin">{text.roleAdmin}</option>
           </select></label>
         <label>{text.filterGroup}
-          <select aria-label={text.filterGroup} data-admin-control="accounts-people.filter-group" value={groupFilter}
+          <select aria-label={text.filterGroup} {...askAnchor("accounts", "accounts.filter-group")} data-admin-control="accounts-people.filter-group" value={groupFilter}
             onChange={event => { setGroupFilter(event.target.value); setPage(1); }}>
             <option value="">{text.allGroups}</option>
             <option value={NO_GROUP_FILTER}>{text.inviteNoGroup}</option>
