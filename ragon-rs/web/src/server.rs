@@ -1627,6 +1627,9 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
 
 /// Logout: the app-server's session is forgotten (the page clears its local storage itself).
 async fn auth_logout(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    // Signing out ends the Ask Ragon conversation (and any review) of the credential presented, even
+    // one the accounts service no longer knows: only its holder can name that session.
+    server.admin.conversations.end_session(&crate::admin::ask::session_of(&headers));
     let known = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
         Some(token) => server.verify_served(token).await.is_some(),
         None => false,

@@ -50,6 +50,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 CASES_PATH = ROOT / "data" / "ask_conformance" / "cases.json"
+BINDINGS_PATH = CASES_PATH.with_name("bindings.json")
 ROUTES_PATH = ROOT / "data" / "ask_conformance" / "routes.json"
 CATALOGUE_PATH = ROOT.parent / "ragon-rs" / "web" / "policy.json"
 PLATFORMS = ("linux", "windows", "macos")
@@ -115,7 +116,16 @@ _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
 def load_cases(path: Path = CASES_PATH) -> list[dict[str, Any]]:
-    return json.loads(path.read_text(encoding="utf-8"))["cases"]
+    """The cases, with their symbolic control names replaced by the reference's ids."""
+    cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    bound = json.loads(BINDINGS_PATH.read_text(encoding="utf-8"))
+    for case in cases:
+        expect = case["expect"]
+        if expect.get("target"):
+            expect["target"] = bound[expect["target"]]
+        if expect.get("evidence"):
+            expect["evidence"] = [bound[name] for name in expect["evidence"]]
+    return cases
 
 
 def catalogue(path: Path = CATALOGUE_PATH) -> dict[str, Any]:

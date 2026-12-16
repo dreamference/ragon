@@ -267,6 +267,10 @@
 
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
 /desktop/ui/src/admin/restRequest.test.ts        @dreamference/desktop
+/desktop/ui/src/admin/v1Send.ts                  @dreamference/desktop
+/desktop/ui/src/admin/v1Send.test.ts             @dreamference/desktop
+/desktop/ui/src/admin/stepUpHash.test.ts          @dreamference/desktop
+/desktop/ui/src/admin/v1Vectors.test.ts             @dreamference/desktop
 /desktop/ui/src/admin/generated/                 @dreamference/desktop
 /desktop/ui/src/admin/pages/server/ServerPage.tsx @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/LabsPage.tsx     @dreamference/desktop
@@ -344,6 +348,7 @@
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
 /tests/test_node_serve_admin.py                  @dreamference/nodes
+/tests/test_node_api_route.py                  @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_remote_policy.py @dreamference/nodes @dreamference/security
 # The 100,000 most common passwords (SecLists Pwdb_top-100000, MIT licence), lower-cased, offline.
@@ -490,8 +495,10 @@
 /tests/test_admin_fleet.py                       @dreamference/security @dreamference/web
 /tests/test_admin_catalogue.py                   @dreamference/security @dreamference/web
 /tests/test_admin_exec.py                         @dreamference/security @dreamference/web
+/tests/test_admin_api_disposable.py               @dreamference/security @dreamference/web
 /tests/test_admin_availability.py                @dreamference/security @dreamference/web
 /tests/test_admin_local_reads.py                 @dreamference/security @dreamference/web
+/tests/test_admin_api_examples.py                 @dreamference/docs
 /codex-patches/0013-*                           @dreamference/security @dreamference/agent
 /codex-patches/0015-*                           @dreamference/security @dreamference/agent
 /codex-patches/0016-*                           @dreamference/security @dreamference/agent
