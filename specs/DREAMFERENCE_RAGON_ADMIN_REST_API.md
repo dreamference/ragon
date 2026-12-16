@@ -1,12 +1,12 @@
 # Official Admin REST API for 0.9.11
 
-**Release gate, design preview.** Every node function exposed by the shipped Admin UI and its Ask Ragon box goes through the documented API. An alternative UI gets the same operations, policy decisions and outcomes for the same caller and target. The target node runs the local `ragon-admin` command behind each administrative operation. The CLI remains the single implementation. A CLI command aimed at another node uses that node's official API wherever a call exists. Local CLI use keeps its current behaviour.
+**Release gate, design preview.** Every node function exposed by the shipped Admin UI and its Ask Ragon box goes through the documented API. An alternative UI gets the same operations, policy decisions and outcomes for the same caller and target. The target node runs the local `ragon-admin` command behind each administrative operation. The CLI remains the single implementation. Every node-to-node command uses the target node's official Admin API and a node-to-node Admin key, with SSH retained as a fallback under the rules below. Local CLI use keeps its current behaviour.
 
-**Decisions of 16 December.** Ship on the existing Admin listener wherever Admin is enabled. Reuse existing keys with read, operate and admin scopes. Permit destructive calls with an admin-scoped key and explicit target confirmation, and audit the key's name. Publish English documentation and two tested five-function examples. The contract is explicitly **unstable until after 1.0**. 0.9.11 is held for this work alongside the other Admin and Windows gates. The remaining owner questions below have proposed defaults.
+**Decisions of 16 December.** Ship on the existing Admin listener wherever Admin is enabled. Reuse existing keys with read, operate and admin scopes. Permit destructive calls with an admin-scoped key and explicit target confirmation, and audit the key's name. Publish English documentation and two tested five-function examples. The contract is explicitly **unstable until after 1.0**. The 09:39 UTC rulings require plain read resources plus catalogue-generated named actions, one warm read-only worker per node, a fresh process for every change, and working Windows and macOS Admin runners. A runner gap on either platform holds 0.9.11. The remaining owner questions below have proposed defaults.
 
 ### What changes for a client
 
-A caller selects a stable node ID, makes a typed request, and receives JSON, an operation receipt or a documented download. For example, on a configured backup destination, `POST /api/admin/v1/nodes/{nodeId}/backups` with `{"nodes":["node-a"]}` and an idempotency key starts one backup. Its caller can disconnect, recover the same operation ID, read progress and request cancellation. An alternative UI never needs the shipped JavaScript, the primary's filesystem, SSH, a local helper or a command-string endpoint. [English reference and runnable clients](../docs/reference/admin-rest.md) · [OpenAPI design preview](../docs/reference/admin-rest-v1.openapi.json).
+A caller selects a stable node ID, makes a typed request, and receives JSON, an operation receipt or a documented download. For example, on a configured backup destination, `POST /api/admin/v1/nodes/{nodeId}/backups:now` with `{"nodes":["node-a"]}` and an idempotency key starts one backup. Its caller can disconnect, recover the same operation ID, read progress and request cancellation. An alternative UI never needs the shipped JavaScript, the primary's filesystem, SSH, a local helper or a command-string endpoint. [English reference and runnable clients](../docs/reference/admin-rest.md) · [OpenAPI design preview](../docs/reference/admin-rest-v1.openapi.json).
 
 ### Audit evidence and boundaries
 
@@ -186,6 +186,10 @@ IDs refer to the 71 captured screen sets. Screens 01–13 cover access and node 
 
 The primary serves `/api/admin/v1` on its existing HTTPS origin. A selected member can serve its own target-scoped resources. Authority remains with the primary for account, group and fleet policy. The public listener, LAN, overlay and accounts-off restrictions follow the existing Admin deployment exactly. Use the existing node discovery, certificate verification and pinning. An operation directed at a member binds the advertised stable ID to its verified node identity. User-supplied hostnames, file paths and executable names cannot select an execution destination.
 
+### Resource reads and catalogue actions
+
+Read the fleet at `GET /api/admin/v1/nodes`. Under a selected node, GET the `accounts`, `jobs`, `regular-keys`, `admin-keys`, `backups` and `models` collections. Jobs lists node work; the operations collection holds durable Admin receipts. The backups collection pages the archives from the authorized `backup.status` reader, while `backups/status` also reports schedule and destination. Commands use a named action on the resource, such as `POST backups:now` or `POST models:sync`. The registry generates each fixed action route and its input schema from the catalogue. Clients select an operation ID and never send a command string. Existing identity grants and personal-account adapters keep their protocol-specific methods.
+
 ### Resources outside the node action catalogue
 
 | Resource under v1 | Request and result | Authority |
@@ -240,6 +244,7 @@ Today an Admin key reaches only `POST /api/admin/run`. Its existing action set e
 | Newly issued **read** key | Read allowed non-mutating resources, including scope-filtered discovery and choices. Private feedback, manual credentials and one-time secrets retain their separate restrictions. No job creation as a side effect of GET. |
 | Newly issued **operate** key | Read plus explicitly granted operational changes and jobs. Resolve conditional/inherited risk on the server. Current overlay step-up remains binding for risky actions unless an approved credential rule explicitly provides the equivalent. Operation status/log/cancel/artifact also require originating action, node and ownership entitlement. |
 | Newly issued **admin** key | Explicit grants may include destructive functions. Require server-checked target confirmation and record the key name, account, node, action and outcome. Treat this as the approved programmatic equivalent for those destructive calls. Human-only/bootstrap/secret-issuance grants and root approvals have their own policy. A scope ceiling by itself grants no arbitrary command or blanket root approval. |
+| Node-to-node Admin key | Identifies the calling node to the target Admin API on every remote command. Limit execution to the authenticated node relationship and delegated operation; retain the originating actor, target, resolved risk, confirmation, request ID and audit attribution. Human-session and primary-owner restrictions apply at the target. An ordinary node service key remains ineligible. |
 | Other callers | Personal keys serve their existing self-account/model purpose; service, bridge, tool and pairing credentials keep their existing restricted roles. They cannot acquire Admin authority from a forged header or a route alias. With accounts off the node-local owner rule continues to apply. |
 
 The two wire fields of a new Admin key grant are `scope` and the selected policy action IDs. The grantable set depends on both scope and action and never exceeds the issuing administrator's own authority. `admin.key.mint` retains interactive proof and single-delivery secret handling. Revoke and demote immediately sever access, including polling old receipts. Discovery returns only relevant controls/reasons and a key cannot discover other users' jobs through pagination. The server derives the principal, audience, name, reach and target; none are trusted body parameters.
@@ -266,9 +271,9 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `logs` | `GET logs` | which server/mcp, port port?, lines int:10..5000 | Log |
 | `model.list` | `GET models` | — | Report |
 | `model.download` | `POST models:download` | model model?, all bool, tensorize bool | Operation |
-| `main-model.set` | `PATCH main-model` | modelName pick:model.list | Outcome |
+| `main-model.set` | `POST main-model:set` | modelName pick:model.list | Outcome |
 | `main-model.inspect` | `POST main-model:inspect` | deep bool | Report |
-| `diffusion-model.set` | `PATCH diffusion-model` | name pick:model.list | Outcome |
+| `diffusion-model.set` | `POST diffusion-model:set` | name pick:model.list | Outcome |
 | `clear.model-cache` | `POST caches:model-cache` | — | Operation |
 | `clear.tensorize-cache` | `POST caches:tensorize-cache` | — | Operation |
 | `node.list` | `GET membership` | — | Nodes |
@@ -281,14 +286,14 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `node.remove` | `POST membership:remove` | name pick:node.list, wipe bool | Operation |
 | `node.reboot` | `POST membership:reboot` | name pick:node.list, force bool | Operation |
 | `node.shutdown` | `POST membership:shutdown` | name pick:node.list, force bool | Operation |
-| `node.set` | `PATCH membership` | name pick:node.list, model model | Outcome |
+| `node.set` | `POST membership:set` | name pick:node.list, model model | Outcome |
 | `node.start` | `POST membership:start` | name pick:node.list | Operation |
 | `node.stop` | `POST membership:stop` | name pick:node.list | Operation |
-| `node.jobs` | `GET membership/jobs` | name pick:node.list? | Report |
+| `node.jobs` | `GET jobs` | name pick:node.list? | Report |
 | `node.logs` | `GET membership/logs` | job pick:node.jobs | Report |
 | `node.cancel` | `POST membership:cancel` | job pick:node.jobs | Outcome |
 | `node.fetch` | `POST membership:fetch` | job pick:node.jobs | Operation |
-| `node.sync-model` | `POST model-syncs` | name pick:node.list, model pick:model.list | Operation |
+| `node.sync-model` | `POST models:sync` | name pick:node.list, model pick:model.list | Operation |
 | `node.power-cycle` | `POST membership:power-cycle` | name pick:node.list, offSeconds int:5..300, waitMinutes int:1..60, force bool | Operation |
 | `node.power-config.plug` | `POST power-config:plug` | plug name, host pick:power.plugs, kind shelly, channel int:0..7, generation int:1..3 | Outcome |
 | `node.power-config.node` | `POST power-config:node` | name pick:node.list, plug pick:power.plugs, via pick:node.list? | Outcome |
@@ -317,7 +322,7 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `node.user.stop` | `POST accounts:stop` | name pick:node.user.list, device pick:node.user.devices?, key pick:node.user.keys?, session pick:node.user.sessions? | Outcome |
 | `node.user.limits` | `POST accounts:limits` | name pick:node.user.list, sessions int:0..64?, tokensPerDay int:0..100000000? | Outcome |
 | `node.group.list` | `GET account-groups` | — | Groups |
-| `node.group.set` | `PATCH account-groups` | group name, members list:pick:node.user.list?, sessions int:0..64?, tokensPerDay int:0..100000000? | Outcome |
+| `node.group.set` | `POST account-groups:set` | group name, members list:pick:node.user.list?, sessions int:0..64?, tokensPerDay int:0..100000000? | Outcome |
 | `node.group.remove` | `POST account-groups:remove` | group pick:node.group.list | Outcome |
 | `node.user.promote` | `POST accounts:promote` | name pick:node.user.list | Outcome |
 | `node.user.demote` | `POST accounts:demote` | name pick:node.user.list | Outcome |
@@ -375,7 +380,7 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `matrix.push` | `POST messengers/matrix:push` | on bool | Outcome |
 | `matrix.remove` | `POST messengers/matrix:remove` | — | Operation |
 | `update.check` | `POST updates:check` | — | Report |
-| `update.run` | `POST updates` | — | Operation |
+| `update.run` | `POST updates:run` | — | Operation |
 | `update.restart` | `POST updates:restart` | which server/web/bridges | Operation |
 | `update.roll` | `POST updates:roll` | nodes list:pick:node.list? | Operation |
 | `update.rollback` | `POST updates:rollback` | nodes list:pick:node.list? | Operation |
@@ -409,7 +414,7 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `monitor.history` | `GET monitor/history` | window duration, item pick:monitor.items? | Report |
 | `audit.egress` | `POST audit:egress` | surface tui/app/web/compat/docs/sync, prompt text? | Operation |
 | `airgap.status` | `GET air-gap` | — | AirGap |
-| `airgap.set` | `PATCH air-gap` | level off/on | Outcome |
+| `airgap.set` | `POST air-gap:set` | level off/on | Outcome |
 | `searxng.start` | `POST sidecars/searxng:start` | — | Operation |
 | `searxng.status` | `GET sidecars/searxng` | — | Sidecar |
 | `google.start` | `POST sidecars/google:start` | — | Outcome |
@@ -458,48 +463,65 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `dashboard.summary` | `GET summary` | — | Card |
 | `metrics.history` | `GET metrics/history` | node pick:node.list, period duration, kinds list:one:sessions&#124;speed&#124;memory&#124;temperature&#124;disk&#124;watts? | Metrics |
 | `alerts.list` | `GET alerts` | — | Alerts |
-| `alerts.set` | `PATCH alerts` | nodeDown one:dashboard&#124;dashboardAndPhone?, diskFull one:dashboard&#124;dashboardAndPhone?, memoryPressure one:dashboard&#124;dashboardAndPhone?, backupFailed one:dashboard&#124;dashboardAndPhone?, updateFailed one:dashboard&#124;dashboardAndPhone?, quietFrom time?, quietTo time? | Outcome |
-| `fleet.tag.set` | `PATCH fleet-tags` | node pick:node.list, tag name | Outcome |
+| `alerts.set` | `POST alerts:set` | nodeDown one:dashboard&#124;dashboardAndPhone?, diskFull one:dashboard&#124;dashboardAndPhone?, memoryPressure one:dashboard&#124;dashboardAndPhone?, backupFailed one:dashboard&#124;dashboardAndPhone?, updateFailed one:dashboard&#124;dashboardAndPhone?, quietFrom time?, quietTo time? | Outcome |
+| `fleet.tag.set` | `POST fleet-tags:set` | node pick:node.list, tag name | Outcome |
 | `fleet.tag.remove` | `POST fleet-tags:remove` | node pick:node.list, tag name | Outcome |
 | `fleet.run` | `POST fleet:run` | action action:fleet, inputs inputs, tag name?, nodes list:pick:node.list? | Operation |
 | `placement.show` | `GET placement/show` | — | Report |
-| `placement.set` | `PATCH placement` | node pick:node.list, accepts bool, reservedGroup pick:node.group.list?, reservedUser username? | Outcome |
+| `placement.set` | `POST placement:set` | node pick:node.list, accepts bool, reservedGroup pick:node.group.list?, reservedUser username? | Outcome |
 | `maintenance.on` | `POST maintenance:on` | message text, countdown duration:1d? | Outcome |
 | `maintenance.off` | `POST maintenance:off` | — | Outcome |
 | `audit.search` | `GET audit-events` | who username?, action action?, node pick:node.list?, from date, to date, result ok/failed/refused/any | AuditEvents |
 | `audit.export` | `GET audit-export` | from date, to date | NDJSON |
-| `admin.key.mint` | `POST admin-keys` | name name, actions list:action:grantable, expires duration:90d, scope read/operate/admin | Outcome |
+| `admin.key.mint` | `POST admin-keys:mint` | name name, actions list:action:grantable, expires duration:90d, scope read/operate/admin | Outcome |
 | `admin.key.list` | `GET admin-keys` | — | Keys |
 | `admin.key.revoke` | `POST admin-keys:revoke` | key pick:admin.keys | Outcome |
 | `backup.status` | `GET backups/status` | — | BackupStatus |
 | `backup.destinations` | `GET backups/destinations` | node pick:node.list | Choices |
-| `backup.destination` | `PUT backups/destination` | destination pick:backup.destinations, passphrase secret | Outcome |
-| `backup.set` | `PUT backups/schedule` | every day/week, at time | Outcome |
-| `backup.now` | `POST backups` | nodes list:pick:node.list? | Operation |
+| `backup.destination` | `POST backups:set-destination` | destination pick:backup.destinations, passphrase secret | Outcome |
+| `backup.set` | `POST backups:set-schedule` | every day/week, at time | Outcome |
+| `backup.now` | `POST backups:now` | nodes list:pick:node.list? | Operation |
 | `backup.restore` | `POST backups:restore` | backup pick:backup.list, passphrase secret? | Operation |
 | `storage.usage` | `GET storage` | node pick:node.list | Storage |
 | `storage.clean` | `POST storage:clean` | node pick:node.list, kind caches/rotatedLogs/unusedImages | Operation |
 | `settings.get` | `GET settings` | section server/web/nightShift/indexes/sidecars | Report |
-| `settings.set` | `PATCH settings` | section server/web/nightShift/indexes/sidecars, values settings | Outcome |
+| `settings.set` | `POST settings:set` | section server/web/nightShift/indexes/sidecars, values settings | Outcome |
 | `cert.list` | `GET certificates` | — | Certificates |
 | `cert.renew` | `POST certificates:renew` | cert pick:cert.list | Outcome |
 | `cert.revoke` | `POST certificates:revoke` | cert pick:cert.list | Outcome |
 | `labs.list` | `GET experiments` | — | Switches |
-| `labs.set` | `PATCH experiments` | switch pick:labs.list, on bool | Outcome |
+| `labs.set` | `POST experiments:set` | switch pick:labs.list, on bool | Outcome |
 | `energy.show` | `GET energy` | node pick:node.list, period duration | Energy |
-| `quiet-hours.set` | `PUT quiet-hours` | node pick:node.list, from time, to time | Outcome |
+| `quiet-hours.set` | `POST quiet-hours:set` | node pick:node.list, from time, to time | Outcome |
 | `services.restart` | `POST services:restart` | node pick:node.list, service pick:node.services | Outcome |
-| `diag.bundle` | `POST diagnostic-bundles` | node pick:node.list | Operation |
+| `diag.bundle` | `POST diagnostics:bundle` | node pick:node.list | Operation |
 | `fleet.export` | `POST fleet:export` | passphrase secret, accounts bool | Outcome |
 | `fleet.import` | `POST fleet:import` | file upload:json:16777216, passphrase secret | Operation |
 
 ## One implementation and one route source
 
 1. On the **target**, add a structured local command/result mode to `ragon-admin` where a command only prints prose today. The local handler validates the existing catalogue action and calls the existing implementation for that subcommand. It alone accesses accounts, monitor data, archives, service managers and secret stores. Interactive CLI and HTTP use this same result producer. Put durable execution and restart recovery behind this boundary. Pass secrets by a private input channel. The API accepts typed resources and generates a fixed allowlisted local command, with the target already selected. Never accept executable names, shell fragments, arbitrary file paths, SSH or raw arguments from HTTP.
-2. On the **primary**, map each HTTP operation to one fixed policy ID and a typed request. Validate envelope, content limits, actor, live role/scope, policy input schema, resolved risk (`when`, `inherit`, server facts), live allowed choices, target authority, air-gap, root restrictions, confirmation, locks, idempotency and audit. Preserve the existing runner-side recheck. For a member, the authorized node-to-node transport delivers the same constrained operation and identity to that member's API. The target checks it and invokes **local** mode exactly once. Never reroute a target-local invocation back through remote CLI mode. Member delegation uses a narrow node-authenticated envelope already bound to the approved caller and operation; a node service credential presented by itself cannot act as an administrator. Keep the existing secret-free manual root step when a local human is required.
-3. For **remote CLI**, use node ID/discovery, pin and the user's explicitly granted Admin credential; translate each supported remote subcommand to the same API operation. Compare argv semantics, flags, exit status, streaming, cancellation and output with local execution. If a node advertises an operation and refuses it, report its refusal. Never retry a refused or timed-out operation through SSH. An older node without the operation reports unsupported; commands outside the published Admin surface retain their documented path. Local CLI remains available offline when the web service is stopped.
+2. On the **primary**, map each HTTP operation to one fixed policy ID and a typed request. Validate envelope, content limits, actor, live role/scope, policy input schema, resolved risk (`when`, `inherit`, server facts), live allowed choices, target authority, air-gap, root restrictions, confirmation, locks, idempotency and audit. Preserve the existing runner-side recheck. For a member, send the constrained operation to the target Admin API using its node-to-node Admin key. The target checks the node identity and the authority delegated for this request, then invokes local mode exactly once. Keep the existing manual root step when a local human is required.
+3. For **remote CLI and node-to-node automation**, inventory every remote command and bind it to a target API operation, including commands without an Admin page. Preserve existing CLI-only visibility and privilege boundaries. A missing mapping for a supported 0.9.11 remote command is a release defect. Preserve CLI flags, exit status, streaming and cancellation. A target-local invocation cannot recursively forward itself. Local CLI remains available offline when the web service is stopped.
 4. Ship one typed, declarative HTTP route registry in the web crate. Each operation binds method, template, stable operation ID, local command/result type, authority, policy ID, data/media types, limits and examples. Link the existing action catalogue for input kinds, scopes, `noKey`, conditional risk, availability and lists. Generate Axum registrations, serialization schemas, OpenAPI 3.1, the offline English reference, and the typed UI request builders **from that registry**. Derive a fixed internal policy message from method and template, independent of any client-provided action name. Fixed access resources call their respective auth/device adapters, preserving those guards. The draft OpenAPI file on this branch is a design snapshot. At implementation replace it with the generator output, served byte-for-byte from the node and included with the release. No second route list or manually patched generated file may ship.
 5. CI enumerates the registered HTTP methods/templates and operation IDs, resolves all schema references, compares them bijectively to the generated paths, verifies every eligible catalogue action has a route/result fixture or an explicit unavailable/manual capability, and regenerates docs in a clean tree. Verify required fields/enums and the CLI/HTTP mapping against the release branch's catalogue and examples. A documented method with no binding, undocumented binding, stale file or action without a vetting decision fails the build. Bundle all descriptions, fixtures and reference assets locally. There are no CDN or remote schema dependencies at runtime.
+
+### Target processes and platform qualification
+
+The target supervisor owns **one warm read-only `ragon-admin` worker per node**. Use it for bounded reads that the local command implementation declares side-effect-free after input/risk resolution. A GET label or a catalogue base risk of read is insufficient for an operation that can enqueue work or change state. Validate each request independently, bound the queue and execution time, and discard caller-specific state after the response. A worker crash may be retried for a confirmed read; its replacement starts only after the old worker exits. Every change and every job launch runs in its **own fresh local process**, through the same receipt and authorization boundary. Idle capacity in the read worker never makes a write eligible for reuse.
+
+The runner ships on **Linux, Windows and macOS nodes**. Resolve the installed local command and use each platform's native process supervision, service identity, protected input channel, timeouts and child cleanup. The same typed request and result must work on a release install without the source tree. On each OS qualify repeated reads against the same worker, concurrent reads during a change, distinct child processes for consecutive changes, worker restart, cancellation, and durable receipt recovery after a supervisor restart. Compare a local CLI call with the same API operation. Platform-specific capabilities can carry their documented availability reasons; a missing or broken Admin runner on Windows or Mac blocks 0.9.11.
+
+### Node-to-node transport and SSH fallback
+
+The sending node authenticates to the target's pinned HTTPS Admin API with the **node-to-node Admin key**. The target authorizes the originating actor or scheduled node operation and records the originating node, credential identity, actor, action, stable target, transport and receipt. Preserve existing key storage, rotation and revocation boundaries. The UI, Ask box and third-party clients never receive the node key or choose SSH.
+
+| Outcome of the API attempt | Remote caller behaviour |
+|---|---|
+| Target accepted or returned a receipt | Use the API receipt for status, logs, cancellation or retry. |
+| Target endpoint unavailable before dispatch, or trusted version discovery establishes a legacy target without the endpoint | SSH may carry the same registered operation to the target-local runner when the existing authenticated fallback can enforce equivalent target, grant, confirmation, audit and deduplication checks. Record the fallback reason. Otherwise return unavailable. |
+| Target refused the credential, role, capability, policy, confirmation or rate limit; or target identity verification failed | Return that outcome. SSH cannot widen the caller's authority. A concealed 404 cannot establish that the API is absent. |
+| Connection lost after a change may have started | Recover the receipt with the same request ID. If an authenticated fallback can look up that receipt, use the result. Dispatch by fallback only once the target can establish that execution did not start and atomically claim the same intent. Otherwise report an unknown outcome and retain the request ID for reconciliation. |
 
 The UI renders every captured view with the labels, values, unavailable states and existing actions on that node. Map split resources back into the existing view models until consumers can read the typed objects directly. In particular, combine certificate inventory, user keys and Admin keys on Keys; fetch removed users, groups, invites and effective limits for Accounts; keep job and bundle actions scoped to the original target. The `planned` flag is evidence of a design entry, not proof of launchability. Preserve grey controls and a reason/next step until the actual handler is installed. Manual root commands remain human actions; clients display only the command furnished by the fixed local operation. Future Admin UI controls, including currently unmounted areas and policy gaps in ADMIN_UI §15.4, require an official operation and conformance fixture in the same change.
 
@@ -519,6 +541,7 @@ Ship an offline runner, versioned vectors and a small CLI as a release asset alo
 | Common policy | Rust HTTP and Electron consume all existing Admin/outgoing vectors. The local runner consumes the corresponding catalogue checks. Run valid/invalid inputs, unknown fields, actor kinds, expiry/demotion, locality, overlay/public, account-off, conditional risk, stale picks, node mismatch, air-gap and manual-root cases through the real HTTP entry. Assert the resulting decision and local invocation count. |
 | Destruction and provenance | Read/operate keys fail. A newly authorized admin-scoped key succeeds only with the correct target confirmation; wrong or stale target fails before dispatch. Old keys retain previous restrictions. Human password and second-step flows, audit key name, Ask words/origin and secret scrubbing survive retries. Exercise owner/primary-only group policy and the alternate self-account path too. |
 | Retry and concurrency | Duplicate concurrent intent, missing response, process restart, reusing an ID with changed body, stalled child, cancel-complete race, member disconnect and multi-node partial failure. Assert one command start, replayed receipt and no repeated once-only secret. |
+| Target runner and remote routing | Run the same command-path suite on installed Linux, Windows and macOS nodes. Count one reusable read worker and a new process per change. For each remote command assert target-API dispatch with the node key. Exercise approved fallback on transport outage, zero fallback executions on refusal or wrong identity, and receipt recovery after acknowledgement loss. |
 | UI and alternate clients | Exercise all 25 areas, including unavailable pages, account-off and both directions of text. Compare rendered values and command effects against the captured flow, including manual steps and artifact bytes. Compare the standalone Python and one-page samples on the same isolated node, five functions each. Compare scope denial, retry receipt and final operation against actual node state. Execute documentation examples against that fixture in CI. |
 | No side channel | Disable external network and telemetry. Count outbound connections, audit entries, local command invocations, file accesses by clients and tool calls. The browser, desktop, box and examples must complete using only documented HTTPS operations. Count zero unintended actions in the Ask suite. Capture screenshots on both hosts and check phone layout separately. |
 
@@ -532,7 +555,7 @@ Design precedents are the resource/method and version index in Google's Service 
 
 ### Open owner decisions
 
-The destructive-key rule, three scopes, listener reach, instability, English documentation, both examples, local-command implementation, remote CLI and release hold are settled. The following defaults are proposals for the remaining choices. They confer no extra capability before approval.
+The destructive-key rule, three scopes, listener reach, instability, English documentation, both examples, local-command implementation, resource/action shape, warm reads, per-change processes, node-key API routing with SSH fallback, and the Windows/Mac release gate are settled. The following defaults are proposals for the remaining choices. They confer no extra capability before approval.
 
 - **Version name** — default to `/api/admin/v1` with the release-specific description version and explicit unstable label.
 - **Legacy and secret-grant boundary** — preserve every existing key's exact grants; default to interactive-only minting/delegation of keys, one-time access grants and root approvals, while allowing explicitly granted destructive resource actions for new admin-scoped keys.
@@ -541,26 +564,21 @@ The destructive-key rule, three scopes, listener reach, instability, English doc
 - **Retention and load** — default to 24-hour minimum retry receipts, current longer job/audit retention and the read/write/concurrent-transfer limits above; confirm after the fleet/phone polling fixture.
 - **Accounts page reset compatibility** — default to the already approved account reset and handover flow for cross-account operations everywhere; confirm wording for the older personal-account reset result.
 - **Retirement after 1.0** — default to a separate owner decision at that milestone, with migration instructions for every earlier break.
+- **Node-key lifecycle and SSH fallback eligibility** — proposed default: reuse the existing node trust and scoped-key lifecycle; restrict fallback to a verified transport outage or known legacy endpoint, with equivalent live authorization and receipt checks. A failed identity check or policy refusal remains final.
 
 ### Build and release estimate
 
-**Planning estimate: 39 agent-days, 12 elapsed working days with four implementation lanes. Allow 7 additional working days for 0.9.11** against the existing five-day parallel Admin/Ask planning baseline, assuming the restyle, translations, phone and Windows gates finish by then. If the Windows critical path runs longer, only the overlap after it affects the actual cut. No fixed calendar ship date was supplied. The release waits for both gates. The estimate assumes reuse of the current 236 policy descriptors/runner bindings; independently rebuilding all previously unshipped Admin areas is outside this migration.
+**Revised estimate: 50 agent-days and 17 elapsed working days. Allow 12 additional working days for 0.9.11** against the five-day parallel Admin/Ask baseline. The 09:39 rulings add 11 agent-days and five elapsed working days to the earlier 39/12 estimate. Day 1 is the four lanes' 09:45 UTC start on 16 December. This is a relative working-day estimate; actual release also depends on the other held gates and access to native Windows and Mac nodes.
 
-| Working days | Piece | Agent-days | Acceptance and parallel ownership |
+| Active lane | Working days and pieces | Agent-days | Acceptance |
 |---|---|---:|---|
-| 1–2 | Route registry, generator interface and policy binding | 2 | Freeze method/shape/review IDs for the other three lanes, Ask and restyling. |
-| 1–2 | Result adapters and availability inventory | 2 | Compare installed CLI, release catalogue and page models; mark missing/manual/grey functions. |
-| 1–2 | Contract fixtures and request recorder | 2 | Snapshot screen/action trace; positive/negative policy and API-only assertions. |
-| 1–2 | CLI and legacy access mapping | 2 | Document local/remote split, primary-only grants and old-node/version negotiation. |
-| 3–6 | Auth, scopes, step-up, confirmation and redacted audit | 4 | Run actor/target matrix; security owner reviews pending choices. |
-| 3–6 | Target-local CLI adapters and typed resource families | 4 | Complete missing runner reads, including audit; enforce air-gap and availability in both install modes. |
-| 3–6 | Durable operations, receipts, cancel, logs and downloads | 4 | Pass retry, crash, disconnect and multi-node tests. |
-| 3–6 | Admin web/Electron generated transport and page mappings | 4 | Verify all areas against fixtures; styling lane owns presentation, languages and navigation. |
-| 7–9 | Integrate Ask, secure review provenance and full-page confirmations | 3 | Ask team owns answer/UX. This lane owns the REST boundary and policy integration. |
-| 7–9 | Remote CLI routing and compatibility | 3 | Verify local commands remain local, each supported remote command uses target API, no SSH on refusal. |
-| 7–9 | Published English reference, both five-function examples and portable conformance runner | 3 | Regenerate OpenAPI and test the examples on an isolated node. |
-| 7–9 | Migrate static access/account/device/status surfaces | 3 | Preserve script-free access, non-owner/refusal paths, private profile and one-time screens. |
-| 10–12 | Integrated release qualification and fixes | 3 | Pull in restyle/Ask, compare all screen states, run both hosts, 20 locales/RTL, 390 px, mixed versions, air-gap and remote CLI. |
-| | **Total** | **39** | Four lanes for the first nine days, three final days on the critical path. |
+| `rel11-api-registry` | 1–2 catalogue route/ID freeze; 3–6 scopes, confirm and audit; 7–9 Ask provenance; 10 node-key delegation and review of resource/action coverage | 10 | Freeze registry interfaces by day 2. Compare public methods and schemas to all registered operations. Verify the initiating actor and target on delegated calls. |
+| `rel11-api-local` | 1–2 inventory; 3–6 local CLI adapters; 7–8 warm-read supervision and fresh writes; 9–11 Windows/Mac runner parity; 12–14 static access, account, device and status surfaces | 14 | Recover after worker loss, preserve manual steps, and execute the same command/result contract on native release installs. Fix platform gaps before qualification closes. |
+| `rel11-api-ops` | 1–2 fixtures and request recorder; 3–6 durable operations, cancel, logs and downloads; 7–9 public reference, examples and portable conformance suite; 10 fallback/worker/platform fixtures | 10 | Assert receipt continuity across transport failure and process restart. Run the five-call clients against the frozen contract. |
+| `rel11-api-remote` | 1–2 inventory all remote commands; 3–6 generated web/Electron transport; 7–9 remote CLI mapping; 10–11 node-key API routing and audited SSH fallback | 11 | Cover every remote-node command, including non-UI callers. Demonstrate fallback before dispatch and reconcile an ambiguous write without double execution. |
+| Integrated qualification (ops with local) | 15–17 three days on the integrated matrix, plus two parallel agent-days on days 15–16 for native runner fixes and retests | 5 | Verify the actual Windows and Mac runners alongside Linux, UI-only transport, restyled screens, 20 locales/RTL, 390 px, mixed versions, remote CLI, air-gap and Ask. |
+| **Total** | **14 days on the local runner lane, then 3 days for release qualification** | **50** | The other three lanes work in parallel. Restyling and Ask can use fixtures from day 2. |
+
+The added effort comprises one day on catalogue/delegation coverage, two on the warm worker, three on native runners, one on the new conformance fixtures, two on complete remote routing/fallback, and two on integrated native retesting. Previously unshipped Admin pages retain their separate implementation estimates.
 
 The branch is a design and offline examples. Live command parity, the generated server description, the UI-only gate, and full cross-platform qualification are implementation acceptance criteria for 0.9.11.

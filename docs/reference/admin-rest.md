@@ -6,6 +6,16 @@ Use the HTTPS origin you already use for Admin. Trust the node certificate throu
 
 Use an existing accounts-issued **scoped Admin key** in the `Authorization: Bearer` header. The three scopes are `read`, `operate` and `admin`. The scope, key’s allowed actions and permissions on its target must all admit a call. A personal model key, a device pairing cookie or a service credential does not grant administrator access. Destructive operations require the admin scope and a JSON `confirm` object naming the exact action, node and target. The node records the key name in its audit log. Human sessions use their usual confirmation and step-up.
 
+### Resources and named actions
+
+Read inventories with GET. The fleet inventory is `GET /api/admin/v1/nodes`. Under `/api/admin/v1/nodes/{nodeId}/`, the collections include `accounts`, `jobs`, `regular-keys`, `admin-keys`, `backups` and `models`. Use the separate `operations/{id}` resource to follow an Admin action’s receipt. Commands use catalogue-generated named actions. For example, `POST backups:now` starts a backup and `POST models:sync` requests a model sync. Look up the method, path and inputs by operation ID in the installed OpenAPI description.
+
+### How a node executes a call
+
+Each target uses one warm, read-only `ragon-admin` worker for eligible reads. Each change runs in a fresh local `ragon-admin` process. Both use the same command implementation. Windows and macOS nodes must pass the same Admin runner checks as Linux before 0.9.11 ships.
+
+Every node-to-node command goes first to the target node’s Admin API using a node-to-node Admin key. An alternative UI continues to use its own scoped key or interactive session. Nodes retain SSH as a fallback when the API transport is unavailable before dispatch and the target can enforce the same authorization. An API refusal is final. If a connection drops after a write may have started, recover its receipt with the same request ID before considering another dispatch. The node records any use of SSH in the audit.
+
 ### 1. Read server health
 
 Set `RAGON_ADMIN_URL` to the node origin, load `RAGON_ADMIN_KEY` from your credential store and set `NODE_ID` to the URL-encoded node ID. A read-scoped key with the `status` action can make this call.
@@ -27,7 +37,7 @@ REQUEST_ID=$(python3 -c 'import uuid; print(uuid.uuid4())')
 curl --silent --show-error --fail-with-body \
   -H "Authorization: Bearer $RAGON_ADMIN_KEY" -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $REQUEST_ID" --data "{\"nodes\":[\"$NODE_ID\"]}" \
-  "$RAGON_ADMIN_URL/api/admin/v1/nodes/$NODE_ID/backups"
+  "$RAGON_ADMIN_URL/api/admin/v1/nodes/$NODE_ID/backups:now"
 ```
 
 HTTP 202 returns an operation with `id`, `state` and `cancellable`. The `Location` header identifies its resource. If the connection drops, repeat the curl command with the saved request ID and identical input. The node returns the original receipt. Changing the input under the same ID returns 409. A missing destination or a policy refusal supplies an error code and a request ID.
