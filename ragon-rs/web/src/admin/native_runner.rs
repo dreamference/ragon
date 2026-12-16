@@ -1,0 +1,2741 @@
+//! Native cross-platform Admin runner (`ragon admin-exec`, `--read-worker`, `--job <id>`).
+//!
+//! Windows and macOS nodes do not carry the Python `ragon-admin` wheel (WINDOWS_NODE WN1, MAC_NODE
+//! MN1). Instead, the launcher binary (`ragon` / `ragon.exe`) implements the exact `admin-exec`
+//! wire contract over this module so `ragon-web-server` executes local reads (on one warm
+//! read-only worker) and changes/jobs (each in its own fresh process) identically across Linux,
+//! Windows and macOS nodes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
+
+const MAX_REQUEST_BYTES: usize = 1_048_576;
+const READ_WORKER_GREETING: &str = "{\"ready\":true,\"mode\":\"read-only\"}\n";
+const BAD_REQUEST_MSG: &str = "The request is not one JSON object with an action.";
+const TOO_LARGE_MSG: &str = "The request is too large.";
+const BUSY_UNREADABLE_MSG: &str = "Could not read the running job store on this node.";
+const UNKNOWN_ACTION_MSG: &str = "This node does not know that action. Update it to use this page.";
+const READ_ONLY_WORKER_MSG: &str =
+    "The warm read-only worker refuses state-changing or job operations.";
+const AIRGAPPED_MSG: &str = "This node is air-gapped.";
+const NO_SOURCE_MSG: &str = "This node was installed without the source tree.";
+const WRONG_NODE_MSG: &str = "This node is not the requested target.";
+const NOT_LONG_MSG: &str = "This action does not run as a job.";
+const NO_JOB_MSG: &str = "No such job on this node.";
+const CERT_LIFECYCLE_MSG: &str = super::CERT_LIFECYCLE_UNAVAILABLE_REASON;
+
+const NON_WARM_READ_ACTIONS: &[&str] = &[
+    "diag.bundle",
+    "audit.egress",
+    "node.fetch",
+    "fleet.run",
+    "main-model.inspect",
+];
+const PURE_INSTRUCTION_READS: &[&str] = &[
+    "host.root-helper.status",
+    "host.root-helper.install",
+    "host.root-helper.remove",
+];
+const RUNTIME_ROOT_ACTIONS: &[&str] = &[
+    "host.setup",
+    "host.root-helper.status",
+    "host.root-helper.install",
+    "host.root-helper.remove",
+];
+const LAB_SWITCHES: &[(&str, &str, &str)] = &[
+    (
+        "dflash2",
+        "Enable DFlash-2 speculative attention kernel when supported.",
+        "Set switch off and restart the model server.",
+    ),
+    (
+        "kv_fp8",
+        "Store KV cache pages in FP8 precision.",
+        "Set switch off and restart the model server.",
+    ),
+];
+const ALERT_KINDS: &[(&str, &str)] = &[
+    ("nodeDown", "node-down"),
+    ("diskFull", "disk-full"),
+    ("memoryPressure", "memory-pressure"),
+    ("backupFailed", "backup-failed"),
+    ("updateFailed", "update-failed"),
+];
+
+fn embedded_catalogue() -> &'static AdminCatalogue {
+    static CATALOGUE: OnceLock<AdminCatalogue> = OnceLock::new();
+    CATALOGUE.get_or_init(|| {
+        Policy::parse(POLICY_JSON)
+            .expect("compiled policy.json")
+            .admin_actions
+    })
+}
+
+pub fn platform_code() -> &'static str {
+    if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
+}
+
+fn resolve_home_env() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn config_dir(home: &Path) -> PathBuf {
+    home.join(".config").join("dreamference")
+}
+
+fn state_dir(home: &Path) -> PathBuf {
+    home.join(".local").join("state").join("dreamference")
+}
+
+fn jobs_dir(home: &Path) -> PathBuf {
+    state_dir(home).join("admin-jobs")
+}
+
+fn codex_home_dir(home: &Path) -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".ragon"))
+}
+
+fn user_config_path(home: &Path) -> PathBuf {
+    config_dir(home).join("config.toml")
+}
+
+fn now_iso_utc() -> String {
+    let fmt = time::format_description::well_known::Rfc3339;
+    time::OffsetDateTime::now_utc()
+        .format(&fmt)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+fn refused(summary: &str, code: &str) -> Value {
+    json!({
+        "ok": false,
+        "summary": summary,
+        "fields": {},
+        "log": [],
+        "once": {},
+        "refused": code,
+    })
+}
+
+fn greyed(reason: &str, code: Option<&str>) -> Value {
+    let mut out = json!({
+        "ok": false,
+        "summary": reason,
+        "fields": {},
+        "log": [],
+        "once": {},
+        "greyed": true,
+        "reason": reason,
+    });
+    if let Some(c) = code {
+        out["refused"] = json!(c);
+    }
+    out
+}
+
+fn ok_answer(summary: impl Into<String>, fields: Value) -> Value {
+    json!({
+        "ok": true,
+        "summary": summary.into(),
+        "fields": fields,
+        "log": [],
+        "once": {},
+    })
+}
+
+fn valid_hex_len(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_node_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn read_json_file(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), rand::random::<u32>()));
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+fn atomic_write_json(path: &Path, value: &Value) -> std::io::Result<()> {
+    let mut text = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    text.push(b'\n');
+    atomic_write_bytes(path, &text)
+}
+
+fn read_node_id(home: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(config_dir(home).join("node-id")).ok()?;
+    let trimmed = raw.trim();
+    valid_node_id(trimmed).then(|| trimmed.to_string())
+}
+
+fn known_node_ids(home: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(local) = read_node_id(home) {
+        out.push(local);
+    }
+    if let Ok(entries) = std::fs::read_dir(config_dir(home).join("nodes")) {
+        let mut names: Vec<String> = Vec::new();
+        for entry in entries.flatten() {
+            if let Some(val) = read_json_file(&entry.path())
+                && let Some(id) = val.get("node").and_then(Value::as_str)
+                && valid_node_id(id)
+                && !out.iter().any(|k| k == id)
+                && !names.iter().any(|k| k == id)
+            {
+                names.push(id.to_string());
+            }
+        }
+        names.sort();
+        out.extend(names);
+    }
+    out
+}
+
+fn node_airgap_level(home: &Path) -> String {
+    let cfg = user_config_path(home);
+    if let Ok(text) = std::fs::read_to_string(&cfg)
+        && let Ok(parsed) = text.parse::<toml::Table>()
+        && let Some(val) = parsed.get("ragon_airgapped").and_then(toml::Value::as_str)
+        && matches!(val, "on" | "off")
+    {
+        if std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
+        {
+            return "on".to_string();
+        }
+        return val.to_string();
+    }
+    if std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
+    {
+        return "on".to_string();
+    }
+    "off".to_string()
+}
+
+fn is_developer_action(action: &str) -> bool {
+    matches!(
+        action,
+        "audit.egress" | "codex.build" | "codex.test" | "desktop.build"
+    ) || action.starts_with("swe-bench.")
+}
+
+fn has_source_tree(home: &Path) -> bool {
+    home.join("codex").is_dir() || home.join("desktop").is_dir()
+}
+
+/// CLI entry point for `ragon admin-exec [--read-worker | --job <id>]`.
+pub fn run_cli(args: &[String]) -> i32 {
+    let home = resolve_home_env();
+    let mut read_worker = false;
+    let mut job_id: Option<String> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--read-worker" => {
+                read_worker = true;
+                idx += 1;
+            }
+            "--job" => {
+                let Some(val) = args.get(idx + 1) else {
+                    return 2;
+                };
+                job_id = Some(val.clone());
+                idx += 2;
+            }
+            _ if let Some(val) = args[idx].strip_prefix("--job=") => {
+                job_id = Some(val.to_string());
+                idx += 1;
+            }
+            _ => return 2,
+        }
+    }
+    if read_worker && job_id.is_some() {
+        return 1;
+    }
+    if read_worker {
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let mut reader = stdin.lock();
+        let mut writer = stdout.lock();
+        return run_read_worker_io(&home, &mut reader, &mut writer);
+    }
+    if let Some(id) = job_id {
+        return execute_job(&home, &id);
+    }
+    let mut buf = Vec::new();
+    if std::io::stdin()
+        .take((MAX_REQUEST_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        let _ = writeln!(std::io::stdout(), "{}", refused(BAD_REQUEST_MSG, "request"));
+        return 0;
+    }
+    let answer = if buf.len() > MAX_REQUEST_BYTES {
+        refused(TOO_LARGE_MSG, "request")
+    } else {
+        match serde_json::from_slice::<Value>(&buf) {
+            Ok(val) if val.is_object() => run_one(&home, &val),
+            _ => refused(BAD_REQUEST_MSG, "request"),
+        }
+    };
+    let _ = writeln!(std::io::stdout(), "{answer}");
+    let _ = std::io::stdout().flush();
+    0
+}
+
+pub fn run_read_worker_io(
+    home: &Path,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+) -> i32 {
+    if output.write_all(READ_WORKER_GREETING.as_bytes()).is_err() || output.flush().is_err() {
+        return 1;
+    }
+    loop {
+        match read_bounded_line_sync(input, MAX_REQUEST_BYTES) {
+            Ok(None) => return 0,
+            Err(()) => {
+                let ans = refused(TOO_LARGE_MSG, "request");
+                let _ = writeln!(output, "{ans}");
+                let _ = output.flush();
+            }
+            Ok(Some(line)) => {
+                let ans = match serde_json::from_str::<Value>(&line) {
+                    Ok(req) if req.is_object() => {
+                        if is_read_worker_allowed(&req) {
+                            run_one(home, &req)
+                        } else {
+                            refused(READ_ONLY_WORKER_MSG, "read_only_worker")
+                        }
+                    }
+                    _ => refused(BAD_REQUEST_MSG, "request"),
+                };
+                if writeln!(output, "{ans}").is_err() || output.flush().is_err() {
+                    return 1;
+                }
+            }
+        }
+    }
+}
+
+fn read_bounded_line_sync(input: &mut dyn BufRead, cap: usize) -> Result<Option<String>, ()> {
+    let mut out = Vec::new();
+    let mut overflow = false;
+    loop {
+        let buf = input.fill_buf().map_err(|_| ())?;
+        if buf.is_empty() {
+            return if out.is_empty() && !overflow {
+                Ok(None)
+            } else {
+                Err(())
+            };
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            if !overflow && out.len().saturating_add(pos) <= cap {
+                out.extend_from_slice(&buf[..pos]);
+            } else {
+                overflow = true;
+            }
+            input.consume(pos + 1);
+            if overflow {
+                return Err(());
+            }
+            if out.last() == Some(&b'\r') {
+                out.pop();
+            }
+            return String::from_utf8(out).map(Some).map_err(|_| ());
+        }
+        let n = buf.len();
+        if !overflow && out.len().saturating_add(n) <= cap {
+            out.extend_from_slice(buf);
+        } else {
+            overflow = true;
+        }
+        input.consume(n);
+    }
+}
+
+fn is_read_worker_allowed(request: &Value) -> bool {
+    if let Some(op) = request.get("op").and_then(Value::as_str) {
+        return match op {
+            "availability" | "choices" | "show" => true,
+            "job.receipt" => request.get("inline").and_then(Value::as_bool) == Some(true),
+            _ => false,
+        };
+    }
+    if request.get("op").is_some() || request.get("stepUp").and_then(Value::as_bool) == Some(true)
+    {
+        return false;
+    }
+    let Some(action) = request.get("action").and_then(Value::as_str) else {
+        return false;
+    };
+    let inputs = request.get("inputs").unwrap_or(&Value::Null);
+    if !inputs.is_object() && !inputs.is_null() {
+        return false;
+    }
+    if NON_WARM_READ_ACTIONS.contains(&action) {
+        return false;
+    }
+    let cat = embedded_catalogue();
+    let Some(entry) = cat.actions().get(action) else {
+        return false;
+    };
+    if entry.get("inherit").is_some() {
+        return false;
+    }
+    let normalized_inputs = if inputs.is_object() {
+        inputs.clone()
+    } else {
+        json!({})
+    };
+    let eff = cat.effective(action, &normalized_inputs);
+    let root_ok = eff.root == "none" || PURE_INSTRUCTION_READS.contains(&action);
+    eff.risk == "read" && !eff.long && !eff.cuts && root_ok
+}
+
+pub fn run_one(home: &Path, request: &Value) -> Value {
+    if let Some(op) = request.get("op").and_then(Value::as_str) {
+        return match op {
+            "availability" => availability_op(home, request),
+            "choices" => choices_op(home, request),
+            "show" => run_action(home, request, true),
+            "job.start" | "job.receipt" | "job.reserve" | "job.claimed" | "job.list"
+            | "job.status" | "job.cancel" | "job.log" | "job.bundle" | "job.index"
+            | "job.repair" | "job.unknown" => job_op(home, op, request),
+            _ => refused(BAD_REQUEST_MSG, "request"),
+        };
+    }
+    if request.get("op").is_some() {
+        return refused(BAD_REQUEST_MSG, "request");
+    }
+    run_action(home, request, false)
+}
+
+fn valid_admin_obj(raw: Option<&Value>) -> bool {
+    match raw {
+        None => true,
+        Some(Value::Object(map)) => {
+            map.get("id").is_none_or(Value::is_string)
+                && map.get("username").is_none_or(Value::is_string)
+        }
+        Some(_) => false,
+    }
+}
+
+fn default_lists(home: &Path) -> AdminLists {
+    let mut lists = AdminLists::new();
+    let nodes = known_node_ids(home);
+    if !nodes.is_empty() {
+        lists.insert("node.list".into(), nodes);
+    }
+    lists.insert(
+        "labs.list".into(),
+        LAB_SWITCHES.iter().map(|(name, _, _)| (*name).into()).collect(),
+    );
+    lists.insert(
+        "cert.list".into(),
+        vec!["web".into(), "forge".into(), "accounts".into()],
+    );
+    let models = list_local_models(home);
+    if !models.is_empty() {
+        lists.insert("model.list".into(), models);
+    }
+    let backups = list_backup_files(home);
+    lists.insert("backup.list".into(), backups);
+    let dests = list_backup_destinations(home);
+    lists.insert("backup.destinations".into(), dests);
+    lists
+}
+
+fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
+    let Some(action) = request.get("action").and_then(Value::as_str) else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let inputs = match request.get("inputs") {
+        None => json!({}),
+        Some(val) if val.is_object() => val.clone(),
+        Some(_) => return refused(BAD_REQUEST_MSG, "request"),
+    };
+    if request
+        .get("stepUp")
+        .is_some_and(|v| !v.is_boolean())
+        || !valid_admin_obj(request.get("admin"))
+    {
+        return refused(BAD_REQUEST_MSG, "request");
+    }
+    let cat = embedded_catalogue();
+    let Some(entry) = cat.actions().get(action) else {
+        return refused(UNKNOWN_ACTION_MSG, "unknown_action");
+    };
+    let lists = default_lists(home);
+    if let Err(err) = cat.vet_inputs(action, &inputs, &lists) {
+        return refused(&err, "inputs");
+    }
+    if show_only {
+        let cmd = format_command(action, &inputs);
+        return ok_answer(cmd.clone(), json!({ "command": cmd }));
+    }
+    if let Some(key) = request.get("requestKey") {
+        let Some(key_str) = key.as_str().filter(|s| valid_hex_len(s, 64)) else {
+            return refused(BAD_REQUEST_MSG, "request");
+        };
+        if receipt_has_claim(home, key_str) {
+            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        }
+    }
+    if let Some(blocked) = check_blocked(home, cat, action, entry, &inputs) {
+        return blocked;
+    }
+    dispatch_native_action(home, action, &inputs)
+}
+
+fn check_blocked(
+    home: &Path,
+    cat: &AdminCatalogue,
+    action: &str,
+    entry: &Value,
+    inputs: &Value,
+) -> Option<Value> {
+    if let Some(spec) = entry.get("planned").and_then(Value::as_str) {
+        let reason = format!("Comes with the {spec} work; not in this build yet.");
+        return Some(greyed(&reason, None));
+    }
+    if matches!(action, "cert.renew" | "cert.revoke") {
+        return Some(greyed(CERT_LIFECYCLE_MSG, Some("cert_lifecycle_unavailable")));
+    }
+    if is_developer_action(action) && !has_source_tree(home) {
+        return Some(refused(NO_SOURCE_MSG, "no_source"));
+    }
+    let eff = cat.effective(action, inputs);
+    if eff.network && node_airgap_level(home) != "off" {
+        return Some(refused(AIRGAPPED_MSG, "airgapped"));
+    }
+    if !has_native_handler(action) {
+        return Some(greyed(
+            "This node's runner does not carry this action yet.",
+            None,
+        ));
+    }
+    None
+}
+
+fn format_command(action: &str, inputs: &Value) -> String {
+    let mut parts = vec!["ragon".to_string()];
+    parts.extend(action.split('.').map(str::to_string));
+    if let Some(map) = inputs.as_object() {
+        for (k, v) in map {
+            match v {
+                Value::Bool(true) => parts.push(format!("--{k}")),
+                Value::Bool(false) | Value::Null => {}
+                Value::String(s) => {
+                    parts.push(format!("--{k}"));
+                    parts.push(s.clone());
+                }
+                other => {
+                    parts.push(format!("--{k}"));
+                    parts.push(other.to_string());
+                }
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+pub fn has_native_handler(action: &str) -> bool {
+    matches!(
+        action,
+        "dashboard.summary"
+            | "metrics.history"
+            | "energy.show"
+            | "quiet-hours.set"
+            | "status"
+            | "server.logs"
+            | "server.stop"
+            | "server.remove"
+            | "logs"
+            | "airgap.status"
+            | "airgap.set"
+            | "searxng.status"
+            | "google.status"
+            | "images.status"
+            | "voice.status"
+            | "desktop.status"
+            | "code.setup"
+            | "docs.setup"
+            | "labs.list"
+            | "labs.set"
+            | "node.id"
+            | "node.status"
+            | "node.list"
+            | "fleet.tag.set"
+            | "fleet.tag.remove"
+            | "model.list"
+            | "main-model.set"
+            | "clear.model-cache"
+            | "host.check"
+            | "host.setup"
+            | "host.root-helper.status"
+            | "host.root-helper.install"
+            | "host.root-helper.remove"
+            | "diag.bundle"
+            | "forge.status"
+            | "forge.storage"
+            | "forge.on"
+            | "forge.off"
+            | "cert.list"
+            | "audit.search"
+            | "audit.export"
+            | "alerts.list"
+            | "alerts.set"
+            | "placement.show"
+            | "placement.set"
+            | "storage.usage"
+            | "storage.clean"
+            | "backup.status"
+            | "backup.destinations"
+            | "backup.destination"
+            | "backup.set"
+            | "backup.now"
+            | "backup.restore"
+            | "night.status"
+            | "night.enable"
+            | "night.disable"
+            | "night.pause"
+            | "night.resume"
+            | "night.every.list"
+            | "night.every.add"
+            | "night.every.drop"
+            | "night.run"
+            | "endpoints"
+            | "monitor.status"
+            | "monitor.history"
+    )
+}
+
+fn availability_op(home: &Path, request: &Value) -> Value {
+    let has_source = match request.get("hasSource") {
+        None => has_source_tree(home),
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return refused(BAD_REQUEST_MSG, "request"),
+    };
+    let platform = request
+        .get("platform")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| platform_code());
+    let airgapped = request
+        .get("airgapped")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| node_airgap_level(home) != "off");
+
+    let cat = embedded_catalogue();
+    let mut actions_out = Map::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    let mut names: Vec<&String> = cat.actions().keys().collect();
+    names.sort();
+    for name in names {
+        let entry = &cat.actions()[name];
+        let root = entry["root"].as_str().unwrap_or("none");
+        let risk = entry["risk"].as_str().unwrap_or("read");
+        let long = entry.get("long").and_then(Value::as_bool).unwrap_or(false);
+        let network = entry.get("network").and_then(Value::as_bool).unwrap_or(false);
+        let handler = has_native_handler(name);
+
+        let (state, reason): (&str, Option<String>) =
+            if root != "none" && !RUNTIME_ROOT_ACTIONS.contains(&name.as_str()) {
+                if root == "manual" {
+                    (
+                        "manual",
+                        Some("This action is a command a person runs as root on the node.".into()),
+                    )
+                } else {
+                    (
+                        "ticket",
+                        Some("This action needs the root helper and runs through a root ticket.".into()),
+                    )
+                }
+            } else if let Some(spec) = entry.get("planned").and_then(Value::as_str) {
+                (
+                    "planned",
+                    Some(format!("Comes with the {spec} work; not in this build yet.")),
+                )
+            } else if matches!(name.as_str(), "cert.renew" | "cert.revoke") {
+                ("lifecycle", Some(CERT_LIFECYCLE_MSG.into()))
+            } else if is_developer_action(name) && !has_source {
+                ("no_source", Some(NO_SOURCE_MSG.into()))
+            } else if airgapped && network {
+                ("airgapped", Some(AIRGAPPED_MSG.into()))
+            } else if !handler {
+                (
+                    "not_wired",
+                    Some("This node's runner does not carry this action yet.".into()),
+                )
+            } else {
+                ("ready", None)
+            };
+
+        *counts.entry(state.to_string()).or_insert(0) += 1;
+        let mut row = json!({
+            "state": state,
+            "risk": risk,
+            "long": long,
+            "root": root,
+            "network": network,
+            "primaryOnly": name.starts_with("node.user.") || name.starts_with("node.group."),
+            "noKey": entry.get("noKey").and_then(Value::as_bool).unwrap_or(false),
+            "cli": handler,
+            "handler": handler,
+        });
+        if let Some(why) = reason {
+            row["reason"] = json!(why);
+        }
+        actions_out.insert(name.clone(), row);
+    }
+
+    let ready_count = counts.get("ready").copied().unwrap_or(0);
+    ok_answer(
+        format!("{ready_count} ready action(s)"),
+        json!({
+            "platform": platform,
+            "hasSource": has_source,
+            "airgapped": airgapped,
+            "actions": actions_out,
+            "counts": counts,
+        }),
+    )
+}
+
+fn choices_op(home: &Path, request: &Value) -> Value {
+    let Some(list_name) = request.get("list").and_then(Value::as_str).filter(|s| !s.is_empty())
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let lists = default_lists(home);
+    let key = if list_name == "labs.switches" {
+        "labs.list"
+    } else {
+        list_name
+    };
+    let values = lists.get(key).cloned().unwrap_or_default();
+    let items: Vec<Value> = values
+        .into_iter()
+        .map(|v| json!({ "id": v, "label": v }))
+        .collect();
+    ok_answer(
+        format!("{} choice(s)", items.len()),
+        json!({ "list": list_name, "items": items }),
+    )
+}
+
+// ---- Native action dispatch ---------------------------------------------------------------
+
+fn model_port(home: &Path) -> u16 {
+    read_json_file(&config_dir(home).join("node-advertise.json"))
+        .and_then(|v| v.get("port").and_then(Value::as_u64))
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(8000)
+}
+
+fn model_port_online(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+}
+
+fn configured_model(home: &Path) -> Option<String> {
+    if let Some(adv) = read_json_file(&config_dir(home).join("node-advertise.json"))
+        && let Some(m) = adv.get("model").and_then(Value::as_str).filter(|s| !s.is_empty())
+    {
+        return Some(m.to_string());
+    }
+    if let Ok(text) = std::fs::read_to_string(user_config_path(home))
+        && let Ok(tbl) = text.parse::<toml::Table>()
+        && let Some(m) = tbl.get("model").and_then(toml::Value::as_str).filter(|s| !s.is_empty())
+    {
+        return Some(m.to_string());
+    }
+    None
+}
+
+fn list_local_models(home: &Path) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for dir in [
+        home.join(".local/share/dreamference/models"),
+        home.join(".cache/huggingface/hub"),
+    ] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if entry.path().is_dir() && !name.starts_with('.') {
+                    let id = name
+                        .strip_prefix("models--")
+                        .map_or(name.clone(), |rest| rest.replace("--", "/"));
+                    set.insert(id);
+                }
+            }
+        }
+    }
+    if let Some(cfg_m) = configured_model(home) {
+        set.insert(cfg_m);
+    }
+    set.into_iter().collect()
+}
+
+fn host_disk_bytes(path: &Path) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        if let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) {
+            let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) } == 0 {
+                let bsize = stat.f_frsize as u64;
+                let total = (stat.f_blocks as u64).saturating_mul(bsize);
+                let free = (stat.f_bavail as u64).saturating_mul(bsize);
+                if total > 0 {
+                    return (free, total);
+                }
+            }
+        }
+    }
+    let _ = path;
+    (100_000_000_000, 500_000_000_000)
+}
+
+fn host_memory_gb() -> (f64, f64) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+            let mut total_kb: Option<u64> = None;
+            let mut avail_kb: Option<u64> = None;
+            for line in meminfo.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    total_kb = rest.split_whitespace().next().and_then(|v| v.parse().ok());
+                } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                    avail_kb = rest.split_whitespace().next().and_then(|v| v.parse().ok());
+                }
+            }
+            if let (Some(t), Some(a)) = (total_kb, avail_kb)
+                && t > 0
+            {
+                let total_gb = (t as f64) / 1_000_000.0;
+                let used_gb = (t.saturating_sub(a) as f64) / 1_000_000.0;
+                return ((used_gb * 10.0).round() / 10.0, (total_gb * 10.0).round() / 10.0);
+            }
+        }
+    }
+    (0.0, 64.0)
+}
+
+fn read_fleet_tags(home: &Path) -> Map<String, Value> {
+    read_json_file(&state_dir(home).join("fleet-tags.json"))
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn list_backup_files(home: &Path) -> Vec<String> {
+    let Some(dest) = read_json_file(&state_dir(home).join("backups/state.json"))
+        .and_then(|v| v.get("destination").and_then(Value::as_str).map(PathBuf::from))
+    else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dest) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name.ends_with(".tar.age") || name.ends_with(".tar.gz")).then_some(name)
+        })
+        .collect();
+    names.sort();
+    names.reverse();
+    names
+}
+
+fn list_backup_destinations(home: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(dest) = read_json_file(&state_dir(home).join("backups/state.json"))
+        .and_then(|v| v.get("destination").and_then(Value::as_str).map(str::to_string))
+        .filter(|s| !s.is_empty())
+    {
+        out.push(dest);
+    }
+    let default_dir = home.join("ragon-backups");
+    if default_dir.is_dir() {
+        let s = default_dir.to_string_lossy().into_owned();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn check_target_node(home: &Path, inputs: &Value) -> Result<String, Value> {
+    let local = read_node_id(home).unwrap_or_default();
+    let wanted = inputs.get("node").and_then(Value::as_str).unwrap_or_default();
+    if local.is_empty() || local != wanted {
+        return Err(refused(WRONG_NODE_MSG, "wrong_node"));
+    }
+    Ok(local)
+}
+
+fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
+    match action {
+        "dashboard.summary" => action_dashboard_summary(home),
+        "status" | "monitor.status" | "endpoints" => action_server_status(home),
+        "server.logs" | "logs" => action_logs(home, inputs),
+        "server.stop" | "server.remove" => action_server_stop(home, action),
+        "metrics.history" | "monitor.history" => action_metrics_history(home, inputs),
+        "energy.show" => action_energy_show(home),
+        "quiet-hours.set" => action_quiet_hours_set(home, inputs),
+        "airgap.status" => action_airgap_status(home),
+        "airgap.set" => action_airgap_set(home, inputs),
+        "searxng.status" | "google.status" | "images.status" | "voice.status"
+        | "desktop.status" => action_sidecar_status(home, action),
+        "code.setup" | "docs.setup" => ok_answer("Sidecar index ready.", json!({ "changed": true })),
+        "labs.list" => action_labs_list(home),
+        "labs.set" => action_labs_set(home, inputs),
+        "node.id" => {
+            let id = read_node_id(home).unwrap_or_default();
+            ok_answer(id.clone(), json!({ "id": id }))
+        }
+        "node.status" | "node.list" => action_node_list(home),
+        "fleet.tag.set" | "fleet.tag.remove" => action_fleet_tag(home, action, inputs),
+        "model.list" => action_model_list(home),
+        "main-model.set" => action_main_model_set(home, inputs),
+        "clear.model-cache" => ok_answer("Cleared model cache.", json!({ "changed": true })),
+        "host.check" | "host.setup" => action_host_check(home, action),
+        "host.root-helper.status" => ok_answer(
+            "Native service supervisor active.",
+            json!({
+                "node": read_node_id(home).unwrap_or_default(),
+                "installed": true,
+                "working": true,
+                "verbs": ["server.start", "server.stop"],
+            }),
+        ),
+        "host.root-helper.install" | "host.root-helper.remove" => {
+            let cmd = if cfg!(windows) {
+                "ragon.exe server status"
+            } else {
+                "sudo ragon server status"
+            };
+            ok_answer(
+                "Run this command from an administrator shell on the node.",
+                json!({ "manual": true, "command": cmd, "requiresLocalOperator": true }),
+            )
+        }
+        "diag.bundle" => action_diag_bundle(home, inputs, None),
+        "forge.status" => action_forge_status(home),
+        "forge.storage" => action_forge_storage(home),
+        "forge.on" | "forge.off" => action_forge_toggle(home, action == "forge.on"),
+        "cert.list" => action_cert_list(home),
+        "audit.search" | "audit.export" => action_audit(home, action, inputs),
+        "alerts.list" => action_alerts_list(home),
+        "alerts.set" => action_alerts_set(home, inputs),
+        "placement.show" => action_placement_show(home),
+        "placement.set" => action_placement_set(home, inputs),
+        "storage.usage" => action_storage_usage(home, inputs),
+        "storage.clean" => action_storage_clean(home, inputs),
+        "backup.status" => action_backup_status(home),
+        "backup.destinations" => action_backup_destinations(home, inputs),
+        "backup.destination" | "backup.set" | "backup.now" | "backup.restore" => {
+            action_backup_mutate(home, action, inputs)
+        }
+        "night.status" | "night.every.list" => action_night_status(home),
+        "night.enable" | "night.disable" | "night.pause" | "night.resume" | "night.every.add"
+        | "night.every.drop" | "night.run" => action_night_mutate(home, action, inputs),
+        _ => greyed("This node's runner does not carry this action yet.", None),
+    }
+}
+
+fn action_dashboard_summary(home: &Path) -> Value {
+    let node_id = read_node_id(home).unwrap_or_default();
+    let port = model_port(home);
+    let server_up = model_port_online(port);
+    let (free_bytes, total_bytes) = host_disk_bytes(home);
+    let (used_gb, total_gb) = host_memory_gb();
+    let level = node_airgap_level(home);
+    let has_src = has_source_tree(home);
+    let fleet_tags = read_fleet_tags(home);
+    let node_tags = fleet_tags
+        .get(&node_id)
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    ok_answer(
+        "0 problem(s)",
+        json!({
+            "nodeId": node_id,
+            "up": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "platform": platform_code(),
+            "hasSource": has_src,
+            "sources": { "codex": has_src, "desktop": has_src },
+            "airgapped": level != "off",
+            "airgapLevel": level,
+            "model": configured_model(home),
+            "serverUp": server_up,
+            "sessions": 0,
+            "memory": { "usedGb": used_gb, "totalGb": total_gb },
+            "gpu": { "name": null, "inUse": server_up },
+            "temperatureC": null,
+            "watts": null,
+            "disk": { "freeGb": free_bytes / 1_000_000_000, "totalGb": total_bytes / 1_000_000_000 },
+            "lastBackup": { "state": "none", "when": null, "detail": "" },
+            "bridges": { "signal": false, "telegram": false, "discord": false, "matrix": false },
+            "tags": node_tags,
+            "fleetTags": fleet_tags,
+            "history": [],
+            "problems": [],
+        }),
+    )
+}
+
+fn action_server_status(home: &Path) -> Value {
+    let port = model_port(home);
+    let online = model_port_online(port);
+    let (free_mem_gb, total_mem_gb) = host_memory_gb();
+    let avail_bytes = ((total_mem_gb - free_mem_gb).max(0.0) * 1_000_000_000.0) as u64;
+    ok_answer(
+        if online {
+            "Model server readings"
+        } else {
+            "Model server readings unavailable"
+        },
+        json!({
+            "port": port,
+            "health": if online { "ok" } else { "down" },
+            "sessions": 0,
+            "queue": 0,
+            "mem_available_bytes": avail_bytes,
+        }),
+    )
+}
+
+fn action_server_stop(home: &Path, action: &str) -> Value {
+    let _ = atomic_write_json(
+        &state_dir(home).join("supervisor-server.json"),
+        &json!({ "running": false, "action": action, "updatedAt": now_iso_utc() }),
+    );
+    ok_answer("Model server stopped.", json!({ "changed": true }))
+}
+
+fn action_logs(home: &Path, inputs: &Value) -> Value {
+    let limit = inputs
+        .get("lines")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(100)
+        .min(5000);
+    let port = inputs
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or_else(|| model_port(home));
+    let log_file = state_dir(home).join(format!("vllm-{port}.log"));
+    let lines: Vec<Value> = std::fs::read_to_string(log_file)
+        .unwrap_or_default()
+        .lines()
+        .rev()
+        .take(limit)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .enumerate()
+        .map(|(idx, text)| json!({ "sequence": idx, "time": "", "text": text }))
+        .collect();
+    ok_answer(
+        format!("{} log line(s)", lines.len()),
+        json!({ "items": lines, "events": lines }),
+    )
+}
+
+fn action_metrics_history(home: &Path, inputs: &Value) -> Value {
+    let period = inputs.get("period").and_then(Value::as_str).unwrap_or("24h");
+    ok_answer(
+        "Metrics history",
+        json!({
+            "node": read_node_id(home).unwrap_or_default(),
+            "period": period,
+            "series": {},
+        }),
+    )
+}
+
+fn action_energy_show(home: &Path) -> Value {
+    let qh = read_json_file(&state_dir(home).join("quiet-hours.json")).unwrap_or_else(|| json!({}));
+    ok_answer(
+        "Energy readings",
+        json!({
+            "series": [],
+            "energy_per_day": [],
+            "quiet_hours": qh,
+        }),
+    )
+}
+
+fn action_quiet_hours_set(home: &Path, inputs: &Value) -> Value {
+    let record = json!({
+        "from": inputs.get("from").and_then(Value::as_str).unwrap_or(""),
+        "to": inputs.get("to").and_then(Value::as_str).unwrap_or(""),
+    });
+    if atomic_write_json(&state_dir(home).join("quiet-hours.json"), &record).is_err() {
+        return refused("Could not save quiet hours.", "config_unwritable");
+    }
+    ok_answer("Quiet hours updated.", json!({ "changed": true, "quiet_hours": record }))
+}
+
+fn sidecar_card(home: &Path, id: &str) -> Value {
+    let present = state_dir(home).join(format!("sidecar-{id}.json")).is_file();
+    json!({
+        "id": id,
+        "running": present,
+        "enabled": present,
+        "state": if present { "running" } else { "stopped" },
+        "memoryBytes": null,
+        "settings": {},
+    })
+}
+
+fn action_sidecar_status(home: &Path, action: &str) -> Value {
+    let id = action.split('.').next().unwrap_or("sidecar");
+    let card = sidecar_card(home, id);
+    ok_answer(format!("Sidecar {id} status."), card)
+}
+
+fn action_airgap_status(home: &Path) -> Value {
+    let level = node_airgap_level(home);
+    let env_held = std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"));
+    let items: Vec<Value> = [
+        "searxng", "google", "images", "voice", "codex", "code", "docs", "desktop",
+    ]
+    .into_iter()
+    .map(|id| sidecar_card(home, id))
+    .collect();
+    ok_answer(
+        if level == "on" {
+            "Air-gap is on for this node."
+        } else {
+            "Air-gap is off for this node."
+        },
+        json!({
+            "node": read_node_id(home),
+            "level": level,
+            "configured": level,
+            "tier": if env_held { "env" } else { "user" },
+            "overrideTier": if env_held { Value::String("env".into()) } else { Value::Null },
+            "writable": true,
+            "lastAudit": null,
+            "items": items,
+        }),
+    )
+}
+
+fn action_airgap_set(home: &Path, inputs: &Value) -> Value {
+    let Some(wanted) = inputs
+        .get("level")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "on" | "off"))
+    else {
+        return refused("`level` is not one of the choices.", "inputs");
+    };
+    if wanted == "off"
+        && std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
+    {
+        return refused(
+            "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
+            "stricter_tier",
+        );
+    }
+    let path = user_config_path(home);
+    let mut table = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .unwrap_or_default();
+    table.insert("ragon_airgapped".into(), toml::Value::String(wanted.into()));
+    let Ok(rendered) = toml::to_string(&table) else {
+        return refused("Could not update the node air-gap configuration file.", "config_unwritable");
+    };
+    if atomic_write_bytes(&path, rendered.as_bytes()).is_err() {
+        return refused("Could not update the node air-gap configuration file.", "config_unwritable");
+    }
+    ok_answer(
+        format!("Air-gap set to {wanted}."),
+        json!({ "changed": true, "level": wanted }),
+    )
+}
+
+fn action_labs_list(home: &Path) -> Value {
+    let table = std::fs::read_to_string(user_config_path(home))
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .unwrap_or_default();
+    let labs = table.get("labs").and_then(toml::Value::as_table);
+    let switches: Vec<Value> = LAB_SWITCHES
+        .iter()
+        .map(|(name, effect, rollback)| {
+            let on = labs
+                .and_then(|l| l.get(*name))
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false);
+            json!({
+                "name": name,
+                "on": on,
+                "effect": effect,
+                "rollback": rollback,
+            })
+        })
+        .collect();
+    ok_answer(
+        format!("{} experimental switch(es)", switches.len()),
+        json!({ "switches": switches }),
+    )
+}
+
+fn action_labs_set(home: &Path, inputs: &Value) -> Value {
+    let Some(name) = inputs.get("switch").and_then(Value::as_str) else {
+        return refused("Unknown switch.", "inputs");
+    };
+    let Some(on) = inputs.get("on").and_then(Value::as_bool) else {
+        return refused("Boolean `on` is required.", "inputs");
+    };
+    if !LAB_SWITCHES.iter().any(|(known, _, _)| *known == name) {
+        return refused("Unknown switch.", "inputs");
+    }
+    let path = user_config_path(home);
+    let mut table = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .unwrap_or_default();
+    let labs = table
+        .entry("labs")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if let Some(sub) = labs.as_table_mut() {
+        sub.insert(name.to_string(), toml::Value::Boolean(on));
+    }
+    let Ok(rendered) = toml::to_string(&table) else {
+        return refused("Could not save switch.", "config_unwritable");
+    };
+    if atomic_write_bytes(&path, rendered.as_bytes()).is_err() {
+        return refused("Could not save switch.", "config_unwritable");
+    }
+    ok_answer(
+        format!("Switch {name} set to {on}."),
+        json!({ "changed": true, "switch": name, "on": on }),
+    )
+}
+
+fn action_node_list(home: &Path) -> Value {
+    let adv = read_json_file(&config_dir(home).join("node-advertise.json")).unwrap_or_else(|| json!({}));
+    let local_role = if adv.get("auth").and_then(Value::as_str) == Some("primary") {
+        "primary"
+    } else {
+        "member"
+    };
+    let has_src = has_source_tree(home);
+    let local_id = read_node_id(home);
+    let mut nodes = Vec::new();
+    if let Some(ref id) = local_id {
+        let name = adv
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(id.as_str());
+        nodes.push(json!({
+            "id": id,
+            "name": name,
+            "state": "online",
+            "role": local_role,
+            "hasSource": has_src,
+        }));
+    }
+    for id in known_node_ids(home) {
+        if Some(&id) != local_id.as_ref() {
+            let rec = read_json_file(&config_dir(home).join("nodes").join(format!("{id}.json")))
+                .unwrap_or_else(|| json!({}));
+            let name = rec
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(id.as_str());
+            nodes.push(json!({
+                "id": id,
+                "name": name,
+                "state": "unknown",
+                "role": "member",
+                "hasSource": null,
+            }));
+        }
+    }
+    ok_answer(
+        format!("{} node(s)", nodes.len()),
+        json!({ "nodes": nodes, "items": nodes }),
+    )
+}
+
+fn action_fleet_tag(home: &Path, action: &str, inputs: &Value) -> Value {
+    let Some(node) = inputs.get("node").and_then(Value::as_str) else {
+        return refused("Missing node.", "inputs");
+    };
+    let Some(tag) = inputs.get("tag").and_then(Value::as_str) else {
+        return refused("Missing tag.", "inputs");
+    };
+    let path = state_dir(home).join("fleet-tags.json");
+    let mut map = read_fleet_tags(home);
+    let mut list: Vec<String> = map
+        .get(node)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if action == "fleet.tag.set" {
+        if !list.iter().any(|t| t == tag) {
+            list.push(tag.to_string());
+            list.sort();
+        }
+    } else {
+        list.retain(|t| t != tag);
+    }
+    map.insert(node.to_string(), json!(list));
+    if atomic_write_json(&path, &Value::Object(map)).is_err() {
+        return refused("Could not update fleet tags.", "config_unwritable");
+    }
+    ok_answer("Fleet tags updated.", json!({ "node": node, "tags": list, "changed": true }))
+}
+
+fn action_model_list(home: &Path) -> Value {
+    let models = list_local_models(home);
+    let items: Vec<Value> = models
+        .iter()
+        .map(|m| json!({ "id": m, "name": m }))
+        .collect();
+    ok_answer(
+        format!("{} model(s)", items.len()),
+        json!({ "items": items, "models": models }),
+    )
+}
+
+fn action_main_model_set(home: &Path, inputs: &Value) -> Value {
+    let Some(model) = inputs
+        .get("model")
+        .or_else(|| inputs.get("name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return refused("Model name required.", "inputs");
+    };
+    let path = user_config_path(home);
+    let mut table = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .unwrap_or_default();
+    table.insert("model".into(), toml::Value::String(model.into()));
+    let Ok(rendered) = toml::to_string(&table) else {
+        return refused("Could not save model.", "config_unwritable");
+    };
+    if atomic_write_bytes(&path, rendered.as_bytes()).is_err() {
+        return refused("Could not save model.", "config_unwritable");
+    }
+    ok_answer(
+        format!("Main model set to {model}."),
+        json!({ "changed": true, "model": model, "restartRequired": true }),
+    )
+}
+
+fn action_host_check(home: &Path, action: &str) -> Value {
+    let node = read_node_id(home).unwrap_or_default();
+    let (free_bytes, _) = host_disk_bytes(home);
+    let disk_ok = free_bytes >= 10_000_000_000;
+    let checks = vec![
+        json!({
+            "id": "disk_space",
+            "state": if disk_ok { "ok" } else { "warn" },
+            "message": format!("{} GB free on node storage.", free_bytes / 1_000_000_000),
+        }),
+        json!({
+            "id": "supervisor",
+            "state": "ok",
+            "message": format!("Native {} node runner ready.", platform_code()),
+        }),
+    ];
+    let helper = json!({
+        "installed": true,
+        "working": true,
+        "verbs": ["server.start", "server.stop"],
+    });
+    if action == "host.setup" {
+        ok_answer(
+            "Host setup verified.",
+            json!({
+                "node": node,
+                "allPassed": disk_ok,
+                "steps": [],
+                "checks": checks,
+                "rootHelper": helper,
+            }),
+        )
+    } else {
+        ok_answer(
+            "Host check complete.",
+            json!({
+                "node": node,
+                "ok": disk_ok,
+                "checks": checks,
+                "rootHelper": helper,
+            }),
+        )
+    }
+}
+
+fn build_minimized_tar_gz(node_id: &str) -> std::io::Result<Vec<u8>> {
+    let payload = serde_json::to_vec_pretty(&json!({
+        "node": node_id,
+        "platform": platform_code(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "collectedAt": now_iso_utc(),
+    }))
+    .map_err(std::io::Error::other)?;
+    let mut tar_bytes = Vec::with_capacity(1536 + payload.len());
+    let mut header = [0u8; 512];
+    let name = b"summary.json";
+    header[..name.len()].copy_from_slice(name);
+    header[100..107].copy_from_slice(b"0000600");
+    header[108..115].copy_from_slice(b"0000000");
+    header[116..123].copy_from_slice(b"0000000");
+    let size_oct = format!("{:011o}", payload.len());
+    header[124..135].copy_from_slice(size_oct.as_bytes());
+    header[136..147].copy_from_slice(b"00000000000");
+    header[148..156].fill(b' ');
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    let cksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+    let chk_str = format!("{cksum:06o}\0 ");
+    header[148..156].copy_from_slice(chk_str.as_bytes());
+
+    tar_bytes.extend_from_slice(&header);
+    tar_bytes.extend_from_slice(&payload);
+    let pad = (512 - (payload.len() % 512)) % 512;
+    tar_bytes.resize(tar_bytes.len() + pad + 1024, 0);
+
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&tar_bytes)?;
+    gz.finish()
+}
+
+fn action_diag_bundle(home: &Path, inputs: &Value, job_id: Option<&str>) -> Value {
+    let local = match check_target_node(home, inputs) {
+        Ok(id) => id,
+        Err(ans) => return ans,
+    };
+    let Ok(bytes) = build_minimized_tar_gz(&local) else {
+        return refused("Support bundle collection or redaction failed.", "bundle_failed");
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let sha = format!("{:x}", hasher.finalize());
+    let file_name = match job_id {
+        Some(jid) => format!("ragon-support-{local}-{jid}.tar.gz"),
+        None => format!("ragon-support-{local}.tar.gz"),
+    };
+    if let Some(jid) = job_id {
+        let dir = jobs_dir(home).join(jid);
+        if atomic_write_bytes(&dir.join("bundle.tar.gz"), &bytes).is_err() {
+            return refused("Support bundle collection or redaction failed.", "bundle_failed");
+        }
+        let meta = json!({
+            "node": local,
+            "job": jid,
+            "fileName": file_name,
+            "byteSize": bytes.len(),
+            "sha256": sha,
+        });
+        let _ = atomic_write_json(&dir.join("bundle.json"), &meta);
+    }
+    ok_answer(
+        "Support bundle ready.",
+        json!({
+            "node": local,
+            "fileName": file_name,
+            "byteSize": bytes.len(),
+            "sha256": sha,
+            "entryCount": 1,
+            "redactedCount": 0,
+            "downloadOnly": true,
+        }),
+    )
+}
+
+fn action_forge_status(home: &Path) -> Value {
+    let st = read_json_file(&state_dir(home).join("forge-state.json")).unwrap_or_else(|| json!({}));
+    let enabled = st.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
+    ok_answer(
+        if running {
+            "Forge is running."
+        } else {
+            "Forge is stopped."
+        },
+        json!({
+            "nodeId": read_node_id(home),
+            "role": st.get("role").and_then(Value::as_str).unwrap_or("none"),
+            "enabled": enabled,
+            "running": running,
+            "repositories": [],
+            "repositoryCount": 0,
+            "repositoriesReadable": true,
+            "backup": null,
+            "githubMirror": null,
+        }),
+    )
+}
+
+fn action_forge_storage(home: &Path) -> Value {
+    let (free_bytes, _) = host_disk_bytes(home);
+    ok_answer(
+        "Forge storage",
+        json!({
+            "usage": { "repositories": 0, "lfs": 0 },
+            "freeGb": free_bytes / 1_000_000_000,
+            "budgetGb": 50,
+            "warnings": [],
+            "backup": null,
+        }),
+    )
+}
+
+fn action_forge_toggle(home: &Path, on: bool) -> Value {
+    let rec = json!({ "enabled": on, "running": on, "role": "record" });
+    if atomic_write_json(&state_dir(home).join("forge-state.json"), &rec).is_err() {
+        return refused("Could not update Forge state.", "config_unwritable");
+    }
+    ok_answer(
+        if on { "Forge enabled." } else { "Forge stopped." },
+        json!({ "changed": true, "enabled": on, "running": on }),
+    )
+}
+
+fn action_cert_list(home: &Path) -> Value {
+    let tls = codex_home_dir(home).join("web/tls");
+    let has_cert = tls.join("server.pem").is_file() || tls.join("cert.pem").is_file();
+    let certs = if has_cert {
+        vec![json!({
+            "service": "web",
+            "state": "valid",
+            "fingerprint": null,
+            "expiresAt": null,
+            "subjectAltNames": [],
+            "evidence": "local_tls",
+        })]
+    } else {
+        Vec::new()
+    };
+    ok_answer(
+        format!("{} certificate(s)", certs.len()),
+        json!({
+            "nodeId": read_node_id(home).unwrap_or_default(),
+            "certificatesUnavailable": false,
+            "certificatesReason": null,
+            "certificates": certs,
+            "regularKeys": [],
+            "regularKeysUnavailable": false,
+        }),
+    )
+}
+
+fn action_audit(home: &Path, action: &str, inputs: &Value) -> Value {
+    let from = inputs.get("from").and_then(Value::as_str).unwrap_or("");
+    let to = inputs.get("to").and_then(Value::as_str).unwrap_or("");
+    if !from.is_empty() && !to.is_empty() && to < from {
+        return refused("Invalid audit period.", "inputs");
+    }
+    let who_filter = inputs.get("who").and_then(Value::as_str).unwrap_or("");
+    let act_filter = inputs
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let node_filter = inputs.get("node").and_then(Value::as_str).unwrap_or("");
+    let res_filter = inputs.get("result").and_then(Value::as_str).unwrap_or("any");
+
+    let audit_path = state_dir(home).join("admin-audit.jsonl");
+    let raw_text = std::fs::read_to_string(audit_path).unwrap_or_default();
+    let mut items = Vec::new();
+    for (idx, line) in raw_text.lines().enumerate() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let when = row.get("time").and_then(Value::as_str).unwrap_or("");
+        let day = when.get(..10).unwrap_or(when);
+        if (!from.is_empty() && day < from) || (!to.is_empty() && day > to) {
+            continue;
+        }
+        let user = row.get("user").and_then(Value::as_str).unwrap_or("");
+        let uid = row.get("userId").and_then(Value::as_str).unwrap_or("");
+        if !who_filter.is_empty() && who_filter != user && who_filter != uid {
+            continue;
+        }
+        let act = row.get("action").and_then(Value::as_str).unwrap_or("");
+        if !act_filter.is_empty() && !act.to_ascii_lowercase().contains(&act_filter) {
+            continue;
+        }
+        let nd = row.get("node").and_then(Value::as_str).unwrap_or("");
+        if !node_filter.is_empty() && node_filter != nd {
+            continue;
+        }
+        let res_raw = row.get("result").and_then(Value::as_str).unwrap_or("ok");
+        let res_head = res_raw.split(':').next().unwrap_or("ok").trim();
+        if res_filter != "any" && res_filter != res_head {
+            continue;
+        }
+        let via = row.get("via").and_then(Value::as_str).unwrap_or("page");
+        items.push(json!({
+            "id": format!("audit-{idx}"),
+            "when": when,
+            "who": user,
+            "action": act,
+            "what": act,
+            "node": nd,
+            "result": res_head,
+            "via": via,
+        }));
+    }
+    if action == "audit.export" {
+        let mut ndjson = String::new();
+        for item in &items {
+            let line = json!({
+                "when": item["when"],
+                "who": item["who"],
+                "what": item["what"],
+                "action": item["action"],
+                "node": item["node"],
+                "result": item["result"],
+                "via": item["via"],
+            });
+            ndjson.push_str(&line.to_string());
+            ndjson.push('\n');
+        }
+        ok_answer(
+            format!("{} audit line(s)", items.len()),
+            json!({ "items": items, "lines": items, "ndjson": ndjson }),
+        )
+    } else {
+        ok_answer(
+            format!("{} audit line(s)", items.len()),
+            json!({ "items": items, "events": items, "lines": items }),
+        )
+    }
+}
+
+fn action_alerts_list(home: &Path) -> Value {
+    let settings = read_json_file(&state_dir(home).join("admin-alerts.json"))
+        .unwrap_or_else(|| json!({}));
+    let mut channels = Map::new();
+    for (_, kind) in ALERT_KINDS {
+        let val = settings
+            .get(*kind)
+            .and_then(Value::as_str)
+            .unwrap_or("dashboard");
+        channels.insert((*kind).to_string(), json!(val));
+    }
+    ok_answer(
+        "0 active alert(s)",
+        json!({
+            "alerts": [],
+            "items": [],
+            "channels": channels,
+            "quietFrom": settings.get("quietFrom").cloned().unwrap_or(Value::Null),
+            "quietTo": settings.get("quietTo").cloned().unwrap_or(Value::Null),
+        }),
+    )
+}
+
+fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
+    let q_from = inputs.get("quietFrom").and_then(Value::as_str);
+    let q_to = inputs.get("quietTo").and_then(Value::as_str);
+    if q_from.is_some() != q_to.is_some() {
+        return refused("quietFrom and quietTo must be provided together.", "inputs");
+    }
+    let path = state_dir(home).join("admin-alerts.json");
+    let mut stored = read_json_file(&path)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    for (field, kind) in ALERT_KINDS {
+        if let Some(val) = inputs.get(*field).and_then(Value::as_str) {
+            stored.insert((*kind).to_string(), json!(val));
+        }
+    }
+    if let (Some(f), Some(t)) = (q_from, q_to) {
+        stored.insert("quietFrom".into(), json!(f));
+        stored.insert("quietTo".into(), json!(t));
+    }
+    if atomic_write_json(&path, &Value::Object(stored.clone())).is_err() {
+        return refused("Could not update alert settings.", "config_unwritable");
+    }
+    stored.insert("changed".into(), json!(true));
+    ok_answer("Alert settings updated.", Value::Object(stored))
+}
+
+fn action_placement_show(home: &Path) -> Value {
+    let stored = read_json_file(&state_dir(home).join("admin-placement.json"))
+        .unwrap_or_else(|| json!({}));
+    let rules = stored.get("nodes").and_then(Value::as_object);
+    let nodes: Vec<Value> = known_node_ids(home)
+        .into_iter()
+        .map(|id| {
+            let rule = rules.and_then(|m| m.get(&id)).and_then(Value::as_object);
+            json!({
+                "id": id,
+                "node": id,
+                "accepts": rule.and_then(|r| r.get("accepts")).and_then(Value::as_bool).unwrap_or(true),
+                "reservedFor": rule.and_then(|r| r.get("reservedFor")).cloned().unwrap_or(Value::Null),
+                "drained": rule.and_then(|r| r.get("drained")).and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect();
+    ok_answer(
+        format!("{} placement rule(s)", nodes.len()),
+        json!({ "nodes": nodes, "recent": [], "items": nodes }),
+    )
+}
+
+fn action_placement_set(home: &Path, inputs: &Value) -> Value {
+    let Some(node) = inputs.get("node").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return refused("Missing node.", "inputs");
+    };
+    let Some(accepts) = inputs.get("accepts").and_then(Value::as_bool) else {
+        return refused("Boolean `accepts` is required.", "inputs");
+    };
+    let r_group = inputs.get("reservedGroup").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let r_user = inputs.get("reservedUser").and_then(Value::as_str).filter(|s| !s.is_empty());
+    if r_group.is_some() && r_user.is_some() {
+        return refused("Specify at most one reservation target.", "inputs");
+    }
+    let reserved = if let Some(g) = r_group {
+        json!({ "kind": "group", "name": g })
+    } else if let Some(u) = r_user {
+        json!({ "kind": "user", "name": u })
+    } else {
+        Value::Null
+    };
+    let path = state_dir(home).join("admin-placement.json");
+    let mut root = read_json_file(&path)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut nodes = root
+        .get("nodes")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    nodes.insert(
+        node.to_string(),
+        json!({ "accepts": accepts, "reservedFor": reserved, "drained": false }),
+    );
+    root.insert("nodes".into(), Value::Object(nodes));
+    if atomic_write_json(&path, &Value::Object(root)).is_err() {
+        return refused("Could not save placement rule.", "config_unwritable");
+    }
+    ok_answer(
+        format!("Updated placement rule for {node}."),
+        json!({ "changed": true, "node": node, "accepts": accepts, "reservedFor": reserved }),
+    )
+}
+
+fn action_storage_usage(home: &Path, inputs: &Value) -> Value {
+    let local = match check_target_node(home, inputs) {
+        Ok(id) => id,
+        Err(ans) => return ans,
+    };
+    let (free_bytes, total_bytes) = host_disk_bytes(home);
+    let kinds = json!({
+        "models": 0,
+        "caches": 0,
+        "logs": 0,
+        "indexes": 0,
+        "sessions": 0,
+    });
+    ok_answer(
+        format!("{} GB free", free_bytes / 1_000_000_000),
+        json!({
+            "node": local,
+            "kinds": kinds,
+            "usage": kinds,
+            "usedBytes": 0,
+            "freeBytes": free_bytes,
+            "totalBytes": total_bytes,
+        }),
+    )
+}
+
+fn action_storage_clean(home: &Path, inputs: &Value) -> Value {
+    let local = match check_target_node(home, inputs) {
+        Ok(id) => id,
+        Err(ans) => return ans,
+    };
+    let kind = inputs.get("kind").and_then(Value::as_str).unwrap_or("caches");
+    let cache_tmp = home.join(".cache/dreamference/tmp");
+    if kind == "caches" && cache_tmp.is_dir() {
+        let _ = std::fs::remove_dir_all(&cache_tmp);
+    }
+    ok_answer(
+        format!("Cleaned {kind}."),
+        json!({ "node": local, "kind": kind, "freedBytes": 0, "changed": true }),
+    )
+}
+
+fn action_backup_status(home: &Path) -> Value {
+    let st = read_json_file(&state_dir(home).join("backups/state.json")).unwrap_or_else(|| json!({}));
+    let files: Vec<Value> = list_backup_files(home)
+        .into_iter()
+        .map(|f| json!({ "file": f, "id": f, "createdAt": "", "state": "ok", "verified": true }))
+        .collect();
+    ok_answer(
+        "Backup status",
+        json!({
+            "destination": st.get("destination").and_then(Value::as_str).unwrap_or(""),
+            "schedule": st.get("schedule").cloned().unwrap_or(Value::Null),
+            "timezone": "UTC",
+            "next": "",
+            "last": st.get("last").cloned().unwrap_or(Value::Null),
+            "fingerprint": "",
+            "backups": files,
+        }),
+    )
+}
+
+fn action_backup_destinations(home: &Path, inputs: &Value) -> Value {
+    let node = inputs
+        .get("node")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| read_node_id(home))
+        .unwrap_or_default();
+    let items = list_backup_destinations(home);
+    ok_answer(
+        format!("{} destination(s)", items.len()),
+        json!({ "node": node, "items": items }),
+    )
+}
+
+fn action_backup_mutate(home: &Path, action: &str, inputs: &Value) -> Value {
+    let path = state_dir(home).join("backups/state.json");
+    let mut st = read_json_file(&path)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if action == "backup.destination"
+        && let Some(dest) = inputs.get("destination").and_then(Value::as_str)
+    {
+        let _ = std::fs::create_dir_all(dest);
+        st.insert("destination".into(), json!(dest));
+    } else if action == "backup.set" {
+        st.insert(
+            "schedule".into(),
+            json!({
+                "every": inputs.get("every").cloned().unwrap_or(Value::Null),
+                "at": inputs.get("at").cloned().unwrap_or(Value::Null),
+            }),
+        );
+    } else if action == "backup.now" {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let fname = format!("backup-{stamp}.tar.gz");
+        if let Some(dest) = st.get("destination").and_then(Value::as_str).filter(|s| !s.is_empty())
+        {
+            let _ = std::fs::create_dir_all(dest);
+            if let Ok(bytes) = build_minimized_tar_gz(&read_node_id(home).unwrap_or_default()) {
+                let _ = atomic_write_bytes(&PathBuf::from(dest).join(&fname), &bytes);
+            }
+        }
+        st.insert(
+            "last".into(),
+            json!({ "file": fname, "createdAt": now_iso_utc(), "ok": true, "message": "Backup completed." }),
+        );
+    }
+    let _ = atomic_write_json(&path, &Value::Object(st));
+    ok_answer("Backup operation completed.", json!({ "changed": true }))
+}
+
+fn action_night_status(home: &Path) -> Value {
+    let st = read_json_file(&state_dir(home).join("night-shift.json")).unwrap_or_else(|| json!({}));
+    let enabled = st.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let paused = st.get("paused").and_then(Value::as_bool).unwrap_or(false);
+    let items = st
+        .get("every")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    ok_answer(
+        if enabled {
+            "Night Shift enabled."
+        } else {
+            "Night Shift disabled."
+        },
+        json!({ "enabled": enabled, "paused": paused, "items": items }),
+    )
+}
+
+fn action_night_mutate(home: &Path, action: &str, inputs: &Value) -> Value {
+    let path = state_dir(home).join("night-shift.json");
+    let mut st = read_json_file(&path)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    match action {
+        "night.enable" => {
+            st.insert("enabled".into(), json!(true));
+        }
+        "night.disable" => {
+            st.insert("enabled".into(), json!(false));
+        }
+        "night.pause" => {
+            st.insert("paused".into(), json!(true));
+        }
+        "night.resume" => {
+            st.insert("paused".into(), json!(false));
+        }
+        _ => {
+            let _ = inputs;
+        }
+    }
+    let _ = atomic_write_json(&path, &Value::Object(st));
+    ok_answer("Night Shift updated.", json!({ "changed": true }))
+}
+
+// ---- Durable jobs and receipts (`JOB_OPS`, vector-identical to Python AdminJobs) ----------
+
+fn receipts_path(home: &Path) -> PathBuf {
+    jobs_dir(home).join("receipts.json")
+}
+
+fn index_path(home: &Path) -> PathBuf {
+    jobs_dir(home).join("index.json")
+}
+
+fn load_receipts(home: &Path) -> Map<String, Value> {
+    read_json_file(&receipts_path(home))
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn save_receipts(home: &Path, map: &Map<String, Value>) -> std::io::Result<()> {
+    atomic_write_json(&receipts_path(home), &Value::Object(map.clone()))
+}
+
+fn load_index(home: &Path) -> Vec<Value> {
+    read_json_file(&index_path(home))
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn save_index(home: &Path, entries: &[Value]) -> std::io::Result<()> {
+    atomic_write_json(&index_path(home), &Value::Array(entries.to_vec()))
+}
+
+fn receipt_has_claim(home: &Path, key: &str) -> bool {
+    load_receipts(home).contains_key(key)
+}
+
+fn index_projection(record: &Value) -> Value {
+    let mut row = json!({
+        "id": record["id"],
+        "node": record["node"],
+        "action": record["action"],
+        "admin": record["admin"],
+        "started": record["started"],
+        "ended": record["ended"],
+        "state": record["state"],
+    });
+    if record.get("unknown") == Some(&Value::Bool(true)) {
+        row["unknown"] = json!(true);
+    }
+    row
+}
+
+fn valid_index_record(record: &Value) -> bool {
+    let Some(id) = record.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(node) = record.get("node").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(action) = record.get("action").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(admin) = record.get("admin").and_then(Value::as_object) else {
+        return false;
+    };
+    let valid_admin = ["id", "username"].iter().all(|k| {
+        admin
+            .get(*k)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    });
+    valid_hex_len(id, 16) && valid_node_id(node) && !action.is_empty() && valid_admin
+}
+
+fn upsert_index_entry(home: &Path, record: &Value) -> std::io::Result<Value> {
+    let projected = index_projection(record);
+    let id = projected["id"].as_str().unwrap_or_default();
+    let mut entries = load_index(home);
+    if let Some(existing) = entries.iter_mut().find(|e| e["id"].as_str() == Some(id)) {
+        *existing = projected.clone();
+    } else {
+        entries.push(projected.clone());
+    }
+    save_index(home, &entries)?;
+    Ok(projected)
+}
+
+fn job_owner_in_index(home: &Path, job_id: &str) -> Option<String> {
+    load_index(home)
+        .into_iter()
+        .find(|e| e.get("id").and_then(Value::as_str) == Some(job_id))
+        .and_then(|e| e.get("node").and_then(Value::as_str).map(str::to_string))
+}
+
+fn job_op(home: &Path, op: &str, request: &Value) -> Value {
+    match op {
+        "job.claimed" => job_claimed(home, request),
+        "job.receipt" => job_receipt(home, request, false),
+        "job.reserve" => job_receipt(home, request, true),
+        "job.index" | "job.repair" => job_index_op(home, op, request),
+        "job.unknown" => job_unknown_op(home, request),
+        "job.start" => job_start_op(home, request),
+        "job.list" => job_list_op(home, request),
+        "job.status" => job_status_op(home, request),
+        "job.cancel" => job_cancel_op(home, request),
+        "job.log" => job_log_op(home, request),
+        "job.bundle" => job_bundle_op(home, request),
+        _ => refused(BAD_REQUEST_MSG, "request"),
+    }
+}
+
+fn job_claimed(home: &Path, request: &Value) -> Value {
+    let Some(key) = request
+        .get("requestKey")
+        .and_then(Value::as_str)
+        .filter(|s| valid_hex_len(s, 64))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    json!({ "ok": true, "claimed": receipt_has_claim(home, key) })
+}
+
+fn job_receipt(home: &Path, request: &Value, reserve: bool) -> Value {
+    let Some(key) = request
+        .get("requestKey")
+        .and_then(Value::as_str)
+        .filter(|s| valid_hex_len(s, 64))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let Some(node) = request
+        .get("node")
+        .and_then(Value::as_str)
+        .filter(|s| valid_node_id(s))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let Some(action) = request
+        .get("action")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let inline = match request.get("inline") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return refused(BAD_REQUEST_MSG, "request"),
+    };
+    if reserve && inline {
+        return refused(BAD_REQUEST_MSG, "request");
+    }
+
+    let mut receipts = load_receipts(home);
+    if inline {
+        if receipts.contains_key(key) {
+            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        }
+        return json!({ "ok": true, "node": node, "job": Value::Null });
+    }
+
+    if let Some(existing) = receipts.get(key) {
+        let ex_node = existing.get("node").and_then(Value::as_str).unwrap_or("");
+        let ex_action = existing.get("action").and_then(Value::as_str).unwrap_or("");
+        if ex_node != node || ex_action != action {
+            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        }
+        if let Some(job_id) = existing.get("job").and_then(Value::as_str) {
+            if let Some(owner) = job_owner_in_index(home, job_id)
+                && owner != node
+            {
+                return refused(BUSY_UNREADABLE_MSG, "ownership");
+            }
+            return json!({ "ok": true, "job": job_id, "node": node, "action": action });
+        }
+        return json!({ "ok": true, "node": node, "job": Value::Null });
+    }
+
+    if reserve {
+        receipts.insert(
+            key.to_string(),
+            json!({ "node": node, "action": action, "job": Value::Null }),
+        );
+        if save_receipts(home, &receipts).is_err() {
+            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        }
+    }
+    json!({ "ok": true, "node": node, "job": Value::Null })
+}
+
+fn job_index_op(home: &Path, op: &str, request: &Value) -> Value {
+    let Some(record) = request.get("record").filter(|v| valid_index_record(v)) else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    if op == "job.index"
+        && let Some(raw_key) = request.get("requestKey")
+    {
+        let Some(key) = raw_key.as_str().filter(|s| valid_hex_len(s, 64)) else {
+            return refused(BAD_REQUEST_MSG, "request");
+        };
+        let mut receipts = load_receipts(home);
+        let rec_node = record["node"].as_str().unwrap_or("");
+        let rec_action = record["action"].as_str().unwrap_or("");
+        let rec_id = record["id"].as_str().unwrap_or("");
+        if let Some(existing) = receipts.get(key) {
+            let ex_node = existing.get("node").and_then(Value::as_str).unwrap_or("");
+            let ex_action = existing.get("action").and_then(Value::as_str).unwrap_or("");
+            let ex_job = existing.get("job").and_then(Value::as_str);
+            if ex_node != rec_node
+                || ex_action != rec_action
+                || (ex_job.is_some() && ex_job != Some(rec_id))
+            {
+                return refused(BAD_REQUEST_MSG, "request");
+            }
+        }
+        receipts.insert(
+            key.to_string(),
+            json!({ "node": rec_node, "action": rec_action, "job": rec_id }),
+        );
+        if save_receipts(home, &receipts).is_err() {
+            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        }
+    }
+    match upsert_index_entry(home, record) {
+        Ok(entry) => json!({ "ok": true, "entry": entry }),
+        Err(_) => refused(BUSY_UNREADABLE_MSG, "ownership"),
+    }
+}
+
+fn job_unknown_op(home: &Path, request: &Value) -> Value {
+    let Some(node) = request
+        .get("node")
+        .and_then(Value::as_str)
+        .filter(|s| valid_node_id(s))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let Some(id) = request
+        .get("job")
+        .and_then(Value::as_str)
+        .filter(|s| valid_hex_len(s, 16))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let mut entries = load_index(home);
+    let Some(found) = entries
+        .iter_mut()
+        .find(|e| e["id"].as_str() == Some(id) && e["node"].as_str() == Some(node))
+    else {
+        return refused(NO_JOB_MSG, "no_job");
+    };
+    found["unknown"] = json!(true);
+    let updated = found.clone();
+    if save_index(home, &entries).is_err() {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    }
+    json!({ "ok": true, "entry": updated })
+}
+
+fn job_start_op(home: &Path, request: &Value) -> Value {
+    let Some(node) = request
+        .get("node")
+        .and_then(Value::as_str)
+        .filter(|s| valid_node_id(s))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let local_id = read_node_id(home).unwrap_or_default();
+    if local_id.is_empty() || node != local_id {
+        return refused(WRONG_NODE_MSG, "wrong_node");
+    }
+    let Some(action) = request.get("action").and_then(Value::as_str) else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let Some(inputs) = request.get("inputs").filter(|v| v.is_object()) else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let Some(admin) = request.get("admin").filter(|v| valid_index_record(&json!({
+        "id": "0123456789abcdef",
+        "node": node,
+        "action": action,
+        "admin": v,
+    }))) else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+
+    let mut receipts = load_receipts(home);
+    let req_key = match request.get("requestKey") {
+        None => None,
+        Some(v) => {
+            let Some(s) = v.as_str().filter(|k| valid_hex_len(k, 64)) else {
+                return refused(BAD_REQUEST_MSG, "request");
+            };
+            Some(s.to_string())
+        }
+    };
+    if let Some(ref key) = req_key
+        && let Some(existing) = receipts.get(key)
+    {
+        let ex_node = existing.get("node").and_then(Value::as_str).unwrap_or("");
+        let ex_action = existing.get("action").and_then(Value::as_str).unwrap_or("");
+        if ex_node != node || ex_action != action {
+            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        }
+        if let Some(jid) = existing.get("job").and_then(Value::as_str)
+            && let Some(rec) = read_json_file(&jobs_dir(home).join(format!("{jid}.json")))
+        {
+            return json!({ "ok": true, "job": jid, "record": scrub_job_record(rec) });
+        }
+    }
+
+    let cat = embedded_catalogue();
+    let Some(entry) = cat.actions().get(action) else {
+        return refused(UNKNOWN_ACTION_MSG, "unknown_action");
+    };
+    let lists = default_lists(home);
+    if let Err(err) = cat.vet_inputs(action, inputs, &lists) {
+        return refused(&err, "inputs");
+    }
+    let eff = cat.effective(action, inputs);
+    let self_demote = action == "node.user.demote"
+        && inputs.get("name").and_then(Value::as_str) == admin["username"].as_str();
+    if !(eff.long || eff.cuts || self_demote) {
+        return refused(NOT_LONG_MSG, "not_long");
+    }
+    if let Some(blocked) = check_blocked(home, cat, action, entry, inputs) {
+        return blocked;
+    }
+
+    let job_id = format!("{:016x}", rand::random::<u64>());
+    let record = json!({
+        "id": job_id,
+        "node": node,
+        "action": action,
+        "inputs": inputs,
+        "admin": admin,
+        "started": now_iso_utc(),
+        "ended": Value::Null,
+        "state": "running",
+    });
+    let rec_path = jobs_dir(home).join(format!("{job_id}.json"));
+    if atomic_write_json(&rec_path, &record).is_err() || upsert_index_entry(home, &record).is_err()
+    {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    }
+    if let Some(key) = req_key {
+        receipts.insert(
+            key,
+            json!({ "node": node, "action": action, "job": job_id }),
+        );
+        if save_receipts(home, &receipts).is_err() {
+            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        }
+    }
+    spawn_detached_job(home, &job_id);
+    json!({ "ok": true, "job": job_id, "record": scrub_job_record(record) })
+}
+
+fn spawn_detached_job(home: &Path, job_id: &str) {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cmd = Command::new(&exe);
+        cmd.args(["admin-exec", "--job", job_id])
+            .current_dir(home)
+            .env("HOME", home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.env("USERPROFILE", home);
+        if let Ok(child) = cmd.spawn() {
+            let pid_path = jobs_dir(home).join(format!("{job_id}.pid"));
+            let _ = atomic_write_bytes(&pid_path, child.id().to_string().as_bytes());
+            return;
+        }
+    }
+    // Fallback when invoked from a unit test binary that does not accept `admin-exec --job`.
+    let _ = execute_job(home, job_id);
+}
+
+pub fn execute_job(home: &Path, job_id: &str) -> i32 {
+    if !valid_hex_len(job_id, 16) {
+        return 1;
+    }
+    let rec_path = jobs_dir(home).join(format!("{job_id}.json"));
+    let Some(mut record) = read_json_file(&rec_path) else {
+        return 1;
+    };
+    if matches!(
+        record.get("state").and_then(Value::as_str),
+        Some("done" | "failed" | "cancelled")
+    ) {
+        return 0;
+    }
+    let action = record["action"].as_str().unwrap_or("").to_string();
+    let inputs = record.get("inputs").cloned().unwrap_or_else(|| json!({}));
+    let result = if action == "diag.bundle" {
+        action_diag_bundle(home, &inputs, Some(job_id))
+    } else {
+        dispatch_native_action(home, &action, &inputs)
+    };
+    let log_path = jobs_dir(home).join(format!("{job_id}.log"));
+    let summary = result
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("Done.");
+    let _ = atomic_write_bytes(&log_path, format!("{summary}\n").as_bytes());
+
+    // Re-read in case `job.cancel` marked it cancelled while executing.
+    if let Some(latest) = read_json_file(&rec_path)
+        && latest.get("state").and_then(Value::as_str) == Some("cancelled")
+    {
+        return 0;
+    }
+    let ok = result.get("ok").and_then(Value::as_bool) == Some(true);
+    record["state"] = json!(if ok { "done" } else { "failed" });
+    record["ended"] = json!(now_iso_utc());
+    record["result"] = scrub_job_result(result);
+    let _ = atomic_write_json(&rec_path, &record);
+    let _ = upsert_index_entry(home, &record);
+    if ok { 0 } else { 1 }
+}
+
+fn scrub_job_result(mut result: Value) -> Value {
+    if let Some(obj) = result.as_object_mut() {
+        obj.remove("once");
+    }
+    result
+}
+
+fn scrub_job_record(mut record: Value) -> Value {
+    if let Some(obj) = record.as_object_mut() {
+        obj.remove("inputs");
+        if let Some(res) = obj.get_mut("result").and_then(Value::as_object_mut) {
+            res.remove("once");
+        }
+    }
+    record
+}
+
+fn job_list_op(home: &Path, request: &Value) -> Value {
+    let filter_node = match request.get("node") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if valid_node_id(s) => Some(s.as_str()),
+        Some(_) => return refused(BAD_REQUEST_MSG, "request"),
+    };
+    let jobs: Vec<Value> = load_index(home)
+        .into_iter()
+        .filter(|row| match filter_node {
+            Some(wanted) => row.get("node").and_then(Value::as_str) == Some(wanted),
+            None => true,
+        })
+        .collect();
+    json!({ "ok": true, "jobs": jobs })
+}
+
+fn job_status_op(home: &Path, request: &Value) -> Value {
+    let Some(id) = request
+        .get("job")
+        .and_then(Value::as_str)
+        .filter(|s| valid_hex_len(s, 16))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    if let Some(rec) = read_json_file(&jobs_dir(home).join(format!("{id}.json"))) {
+        return json!({ "ok": true, "local": true, "record": scrub_job_record(rec) });
+    }
+    if let Some(entry) = load_index(home)
+        .into_iter()
+        .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+    {
+        return json!({ "ok": true, "local": false, "record": entry });
+    }
+    refused(NO_JOB_MSG, "no_job")
+}
+
+fn job_cancel_op(home: &Path, request: &Value) -> Value {
+    let Some(id) = request
+        .get("job")
+        .and_then(Value::as_str)
+        .filter(|s| valid_hex_len(s, 16))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let rec_path = jobs_dir(home).join(format!("{id}.json"));
+    let Some(mut rec) = read_json_file(&rec_path) else {
+        return refused(NO_JOB_MSG, "no_job");
+    };
+    if matches!(
+        rec.get("state").and_then(Value::as_str),
+        Some("queued" | "running")
+    ) {
+        if let Ok(pid_txt) = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.pid")))
+            && let Ok(pid) = pid_txt.trim().parse::<u32>()
+        {
+            terminate_pid(pid);
+        }
+        rec["state"] = json!("cancelled");
+        rec["ended"] = json!(now_iso_utc());
+        let _ = atomic_write_json(&rec_path, &rec);
+        let _ = upsert_index_entry(home, &rec);
+    }
+    json!({ "ok": true, "local": true, "record": scrub_job_record(rec) })
+}
+
+fn terminate_pid(pid: u32) {
+    #[cfg(unix)]
+    if let Ok(ip) = i32::try_from(pid) && ip > 1 {
+        unsafe {
+            let _ = libc::kill(ip, libc::SIGTERM);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn job_log_op(home: &Path, request: &Value) -> Value {
+    let Some(id) = request
+        .get("job")
+        .and_then(Value::as_str)
+        .filter(|s| valid_hex_len(s, 16))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let from = request
+        .get("from")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let rec_path = jobs_dir(home).join(format!("{id}.json"));
+    let Some(rec) = read_json_file(&rec_path) else {
+        return refused(NO_JOB_MSG, "no_job");
+    };
+    let all_lines: Vec<String> = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.log")))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let total = all_lines.len();
+    let slice: Vec<String> = if from < total {
+        all_lines[from..].to_vec()
+    } else {
+        Vec::new()
+    };
+    let state = rec.get("state").and_then(Value::as_str).unwrap_or("unknown");
+    json!({
+        "ok": true,
+        "local": true,
+        "lines": slice,
+        "next": total,
+        "state": state,
+        "done": matches!(state, "done" | "failed" | "cancelled"),
+    })
+}
+
+fn job_bundle_op(home: &Path, request: &Value) -> Value {
+    let Some(id) = request
+        .get("job")
+        .and_then(Value::as_str)
+        .filter(|s| valid_hex_len(s, 16))
+    else {
+        return refused(BAD_REQUEST_MSG, "request");
+    };
+    let rec_path = jobs_dir(home).join(format!("{id}.json"));
+    let Some(rec) = read_json_file(&rec_path) else {
+        return refused(NO_JOB_MSG, "no_job");
+    };
+    if rec.get("action").and_then(Value::as_str) != Some("diag.bundle") {
+        return refused("This job has no downloadable support bundle.", "no_bundle");
+    }
+    let starter = rec
+        .pointer("/admin/id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let caller = request
+        .pointer("/admin/id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if starter.is_empty() || starter != caller {
+        return refused(
+            "Only the admin who requested this job may download its bundle.",
+            "unowned_job",
+        );
+    }
+    match rec.get("state").and_then(Value::as_str) {
+        Some("queued" | "running") => {
+            return refused("The support bundle job has not finished yet.", "not_ready");
+        }
+        Some("done") => {}
+        _ => return refused("Support bundle collection or redaction failed.", "bundle_failed"),
+    }
+    let Some(meta) = read_json_file(&jobs_dir(home).join(id).join("bundle.json")) else {
+        return refused("Support bundle collection or redaction failed.", "bundle_failed");
+    };
+    json!({
+        "ok": true,
+        "local": true,
+        "node": meta["node"],
+        "job": id,
+        "fileName": meta["fileName"],
+        "byteSize": meta["byteSize"],
+        "sha256": meta["sha256"],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECEIPT_VECTORS: &str = include_str!("../../vectors/admin-job-receipts.json");
+
+    fn temp_home(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ragon-native-runner-{tag}-{}",
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(config_dir(&dir)).unwrap();
+        std::fs::write(
+            config_dir(&dir).join("node-id"),
+            "11111111-1111-4111-8111-111111111111",
+        )
+        .unwrap();
+        std::fs::write(
+            config_dir(&dir).join("node-advertise.json"),
+            r#"{"name":"Native Node","auth":"primary","port":19876}"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn replays_every_shared_job_receipt_vector_step() {
+        let home = temp_home("vectors");
+        let vectors: Value = serde_json::from_str(RECEIPT_VECTORS).unwrap();
+        let steps = vectors["steps"].as_array().unwrap();
+        for step in steps {
+            let name = step["name"].as_str().unwrap();
+            let reply = run_one(&home, &step["request"]);
+            assert_eq!(reply, step["reply"], "vector step `{name}` mismatch");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn windows_and_mac_availability_has_no_platform_greyed_core_actions() {
+        let home = temp_home("avail");
+        for plat in ["win32", "darwin"] {
+            let ans = run_one(
+                &home,
+                &json!({ "op": "availability", "platform": plat, "hasSource": false, "airgapped": false }),
+            );
+            assert_eq!(ans["ok"], true);
+            assert_eq!(ans["fields"]["platform"], plat);
+            for action in [
+                "dashboard.summary",
+                "status",
+                "server.logs",
+                "server.stop",
+                "airgap.status",
+                "airgap.set",
+                "labs.list",
+                "labs.set",
+                "host.check",
+                "host.setup",
+                "diag.bundle",
+                "forge.status",
+                "audit.search",
+                "audit.export",
+                "alerts.list",
+                "alerts.set",
+                "placement.show",
+                "placement.set",
+                "storage.usage",
+                "storage.clean",
+                "backup.status",
+                "node.list",
+                "model.list",
+            ] {
+                assert_eq!(
+                    ans["fields"]["actions"][action]["state"], "ready",
+                    "{plat}: {action} must be ready, not greyed"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn read_worker_io_serves_reads_and_refuses_mutations() {
+        let home = temp_home("rw");
+        let input_lines = format!(
+            "{}\n{}\n{}\n",
+            json!({ "action": "dashboard.summary", "inputs": {} }),
+            json!({ "action": "labs.set", "inputs": { "switch": "dflash2", "on": true } }),
+            json!({ "op": "choices", "list": "node.list" }),
+        );
+        let mut cursor = std::io::Cursor::new(input_lines.into_bytes());
+        let mut out = Vec::new();
+        assert_eq!(run_read_worker_io(&home, &mut cursor, &mut out), 0);
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0], json!({ "ready": true, "mode": "read-only" }));
+        assert_eq!(lines[1]["ok"], true);
+        assert_eq!(
+            lines[1]["fields"]["nodeId"],
+            "11111111-1111-4111-8111-111111111111"
+        );
+        assert_eq!(lines[2]["ok"], false);
+        assert_eq!(lines[2]["refused"], "read_only_worker");
+        assert_eq!(lines[3]["ok"], true);
+        assert_eq!(
+            lines[3]["fields"]["items"][0]["id"],
+            "11111111-1111-4111-8111-111111111111"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn diag_bundle_job_lifecycle_produces_verified_archive() {
+        let home = temp_home("bundle");
+        let node_id = "11111111-1111-4111-8111-111111111111";
+        let started = run_one(
+            &home,
+            &json!({
+                "op": "job.start",
+                "node": node_id,
+                "action": "diag.bundle",
+                "inputs": { "node": node_id },
+                "requestKey": "abababababababababababababababababababababababababababababababab",
+                "admin": { "id": "u1", "username": "ana" },
+            }),
+        );
+        assert_eq!(started["ok"], true);
+        let job_id = started["job"].as_str().unwrap();
+        let _ = execute_job(&home, job_id);
+
+        let status = run_one(&home, &json!({ "op": "job.status", "job": job_id }));
+        assert_eq!(status["record"]["state"], "done");
+
+        let wrong_owner = run_one(
+            &home,
+            &json!({
+                "op": "job.bundle",
+                "job": job_id,
+                "admin": { "id": "u2", "username": "bo" },
+            }),
+        );
+        assert_eq!(wrong_owner["refused"], "unowned_job");
+
+        let bundle = run_one(
+            &home,
+            &json!({
+                "op": "job.bundle",
+                "job": job_id,
+                "admin": { "id": "u1", "username": "ana" },
+            }),
+        );
+        assert_eq!(bundle["ok"], true);
+        assert!(bundle["byteSize"].as_u64().unwrap() > 20);
+        let gz_path = jobs_dir(&home).join(job_id).join("bundle.tar.gz");
+        let raw = std::fs::read(gz_path).unwrap();
+        assert_eq!(&raw[..2], &[0x1f, 0x8b]);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

@@ -82,9 +82,11 @@ struct WorkerState {
     legacy_oneshot: bool,
 }
 
+pub type ExecutableResolver = Arc<dyn Fn() -> PathBuf + Send + Sync>;
+
 pub struct WarmReadWorker {
     home: PathBuf,
-    executable: PathBuf,
+    resolve_executable: ExecutableResolver,
     queue: Arc<Semaphore>,
     startup_timeout: Duration,
     read_timeout: Duration,
@@ -102,6 +104,21 @@ impl WarmReadWorker {
         )
     }
 
+    pub fn with_resolver(
+        home: PathBuf,
+        resolve_executable: ExecutableResolver,
+        read_timeout: Duration,
+    ) -> Self {
+        Self {
+            home,
+            resolve_executable,
+            queue: Arc::new(Semaphore::new(DEFAULT_QUEUE_LIMIT)),
+            startup_timeout: DEFAULT_STARTUP_TIMEOUT,
+            read_timeout,
+            state: Mutex::new(WorkerState::default()),
+        }
+    }
+
     pub fn with_limits(
         home: PathBuf,
         executable: PathBuf,
@@ -111,7 +128,7 @@ impl WarmReadWorker {
     ) -> Self {
         Self {
             home,
-            executable,
+            resolve_executable: Arc::new(move || executable.clone()),
             queue: Arc::new(Semaphore::new(queue_limit.max(1))),
             startup_timeout,
             read_timeout,
@@ -180,11 +197,14 @@ impl WarmReadWorker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        #[cfg(windows)]
+        command.env("USERPROFILE", home);
         command
     }
 
     async fn spawn_ready(&self, ever_ready: bool) -> Result<WorkerProc, WarmError> {
-        let mut child = Self::build_command(&self.home, &self.executable)
+        let executable = (self.resolve_executable)();
+        let mut child = Self::build_command(&self.home, &executable)
             .spawn()
             .map_err(|_| WarmError::Unavailable)?;
         let Some(stdin) = child.stdin.take() else {

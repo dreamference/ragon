@@ -52,16 +52,34 @@ fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
     sources.get(key).and_then(Value::as_bool) == Some(true)
 }
 
+pub fn resolve_runner_executable(home: &Path, launcher: &Path) -> PathBuf {
+    let unix_admin = home.join(".local/bin/ragon-admin");
+    if unix_admin.is_file() {
+        return unix_admin;
+    }
+    let win_admin = home.join(".local/bin/ragon-admin.exe");
+    if win_admin.is_file() {
+        return win_admin;
+    }
+    if !launcher.as_os_str().is_empty() && launcher.is_file() {
+        return launcher.to_path_buf();
+    }
+    unix_admin
+}
+
 pub fn install(server: &Server, home: &Path) {
-    let executable = home.join(".local/bin/ragon-admin");
-    let read_worker = Arc::new(super::warm_worker::WarmReadWorker::new(
-        home.to_path_buf(),
-        executable.clone(),
+    let launcher = server.config.launch.ragon.clone();
+    let home_buf = home.to_path_buf();
+    let resolver_home = home_buf.clone();
+    let resolver_launcher = launcher.clone();
+    let read_worker = Arc::new(super::warm_worker::WarmReadWorker::with_resolver(
+        home_buf.clone(),
+        Arc::new(move || resolve_runner_executable(&resolver_home, &resolver_launcher)),
         ACTION_TIMEOUT,
     ));
     let runtime = Arc::new(LocalRuntime {
-        home: home.to_path_buf(),
-        executable,
+        home: home_buf,
+        launcher,
         catalogue: server.policy.admin_actions.clone(),
         members: Arc::new(Semaphore::new(4)),
         locks: server.admin.shared_state(),
@@ -69,7 +87,7 @@ pub fn install(server: &Server, home: &Path) {
     });
     server.admin.jobs.set_board(runtime.clone());
     let reader = runtime.clone();
-    server.admin.jobs.set_backup_command(Arc::new(move || reader.command(&reader.executable)));
+    server.admin.jobs.set_backup_command(Arc::new(move || reader.command(reader.executable())));
     server.admin.set_parts(move |parts| {
         parts.fleet = runtime.clone();
         parts.runner = runtime;
@@ -79,7 +97,7 @@ pub fn install(server: &Server, home: &Path) {
 #[derive(Clone)]
 struct LocalRuntime {
     home: PathBuf,
-    executable: PathBuf,
+    launcher: PathBuf,
     catalogue: AdminCatalogue,
     members: Arc<Semaphore>,
     locks: Arc<Mutex<super::lock::State>>,
@@ -481,13 +499,17 @@ impl LocalRuntime {
 
     async fn control(&self, payload: Value) -> Result<Value, ()> {
         let mut child = self
-            .command(&self.executable)
+            .command(self.executable())
             .args(["node", "admin-hop"])
             .spawn()
             .map_err(|_| ())?;
         let output = collect(&mut child, &payload.to_string(), CONTROL_CAP).await?;
         // The resolver can emit its normal progress before its machine-readable last line.
         serde_json::from_str(output.lines().last().ok_or(())?).map_err(|_| ())
+    }
+
+    fn executable(&self) -> PathBuf {
+        resolve_runner_executable(&self.home, &self.launcher)
     }
 
     fn command(&self, program: impl AsRef<Path>) -> Command {
@@ -499,6 +521,8 @@ impl LocalRuntime {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        #[cfg(windows)]
+        command.env("USERPROFILE", &self.home);
         command
     }
 
@@ -540,7 +564,7 @@ impl LocalRuntime {
             }
         }
         let payload = payload.to_string();
-        let Ok(mut child) = self.command(&self.executable).arg("admin-exec").spawn() else {
+        let Ok(mut child) = self.command(self.executable()).arg("admin-exec").spawn() else {
             return RunAnswer::Unavailable;
         };
         let collect = async {
@@ -607,7 +631,7 @@ impl LocalRuntime {
 
     async fn exec_json(&self, payload: Value, cap: u64) -> Result<Value, ()> {
         let mut child = self
-            .command(&self.executable)
+            .command(self.executable())
             .arg("admin-exec")
             .spawn()
             .map_err(|_| ())?;
@@ -622,7 +646,7 @@ impl LocalRuntime {
 
     fn ready(&self) -> Result<NodeInfo, JobError> {
         let local = self.local_node().ok_or(JobError::Unavailable)?;
-        if !self.owns_local() || !self.executable.is_file() {
+        if !self.owns_local() || !self.executable().is_file() {
             return Err(JobError::Unavailable);
         }
         Ok(local)
@@ -1804,6 +1828,77 @@ sys.exit(2)
             assert_eq!(w3["fields"]["mode"], "fresh");
             assert_ne!(w3["fields"]["pid"], r1["fields"]["pid"]);
 
+            Ok::<_, std::io::Error>(())
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&home);
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_launcher_admin_exec_when_python_ragon_admin_is_absent() {
+        let home =
+            std::env::temp_dir().join(format!("ragon-admin-winmac-fb-{}", rand::random::<u64>()));
+        let config = home.join(".config/dreamference");
+        let launcher_dir = home.join("App");
+        let launcher = launcher_dir.join("ragon");
+        let result = async {
+            std::fs::create_dir_all(&config)?;
+            std::fs::create_dir_all(&launcher_dir)?;
+            let id = "11111111-1111-4111-8111-111111111111";
+            std::fs::write(config.join("node-id"), id)?;
+            std::fs::write(
+                &launcher,
+                r#"#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:] == ["admin-exec", "--read-worker"]:
+    sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
+    sys.stdout.flush()
+    for raw in sys.stdin:
+        sys.stdout.write(json.dumps({"ok": True, "fields": {"via": "launcher-warm", "pid": os.getpid()}}) + "\n")
+        sys.stdout.flush()
+    sys.exit(0)
+if sys.argv[1:] == ["admin-exec"]:
+    _ = sys.stdin.read()
+    sys.stdout.write(json.dumps({"ok": True, "fields": {"via": "launcher-fresh", "pid": os.getpid()}}) + "\n")
+    sys.exit(0)
+sys.exit(2)
+"#,
+            )?;
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700))?;
+            let mut srv_cfg = Config::for_test(&home, home.join(".ragon"), 3109);
+            srv_cfg.launch.ragon = launcher.clone();
+            let server = Server::new(srv_cfg)?;
+            install(&server, &home);
+            let runner = server.admin.parts().runner.clone();
+
+            let read_req = RunRequest {
+                node: id.into(),
+                action: "status".into(),
+                inputs: json!({}),
+                risk: "read".into(),
+                job: false,
+                step_up: false,
+                request_key: String::new(),
+                admin_id: "sample".into(),
+                admin_name: "sample".into(),
+            };
+            let RunAnswer::Done { result: r1 } = runner.run(read_req.clone()).await else {
+                panic!("expected launcher warm read");
+            };
+            assert_eq!(r1["fields"]["via"], "launcher-warm");
+
+            let write_req = RunRequest {
+                action: "airgap.set".into(),
+                inputs: json!({"level": "on"}),
+                risk: "risky".into(),
+                ..read_req
+            };
+            let RunAnswer::Done { result: w1 } = runner.run(write_req).await else {
+                panic!("expected launcher fresh write");
+            };
+            assert_eq!(w1["fields"]["via"], "launcher-fresh");
+            assert_ne!(w1["fields"]["pid"], r1["fields"]["pid"]);
             Ok::<_, std::io::Error>(())
         }
         .await;

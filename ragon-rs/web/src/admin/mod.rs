@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod key_actions;
 pub mod keys;
 mod lock;
+pub mod native_runner;
 pub mod placement;
 pub mod runtime;
 mod seams;
