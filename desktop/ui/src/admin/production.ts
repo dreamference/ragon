@@ -1,4 +1,8 @@
 import { usageText } from "./pages/usage/text";
+import { POLICY as releasedPolicy } from "../../../shared/policy";
+import { placementText } from "./pages/placement/text";
+import { moveText } from "./pages/nodes/move/text";
+import { readMoveJob } from "./pages/nodes/move/moveFlow";
 import { en } from "./english";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
@@ -151,6 +155,18 @@ const usage: Action = {
   id: "node.user.usage", area: "usage", label: usageText.title, risk: "read", inputs: {},
   effect: () => usageText.scope, command: () => "",
 };
+const nodePages: Action[] = [
+  { id: "node.primary", area: "nodes", label: moveText.title, risk: "danger", inputs: {}, cuts: true, effect: () => moveText.title, command: () => "" },
+  { id: "placement.show", area: "nodes", label: placementText["admin.placement.nodes"], risk: "read", inputs: {},
+    effect: () => placementText["admin.placement.title"], command: () => "" },
+  { id: "placement.set", area: "nodes", label: placementText["admin.placement.save"], risk: "change", inputs: {},
+    effect: () => placementText["admin.placement.title"], command: () => "" },
+  { id: "node.drain", area: "nodes", label: placementText["admin.placement.drain"], risk: "risky", inputs: { name: { label: en.node, kind: "pick:node.list" } },
+    effect: (node, inputs) => placementText["admin.placement.drainConfirm"](String(inputs.name ?? node)), command: () => "" },
+  { id: "node.undrain", area: "nodes", label: placementText["admin.placement.undrain"], risk: "risky", inputs: { name: { label: en.node, kind: "pick:node.list" } },
+    effect: (node, inputs) => placementText["admin.placement.undrainConfirm"](String(inputs.name ?? node)), command: () => "" },
+];
+
 const summary: Action = {
   id: "dashboard.summary", area: "dashboard", label: en.summary, risk: "read", inputs: {},
   effect: node => en.page(en.summary, node), command: () => "ragon-admin status",
@@ -292,7 +308,7 @@ function allowsOnce(request: Request): boolean {
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, usage, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions];
+  [summary, usage, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...nodePages];
 
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
   const [inventory, catalogue] = await Promise.all([
@@ -373,7 +389,9 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
+    catalogue: node => available.filter(action => (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id) || node === primary)
+      && (!["node.drain", "node.undrain"].includes(action.id) || !releasedPolicy.adminActions.actions[action.id]?.planned)
+      && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     picks: (node, list) => picks.get(JSON.stringify([node, list])) ?? [],
     async fetchPicks(node, list) {
       known(node);
@@ -455,6 +473,11 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       if (!job) return;
       void send({ type: "admin/cancel", job: id, nonce: nonce() }).then(successful)
         .then(body => { if (body.ok === true) job.state = "cancelled"; }).catch(() => {});
+    },
+    async moveJob(node, id) {
+      if (node !== primary || !JOB_ID_RE.test(id)) throw Error(en.failed);
+      const body = successful(await send({ type: "admin/job", job: id }));
+      return readMoveJob(body.job, node, id);
     },
     async jobStatus(id: string): Promise<BundleJobStatus | null> {
       if (!JOB_ID_RE.test(id)) throw new Error(en.failed);

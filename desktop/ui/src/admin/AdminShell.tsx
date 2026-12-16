@@ -1,3 +1,5 @@
+import { NodePlacement } from "./pages/placement/Placement";
+import { MovePage } from "./pages/nodes/move/MovePage";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
@@ -68,6 +70,9 @@ export function AdminPage({
   saveBundle?(name: string, bytes: Uint8Array): void; developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
+  const fleetActions = area === "nodes" ? transport.catalogue(transport.primary) : [];
+  const hasPlacement = fleetActions.some(action => action.id === "placement.show");
+  const canMove = fleetActions.some(action => action.id === "node.primary");
   const jobs = transport.jobs(node.id);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
@@ -83,6 +88,15 @@ export function AdminPage({
     : area === "audit" ? <AuditPage key={transport.primary} source={transportAudit(transport, transport.primary)} save={save} />
     : area === "usage" ? (session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
       ? <UsagePage transport={transport} node={transport.primary} download={save} /> : <p>{en.unavailable}</p>)
+    : area === "nodes" && (hasPlacement || canMove) ? <>
+        {hasPlacement && <NodePlacement {...{ session, transport }} />}
+        {canMove && transport.moveJob &&
+          <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
+            transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
+        {node.state === "offline" ? <p>{en.away}</p> : actions.filter(action =>
+          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id)).map(action =>
+          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+      </>
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "backups" ? actions.some(action => action.id === "backup.status")
       && actions.some(action => action.id === "backup.destinations")

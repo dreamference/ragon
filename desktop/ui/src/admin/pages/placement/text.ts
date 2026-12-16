@@ -1,6 +1,6 @@
 /** English source for the Placement page. Keys are ready to move into i18n/en.json in one step. */
 export const placementText = {
-  "admin.placement.title": (node: string) => `Placement on ${node}`,
+  "admin.placement.title": "Fleet placement",
   "admin.placement.nodes": "Nodes",
   "admin.placement.recent": "Where recent tasks went",
   "admin.placement.accepts": "Accepts sessions",
@@ -8,11 +8,13 @@ export const placementText = {
   "admin.placement.reservedNone": "Anyone",
   "admin.placement.reservedGroup": (name: string) => `Group ${name}`,
   "admin.placement.reservedUser": (name: string) => `User ${name}`,
+  "admin.placement.drainUnavailable": "Drain controls are unavailable on this installation.",
   "admin.placement.drain": "Drain",
   "admin.placement.undrain": "Undrain",
   "admin.placement.drained": "Drained",
   "admin.placement.drainConfirm": (node: string) => `Drain ${node}? It takes no new sessions and waits for the running ones to end.`,
   "admin.placement.undrainConfirm": (node: string) => `Undrain ${node}? It takes new sessions again.`,
+  "admin.placement.confirm": "Confirm", "admin.placement.cancel": "Cancel",
   "admin.placement.save": "Save",
   "admin.placement.loading": "Loading the placement rules.",
   "admin.placement.failed": "The placement rules could not be read.",
