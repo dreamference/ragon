@@ -7,7 +7,11 @@ unless ``--allow-fewer`` is given (the workflow's ``allow_fewer_assets`` input),
 missing names are printed as a warning and the run goes on.
 
 Usage: release_asset_check.py --version 0.9.3 --previous-version 0.9.2 \\
-           --previous-assets previous.txt --files artifacts [--allow-fewer]
+           --previous-assets previous.txt --files artifacts [--allow-fewer] [--without-windows]
+
+``--without-windows`` is for a release built without the Windows client (the weekly Linux and Mac
+pre-release, 0.9.11-beta.N): the previous release's Windows assets are not expected, the rest are,
+and a Windows file among the new release's files fails the check.
 
 ``--previous-assets`` is a file with one asset name per line; ``--files`` is the directory the
 release's files were downloaded to (searched recursively) and ``--extra`` names more files
@@ -19,20 +23,34 @@ import re
 import sys
 from pathlib import Path
 
+# The pre-release labels a release version may carry (0.9.9-rc.1, the weekly 0.9.11-beta.1) and
+# their PEP 440 spelling.
+_PRE_RELEASE = re.compile(r"-(rc|beta)\.(\d+)$")
+_PEP440_LABEL = {"rc": "rc", "beta": "b"}
+
+# Windows files: the pc-windows-msvc binaries, the installers, the Windows node engine and the
+# PowerShell scripts (install.ps1, fit.ps1).
+_WINDOWS_ASSET = re.compile(r"pc-windows-msvc|-windows-|\.exe$|\.msi$|\.ps1$")
+
 
 def _pep440(version: str) -> str:
-    """The version as setuptools writes it into wheel and sdist names: 0.9.9-rc.1 -> 0.9.9rc1."""
-    return re.sub(r"-rc\.(\d+)$", r"rc\1", version)
+    """The version in wheel and sdist names, as setuptools writes it: 0.9.9-rc.1 -> 0.9.9rc1."""
+    return _PRE_RELEASE.sub(lambda m: f"{_PEP440_LABEL[m.group(1)]}{m.group(2)}", version)
 
 
 def _deb(version: str) -> str:
     """The version as the deb maker writes it: 0.9.9-rc.1 -> 0.9.9~rc.1 (a tilde sorts before the release)."""
-    return re.sub(r"-rc\.(\d+)$", r"~rc.\1", version)
+    return _PRE_RELEASE.sub(r"~\1.\2", version)
 
 
 def _deb_published(version: str) -> str:
     """The version in a deb's name as the host publishes it: the tilde is rewritten, 0.9.9-rc.1 -> 0.9.9.rc.1."""
-    return re.sub(r"-rc\.(\d+)$", r".rc.\1", version)
+    return _PRE_RELEASE.sub(r".\1.\2", version)
+
+
+def is_windows_asset(name: str) -> bool:
+    """Whether only the Windows build makes this asset (``--without-windows`` does not expect it)."""
+    return bool(_WINDOWS_ASSET.search(name))
 
 
 def _spellings(name: str, previous_version: str, version: str) -> set[str]:
@@ -84,16 +102,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--files", required=True, type=Path)
     parser.add_argument("--extra", nargs="*", default=[])
     parser.add_argument("--allow-fewer", action="store_true")
+    # A release built without the Windows client: the previous release's Windows assets are not expected.
+    parser.add_argument("--without-windows", action="store_true")
     # Names the release must carry although the previous one did not (a new platform's asset).
     parser.add_argument("--require", action="append", default=[])
     args = parser.parse_args(argv)
     previous = args.previous_assets.read_text(encoding="utf-8").split("\n")
+    if args.without_windows:
+        skipped = [n.strip() for n in previous if n.strip() and is_windows_asset(n.strip())]
+        previous = [n for n in previous if not is_windows_asset(n.strip())]
+        sys.stdout.write(
+            f"Without Windows: {len(skipped)} Windows assets of the previous release not expected.\n"
+        )
     names = [p.name for p in args.files.rglob("*") if p.is_file()]
     names += [Path(e).name for e in args.extra]
     missing = missing_assets(
         [n.strip() for n in previous], names, args.previous_version, args.version
     )
     missing = sorted(set(missing) | {r for r in args.require if r not in names})
+    if args.without_windows:
+        windows = sorted(n for n in names if is_windows_asset(n))
+        if windows:
+            sys.stdout.write(
+                f"::error::Windows files in a release built without Windows: {', '.join(windows)}. "
+                "Nothing was published.\n"
+            )
+            return 1
     if not missing:
         print(
             f"All {len([n for n in previous if n.strip()])} asset names of the previous release are present."

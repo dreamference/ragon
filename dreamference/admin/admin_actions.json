@@ -1296,6 +1296,115 @@
       "cuts": false,
       "wave": 1
     },
+    "chat.group.allow": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160"
+      },
+      "risk": "risky",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.disallow": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160"
+      },
+      "risk": "risky",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.list": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ]
+      },
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.member-add": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160",
+        "user": "text:160"
+      },
+      "risk": "risky",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.member-remove": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160",
+        "user": "text:160"
+      },
+      "risk": "risky",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "chat.group.member-list": {
+      "inputs": {
+        "messenger": [
+          "telegram",
+          "discord",
+          "matrix",
+          "signal"
+        ],
+        "group": "text:160"
+      },
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
     "chat.telegram.setup": {
       "inputs": {
         "botToken": "secret"

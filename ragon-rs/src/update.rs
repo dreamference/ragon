@@ -227,6 +227,16 @@ pub fn decide(current: Option<&str>, latest: &str) -> Decision {
     }
 }
 
+/// Whether the release GitHub names as the latest may be offered by `ragon update`: never a
+/// draft or a pre-release (the weekly `0.9.11-beta.N` builds of the next branch, an `-rc.N`).
+/// GitHub's `/releases/latest` already skips both; this holds if it ever did not, so a stable
+/// node is only ever moved by a full release. A pre-release is installed by hand
+/// (`install.sh --version <version>`).
+fn offered_as_update(release: &serde_json::Value) -> bool {
+    let flagged = |key: &str| release[key].as_bool().unwrap_or(false);
+    !flagged("prerelease") && !flagged("draft")
+}
+
 /// A version in the order releases come in: a semantic version, or a release's own patch release
 /// written with a fourth number (`0.9.8.1`, which semver does not read), as that release plus
 /// the fourth number. `None` for anything else.
@@ -631,6 +641,13 @@ async fn update_release() -> anyhow::Result<()> {
     }
     let release: serde_json::Value = response.error_for_status()?.json().await?;
     let tag = release["tag_name"].as_str().unwrap_or_default();
+    if !offered_as_update(&release) {
+        bail!(
+            "GitHub named {tag} as the latest release of {repo}, but it is a draft or a \
+             pre-release; pre-releases are never offered as updates (install one by hand with \
+             install.sh --version)"
+        );
+    }
     let latest = tag.trim_start_matches('v');
 
     let exe = std::env::current_exe()?.canonicalize()?;
@@ -2195,6 +2212,31 @@ mod tests {
         // Once releases reach 1.x, a build ahead of the latest is still newer.
         assert_eq!(decide(Some("1.1.0"), "1.0.0"), Decision::NewerThanRelease);
         assert_eq!(decide(Some("0.9.0"), "1.0.0"), Decision::Install);
+    }
+
+    #[test]
+    fn a_pre_release_or_a_draft_is_never_offered_as_an_update() {
+        use serde_json::json;
+        let beta = |prerelease: bool, draft: bool| {
+            json!({"tag_name": "v0.9.11-beta.1", "prerelease": prerelease, "draft": draft})
+        };
+        assert!(!offered_as_update(&beta(true, false)));
+        assert!(!offered_as_update(&beta(false, true)));
+        let full = json!({"tag_name": "v0.9.10.1", "prerelease": false, "draft": false});
+        assert!(offered_as_update(&full));
+        // A response without the fields (an older API answer) is a full release, as before.
+        assert!(offered_as_update(&json!({"tag_name": "v0.9.10.1"})));
+    }
+
+    #[test]
+    fn a_weekly_pre_release_sorts_after_the_patch_releases_and_before_its_candidates() {
+        // 0.9.10.1 < 0.9.11-beta.1 < 0.9.11-beta.2 < 0.9.11-rc.1 < 0.9.11.
+        assert_eq!(decide(Some("0.9.10.1"), "0.9.11-beta.1"), Decision::Install);
+        assert_eq!(decide(Some("0.9.11-beta.1"), "0.9.11-beta.2"), Decision::Install);
+        assert_eq!(decide(Some("0.9.11-beta.2"), "0.9.11-rc.1"), Decision::Install);
+        assert_eq!(decide(Some("0.9.11-beta.2"), "0.9.11"), Decision::Install);
+        // A tester on a pre-release is not moved back to the older full release.
+        assert_eq!(decide(Some("0.9.11-beta.1"), "0.9.10.1"), Decision::NewerThanRelease);
     }
 
     #[test]

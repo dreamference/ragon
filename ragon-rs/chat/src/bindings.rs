@@ -53,7 +53,7 @@ fn path(dir: &Path) -> PathBuf {
 }
 
 /// Writes `text` to `path` readable by the owner only.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);

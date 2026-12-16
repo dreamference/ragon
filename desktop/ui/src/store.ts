@@ -336,6 +336,15 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
       if (willRetry) return state;
       return withThread(state, threadId, (view) => withTurn(view, turnId, (turn) => ({ ...turn, error })));
     }
+    case "hook/completed": {
+      // A hook's warning or error is said to the user (a snapshot hook that could not keep the
+      // folder's Undo is the case that matters: a change then has no way back). Stop, feedback and
+      // context entries are for the model, not the window.
+      const said = notification.params.run.entries.filter((entry) => (entry.kind === "warning" || entry.kind === "error") && entry.text.trim() !== "");
+      if (said.length === 0) return state;
+      const fresh = said.map((entry) => entry.text.trim());
+      return { ...state, notices: [...state.notices.filter((message) => !fresh.includes(message)), ...fresh].slice(-5) };
+    }
     case "thread/archived":
       return removeThread(state, notification.params.threadId);
     case "thread/deleted":

@@ -17,6 +17,11 @@ impl Suspension {
     }
 }
 
+fn attempt_timeout(engine: &str) -> Duration {
+    // PubMed waits for a provider slot before each of ESearch and EFetch.
+    Duration::from_secs(if engine == "pubmed" { 25 } else { 8 })
+}
+
 pub(crate) struct Slot {
     pub engine: Box<dyn Engine>,
     suspension: Mutex<Suspension>,
@@ -50,12 +55,13 @@ impl Slot {
         if let Some(reason) = state.active_reason() {
             return Err(format!("Suspended: {reason}"));
         }
+        let budget = attempt_timeout(self.engine.id());
         let mut attempt = 0;
         loop {
             if ctx.airgapped() {
                 return Err("air-gapped".into());
             }
-            let result = timeout(Duration::from_secs(8), self.engine.search(q, ctx))
+            let result = timeout(budget, self.engine.search(q, ctx))
                 .await
                 .unwrap_or(Err(EngineError::Timeout));
             let (reason, delay) = match result {
@@ -86,5 +92,17 @@ impl Slot {
             state.until = Instant::now().checked_add(delay);
             return Err(format!("Suspended: {reason}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pubmed_gets_the_two_request_budget() {
+        assert_eq!(attempt_timeout("pubmed"), Duration::from_secs(25));
+        assert_eq!(attempt_timeout("arxiv"), Duration::from_secs(8));
+        assert_eq!(attempt_timeout("stub"), Duration::from_secs(8));
     }
 }

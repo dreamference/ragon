@@ -133,6 +133,8 @@
 /scripts/release_benchmark.py                   @dreamference/release
 /scripts/release_matrix.py                    @dreamference/release
 /scripts/release_on_green.py                    @dreamference/release
+/scripts/weekly_prerelease.py                   @dreamference/release
+/tests/test_weekly_prerelease.py                @dreamference/release
 /scripts/setup_macos_runner.sh                  @dreamference/release
 /scripts/gen_admin_reference.py                 @dreamference/release
 /specs/DREAMFERENCE_RELEASE_*.md                @dreamference/release
@@ -190,10 +192,12 @@
 /ragon-web-rs/                                   @dreamference/web
 /ragon-rs/search-service/                        @dreamference/web
 /ragon-rs/search-service/src/engines/general/    @dreamference/web
+/ragon-rs/search-service/src/engines/general/refusal_replay.rs @dreamference/web
 /ragon-rs/search-service/tests/fixtures/wikipedia/ @dreamference/web
 /ragon-rs/search-service/tests/fixtures/wikidata/ @dreamference/web
 /ragon-rs/search-service/tests/fixtures/mwmbl/    @dreamference/web
 /ragon-rs/search-service/tests/fixtures/duckduckgo-web/ @dreamference/web
+/ragon-rs/search-service/tests/fixtures/startpage/README.md @dreamference/web
 /ragon-rs/search-service/tests/fixtures/brave/    @dreamference/web
 /ragon-rs/search-service/tests/fixtures/yep/      @dreamference/web
 /ragon-rs/search-service/tests/fixtures/google-cse/ @dreamference/web
@@ -355,6 +359,13 @@
 /ragon-rs/image-search/                          @dreamference/web
 /ragon-rs/supervisor/sidecars/bridge-signal.json  @dreamference/messengers
 /ragon-rs/supervisor/sidecars/web.json            @dreamference/web
+/ragon-rs/chat/src/matrix_sidecar.rs             @dreamference/messengers
+/ragon-rs/chat/src/matrix_node.rs                 @dreamference/messengers
+/ragon-rs/supervisor/sidecars/bridge-matrix.json @dreamference/messengers
+/ragon-rs/supervisor/sidecars/matrix-homeserver.json @dreamference/messengers
+/matrix/windows/build_homeserver.py               @dreamference/messengers
+/matrix/windows/Cargo.toml                        @dreamference/messengers
+/matrix/windows/tests/descriptors.rs              @dreamference/messengers
 /ragon-rs/src/supervisor_macos.rs                @dreamference/nodes
 /ragon-rs/src/supervisor_windows.rs              @dreamference/nodes
 /ragon-rs/src/node_job_windows.rs                @dreamference/nodes
@@ -518,3 +529,8 @@
 /forge/windows/tests/upstream-unit-packages.txt @dreamference/quality
 /forge/windows/tests/backup-retention.ps1       @dreamference/quality
 /forge/windows/tests/staged-units.ps1           @dreamference/quality
+
+/docs/dev/admin-api-0.9.11.md @dreamference/docs
+/tests/data/sidecar_conformance/w3/librispeech-test-clean-manifest.json @dreamference/quality
+/tests/data/sidecar_conformance/w3/w3_corpus.py @dreamference/quality
+/tests/test_w3_corpus.py @dreamference/quality

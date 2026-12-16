@@ -7,6 +7,7 @@
 // A refusal is answered the way the desktop app answers it (`{ __ragonFailed: message }`).
 // No editor API here, so this tests on its own.
 
+import path from "node:path";
 import {
   POLICY,
   airgapThread,
@@ -20,7 +21,7 @@ import {
   type WorkspaceSandbox,
 } from "../../../desktop/shared/policy";
 // Plain Node, no Electron: the desktop app's own reading of the Ask folders, so both hosts tell an Ask thread the same way.
-import { folderOf, isWorkFolder } from "../../../desktop/electron/src/ask";
+import { automationsEnabledByRequirements, folderOf, isWorkFolder } from "../../../desktop/electron/src/ask";
 
 export { POLICY, airgapThread, levelMatters, namedPrompt };
 
@@ -64,6 +65,8 @@ export interface EditorPromptsOptions {
   askRoot: string;
   /** The user's workspace sandbox; without it no network and no extra roots. */
   workspaceSandbox?(threadId: string): WorkspaceSandbox;
+  /** Overrides the requirements reader (tests); the live host leaves it unset. */
+  automationsEnabled?(): boolean;
 }
 
 /**
@@ -116,6 +119,11 @@ export class EditorPrompts implements PromptSource {
 
   isBridge(): boolean {
     return false;
+  }
+
+  /** The requirements gate `in_app_local_automation` (AUTOMATIONS §1.1 row 2), read beside the Ask root as the desktop app reads it. */
+  automationsEnabled(): boolean {
+    return (this.options.automationsEnabled ?? (() => automationsEnabledByRequirements(this.options.askRoot ? path.dirname(this.options.askRoot) : "")))();
   }
 
   workFolder(cwd: string): boolean {

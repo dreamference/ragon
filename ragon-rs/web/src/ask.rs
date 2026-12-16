@@ -147,14 +147,23 @@ pub fn configured_workspace_sandbox(codex_home: &Path) -> crate::policy::Workspa
     }
 }
 
-/// Whether `in_app_local_automation` is enabled by requirements (`requirements.toml` in
-/// `codex_home` or `/etc/codex/requirements.toml`, AUTOMATIONS §1.1 row 2).
-pub fn configured_automations_enabled(codex_home: &Path) -> bool {
+/// The requirements files that can turn `in_app_local_automation` off: `requirements.toml` in
+/// `codex_home`, then the machine's (`/etc/codex/requirements.toml` off Windows; on Windows the
+/// administrator's file under `program_data`, `<ProgramData>\<vendor>\Codex\requirements.toml`).
+fn requirements_files(codex_home: &Path, windows: bool, program_data: Option<PathBuf>) -> Vec<PathBuf> {
     let mut paths = vec![codex_home.join("requirements.toml")];
-    #[cfg(unix)]
-    paths.push(PathBuf::from("/etc/codex/requirements.toml"));
+    if windows {
+        let base = program_data.filter(|dir| dir.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+        paths.push(base.join("OpenAI").join("Codex").join("requirements.toml"));
+    } else {
+        paths.push(PathBuf::from("/etc/codex/requirements.toml"));
+    }
+    paths
+}
+
+fn automations_enabled_in(paths: &[PathBuf]) -> bool {
     for path in paths {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
         let Ok(parsed) = text.parse::<toml::Table>() else { continue };
         let disabled = parsed
             .get("features")
@@ -167,6 +176,59 @@ pub fn configured_automations_enabled(codex_home: &Path) -> bool {
         }
     }
     true
+}
+
+/// The machine's ProgramData folder from the system's known-folder API, never from the process
+/// environment (`ProgramData` there is the caller's to set, and the machine's requirements are an
+/// administrator's policy). `None` off Windows or when the API fails (the caller falls back to
+/// `C:\ProgramData`).
+#[cfg(windows)]
+fn known_program_data() -> Option<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    // FOLDERID_ProgramData {62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}
+    static FOLDERID_PROGRAM_DATA: Guid = Guid(0x62AB5D82, 0xFDC1, 0x4DC3, [0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97]);
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(rfid: *const Guid, flags: u32, token: *mut c_void, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+    let mut path = std::ptr::null_mut::<u16>();
+    // SAFETY: `path` is a valid out pointer; on success the API returns a NUL-terminated UTF-16
+    // string that is freed with CoTaskMemFree (also when the call failed but returned memory).
+    unsafe {
+        let result = SHGetKnownFolderPath(&FOLDERID_PROGRAM_DATA, 0, std::ptr::null_mut(), &mut path);
+        if path.is_null() {
+            return None;
+        }
+        let directory = if result == 0 {
+            let mut len = 0;
+            while *path.add(len) != 0 {
+                len += 1;
+            }
+            Some(PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len))))
+        } else {
+            None
+        };
+        CoTaskMemFree(path.cast());
+        directory
+    }
+}
+
+#[cfg(not(windows))]
+fn known_program_data() -> Option<PathBuf> {
+    None
+}
+
+/// Whether `in_app_local_automation` is enabled by requirements (AUTOMATIONS §1.1 row 2).
+pub fn configured_automations_enabled(codex_home: &Path) -> bool {
+    automations_enabled_in(&requirements_files(codex_home, cfg!(windows), known_program_data()))
 }
 
 /// What the policy layer asks while vetting one message: the named prompt's text, fetched before
@@ -370,6 +432,38 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_machine_requirements_file_turns_the_gate_off() {
+        let home = tempfile::tempdir().unwrap();
+        let program_data = tempfile::tempdir().unwrap();
+        let files = requirements_files(home.path(), true, Some(program_data.path().to_path_buf()));
+        assert_eq!(files.len(), 2);
+        assert!(files[1].starts_with(program_data.path()) && files[1].ends_with("requirements.toml"));
+        assert!(automations_enabled_in(&files));
+        std::fs::create_dir_all(files[1].parent().unwrap()).unwrap();
+        std::fs::write(&files[1], "[features]\nin_app_local_automation = false\n").unwrap();
+        assert!(!automations_enabled_in(&files));
+        // Off Windows the machine file is /etc/codex's, not ProgramData's.
+        assert_eq!(requirements_files(home.path(), false, Some(program_data.path().to_path_buf()))[1], PathBuf::from("/etc/codex/requirements.toml"));
+    }
+
+    #[test]
+    fn the_windows_machine_folder_never_comes_from_the_environment() {
+        // No folder from the system, or a relative one: the default, never a caller's value.
+        for given in [None, Some(PathBuf::from("relative/dir"))] {
+            let files = requirements_files(Path::new("h"), true, given);
+            assert!(files[1].starts_with(r"C:\ProgramData"), "{:?}", files[1]);
+        }
+        #[cfg(not(windows))]
+        assert_eq!(known_program_data(), None);
+        #[cfg(windows)]
+        {
+            // SAFETY: a test-only change of the process environment on one thread of this test.
+            unsafe { std::env::set_var("ProgramData", r"C:\attacker") };
+            assert_ne!(known_program_data().unwrap(), PathBuf::from(r"C:\attacker"));
+        }
+    }
+
+    #[test]
     fn requirements_toml_can_disable_in_app_local_automation() {
         let home = scratch("requirements");
         assert!(configured_automations_enabled(&home));
@@ -549,10 +643,10 @@ mod tests {
         assert_eq!(prompts.repo_checkout(&outside.to_string_lossy()), None);
         assert_eq!(prompts.repo_thread_cwd("app-t1"), None);
         assert!(crate::chat_repos::record_app_thread(&home, &checkout, "app-t1").unwrap());
-        assert_eq!(prompts.repo_thread_cwd("app-t1"), Some(canonical_checkout.clone()));
+        assert_eq!(prompts.repo_thread_cwd("app-t1").map(|dir| if cfg!(windows) { dir } else { std::fs::canonicalize(dir).unwrap().to_string_lossy().into_owned() }), Some(canonical_checkout.clone()));
         assert!(crate::chat_repos::record_app_thread(&home, &checkout, "app-t2").unwrap());
-        assert_eq!(prompts.repo_thread_cwd("app-t1"), Some(canonical_checkout.clone()));
-        assert_eq!(prompts.repo_thread_cwd("app-t2"), Some(canonical_checkout));
+        assert_eq!(prompts.repo_thread_cwd("app-t1").map(|dir| if cfg!(windows) { dir } else { std::fs::canonicalize(dir).unwrap().to_string_lossy().into_owned() }), Some(canonical_checkout.clone()));
+        assert_eq!(prompts.repo_thread_cwd("app-t2").map(|dir| if cfg!(windows) { dir } else { std::fs::canonicalize(dir).unwrap().to_string_lossy().into_owned() }), Some(canonical_checkout));
         assert!(!prompts.repo_thread_full_access("app-t1"));
 
         let state_dir = crate::auth::state_dir(&home);

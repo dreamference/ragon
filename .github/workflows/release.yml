@@ -19,7 +19,7 @@ on:
         required: true
         type: string
       prerelease:
-        description: "Mark as a pre-release"
+        description: "Mark as a pre-release (never Latest, never offered by ragon update); required for a suffixed version like 0.9.11-beta.1, refused for a full one"
         type: boolean
         default: false
       draft:
@@ -119,6 +119,8 @@ jobs:
         with:
           fetch-depth: 0
       - name: Check version format and that the tag is free
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::'$VERSION' is not a version like 0.9.0, 0.9.0-rc.1, 0.9.9.2 or 0.9.9.2-rc.1"
@@ -126,6 +128,17 @@ jobs:
           fi
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
             echo "::error::Tag $TAG already exists"
+            exit 1
+          fi
+          # A version with a suffix (0.9.11-beta.2, the weekly pre-release; 0.9.10-rc.1) is published
+          # only as a pre-release, which GitHub never makes Latest and `ragon update` never offers;
+          # a full version never is one. So no typo can put a pre-release in front of stable nodes.
+          if [[ "$VERSION" == *-* && "$PRERELEASE" != "true" ]]; then
+            echo "::error::'$VERSION' is a pre-release version: dispatch with prerelease"
+            exit 1
+          fi
+          if [[ "$VERSION" != *-* && "$PRERELEASE" == "true" ]]; then
+            echo "::error::'$VERSION' is a full version; a pre-release carries a suffix like -beta.1 or -rc.1"
             exit 1
           fi
       # The release's description is the text between the rules of specs/DREAMFERENCE_RELEASE_<version>.md,
@@ -224,6 +237,20 @@ jobs:
       - name: Require release plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
         run: test -s artifacts/plugins-mirror.tar.zst
+      # A Linux and Mac pre-release (the weekly 0.9.11-beta.N) carries no Windows file: the Python
+      # distribution's PowerShell scripts (install.ps1, fit.ps1) are left out here, before anything
+      # is checksummed or signed, and the asset check below stops the release if any other Windows
+      # file is left (release_asset_check.py --without-windows).
+      - name: Leave the Windows scripts out of a Linux and Mac pre-release
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+        run: |
+          if [[ "$PRERELEASE" != "true" || "$BUILD_WINDOWS" == "true" ]]; then
+            echo "Windows is part of this release; nothing left out."
+            exit 0
+          fi
+          find artifacts -type f -name '*.ps1' -print -delete
       # Every build's own checksum file (ragon-<target>.sha256sums and the like, written where the
       # build ran, the self-hosted Windows runner among them) checked against the files downloaded
       # here, before anything is signed.
@@ -301,6 +328,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SKIP_RELEASE_NOTES: ${{ needs.validate.outputs.skip_release_notes }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
         run: |
           prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
           if [[ -z "$prev" ]]; then
@@ -315,7 +344,14 @@ jobs:
           flags=()
           [[ "${{ inputs.allow_fewer_assets }}" == "true" ]] && flags+=(--allow-fewer)
           # The node engines are new in 0.9.10, so the previous release does not name them.
-          flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip" --require "ragon-engine-macos-arm64-${VERSION}.tar.gz")
+          # A pre-release built without Windows (the weekly Linux and Mac one) expects none of the
+          # previous release's Windows assets and no Windows engine; everything else is checked.
+          if [[ "$PRERELEASE" == "true" && "$BUILD_WINDOWS" != "true" ]]; then
+            flags+=(--without-windows)
+          else
+            flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
+          fi
+          flags+=(--require "ragon-engine-macos-arm64-${VERSION}.tar.gz")
           python3 source/scripts/release_asset_check.py --version "$VERSION" --previous-version "${prev#v}" \
             --previous-assets previous-assets.txt --files artifacts --extra SHA256SUMS SHA256SUMS.sig "${flags[@]}"
       - name: Attest build provenance
@@ -331,7 +367,9 @@ jobs:
         run: |
           # GitHub's generated notes come last (the "Full Changelog" line); --notes-file is prepended.
           flags=(--generate-notes --target "$GITHUB_SHA" --title "Ragon $TAG")
-          [[ "${{ inputs.prerelease }}" == "true" ]] && flags+=(--prerelease)
+          # A pre-release is never Latest: the stable release keeps the label, the download links
+          # and /releases/latest, which install.sh and `ragon update` read.
+          [[ "${{ inputs.prerelease }}" == "true" ]] && flags+=(--prerelease --latest=false)
           [[ "${{ inputs.draft }}" == "true" ]] && flags+=(--draft)
           # merge-multiple keeps each artifact's own subdirectories (deb/), so collect the
           # files themselves; handing gh a directory fails the upload after the release is created.

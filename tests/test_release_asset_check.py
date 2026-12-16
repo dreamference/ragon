@@ -200,3 +200,39 @@ def test_the_release_requires_both_node_engines():
     text = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     assert '--require "ragon-engine-${VERSION}-windows-gfx1151.zip"' in text
     assert '--require "ragon-engine-macos-arm64-${VERSION}.tar.gz"' in text
+
+
+def test_a_weekly_beta_is_accepted_in_its_pep440_and_deb_spellings(check):
+    previous = ["dreamference-0.9.10.1-py3-none-any.whl", "ragon_0.9.10.1_arm64.deb"]
+    new = ["dreamference-0.9.11b1-py3-none-any.whl", "ragon_0.9.11.beta.1_arm64.deb"]
+    assert check.missing_assets(previous, new, "0.9.10.1", "0.9.11-beta.1") == []
+    assert check._deb("0.9.11-beta.1") == "0.9.11~beta.1"
+
+
+def test_without_windows_skips_only_the_windows_assets(check, tmp_path, capsys):
+    previous = [
+        "a-0.9.2.whl",
+        "install.sh",
+        "install.ps1",
+        "fit.ps1",
+        "ragon-x86_64-pc-windows-msvc.gz",
+        "Ragon-Setup-0.9.2-x64.exe",
+    ]
+    args = [*_setup(tmp_path, previous, ["a-0.9.3.whl"]), "--without-windows"]
+    assert check.main(args) == 1
+    out = capsys.readouterr().out
+    assert "install.sh" in out and "4 Windows assets" in out and "ps1" not in out
+    (tmp_path / "art" / "install.sh").write_text("x")
+    assert check.main(args) == 0
+    # Without the flag the Windows assets are expected again.
+    assert check.main(args[:-1]) == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["install.ps1", "fit.ps1", "Ragon-Setup-0.9.3-x64.exe", "ragon-x86_64-pc-windows-msvc.gz"],
+)
+def test_without_windows_fails_on_a_windows_file_in_the_new_release(check, tmp_path, capsys, name):
+    args = [*_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl", name]), "--without-windows"]
+    assert check.main(args) == 1
+    assert f"Windows files in a release built without Windows: {name}" in capsys.readouterr().out
