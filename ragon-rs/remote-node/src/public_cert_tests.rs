@@ -246,15 +246,32 @@ fn the_token_file_and_its_checks() {
 
 #[test]
 fn lego_command_lines_match_the_python() {
-    let dirs = RemoteDirs::unix(Path::new("/h"));
+    // Token by token, with the paths built here from their parts, so the check holds with the
+    // platform's separator (a Windows test binary joins with backslashes).
+    let home = Path::new("h");
+    let dirs = RemoteDirs::unix(home);
+    let binary = Path::new("b").join("lego");
+    let state = home.join(".config").join("dreamference").join("remote");
+    let text = |path: PathBuf| path.to_string_lossy().into_owned();
+    let expected = |command: &[&str], server: &str, path: PathBuf| -> Vec<String> {
+        let mut argv = vec![text(binary.clone())];
+        argv.extend(command.iter().map(|part| part.to_string()));
+        argv.extend(["--accept-tos", "--server", server, "--path"].map(String::from));
+        argv.push(text(path));
+        argv.extend(["--account-id", "ragon-node", "--key-type", "EC256"].map(String::from));
+        argv
+    };
     assert_eq!(
-        lego_argv(Path::new("/b/lego"), &["accounts", "register"], &dirs, false, ACCOUNT_ID).join(" "),
-        "/b/lego accounts register --accept-tos --server https://acme-v02.api.letsencrypt.org/directory \
-         --path /h/.config/dreamference/remote/acme --account-id ragon-node --key-type EC256"
+        lego_argv(&binary, &["accounts", "register"], &dirs, false, ACCOUNT_ID),
+        expected(&["accounts", "register"], "https://acme-v02.api.letsencrypt.org/directory", state.join("acme"))
     );
-    assert!(lego_argv(Path::new("/b/lego"), &["run"], &dirs, true, ACCOUNT_ID).join(" ").contains(
-        "--server https://acme-staging-v02.api.letsencrypt.org/directory --path /h/.config/dreamference/remote/acme-staging"
-    ));
+    assert_eq!(
+        lego_argv(&binary, &["run"], &dirs, true, ACCOUNT_ID),
+        expected(&["run"], "https://acme-staging-v02.api.letsencrypt.org/directory", state.join("acme-staging"))
+    );
+    // The node's own layout on Windows takes the same folders under its remote state.
+    let windows = RemoteDirs::windows(Path::new("ragon-node"));
+    assert_eq!(lego_argv(&binary, &["run"], &windows, false, ACCOUNT_ID)[6], text(windows.state.join("acme")));
 }
 
 #[test]
@@ -362,6 +379,8 @@ fn obtain_stops_without_a_token_or_on_a_refusal() {
 struct FakePlane {
     running: bool,
     restarts: usize,
+    /// How many of the next restarts fail (the service manager refuses or times out).
+    fail_restarts: usize,
     served: VecDeque<Option<Vec<u8>>>,
 }
 
@@ -371,6 +390,10 @@ impl ControlPlane for FakePlane {
     }
     fn restart(&mut self) -> bool {
         self.restarts += 1;
+        if self.fail_restarts > 0 {
+            self.fail_restarts -= 1;
+            return false;
+        }
         true
     }
     fn served_der(&mut self, server_name: &str) -> Option<Vec<u8>> {
@@ -392,18 +415,18 @@ fn serve_restarts_and_waits_for_the_new_certificate() {
     let old = leaf_pem(&scratch, "b");
     let der = |pem: &[u8]| pem_der(pem, "CERTIFICATE").unwrap();
 
-    let mut stopped = FakePlane { running: false, restarts: 0, served: VecDeque::new() };
+    let mut stopped = FakePlane { running: false, restarts: 0, fail_restarts: 0, served: VecDeque::new() };
     serve(&scratch.dirs, "remote.example.org", &new, b"key", &mut stopped, Duration::ZERO, Duration::ZERO).unwrap();
     assert_eq!(stopped.restarts, 0, "a stopped control plane reads the files at its next start");
     assert_eq!(fs::read(scratch.dirs.server_certificate()).unwrap(), new);
     assert_eq!(fs::read(scratch.dirs.server_key()).unwrap(), b"key");
 
-    let mut plane = FakePlane { running: true, restarts: 0, served: [None, Some(der(&old)), Some(der(&new))].into_iter().collect() };
+    let mut plane = FakePlane { running: true, restarts: 0, fail_restarts: 0, served: [None, Some(der(&old)), Some(der(&new))].into_iter().collect() };
     serve(&scratch.dirs, "remote.example.org", &new, b"key", &mut plane, Duration::from_secs(5), Duration::ZERO).unwrap();
     assert_eq!(plane.restarts, 1);
     assert!(plane.served.is_empty(), "it waited until the new one was served");
 
-    let mut stuck = FakePlane { running: true, restarts: 0, served: VecDeque::new() };
+    let mut stuck = FakePlane { running: true, restarts: 0, fail_restarts: 0, served: VecDeque::new() };
     let error = serve(&scratch.dirs, "remote.example.org", &new, b"key", &mut stuck, Duration::ZERO, Duration::ZERO).unwrap_err();
     assert!(error.contains("did not come back"), "{error}");
 }
@@ -413,7 +436,7 @@ fn serve_restarts_and_waits_for_the_new_certificate() {
 fn the_served_key_is_private() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new();
-    let mut stopped = FakePlane { running: false, restarts: 0, served: VecDeque::new() };
+    let mut stopped = FakePlane { running: false, restarts: 0, fail_restarts: 0, served: VecDeque::new() };
     serve(&scratch.dirs, "remote.example.org", b"c", b"k", &mut stopped, Duration::ZERO, Duration::ZERO).unwrap();
     assert_eq!(fs::metadata(scratch.dirs.server_key()).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(fs::metadata(&scratch.dirs.server).unwrap().permissions().mode() & 0o777, 0o700);
@@ -429,7 +452,7 @@ fn due_describe_and_fingerprint() {
     fs::write(&lego_certificate, &pem).unwrap();
     fs::write(lego_certificate.with_extension("key"), b"k").unwrap();
     assert!(due(&scratch.dirs, "remote.example.org"), "lego holds one the control plane does not serve");
-    let mut stopped = FakePlane { running: false, restarts: 0, served: VecDeque::new() };
+    let mut stopped = FakePlane { running: false, restarts: 0, fail_restarts: 0, served: VecDeque::new() };
     serve(&scratch.dirs, "remote.example.org", &pem, b"k", &mut stopped, Duration::ZERO, Duration::ZERO).unwrap();
     assert!(!due(&scratch.dirs, "remote.example.org"));
 
@@ -453,7 +476,7 @@ fn renewal_serves_only_a_new_certificate() {
     let mut run = FakeLego { dirs: scratch.dirs.clone(), seen: Vec::new(), certificate: pem.clone(), fail_run: false };
     let answers = || Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, Box::leak(wanted_caa_list().into_boxed_str()))]);
     let der = pem_der(&pem, "CERTIFICATE").unwrap();
-    let mut plane = FakePlane { running: true, restarts: 0, served: [Some(der)].into_iter().collect() };
+    let mut plane = FakePlane { running: true, restarts: 0, fail_restarts: 0, served: [Some(der)].into_iter().collect() };
 
     let mut cloudflare = answers();
     let seams = Seams { fetch: &mut fetch, run: &mut run, cloudflare: &mut cloudflare };
@@ -466,6 +489,52 @@ fn renewal_serves_only_a_new_certificate() {
     let second = renew_control_plane(&scratch.dirs, "remote.example.org", &pin, &token_path, Vec::new(), seams, &mut plane).unwrap();
     assert!(matches!(second, Renewal::NotDue(Some(824 | 825))), "{second:?}");
     assert_eq!(plane.restarts, 1, "no restart when nothing changed");
+}
+
+#[test]
+fn a_failed_reload_stays_due_until_the_live_certificate_matches() {
+    let scratch = Scratch::new();
+    let token_path = scratch.token();
+    let pem = leaf_pem(&scratch, "control-plane");
+    let der = pem_der(&pem, "CERTIFICATE").unwrap();
+    let data = zip_with("lego.exe", b"MZ");
+    let pin = pin_for(&data, true);
+    let mut fetch = FakeFetch { data, asked: Vec::new() };
+    let mut run = FakeLego { dirs: scratch.dirs.clone(), seen: Vec::new(), certificate: pem.clone(), fail_run: false };
+    let answers = || Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, Box::leak(wanted_caa_list().into_boxed_str()))]);
+    let mut renew = |plane: &mut FakePlane| {
+        let mut cloudflare = answers();
+        let seams = Seams { fetch: &mut fetch, run: &mut run, cloudflare: &mut cloudflare };
+        renew_control_plane(&scratch.dirs, "remote.example.org", &pin, &token_path, Vec::new(), seams, plane)
+    };
+
+    // The restart fails after both files are in place; the files do not change before the next run.
+    let mut plane = FakePlane { running: true, restarts: 0, fail_restarts: 1, served: VecDeque::new() };
+    let error = renew(&mut plane).unwrap_err();
+    assert!(error.contains("did not restart"), "{error}");
+    let served = fs::read(scratch.dirs.server_certificate()).unwrap();
+    assert_eq!(served, pem, "the files were published before the restart failed");
+    assert!(due(&scratch.dirs, "remote.example.org"), "the reload is still pending");
+
+    // A reload that restarts but still serves the old leaf past the wait (the same serve a renewal
+    // runs, with no wait here instead of RELOAD_WAIT) leaves it pending too.
+    let key = fs::read(scratch.dirs.server_key()).unwrap();
+    let error = serve(&scratch.dirs, "remote.example.org", &pem, &key, &mut plane, Duration::ZERO, Duration::ZERO).unwrap_err();
+    assert!(error.contains("did not come back"), "{error}");
+    assert_eq!(plane.restarts, 2);
+    assert_eq!(fs::read(scratch.dirs.server_certificate()).unwrap(), served, "same files");
+    assert!(due(&scratch.dirs, "remote.example.org"), "pending until the live leaf matches");
+
+    // Then the service presents the new leaf: renewed, and nothing is pending any more.
+    plane.served.push_back(Some(der));
+    assert_eq!(renew(&mut plane).unwrap(), Renewal::Renewed);
+    assert_eq!(plane.restarts, 3);
+    assert!(!due(&scratch.dirs, "remote.example.org"));
+    assert!(matches!(renew(&mut plane).unwrap(), Renewal::NotDue(Some(824 | 825))));
+    assert_eq!(plane.restarts, 3, "no restart once the live certificate is the new one");
+    let mut left: Vec<_> = fs::read_dir(&scratch.dirs.server).unwrap().map(|e| e.unwrap().file_name()).collect();
+    left.sort();
+    assert_eq!(left, ["tls.crt", "tls.key"], "no marker or staged file left");
 }
 
 #[test]
@@ -497,7 +566,7 @@ fn an_interrupted_install_is_due_again_and_completed_by_the_next() {
     fs::create_dir_all(lego_certificate.parent().unwrap()).unwrap();
     fs::write(&lego_certificate, &pem).unwrap();
     fs::write(&lego_key, b"new key").unwrap();
-    let mut stopped = FakePlane { running: false, restarts: 0, served: VecDeque::new() };
+    let mut stopped = FakePlane { running: false, restarts: 0, fail_restarts: 0, served: VecDeque::new() };
     serve(&scratch.dirs, name, b"old certificate", b"old key", &mut stopped, Duration::ZERO, Duration::ZERO).unwrap();
     // The certificate cannot replace the served one (a non-empty folder stands in for a file the
     // control plane holds open on Windows): the key moved, the certificate did not.
@@ -527,7 +596,7 @@ fn on_windows_lego_and_the_served_pair_need_the_installers_folders() {
     // The Windows rule of ca::private_folder (the provisioned root is never created here) as
     // lego's and serve's folders use it; on Unix both folders are made as on Linux.
     let scratch = Scratch::new();
-    let mut stopped = FakePlane { running: false, restarts: 0, served: VecDeque::new() };
+    let mut stopped = FakePlane { running: false, restarts: 0, fail_restarts: 0, served: VecDeque::new() };
     fs::remove_dir_all(&scratch.dirs.state).unwrap();
     let result = serve(&scratch.dirs, "remote.example.org", b"c", b"k", &mut stopped, Duration::ZERO, Duration::ZERO);
     if cfg!(windows) {
