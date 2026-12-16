@@ -44,7 +44,7 @@ A destructive command from a signed-in session needs both the confirmation and t
 ## Reading the answer
 
 - **202**: a job started. The body holds its `id` and `state`.
-- **200**: the body has the operation's success schema. `Outcome` holds `summary`, `changed`, `result` (the command's own answer) and, for a secret shown only once, `once`. Other schemas hold typed fields, not the command's answer.
+- **200**: the body has the operation's success schema. `Outcome` holds `summary`, `changed`, sometimes `restartRequired`, and `once` for a secret shown a single time. Other schemas hold their own typed fields. Read only what the schema declares.
 - **4xx and 5xx**: `{"error": {"code": "...", "message": "...", "requestId": "..."}}`. Show `message`; decide by status and `code`. A command this platform cannot carry out answers 503 and `message` says why.
 
 Quote `requestId` when you report a problem: the node's audit log records it.
