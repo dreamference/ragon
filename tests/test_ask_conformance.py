@@ -3,6 +3,10 @@
 import copy
 import json
 import runpy
+import shutil
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -411,3 +415,46 @@ def test_an_absent_control_and_a_down_model_are_different_replies():
     seen = good("34", "plain")
     seen["reply"]["kind"] = "down"
     assert not judge(CASES["34"], seen, ACTIONS)["passed"]
+
+
+@pytest.mark.parametrize("names", [["studio"], ["askconf-a", "attic"], []])
+def test_the_driver_refuses_a_node_that_was_not_seeded_for_the_run(names):
+    # The real binary: the test guard refuses anything started from the user's link directory.
+    node = shutil.which("node") and str(Path(shutil.which("node")).resolve())
+    if not node:
+        pytest.skip("node is not installed")
+
+    class Nodes(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"items": [{"name": name} for name in names]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Nodes)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    script = Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance_drive.mjs"
+    try:
+        ran = subprocess.run(
+            [
+                node,
+                str(script),
+                "--modules",
+                "absent",
+                "--url",
+                f"http://127.0.0.1:{server.server_port}",
+            ],
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert ran.returncode == 2 and "refusing to run" in ran.stderr
