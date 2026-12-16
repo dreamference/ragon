@@ -20,3 +20,5 @@ class DeviceEntry:
     challenge: str = ""
     verifier: str = ""
     machine: str = field(default="")
+    # Wrong attempts against this pending request (spec §6.1).
+    wrong: int = 0

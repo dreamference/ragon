@@ -19,6 +19,7 @@ from typing import Final
 from dreamference.accounts.accounts_auth_code import AuthCode
 from dreamference.accounts.accounts_device_entry import DeviceEntry
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
+from dreamference.accounts.accounts_limiter import ATTEMPTS_PER_REQUEST
 
 # The Forgejo client, or the store's lookup of a node's Forgejo client by client id.
 ForgejoClients = AccountsForgejoClient | Callable[[str], AccountsForgejoClient | None]
@@ -62,6 +63,8 @@ class AccountsDevice:
         self.lock = threading.Lock()
         self.entries: dict[str, DeviceEntry] = {}
         self.auth_codes: dict[str, AuthCode] = {}
+        # Told when wrong attempts cancel a pending request.
+        self.on_cancel: Callable[[], None] = lambda: None
 
     # ----- helpers ------------------------------------------------------------------------
 
@@ -101,6 +104,15 @@ class AccountsDevice:
             if entry.user_code == wanted:
                 return entry
         return None
+
+    def wrong_attempt(self, entry: DeviceEntry) -> None:
+        """Counts a wrong attempt on a pending row; the fifth refuses it (call with the lock held)."""
+        if entry.user is not None or entry.denied:
+            return
+        entry.wrong += 1
+        if entry.wrong >= ATTEMPTS_PER_REQUEST:
+            entry.denied = True
+            self.on_cancel()
 
     # ----- start --------------------------------------------------------------------------
 
@@ -202,11 +214,10 @@ class AccountsDevice:
         with self.lock:
             self.purge()
             entry = self.entries.get(device_id)
-            if (
-                entry is None
-                or entry.shape != SHAPE_CODEX
-                or entry.user_code != self.normalize(user_code)
-            ):
+            if entry is None or entry.shape != SHAPE_CODEX:
+                return 404, {}
+            if entry.user_code != self.normalize(user_code):
+                self.wrong_attempt(entry)
                 return 404, {}
             if entry.denied:
                 return 400, {"error": "access_denied"}
@@ -246,6 +257,7 @@ class AccountsDevice:
                 del self.entries[entry.device_id]
                 return "expired_token", None
             if entry.client_id != client_id or entry.shape != SHAPE_STANDARD:
+                self.wrong_attempt(entry)
                 return "invalid_grant", None
             fast = bool(entry.last_poll) and now - entry.last_poll < POLL_INTERVAL_S
             entry.last_poll = now
