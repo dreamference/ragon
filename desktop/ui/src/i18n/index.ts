@@ -164,8 +164,28 @@ export function isolated(text: string, locale: AdminLocale = current): string {
 /** A date and time in the current language; UTC unless a zone is given. */
 export function formatDateTime(value: Date | number, options: Intl.DateTimeFormatOptions = {}, locale: AdminLocale = current): string {
   const date = typeof value === "number" ? new Date(value) : value;
-  const tag = locale === "ar" ? "ar-u-nu-latn" : adminLocaleAttributes(locale).lang;
-  return new Intl.DateTimeFormat(tag, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC", ...options }).format(date);
+  return new Intl.DateTimeFormat(dateTag(locale), { dateStyle: "medium", timeStyle: "short", timeZone: "UTC", ...options }).format(date);
+}
+
+// Chromium (the browser and the desktop app) ships no month names for some languages and prints "M12";
+// those dates use the region's English form instead.
+const DATE_FALLBACK: Partial<Record<AdminLocale, string>> = { ha: "en-NG", pcm: "en-NG", sw: "en-KE" };
+const dateTags = new Map<AdminLocale, string>();
+
+/** The tag dates are formatted with: the language's own unless this engine lacks its month names. */
+export function dateTag(locale: AdminLocale, monthName: (tag: string) => string = shortMonth): string {
+  const probed = monthName === shortMonth;
+  const cached = probed ? dateTags.get(locale) : undefined;
+  if (cached) return cached;
+  const own = locale === "ar" ? "ar-u-nu-latn" : adminLocaleAttributes(locale).lang;
+  const fallback = DATE_FALLBACK[locale];
+  const tag = fallback && /^M\d+$/.test(monthName(own)) ? fallback : own;
+  if (probed) dateTags.set(locale, tag);
+  return tag;
+}
+
+function shortMonth(tag: string): string {
+  return new Intl.DateTimeFormat(tag, { month: "short", timeZone: "UTC" }).formatToParts(0).find(part => part.type === "month")?.value ?? "";
 }
 
 /** A number in the current language. */

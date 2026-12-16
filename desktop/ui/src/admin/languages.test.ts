@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import english from "../../i18n/en.json";
 import { formatMessage } from "../i18n/format";
 import {
-  adminLanguageNames, adminLocales, formatDateTime, isolated, loadAdminLocale, msg, resolveAdminLocale, setAdminLocale, storeAdminLanguage, translate,
+  adminLanguageNames, adminLocales, dateTag, formatDateTime, isolated, loadAdminLocale, msg, resolveAdminLocale, setAdminLocale, storeAdminLanguage, translate,
   type AdminLocale,
 } from "../i18n";
 import { AdminLayout, AdminPage } from "./AdminShell";
@@ -156,5 +156,12 @@ describe("Admin in the reader's language", () => {
     const csv = toCsv([], { key: t.key, devices: t.devices, sessions: t.sessions, tokens: t.tokens, keys: t.keys });
     expect(csv).toContain(row("ar")["admin.usage.usageText.key"]);
     expect(csv).not.toMatch(/[\u2066-\u2069]/u);
+  });
+
+  it("dates fall back to the region's English form only where the engine has no month names", () => {
+    expect(dateTag("ha", () => "M12")).toBe("en-NG");
+    expect(dateTag("ha", () => "Dis")).toBe("ha");
+    expect(dateTag("ja", () => "M12")).toBe("ja");
+    expect(dateTag("ar", () => "M12")).toBe("ar-u-nu-latn");
   });
 });
