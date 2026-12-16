@@ -87,7 +87,7 @@ def _fit_fixture(
     *,
     cpu_brand: str = "Apple M5 Max",
     memsize: str = "137438953472",
-    os_version: str = "26.2",
+    os_version: str = "27.2",
 ) -> Path:
     """Write a self-contained `RAGON_FIT_FIXTURES` folder so `fit.sh` never probes the host."""
     folder = tmp_path / name
@@ -272,7 +272,7 @@ def test_client_tier_dry_run_skips_missing_engine_with_diagnostic(tmp_path: Path
     """On a client-tier host (M1 8 GiB or M2 Ultra), dry-run G1 skips the missing engine cleanly."""
     cases = (
         ("fit_m1_8gb", "Apple M1", "8589934592", "12.3"),
-        ("fit_m2ultra_128gb", "Apple M2 Ultra", "137438953472", "26.2"),
+        ("fit_m2ultra_128gb", "Apple M2 Ultra", "137438953472", "27.2"),
     )
     for label, cpu_brand, memsize, os_version in cases:
         fit_dir = _fit_fixture(
