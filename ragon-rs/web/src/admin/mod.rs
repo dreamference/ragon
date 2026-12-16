@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod key_actions;
 pub mod keys;
 mod lock;
+mod operations;
 pub mod placement;
 pub mod registry;
 pub mod openapi;
@@ -726,6 +727,12 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
             key_record.as_ref(),
         )
         .await;
+    }
+    if let Some((op, params)) = &fixed
+        && operations::handles(&op.id)
+    {
+        let node = params.node.unwrap_or_default();
+        return operations::serve(&server, &caller, key_record.as_ref(), &headers, &head.uri, &op.id, node, params.id, body).await;
     }
     let (rest, body) = if v1_path.is_some() {
         // These resources use the same human-only adapters as the page. Other fixed

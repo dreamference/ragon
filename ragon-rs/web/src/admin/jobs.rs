@@ -215,7 +215,7 @@ impl Jobs {
         }));
     }
 
-    async fn read_one(&self, server: &Server, id: &str, caller: &Caller) -> Result<Value, JobError> {
+    pub(super) async fn read_one(&self, server: &Server, id: &str, caller: &Caller) -> Result<Value, JobError> {
         let result = self.board().job(id).await;
         let fleet = server.admin.parts().fleet;
         let primary = fleet
