@@ -154,19 +154,21 @@ pub trait NodeHost {
     fn models_done(&self) -> anyhow::Result<()> {
         Ok(())
     }
-    /// A tree was put in place: makes the firewall rules of the `lan` ports its sidecars describe
-    /// (the supervisor's `server sidecar firewall`); after a rollback to a tree without sidecars,
-    /// removes the rules the newer tree (still in `failed`) made. Its error is reported, not fatal.
-    fn sidecar_firewall(&self) -> anyhow::Result<()> {
+    /// The new tree is in place and the service stopped: prepares what its sidecars need of the
+    /// machine before any of them starts (the supervisor's elevated `server sidecar prepare`: each
+    /// sidecar's private folder under the state folder, its access list read back, and the firewall
+    /// rules made afresh). Required: an error is handled as an unhealthy start, and the new tree is
+    /// never started unprepared.
+    fn sidecar_prepare(&self) -> anyhow::Result<()> {
         Ok(())
     }
-}
-
-/// Runs the firewall hook, warning on failure: a sidecar without its LAN rule still serves the node
-/// itself, and `ragon server sidecar firewall` makes the rules again.
-fn firewall_or_warn(host: &dyn NodeHost) {
-    if let Err(e) = host.sidecar_firewall() {
-        eprintln!("⚠️  the sidecars' firewall rules were not made again ({e}); run `ragon server sidecar firewall` from an elevated shell");
+    /// The old tree is back, `failed` still holds the new one: makes the restored tree's sidecar
+    /// rules again, or, for a tree from before the sidecars, removes the rules the failed one made
+    /// (with the failed tree's ragon). Required: on an error `failed` is kept (its ragon is the one
+    /// that can retry), the error names the command that does, and a restored tree with sidecars is
+    /// not started.
+    fn sidecar_restore(&self) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 
@@ -257,12 +259,14 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         let _ = host.rename(&previous, &current);
         return Err(restart(format!("could not put the new version in place: {e}")));
     }
-    firewall_or_warn(host);
+    // The new tree's sidecars are prepared before anything of it runs; unprepared, it is not started.
+    let prepare = host.sidecar_prepare().context("the new version's sidecars could not be prepared, so it was not started");
+    let prepared = prepare.is_ok();
     // The record's new tag is part of the step that can be undone: a record that cannot be written
     // rolls the tree and the models back, so the record never names a version that is not in place
     // and the model journal is never left pending.
     let record = |()| write_tag(install, new_tag).context("the install record could not take the new version");
-    match host.models_in().and_then(|()| host.start_healthy()).and_then(record) {
+    match prepare.and_then(|()| host.models_in()).and_then(|()| host.start_healthy()).and_then(record) {
         Ok(()) => {
             if let Err(e) = host.models_done() {
                 eprintln!("⚠️  the replaced sidecar models could not be removed: {e}");
@@ -275,9 +279,14 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
             let _ = std::fs::remove_dir_all(&failed);
             // Whatever happens below, the service is started again from a `current` folder and
             // the error says which version that is.
-            let started = |running: &str| match host.start_healthy() {
-                Ok(()) => format!("{running} is running"),
-                Err(e) => format!("{running} is in place but did not start ({e}): run `ragon server status`"),
+            let started = |running: &str| {
+                if running == new_tag && !prepared {
+                    return format!("{running} is in place but was not started, its sidecars being unprepared");
+                }
+                match host.start_healthy() {
+                    Ok(()) => format!("{running} is running"),
+                    Err(e) => format!("{running} is in place but did not start ({e}): run `ragon server status`"),
+                }
             };
             if let Err(e) = host.rename(&current, &failed) {
                 bail!(
@@ -305,10 +314,26 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
                 Err(e) => error.context(format!("and the replaced sidecar models could not all be put back: {e}")),
             };
             // Before `failed` goes: a restored tree from before the sidecars has no command that
-            // removes the rules the failed one made, so the failed one's ragon does it.
-            firewall_or_warn(host);
-            let _ = std::fs::remove_dir_all(&failed);
-            let restarted = host.start_healthy().is_ok();
+            // removes the rules the failed one made, so the failed one's ragon does it. When that
+            // fails, `failed` stays for the retry the error names.
+            let (error, start) = match host.sidecar_restore() {
+                Ok(()) => {
+                    let _ = std::fs::remove_dir_all(&failed);
+                    (error, true)
+                }
+                Err(e) => {
+                    // A restored tree from before the sidecars runs none; one with sidecars is not
+                    // started unprotected.
+                    let bare = described_sidecars(&current.join("bin")).map_or(false, |(ids, _)| ids.is_empty());
+                    let then = if bare { "" } else { "; the old version was not started: retry that, then `ragon server start`" };
+                    let note = format!(
+                        "and the old version's sidecar rules were not made again ({e:#}); {} is kept for the retry{then}",
+                        failed.display()
+                    );
+                    (error.context(note), bare)
+                }
+            };
+            let restarted = start && host.start_healthy().is_ok();
             Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
         }
     }
@@ -383,19 +408,30 @@ impl NodeHost for CommandHost<'_> {
         ragon_node_package::models::commit(&self.install.models()).map_err(anyhow::Error::msg)
     }
 
-    fn sidecar_firewall(&self) -> anyhow::Result<()> {
+    fn sidecar_prepare(&self) -> anyhow::Result<()> {
+        if described_sidecars(&self.install.current().join("bin"))?.0.is_empty() {
+            return Ok(());
+        }
         let state = self.install.state_dir.display().to_string();
-        let ran = |output: std::process::Output| {
-            if output.status.success() { Ok(()) } else { bail!("{}", String::from_utf8_lossy(&output.stderr).trim()) }
-        };
+        let args = ["sidecar", "prepare", "--name", self.install.service.as_str(), "--state-dir", state.as_str()];
+        succeeded(self.server(&args)?).with_context(|| {
+            format!("{} server {} (from an elevated shell) prepares them", self.install.ragon().display(), args.join(" "))
+        })
+    }
+
+    fn sidecar_restore(&self) -> anyhow::Result<()> {
+        let state = self.install.state_dir.display().to_string();
         if !described_sidecars(&self.install.current().join("bin"))?.0.is_empty() {
-            return ran(self.server(&["sidecar", "firewall", "--name", &self.install.service, "--state-dir", &state])?);
+            let args = ["sidecar", "firewall", "--name", self.install.service.as_str(), "--state-dir", state.as_str()];
+            return succeeded(self.server(&args)?).with_context(|| {
+                format!("{} server {} (from an elevated shell) makes them", self.install.ragon().display(), args.join(" "))
+            });
         }
         // A tree from before the sidecars: its ragon has no `server sidecar firewall`. Put back
-        // after a tree that had sidecars (in `failed` until this has run), that tree's ragon removes
-        // the rules it made, through the supervisor's own command: given a descriptor folder that
-        // holds its policy alone, it makes no rule and removes every one under the service's
-        // sidecar prefix.
+        // after a tree that had sidecars (in `failed` until this has succeeded), that tree's ragon
+        // removes the rules it made, through the supervisor's own command: given a descriptor folder
+        // that holds its policy alone, it makes no rule and removes every one under the service's
+        // sidecar prefix. On a failure the folder stays with `failed`, for the retry.
         let newer = self.install.root.join("failed").join("bin");
         let policy = newer.join("sidecars").join(ragon_node_package::manifest::POLICY);
         if !policy.is_file() {
@@ -405,14 +441,19 @@ impl NodeHost for CommandHost<'_> {
         let _ = std::fs::remove_dir_all(&none);
         std::fs::create_dir_all(&none).with_context(|| format!("could not make {}", none.display()))?;
         std::fs::copy(&policy, none.join(ragon_node_package::manifest::POLICY)).with_context(|| format!("could not copy {}", policy.display()))?;
-        let dir = none.display().to_string();
-        let output = std::process::Command::new(newer.join("ragon.exe"))
-            .args(["server", "sidecar", "firewall", "--name", &self.install.service, "--state-dir", &state, "--sidecars-dir", &dir])
-            .output()
-            .with_context(|| format!("could not run {}", newer.join("ragon.exe").display()));
+        let (exe, dir) = (newer.join("ragon.exe"), none.display().to_string());
+        let args = ["server", "sidecar", "firewall", "--name", self.install.service.as_str(), "--state-dir", state.as_str(), "--sidecars-dir", dir.as_str()];
+        let retry = || format!("{} {} (from an elevated shell) removes them", exe.display(), args.join(" "));
+        let output = std::process::Command::new(&exe).args(args).output().with_context(|| format!("could not run {}", exe.display()));
+        output.and_then(succeeded).with_context(retry)?;
         let _ = std::fs::remove_dir_all(&none);
-        ran(output?)
+        Ok(())
     }
+}
+
+/// A command's exit: its stderr as the error when it failed.
+fn succeeded(output: std::process::Output) -> anyhow::Result<()> {
+    if output.status.success() { Ok(()) } else { bail!("{}", String::from_utf8_lossy(&output.stderr).trim()) }
 }
 
 /// The sidecars a tree describes (`bin\sidecars\<id>.json`, the node policy aside): their ids and
@@ -678,8 +719,10 @@ mod tests {
         real_models: bool,
         failing_models_in: bool,
         model_calls: RefCell<Vec<&'static str>>,
-        /// Whether `failed` was there at each firewall call.
-        failed_at_firewall: RefCell<Vec<bool>>,
+        /// Whether `failed` was there at each restore call.
+        failed_at_restore: RefCell<Vec<bool>>,
+        failing_prepare: bool,
+        failing_restore: bool,
     }
 
     impl NodeHost for FakeHost<'_> {
@@ -723,10 +766,14 @@ mod tests {
             }
             Ok(())
         }
-        fn sidecar_firewall(&self) -> anyhow::Result<()> {
-            self.model_calls.borrow_mut().push("firewall");
-            self.failed_at_firewall.borrow_mut().push(self.install.root.join("failed").exists());
-            Ok(())
+        fn sidecar_prepare(&self) -> anyhow::Result<()> {
+            self.model_calls.borrow_mut().push("prepare");
+            if self.failing_prepare { bail!("C:\\ProgramData\\Ragon\\voice: the access list is not private") } else { Ok(()) }
+        }
+        fn sidecar_restore(&self) -> anyhow::Result<()> {
+            self.model_calls.borrow_mut().push("restore");
+            self.failed_at_restore.borrow_mut().push(self.install.root.join("failed").exists());
+            if self.failing_restore { bail!("the firewall service is not running") } else { Ok(()) }
         }
         fn models_done(&self) -> anyhow::Result<()> {
             self.model_calls.borrow_mut().push("done");
@@ -769,7 +816,9 @@ mod tests {
             real_models: false,
             failing_models_in: false,
             model_calls: RefCell::new(Vec::new()),
-            failed_at_firewall: RefCell::new(Vec::new()),
+            failed_at_restore: RefCell::new(Vec::new()),
+            failing_prepare: false,
+            failing_restore: false,
         }
     }
 
@@ -845,8 +894,9 @@ mod tests {
         let mut host = host(&install, 0, failing);
         host.real_models = true;
         let outcome = swap(&install, &host, "v0.9.11").unwrap();
-        // The rules are made for the tree in place: the new one, and the old one again on a rollback.
-        let expected: &[&str] = if failing.is_empty() { &["firewall", "in", "done"] } else { &["firewall", "in", "back", "firewall"] };
+        // The new tree is prepared before its models and its start; the old one's rules come back on
+        // a rollback.
+        let expected: &[&str] = if failing.is_empty() { &["prepare", "in", "done"] } else { &["prepare", "in", "back", "restore"] };
         assert_eq!(*host.model_calls.borrow(), expected);
         (install, outcome)
     }
@@ -877,7 +927,7 @@ mod tests {
         let outcome = swap(&install, &host, "v0.9.11").unwrap();
         assert_eq!(outcome, Outcome::RolledBack { reason: "a model is in use".into(), restarted: true });
         assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "stop", "start old"]);
-        assert_eq!(*host.model_calls.borrow(), vec!["firewall", "in", "back", "firewall"]);
+        assert_eq!(*host.model_calls.borrow(), vec!["prepare", "in", "back", "restore"]);
         assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
     }
 
@@ -901,7 +951,7 @@ mod tests {
         assert!(reason.contains("the install record could not take the new version"), "{reason}");
         assert!(restarted);
         assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "start new", "stop", "start old"]);
-        assert_eq!(*host.model_calls.borrow(), vec!["firewall", "in", "back", "firewall"]);
+        assert_eq!(*host.model_calls.borrow(), vec!["prepare", "in", "back", "restore"]);
         assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
         assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v1");
         assert!(!ragon_node_package::models::pending(&install.models()), "no model journal is left pending");
@@ -923,15 +973,86 @@ mod tests {
     }
 
     #[test]
-    fn a_rollback_runs_the_firewall_hook_while_the_failed_tree_is_still_there() {
+    fn a_rollback_runs_the_restore_hook_while_the_failed_tree_is_still_there() {
         // Review rv3: the hook for the restored tree runs before `failed` is removed, so a tree from
         // before the sidecars can have the failed tree's ragon remove the rules it made.
         let install = node("firewall-order");
         let host = host(&install, 0, &[1]);
         let outcome = swap(&install, &host, "v0.9.11").unwrap();
         assert!(matches!(outcome, Outcome::RolledBack { .. }), "{outcome:?}");
-        assert_eq!(*host.failed_at_firewall.borrow(), vec![false, true]);
+        assert_eq!(*host.failed_at_restore.borrow(), vec![true]);
         assert!(!install.root.join("failed").exists(), "and it goes afterwards");
+    }
+
+    #[test]
+    fn a_first_adoption_whose_sidecars_cannot_be_prepared_never_starts_them_and_goes_back() {
+        // Review rv4 (I2): over a tree from before the sidecars, the new tree's private folders and
+        // rules are prepared before any of it runs; when the supervisor cannot (here: an access
+        // list that does not read back private), the new tree is never started, its models never
+        // go in, and the old tree runs again.
+        let install = node("prepare-fails");
+        std::fs::create_dir_all(install.models().join("whisper")).unwrap();
+        std::fs::write(install.models().join("whisper/ggml-small.bin"), b"model v1").unwrap();
+        let zip = sidecar_archive(&install.root, b"model v2");
+        let asset = sidecar_asset("v0.9.11");
+        let sums = format!("{}  {asset}\n", ragon_node_package::sha256_file(&zip).unwrap());
+        stage_sidecars(&install, &zip, &asset, sums.as_bytes()).unwrap();
+        assert!(!install.current().join("bin/sidecars").exists(), "the running tree is from before the sidecars");
+        let mut host = host(&install, 0, &[]);
+        host.real_models = true;
+        host.failing_prepare = true;
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
+        assert!(reason.contains("could not be prepared, so it was not started") && reason.contains("not private"), "{reason}");
+        assert!(restarted);
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "stop", "start old"], "the new tree never started");
+        assert_eq!(*host.model_calls.borrow(), vec!["prepare", "back", "restore"], "its models never went in");
+        assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v1");
+        assert!(!ragon_node_package::models::pending(&install.models()));
+        assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
+        assert!(std::fs::read_to_string(install.root.join(RECORD)).unwrap().starts_with("tag=v0.9.9\r\n"));
+    }
+
+    #[test]
+    fn an_unprepared_new_tree_is_not_started_even_when_the_old_one_cannot_come_back() {
+        // Renames: 1 current->previous, 2 staging->current, 3 current->failed (fails).
+        let install = node("prepare-fails-stuck");
+        let mut host = host(&install, 0, &[]);
+        host.failing_prepare = true;
+        host.failing_renames = vec![3];
+        let error = swap(&install, &host, "v0.9.11").unwrap_err().to_string();
+        assert!(error.contains("was not started, its sidecars being unprepared"), "{error}");
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "stop"]);
+    }
+
+    #[test]
+    fn a_restore_that_fails_keeps_the_failed_tree_for_the_retry() {
+        // Review rv4 (I1): after a rollback to a tree from before the sidecars, removing the rules
+        // the failed tree made fails. The failed tree (whose ragon is the one that can retry) is
+        // kept, the reason says so, and the restored tree, which runs no sidecar, starts.
+        let install = node("restore-fails-legacy");
+        let mut host = host(&install, 0, &[1]);
+        host.failing_restore = true;
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
+        assert!(reason.contains("sidecar rules were not made again") && reason.contains("kept for the retry"), "{reason}");
+        assert!(reason.contains("the firewall service is not running"), "{reason}");
+        assert!(restarted);
+        assert_eq!(std::fs::read_to_string(install.root.join("failed/bin/ragon.exe")).unwrap(), "new");
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "start new", "stop", "start old"]);
+
+        // A restored tree with sidecars is not started without its rules.
+        let install = node("restore-fails-sidecars");
+        std::fs::create_dir_all(install.current().join("bin/sidecars")).unwrap();
+        std::fs::write(install.current().join("bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        let mut host = host(&install, 0, &[1]);
+        host.failing_restore = true;
+        let outcome = swap(&install, &host, "v0.9.11").unwrap();
+        let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
+        assert!(!restarted);
+        assert!(reason.contains("the old version was not started"), "{reason}");
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "start new", "stop"]);
+        assert!(install.root.join("failed").exists());
     }
 
     /// A `ragon.exe` that logs its arguments and the files of its `--sidecars-dir`.
@@ -961,7 +1082,7 @@ mod tests {
         logging_ragon(&failed.join("ragon.exe"), &log);
         logging_ragon(&install.ragon(), &install.root.join("restored.log"));
         let host = CommandHost { install: &install, wait_s: 1 };
-        host.sidecar_firewall().unwrap();
+        host.sidecar_restore().unwrap();
         let none = install.root.join("sidecars-none");
         assert_eq!(
             std::fs::read_to_string(&log).unwrap(),
@@ -977,19 +1098,81 @@ mod tests {
         // A failed tree without sidecars made no rules: nothing runs.
         std::fs::remove_file(&log).unwrap();
         std::fs::remove_dir_all(failed.join("sidecars")).unwrap();
-        host.sidecar_firewall().unwrap();
+        host.sidecar_restore().unwrap();
         assert!(!log.exists());
 
         // A restored tree with sidecars makes its own rules with its own ragon.
         let described = install.current().join("bin/sidecars");
         std::fs::create_dir_all(&described).unwrap();
         std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
-        host.sidecar_firewall().unwrap();
+        host.sidecar_restore().unwrap();
         assert_eq!(
             std::fs::read_to_string(install.root.join("restored.log")).unwrap(),
             format!("server sidecar firewall --name ragon-node --state-dir {}\n", install.state_dir.display())
         );
         assert!(!log.exists());
+    }
+
+    /// A `ragon.exe` that logs its arguments and fails with `message` on stderr.
+    #[cfg(unix)]
+    fn failing_ragon(path: &Path, log: &Path, message: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\necho '{message}' >&2\nexit 1\n", log.display());
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_new_trees_ragon_prepares_its_sidecars_through_the_supervisor_and_a_refusal_is_an_error() {
+        // Review rv4 (I2), the real host: the tree just put in place describes sidecars, so its own
+        // ragon runs the supervisor's elevated `server sidecar prepare` (private folders read back,
+        // rules made afresh); its refusal is the hook's error, with the command that retries.
+        let install = running_node("prepare-real");
+        let log = install.root.join("calls.log");
+        let host = CommandHost { install: &install, wait_s: 1 };
+        // A tree from before the sidecars: nothing to prepare, nothing runs.
+        logging_ragon(&install.ragon(), &log);
+        host.sidecar_prepare().unwrap();
+        assert!(!log.exists());
+        let described = install.current().join("bin/sidecars");
+        std::fs::create_dir_all(&described).unwrap();
+        std::fs::write(described.join("policy.json"), "{}").unwrap();
+        std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        host.sidecar_prepare().unwrap();
+        let state = install.state_dir.display();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("server sidecar prepare --name ragon-node --state-dir {state}\n"));
+        std::fs::remove_file(&log).unwrap();
+        failing_ragon(&install.ragon(), &log, "voice: the access list of the private folder is not private");
+        let error = format!("{:#}", host.sidecar_prepare().unwrap_err());
+        assert!(error.contains("not private"), "{error}");
+        assert!(error.contains(&format!("server sidecar prepare --name ragon-node --state-dir {state} (from an elevated shell)")), "{error}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("server sidecar prepare --name ragon-node --state-dir {state}\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_rule_removal_after_a_legacy_restore_keeps_what_the_retry_needs() {
+        // Review rv4 (I1), the real host: the failed tree's ragon cannot remove its rules. The error
+        // names the exact command, and the policy-only folder it needs stays.
+        let install = running_node("restore-real-fails");
+        let log = install.root.join("calls.log");
+        let failed = install.root.join("failed/bin");
+        std::fs::create_dir_all(failed.join("sidecars")).unwrap();
+        std::fs::write(failed.join("sidecars/policy.json"), "{}").unwrap();
+        failing_ragon(&failed.join("ragon.exe"), &log, "the firewall service is not running");
+        let host = CommandHost { install: &install, wait_s: 1 };
+        let error = format!("{:#}", host.sidecar_restore().unwrap_err());
+        let none = install.root.join("sidecars-none");
+        let command = format!(
+            "{} server sidecar firewall --name ragon-node --state-dir {} --sidecars-dir {}",
+            failed.join("ragon.exe").display(),
+            install.state_dir.display(),
+            none.display()
+        );
+        assert!(error.contains(&command) && error.contains("not running"), "{error}");
+        assert!(none.join("policy.json").is_file(), "the retry's folder stays");
     }
 
     #[test]
