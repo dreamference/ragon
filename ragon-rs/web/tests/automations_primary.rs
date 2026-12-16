@@ -263,7 +263,7 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
         Arc::new(|| {}),
         Arc::new(|| false),
     ));
-    assert!(install_automations(&primary, &primary_home, primary_api));
+    assert!(install_automations(&primary, &primary_home, primary_api.clone()));
 
     let (_client_dev_id, client_token) =
         auth::add_device(&primary.config.state_dir, "laptop-client").unwrap();
@@ -690,7 +690,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         Arc::new(|| {}),
         Arc::new(|| false),
     ));
-    assert!(install_automations(&primary, &primary_home, primary_api));
+    assert!(install_automations(&primary, &primary_home, primary_api.clone()));
 
     let (_, ctl_tok) = auth::add_device(&primary.config.state_dir, "ctl-laptop").unwrap();
     let ctl_cookie = format!("ragon_device={ctl_tok}");
@@ -942,12 +942,18 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         call_router(&primary, phone_create("sk-ragon-bk1", true, phone_body("phone-yes"))).await;
     assert_eq!(created, StatusCode::CREATED, "{made}");
     assert_eq!(made["automation"]["sidecar"]["placement"], "node", "{made}");
-    // The owner's other answer, `computer`, is stored as given.
+    // The owner's other answer, `computer`: the create goes to the computer paired to the phone's
+    // account (`node-member`), is stored there and not on the always-on primary.
     let mut on_computer = phone_body("phone-computer");
     on_computer["sidecar"] = json!({ "placement": "computer" });
-    let (created, _, made) = call_router(&primary, phone_create("sk-ragon-bk1", true, on_computer)).await;
+    let (created, _, made) = call_router(&primary, phone_create("sk-ragon-bk1", true, on_computer.clone())).await;
     assert_eq!(created, StatusCode::CREATED, "{made}");
     assert_eq!(made["automation"]["sidecar"]["placement"], "computer", "{made}");
+    assert_eq!(made["automation"]["sidecar"]["node"], "node-member", "{made}");
+    assert_eq!(made["automation"]["owner"], "node-member", "{made}");
+    let (_, _, on_owner) = call_router(&owner.server, owner_req("GET", "/api/automations", None)).await;
+    assert!(on_owner.to_string().contains("phone-computer"), "the paired computer stores it: {on_owner}");
+    assert!(primary_api.handle("GET", "/api/automations/phone-computer", &Default::default(), b"", 0).map_or(true, |r| r.status == 404), "the primary does not hold it");
     // A confirmed create that does not answer the placement question is refused, not defaulted.
     assert_eq!(
         call_router(&primary, phone_create("sk-ragon-bk1", true, unplaced("phone-unplaced"))).await.0,
@@ -1002,7 +1008,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
     assert_eq!(
         call_router(
             &primary,
-            authed_req("DELETE", "/api/automations/phone-computer", &ctl_cookie, None)
+            authed_req("DELETE", "/api/automations/owners/node-member/entries/phone-computer", &ctl_cookie, None)
         )
         .await
         .0,
@@ -1043,6 +1049,14 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         .0,
         StatusCode::FORBIDDEN
     );
+
+    // With no computer of account `7` paired (the only pairing is account `8`'s), a phone's
+    // `computer` create is refused with the reason and nothing is stored anywhere.
+    let (refused, _, why) = call_router(&primary, phone_create("sk-ragon-bk1", true, on_computer)).await;
+    assert_eq!(refused, StatusCode::CONFLICT, "{why}");
+    assert!(why.to_string().contains("pair"), "{why}");
+    let (_, _, none) = call_router(&owner.server, owner_req("GET", "/api/automations", None)).await;
+    assert!(!none.to_string().contains("phone-computer"), "{none}");
 
     // Wrong TLS CA pin fails closed with 502.
     let (other_ca_pem, _) = make_tls_bundle(&scratch.0.join("other-ca"), "localhost");

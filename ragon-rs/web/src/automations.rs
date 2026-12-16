@@ -134,7 +134,11 @@ impl Caller {
             CallerKind::WatchDevice { .. } => {
                 Err(api_error(403, "watch devices cannot modify automations"))
             }
-            // Another machine's automations stay pause, resume and run from a phone.
+            // Another machine's automations stay pause, resume and run from a phone; the one write it
+            // may forward is its own confirmed `computer` create (routed by `route_phone_computer_create`).
+            CallerKind::BridgeBinding { confirmed: true, .. } if method == "POST" && path == "/api/automations" => {
+                validate_bridge_forwarded_create_body(body)
+            }
             CallerKind::BridgeBinding { .. } => check_bridge_binding_operation(method, path, body, false),
         }
     }
@@ -445,6 +449,14 @@ impl SchedulerRoutes {
                     state_dir: &self.state_dir,
                     cache: &self.cache,
                 };
+                let routed = match peers.route_phone_computer_create(method, clean_path, body) {
+                    Ok(routed) => routed,
+                    Err(refused) => return Some((refused.status, refused.body)),
+                };
+                let (path, body) = match &routed {
+                    Some((path, body)) => (path.as_str(), body.as_slice()),
+                    None => (path, body),
+                };
                 self.api
                     .handle_primary(&peers, method, path, query, body, now)?
             }
@@ -742,6 +754,34 @@ impl PairedOwners for ProductionPairedOwners<'_> {
 }
 
 impl ProductionPairedOwners<'_> {
+    /// AU-1: a phone create answered `computer` is the owner's own computer's, never the primary's.
+    /// It is forwarded to the one computer paired to the phone's account, by the owner-scoped create
+    /// route, with that computer as `sidecar.node`; when none is paired, or several are, it is refused
+    /// with the reason and nothing is stored. Any other request passes through (`Ok(None)`).
+    fn route_phone_computer_create(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<Option<(String, Vec<u8>)>, ApiResponse> {
+        let confirmed_phone = matches!(self.caller.kind, CallerKind::BridgeBinding { confirmed: true, .. });
+        if !(confirmed_phone && method == "POST" && path == "/api/automations") {
+            return Ok(None);
+        }
+        let Ok(Value::Object(mut map)) = serde_json::from_slice::<Value>(body) else {
+            return Ok(None);
+        };
+        if map.get("sidecar") != Some(&json!({ "placement": "computer" })) {
+            return Ok(None);
+        }
+        let owners: Vec<String> = self.load_authorized_pairings()?.into_iter().map(|pairing| pairing.owner).collect();
+        let owner = choose_paired_computer(&owners)?;
+        map.insert("sidecar".into(), json!({ "placement": "computer", "node": owner }));
+        let collection = owner_collection(&owner).map_err(|err| api_error(500, err))?;
+        let body = serde_json::to_vec(&Value::Object(map)).map_err(|err| api_error(500, err.to_string()))?;
+        Ok(Some((collection, body)))
+    }
+
     fn evict_cache(&self, owner: &str) {
         self.cache
             .lock()
@@ -940,6 +980,21 @@ impl ProductionPairedOwners<'_> {
         }
 
         Ok(authorized)
+    }
+}
+
+/// The one computer paired to the phone's account, or the refusal that says why there is none.
+fn choose_paired_computer(owners: &[String]) -> Result<String, ApiResponse> {
+    match owners {
+        [one] => Ok(one.clone()),
+        [] => Err(api_error(
+            409,
+            "no computer of yours is paired with this node, so a computer run cannot be placed; pair it, or choose node",
+        )),
+        _ => Err(api_error(
+            409,
+            "more than one of your computers is paired; create a computer run in Work, or choose node",
+        )),
     }
 }
 
@@ -1248,6 +1303,21 @@ fn validate_bridge_create_body(body: &[u8]) -> Result<(), ApiResponse> {
         Some(sidecar) if *sidecar == json!({ "placement": "node" }) || *sidecar == json!({ "placement": "computer" }) => Ok(()),
         Some(_) => Err(api_error(403, "a phone may only answer the placement: node or computer")),
     }
+}
+
+/// A phone's `computer` create as the primary forwards it: the create keys, and a sidecar naming
+/// the computer the primary chose and nothing else.
+fn validate_bridge_forwarded_create_body(body: &[u8]) -> Result<(), ApiResponse> {
+    let mut map = bridge_object(body)?;
+    match map.remove("sidecar") {
+        Some(Value::Object(sidecar))
+            if sidecar.len() == 2
+                && sidecar.get("placement") == Some(&json!("computer"))
+                && sidecar.get("node").and_then(Value::as_str).is_some_and(|node| !node.is_empty()) => {}
+        _ => return Err(api_error(403, "a phone may only forward its computer create")),
+    }
+    map.insert("sidecar".into(), json!({ "placement": "computer" }));
+    validate_bridge_create_body(&Value::Object(map).to_string().into_bytes())
 }
 
 fn validate_bridge_patch_body(body: &[u8], confirmed: bool) -> Result<(), ApiResponse> {
@@ -1851,6 +1921,26 @@ mod phone_write_tests {
         for sidecar in [json!({ "placement": "cloud" }), json!({ "placement": "node", "node": "m" }), json!({ "node": "m" }), json!("node")] {
             assert_eq!(allowed(&owner, "POST", "/api/automations", body(Some(sidecar.clone()))), Err(403), "{sidecar}");
         }
+    }
+
+    #[test]
+    fn a_computer_run_goes_to_the_one_paired_computer_or_is_refused_with_the_reason() {
+        let one = vec!["laptop".to_string()];
+        assert_eq!(choose_paired_computer(&one).unwrap(), "laptop");
+        assert_eq!(choose_paired_computer(&[]).unwrap_err().status, 409);
+        assert_eq!(choose_paired_computer(&["a".to_string(), "b".to_string()]).unwrap_err().status, 409);
+        // The forwarded create may carry only the chosen computer in its sidecar.
+        let owner = yes("7", "7");
+        let forward = |sidecar: Value| {
+            let body = json!({ "kind": "cron", "name": "n", "prompt": "p", "status": "ACTIVE", "rrule": "FREQ=DAILY", "cwds": [], "sidecar": sidecar });
+            owner.check_dispatch_permission("POST", "/api/automations", body.to_string().as_bytes()).map_err(|r| r.status)
+        };
+        assert_eq!(forward(json!({ "placement": "computer", "node": "laptop" })), Ok(()));
+        assert_eq!(forward(json!({ "placement": "node", "node": "laptop" })), Err(403));
+        assert_eq!(forward(json!({ "placement": "computer", "node": "laptop", "notify": "x" })), Err(403));
+        assert_eq!(forward(json!({ "placement": "computer" })), Err(403));
+        let unconfirmed = Caller::bridge_binding("7".into());
+        assert!(unconfirmed.check_dispatch_permission("POST", "/api/automations", b"{}").is_err());
     }
 
     #[test]
