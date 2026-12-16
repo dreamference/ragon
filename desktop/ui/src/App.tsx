@@ -128,7 +128,7 @@ import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
-import { AdminConnection, AdminShell, ModeSwitch } from "./admin/AdminShell";
+import { AdminConnecting, AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
@@ -3035,7 +3035,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
-      return <main className="admin-shell"><aside>{modes}</aside><AdminConnection failed={adminTransport === null} /></main>;
+      return <AdminConnecting failed={adminTransport === null} modes={modes} />;
     }
     return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} />;
   }

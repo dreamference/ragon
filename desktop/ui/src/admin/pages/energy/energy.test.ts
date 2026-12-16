@@ -79,7 +79,7 @@ describe("A56 energy", () => {
     const tables = render(h(EnergyTables, { view: parseEnergy(fields).telemetry! }));
     expect(tables).toContain("Current watts");
     expect(tables).toContain("Unavailable");
-    expect(tables).toContain("1970-01-01");
+    expect(tables).toContain("Jan 1, 1970");
     const page = render(h(EnergyPage, { transport: stub(success), node: "n1" }));
     expect(page).toContain("Background quiet hours");
     expect(page).toContain("not the phone quiet hours");

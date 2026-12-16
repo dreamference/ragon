@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ActionForm } from "../../ActionForm";
+import { formatAdminNumber } from "../../../i18n";
 import { en } from "../../english";
 import type { AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
 
@@ -8,7 +9,7 @@ const tailLines = 30;
 
 function count(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? value.toLocaleString("en", { maximumFractionDigits: 1 }) : en.serverUnavailable;
+    ? formatAdminNumber(value, { maximumFractionDigits: 1 }) : en.serverUnavailable;
 }
 
 function gib(value: unknown): string {
