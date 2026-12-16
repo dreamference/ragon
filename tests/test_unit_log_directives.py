@@ -33,15 +33,43 @@ RUST_UNIT_FILES = {
     "ragon-rs/chat/src/cli.rs": "chat",
 }
 
-# Files that READ a service unit someone else wrote and write none, each with what it reads and
-# why. Their own code (the `#[cfg(test)] mod tests` fixtures aside) may name `ExecStart=` only to
-# parse it: see test_a_unit_reader_only_parses_execstart.
+# The one file that READS a service unit someone else wrote and writes none, with why, and the
+# exact code lines (comments aside) that may name `ExecStart=` outside its `#[cfg(test)]` modules.
+# Any other production line naming `ExecStart=` there, before or after the test module, fails
+# test_no_other_rust_or_python_file_writes_a_service_unit like any unlisted writer.
 RUST_UNIT_READERS = {
     "ragon-rs/src/remote_join.rs": (
         "reads netbird.service, which NetBird's own installer writes, to tell which program the "
-        "registered NetBird service runs (ragon repairs and starts only its own client); writes no unit"
+        "registered NetBird service runs (ragon repairs and starts only its own client); writes no unit",
+        (
+            'unit.lines().find_map(|line| line.trim().strip_prefix("ExecStart=").and_then(program_of))',
+        ),
     ),
 }
+# A top-level `#[cfg(test)] mod name {` up to its closing `}` in column 0 (rustfmt's layout). A
+# raw string inside the module with a lone `}` line would end it early: the fixtures after it then
+# count as production code and the guard fails loudly, never quietly.
+_RUST_TEST_MODULE = re.compile(r"^#\[cfg\(test\)\]\nmod \w+ \{\n.*?^\}$", re.M | re.S)
+
+
+def _production_code_lines(source: str) -> list[str]:
+    """Return the non-comment lines naming `ExecStart=` outside the `#[cfg(test)]` modules."""
+    code = _RUST_TEST_MODULE.sub("", source)
+    lines = [line.strip() for line in code.splitlines() if "ExecStart=" in line]
+    return [line for line in lines if not line.startswith("//")]
+
+
+def _unlisted_writers(sources: dict[Path, str], writers: set[Path]) -> set[Path]:
+    """Return the files naming `ExecStart=` that are neither a listed writer nor the exact reader."""
+    unlisted = set()
+    for path, text in sources.items():
+        if "ExecStart=" not in text or path in writers:
+            continue
+        reader = RUST_UNIT_READERS.get(path.as_posix())
+        if reader is not None and _production_code_lines(text) == list(reader[1]):
+            continue
+        unlisted.add(path)
+    return unlisted
 
 
 def _python_units() -> dict[str, str]:
@@ -136,13 +164,12 @@ def test_every_rust_unit_template_carries_the_log_directives(path, component):
 
 def test_no_other_rust_or_python_file_writes_a_service_unit():
     known = {Path(p) for p in RUST_UNIT_FILES}
-    found = set()
+    sources = {}
     for base in ("ragon-rs", "dreamference"):
         for f in (ROOT / base).rglob("*"):
             if f.suffix not in (".rs", ".py") or "target" in f.parts or "tests" in f.parts:
                 continue
-            if "ExecStart=" in f.read_text(errors="ignore"):
-                found.add(f.relative_to(ROOT))
+            sources[f.relative_to(ROOT)] = f.read_text(errors="ignore")
     python_known = {
         Path(f"dreamference/{p}.py")
         for p in (
@@ -162,23 +189,43 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "vllm_server/network_retry_forever",
         )
     }
-    readers = {Path(p) for p in RUST_UNIT_READERS}
-    assert found <= known | python_known | readers, found - known - python_known - readers
+    unlisted = _unlisted_writers(sources, known | python_known)
+    assert not unlisted, unlisted
 
 
-@pytest.mark.parametrize("path,reason", sorted(RUST_UNIT_READERS.items()))
-def test_a_unit_reader_only_parses_execstart(path, reason):
-    """A reader is allowed only while it stays one.
-
-    Outside its test fixtures every line naming `ExecStart=` parses it (`strip_prefix`) or is a
-    comment, so no unit text is built there.
-    """
+@pytest.mark.parametrize("path,reader", sorted(RUST_UNIT_READERS.items()))
+def test_the_unit_reader_names_execstart_only_to_parse_it(path, reader):
+    """The reader's production code names `ExecStart=` only in its listed parse lines."""
+    reason, lines = reader
     assert reason.strip()
-    code = (ROOT / path).read_text().split("\n#[cfg(test)]\nmod tests {")[0]
-    named = [line.strip() for line in code.splitlines() if "ExecStart=" in line]
-    assert named, f"{path} names no ExecStart= any more: take it off RUST_UNIT_READERS"
-    for line in named:
-        assert line.startswith("//") or 'strip_prefix("ExecStart=")' in line, f"{path}: {line}"
+    assert lines, f"{path}: list the parse lines"
+    for line in lines:
+        assert 'strip_prefix("ExecStart=")' in line, f"{path}: {line}"
+    found = _production_code_lines((ROOT / path).read_text())
+    assert found == list(lines), f"{path}: production lines naming ExecStart= changed: {found}"
+
+
+def test_a_new_unlisted_writer_still_fails():
+    """A unit writer fails the guard in a new file and anywhere in the reader outside its tests."""
+    reader = Path(next(iter(RUST_UNIT_READERS)))
+    text = (ROOT / reader).read_text()
+    module = _RUST_TEST_MODULE.search(text)
+    assert module, f"{reader}: no #[cfg(test)] module found"
+    writer = (
+        '\nfn unit_text() -> &\'static str {\n    "[Service]\\nExecStart=/usr/bin/x run\\n"\n}\n'
+    )
+    fixture = '\n    fn more() {\n        let _ = "[Service]\\nExecStart=/x\\n";\n    }\n'
+    before = text[: module.start()] + writer + text[module.start() :]
+    after = text[: module.end()] + "\n" + writer + text[module.end() :]
+    inside = text[: module.end() - 1] + fixture + text[module.end() - 1 :]
+    new_file = Path("ragon-rs/src/new_writer.rs")
+    cases = {reader: text}
+    assert _unlisted_writers(cases, set()) == set()
+    assert _unlisted_writers({reader: inside}, set()) == set()
+    assert _unlisted_writers({reader: before}, set()) == {reader}
+    assert _unlisted_writers({reader: after}, set()) == {reader}
+    assert _unlisted_writers({new_file: writer}, set()) == {new_file}
+    assert _unlisted_writers({new_file: writer}, {new_file}) == set()
 
 
 def test_the_root_helpers_bridge_unit_carries_the_log_directives():
