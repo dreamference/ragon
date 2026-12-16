@@ -210,20 +210,23 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
             return 400, {"error": "invalid_grant", "error_description": "Sign in again."}
         return 200, self.company_session(user)
 
+    def company_on(self) -> bool:
+        """Whether a person may start a company sign-in now: the mode is on and the provider set up."""
+        try:
+            if self.state.mode() == MODE_OFF:
+                return False
+            self.usable(SLOT_ACTIVE)
+        except EnterpriseError:
+            return False
+        return True
+
     def mode_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
         """`POST /internal/enterprise/mode`: whether the login page shows the company button.
 
-        The button shows when the mode is Optional or Required and the active provider revision
-        is complete and approved; it says nothing else about the configuration.
+        It says nothing else about the configuration.
         """
         del headers, fields
-        try:
-            if self.state.mode() == MODE_OFF:
-                return 200, {"enabled": False}
-            self.usable(SLOT_ACTIVE)
-        except EnterpriseError:
-            return 200, {"enabled": False}
-        return 200, {"enabled": True}
+        return 200, {"enabled": self.company_on()}
 
     # ----- first sign-in ---------------------------------------------------------------------
 
