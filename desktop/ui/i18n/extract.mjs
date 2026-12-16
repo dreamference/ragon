@@ -175,6 +175,11 @@ export function englishTable() {
   const table = {};
   const byText = new Map();
   for (const [key, text] of Object.entries(current)) {
+    // Ask looks up these catalogue keys directly. Its labels can share English text with other controls.
+    if (key.startsWith("admin.ask.")) {
+      table[key] = text;
+      continue;
+    }
     const original = ORIGINAL.test(key);
     if (!original && (!wanted.has(text) || byText.has(text))) continue;
     table[key] = text;
