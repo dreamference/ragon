@@ -426,6 +426,23 @@ impl Server {
             || [header::FORWARDED.as_str(), "x-forwarded-for", "x-forwarded-host", "x-real-ip"].iter().any(|name| headers.contains_key(*name))
     }
 
+    /// The address a browser's password attempts are counted by. A reverse proxy on this node
+    /// names its client in the last entry of `X-Forwarded-For`; a proxied request naming none,
+    /// or one with no known peer, is `unknown`: never the node's own console.
+    pub fn sign_in_peer(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> String {
+        let unknown = || "unknown".to_string();
+        let Some(peer) = peer.map(|peer| peer.to_canonical()) else {
+            return unknown();
+        };
+        if !peer.is_loopback() || !self.through_proxy(headers) {
+            return peer.to_string();
+        }
+        header_str(headers, header::HeaderName::from_static("x-forwarded-for"))
+            .and_then(|value| value.rsplit(',').next())
+            .and_then(|value| value.trim().parse::<std::net::IpAddr>().ok())
+            .map_or_else(unknown, |client| client.to_string())
+    }
+
     pub(crate) fn new_session_with(&self, bridge: bool) -> String {
         let token = auth::random_hex(32);
         let hash = auth::sha256_hex(&token);
@@ -1572,7 +1589,7 @@ fn field<'a>(body: &'a serde_json::Value, name: &str) -> Option<&'a str> {
 }
 
 /// The password grant, or account creation, for the page. The password is passed as typed.
-async fn auth_login(State(server): State<Arc<Server>>, raw: axum::body::Bytes) -> Response {
+async fn auth_login(State(server): State<Arc<Server>>, headers: HeaderMap, extensions: axum::http::Extensions, raw: axum::body::Bytes) -> Response {
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
     let (Some(username), Some(password)) = (field(&body, "username"), field(&body, "password")) else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_request", "error_description": "username and password are required." }));
@@ -1582,7 +1599,17 @@ async fn auth_login(State(server): State<Arc<Server>>, raw: axum::body::Bytes) -
     if create {
         fields.push(("create", "true"));
     }
-    forwarded(server.login.token(&fields).await)
+    let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+    match server.login.token_from(&server.sign_in_peer(peer, &headers), &fields).await {
+        Ok((status, body, wait)) => {
+            let mut answer = forwarded(Ok((status, body)));
+            if let Some(value) = wait.and_then(|wait| HeaderValue::from_str(&wait).ok()) {
+                answer.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            answer
+        }
+        Err(reason) => forwarded(Err(reason)),
+    }
 }
 
 async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes) -> Response {

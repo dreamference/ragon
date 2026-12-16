@@ -364,7 +364,7 @@ async fn call_accounts(
     peer: Option<SocketAddr>,
     bytes: Bytes,
 ) -> Result<(StatusCode, Value), Response> {
-    let (status, _, _, raw) = account::forward(
+    let (status, _, _, _, raw) = account::forward(
         server,
         method,
         path_and_query,
