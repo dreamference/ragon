@@ -1,5 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -52,9 +50,17 @@ describe("Admin translation rows (T18)", () => {
     }
   });
 
-  it("keeps en.json in step with the text modules (extract.mjs --check)", () => {
-    const script = fileURLToPath(new URL("../../i18n/extract.mjs", import.meta.url));
-    expect(() => execFileSync(process.execPath, [script, "--check"], { stdio: "pipe" })).not.toThrow();
+  // The window has no Node types: the child process module is taken at run time, by name.
+  it("keeps en.json in step with the text modules (extract.mjs --check)", async () => {
+    const childName = "node:child_process";
+    const child = (await import(/* @vite-ignore */ childName)) as {
+      spawnSync(command: string, args: string[], options: { encoding: "utf8" }): { status: number | null; stderr: string };
+    };
+    const node = (globalThis as unknown as { process: { execPath: string } }).process.execPath;
+    const script = decodeURIComponent(new URL("../../i18n/extract.mjs", import.meta.url).pathname);
+    const run = child.spawnSync(node, [script, "--check"], { encoding: "utf8" });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
   }, 60_000);
 
   it("shares only short labels, names and units with English", () => {
