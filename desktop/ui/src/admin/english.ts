@@ -199,6 +199,7 @@ export const catalogueText = {
     "wipe": "Erase node data",
   } as Record<string, string>,
   effect: (label: string, node: string) => `${label} on ${node}.`,
+  confirmTarget: (action: string, target: string) => `${action}: ${target}`,
   option: (field: string, value: string) => `${field}: ${value}.`,
   yes: "Yes", no: "No",
   planned: "This operation is unavailable on this installation.",
