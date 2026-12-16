@@ -1,3 +1,4 @@
+import type { MoveTransport } from "./pages/nodes/move/moveFlow";
 import type { AccountState } from "../account";
 import { en, type Area } from "./english";
 import { helpEn } from "./help/helpText";
@@ -106,6 +107,7 @@ export interface AdminTransport {
   sourceCapability?(node: string): SourceCapability | null;
   watchSourceCapability?(listener: () => void): () => void;
   probeSourceCapability?(node: string): Promise<SourceCapability | null>;
+  moveJob?: MoveTransport["job"];
   jobStatus?(id: string): Promise<BundleJobStatus | null>;
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
 }
