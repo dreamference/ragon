@@ -238,6 +238,27 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     expect(adminOldPrimary.byId.get("status")?.className).not.toBe("error");
   });
 
+  it("lists people for admins without name-only destructive buttons and points to Admin > Accounts (F1c)", async () => {
+    const page = bootAccountPage((_method, path) => {
+      if (path === "/ragon/v1/users/me") {
+        return { status: 200, body: { username: "alex", role: "admin", email: "alex@node.local", primary_name: "node" } };
+      }
+      if (path === "/ragon/v1/users/me/keys") return { status: 200, body: { keys: [] } };
+      if (path === "/ragon/v1/users") return { status: 200, body: { users: [{ username: "ana", role: "user" }] } };
+      return { status: 200, body: {} };
+    }, "tok-admin");
+    await flushMicrotasks();
+    const rows = page.byId.get("users")?.children ?? [];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("ana");
+    const buttons = (node: { tagName: string; children: Array<{ tagName: string; children: unknown[] }> }): number =>
+      (node.tagName === "BUTTON" ? 1 : 0) + node.children.reduce((sum, child) => sum + buttons(child as typeof node), 0);
+    expect(buttons(rows[0])).toBe(0);
+    expect(page.calls.some((c) => c.path.startsWith("/ragon/v1/users/ana"))).toBe(false);
+    expect(ACCOUNT_JS).not.toContain("window.confirm(");
+    expect(ACCOUNT_HTML).toMatch(/<a href="\/" data-admin-control="account-admin-accounts">Admin &gt; Accounts<\/a>/);
+  });
+
   it("confirms Revoke all sessions first, listing affected sessions and whether this browser is included (F1b)", async () => {
     const { byId, calls } = bootAccountPage((method, path) => {
       if (path === "/api/admin/v1/account") {
