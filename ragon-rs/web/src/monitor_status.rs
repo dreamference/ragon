@@ -75,22 +75,6 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-const STYLE: &str = r#"<style>
-main { max-width: 720px; }
-ul { list-style: none; padding: 0; margin: 0 0 1.5rem; }
-li { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--field); }
-li .name { flex: 0 0 11rem; word-break: break-word; }
-li .detail { flex: 1; min-width: 0; color: var(--muted); }
-.state { flex: 0 0 5.5rem; font-weight: 700; }
-.ok { color: #3a9d5d; } .degraded { color: #c58a00; } .down { color: #d1453b; } .off, .unknown { color: var(--muted); }
-h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
-.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0.75rem; margin: 0 0 1.5rem; }
-.chart .name { color: var(--muted); font-size: 0.85rem; word-break: break-word; }
-.chart svg { width: 100%; height: 40px; display: block; background: var(--field); }
-.chart polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; }
-a { color: var(--accent); }
-</style>"#;
-
 /// The page for a monitor document, or for the reason there is none.
 pub fn page(status: &Result<Value, String>) -> String {
     let body = match status {
@@ -116,7 +100,7 @@ pub fn page(status: &Result<Value, String>) -> String {
     };
     crate::devices::page(
         "Status",
-        &format!("{STYLE}\n{body}\n<p><a href=\"/\">Back to Ragon</a></p>"),
+        &format!("{body}\n<p><a href=\"/\">Back to Ragon</a></p>"),
     )
 }
 

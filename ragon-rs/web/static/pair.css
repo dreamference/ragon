@@ -1,57 +1,62 @@
-:root {
-  --bg: #ffffff;
-  --fg: #1f1f1f;
-  --muted: #5f6368;
-  --accent: #0abab5;
-  --field: #f3f4f6;
-  --error: #b3261e;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #18181b;
-    --fg: #f4f4f5;
-    --muted: #a1a1aa;
-    --field: #27272a;
-    --error: #f2b8b5;
-  }
-}
-* { box-sizing: border-box; }
 body {
+  min-height: 100dvh;
+  height: auto;
   margin: 0;
-  min-height: 100vh;
   display: grid;
   place-items: center;
-  background: var(--bg);
-  color: var(--fg);
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  padding: 16px;
+  padding: clamp(12px, 4vw, 40px);
+  background: var(--panel);
 }
-main { width: 100%; max-width: 380px; }
-h1 { font-size: 1.4rem; margin: 0 0 0.5rem; }
-p { color: var(--muted); margin: 0 0 1.25rem; }
-code { background: var(--field); padding: 0.1em 0.35em; border-radius: 4px; }
-label { display: block; font-weight: 600; margin: 0 0 0.35rem; }
-input {
-  width: 100%;
-  font: inherit;
-  padding: 0.65rem 0.8rem;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: var(--field);
-  color: var(--fg);
-  margin: 0 0 1rem;
+main {
+  width: min(100%, 420px);
+  padding: 20px;
+  min-inline-size: 0;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
 }
-input[name="code"] { letter-spacing: 0.3em; font-variant-numeric: tabular-nums; }
-input:focus { outline: 2px solid var(--accent); }
-button {
-  width: 100%;
-  font: inherit;
-  font-weight: 600;
-  padding: 0.7rem;
-  border: 0;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #ffffff;
-  cursor: pointer;
+main.account-page, main.node-page:has(section, ul) { width: min(100%, 820px); }
+h1 { margin: 0 0 12px; font-size: 20px; font-weight: 600; }
+h2 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
+p { color: var(--muted); margin-block: 8px 12px; }
+p:empty { margin: 0; }
+a { color: var(--accent-text); }
+code, pre { background: var(--code-bg); border-radius: var(--radius-sm); }
+code { padding: .1em .3em; }
+pre { padding: 8px 12px; overflow-wrap: anywhere; }
+label { display: block; color: var(--muted); font-size: 13px; margin-block: 8px 4px; }
+input, select, textarea { max-inline-size: 100%; }
+input:not([type="checkbox"], [type="radio"], [type="hidden"]) { display: block; width: 100%; margin-block: 4px 8px; }
+button { margin-block: 4px; max-inline-size: 100%; overflow-wrap: anywhere; }
+.error, .bad { color: var(--danger); }
+.account-page section, .node-page section { padding-block: 16px; border-block-start: 1px solid var(--line); }
+table { margin-block: 8px; text-align: start; }
+th { padding: 4px 6px; color: var(--muted); font-weight: 500; text-align: start; }
+ul { padding: 0; list-style: none; }
+li { display: flex; align-items: center; gap: 12px; padding-block: 8px; border-block-end: 1px solid var(--line); }
+li span { flex: 1; min-inline-size: 0; }
+li small { display: block; color: var(--muted); }
+.qr { width: min(240px, 100%); background: white; padding: 8px; border-radius: var(--radius-sm); }
+.qr svg { display: block; width: 100%; height: auto; }
+.code { color: var(--text); font-size: 2rem; font-weight: 600; letter-spacing: .15em; font-variant-numeric: tabular-nums; }
+.node-page li .state { flex: 0 1 5.5rem; font-weight: 600; }
+.node-page li .name { flex: 1 1 8rem; }
+.node-page li .detail { flex: 2 1 12rem; color: var(--muted); }
+.state.ok { color: var(--add-text); }
+.state.degraded { color: var(--text); background: var(--notice); border-radius: var(--radius-sm); }
+.state.down { color: var(--danger); }
+.state:is(.off, .unknown) { color: var(--muted); }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 12px; }
+.chart { padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.chart .name { color: var(--muted); font-size: 13px; }
+.chart svg { display: block; width: 100%; height: 40px; }
+.chart polyline { fill: none; stroke: var(--accent-text); stroke-width: 1.5; }
+[hidden] { display: none; }
+@media (width < 700px) {
+  main { padding: 16px; }
+  table { table-layout: fixed; }
+  td, th { padding-inline: 3px; }
+  td button { padding-inline: 3px; }
 }
-.error { color: var(--error); }

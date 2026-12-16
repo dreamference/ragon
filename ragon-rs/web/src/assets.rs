@@ -4,7 +4,7 @@
 include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 
 pub const BRIDGE_JS: &str = include_str!("../static/bridge.js");
-pub const PAIR_CSS: &str = include_str!("../static/pair.css");
+pub const PAIR_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/pair.css"));
 pub const LOCKED_HTML: &str = include_str!("../static/locked.html");
 pub const ACCOUNT_HTML: &str = include_str!("../static/account.html");
 pub const ACCOUNT_JS: &str = include_str!("../static/account.js");
@@ -63,6 +63,10 @@ pub fn pair_html_with(message: Option<&str>, code: Option<&str>) -> String {
     PAIR_HTML.replace("<!--MESSAGE-->", &message).replace("<!--CODE-->", &escape(code.unwrap_or_default()))
 }
 
+pub(crate) fn refusal_page(title: &str, message: &str) -> String {
+    crate::devices::page(title, &format!("<h1>{}</h1><p class=\"error\">{}</p>", escape(title), escape(message.trim_end())))
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -91,6 +95,15 @@ pub fn content_type(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_pages_serve_the_shared_desktop_controls_and_themes() {
+        let design = include_str!("../static/design.css");
+        assert!(PAIR_CSS.contains(design));
+        for page in [LOCKED_HTML, ACCOUNT_HTML, LOGIN_HTML, LOGIN_FAILED_HTML, PAIR_HTML, PLACEHOLDER_HTML] {
+            assert!(page.contains(r#"rel="stylesheet" href="/pair.css""#));
+        }
+    }
 
     #[test]
     fn the_bridge_goes_first_in_head() {
