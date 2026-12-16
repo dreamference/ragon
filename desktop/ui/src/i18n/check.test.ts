@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -48,6 +50,26 @@ describe("Admin translation rows (T18)", () => {
         expect(row[key], `${locale} ${key}`).toBe(english[key as keyof typeof english]);
       }
     }
+  });
+
+  it("keeps en.json in step with the text modules (extract.mjs --check)", () => {
+    const script = fileURLToPath(new URL("../../i18n/extract.mjs", import.meta.url));
+    expect(() => execFileSync(process.execPath, [script, "--check"], { stdio: "pipe" })).not.toThrow();
+  }, 60_000);
+
+  it("shares only short labels, names and units with English", () => {
+    const words = (text: string) => text.replace(/<[^>]+>|\{[^{}]*\}/g, " ").match(/[A-Za-z][\w.-]*/g) ?? [];
+    for (const [locale, keys] of Object.entries(shared as Record<string, string[]>)) {
+      for (const key of keys) {
+        const source = english[key as keyof typeof english] ?? "";
+        expect(words(source).length, `${locale} ${key}: ${source}`).toBeLessThanOrEqual(3);
+      }
+    }
+  });
+
+  it("fails a planted direction mark", () => {
+    const row = { ...english, "admin.pageTitle": "\u200e{area} on {node}" };
+    expect(checkTranslationRow("en", row)).toEqual([{ key: "admin.pageTitle", issue: "bidi-control" }]);
   });
 
   it("fails a planted missing key", () => {

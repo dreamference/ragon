@@ -4,7 +4,7 @@ import type { AdminLocale, AdminMessage } from "./index";
 
 export type TranslationIssue = {
   key: string;
-  issue: "missing" | "unknown" | "empty" | "invalid" | "placeholders" | "too-long" | "untranslated";
+  issue: "missing" | "unknown" | "empty" | "invalid" | "placeholders" | "too-long" | "untranslated" | "bidi-control";
 };
 
 // The arguments a translation reads must be the English ones. A language without plural forms may
@@ -43,6 +43,8 @@ function pluralsValid(message: string): boolean {
   return true;
 }
 
+const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+
 /** Validate one locale against English. Exemptions are for intentionally identical text. */
 export function checkTranslationRow(
   locale: AdminLocale,
@@ -71,6 +73,11 @@ export function checkTranslationRow(
     }
     if (!argumentsMatch(source[key], message) || !pluralsValid(message)) {
       issues.push({ key, issue: "placeholders" });
+      continue;
+    }
+    // Direction is set by the page and by isolate wrapping at render time; marks in a table get copied with the text.
+    if (BIDI_CONTROL.test(message)) {
+      issues.push({ key, issue: "bidi-control" });
       continue;
     }
     parseMessage(message);
