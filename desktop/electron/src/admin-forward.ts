@@ -60,6 +60,9 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/pick": { method: "GET", path: "pick" },
 };
 
+/** The old route of the primary for `path`, one place for what v1 has not replaced. */
+const oldRoute = (path: string): string => `/api/admin/${path}`;
+
 export const ADMIN_ORIGIN = "app://-";
 export const ADMIN_REPLY_MAX = 4 * 1024 * 1024;
 export const ADMIN_BUNDLE_MAX = 16 * 1024 * 1024;
@@ -194,7 +197,7 @@ export class AdminForwarder {
       // no v1 session either and still serves the old route.
       const get = (path: string) => this.exchange(target, ca, "GET", path, {}, null);
       if (answer.status === 404 && (await get("/api/admin/v1/session")).status === 404
-        && (await get("/api/admin/catalogue")).status === 200) {
+        && (await get(oldRoute("catalogue"))).status === 200) {
         throw new Error(ADMIN_TEXT["admin.updatePrimary"]);
       }
       return answer;
@@ -212,7 +215,7 @@ export class AdminForwarder {
       } else {
         body = JSON.stringify(fields);
       }
-      const path = `/api/admin/${route.path}${query.size ? `?${query}` : ""}`;
+      const path = `${oldRoute(route.path)}${query.size ? `?${query}` : ""}`;
       answer = await this.exchange(target, ca, route.method, path, body === null ? {} : { "Content-Type": "application/json" }, body);
     }
     if (type === "admin/pick" && answer.status === 200 && this.sameSession(target)) {
