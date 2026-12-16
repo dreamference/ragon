@@ -46,6 +46,13 @@ from dreamference.admin.jobs import (
     STATE_RUNNING,
     AdminJobs,
 )
+from dreamference.admin.local_reads import (
+    AUDIT_SEARCH,
+    PLACEMENT_SET,
+    STORAGE_CLEAN,
+    STORAGE_USAGE,
+    AdminLocalReads,
+)
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 
@@ -127,6 +134,7 @@ NO_ROOT: Final[str] = "none"
 READ_RISK: Final[str] = "read"
 OP_SHOW: Final[str] = "show"
 OP_AVAILABILITY: Final[str] = "availability"
+OP_CHOICES: Final[str] = "choices"
 OP_JOB_START: Final[str] = "job.start"
 OP_JOB_RECEIPT: Final[str] = "job.receipt"
 OP_JOB_RESERVE: Final[str] = "job.reserve"
@@ -476,6 +484,7 @@ class AdminRunner:
             }.get(action)
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
+            or AdminLocalReads.runner_handlers().get(action)
         )
 
     @classmethod
@@ -959,11 +968,9 @@ class AdminRunner:
             not run. Nothing in it ever holds a secret input.
         """
         op = request.get("op")
-        if isinstance(op, str) and (op in JOB_OPS or op == OP_AVAILABILITY):
-            return (
-                cls._availability_op(request, platform=platform, airgapped=airgapped)
-                if op == OP_AVAILABILITY
-                else cls._job_op(op, request, platform=platform, airgapped=airgapped, lists=lists)
+        if isinstance(op, str) and (op in JOB_OPS or op in (OP_AVAILABILITY, OP_CHOICES)):
+            return cls._meta_or_job_op(
+                op, request, platform=platform, airgapped=airgapped, lists=lists
             )
         action, inputs = request.get("action"), request.get("inputs", {})
         raw_admin = request.get("admin")
@@ -1014,6 +1021,34 @@ class AdminRunner:
             cls._platform.reset(platform_token)
             cls._step_up.reset(step_token)
             cls._admin.reset(admin_token)
+
+    @classmethod
+    def _meta_or_job_op(
+        cls,
+        op: str,
+        request: Mapping[str, Any],
+        *,
+        platform: str | None,
+        airgapped: bool | None,
+        lists: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Dispatches metadata (`availability`, `choices`) and job control operations."""
+        if op == OP_AVAILABILITY:
+            return cls._availability_op(request, platform=platform, airgapped=airgapped)
+        if op == OP_CHOICES:
+            list_name = request.get("list")
+            if not isinstance(list_name, str) or not list_name:
+                return cls._refused(cls._text("bad_request"), refused="request")
+            values = AdminLocalReads.choices(list_name)
+            items = [{"id": val, "label": val} for val in values]
+            return {
+                "ok": True,
+                "summary": f"{len(items)} choice(s)",
+                "fields": {"list": list_name, "items": items},
+                "log": [],
+                "once": {},
+            }
+        return cls._job_op(op, request, platform=platform, airgapped=airgapped, lists=lists)
 
     @classmethod
     def _availability_op(
@@ -1111,11 +1146,24 @@ class AdminRunner:
             if AdminAccounts.handles(action)
             else dict(lists or {})
         )
-        if lists is None and action in (ENERGY, QUIET_HOURS, DIAG_BUNDLE):
+        if lists is None and action in (
+            ENERGY,
+            QUIET_HOURS,
+            DIAG_BUNDLE,
+            STORAGE_USAGE,
+            STORAGE_CLEAN,
+        ):
             from dreamference.node.node_identity import NodeIdentity
 
             node_id = NodeIdentity.read()
             resolved["node.list"] = [node_id] if node_id else []
+        if lists is None and action in (AUDIT_SEARCH, PLACEMENT_SET):
+            resolved["node.list"] = AdminLocalReads.known_node_ids()
+            if action == PLACEMENT_SET:
+                resolved.setdefault(
+                    "node.group.list",
+                    AdminAccounts().lists().get("node.group.list", []),
+                )
         if action == LABS_SET:
             resolved.setdefault(LABS_LIST, [switch.name for switch in SWITCHES])
         if action in (CERT_RENEW, CERT_REVOKE):
