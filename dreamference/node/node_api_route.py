@@ -188,6 +188,7 @@ class NodeApiRoute:
         path: str,
         body: bytes | None,
         extra: dict[str, str],
+        timeout: float | None = None,
     ) -> tuple[int, bytes]:
         """One request to the target, trusting only its pinned CA and following no redirect or proxy.
 
@@ -197,6 +198,7 @@ class NodeApiRoute:
             path: The request's path and query.
             body: The request's body, if any.
             extra: Headers beside the credential.
+            timeout: Seconds to wait; the probe's `TIMEOUT_S` when not given.
 
         Returns:
             Tuple[int, bytes]: The status and the body, cut at `REPLY_MAX`.
@@ -207,7 +209,7 @@ class NodeApiRoute:
             str(address.hostname),
             address.port or cls.HTTPS_PORT,
             context=context,
-            timeout=cls.TIMEOUT_S,
+            timeout=timeout or cls.TIMEOUT_S,
         )
         try:
             headers: dict[str, Any] = {"Authorization": f"Bearer {held['key']}", **extra}
