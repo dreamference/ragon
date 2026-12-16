@@ -83,6 +83,16 @@ describe("public sign-in in French (finding 3)", () => {
     expect(byId("message").textContent).toBe(`${fr("access.js.signInFailed")} (accounts service unreachable)`);
   });
 
+  it("shows the node's own first-account sentence as it is: it names the node and the command", async () => {
+    const sentence = "studio has no accounts yet. Its first account is made on studio itself: run ragon in a terminal there.";
+    const { byId } = page(loginJs, "/login", url => url === "/api/auth/login"
+      ? [403, { error: "first_account_on_node", error_description: sentence }] : [404, {}]);
+    await settle();
+    byId("do-create").on.click();
+    await settle();
+    expect(byId("message").textContent).toBe(sentence);
+  });
+
   it("says an empty device approval was refused in French", async () => {
     const session = JSON.stringify({ access_token: "sample-access", refresh_token: "sample-refresh" });
     const { byId, requests } = page(loginJs, "/device", url => {
