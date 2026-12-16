@@ -83,6 +83,35 @@ class AccountsPasswordPolicy:
         """A new password passed `require` (or is a random one-time one): it is in policy."""
         if self.active():
             self.record(user_id, False)
+        else:
+            # A password set while Off is unseen by the policy: drop the earlier verdict.
+            self.store.db.execute(SCHEMA)
+            self.store.db.execute("DELETE FROM password_checks WHERE user_id = ?", (user_id,))
+            self.store.db.commit()
+
+    def admin_must_change(self, username: str, password: str) -> bool:
+        """For an admin's typed password: True (and flagged) when it is below policy while on."""
+        if not self.active():
+            return False
+        row = self.store.db.execute(
+            "SELECT * FROM users WHERE username_lower = ? AND removed IS NULL", (username.lower(),)
+        ).fetchone()
+        if row is None or row["role"] != ROLE_ADMIN:
+            return False
+        return self.signed_in(row, password)
+
+    def require_admin_ready(self, row: sqlite3.Row) -> None:
+        """Raises AccountsError when promoting this account to admin would break §6.3."""
+        if not self.active():
+            return
+        flagged = self.store.db.execute(
+            "SELECT 1 FROM password_checks WHERE user_id = ? AND below_policy = 1",
+            (row["user_id"],),
+        ).fetchone()
+        if self.store.has_empty_password(row) or flagged or row["must_change"]:
+            raise AccountsError(
+                f"{row['username']} needs a password that meets the policy before becoming an admin."
+            )
 
     def signed_in(self, row: sqlite3.Row, password: str) -> bool:
         """After a correct password while the policy is on: flags it; True when below policy.

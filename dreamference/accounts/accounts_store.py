@@ -471,6 +471,8 @@ class AccountsStore:
         row = self._row(name)
         if role == ROLE_ADMIN and row["password_hash"] == NO_PASSWORD_HASH:
             raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
+        if role == ROLE_ADMIN and row["role"] != ROLE_ADMIN:
+            self.policy.require_admin_ready(row)
         if role != ROLE_ADMIN and row["role"] == ROLE_ADMIN and self._admins() <= 1:
             raise AccountsError(f"{row['username']} is the last admin of {self.primary_name}.")
         self.db.execute("UPDATE users SET role = ? WHERE user_id = ?", (role, row["user_id"]))

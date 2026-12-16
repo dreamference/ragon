@@ -34,7 +34,15 @@ from dreamference.accounts.accounts_enterprise_store import (
     AccountsEnterpriseStore,
 )
 from dreamference.accounts.accounts_error import AccountsError
-from dreamference.accounts.accounts_step_up import LOCKED, NO_PASSWORD, OK, AccountsStepUp
+from dreamference.accounts.accounts_step_up import (
+    CHANGE_TEXT,
+    LOCKED,
+    MUST_CHANGE,
+    NO_PASSWORD,
+    OK,
+    AccountsStepUp,
+)
+from dreamference.accounts.accounts_store import ROLE_ADMIN
 
 PURPOSE_LINK: Final[str] = "link"
 FIRST_PATH: Final[str] = "/internal/enterprise/first"
@@ -109,6 +117,8 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
             )
         if result == LOCKED:
             raise EnterpriseError("locked", "Too many wrong passwords. Try again in ten minutes.")
+        if result == MUST_CHANGE:
+            raise EnterpriseError("below-policy", CHANGE_TEXT)
         if result != OK:
             raise EnterpriseError("wrong-password", "The password is wrong.")
         if reason := self.state.accounts.policy.problem(password, user["username"]):
@@ -209,6 +219,9 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         user = None if user_id is None else self.state.accounts.user_by_id(user_id)
         if user is None:
             return 400, {"error": "invalid_grant", "error_description": "Sign in again."}
+        if user["must_change"] and user["role"] == ROLE_ADMIN:
+            # An admin owes a new local password before Admin opens (spec §6.3), company link or not.
+            return 400, {"error": "password_change_required", "error_description": CHANGE_TEXT}
         return 200, self.company_session(user)
 
     # ----- first sign-in ---------------------------------------------------------------------
