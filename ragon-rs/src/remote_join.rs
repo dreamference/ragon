@@ -857,6 +857,22 @@ pub fn choose_client(os: &str, facts: &ClientFacts) -> Result<Option<Client>, St
     }
 }
 
+/// Whether the registration read again (`now`, just before a service step) still identifies the
+/// client the join chose earlier. The download and the wintun repair take time, and a service
+/// registered, replaced or left unclear meanwhile must not be installed, started or repaired on
+/// the strength of the old reading: any other answer stops the join with what changed.
+pub fn reconfirm_client(os: &str, chosen: &Client, now: &ClientFacts) -> Result<(), String> {
+    match choose_client(os, now)? {
+        Some(current) if current == *chosen => Ok(()),
+        Some(current) => Err(format!(
+            "NetBird's service registration changed during the join (the join chose {}, the service manager now points to {}): Ragon starts nothing it did not identify; join again",
+            chosen.path(),
+            current.path()
+        )),
+        None => Err(format!("NetBird's client {} is no longer registered or present: join again", chosen.path())),
+    }
+}
+
 /// The architecture whose wintun a join must put beside `client`, only for the client ragon
 /// installs; another install's DLL is its own, and a service may have it loaded.
 pub fn wintun_repair(os: &str, client: &Client) -> Result<Option<&'static str>, String> {
@@ -910,8 +926,9 @@ pub fn program_of(command_line: &str) -> Option<String> {
 }
 
 /// The program of a service's ImagePath as the registry holds it (`kind` is the value's type): a
-/// REG_SZ is taken literally; a REG_EXPAND_SZ has its `%NAME%` variables expanded from `var`, as
-/// the service manager expands them. Anything else, a variable that does not expand or a path that
+/// REG_SZ is taken literally; a REG_EXPAND_SZ has its `%NAME%` variables expanded from `var`, which
+/// must give the system's own values as the service manager sees them ([`system_variable`]), never
+/// the joining process's environment. Anything else, a variable that does not expand or a path that
 /// is not absolute, leaves the program unresolved.
 pub fn registered_from_image_path(kind: &str, value: &str, var: impl Fn(&str) -> Option<String>) -> Registered {
     let line = match kind {
@@ -951,6 +968,31 @@ fn expand_variables(value: &str, var: impl Fn(&str) -> Option<String>) -> Result
     Ok(out)
 }
 
+/// A variable of a service's ImagePath as the service manager expands it, from the system's own
+/// records and never from the joining process's environment (which a user can set to anything):
+/// `SystemRoot` and `windir` are the installed system folder (`system_root`, HKLM\SOFTWARE\
+/// Microsoft\Windows NT\CurrentVersion), `SystemDrive` its drive; any other name must be a system
+/// variable (`environment`: HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment,
+/// with `true` for a REG_EXPAND_SZ), whose own variables may only be those three. Anything else,
+/// such as a user's variable or the temp folder, is not known, so the program stays unresolved.
+pub fn system_variable(name: &str, system_root: Option<&str>, environment: &dyn Fn(&str) -> Option<(bool, String)>) -> Option<String> {
+    let fixed = |name: &str| -> Option<String> {
+        let root = system_root.filter(|root| is_absolute_windows_path(root))?;
+        match name.to_ascii_lowercase().as_str() {
+            "systemroot" | "windir" => Some(root.trim_end_matches('\\').to_string()),
+            "systemdrive" => Some(root[..2].to_string()),
+            _ => None,
+        }
+    };
+    if let Some(value) = fixed(name) {
+        return Some(value);
+    }
+    match environment(name)? {
+        (false, value) => Some(value),
+        (true, value) => expand_variables(&value, fixed).ok(),
+    }
+}
+
 fn is_absolute_windows_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     (bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')) || path.starts_with("\\\\")
@@ -974,14 +1016,25 @@ pub fn state_from_scm(code: u32) -> Result<ServiceState, String> {
     }
 }
 
-/// The state `systemctl is-active` prints (its words are not localised). Anything but active,
-/// inactive or failed is an error, never "no service".
-pub fn state_from_is_active(answer: &str) -> Result<ServiceState, String> {
-    match answer.trim() {
-        "active" => Ok(ServiceState::Running),
-        "inactive" | "failed" => Ok(ServiceState::Stopped),
-        "activating" | "deactivating" | "reloading" | "refreshing" => Err(format!("NetBird's service is {} : join again in a moment", answer.trim())),
-        other => Err(format!("systemctl is-active said {other:?} of NetBird's service")),
+/// The state from `systemctl is-active`: its exit status and the word it prints (not localised),
+/// which must agree. Exit 0 with `active` is running; exit 3 with `inactive` or `failed` is a
+/// loaded unit that is stopped. Exit 4 is a unit the manager does not know: the join only asks
+/// when a unit file names NetBird's program, so that is a file systemd has not loaded (no
+/// `daemon-reload`), never a service it may start. Any other pair, a unit in transition, or a
+/// systemctl killed by a signal (`None`) is an error, never Missing (which plans an install) and
+/// never Stopped (which plans a start).
+pub fn state_from_is_active(exit: Option<i32>, answer: &str) -> Result<ServiceState, String> {
+    match (exit, answer.trim()) {
+        (Some(0), "active") => Ok(ServiceState::Running),
+        (Some(3), "inactive" | "failed") => Ok(ServiceState::Stopped),
+        (_, word @ ("activating" | "deactivating" | "reloading" | "refreshing")) => Err(format!("NetBird's service is {word}: join again in a moment")),
+        (Some(4), _) => Err(
+            "systemd does not know netbird.service although its unit file is there: run `systemctl daemon-reload`, then join again".to_string(),
+        ),
+        (exit, word) => Err(format!(
+            "systemctl is-active said {word:?} of NetBird's service with exit status {}: its state is not clear",
+            exit.map_or_else(|| "none (killed)".to_string(), |code| code.to_string())
+        )),
     }
 }
 
@@ -1030,7 +1083,29 @@ fn registered_in_registry() -> Registered {
     };
     let wide: Vec<u16> = value.bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
     let text = String::from_utf16_lossy(&wide);
-    registered_from_image_path(kind, text.trim_end_matches('\0'), |name| std::env::var(name).ok())
+    registered_from_image_path(kind, text.trim_end_matches('\0'), system_environment)
+}
+
+/// [`system_variable`] read from this system's registry.
+#[cfg(windows)]
+fn system_environment(name: &str) -> Option<String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, RegType};
+    let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let system_root: Option<String> =
+        machine.open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion").ok().and_then(|key| key.get_value("SystemRoot").ok());
+    let variables = machine.open_subkey("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment").ok();
+    let environment = |name: &str| -> Option<(bool, String)> {
+        let value = variables.as_ref()?.get_raw_value(name).ok()?;
+        let expand = match value.vtype {
+            RegType::REG_SZ => false,
+            RegType::REG_EXPAND_SZ => true,
+            _ => return None,
+        };
+        let wide: Vec<u16> = value.bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        Some((expand, String::from_utf16_lossy(&wide).trim_end_matches('\0').to_string()))
+    };
+    system_variable(name, system_root.as_deref(), &environment)
 }
 
 #[cfg(not(windows))]
@@ -1149,10 +1224,11 @@ fn service_state(os: &str, client: &Client, facts: &ClientFacts) -> Result<Servi
     }
 }
 
-/// `systemctl is-active <unit>`: a systemctl that cannot run is an error.
+/// `systemctl is-active <unit>`, its exit status with its answer: a systemctl that cannot run is an
+/// error.
 fn systemd_state(systemctl: &Path, unit: &str) -> Result<ServiceState, String> {
     let out = Command::new(systemctl).args(["is-active", unit]).output().map_err(|error| format!("{}: {error}", systemctl.display()))?;
-    state_from_is_active(&String::from_utf8_lossy(&out.stdout))
+    state_from_is_active(out.status.code(), &String::from_utf8_lossy(&out.stdout))
 }
 
 /// `netbird service status` of the client itself (macOS, unprivileged). Only the service
@@ -1560,7 +1636,9 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
         let _ = std::fs::remove_file(&staged);
         placed?;
     }
+    // Read the registration again: the service step acts only on the client chosen above.
     let facts = ClientFacts::here(os);
+    reconfirm_client(os, &client_now, &facts)?;
     let state = service_state(os, &client_now, &facts)?;
     if state == ServiceState::Missing && matches!(facts.registered, Registered::Program(_)) {
         return Err(format!(
@@ -2273,6 +2351,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The service step's guard on the live path: the registration read again after the download
+    /// and the wintun repair must name the client chosen before them. Another program registered
+    /// meanwhile, a record left unclear, a placed client turned into someone else's service or a
+    /// client gone each stop the join before any service step.
+    #[test]
+    fn a_registration_that_changed_during_the_join_stops_it_before_a_service_step() {
+        let fixed = "C:\\Program Files\\Ragon\\NetBird\\netbird.exe";
+        let other = "D:\\Other\\netbird.exe";
+        let facts = |registered: Registered, placed: bool| ClientFacts {
+            fixed: placed.then(|| fixed.to_string()),
+            registered,
+            resolves_services: true,
+            on_path: None,
+            elevated: true,
+        };
+        let ours = Client::Ours(fixed.to_string());
+        assert_eq!(reconfirm_client("windows", &ours, &facts(Registered::Absent, true)), Ok(()), "placed, no service yet: install it");
+        assert_eq!(reconfirm_client("windows", &ours, &facts(Registered::Program(fixed.to_ascii_lowercase()), true)), Ok(()), "case on Windows");
+        let replaced = reconfirm_client("windows", &ours, &facts(Registered::Program(other.to_string()), true)).unwrap_err();
+        assert!(replaced.contains(other) && replaced.contains("changed during the join"), "{replaced}");
+        assert!(reconfirm_client("windows", &ours, &facts(Registered::Unresolved("ImagePath unreadable".into()), true)).unwrap_err().contains("not clear"));
+        assert!(reconfirm_client("windows", &ours, &facts(Registered::Absent, false)).unwrap_err().contains("no longer"));
+        let theirs = Client::Registered(other.to_string());
+        assert_eq!(reconfirm_client("windows", &theirs, &facts(Registered::Program(other.to_string()), true)), Ok(()));
+        assert!(reconfirm_client("windows", &theirs, &facts(Registered::Absent, true)).is_err(), "their service gone, ours placed: not the chosen client");
+        assert!(reconfirm_client("linux", &Client::Ours("/usr/bin/netbird".into()), &facts(Registered::Program("/opt/x/netbird".into()), false)).is_err());
+    }
+
+    /// The ImagePath's variables come from the system's own records, never from the joining
+    /// process: `system_root` here differs from this process's SystemRoot, and the result follows
+    /// the system. A name that is not the system folder, its drive or a system variable (the temp
+    /// folder, a user's profile, ProgramFiles, which the service manager's environment does not
+    /// promise) leaves the program unresolved, so no file found through it is taken for the daemon.
+    #[test]
+    fn an_image_path_expands_from_the_systems_own_values_not_the_joins_environment() {
+        let environment = |name: &str| match name {
+            "NB_ROOT" => Some((false, "D:\\nb".to_string())),
+            "NB_NESTED" => Some((true, "%SystemDrive%\\nb2".to_string())),
+            "NB_USERS" => Some((true, "%USERPROFILE%\\nb".to_string())),
+            _ => None,
+        };
+        let var = |name: &str| system_variable(name, Some("E:\\Win"), &environment);
+        let program = |p: &str| Registered::Program(p.to_string());
+        let image = |line: &str| registered_from_image_path("REG_EXPAND_SZ", line, var);
+        assert_eq!(image("%SystemRoot%\\..\\nb\\netbird.exe service run"), program("E:\\Win\\..\\nb\\netbird.exe"));
+        assert_eq!(image("%windir%\\nb\\netbird.exe"), program("E:\\Win\\nb\\netbird.exe"));
+        assert_eq!(image("%SYSTEMDRIVE%\\nb\\netbird.exe"), program("E:\\nb\\netbird.exe"));
+        assert_eq!(image("%NB_ROOT%\\netbird.exe"), program("D:\\nb\\netbird.exe"));
+        assert_eq!(image("%NB_NESTED%\\netbird.exe"), program("E:\\nb2\\netbird.exe"));
+        for unknown in ["%TEMP%\\netbird.exe", "%USERPROFILE%\\netbird.exe", "%ProgramFiles%\\Netbird\\netbird.exe", "%NB_USERS%\\netbird.exe"] {
+            assert!(matches!(image(unknown), Registered::Unresolved(_)), "{unknown}");
+        }
+        // Without the system folder on record nothing expands from it.
+        assert_eq!(system_variable("SystemRoot", None, &environment), None);
+        assert_eq!(system_variable("SystemRoot", Some("Windows"), &environment), None, "not an absolute folder");
+    }
+
     /// The service manager's own record and numbers, read without running any NetBird client: the
     /// ImagePath by its registry type (a REG_EXPAND_SZ expanded as the service manager expands it),
     /// the state by its SCM number, systemd's words, and the unit files on disk.
@@ -2306,11 +2441,17 @@ mod tests {
         for pending in [2, 3, 5, 6, 7, 99] {
             assert!(state_from_scm(pending).is_err(), "{pending}");
         }
-        assert_eq!(state_from_is_active("active\n"), Ok(ServiceState::Running));
-        assert_eq!(state_from_is_active("inactive\n"), Ok(ServiceState::Stopped));
-        assert_eq!(state_from_is_active("failed\n"), Ok(ServiceState::Stopped));
-        assert!(state_from_is_active("activating\n").is_err());
-        assert!(state_from_is_active("").is_err());
+        assert_eq!(state_from_is_active(Some(0), "active\n"), Ok(ServiceState::Running));
+        assert_eq!(state_from_is_active(Some(3), "inactive\n"), Ok(ServiceState::Stopped));
+        assert_eq!(state_from_is_active(Some(3), "failed\n"), Ok(ServiceState::Stopped));
+        assert!(state_from_is_active(Some(3), "activating\n").is_err());
+        // The words and the exit status must agree: a unit systemd does not know (exit 4, `inactive`)
+        // is neither stopped nor missing, and a word with the wrong status is not believed.
+        assert!(state_from_is_active(Some(4), "inactive\n").unwrap_err().contains("daemon-reload"));
+        assert!(state_from_is_active(Some(0), "inactive\n").is_err());
+        assert!(state_from_is_active(Some(3), "active\n").is_err());
+        assert!(state_from_is_active(None, "inactive\n").is_err());
+        assert!(state_from_is_active(Some(1), "").is_err());
         assert_eq!(service_name("windows"), "Netbird");
         assert_eq!(service_name("linux"), "netbird");
         // A unit as NetBird's installer writes it, read from a unit folder on disk.
@@ -2352,8 +2493,27 @@ mod tests {
         assert_eq!(state(&systemctl("active", "[ \"$1 $2\" = 'is-active netbird' ] && echo active")), Ok(ServiceState::Running));
         assert_eq!(state(&systemctl("inactive", "echo inactive; exit 3")), Ok(ServiceState::Stopped));
         assert!(state(&systemctl("starting", "echo activating; exit 3")).is_err());
+        // What systemctl answers for a unit it has not loaded: `inactive`, exit 4.
+        assert!(state(&systemctl("unknown", "echo inactive; exit 4")).unwrap_err().contains("daemon-reload"));
+        assert!(state(&systemctl("crashed", "echo inactive; exit 1")).is_err());
         assert!(state(&dir.join("no-such-systemctl")).unwrap_err().contains("no-such-systemctl"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The real systemctl, where there is one, for a unit it does not know: never Stopped (which
+    /// would plan a start) and never Missing; with systemd running it answers exit 4, `inactive`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_real_systemctl_for_a_unit_it_does_not_know_is_an_error() {
+        let Some(systemctl) = ["/usr/bin/systemctl", "/bin/systemctl"].into_iter().map(Path::new).find(|p| p.is_file()) else {
+            return;
+        };
+        let unit = format!("ragon-no-such-unit-{}", std::process::id());
+        let out = Command::new(systemctl).args(["is-active", &unit]).output().unwrap();
+        let why = systemd_state(systemctl, &unit).unwrap_err();
+        if out.status.code() == Some(4) {
+            assert!(why.contains("daemon-reload"), "{why}");
+        }
     }
 
     /// macOS's path: the client's own `service status`, run as a program for a running, a stopped
