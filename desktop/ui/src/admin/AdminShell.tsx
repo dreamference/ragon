@@ -253,7 +253,12 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
       {phone && <button className="admin-menu" ref={menuButton} aria-expanded={drawerOpen} aria-haspopup="dialog"
         aria-controls={drawerOpen ? drawerId : undefined} data-admin-control="areas-open" onClick={() => setExpanded(true)}>{en.menu}</button>}
       {!phone && nav}
-      {drawerOpen && <Dialog id={drawerId} drawer className="admin-areas-drawer" title={en.menu} close={closeAreas}>
+      {drawerOpen && <Dialog id={drawerId} drawer className="admin-areas-drawer" title={en.menu} close={closeAreas}
+        onKeyDown={event => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          closeAreas();
+        }}>
         <button type="button" data-admin-control="areas-close" onClick={closeAreas}>{en.close}</button>
         <p className="admin-areas-current">{areaMenu.current(areas[activeArea])}</p>
         {nav}
