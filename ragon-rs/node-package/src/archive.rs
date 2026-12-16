@@ -277,7 +277,7 @@ mod tests {
     }
 
     fn rand_suffix() -> u128 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        crate::unique_suffix()
     }
 
     #[test]

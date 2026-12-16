@@ -135,7 +135,7 @@ mod tests {
     use super::*;
 
     fn store() -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = crate::unique_suffix();
         let dir = std::env::temp_dir().join(format!("ragon-models-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(dir.join("whisper")).unwrap();
         std::fs::write(dir.join("whisper/small.bin"), b"old").unwrap();
