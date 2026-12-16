@@ -85,6 +85,9 @@ describe("the Ask reference's page side", () => {
       }
     }
     expect(seen.size).toBeGreaterThan(10);
+    // The preview has no account list, so its Accounts page is the plain forms; the page every node with a list
+    // shows picks the person from its table and has no name input to register.
+    seen.delete("accounts/node.user.reset.name");
     for (const item of seen) expect(registered.has(item), item).toBe(true);
   });
 
