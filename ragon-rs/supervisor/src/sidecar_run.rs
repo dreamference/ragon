@@ -970,7 +970,7 @@ fn firewall_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
     {
         // The Linux and Mac nodes keep their own firewall handling; the rules are shown, not made.
         for r in &rules {
-            println!("would allow {} TCP {} for {} ({name})", r.id, r.port, r.program);
+            println!("would make {}", r.describe(name).trim_start_matches("firewall: "));
         }
         0
     }
@@ -1017,8 +1017,8 @@ mod tests {
 
     #[test]
     fn a_status_answer_gives_one_short_line_and_anything_else_none() {
-        let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"detail\": \"overlay 100.64.0.1\\nup\"}";
-        assert_eq!(detail_from_answer(ok).as_deref(), Some("overlay 100.64.0.1 up"));
+        let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"detail\": \"overlay peer-address\\nup\"}";
+        assert_eq!(detail_from_answer(ok).as_deref(), Some("overlay peer-address up"));
         let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1c\r\n{\"detail\": \"3 engines paused\"}\r\n0\r\n\r\n";
         assert_eq!(detail_from_answer(chunked).as_deref(), Some("3 engines paused"));
         assert_eq!(detail_from_answer("HTTP/1.1 404 Not Found\r\n\r\n{\"detail\": \"x\"}"), None);
@@ -1074,60 +1074,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Windows: a stop's Ctrl-Break needs a supervisor without a console of its own, as the service
-    /// is; a test run from a terminal or over SSH has one. So this runs the real check in a copy of
-    /// this test program started detached (no console), and requires it to pass.
+    /// Windows: a stop's Ctrl-Break, from a supervisor without a console (the service) and from one
+    /// with its own (`server run` in a terminal). Each runs the real check in a copy of this test
+    /// program started that way, which stops two sidecars one after the other and must live to say
+    /// it passed (a Ctrl-Break that reached it would end it with STATUS_CONTROL_C_EXIT).
     #[cfg(windows)]
     #[test]
-    fn a_stop_ends_a_sidecar_within_its_grace() {
+    fn a_stop_ends_each_sidecar_within_its_grace_with_or_without_a_console() {
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "sidecar_run::tests::detached_a_stop_is_a_ctrl_break_the_sidecar_obeys", "--nocapture", "--test-threads=1"])
-            .creation_flags(DETACHED_PROCESS)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        for (flags, console) in [(DETACHED_PROCESS, "0"), (CREATE_NEW_CONSOLE, "1")] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "sidecar_run::tests::two_stops_are_each_a_ctrl_break_the_sidecar_obeys", "--nocapture", "--test-threads=1"])
+                .env("RAGON_TEST_CONSOLE", console)
+                .creation_flags(flags)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "console {console}: {:?}\n{text}", out.status);
+        }
     }
 
-    /// The sidecar of the detached check: this test program, asleep. A Rust program sets no
-    /// Ctrl-Break handler, so Windows ends it with STATUS_CONTROL_C_EXIT, an exit code the
-    /// supervisor's own kill (its Job Object ended with exit code 1) never gives.
+    /// The sidecar of the check: this test program, asleep. A Rust program sets no Ctrl-Break
+    /// handler, so Windows ends it with STATUS_CONTROL_C_EXIT, an exit code the supervisor's own
+    /// kill (its Job Object ended with exit code 1) never gives.
     #[cfg(windows)]
     #[test]
-    #[ignore = "the sidecar that detached_a_stop_is_a_ctrl_break_the_sidecar_obeys starts"]
+    #[ignore = "the sidecar that two_stops_are_each_a_ctrl_break_the_sidecar_obeys starts"]
     fn a_minute_asleep() {
         std::thread::sleep(Duration::from_secs(60));
     }
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "run detached, without a console, by a_stop_ends_a_sidecar_within_its_grace"]
-    fn detached_a_stop_is_a_ctrl_break_the_sidecar_obeys() {
+    #[ignore = "run with and without a console by a_stop_ends_each_sidecar_within_its_grace_with_or_without_a_console"]
+    fn two_stops_are_each_a_ctrl_break_the_sidecar_obeys() {
         use crate::core::Engine;
         const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
+        let console = std::env::var("RAGON_TEST_CONSOLE").unwrap() == "1";
+        assert_eq!(crate::process::has_console(), console, "started as the caller meant");
         let dir = std::env::temp_dir().join(format!("sidecar-grace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let me = std::env::current_exe().unwrap();
-        let plan = graced(&dir, "sleeper", &me.display().to_string(), &["--ignored", "--exact", "sidecar_run::tests::a_minute_asleep"]);
-        let (mut sleeper, _) = make(&plan, &Arc::new(AtomicBool::new(false)));
-        sleeper.start().unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut sleepers: Vec<_> = ["first", "second"]
+            .iter()
+            .map(|id| make(&graced(&dir, id, &me.display().to_string(), &["--ignored", "--exact", "sidecar_run::tests::a_minute_asleep"]), &flag).0)
+            .collect();
+        for sleeper in &mut sleepers {
+            sleeper.start().unwrap();
+        }
         std::thread::sleep(Duration::from_millis(1000));
-        assert_eq!(sleeper.try_wait().unwrap(), None, "the sidecar is up");
-        let asked = Instant::now();
-        Engine::ask_to_end(&mut sleeper);
-        // It ends by itself, well inside its 2 s grace, and by the Ctrl-Break: nothing kills it here.
-        let code = loop {
-            if let Some(code) = sleeper.try_wait().unwrap() {
-                break code;
-            }
-            assert!(asked.elapsed() < Duration::from_millis(1500), "still running {:?} after the Ctrl-Break", asked.elapsed());
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        assert_eq!(code as u32, STATUS_CONTROL_C_EXIT, "ended by the Ctrl-Break, not killed");
-        sleeper.kill().unwrap();
+        // One after the other, as a node stop and two stop requests do: the second attach (or send)
+        // must work as the first did, and neither may reach this process.
+        for (i, sleeper) in sleepers.iter_mut().enumerate() {
+            assert_eq!(sleeper.try_wait().unwrap(), None, "sidecar {i} is up");
+            let asked = Instant::now();
+            Engine::ask_to_end(sleeper);
+            // It ends by itself, well inside its 2 s grace, and by the Ctrl-Break: nothing kills it here.
+            let code = loop {
+                if let Some(code) = sleeper.try_wait().unwrap() {
+                    break code;
+                }
+                assert!(asked.elapsed() < Duration::from_millis(1500), "sidecar {i} still running {:?} after the Ctrl-Break", asked.elapsed());
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            assert_eq!(code as u32, STATUS_CONTROL_C_EXIT, "sidecar {i} ended by the Ctrl-Break, not killed");
+            sleeper.kill().unwrap();
+        }
+        // Still here, after both: give a late event the time to arrive, then say so.
+        std::thread::sleep(Duration::from_millis(500));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
