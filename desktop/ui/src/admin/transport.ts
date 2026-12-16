@@ -77,8 +77,13 @@ export interface NodeInfo {
 }
 export interface Action {
   id: string; area: Area; label: string; risk: "read" | "change" | "risky" | "danger";
-  inputs: Record<string, { label: string; kind: string | string[] }>;
+  inputs: Record<string, { label: string; kind: string | string[]; choiceLabel?(value: string): string }>;
   cuts?: boolean;
+  catalogueForm?: {
+    unavailable?: string;
+    validate(inputs: Inputs, picks: (list: string) => string[]): string | null;
+    target(node: NodeInfo, inputs: Inputs): string;
+  };
   /** Raises the class for inputs the page can see (the early dialog); the primary's resolved risk decides. */
   when?: (inputs: Inputs) => "risky" | "danger" | undefined;
   effect: (node: string, inputs: Inputs) => string;

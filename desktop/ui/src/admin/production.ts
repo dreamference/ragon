@@ -7,6 +7,8 @@ import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
 import { powerText } from "./pages/power/text";
 import { settingsEn } from "./pages/settings/strings";
+import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
+import { catalogueText, type Area } from "./english";
 import { en } from "./english";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
@@ -183,8 +185,6 @@ const mountedActions: Action[] = [
   { id: "node.reboot", area: "services", label: powerText.reboot, risk: "danger", inputs: {}, cuts: true, effect: (node, inputs) => powerText.effect(powerText.reboot, node, inputs.force === true), command: () => "" },
   { id: "node.shutdown", area: "services", label: powerText.shutdown, risk: "danger", inputs: {}, cuts: true, effect: (node, inputs) => powerText.effect(powerText.shutdown, node, inputs.force === true), command: () => "" },
 ];
-
-];
 const settingsActions: Action[] = [
   { id: "settings.get", area: "settings", label: settingsEn.title, risk: "read", inputs: {}, effect: () => settingsEn.title, command: () => "" },
   { id: "settings.set", area: "settings", label: settingsEn.save, risk: "change", inputs: {}, effect: () => settingsEn.save, command: () => "" },
@@ -328,6 +328,97 @@ function allowsOnce(request: Request): boolean {
   return false;
 }
 
+// The API chooses what is offered. Input types and conditional risk come from the same
+// release catalogue as the transport validators, never from a generated command line.
+const families: Readonly<Record<string, Area>> = {
+  model: "models", "main-model": "models", "diffusion-model": "models", clear: "models",
+  node: "nodes", placement: "nodes", remote: "remote", chat: "messengers", matrix: "messengers",
+  signal: "messengers", update: "updates", monitor: "monitor", services: "services",
+  adapter: "adapters", gmail: "mail", index: "mail",
+};
+// The dedicated Power page owns the helper and running-job checks for these actions.
+const powerIds = new Set(["node.reboot", "node.shutdown"]);
+
+// Identify the affected object for the confirmation button. The step-up proof belongs to the selected node.
+const subjectFields: Record<string, string> = {
+  "node.remove": "name", "node.promote": "name", "node.power-cycle": "name", "node.start": "name", "node.stop": "name",
+  "node.drain": "name", "node.undrain": "name", "node.balancer.add": "name", "node.balancer.remove": "name",
+  "node.cancel": "job", "node.migrate": "secondary", "node.primary": "primaryId", "remote.revoke": "peer",
+  "adapter.remove": "name", "signal.remove": "name", "signal.stop": "name", "signal.trust": "identity",
+  "chat.telegram.remove": "id", "update.roll": "nodes", "update.rollback": "nodes", "update.restart": "which",
+  "services.restart": "service",
+};
+
+function formatChoices(value: string | string[], choiceLabel = (item: string) => item): string {
+  return Array.isArray(value) ? value.map(choiceLabel).join(", ") : choiceLabel(value);
+}
+
+function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeInfo[]): Action[] {
+  const nodeNames = new Map(nodes.map(node => [node.id, node.name]));
+  const nodeLabel = (id: string) => nodeNames.get(id) ?? id;
+  const existing = new Set(presented.map(action => action.id));
+  const result: Action[] = [];
+  for (const id of Object.keys(offered)) {
+    if (existing.has(id) || powerIds.has(id) || id.startsWith("node.user.") || id.startsWith("node.group.")) continue;
+    const area = families[id.split(".")[0]];
+    const spec = POLICY.adminActions.actions[id];
+    const label = catalogueText.actions[id];
+    if (!area || !spec || !label || spec.risk !== object(offered[id]).risk) continue;
+    const inputs: Action["inputs"] = {};
+    for (const [name, kind] of Object.entries(spec.inputs)) {
+      if (typeof kind === "string" || (Array.isArray(kind) && kind.every(v => typeof v === "string"))) {
+        const choiceLabel = typeof kind === "string" && /^(?:list:)?pick:node\.list\??$/.test(kind) ? nodeLabel : undefined;
+        inputs[name] = { label: catalogueText.fields[name], kind, choiceLabel };
+      }
+    }
+    if (Object.keys(inputs).length !== Object.keys(spec.inputs).length || Object.values(inputs).some(input => !input.label)) continue;
+    const pickLists = Object.values(inputs).flatMap(({ kind }) => {
+      const match = typeof kind === "string" && /^(?:list:)?pick:([^?]+)\??$/.exec(kind);
+      return match ? [match[1]] : [];
+    });
+    result.push({
+      id, area, inputs, label, risk: spec.risk, cuts: spec.cuts || spec.when?.some(rule => rule.cuts),
+      when: values => {
+        const { risk } = adminEffective(id, values);
+        return risk === "danger" || risk === "risky" ? risk : undefined;
+      },
+      catalogueForm: {
+        unavailable: spec.planned ? catalogueText.planned : undefined,
+        target: (node, values) => {
+          const field = subjectFields[id];
+          const chosen = values[field];
+          if (typeof chosen === "string" || Array.isArray(chosen)) {
+            return formatChoices(chosen, inputs[field].choiceLabel) || node.name;
+          }
+          return node.name;
+        },
+        validate: (values, picks) => {
+          if (spec.oneOf && spec.oneOf.filter(group => group.some(field =>
+            values[field] !== undefined && values[field] !== false)).length !== 1) {
+            return catalogueText.exclusive(spec.oneOf.flat().map(field => inputs[field].label).join(", "));
+          }
+          try {
+            vetAdminInputs(id, values, Object.fromEntries(pickLists.map(list => [list, picks(list)])));
+            return null;
+          } catch { return catalogueText.invalid; }
+        },
+      },
+      effect: (node, values) => {
+        const details = Object.entries(inputs).flatMap(([field, { label: fieldLabel, kind, choiceLabel }]) => {
+          const value = values[field];
+          if (value === undefined || typeof kind === "string" && (kind.startsWith("secret") || kind.startsWith("upload:"))) return [];
+          const displayed = typeof value === "boolean" ? (value ? catalogueText.yes : catalogueText.no)
+            : typeof value === "string" || Array.isArray(value) ? formatChoices(value, choiceLabel) : String(value);
+          return [catalogueText.option(fieldLabel, displayed)];
+        });
+        return [catalogueText.effect(label, node), ...details].join(" ");
+      },
+      command: () => "",
+    });
+  }
+  return result;
+}
+
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
   [summary, usage, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...nodePages, ...mountedActions, ...settingsActions];
@@ -343,6 +434,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const actions = object(catalogue.actions);
   const available = presentedActions().filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
+  available.push(...catalogueForms(actions, available, nodes));
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
   const nodeSources = new Map<string, SourceCapability | null>();
