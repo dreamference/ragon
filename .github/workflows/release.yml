@@ -213,6 +213,8 @@ jobs:
             specs/DREAMFERENCE_RELEASE_${{ inputs.version }}.md
             .github/release-engine-macos.json
             scripts/mac_engine_stage.py
+            .github/release-clients-macos.json
+            scripts/mac_clients_stage.py
           sparse-checkout-cone-mode: false
           path: source
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -247,6 +249,31 @@ jobs:
       # Every build's own checksum file (ragon-<target>.sha256sums and the like, written where the
       # build ran, the self-hosted Windows runner among them) checked against the files downloaded
       # here, before anything is signed.
+      # The Apple-silicon client of a release whose version .github/release-clients-macos.json pins
+      # was built on our own Mac (build-clients.yml left it out): its files are downloaded from the
+      # draft release the pin names (a draft is visible only to a token that can write, so here)
+      # and refused on any SHA-256 mismatch; the checks below and SHA256SUMS then cover them like
+      # every build's files.
+      - name: The staged Apple-silicon client
+        id: clients_stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pin=source/.github/release-clients-macos.json
+          decision="$(python3 source/scripts/mac_clients_stage.py --pin "$pin" decide --version "$VERSION" | grep '^staged=')"
+          echo "$decision" >> "$GITHUB_OUTPUT"
+          if [[ "$decision" != "staged=true" ]]; then
+            echo "The Apple-silicon client of $VERSION is built by build-clients.yml."
+            exit 0
+          fi
+          if find artifacts -type f -name '*-aarch64-apple-darwin*' | grep -q .; then
+            echo "::error::build-clients.yml built an Apple-silicon client although $VERSION ships the staged one"
+            exit 1
+          fi
+          python3 source/scripts/mac_clients_stage.py --pin "$pin" \
+            fetch --version "$VERSION" --repo "$GITHUB_REPOSITORY" --out artifacts
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("commit=" + p["source_commit"][:9]); print("minos=" + p["minos"])' \
+            "$pin" >> "$GITHUB_OUTPUT"
       - name: Check the builds' checksums
         run: |
           mapfile -t sums < <(find artifacts -type f -name '*.sha256sums' | sort)
@@ -351,6 +378,9 @@ jobs:
           MAC_ENGINE_STAGED: ${{ steps.mac_stage.outputs.staged }}
           MAC_ENGINE_COMMIT: ${{ steps.mac_stage.outputs.commit }}
           MAC_ENGINE_MINOS: ${{ steps.mac_stage.outputs.minos }}
+          MAC_CLIENTS_STAGED: ${{ steps.clients_stage.outputs.staged }}
+          MAC_CLIENTS_COMMIT: ${{ steps.clients_stage.outputs.commit }}
+          MAC_CLIENTS_MINOS: ${{ steps.clients_stage.outputs.minos }}
           SKIP_RELEASE_NOTES: ${{ needs.validate.outputs.skip_release_notes }}
         run: |
           # GitHub's generated notes come last (the "Full Changelog" line); --notes-file is prepended.
@@ -390,6 +420,14 @@ jobs:
             } >> notes.md
           fi
           # The Mac engine's build record, when it is the tarball staged from our own Mac.
+          if [[ "$MAC_CLIENTS_STAGED" == "true" ]]; then
+            {
+              echo "### Mac client build record"
+              echo
+              echo "The Apple-silicon client (\`ragon-aarch64-apple-darwin.gz\` and the other \`*-aarch64-apple-darwin.gz\` files with their \`ragon-aarch64-apple-darwin.sha256sums\`) was built on our own Mac (Apple M5 Max) from ${MAC_CLIENTS_COMMIT} with build-clients.yml's steps, not on a GitHub runner, started there, and checked against .github/release-clients-macos.json before it was listed in SHA256SUMS; it needs macOS ${MAC_CLIENTS_MINOS} or later."
+              echo
+            } >> notes.md
+          fi
           if [[ "$MAC_ENGINE_STAGED" == "true" ]]; then
             {
               echo "### Mac engine build record"

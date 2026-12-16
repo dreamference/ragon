@@ -66,7 +66,10 @@ def test_package_script_stages_every_node_binary():
 
 def test_build_clients_linux_target_packages_with_package_script():
     text = BUILD_CLIENTS.read_text()
-    assert re.search(r"target: x86_64-unknown-linux-gnu", text)
+    # The matrix rows come from scripts/mac_clients_stage.py (build-clients.yml's pin job).
+    rows = (ROOT / "scripts" / "mac_clients_stage.py").read_text()
+    assert re.search(r'"target": "x86_64-unknown-linux-gnu"', rows)
+    assert "fromJSON(needs.pin.outputs.matrix)" in text
     assert 'scripts/package_ragon.sh "${{ matrix.target }}" "$RAGON_BIN" dist' in text
 
 

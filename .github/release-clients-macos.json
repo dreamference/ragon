@@ -1,0 +1,29 @@
+{
+  "version": "0.9.10.1",
+  "target": "aarch64-apple-darwin",
+  "source_commit": "c72f102d1a9e063a3762c87a632c5daddfc02c7d",
+  "source_trees": {
+    ".gitmodules": "80bcb03844edd036de9a31e7180c15aa9e4763b7",
+    "codex": "064c6b8c737f5b41d171fdda80bd9ef10ad06eb3",
+    "codex-patches": "e39db7bd819659435c29c7b40721f5c563de3057",
+    "ragon-rs": "a4f9581cd6bc3bcd98e592deabafcdb8d78b5593",
+    "ragon-web-rs": "fcafd2535d90059b156d5a293e4a17940ccef785",
+    "ragon-code-rs": "01602df86ef85338ec88a8aacb11645096b0ec95",
+    "ragon-docs-rs": "bbe02749e038a427d1a79365e4ca4be31ddec532",
+    "contracts": "134736ac317d4db014719f76b8119a2b542fc1f5",
+    "desktop/ui": "486ebca83f17a165ce7581535fc31e7eb1f6b370",
+    "dreamference/runner": "e959036d7d1adb27287b7a48ae0cce048d2b1102",
+    "scripts/package_ragon.sh": "d4783ce1d4c76c48cf4836bf0a06a4c8a96fd8d7"
+  },
+  "staged_release": "clients-stage-macos-0.9.10.1",
+  "files": {
+    "codex-code-mode-host-aarch64-apple-darwin.gz": "d9d79d352787514b60282e19715684f90ba8ab578e876e0b6aa8c49c12884a2c",
+    "ragon-aarch64-apple-darwin.gz": "d89db4d29258b7a07d0a3374c099b940bf61d2459940d6180ff8e5259391e869",
+    "ragon-aarch64-apple-darwin.sha256sums": "d56364235d76a25d9e8e6c2d423413dac0d9f6dfb538d89ec77060fbd9b80775",
+    "ragon-code-aarch64-apple-darwin.gz": "a059916252bbc084ac9838d8a54307b84b35da4be1a64d3a39d5ee7b49defa12",
+    "ragon-fetch-aarch64-apple-darwin.gz": "afff43c70293289660d46b366319b6dc414e1e4d3d8861e6a56822c37ce37fd0",
+    "ragon-search-aarch64-apple-darwin.gz": "5a82259145a75a72643caf66513da2ab629a13f4bf93e56a4c8519d66f1d116e"
+  },
+  "minos": "11.0",
+  "built_on": "our own Mac (Apple M5 Max), not a GitHub runner"
+}

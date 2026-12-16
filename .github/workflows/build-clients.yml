@@ -53,19 +53,43 @@ permissions:
   contents: read
 
 jobs:
+  # Staged or built (scripts/mac_clients_stage.py): a release whose version is exactly the one
+  # .github/release-clients-macos.json pins ships the Apple-silicon client built on our own Mac and
+  # staged as assets of a draft release; the release job (release.yml) downloads them and refuses
+  # any SHA-256 mismatch, so no Apple-silicon runner is needed and that row leaves the matrix. The
+  # pin is refused if a client source path here differs from the commit it was built from. Any
+  # other version (and every push) builds all three rows. On Linux: deciding needs no Mac.
+  pin:
+    name: Apple-silicon client (staged or built)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      staged: ${{ steps.decide.outputs.staged }}
+      matrix: ${{ steps.decide.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Staged or built
+        id: decide
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          # JSON for runs-on: the self-hosted Mac's labels from MACOS_RUNNER, or macos-15.
+          MAC_RUNNER: ${{ (inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-15"' }}
+        run: |
+          decision="$(python3 scripts/mac_clients_stage.py decide --version "$INPUT_VERSION" \
+            --mac-runner "$MAC_RUNNER" --check-trees .)"
+          echo "$decision" | tee -a "$GITHUB_OUTPUT"
+          if grep -qx 'staged=true' <<< "$decision"; then
+            echo "::notice::$INPUT_VERSION ships the Apple-silicon client staged in .github/release-clients-macos.json (built on our own Mac); it is not built here."
+          fi
+
   build:
     name: ${{ matrix.target }}
+    needs: [pin]
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            runner: '"ubuntu-24.04"'
-          # JSON for runs-on: the self-hosted Mac's labels from MACOS_RUNNER, or macos-15.
-          - target: aarch64-apple-darwin
-            runner: ${{ (inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-15"' }}
-          - target: x86_64-apple-darwin
-            runner: '"macos-15-intel"'
+      # x86_64-unknown-linux-gnu on ubuntu-24.04, aarch64-apple-darwin on MAC_RUNNER above (left
+      # out when staged), x86_64-apple-darwin on macos-15-intel (scripts/mac_clients_stage.py).
+      matrix: ${{ fromJSON(needs.pin.outputs.matrix) }}
     runs-on: ${{ fromJSON(matrix.runner) }}
     # The Apple secrets live only in the release environment (main and release/* only); asked for
     # only when signing is, so a push to clients/** runs as before.
