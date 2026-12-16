@@ -794,6 +794,8 @@ The plan is `backlog/plan-auth-1.md`. Its rows form five lanes that run in paral
 
 ## 19. Out of scope, and the 3.0 list
 
+0.9.11 adds [enterprise sign-in](./DREAMFERENCE_ENTERPRISE_AUTH.md) with one outside OpenID Connect provider, decided by the owner on 2026-12-16. It builds on the client contract in §5 and brings three hardening items forward from 3.0 into 0.9.11: lockout and rate limits, refresh-token rotation with signing-key rollover, and a local password policy when enterprise sign-in is on.
+
 Not in 0.9.9 or version 1.0:
 - sign-in with an outside identity provider;
 - a guest role;
