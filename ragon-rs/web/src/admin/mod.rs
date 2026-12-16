@@ -486,6 +486,14 @@ fn is_json(headers: &HeaderMap) -> bool {
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
 }
 
+/// Whose request IDs these are on the REST routes: one administrator's one credential, on one node.
+fn rest_actor(caller: &Caller, headers: &HeaderMap, node: &str) -> String {
+    let identity = if caller.owner { "owner" } else {
+        web_login::bearer(header_str(headers, header::AUTHORIZATION)).unwrap_or_default()
+    };
+    crate::auth::sha256_hex(&json!(["admin/v1", caller.user_id, crate::auth::sha256_hex(identity), node]).to_string())
+}
+
 fn client_kind(headers: &HeaderMap, key: bool) -> &'static str {
     if key {
         return "api";
@@ -1897,10 +1905,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     let (receipt_actor, intent, request_key) = if !remember {
         (String::new(), String::new(), String::new())
     } else if let Some(canonical) = &canonical {
-        let identity = if caller.owner { "owner" } else {
-            web_login::bearer(header_str(headers, header::AUTHORIZATION)).unwrap_or_default()
-        };
-        let actor = crate::auth::sha256_hex(&json!(["admin/v1", caller.user_id, crate::auth::sha256_hex(identity), node]).to_string());
+        let actor = rest_actor(caller, headers, &node);
         let key = crate::auth::sha256_hex(&json!([actor, nonce]).to_string());
         (actor, rest::intent_digest(&action, &json!([canonical, body.get("ask"), body.get("confirm")])), key)
     } else {

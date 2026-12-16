@@ -2348,7 +2348,15 @@ async fn an_operation_log_pages_by_sequence_and_a_cancel_is_acknowledged() {
     board.cancel_state.lock().unwrap().replace("running".into());
     let mut cancel = Spec::post(&format!("v1/nodes/{N1}/operations/{JOB2}:cancel"), json!({}));
     assert_eq!(send(&env, &cancel).await.0, StatusCode::BAD_REQUEST, "no Idempotency-Key");
+    let mut named = cancel.clone();
+    named.headers.push(("idempotency-key", "not-a-request-id"));
+    assert_eq!(send(&env, &named).await.0, StatusCode::BAD_REQUEST, "the ID is a UUID");
     cancel.headers.push(("idempotency-key", Box::leak(uuid(77).into_boxed_str())));
+    for kind in ["text/plain", "application/x-www-form-urlencoded"] {
+        let plain = Spec { content_type: kind, ..cancel.clone() };
+        assert_eq!(send(&env, &plain).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{kind}");
+    }
+    assert!(board.cancelled.lock().unwrap().is_empty());
     let (status, body) = send(&env, &cancel).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(json_of(&body)["state"], "cancelling");
@@ -2375,7 +2383,11 @@ async fn an_ended_or_uncancellable_operation_is_never_told_to_stop_and_a_bundle_
     };
     let (status, body) = send(&env, &cancel(JOB1, 81)).await;
     assert_eq!((status, json_of(&body)["state"].as_str()), (StatusCode::ACCEPTED, Some("succeeded")));
+    assert_eq!(send(&env, &cancel(JOB1, 81)).await, (status, body), "a retry gets the first answer");
+    assert_eq!(send(&env, &cancel(bundle_job, 81)).await.0, StatusCode::CONFLICT, "an ID names one cancel");
     assert_eq!(send(&env, &cancel(restore, 82)).await.0, StatusCode::CONFLICT);
+    let absent = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/ffffffffffffffff"))).await;
+    assert_eq!(absent, (StatusCode::NOT_FOUND, "Not found.\n".to_owned()));
     assert!(board.cancelled.lock().unwrap().is_empty());
 
     board.bundle.lock().unwrap().replace(ragon_web_server::admin::BundleDownload {

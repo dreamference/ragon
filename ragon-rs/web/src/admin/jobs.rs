@@ -541,7 +541,7 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
         Ok(found) => found,
         Err(error) => return board_failure(&error),
     };
-    if !found.get("action").and_then(Value::as_str).is_some_and(|action| !NO_CANCEL.contains(&action)) {
+    if !may_cancel(&found) {
         record(found.get("node").and_then(Value::as_str).unwrap_or("-"), "refused: no cancel");
         return board_failure(&JobError::Refused("This job cannot be cancelled: it must not stop half-way.".to_string()));
     }
@@ -554,25 +554,45 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
             return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({}));
         }
     }
-    if let Err(error) = board.allow_cancel(&caller.request_key(&nonce)).await {
-        admin.state().forget(&caller.user_id, &nonce);
-        record(owner, "refused: cancel nonce");
-        return board_failure(&error);
-    }
-    match board.cancel(owner, &id, &caller.user_id, &caller.username).await {
-        Ok(updated) if updated["node"] == owner && updated["id"] == id => {
-            // A cancel that has not ended the job yet keeps its lock: the next read lets it go.
-            release_ended(server, std::slice::from_ref(&updated));
-            record(owner, "ok");
+    match stop(server, caller, owner, &id, &caller.request_key(&nonce)).await {
+        Ok(updated) => {
             let first = json!({ "ok": true, "job": id, "state": updated.get("state").cloned().unwrap_or_else(|| json!("cancelled")) });
             admin.state().answer(&caller.user_id, &nonce, first.clone());
             super::answer(StatusCode::OK, first)
         }
-        Ok(_) => board_failure(&JobError::Unreadable),
         Err(error) => {
             admin.state().forget(&caller.user_id, &nonce);
-            record("-", "failed");
             board_failure(&error)
+        }
+    }
+}
+
+/// Whether the job's action is readable and may stop half-way.
+pub(super) fn may_cancel(found: &Value) -> bool {
+    found.get("action").and_then(Value::as_str).is_some_and(|action| !NO_CANCEL.contains(&action))
+}
+
+/// The part of a cancel behind its claim: one ticket to the board, the unit stopped, the ended
+/// job's lock let go, and the audit line.
+pub(super) async fn stop(server: &Arc<Server>, caller: &Caller, owner: &str, id: &str, request_key: &str) -> Result<Value, JobError> {
+    let admin = &server.admin;
+    let record = |node: &str, result: &str| admin.write(caller, Record { node, action: "admin/cancel", inputs: json!({}), risk: "change", step_up: false, result: result.to_string(), job: Some(id) });
+    let board = admin.jobs.board();
+    if let Err(error) = board.allow_cancel(request_key).await {
+        record(owner, "refused: cancel nonce");
+        return Err(error);
+    }
+    match board.cancel(owner, id, &caller.user_id, &caller.username).await {
+        Ok(updated) if updated["node"] == owner && updated["id"] == id => {
+            // A cancel that has not ended the job yet keeps its lock: the next read lets it go.
+            release_ended(server, std::slice::from_ref(&updated));
+            record(owner, "ok");
+            Ok(updated)
+        }
+        Ok(_) => Err(JobError::Unreadable),
+        Err(error) => {
+            record("-", "failed");
+            Err(error)
         }
     }
 }

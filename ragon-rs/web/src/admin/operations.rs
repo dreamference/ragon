@@ -17,6 +17,8 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::Caller;
+use super::Record;
+use super::lock;
 use super::KeyRecord;
 use super::answer;
 use super::discovery;
@@ -49,7 +51,8 @@ impl Request<'_> {
     }
 
     fn missing(&self) -> Response {
-        self.refuse(StatusCode::NOT_FOUND, "not_found")
+        // The same words as a path that is not there: a hidden job and an absent one look alike.
+        super::not_found()
     }
 
     /// Whether this caller may know of the job: its node, and for a key its starter and action.
@@ -234,6 +237,12 @@ async fn log(request: &Request<'_>, uri: &Uri, id: &str) -> Response {
 async fn cancel(request: &Request<'_>, headers: &HeaderMap, id: &str, body: Body) -> Response {
     let invalid = || request.refuse(StatusCode::BAD_REQUEST, "invalid_request");
     let Ok(Some(nonce)) = rest::one_header(headers, "idempotency-key") else { return invalid() };
+    if !crate::policy::admin_node_id(nonce) {
+        return invalid();
+    }
+    if !super::is_json(headers) {
+        return request.refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type");
+    }
     let Ok(bytes) = axum::body::to_bytes(body, super::BODY_CAP).await else {
         return request.refuse(StatusCode::PAYLOAD_TOO_LARGE, "invalid_body");
     };
@@ -248,14 +257,41 @@ async fn cancel(request: &Request<'_>, headers: &HeaderMap, id: &str, body: Body
     if request.key.is_some_and(|key| key.scope == Some(Scope::Read)) {
         return request.refuse(StatusCode::FORBIDDEN, "scope_refused");
     }
+    // The request ID is claimed where the commands claim theirs, ended job or not.
+    let admin = &request.server.admin;
+    let actor = super::rest_actor(request.caller, headers, request.node);
+    let intent = format!("cancel:{id}");
+    let claimed = admin.state().claim(&actor, nonce, request.node, &intent, false, admin.clock.now());
+    match claimed {
+        lock::Claim::Fresh => {}
+        lock::Claim::Answered(first) => return answer(StatusCode::ACCEPTED, first),
+        lock::Claim::Conflict | lock::Claim::Running => {
+            return request.refuse(StatusCode::CONFLICT, "conflict");
+        }
+    }
+    let keep = |shown: Value| {
+        admin.state().answer(&actor, nonce, shown.clone());
+        answer(StatusCode::ACCEPTED, shown)
+    };
+    let forget = |response: Response| {
+        admin.state().forget(&actor, nonce);
+        response
+    };
     // An ended job answers with its record, and nothing is asked to stop.
     if !matches!(state(&job), "queued" | "running") {
-        return answer(StatusCode::ACCEPTED, project(&job));
+        admin.write(request.caller, Record { node: request.node, action: "admin/cancel", inputs: json!({}), risk: "change", step_up: false, result: "ended".to_string(), job: Some(id) });
+        return keep(project(&job));
     }
-    let message = json!({"job": id, "nonce": nonce}).to_string();
-    let done = jobs::cancel(request.server, request.caller, message.as_bytes()).await;
-    if !done.status().is_success() {
-        return done;
+    if !jobs::may_cancel(&job) {
+        return forget(request.refuse(StatusCode::CONFLICT, "not_cancellable"));
+    }
+    let request_key = crate::auth::sha256_hex(&json!([actor, nonce]).to_string());
+    if let Err(error) = jobs::stop(request.server, request.caller, request.node, id, &request_key).await {
+        return forget(match error {
+            jobs::JobError::Missing => request.missing(),
+            jobs::JobError::Refused(_) => request.refuse(StatusCode::CONFLICT, "conflict"),
+            _ => request.refuse(StatusCode::BAD_GATEWAY, "target_unavailable"),
+        });
     }
     match request.job(id).await {
         Ok(job) => {
@@ -265,9 +301,9 @@ async fn cancel(request: &Request<'_>, headers: &HeaderMap, id: &str, body: Body
                 shown["state"] = json!("cancelling");
                 shown["cancellable"] = json!(false);
             }
-            answer(StatusCode::ACCEPTED, shown)
+            keep(shown)
         }
-        Err(response) => response,
+        Err(response) => forget(response),
     }
 }
 
@@ -291,7 +327,7 @@ pub(super) async fn serve(
     // A key without a record was refused at the door; a node outside the fleet has no jobs.
     let known = server.admin.parts().fleet.nodes().iter().any(|known| known.id == node);
     if !known {
-        return request.refuse(StatusCode::NOT_FOUND, text::UNKNOWN_NODE);
+        return request.missing();
     }
     if operation == "operations" {
         return list(&request, uri).await;
@@ -309,7 +345,8 @@ pub(super) async fn serve(
         },
         _ => match request.job(id).await {
             Ok(job) if job["action"] == "diag.bundle" => {
-                jobs::download(server, caller, id, Some(node)).await
+                let download = jobs::download(server, caller, id, Some(node)).await;
+                if download.status() == StatusCode::NOT_FOUND { request.missing() } else { download }
             }
             Ok(_) => request.missing(),
             Err(response) => response,
