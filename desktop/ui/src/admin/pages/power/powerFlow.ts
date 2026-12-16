@@ -16,19 +16,25 @@ export type PowerState =
 
 const actionOf = (kind: PowerKind) => (kind === "reboot" ? "node.reboot" : "node.shutdown");
 
-/**
- * Reboot or shut down. Refused here while a job runs unless forced (stricter than the helper, which is the second guard);
- * `force` is always sent as given, never implied, so the primary's ticket names `--force` only when the admin ticked it.
- */
-export async function requestPower(t: PowerTransport, node: string, kind: PowerKind, force = false): Promise<PowerState> {
+export async function powerRefusal(jobs: PowerTransport["jobs"], node: string, force: boolean): Promise<PowerState | null> {
   let running: string[];
   try {
-    running = (await t.jobs(node)).filter(job => job.state === "running").map(job => job.id);
+    running = (await jobs(node)).filter(job => job.state === "running").map(job => job.id);
   } catch {
     // An unreadable job list is not "no jobs": refuse unless forced.
     running = force ? [] : ["unknown"];
   }
   if (running.length && !force) return { phase: "refused", running, line: powerText.refused(running.length, node) };
+  return null;
+}
+
+/**
+ * Reboot or shut down. Refused here while a job runs unless forced (stricter than the helper, which is the second guard);
+ * `force` is always sent as given, never implied, so the primary's ticket names `--force` only when the admin ticked it.
+ */
+export async function requestPower(t: PowerTransport, node: string, kind: PowerKind, force = false): Promise<PowerState> {
+  const blocked = await powerRefusal(t.jobs, node, force);
+  if (blocked) return blocked;
   const inputs: Inputs = { name: node, force };
   try {
     const answer = await t.call({ node, action: actionOf(kind), inputs });
