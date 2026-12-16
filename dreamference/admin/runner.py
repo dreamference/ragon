@@ -2000,10 +2000,15 @@ class AdminRunner:
 
     @classmethod
     def _read_fleet_tags(cls) -> dict[str, list[str]]:
-        """The fleet's tags, read from the file `Fleet` writes (never importing `Fleet`: its module
-        is the SSH side, which the Windows and macOS runner must not need to answer the dashboard)."""
+        """Reads the fleet's tags from the file `Fleet` writes.
+
+        It never imports `Fleet`: that module is the SSH side, which the Windows and macOS runner
+        must not need to answer the dashboard.
+        """
         try:
-            raw = json.loads((Path.home() / FLEET_TAGS_REL / TAGS_STATE_FILE).read_text(encoding="utf-8"))
+            raw = json.loads(
+                (Path.home() / FLEET_TAGS_REL / TAGS_STATE_FILE).read_text(encoding="utf-8")
+            )
         except (OSError, ValueError):
             return {}
         if not isinstance(raw, dict):
