@@ -34,6 +34,11 @@
 /specs/DREAMFERENCE_APP_UI_MATCH.md             @dreamference/docs
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_UI.md            @dreamference/docs
+/specs/DREAMFERENCE_RAGON_ADMIN_REST_API.md             @dreamference/docs
+/docs/reference/admin-client.html                       @dreamference/docs
+/docs/reference/admin-client.py                         @dreamference/docs
+/docs/reference/admin-rest.md                           @dreamference/docs
+/docs/reference/admin-rest-v1.openapi.json              @dreamference/docs
 /specs/DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md  @dreamference/docs
 /website/                                       @dreamference/docs
 /images/                                        @dreamference/docs
