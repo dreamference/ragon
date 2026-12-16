@@ -38,6 +38,19 @@ function energyDay(value: unknown): DayEnergy {
   return { day, wh: number(row?.estimated_wh) };
 }
 
+function resolveUnavailableReason(code: unknown): string {
+  switch (code) {
+    case "node_unreachable":
+      return energyText.nodeUnreachable;
+    case "node_unpaired":
+      return energyText.nodeUnpaired;
+    case "unsupported":
+      return energyText.telemetryUnsupported;
+    default:
+      return energyText.telemetryUnavailable;
+  }
+}
+
 export function parseEnergy(fields: Record<string, unknown> | undefined): EnergyView {
   if (!fields) throw new Error("report");
   const span = fields.quiet_hours as Partial<QuietHours> | null;
@@ -48,13 +61,11 @@ export function parseEnergy(fields: Record<string, unknown> | undefined): Energy
     quietHours = { from: span.from, to: span.to };
   }
   const telemetry = parseTelemetry(fields);
-  const explicitUnavailable = fields.telemetry_unavailable === true;
-  const reasonField = typeof fields.telemetry_reason === "string" && fields.telemetry_reason.trim()
-    ? fields.telemetry_reason.trim()
-    : null;
+  const explicitUnavailable =
+    fields.telemetry_unavailable === true || typeof fields.telemetry_reason_code === "string";
   const unavailableReason = explicitUnavailable
-    ? (reasonField ?? energyText.telemetryUnavailable)
-    : reasonField;
+    ? resolveUnavailableReason(fields.telemetry_reason_code)
+    : null;
   const quietHoursUnavailable = fields.quiet_hours_unavailable === true;
   return {
     telemetry,
@@ -85,7 +96,7 @@ export async function loadEnergy(transport: AdminTransport, node: string, period
     return {
       telemetry: null,
       quietHours: null,
-      unavailableReason: answer.summary.trim() || energyText.telemetryUnavailable,
+      unavailableReason: energyText.telemetryUnsupported,
       quietHoursUnavailable: true,
     };
   }
