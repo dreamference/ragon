@@ -1584,6 +1584,9 @@ async fn auth_login(State(server): State<Arc<Server>>, raw: axum::body::Bytes) -
     if create {
         fields.push(("create", "true"));
     }
+    if let Some(new_password) = field(&body, "new_password") {
+        fields.push(("new_password", new_password));
+    }
     forwarded(server.login.token(&fields).await)
 }
 
