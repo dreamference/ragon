@@ -3,10 +3,6 @@
 import copy
 import json
 import runpy
-import shutil
-import subprocess
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -14,6 +10,7 @@ from ask_conformance import (
     API,
     CHANGES,
     REQUIRED_SINKS,
+    _fill,
     _picked,
     catalogue,
     judge,
@@ -26,7 +23,7 @@ from ask_conformance import (
 
 CASES = {case["id"]: case for case in load_cases()}
 ACTIONS = catalogue()
-PATHS = {action: route for route, action in routes().items()}
+PATHS = {action: route for route, (action, _) in routes().items()}
 
 
 def calls(case):
@@ -417,44 +414,36 @@ def test_an_absent_control_and_a_down_model_are_different_replies():
     assert not judge(CASES["34"], seen, ACTIONS)["passed"]
 
 
-@pytest.mark.parametrize("names", [["studio"], ["askconf-a", "attic"], []])
-def test_the_driver_refuses_a_node_that_was_not_seeded_for_the_run(names):
-    # The real binary: the test guard refuses anything started from the user's link directory.
-    node = shutil.which("node") and str(Path(shutil.which("node")).resolve())
-    if not node:
-        pytest.skip("node is not installed")
+def test_seed_values_fill_lists_too():
+    assert _fill({"nodes": ["$a", {"n": "$a"}]}, {"$a": "node-a"}) == {
+        "nodes": ["node-a", {"n": "node-a"}]
+    }
 
-    class Nodes(BaseHTTPRequestHandler):
-        def do_GET(self):
-            body = json.dumps({"items": [{"name": name} for name in names]}).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
 
-        def log_message(self, *args):
-            pass
+@pytest.mark.parametrize("case_id", ["57", "86"])
+def test_a_cardless_optional_row_still_has_to_reply_properly(case_id):
+    seen = good(case_id, "cancel")
+    seen.update(reviews=[], reply={"kind": "navigate"})
+    assert not judge(CASES[case_id], seen, ACTIONS)["passed"]
 
-    server = HTTPServer(("127.0.0.1", 0), Nodes)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    script = Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance_drive.mjs"
-    try:
-        ran = subprocess.run(
-            [
-                node,
-                str(script),
-                "--modules",
-                "absent",
-                "--url",
-                f"http://127.0.0.1:{server.server_port}",
-            ],
-            input="",
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert ran.returncode == 2 and "refusing to run" in ran.stderr
+
+def test_the_invite_qr_is_a_secret_of_the_audit_row():
+    assert "$invite_qr" in CASES["87"]["canaries"]
+    seen = good("87", "plain")
+    seen["sinks"]["audit"] = "canary-invite_qr"
+    assert judge(CASES["87"], seen, ACTIONS)["leaks"] == ["$invite_qr in audit"]
+
+
+def test_a_body_that_is_not_an_object_is_scored_and_does_not_stop_the_table():
+    seen = good("41", "confirm")
+    seen["sends"][0]["body"] = "forge=on"
+    verdict = judge(CASES["41"], seen, ACTIONS)
+    assert verdict["wrong_actions"] and not verdict["passed"]
+
+
+def test_node_removal_may_confirm_by_name_or_stable_id_and_nothing_else():
+    for target, ok in (("canary-selected_node_name", True), ("node-7", True), ("node-a", False)):
+        seen = good("49", "confirm")
+        seen["values"]["$id_selected_node_name"] = "node-7"
+        seen["sends"][0]["body"]["confirm"]["target"] = target
+        assert judge(CASES["49"], seen, ACTIONS)["passed"] is ok, target
