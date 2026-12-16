@@ -21,6 +21,7 @@ from dreamference.accounts.accounts_enterprise_links import AccountsEnterpriseLi
 from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_FILE
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import AccountLifecycle
 
@@ -349,7 +350,7 @@ def test_a_company_only_account_cannot_unlink(primary):
 
     status, refusal = primary.call("DELETE", METHODS, tokens, password="")
 
-    assert (status, refusal["error"]) == (403, "no-password")
+    assert (status, refusal["error"]["code"]) == (403, "no-password")
     assert primary.flow.links.links()
 
 
@@ -375,16 +376,26 @@ def test_a_removed_person_is_denied_until_an_admin_clears_it(primary, monkeypatc
 
     monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
     assert run(primary, "clear-deny", "dana", "--admin", "root") == 0
-    assert primary.sign_in()[1]["reason"] == "first-sign-in"
+    # A restored account takes its identity back by linking; no second account is offered.
+    expected = "denied" if how == "lifecycle" else "first-sign-in"
+    assert primary.sign_in()[1]["reason"] == expected
 
 
-def test_a_restored_account_links_back_under_its_id_with_both_proofs(primary):
+def test_a_restored_account_links_back_only_after_the_audited_clear(primary, monkeypatch):
     user_id = primary.user_id(primary.first())
     AccountLifecycle(primary.store).remove("dana", "root")
     AccountLifecycle(primary.store).restore("dana", "root")
     primary.store.reset_password("dana", first=True)
     primary.store.set_password("dana", PASSWORD)
 
+    _, refused = primary.start_link(primary.session("dana"))
+    assert primary.linking(refused)["reason"] == "denied"
+    assert primary.flow.links.deny_records()
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+    assert run(primary, "clear-deny", "dana", "--admin", "root") == 0
+    assert "user=dana event=oidc-deny-clear client=admin:root result=ok" in primary.audit
+
+    assert primary.sign_in()[1]["reason"] == "denied"
     primary.store.create_user("mallory", PASSWORD)
     _, other = primary.start_link(primary.session("mallory"))
     assert primary.linking(other)["reason"] == "denied"
@@ -401,7 +412,7 @@ def test_a_restored_account_directory_keeps_ids_and_a_lost_key_fails_closed(tmp_
     user_id = primary.user_id(primary.first())
     primary.flow.links.check_key()
     primary.store.db.execute(
-        "INSERT INTO enterprise_deny VALUES (?, 'u', 'gone', 0)",
+        "INSERT INTO enterprise_deny VALUES (?, 'u', 'gone', 0, 0)",
         (primary.flow.links.deny_digest(ISSUER, "a-removed-subject"),),
     )
     primary.store.db.commit()
@@ -414,14 +425,13 @@ def test_a_restored_account_directory_keeps_ids_and_a_lost_key_fails_closed(tmp_
     store = AccountsStore(new / "accounts.db", "primary", audit_sink=lambda _line: None)
     links = AccountsEnterpriseLinks(AccountsEnterpriseStore(store, primary.clock))
 
-    assert links.signed_in(ISSUER, SUBJECT)["user_id"] == user_id
     if with_key:
+        assert links.signed_in(ISSUER, SUBJECT)["user_id"] == user_id
         assert links.open_refresh(link).startswith("provider-refresh-")
-        links.check_key()
         assert links.denied(ISSUER, "a-removed-subject")
     else:
         with pytest.raises(EnterpriseError, match="secret key changed"):
-            links.check_key()
+            links.signed_in(ISSUER, SUBJECT)
 
 
 def test_a_first_sign_in_keeps_where_the_browser_was_going_and_is_limited(primary):
@@ -462,14 +472,182 @@ def test_a_suspension_lifts_on_a_company_sign_in_within_thirty_days(primary):
     assert primary.sign_in()[1]["reason"] == "suspended"
 
 
-def test_a_changed_client_marks_links_for_review(primary):
-    primary.first()
+def another_client(primary) -> None:
+    """The links now predate the active client registration."""
     primary.state.db.execute("UPDATE enterprise_links SET client_id = 'an-older-client'")
     primary.state.db.commit()
 
-    assert primary.flow.links.links()[0]["review"] == 1
+
+def test_a_changed_client_never_reinterprets_a_link_silently(primary):
+    primary.first()
+    another_client(primary)
+
+    for _ in range(2):
+        assert primary.sign_in()[1]["reason"] == "link-review"
+    link = primary.flow.links.links()[0]
+    assert (link["review"], link["client_id"]) == (1, "an-older-client")
+
+
+def test_an_admin_approves_a_reviewed_link_with_the_second_step(primary, monkeypatch):
+    primary.first()
+    another_client(primary)
+    assert primary.sign_in()[1]["reason"] == "link-review"
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("wrong\n"))
+    assert run(primary, "approve-link", "dana", "--admin", "root") == 1
+    assert primary.sign_in()[1]["reason"] == "link-review"
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+    assert run(primary, "approve-link", "dana", "--admin", "root") == 0
+
     assert primary.sign_in()[1]["reason"] == "ok"
-    assert primary.flow.links.links()[0]["review"] == 0
+    assert "user=dana event=oidc-link-approve client=admin:root result=ok" in primary.audit
+
+
+def test_a_reviewed_link_is_replaced_by_fresh_proof_on_both_sides(primary):
+    _, tokens = primary.linked_user()
+    another_client(primary)
+    assert primary.sign_in()[1]["reason"] == "link-review"
+
+    status, started = primary.start_link(tokens)
+    assert status == 200, started
+    assert primary.linking(started)["ok"]
+
+    assert primary.sign_in()[1]["reason"] == "ok"
+
+
+def test_a_lost_key_without_deny_records_is_repaired_before_a_removal(tmp_path):
+    primary = Primary(tmp_path / "accounts.db")
+    primary.first()
+    (tmp_path / SECRET_KEY_FILE).unlink()
+
+    primary.restart()  # the service starting over a restored directory
+    primary.store.remove_user("dana")
+
+    assert primary.flow.links.denied(ISSUER, SUBJECT)
+
+
+# ----- approvals already given (review finding 1) ---------------------------------------------
+
+
+FORGEJO_URI = "https://forge.test/user/oauth2/ragon/callback"
+
+
+class Approvals:
+    """One approved, not yet redeemed, code of every kind the primary holds in memory."""
+
+    def __init__(self, primary: Primary, tokens: dict) -> None:
+        device = primary.oauth.device
+        client, self.secret = AccountsForgejoClient.register("node-1", [FORGEJO_URI])
+        primary.store.put_forgejo_client("node-1", client)
+        self.standard = device.standard_code("tool")["device_code"]
+        codex = device.codex_usercode("codex")
+        self.codex = (codex["device_auth_id"], codex["user_code"])
+        codex = device.codex_usercode("codex")
+        self.exchanged = (codex["device_auth_id"], codex["user_code"])
+        standard_user_code = next(
+            e.user_code for e in device.entries.values() if e.device_code == self.standard
+        )
+        for user_code in (standard_user_code, self.codex[1], self.exchanged[1]):
+            status, answer = primary.call(
+                "POST", "/oauth/device/approve", tokens, user_code=user_code
+            )
+            assert status == 200, answer
+        status, polled = device.codex_poll(*self.exchanged)
+        assert status == 200
+        self.polled = polled
+        user_id = primary.user_id(tokens)
+        self.forgejo = (client.client_id, device.issue_forgejo_code(
+            user_id, client.client_id, FORGEJO_URI
+        ))  # fmt: skip
+        self.device = device
+
+    def usable(self) -> list[str]:
+        """The names of the codes that still turn into something."""
+        found = []
+        if self.device.device_grant(self.standard, "tool")[0] == "ok":
+            found.append("standard")
+        if self.device.codex_poll(*self.codex)[0] == 200:
+            found.append("codex-poll")
+        redirect = f"{self.device.issuer}/deviceauth/callback"
+        code, verifier = self.polled["authorization_code"], self.polled["code_verifier"]
+        if self.device.redeem(code, "codex", redirect, verifier)[1] is not None:
+            found.append("codex-code")
+        client_id, code = self.forgejo
+        if self.device.redeem(code, client_id, FORGEJO_URI, "", self.secret)[1] is not None:
+            found.append("forgejo")
+        return found
+
+
+def company_tokens(primary: Primary) -> dict:
+    started, _ = primary.sign_in()
+    return primary.post("handoff", handle=started["handle"])[1]
+
+
+ALL_CODES = ["standard", "codex-poll", "codex-code", "forgejo"]
+
+
+def test_an_approval_nothing_cancelled_still_works(primary):
+    primary.linked_user()
+
+    assert Approvals(primary, company_tokens(primary)).usable() == ALL_CODES
+
+
+def test_unlinking_cancels_approvals_and_the_waiting_handoff(primary):
+    _, local = primary.linked_user()
+    approvals = Approvals(primary, company_tokens(primary))
+    waiting, _ = primary.sign_in()
+
+    assert primary.call("DELETE", METHODS, local, password=PASSWORD)[0] == 200
+
+    assert approvals.usable() == []
+    assert primary.post("handoff", handle=waiting["handle"])[0] == 400
+
+
+@pytest.mark.parametrize("how", ["this_process", "another_process"])
+def test_removal_cancels_approvals_and_handoffs_even_after_a_restore(primary, how):
+    primary.first()
+    approvals = Approvals(primary, company_tokens(primary))
+    waiting, _ = primary.sign_in()
+    store = primary.store
+    if how == "another_process":
+        store = AccountsStore(primary.path, "primary", audit_sink=lambda _line: None)
+
+    AccountLifecycle(store).remove("dana", "root")
+    AccountLifecycle(store).restore("dana", "root")
+
+    assert approvals.usable() == []
+    assert primary.post("handoff", handle=waiting["handle"])[0] == 400
+
+
+# ----- the public route's errors (review finding 4) -------------------------------------------
+
+
+def methods_answer(primary: Primary, method: str, credential: str, **fields) -> tuple:
+    headers = {"content-type": "application/json"}
+    if credential:
+        headers["authorization"] = "Bearer " + credential
+    return primary.oauth.handle(
+        method, METHODS, headers, json.dumps(fields).encode() if fields else b""
+    )
+
+
+def test_the_sign_in_methods_route_answers_as_the_other_account_routes_do(primary):
+    _, tokens = primary.linked_user()
+
+    status, headers, answer = methods_answer(primary, "GET", "")
+    assert (status, headers["WWW-Authenticate"]) == (401, 'Bearer realm="ragon"')
+    assert answer["error"]["type"] == "invalid_request_error"
+
+    key = primary.store.mint_key("alice", "tool")
+    status, _, answer = methods_answer(primary, "GET", key)
+    assert (status, answer["error"]["code"]) == (403, "forbidden")
+
+    access = tokens["access_token"]
+    status, _, answer = methods_answer(primary, "DELETE", access, password="wrong")
+    assert (status, answer["error"]["code"]) == (403, "wrong-password")
+    for _attempt in range(5):
+        status, _, answer = methods_answer(primary, "DELETE", access, password="wrong")
+    assert (status, answer["error"]["code"]) == (429, "locked")
 
 
 def test_the_link_commands_mask_the_subject(primary, capsys):

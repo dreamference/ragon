@@ -24,3 +24,4 @@ class DeviceEntry:
     created_at: float = 0.0
     home_hash: str = ""
     origin: str = ""
+    approved_at: float = 0.0

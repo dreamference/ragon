@@ -4,8 +4,11 @@ A link is the exact pair `(iss, sub)`, compared byte for byte, and one active hu
 are unique, so a simultaneous or retried first sign-in cannot make two accounts. A removed
 account takes its link with it and leaves a **deny record**, a keyed digest of the pair, that
 refuses the identity until an admin clears it; a database trigger does this, so every way of
-removing an account does. None of these tables is part of `user export`: restoring the
-primary's account directory (store and key) restores the links under the same user IDs.
+removing an account does. Removal and unlinking also set the account's **cutoff**: an approval
+given before it (a device or Forgejo code the service holds in memory) is no longer redeemed,
+whichever process removed the account and whether or not it was restored since. None of these
+tables is part of `user export`: restoring the primary's account directory (store and key)
+restores the links under the same user IDs.
 """
 
 import contextlib
@@ -14,6 +17,7 @@ import hmac
 import json
 import re
 import sqlite3
+import time
 import uuid
 from collections.abc import Iterator, Mapping
 from typing import Any, Final
@@ -46,8 +50,10 @@ CREATE TABLE IF NOT EXISTS enterprise_links (
     review INTEGER NOT NULL DEFAULT 0, deny_digest TEXT NOT NULL, PRIMARY KEY (iss, sub)
 );
 CREATE TABLE IF NOT EXISTS enterprise_deny (
-    digest TEXT PRIMARY KEY, user_id TEXT NOT NULL, username TEXT NOT NULL, created REAL NOT NULL
+    digest TEXT PRIMARY KEY, user_id TEXT NOT NULL, username TEXT NOT NULL, created REAL NOT NULL,
+    relink INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS enterprise_cutoffs (user_id TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS enterprise_pending (
     handle_hash TEXT PRIMARY KEY, identity TEXT NOT NULL, suggested TEXT NOT NULL,
     label TEXT NOT NULL, expires REAL NOT NULL
@@ -68,6 +74,9 @@ BEGIN
         FROM enterprise_links WHERE user_id = OLD.user_id;
     DELETE FROM enterprise_links WHERE user_id = OLD.user_id;
     DELETE FROM enterprise_company_sessions WHERE user_id = OLD.user_id;
+    DELETE FROM enterprise_handoffs WHERE user_id = OLD.user_id;
+    DELETE FROM enterprise_link_requests WHERE user_id = OLD.user_id;
+    INSERT OR REPLACE INTO enterprise_cutoffs VALUES (OLD.user_id, NEW.removed);
 END;
 """
 
@@ -82,6 +91,14 @@ class AccountsEnterpriseLinks:
         self.db = state.db
         self.db.executescript(SCHEMA)
         self.db.commit()
+        used = self.db.execute(
+            "SELECT 1 FROM enterprise_links UNION ALL SELECT 1 FROM enterprise_deny"
+        ).fetchone()
+        if used:
+            # Before anything can be removed: a removal copies the link's digest as it is. A
+            # changed key with deny records stays refused at every sign-in.
+            with contextlib.suppress(EnterpriseError):
+                self.check_key()
 
     @contextlib.contextmanager
     def writing(self) -> Iterator[sqlite3.Connection]:
@@ -152,21 +169,30 @@ class AccountsEnterpriseLinks:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def cancelled(self, user_id: str, approved_at: float) -> bool:
+        """Whether an approval given at that time was cancelled by a later removal or unlink."""
+        row = self.db.execute(
+            "SELECT at FROM enterprise_cutoffs WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return row is not None and approved_at <= row["at"]
+
     def denied(self, iss: str, sub: str, user_id: str = "") -> bool:
         """Whether a deny record refuses the identity.
 
         Args:
             iss: The issuer.
             sub: The subject.
-            user_id: An account that may still link it: the one whose removal made the record.
+            user_id: The account asking to link it: allowed once an admin cleared the record of
+                that same, since restored, account.
 
         Returns:
             bool: True when refused.
         """
         row = self.db.execute(
-            "SELECT user_id FROM enterprise_deny WHERE digest = ?", (self.deny_digest(iss, sub),)
+            "SELECT user_id, relink FROM enterprise_deny WHERE digest = ?",
+            (self.deny_digest(iss, sub),),
         ).fetchone()
-        return row is not None and row["user_id"] != user_id
+        return row is not None and not (row["relink"] and row["user_id"] == user_id)
 
     def deny_records(self) -> list[dict[str, Any]]:
         """Who is denied, by the name their account had."""
@@ -176,12 +202,33 @@ class AccountsEnterpriseLinks:
         return [dict(row) for row in rows]
 
     def clear_deny(self, name: str) -> int:
-        """Removes the deny records of a removed account, named by user ID or username."""
+        """Clears the deny records of a removed account, named by user ID or username.
+
+        A record of an account that was restored since is kept, marked: its identity may be
+        linked back to that account only, never make a second one.
+
+        Args:
+            name: The user ID or the username.
+
+        Returns:
+            int: How many records were cleared.
+        """
+        cleared = 0
         with self.writing() as db:
-            return db.execute(
-                "DELETE FROM enterprise_deny WHERE user_id = ? OR lower(username) = ?",
+            rows = db.execute(
+                "SELECT digest, user_id FROM enterprise_deny"
+                " WHERE user_id = ? OR lower(username) = ?",
                 (name, name.lower()),
-            ).rowcount
+            ).fetchall()
+            for row in rows:
+                if self.accounts.user_by_id(row["user_id"]) is None:
+                    db.execute("DELETE FROM enterprise_deny WHERE digest = ?", (row["digest"],))
+                else:
+                    db.execute(
+                        "UPDATE enterprise_deny SET relink = 1 WHERE digest = ?", (row["digest"],)
+                    )
+                cleared += 1
+        return cleared
 
     def mark_review(self) -> None:
         """Marks the links another issuer or client than the active one made."""
@@ -192,6 +239,33 @@ class AccountsEnterpriseLinks:
             self.db.execute(
                 "UPDATE enterprise_links SET review = 1 WHERE iss <> ? OR client_id <> ?",
                 (config["issuer"], config["client_id"]),
+            )
+
+    def approve_review(self, user_id: str) -> None:
+        """An admin's review of a link: it now counts for the active client.
+
+        The caller has checked the second step.
+
+        Args:
+            user_id: The person.
+
+        Raises:
+            EnterpriseError: Without a link under review, or one of another issuer.
+        """
+        self.mark_review()
+        link = self.link_for_user(user_id)
+        config = self.state.config(SLOT_ACTIVE)
+        if link is None or config is None or not link["review"]:
+            raise EnterpriseError("no-review", "That account has no link to review.")
+        if link["iss"] != config["issuer"]:
+            raise EnterpriseError(
+                "other-issuer", "The link is of another issuer: the person links again."
+            )
+        with self.db:
+            self.db.execute(
+                "UPDATE enterprise_links SET client_id = ?, revision = ?, review = 0"
+                " WHERE user_id = ?",
+                (config["client_id"], config["revision"], user_id),
             )
 
     # ----- sign-in of a linked identity --------------------------------------------------
@@ -212,28 +286,28 @@ class AccountsEnterpriseLinks:
     def signed_in(self, iss: str, sub: str) -> dict[str, Any] | None:
         """The user of a linked identity, after a fresh proof at the provider; None unlinked.
 
-        A proof lifts a provider suspension younger than 30 days (§4.2) and the review mark.
+        A proof lifts a provider suspension younger than 30 days (§4.2). It never lifts a
+        review mark: a link made under another client registration is not reinterpreted (§2).
 
         Raises:
             EnterpriseError: When the account may not be signed in to.
         """
+        self.check_key()
         self.mark_review()
         link = self.link_of(iss, sub)
         if link is None:
             return None
         user = self.person(link["user_id"])
+        if link["review"]:
+            raise EnterpriseError(
+                "link-review",
+                "The company sign-in settings changed: sign in with your password and link"
+                " again, or ask your admin to approve the link.",
+            )
         if link["suspended"] is not None:
             if self.state.clock() - link["suspended"] > SUSPENSION_KEEP_S:
                 raise EnterpriseError("suspended", "This account is suspended; ask your admin.")
             self.resume(user["user_id"])
-        config = self.state.config(SLOT_ACTIVE)
-        if config is not None and iss == config["issuer"]:
-            with self.db:
-                self.db.execute(
-                    "UPDATE enterprise_links SET client_id = ?, revision = ?, review = 0"
-                    " WHERE iss = ? AND sub = ?",
-                    (config["client_id"], config["revision"], iss, sub),
-                )
         return user
 
     # ----- the provider's refresh token and the re-check (EA3) ---------------------------
@@ -513,7 +587,7 @@ class AccountsEnterpriseLinks:
                 )
             db.execute("DELETE FROM enterprise_links WHERE user_id = ?", (user["user_id"],))
             self.insert(db, (iss, sub), user["user_id"], config, sealed)
-            # A restored account that proved both sides takes its own identity back.
+            # Only a record an admin cleared for this account got past `denied` above.
             db.execute(
                 "DELETE FROM enterprise_deny WHERE digest = ?", (self.deny_digest(iss, sub),)
             )
@@ -563,4 +637,10 @@ class AccountsEnterpriseLinks:
                 "DELETE FROM device_codes WHERE approved_user_id = ? AND consumed = 0", (user_id,)
             )
             db.execute("DELETE FROM pairing_codes WHERE user_id = ?", (user_id,))
+            db.execute("DELETE FROM enterprise_handoffs WHERE user_id = ?", (user_id,))
+            db.execute("DELETE FROM enterprise_link_requests WHERE user_id = ?", (user_id,))
+            # Wall-clock, as the removal trigger and the in-memory codes' times are.
+            db.execute(
+                "INSERT OR REPLACE INTO enterprise_cutoffs VALUES (?, ?)", (user_id, time.time())
+            )
         return ended
