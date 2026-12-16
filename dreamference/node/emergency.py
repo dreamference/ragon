@@ -22,6 +22,7 @@ The code and the passphrase arrive on standard input as JSON, never as arguments
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -52,6 +53,8 @@ if TYPE_CHECKING:
 
 CODE_DIGITS: Final[int] = 8
 CODE_TTL_S: Final[int] = 600
+MAX_CANDIDATES: Final[int] = 10
+ACCOUNTS: Final[str] = "accounts"
 MAX_PORT: Final[int] = 65535
 HOST_PUNCTUATION: Final[str] = ".-"
 MATCH: Final[str] = "match"
@@ -78,7 +81,10 @@ MESSAGES: Final[dict[str, str]] = {
     "bad_code": f"That code does not match, has expired or was used. Make a new one at the node with: {MINT_COMMAND}",
     "no_passphrase": "Enter the backup passphrase: promote restores accounts and settings from the newest backup.",
     "primary_up": "The primary still answers. Move the primary with the move-primary wizard on the primary instead.",
-    "no_backup": "There is no backup to restore from, so this node cannot become the primary here.",
+    "no_backup": (
+        "There is no backup with the primary's accounts to restore from, so this node cannot"
+        " become the primary here."
+    ),
     "restore_failed": "The newest backup could not be restored: {reason}",
     "half_promoted": (
         "The backup {file} was restored, but making this node the primary failed: {reason}"
@@ -119,39 +125,53 @@ def _spawn_detached(argv: list[str]) -> None:
     )
 
 
-def newest_backup(backups: "AdminBackups") -> tuple[str | None, str]:
-    """(destination, file) of the backup to restore: the stored destination's newest, else the newest in any place.
+def backup_candidates(backups: "AdminBackups") -> list[tuple[str | None, str]]:
+    """(destination, file) of every backup promote may restore, newest first.
 
     A secondary usually has no destination of its own: the primary's backups sit on a share it
-    also mounts (RQ-25.1), so every place `backup.destinations` lists is searched. File names
-    sort by time. (None, "") means there is none.
+    also mounts (RQ-25.1), so the stored destination and every place `backup.destinations` lists
+    are searched. File names sort by time; the first MAX_CANDIDATES are kept.
     """
-    names = backups.backups()
-    if names:
-        return None, names[0]
-    found = [
-        (name, place)
-        for place in backups.destinations()
-        for name in backups.backups(destination=place)[:1]
-    ]
-    if not found:
-        return None, ""
-    name, place = max(found)
-    return place, name
+    found: dict[str, str | None] = dict.fromkeys(backups.backups())
+    for place in backups.destinations():
+        for name in backups.backups(destination=place):
+            found.setdefault(name, place)
+    newest = sorted(found, reverse=True)[:MAX_CANDIDATES]
+    return [(found[name], name) for name in newest]
 
 
 def _restore_newest(passphrase: str, backups: "AdminBackups | None" = None) -> str:
-    """Restore accounts and settings from the newest backup; return its name ("" when none)."""
-    if backups is None:
-        from dreamference.admin.backups import AdminBackups
+    """Restore the newest backup that holds an account store; return its name ("" when none).
 
+    A share may also hold members' backups, which carry no account store (a member keeps none);
+    those are skipped, so a member's newer backup never replaces the primary's accounts. Each
+    candidate is opened (authenticated and decrypted) before anything is written.
+
+    Raises:
+        ValueError: No candidate opened with this passphrase (the first refusal's reason).
+    """
+    from dreamference.admin.backups import SECTIONS, AdminBackups
+
+    if backups is None:
         backups = AdminBackups()
-    place, name = newest_backup(backups)
-    if not name:
-        return ""
-    with contextlib.redirect_stdout(io.StringIO()):
-        backups.restore(name, passphrase, destination=place)
-    return name
+    refusals: list[str] = []
+    for place, name in backup_candidates(backups):
+        opened: dict[str, bytes] = {}
+        keep = {section: functools.partial(opened.__setitem__, section) for section in SECTIONS}
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                backups.restore(name, passphrase, keep, destination=place)
+        except Exception as error:  # noqa: BLE001 - the backup layer's refusal, said on the page
+            refusals.append(str(error) or type(error).__name__)
+            continue
+        if ACCOUNTS not in opened:
+            continue
+        with contextlib.redirect_stdout(io.StringIO()):
+            backups.restore(name, passphrase, destination=place)
+        return name
+    if refusals:
+        raise ValueError(refusals[0])
+    return ""
 
 
 def _become_primary() -> None:
