@@ -55,6 +55,14 @@ A change to a module someone else owns goes through that owner (an inbox line). 
 - `pick_peer(&peers, wanted, node_overlay_name) -> Pick::{One, None, Several, ThisNode}`: an exact match wins over a prefix, case-insensitive.
 - `Refused(String)` is console wording from the HTTP status alone. It never carries server text.
 
+### `setup` (rel11-w-netbird)
+- `Stage::new(&dirs, install_dir, windows, dns_name, relay_name, node_id, "YYYYMMDD")`; `health_port`, `metrics_port` and `ready_within` are public, so tests can move them.
+- `trait Processes { stop_tunnel, start_supervised, start_first(&Command), stop_server }`: each returns `Result<(), String>` and is Ok when there is nothing to do.
+- `control_plane(&stage, transport, processes, prove) -> Result<String, Refused>`: the stage as a whole (see "Setup order"). It returns the token, which it also keeps in `admin-token`.
+- `write_files(&stage) -> Result<relay secret, Refused>`. The box's relay shares that secret.
+- `wait_ready(t, within)`, `read_private(&dirs, name)`, and the names `RELAY_SECRET`, `STORE_KEY`, `ADMIN_TOKEN`, `OWNER_PASSWORD`.
+- The launcher's `remote setup` arm (rel11-w-remote-client's `src/remote_primary.rs`) calls `control_plane` after the CA and certificate stages and before the box, tunnel and own-peer stages, as Linux orders them.
+
 ### `tunnel` (rel11-w-remote-server)
 - `BOX_TUNNEL_PORT` (8443), `BOX_TUNNEL_USER`.
 - `ssh_program(windows, system_root, path_ssh)`, `ssh_args(&dirs, dns, windows)`.
@@ -72,14 +80,13 @@ A change to a module someone else owns goes through that owner (an inbox line). 
 
 - **Certificates to control plane.** The control plane reads PEM files at `dirs.server_certificate()` (the chain) and `dirs.server_key()`, and loads them once at start. After a renewal, restart the `netbird-server` sidecar.
 - **Tunnel to control plane.** The tunnel forwards box `127.0.0.1:8443` to node `127.0.0.1:CONTROL_PLANE_PORT`.
-- **Setup order.** The first setup runs in this order, then hands the token to the secret store (Q63), never to a file or a command line:
-  1. `render_config`;
-  2. `confine::prove`;
-  3. start `first_start_command(.., &proof)?`;
-  4. wait for `setup_required() == Some(true)`;
-  5. `first_setup`, then `renew_token`;
-  6. stop;
-  7. the supervised start.
+- **Setup order.** `setup::control_plane(&Stage, transport, processes, confine::prove)` runs the control plane's stage of `remote setup` (the Linux `_stage_control_plane`). The launcher supplies `setup::Processes`: stop the tunnel, the supervised start, the first start as its own child, and stop. The order is:
+  1. `write_files`: the relay secret and the store key, made once and then kept (a new store key leaves the store unreadable), and `render_config` written privately;
+  2. the tunnel stopped (the caller's tunnel stage starts it again), then the supervised start and `wait_ready`;
+  3. already set up with `admin-token` kept: `owner_id` and `renew_token`, and the old token is kept if that fails. Already set up with the token lost: refused, and nothing changes (`remove --purge` starts over);
+  4. not set up: stop; `confine::prove`; start `first_start_command(.., &proof)?`; wait for `setup_required() == Some(true)`; `first_setup` with a random password kept in `owner-password`; the one-day token kept at once, then `renew_token`; stop the first start (also on any failure); the supervised start.
+
+  The token and the password go to private files in the state folder, `admin-token` and `owner-password`. On Unix they are 0600 in a 0700 folder. On Windows they live in the installer's state folder, closed to the engine's account. This is how Linux keeps them (`RemoteSettings.write_private`) and where the launcher reads them (`src/remote_primary.rs`). "Keys stored like other secrets" (Q63) means this. The token never goes into a console line, a log or a command line.
 - **Air-gapped start.** Every start of the server sets `GEOLOCATION_OFF_ENV`; the descriptor does too.
 - **Descriptors.** The three descriptors ship in the supervisor's folder `ragon-rs/supervisor/sidecars/` (I1), which the installer copies beside the supervisor, so a normal install plans them and makes the control plane's two blocks (`tests/confined_descriptor.rs` loads that folder with the supervisor's own loader). The node policy keeps all three off until `remote setup` turns them on (spec §0.6).
 

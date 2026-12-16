@@ -18,9 +18,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ragon_remote_node::confine;
-use ragon_remote_node::control_plane::{first_start_command, program_name, render_config, ServerConfig};
+use ragon_remote_node::control_plane::{first_start_command, program_name, render_config, server_command, ServerConfig};
 use ragon_remote_node::management::{self, Transport};
 use ragon_remote_node::paths::RemoteDirs;
+use ragon_remote_node::setup;
 
 const NAME: &str = "remote.example.test";
 
@@ -197,5 +198,112 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
     assert!(!key.is_empty());
     assert_eq!(management::peers(&mut api, &token), Some(Vec::new()));
 
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The supervised start and the first start as this test's own children (the launcher runs the
+/// first through the supervisor's sidecar instead).
+struct Children {
+    install: PathBuf,
+    dirs: RemoteDirs,
+    log: PathBuf,
+    child: Option<Killed>,
+    starts: Vec<&'static str>,
+}
+
+impl Children {
+    fn spawn(&mut self, command: &ragon_remote_node::control_plane::Command, which: &'static str) -> Result<(), String> {
+        setup::Processes::stop_server(self)?;
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(&self.log).map_err(|e| e.to_string())?;
+        let child = Command::new(&command.program)
+            .args(&command.args)
+            .envs(command.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdout(log.try_clone().map_err(|e| e.to_string())?)
+            .stderr(log)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        self.child = Some(Killed(child));
+        self.starts.push(which);
+        Ok(())
+    }
+}
+
+impl setup::Processes for Children {
+    fn stop_tunnel(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn start_supervised(&mut self) -> Result<(), String> {
+        let command = server_command(&self.install, &self.dirs, false);
+        self.spawn(&command, "supervised")
+    }
+    fn start_first(&mut self, command: &ragon_remote_node::control_plane::Command) -> Result<(), String> {
+        self.spawn(command, "first")
+    }
+    fn stop_server(&mut self) -> Result<(), String> {
+        self.child = None;
+        // The port is free again before the next start binds it.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while TcpStream::connect(("127.0.0.1", ragon_remote_node::control_plane::CONTROL_PLANE_PORT)).is_ok() {
+            if Instant::now() > deadline {
+                return Err("the server kept its port".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "needs NETBIRD_SERVER_BIN (scripts/build_netbird_server.sh), openssl and curl; uses port 33073, so run with --test-threads=1"]
+fn the_setup_stage_makes_the_owner_once_and_a_rerun_renews_the_token_on_the_real_server() {
+    let binary = PathBuf::from(std::env::var_os("NETBIRD_SERVER_BIN").expect("NETBIRD_SERVER_BIN names the server built by scripts/build_netbird_server.sh"));
+    assert!(binary.is_file(), "{} is not a file", binary.display());
+    assert!(have("openssl") && have("curl"), "openssl and curl are needed");
+    let home = std::env::temp_dir().join(format!("ragon-remote-setup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let dirs = RemoteDirs::unix(&home);
+    std::fs::create_dir_all(&dirs.server).unwrap();
+    let install = home.join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::copy(&binary, install.join(program_name(false))).unwrap();
+    let key = dirs.server_key().to_string_lossy().into_owned();
+    let crt = dirs.server_certificate().to_string_lossy().into_owned();
+    let made = run(
+        "openssl",
+        &[
+            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "-keyout", &key, "-out", &crt, "-days", "1", "-subj", &format!("/CN={NAME}"),
+            "-addext", &format!("subjectAltName=DNS:{NAME}"),
+        ],
+    );
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+
+    let mut stage = setup::Stage::new(&dirs, &install, false, NAME, NAME, "0123456789abcdef", "20261216");
+    stage.health_port = free_port();
+    stage.metrics_port = free_port();
+    let log = home.join("server.log");
+    let mut children = Children { install: install.clone(), dirs: dirs.clone(), log: log.clone(), child: None, starts: Vec::new() };
+    let mut api = Curl { cacert: &dirs.server_certificate(), port: ragon_remote_node::control_plane::CONTROL_PLANE_PORT, scratch: &home };
+    let show = |what: &str| format!("{what}; log:\n{}", std::fs::read_to_string(&log).unwrap_or_default());
+
+    // The first setup: the owner on the confined first start, then the supervised start.
+    let token = setup::control_plane(&stage, &mut api, &mut children, confine::prove).unwrap_or_else(|e| panic!("{}", show(&e.0)));
+    assert_eq!(children.starts, ["supervised", "first", "supervised"]);
+    assert_eq!(setup::read_private(&dirs, setup::ADMIN_TOKEN).as_deref(), Some(token.as_str()));
+    assert!(management::first_setup(&mut api, &confine::prove(&install.join(program_name(false))).unwrap(), "ragon-x", "Pw-1aA!-pw-1aA!").is_err(), "the owner is made once");
+    let user = management::owner_id(&mut api, &token).unwrap_or_else(|e| panic!("{}", show(&e.0)));
+    assert!(!management::setup_key(&mut api, &token, "laptop", 10, false).unwrap().is_empty());
+
+    // A rerun: the supervised start answers with its owner (the store key was kept), the token is
+    // renewed, the old one deleted, and no first start happens.
+    children.starts.clear();
+    let renewed = setup::control_plane(&stage, &mut api, &mut children, |_| panic!("a rerun proves nothing")).unwrap_or_else(|e| panic!("{}", show(&e.0)));
+    assert_eq!(children.starts, ["supervised"]);
+    assert_ne!(renewed, token);
+    assert_eq!(management::owner_id(&mut api, &renewed).unwrap(), user);
+    assert!(management::peers(&mut api, &token).is_none(), "the old token was deleted");
+    assert_eq!(management::peers(&mut api, &renewed), Some(Vec::new()));
+
+    drop(children);
     let _ = std::fs::remove_dir_all(&home);
 }
