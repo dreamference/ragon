@@ -94,6 +94,7 @@ fn env(tag: &str, secondary: bool, reply: Value) -> Env {
 }
 
 struct Ask {
+    host: &'static str,
     method: &'static str,
     path: &'static str,
     peer: &'static str,
@@ -105,7 +106,7 @@ struct Ask {
 
 impl Ask {
     fn get(path: &'static str) -> Ask {
-        Ask { method: "GET", path, peer: "127.0.0.1", origin: None, content_type: "application/json", body: None, headers: Vec::new() }
+        Ask { host: HOST, method: "GET", path, peer: "127.0.0.1", origin: None, content_type: "application/json", body: None, headers: Vec::new() }
     }
 
     fn post(path: &'static str, body: Value) -> Ask {
@@ -119,7 +120,7 @@ impl Ask {
 }
 
 async fn send(env: &Env, ask: &Ask) -> (StatusCode, String) {
-    let mut builder = Request::builder().method(ask.method).uri(ask.path).header(header::HOST, HOST);
+    let mut builder = Request::builder().method(ask.method).uri(ask.path).header(header::HOST, ask.host);
     if let Some(origin) = ask.origin {
         builder = builder.header(header::ORIGIN, origin);
     }
@@ -176,6 +177,9 @@ async fn t36_from_the_lan_the_overlay_or_a_proxy_the_page_does_not_exist() {
     let mut proxied = Ask::get("/api/emergency");
     proxied.headers.push(("x-forwarded-for", "203.0.113.9"));
     assert_eq!(send(&env, &proxied).await.0, StatusCode::NOT_FOUND);
+    let mut rebound = Ask::get("/api/emergency");
+    rebound.host = "evil.example:3100";
+    assert_ne!(send(&env, &rebound).await.0, StatusCode::OK, "another site's name rebound to loopback");
     assert!(env.calls.lock().unwrap().is_empty());
 }
 

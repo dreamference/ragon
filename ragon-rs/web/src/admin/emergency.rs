@@ -7,7 +7,9 @@
 //!   local network or the overlay they are a path that does not exist;
 //! - on a secondary (the node list does not hold the pinned primary): on a primary or a lone node
 //!   they do not exist either, Admin mode is there;
-//! - never for Ragon's own tools, a forwarder or a phone bridge (as `/api/admin/*`).
+//! - never for Ragon's own tools, a forwarder or a phone bridge (as `/api/admin/*`); a `Host` that
+//!   is not one of this server's names (another site rebinding its name to loopback) is refused by
+//!   `ragon web`'s guard before these routes.
 //!
 //! They take no account, cookie or token: the accounts live on the primary, which is down. Status
 //! needs nothing more. Restart and promote need the emergency code that only
