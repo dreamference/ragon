@@ -152,8 +152,13 @@ export async function main(options: MainOptions): Promise<void> {
     const list = terminals.list();
     for (const target of windows()) send(target, { channel: "terminals", payload: list });
   };
+  // The company-account sign-in (company-login.ts): the server's device-code login, its page in the system browser.
+  const companyLogin = new CompanyLogin((url) => shell.openExternal(url));
   const deliver = (message: ForView) => {
     if (message.channel === "work://message") {
+      // The server ended a login on its own: this process forgets it (a cancelled one is already forgotten).
+      const ended = message.payload as { method?: unknown; params?: { loginId?: unknown } } | null;
+      if (ended?.method === "account/login/completed" && typeof ended.params?.loginId === "string") companyLogin.finished(ended.params.loginId);
       // A finished turn, an approval or a question waiting: a notification, as Settings › Notifications says;
       // a click shows the thread.
       const notice = notices.take(message.payload, () => prefs.read());
@@ -587,8 +592,6 @@ export async function main(options: MainOptions): Promise<void> {
   const pickedBundles = new Map<string, { file: string; name: string }>();
 
   const adminSession = new AdminSession(codexHome, app.getPath("home"));
-  // The company-account sign-in (company-login.ts): the server's device-code login, its page in the system browser.
-  const companyLogin = new CompanyLogin((url) => shell.openExternal(url));
   const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
   async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
