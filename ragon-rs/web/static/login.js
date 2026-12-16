@@ -13,9 +13,14 @@
   // A refusal in the page's language. A code the page knows reads as that text alone; any other keeps the
   // server's own code or words after it, so an unexpected failure can still be diagnosed.
   function refusal(body, known, text) {
-    var code = body && typeof body.error === "string" ? body.error : "";
+    // Two shapes arrive: the OAuth one ({error: code, error_description}) and the API one
+    // ({error: {code, message}}) that the accounts service answers device approvals with.
+    var error = body ? body.error : undefined;
+    var nested = error && typeof error === "object";
+    var code = nested ? (typeof error.code === "string" ? error.code : "") : (typeof error === "string" ? error : "");
     if (code && known.indexOf(code) >= 0) return text;
-    var detail = (body && typeof body.error_description === "string" && body.error_description) || code;
+    var words = nested ? error.message : body && body.error_description;
+    var detail = (typeof words === "string" && words) || code;
     return detail ? text + " (" + detail + ")" : text;
   }
   var KEY = "ragon.session";
@@ -63,7 +68,7 @@
       // The node's own sentence when the first account must be made on the node itself: it names the node
       // and the command to run there, which no table can say for it.
       if (!r.ok && r.body.error === "first_account_on_node" && r.body.error_description) { say(r.body.error_description, true); return; }
-      if (!r.ok) { say(refusal(r.body, ["invalid_grant", "invalid_request"], t("access.js.signInFailed", "Sign in failed.")), true); return; }
+      if (!r.ok) { say(refusal(r.body, ["invalid_grant"], t("access.js.signInFailed", "Sign in failed.")), true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
   }
@@ -92,7 +97,7 @@
     query.forEach(function (value, name) { body[name] = value; });
     post("/api/auth/authorize", body, s.access_token).then(function (r) {
       if (r.ok && r.body.redirect_to) { location.href = r.body.redirect_to; return; }
-      say(refusal(r.body, ["access_denied", "invalid_request", "invalid_client", "invalid_grant"], t("access.js.notAllowed", "That was not allowed.")), true);
+      say(refusal(r.body, ["access_denied"], t("access.js.notAllowed", "That was not allowed.")), true);
     });
   });
   if (query.get("user_code")) $("user-code").value = query.get("user_code");

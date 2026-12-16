@@ -12,9 +12,14 @@
   // A refusal in the page's language. A code the page knows reads as that text alone; any other keeps the
   // server's own code or words after it, so an unexpected failure can still be diagnosed.
   function refusal(body, known, text) {
-    var code = body && typeof body.error === "string" ? body.error : "";
+    // Two shapes arrive: the OAuth one ({error: code, error_description}) and the API one
+    // ({error: {code, message}}) that the accounts service answers device approvals with.
+    var error = body ? body.error : undefined;
+    var nested = error && typeof error === "object";
+    var code = nested ? (typeof error.code === "string" ? error.code : "") : (typeof error === "string" ? error : "");
     if (code && known.indexOf(code) >= 0) return text;
-    var detail = (body && typeof body.error_description === "string" && body.error_description) || code;
+    var words = nested ? error.message : body && body.error_description;
+    var detail = (typeof words === "string" && words) || code;
     return detail ? text + " (" + detail + ")" : text;
   }
   var TOKEN = "ragon.account.token";
@@ -246,7 +251,7 @@
     }).then(function (r) {
       $("password").value = "";
       if (!r.ok || !r.data.access_token) {
-        say(refusal(r.data, ["invalid_grant", "invalid_request"], t("access.js.signInFailed", "Sign in failed.")), true);
+        say(refusal(r.data, ["invalid_grant"], t("access.js.signInFailed", "Sign in failed.")), true);
         return null;
       }
       localStorage.setItem(TOKEN, r.data.access_token);
