@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Palavras no chat nunca confirmam uma alteração. Use Revisar e confirmar.",
   "admin.ask.review.result": "Resultado em {node}: {summary}",
   "admin.ask.review.undo": "Desfazer",
-  "admin.ask.review.openJob": "Abrir a tarefa"
+  "admin.ask.review.openJob": "Abrir a tarefa",
+  "admin.ask.search.label": "Pesquisar na referência do Admin",
+  "admin.ask.search.none": "Nada na referência corresponde.",
+  "admin.ask.search.usual": "Páginas habituais",
+  "admin.ask.review.fleet": "Destino: {count} nós",
+  "admin.ask.review.primary": "As alterações de contas são executadas no principal, {node}.",
+  "admin.ask.review.cancelling": "Cancelando…",
+  "admin.ask.review.alreadySubmitted": "Esta alteração já foi enviada. Veja o resultado em Tarefas.",
+  "admin.ask.review.cancelFailed": "O nó ainda não confirmou o cancelamento. Tente de novo."
 }

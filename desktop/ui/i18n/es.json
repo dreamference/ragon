@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Las palabras del chat nunca confirman un cambio. Usa Revisar y confirmar.",
   "admin.ask.review.result": "Resultado en {node}: {summary}",
   "admin.ask.review.undo": "Deshacer",
-  "admin.ask.review.openJob": "Abrir la tarea"
+  "admin.ask.review.openJob": "Abrir la tarea",
+  "admin.ask.search.label": "Buscar en la referencia de Admin",
+  "admin.ask.search.none": "Nada en la referencia coincide.",
+  "admin.ask.search.usual": "Páginas habituales",
+  "admin.ask.review.fleet": "Destino: {count} nodos",
+  "admin.ask.review.primary": "Los cambios de cuentas se ejecutan en el principal, {node}.",
+  "admin.ask.review.cancelling": "Cancelando…",
+  "admin.ask.review.alreadySubmitted": "Este cambio ya se envió. Consulta su resultado en Trabajos.",
+  "admin.ask.review.cancelFailed": "El nodo no ha confirmado la cancelación. Inténtalo de nuevo."
 }

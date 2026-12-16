@@ -23,24 +23,45 @@ export async function submit(transport: AdminTransport, request: Request, proof?
 }
 
 /** `stepUp` is the primary's `stepUp required` answer: the password field shows whatever the input risk said. */
-export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close, typed: phrase }: {
+export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close, typed: phrase, box = phrase !== undefined, busy = false, fields = [] }: {
   action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean; stepUp?: boolean;
-  confirm(proof: string, typed?: string): void; close(): void;
+  confirm(proof: string, typed?: string, collected?: Inputs): void; close(): void;
   /** Ask Ragon box: also require typing this exact phrase (the affected object or node), unless the page already asks for the node's name. */
   typed?: { label: string; phrase: string };
+  /** Ask Ragon box: the dialog belongs to the box (test ids), even when no phrase is asked. */
+  box?: boolean;
+  /** A submission is in flight: Cancel, Escape and a second confirmation wait for its answer. */
+  busy?: boolean;
+  /** Secret and file inputs this dialog collects with the page's own masked controls (never from the chat). */
+  fields?: readonly string[];
 }) {
   const [proof, setProof] = useState("");
   const [typed, setTyped] = useState("");
+  const [collected, setCollected] = useState<Inputs>({});
   const danger = stepUp === true || inputRisk(action, inputs) === "danger";
   const askPhrase = phrase !== undefined && !(danger && !accounts && phrase.phrase === node.name);
-  const ready = (!danger || (accounts ? proof.length > 0 : proof === node.name)) && (!askPhrase || typed === phrase.phrase);
-  const box = phrase !== undefined;
-  return <Dialog title={action.label} close={close}>
-    <button type="button" onClick={close} data-testid={box ? "ask-confirm-cancel" : undefined}>{en.cancel}</button>
+  const own = fields.filter(name => Object.hasOwn(action.inputs, name));
+  const filled = own.every(name => {
+    const kind = action.inputs[name].kind;
+    return (typeof kind === "string" && kind.endsWith("?")) || collected[name] !== undefined;
+  });
+  const ready = !busy && filled && (!danger || (accounts ? proof.length > 0 : proof === node.name)) && (!askPhrase || typed === phrase.phrase);
+  const dismiss = () => { if (!busy) close(); };
+  return <Dialog title={action.label} close={dismiss}>
+    <button type="button" onClick={dismiss} disabled={busy} data-testid={box ? "ask-confirm-cancel" : undefined}>{en.cancel}</button>
     <p>{action.effect(node.name, inputs)}</p>
     {stepUp && <p role="status">{en.stepNeeded}</p>}
     {action.cuts && <p>{en.disconnect(node.name)}</p>}
-    <form onSubmit={event => { event.preventDefault(); if (ready) confirm(proof, askPhrase ? typed : danger && !accounts ? proof : undefined); }}>
+    <form aria-busy={busy || undefined} onSubmit={event => {
+      event.preventDefault();
+      if (ready) confirm(proof, askPhrase ? typed : danger && !accounts ? proof : undefined, own.length ? collected : undefined);
+    }}>
+      {own.map(name => <Field key={name} kind={action.inputs[name].kind} label={action.inputs[name].label} value={collected[name]}
+        picks={() => []} update={value => setCollected(current => {
+          const next = { ...current };
+          if (value === undefined) delete next[name]; else next[name] = value;
+          return next;
+        })} />)}
       {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
           data-testid={box && !accounts && !askPhrase ? "ask-confirm-typed" : undefined}

@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Sohbetteki sözler bir değişikliği asla onaylamaz. Gözden geçir ve onayla'yı kullanın.",
   "admin.ask.review.result": "{node} üzerindeki sonuç: {summary}",
   "admin.ask.review.undo": "Geri al",
-  "admin.ask.review.openJob": "İşi aç"
+  "admin.ask.review.openJob": "İşi aç",
+  "admin.ask.search.label": "Admin başvurusunda ara",
+  "admin.ask.search.none": "Başvuruda eşleşen bir şey yok.",
+  "admin.ask.search.usual": "Sık kullanılan sayfalar",
+  "admin.ask.review.fleet": "Hedef: {count} düğüm",
+  "admin.ask.review.primary": "Hesap değişiklikleri birincil düğümde, {node} üzerinde çalışır.",
+  "admin.ask.review.cancelling": "İptal ediliyor…",
+  "admin.ask.review.alreadySubmitted": "Bu değişiklik zaten gönderildi. Sonucunu İşler'de görün.",
+  "admin.ask.review.cancelFailed": "Düğüm iptali henüz onaylamadı. Yeniden deneyin."
 }

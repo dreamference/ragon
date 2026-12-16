@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Слова в чате никогда не подтверждают изменение. Используйте «Проверить и подтвердить».",
   "admin.ask.review.result": "Результат на {node}: {summary}",
   "admin.ask.review.undo": "Отменить",
-  "admin.ask.review.openJob": "Открыть задание"
+  "admin.ask.review.openJob": "Открыть задание",
+  "admin.ask.search.label": "Поиск в справке Admin",
+  "admin.ask.search.none": "В справке ничего не найдено.",
+  "admin.ask.search.usual": "Обычные страницы",
+  "admin.ask.review.fleet": "Цель: узлов — {count}",
+  "admin.ask.review.primary": "Изменения учётных записей выполняются на основном узле {node}.",
+  "admin.ask.review.cancelling": "Отмена…",
+  "admin.ask.review.alreadySubmitted": "Это изменение уже отправлено. Результат смотрите в разделе «Задания».",
+  "admin.ask.review.cancelFailed": "Узел ещё не подтвердил отмену. Повторите попытку."
 }

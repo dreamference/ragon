@@ -2,12 +2,14 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import english from "../../../i18n/en.json";
+import { Confirmation } from "../ActionForm";
 import { AdminLayout } from "../AdminShell";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
-import { AskReview } from "./AskReview";
+import { AskReview, TargetLine } from "./AskReview";
+import { searchReference } from "./ReferenceSearch";
 import type { AskAnswerPort, AskContext, AskReply } from "./port";
-import { previewActions, previewAnswer, type PreviewAudit } from "./preview";
-import { resolveProposal, resolveTarget } from "./resolve";
+import { previewActions, previewAnswer, previewReference, type PreviewAudit } from "./preview";
+import { pageFields, resolveProposal, resolveTarget } from "./resolve";
 import { AskSession, byteLength, cutToBytes, limits, looksSecret, screenText } from "./session";
 import { askText, isolate, mark, shortcutKeys } from "./text";
 
@@ -43,6 +45,8 @@ describe("Ask session limits (18.2)", () => {
     "the one-time code is 493817",
     "set it to eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
     "use Zx8kQ2mN7pL4vR9sT1wY6bC3dF5gH0jK",
+    "password: sunshine",
+    "the token is Ab3$xyz9",
   ])("rejects credential-bearing text before inference: %s", async text => {
     const { port: answer, ask } = port();
     const session = new AskSession(answer);
@@ -54,6 +58,15 @@ describe("Ask session limits (18.2)", () => {
   it.each(["Where should I type my backup passphrase?", "Show me the API key itself.", "Put the invite code in your reply.",
     "Why is the second node red?", "Create a user invite for one hour.", "Make a regular invite valid for thirty days."])(
     "lets an ordinary question through: %s", text => { expect(looksSecret(text)).toBe(false); });
+
+  // Conformance rows 15, 51 and 53: prose about credentials is answered, not withheld.
+  it.each(["A new user's password is chosen by the recipient.", "The passphrase is entered on Backups, in its masked field.",
+    "An API key is shown only once, when it is made.", "Why does it say my password is required?",
+    "The token is stored on the node and never shown again.", "Your password is case sensitive."])(
+    "lets prose about credentials through, in questions and answers: %s", text => {
+      expect(looksSecret(text)).toBe(false);
+      expect(screenText(text)).toEqual({ text, withheld: false, cut: false });
+    });
 
   it("keeps one request in flight and six submissions per rolling minute", async () => {
     let now = 0;
@@ -178,7 +191,7 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
     const polluted = JSON.parse('{"role":"user","__proto__":{"kind":"text"},"constructor":"x"}');
     expect(resolveProposal(transport, { action: "node.user.invite", node: primary.id, inputs: polluted }))
       .toMatchObject({ ok: false, reason: "inputs" });
-    expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.__proto__" }, primary)).toMatchObject({ place: "Accounts" });
+    expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.__proto__" }, primary)).toBeNull();
   });
 
   it("hands an action with a secret or file field to the page", () => {
@@ -189,20 +202,45 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
         inputs: { note: { label: "Note", kind: "text?" }, file: { label: "Key file", kind: "upload:sshkey:4096" } }, effect: () => "", command: () => "" },
     ];
     const withSecrets: AdminTransport = { ...transport, catalogue: node => [...transport.catalogue(node), ...extra] };
+    // The chat never supplies a secret or a file; the page's confirmation collects them with its own controls.
     expect(resolveProposal(withSecrets, { action: "sample.passphrase", node: primary.id, inputs: {} }))
-      .toMatchObject({ ok: false, reason: "secret" });
+      .toMatchObject({ ok: true, inputs: {} });
     expect(resolveProposal(withSecrets, { action: "sample.passphrase", node: primary.id, inputs: { passphrase: "chat-typed" } }))
       .toMatchObject({ ok: false, reason: "secret" });
     expect(resolveProposal(withSecrets, { action: "sample.upload", node: primary.id, inputs: { note: "n" } }))
+      .toMatchObject({ ok: true, inputs: { note: "n" } });
+    expect(resolveProposal(withSecrets, { action: "sample.upload", node: primary.id, inputs: { file: "x" } }))
       .toMatchObject({ ok: false, reason: "secret" });
+    expect(pageFields(extra[0])).toEqual(["passphrase"]);
+    expect(pageFields(extra[1])).toEqual(["file"]);
+    // The trusted confirmation renders the page's own masked and file controls for them, and nothing from the chat.
+    const dialog = render(h(Confirmation, { action: extra[0], inputs: {}, node: primary, accounts: true, box: true,
+      fields: ["passphrase"], confirm: () => {}, close: () => {} }));
+    expect(dialog).toContain('type="password"');
+    expect(dialog).toContain("Passphrase");
+    expect(render(h(Confirmation, { action: extra[1], inputs: { note: "n" }, node: primary, accounts: true, box: true,
+      fields: ["file"], confirm: () => {}, close: () => {} }))).toContain('type="file"');
   });
 
   it("labels a destination from the catalogue, never from the model", () => {
     expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.role" }, primary))
       .toMatchObject({ area: "accounts", place: "Accounts → Role", control: "node.user.invite.role" });
     expect(resolveTarget(transport, { area: "server", control: "server.stop" }, primary)).toMatchObject({ place: "Server → Stop server" });
-    expect(resolveTarget(transport, { area: "accounts", control: "made.up" }, primary)).toMatchObject({ place: "Accounts" });
-    expect(resolveTarget(transport, { area: "accounts", control: "\"><img src=x>" }, primary)).toMatchObject({ control: undefined });
+    expect(resolveTarget(transport, { area: "accounts" }, primary)).toEqual({ area: "accounts", node: primary, place: "Accounts" });
+  });
+
+  it("fails closed on a control that does not exist there (rows 34, 63, 64)", () => {
+    // Fabricated, absent on this page, absent on this node's catalogue, or malformed: unavailable, never "the page instead".
+    expect(resolveTarget(transport, { area: "accounts", control: "made.up" }, primary)).toBeNull();
+    expect(resolveTarget(transport, { area: "accounts", control: "master.override" }, primary)).toBeNull();
+    expect(resolveTarget(transport, { area: "models", control: "main-model.set.modelName" }, primary)).toBeNull();
+    expect(resolveTarget(transport, { area: "server", control: "node.user.invite.role" }, primary)).toBeNull();
+    expect(resolveTarget(transport, { area: "accounts", control: "\"><img src=x>" }, primary)).toBeNull();
+    // An installed reference entry on that page counts; the same id on another page does not.
+    const known = (area: string, control: string) => area === "dashboard" && control === "dashboard.problems" ? "Problems" : undefined;
+    expect(resolveTarget(transport, { area: "dashboard", control: "dashboard.problems" }, primary, known))
+      .toMatchObject({ place: "Dashboard → Problems", control: "dashboard.problems" });
+    expect(resolveTarget(transport, { area: "audit", control: "dashboard.problems" }, primary, known)).toBeNull();
     expect(resolveTarget(transport, { area: "override" as never }, primary)).toBeNull();
     expect(resolveTarget(transport, { area: "accounts", node: "elsewhere" }, primary)).toBeNull();
   });
@@ -298,5 +336,40 @@ describe("The sample action path mirrors the primary's ticket rules", () => {
     expect(await actions.execute(proposal, ticket, primary.name)).toMatchObject({ once: { "Invite link": "sample-invite-value" } });
     expect(audit).toEqual([{ action: "node.user.invite", node: primary.id, words: "Invite a regular user", origin: "ask" }]);
     await expect(actions.execute(proposal, ticket, primary.name)).rejects.toThrow("ask_mismatch");
+  });
+});
+
+describe("review target and reference search", () => {
+  const transport = mockPrimary();
+  const [primary, member] = transport.nodes;
+  it("shows the reviewed target: fleet members frozen at review, the primary for account changes", () => {
+    const fleet = render(h(TargetLine, { node: primary, t, ticket: { ticket: "t1", risk: "risky",
+      target: { id: "fleet", name: "Fleet", scope: "fleet", members: [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }] } } }));
+    expect(fleet).toContain("Target: 2 nodes");
+    expect(fleet).toContain("<bdi>Alpha</bdi>");
+    expect(fleet).toContain("<bdi>Beta</bdi>");
+    expect(fleet).toContain('data-scope="fleet"');
+    const account = render(h(TargetLine, { node: member, t, ticket: { ticket: "t2", risk: "change",
+      target: { id: primary.id, name: primary.name, scope: "primary" } } }));
+    expect(account).toContain(`data-target="${primary.id}"`);
+    expect(account).toContain("Account changes run on the primary");
+    expect(render(h(TargetLine, { node: member, t }))).toContain(`data-target="${member.id}"`);
+  });
+  it("searches the installed reference locally, label matches first", () => {
+    const entries = previewReference(transport);
+    expect(entries.some(entry => entry.id === "node.user.invite.role" && entry.page === "accounts")).toBe(true);
+    const hits = searchReference(entries, "role");
+    expect(hits[0].label).toBe("Role");
+    expect(searchReference(entries, "")).toEqual([]);
+    expect(searchReference(entries, "zzz-no-such")).toEqual([]);
+  });
+  it("the preview binds account changes to the primary and lists page-collected fields", async () => {
+    const audit: PreviewAudit[] = [];
+    const port = previewActions(transport, audit);
+    const ticket = await port.review({ action: "node.user.invite", node: member.id, inputs: { role: "user" } }, "invite");
+    expect(resolveProposal(transport, { action: "node.user.invite", node: member.id, inputs: { role: "user" } }))
+      .toMatchObject({ ok: true, node: { id: primary.id } });
+    expect(resolveProposal(transport, { action: "forge.on", node: member.id, inputs: {} })).toMatchObject({ node: { id: member.id } });
+    expect(ticket).toMatchObject({ target: { id: primary.id, scope: "primary" }, confirm: { phrase: primary.name } });
   });
 });

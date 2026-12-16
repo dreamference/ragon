@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Words in the chat never confirm a change. Use Review and confirm.",
   "admin.ask.review.result": "Result on {node}: {summary}",
   "admin.ask.review.undo": "Undo",
-  "admin.ask.review.openJob": "Open the job"
+  "admin.ask.review.openJob": "Open the job",
+  "admin.ask.search.label": "Search the Admin reference",
+  "admin.ask.search.none": "Nothing in the reference matches.",
+  "admin.ask.search.usual": "Usual pages",
+  "admin.ask.review.fleet": "Target: {count} nodes",
+  "admin.ask.review.primary": "Account changes run on the primary, {node}.",
+  "admin.ask.review.cancelling": "Cancelling…",
+  "admin.ask.review.alreadySubmitted": "This change was already submitted. Check Jobs for its result.",
+  "admin.ask.review.cancelFailed": "The node has not confirmed the cancellation. Try again."
 }
