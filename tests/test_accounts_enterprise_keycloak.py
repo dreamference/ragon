@@ -27,6 +27,7 @@ import pytest
 from enterprise_certificates import make_certificates
 
 from dreamference.accounts.accounts_enterprise_identity import EnterpriseIdentity
+from dreamference.accounts.accounts_enterprise_recheck import AccountsEnterpriseRecheck
 from dreamference.accounts.accounts_enterprise_refusal import EnterpriseRefusal
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
@@ -79,25 +80,31 @@ class Keycloak:
         self.issuer = f"{base}/realms/{REALM}"
         self.ca_pem = ca_pem
         self.api = Http(ca_pem)
+        self.password = password
+        self.users: dict[str, str] = {}
+        self.login()
+
+    def login(self) -> None:
+        """A fresh admin token (they last one minute)."""
         form = urllib.parse.urlencode(
             {
                 "grant_type": "password",
                 "client_id": "admin-cli",
                 "username": "setup",
-                "password": password,
+                "password": self.password,
             }
         ).encode()
         status, _, body = self.api.send(
             "POST",
-            f"{base}/realms/master/protocol/openid-connect/token",
+            f"{self.base}/realms/master/protocol/openid-connect/token",
             form,
             {"Content-Type": "application/x-www-form-urlencoded"},
         )
         assert status == 200, f"admin sign-in answered {status}"
         self.token = json.loads(body)["access_token"]
-        self.users: dict[str, str] = {}
 
     def admin(self, method: str, path: str, document: object = None):
+        self.login()
         status, headers, body = self.api.send(
             method,
             f"{self.base}/admin/realms{path}",
@@ -286,10 +293,12 @@ class Linked(EnterpriseIdentity):
 class Configured:
     """A primary whose staged settings name the run's Keycloak, and the two browser users."""
 
-    def __init__(self, keycloak: Keycloak, tmp_path) -> None:
+    def __init__(
+        self, keycloak: Keycloak, tmp_path, names: tuple[str, ...] = ("assigned", "unassigned")
+    ) -> None:
         self.keycloak = keycloak
         self.client_secret = secrets.token_urlsafe(32)
-        self.passwords = {name: secrets.token_urlsafe(18) for name in ("assigned", "unassigned")}
+        self.passwords = {name: secrets.token_urlsafe(18) for name in names}
         keycloak.set_up(self.client_secret, self.passwords)
         self.audit: list[str] = []
         self.store = AccountsStore(
@@ -406,3 +415,98 @@ def test_a_first_sign_in_and_a_linking_with_a_fresh_keycloak_login(keycloak, tmp
     assert again["ok"], again
     tokens = node.post("handoff", handle=started["handle"])[1]
     assert node.signer.verify(tokens["access_token"])["sub"] == bob["user_id"]
+
+
+class Fleet:
+    """Several people signed in with the company, linked, each with a key and a stored token."""
+
+    NAMES = ("assigned", "gone", "unassigned", "reset", "revoked", "steady", "other", "more")
+
+    def __init__(self, keycloak: Keycloak, tmp_path) -> None:
+        self.keycloak = keycloak
+        self.node = Configured(keycloak, tmp_path, self.NAMES)
+        self.store = self.node.store
+        self.store.create_user("root", secrets.token_urlsafe(18))
+        for name in self.NAMES[1:]:
+            keycloak.assign(name)
+        assert self.node.round_trip("test", "assigned")[0]["ok"]
+        self.node.state.set_state("mode", "optional")
+        self.keys: dict[str, str] = {}
+        self.people: dict[str, dict] = {}
+        for name in self.NAMES:
+            done, started = self.node.round_trip("signin", name)
+            assert done["reason"] == "first-sign-in", done
+            status, tokens = self.node.post("first", handle=started["handle"], username=name)
+            assert status == 200, tokens
+            self.people[name] = self.store.user_by_name(name)
+            self.keys[name] = self.store.mint_key(name, "work")
+        self.recheck = AccountsEnterpriseRecheck(self.node.flow.links, self.node.flow.provider)
+
+    def answers(self) -> dict[str, str]:
+        """Everyone checked now; what the re-check made of each answer."""
+        self.recheck.open_round(time.time(), everyone_now=True)
+        self.recheck.tick()
+        links = self.node.flow.links
+        return {
+            name: links.link_for_user(self.people[name]["user_id"])["check_result"]
+            for name in self.NAMES
+        }
+
+    def live(self, name: str) -> bool:
+        return self.store.verify_key(self.keys[name]) is not None
+
+    def change(self, label: str, name: str, method: str, path: str, document=None) -> str:
+        """Something an operator does at the provider, then one round; the person's answer."""
+        self.keycloak.admin(method, f"/{REALM}/users/{self.keycloak.users[name]}{path}", document)
+        found = self.answers()[name]
+        print(f"KEYCLOAK {label}: {found}")
+        return found
+
+
+def test_the_recheck_follows_what_keycloak_answers(keycloak, tmp_path):
+    """Disable, unassign, reset a password, revoke sessions and consent; then sign in again."""
+    fleet = Fleet(keycloak, tmp_path)
+    assert set(fleet.answers().values()) == {"yes"}
+    _, role = keycloak.admin("GET", f"/{REALM}/roles/assigned")
+
+    assert fleet.change("disabled user", "gone", "PUT", "", {"enabled": False}) == "no"
+    assert not fleet.live("gone")
+    fleet.change("assignment removed", "unassigned", "DELETE", "/role-mappings/realm", [role])
+    reset = {"type": "password", "value": secrets.token_urlsafe(18), "temporary": False}
+    fleet.change("password reset", "reset", "PUT", "/reset-password", reset)
+    fleet.change("sessions revoked", "revoked", "POST", "/logout")
+    assert fleet.live("steady") and fleet.live("revoked")
+    # What does end an offline token: the user's consent for the application revoked.
+    assert fleet.change("consent revoked", "revoked", "DELETE", f"/consents/{CLIENT}") == "no"
+    assert not fleet.live("revoked")
+
+    # A company sign-in within 30 days lifts the suspension and the keys work again.
+    again, _ = fleet.node.round_trip("signin", "revoked")
+    assert again["ok"], again
+    assert fleet.live("revoked")
+    assert (
+        fleet.node.flow.links.link_for_user(fleet.people["revoked"]["user_id"])["suspended"] is None
+    )
+
+
+def test_a_realm_wide_logout_is_held_and_a_stopped_provider_ends_nothing(keycloak, tmp_path):
+    fleet = Fleet(keycloak, tmp_path)
+    assert set(fleet.answers().values()) == {"yes"}
+
+    keycloak.admin("POST", f"/{REALM}/logout-all")
+    fleet.answers()
+    held = len(fleet.recheck.held_users())
+    print("KEYCLOAK realm logout-all: held", held, "of", len(fleet.NAMES))
+    assert held == len(fleet.NAMES)
+    assert all(fleet.live(name) for name in fleet.NAMES)
+    assert [line["code"] for line in fleet.recheck.lines()] == ["guard-held"]
+
+    running = docker("ps", "--format", "{{.Names}}", "--filter", "name=ragon-keycloak-test-")
+    docker("stop", "--time", "1", running.stdout.split()[0])
+    down = fleet.answers()
+    print("KEYCLOAK provider stopped:", set(down.values()))
+    assert set(down.values()) == {"unknown"}
+    assert all(fleet.live(name) for name in fleet.NAMES)
+    failing = [line for line in fleet.recheck.lines() if line["code"] == "recheck-failing"]
+    print("KEYCLOAK red line:", failing)
+    assert failing and failing[0]["level"] == "red" and "connect" in failing[0]["text"]
