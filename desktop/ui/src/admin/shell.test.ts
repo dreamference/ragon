@@ -48,7 +48,7 @@ describe("T15 shared renderer", () => {
       for (const [id, label] of Object.entries(areas)) {
         const area = id as Area;
         const html = render(h(AdminPage, { area, node, session: admin, transport, openJob: noop }));
-        expect(html).toContain(`<h1>${label} on ${node.name}</h1>`);
+        expect(html).toContain(area === "usage" ? "<h1>Fleet usage</h1>" : `<h1>${label} on ${node.name}</h1>`);
         if (area === "server") {
           expect(html).toContain("<h2>Model Server</h2>");
           expect(html).toContain('<button disabled="">Restart server</button>');

@@ -31,7 +31,7 @@ export function transportAudit(transport: AdminTransport, node: string): AuditSo
 
 /** Hands one file to the browser as a download. */
 export function downloadFile(name: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/x-ndjson" }));
+  const url = URL.createObjectURL(new Blob([text], { type: name.endsWith(".csv") ? "text/csv;charset=utf-8" : "application/x-ndjson" }));
   const link = document.createElement("a");
   link.href = url; link.download = name; link.click();
   URL.revokeObjectURL(url);
