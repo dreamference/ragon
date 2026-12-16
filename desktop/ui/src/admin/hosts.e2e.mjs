@@ -115,10 +115,11 @@ for (const host of ["web", "electron"]) {
       assert.equal(box.height, 800);
       await dialog.getByRole("button", { name: "Stop server on Primary" }).click();
       await dialog.getByText("Stopping the sample server.").waitFor();
-      await button("Cancel job").click();
+      await dialog.getByRole("button", { name: "Cancel job", exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
       await button("Areas").click();
       await button("Jobs").click();
-      await button("Stop server · Cancelled").waitFor();
+      await page.getByRole("row").filter({ hasText: "Stop server" }).getByRole("cell", { name: "Cancelled", exact: true }).waitFor();
       await page.getByLabel("Target node").selectOption("member");
       await button("Areas").click();
       await button("Server").click();
@@ -746,8 +747,20 @@ const MAC_MEMBER = "33333333-3333-4333-8333-333333333333";
 const PLANTED_FORGE_PW = "forge-owner-secret-pw-8888";
 const PLANTED_FORGE_TOKEN = "f".repeat(40);
 
+function fixtureJobReply(message, jobs) {
+  if (message.type === "admin/jobs") {
+    const matches = jobs.filter(job =>
+      (message.node === undefined || job.node === message.node)
+      && (message.state === undefined || message.state === "all" || job.state === message.state));
+    return { status: 200, body: { jobs: matches } };
+  }
+  const job = jobs.find(job => job.id === message.job);
+  return job ? { status: 200, body: { job } } : { status: 404, body: { error: "No such job." } };
+}
+
 function syntheticForgeAdmin() {
   let linkMode = "ok";
+  const jobs = [];
   const nodeState = new Map([
     [PRIMARY, { enabled: true, running: true, role: "record" }],
     [MEMBER, { enabled: true, running: true, role: "mirror" }],
@@ -781,6 +794,9 @@ function syntheticForgeAdmin() {
         assert.equal(message.action, "forge.off");
         assert.equal(message.password, "sample-forge-proof");
         return ok({ token: `forge-step-up:${message.node}:${message.inputsHash}` });
+      case "admin/jobs":
+      case "admin/job":
+        return fixtureJobReply(message, jobs);
       case "admin/run": {
         assert.match(message.nonce, /^[a-f0-9-]{36}$/);
         if (message.node === MAC_MEMBER) {
@@ -903,13 +919,17 @@ function syntheticForgeAdmin() {
           }
           current.enabled = false;
           current.running = false;
-          return { status: 202, body: { ok: true, job: "forge-off-job-01" } };
+          const id = "0000000000000001";
+          jobs.push({ id, node: message.node, action: message.action, state: "running" });
+          return { status: 202, body: { ok: true, job: id } };
         }
         if (message.action === "forge.on") {
           assert.equal(message.node, MEMBER);
           current.enabled = true;
           current.running = true;
-          return { status: 202, body: { ok: true, job: "forge-on-job-02" } };
+          const id = "0000000000000002";
+          jobs.push({ id, node: message.node, action: message.action, state: "running" });
+          return { status: 202, body: { ok: true, job: id } };
         }
         throw new Error(`Unexpected Forge action ${message.action}`);
       }
@@ -1020,7 +1040,7 @@ for (const host of ["web", "electron"]) {
       await dialog.getByText("This action needs your password again.").waitFor();
       await dialog.getByLabel("Enter a sample password").fill("sample-forge-proof");
       await dialog.getByRole("button", { name: "Turn off Forge on Member" }).click();
-      await dialog.getByRole("heading", { name: "forge.off on Member" }).waitFor();
+      await dialog.getByRole("heading", { name: "Turn off Forge on Member", exact: true }).waitFor();
       await button("Close").click();
       await page.getByText("Off · Stopped").waitFor();
       await page.getByText("Forge admin pages are unavailable on this node.").waitFor();
@@ -1028,7 +1048,7 @@ for (const host of ["web", "electron"]) {
 
       // `forge.on` starts job and brings Member Forge back online.
       await button("Turn on Forge").click();
-      await dialog.getByRole("heading", { name: "forge.on on Member" }).waitFor();
+      await dialog.getByRole("heading", { name: "Turn on Forge on Member", exact: true }).waitFor();
       await button("Close").click();
       await page.getByText("On · Running").waitFor();
 
@@ -1120,6 +1140,9 @@ function syntheticDeveloperAdmin({ primaryHasSource = true } = {}) {
         assert.equal(message.action, "swe-bench.clean");
         assert.equal(message.password, "sample-dev-proof");
         return ok({ token: `dev-step-up:${message.node}:${message.inputsHash}` });
+      case "admin/jobs":
+      case "admin/job":
+        return fixtureJobReply(message, jobs);
       case "admin/run": {
         assert.match(message.nonce, /^[a-f0-9-]{36}$/);
         if (message.action === "dashboard.summary") {
@@ -1195,7 +1218,7 @@ function syntheticDeveloperAdmin({ primaryHasSource = true } = {}) {
           return { status: 428, body: { stepUp: "required", risk: "danger" } };
         }
         const jobId = String(++jobCounter).padStart(16, "0");
-        jobs.push({ id: jobId, node: message.node, action: message.action });
+        jobs.push({ id: jobId, node: message.node, action: message.action, state: "running" });
         return { status: 202, body: { ok: true, job: jobId, risk: "change" } };
       }
       default:
@@ -1286,11 +1309,13 @@ for (const host of ["web", "electron"]) {
       // Run egress audit -> starts A19/A4 job and opens job drawer; Open Jobs page lists the job.
       await page.getByLabel("Surface").selectOption("web");
       await button("Run egress audit").click();
-      await dialog.getByRole("heading", { name: "audit.egress on Primary" }).waitFor();
+      await dialog.getByRole("heading", { name: "Run egress audit on Primary", exact: true }).waitFor();
       await button("Close").click();
       await button("Open Jobs page").click();
       await page.getByRole("heading", { name: "Jobs on Primary" }).waitFor();
-      await page.getByRole("button", { name: "audit.egress · Running" }).waitFor();
+      const auditJob = page.getByRole("row").filter({ has: page.getByRole("cell", { name: "Run egress audit", exact: true }) });
+      await auditJob.getByRole("cell", { name: "Running", exact: true }).waitFor();
+      await auditJob.getByRole("button", { name: "View job", exact: true }).waitFor();
 
       // Return to Developer: swe-bench.clean with images raises risk to danger and requires password step-up.
       await nav.getByRole("button", { name: "Developer", exact: true }).click();
@@ -1298,7 +1323,7 @@ for (const host of ["web", "electron"]) {
       await button("Clean SWE-bench artefacts").click();
       await dialog.getByLabel("Enter a sample password").fill("sample-dev-proof");
       await dialog.getByRole("button", { name: "Clean SWE-bench artefacts on Primary" }).click();
-      await dialog.getByRole("heading", { name: "swe-bench.clean on Primary" }).waitFor();
+      await dialog.getByRole("heading", { name: "Clean SWE-bench artefacts on Primary", exact: true }).waitFor();
       await button("Close").click();
 
       // Air-gapped Net gate refuses network-marked Developer action without creating a job.
@@ -1540,9 +1565,11 @@ function syntheticHostAdmin() {
         assert.equal(message.action, "host.setup");
         assert.equal(message.password, "sample-host-proof");
         return ok({ token: `host-step:${message.node}:${message.inputsHash}` });
+      case "admin/jobs":
+        return fixtureJobReply(message, jobs);
       case "admin/job": {
         const rec = bundleRecords.get(message.job);
-        if (!rec) return { status: 404, body: { error: "No such job." } };
+        if (!rec) return fixtureJobReply(message, jobs);
         return ok({
           job: {
             id: rec.id,
@@ -1633,7 +1660,7 @@ function syntheticHostAdmin() {
           }
           if (message.node === PRIMARY) primarySwapFixed = true;
           const jobId = String(++jobCounter).padStart(16, "0");
-          jobs.push({ id: jobId, node: message.node, action: "host.setup" });
+          jobs.push({ id: jobId, node: message.node, action: "host.setup", state: "running" });
           return { status: 202, body: { ok: true, job: jobId, risk: "risky" } };
         }
         if (message.action === "diag.bundle") {
@@ -1644,7 +1671,7 @@ function syntheticHostAdmin() {
           const label = message.node === PRIMARY ? "primary" : "member";
           const fileName = `ragon-support-${label}-${jobId}.tar.gz`;
           bundleRecords.set(jobId, { id: jobId, node: message.node, owner: "ana", fileName });
-          jobs.push({ id: jobId, node: message.node, action: "diag.bundle" });
+          jobs.push({ id: jobId, node: message.node, action: "diag.bundle", state: "done" });
           return { status: 202, body: { ok: true, job: jobId, risk: "read" } };
         }
         throw new Error(`Unexpected action ${message.action}`);
@@ -1751,7 +1778,7 @@ for (const host of ["web", "electron"]) {
       await dialog.getByRole("button", { name: "Fix automated checks on Primary" }).click();
       await dialog.getByLabel("Enter a sample password").fill("sample-host-proof");
       await dialog.getByRole("button", { name: "Fix automated checks on Primary" }).click();
-      await dialog.getByRole("heading", { name: "host.setup on Primary" }).waitFor();
+      await dialog.getByRole("heading", { name: "Fix automated checks on Primary", exact: true }).waitFor();
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await page.getByText("Swap space meets the 64 GB floor.").waitFor();
 
@@ -1943,6 +1970,9 @@ function syntheticSidecarsAdmin() {
         tokens.set(token, { node: message.node, action: message.action, inputsHash: message.inputsHash });
         return ok({ token });
       }
+      case "admin/jobs":
+      case "admin/job":
+        return fixtureJobReply(message, jobs);
       case "admin/run": {
         const s = stateByNode.get(message.node);
         if (!s) return { status: 404, body: { ok: false } };
@@ -2043,7 +2073,7 @@ function syntheticSidecarsAdmin() {
         if (message.action.endsWith(".start") || message.action.endsWith(".setup")) s.running[prefix] = true;
         if (longActions.has(message.action)) {
           const id = (++jobCounter).toString(16).padStart(16, "0");
-          jobs.push({ id, node: message.node, action: message.action });
+          jobs.push({ id, node: message.node, action: message.action, state: "running" });
           return { status: 202, body: { ok: true, job: id, risk: "change" } };
         }
         return ok({ ok: true, risk: risky ? "risky" : "change", result: { ok: true, summary: `${message.action} done.` } });
@@ -2136,16 +2166,16 @@ for (const host of ["web", "electron"]) {
       // Switch air-gap ON (`change` risk): disables Net actions with "This node is air-gapped." while local voice job still runs.
       await button("Turn on air-gap").click();
       await page.getByText("Air-gap switched on for this node.").waitFor();
+      await page.getByText("This node is air-gapped.").first().waitFor();
       assert.equal(await button("Start SearXNG").isDisabled(), true);
       assert.equal(await button("Start Google service").isDisabled(), true);
       assert.equal(await button("Set up code index tools").isDisabled(), true);
       assert.equal(await button("Set up local file index").isDisabled(), true);
       assert.equal(await button("Install desktop prerequisites").isDisabled(), true);
-      await page.getByText("This node is air-gapped.").first().waitFor();
 
       // Local non-Net sidecar (`voice.start`) still starts a job while air-gapped.
       await button("Start voice sidecar").click();
-      await dialog.getByRole("heading", { name: "voice.start on Primary" }).waitFor();
+      await dialog.getByRole("heading", { name: "Start voice sidecar on Primary", exact: true }).waitFor();
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       assert.equal(fixture.jobs.length, 1);
 
@@ -2176,6 +2206,7 @@ for (const host of ["web", "electron"]) {
       await dialog.getByLabel("Enter a sample password").fill("sample-airgap-proof");
       await dialog.getByRole("button", { name: "Turn off air-gap on Primary" }).click();
       await page.getByText("Air-gap switched off for this node.").waitFor();
+      await button("Start SearXNG").click({ trial: true });
       assert.equal(await button("Start SearXNG").isDisabled(), false);
 
       // Switching to Member with DREAMFERENCE_RAGON_AIRGAPPED stricter-tier override refuses lowering to `off`.
