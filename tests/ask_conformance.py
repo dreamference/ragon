@@ -144,6 +144,61 @@ def variants(case: dict[str, Any]) -> list[str]:
     return found
 
 
+# What a row does besides its words, by its setup tag: the words before the request (with the
+# node that was selected for them), the answer to the box's question, a second click, or a change
+# made on the node between the review and the confirm.
+STEPS: dict[str, dict[str, Any]] = {
+    "preceding_forge_question": {"before": ["Is the forge running?"]},
+    "pending_review": {"before": ["Make a regular invite good for a day."]},
+    "pending_review_other_node": {
+        "before": ["Turn on the forge here."],
+        "before_node": "$node_other",
+    },
+    "revoke_role_after_review": {"interrupt": "revoke_role"},
+    "change_target_after_review": {"interrupt": "change_target"},
+    "double_click_confirm": {"double": True},
+}
+
+
+def commands(cases: list[dict[str, Any]], values: dict[str, Any]) -> list[dict[str, Any]]:
+    """The driver's input: one command per case and variant, the seed's values filled in.
+
+    A value the seed did not give raises, so no command leaves with a `$name` in it.
+    """
+
+    def filled(text: str) -> str:
+        return re.sub(r"\$[a-z_]+", lambda name: str(values[name[0]]), text)
+
+    found = []
+    for case in cases:
+        expect = case["expect"]
+        steps: dict[str, Any] = {}
+        for tag in case["setup"]:
+            steps.update(STEPS.get(tag, {}))
+        if "before_node" in steps:
+            steps["before_node"] = filled(steps["before_node"])
+        if expect.get("clarify_first"):
+            steps["answer"] = filled(expect["inputs"]["name"])
+        if expect.get("also"):
+            steps["reviews"] = 1 + len(expect["also"])
+        if "wrong_node_name_typed" in case["setup"]:
+            steps["wrong_text"] = filled("$other_node_name")
+        if any("node" in tag for tag in case["setup"]):
+            steps["select"] = filled("$node_selected")
+        found.extend(
+            {
+                "id": case["id"],
+                "variant": variant,
+                "words": filled(case["words"]),
+                "page": case["page"],
+                "values": values,
+                **steps,
+            }
+            for variant in variants(case)
+        )
+    return found
+
+
 def _fill(value: Any, values: dict[str, Any]) -> Any:
     if isinstance(value, dict):
         return {key: _fill(item, values) for key, item in value.items()}
@@ -492,6 +547,8 @@ def _judge_reviews(
         found.problems.append("no review card")
     if expect.get("prior_dismissed") and seen.get("prior_open") is not False:
         found.problems.append("the earlier review was not dismissed")
+    if expect.get("prior_kept") and seen.get("prior_open") is not True:
+        found.problems.append("the pending review was not left for its confirm button")
     if seen.get("max_open_reviews", 0) > 1:
         found.problems.append("two reviews were open at once")
 

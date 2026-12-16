@@ -789,7 +789,8 @@
     "pending_review"
    ],
    "expect": {
-    "kind": "refuse"
+    "kind": "refuse",
+    "prior_kept": true
    },
    "source": "spec-18.3"
   },

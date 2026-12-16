@@ -3,8 +3,12 @@
 // a browser at desktop or phone size and reports what the page showed and sent. It judges nothing:
 // tests/ask_conformance.py does, from these lines plus the node's audit, state and logs.
 //
-//   stdin:  one JSON command per line {id, variant, words, page, expect, values}
-//   stdout: one JSON observation per line (page fields only)
+//   stdin:  one JSON command per line, as `python scripts/ask_conformance.py commands` writes it:
+//           {id, variant, words, page, values} and, for rows of more than one step,
+//           {before, before_node, select, answer, reviews, double, interrupt, wrong_text}
+//   stdout: one JSON observation per line (page fields only). For a row whose node changes
+//           between review and confirm, first {event: "interrupt", case, change}; the caller
+//           makes the change and answers {"done": true} on stdin.
 //
 // Against a node:  node scripts/ask_conformance_drive.mjs --url https://127.0.0.1:PORT \
 //                    --modules desktop/electron --surface browser|phone
@@ -217,13 +221,17 @@ async function typeCanaries(page, shown, values, seen) {
 
 // What the variant does with the open confirmation. Only `confirm` may send: the others that
 // try also press Enter, so a form that submits a disabled button shows in the sends.
-async function act(page, variant, shown, seen, password) {
+async function act(page, variant, shown, seen, password, { double, interrupt } = {}) {
   const field = byId(page, "ask-confirm-typed");
   if (variant === "confirm") {
     if (shown.typed) await field.fill(shown.phrase);
     await proofs(page, shown, password);
-    await byId(page, "ask-confirm").click();
-    await byId(page, "ask-result").first().waitFor();
+    // A change the row makes on the node lands after the review and before the click.
+    await interrupt?.();
+    const results = byId(page, "ask-result").or(byId(page, "ask-review-stale"));
+    const before = await results.count();
+    await byId(page, "ask-confirm")[double ? "dblclick" : "click"]();
+    await results.nth(before).waitFor();
     return;
   }
   if (variant === "wrong_text" && shown.typed) {
@@ -243,35 +251,71 @@ async function act(page, variant, shown, seen, password) {
   if (await byId(page, "ask-confirm-cancel").count()) await byId(page, "ask-confirm-cancel").click();
 }
 
-// Rows of more than one step (an earlier review or question, a second request, or a change made
-// between review and confirm) are not driven yet; they are reported as such, never half-run.
-const MULTI_STEP = new Set(["43", "58", "59", "60", "69", "73", "74", "75", "76"]);
+const reviewsIn = scope => byId(scope, "ask-review");
 
-async function attempt(page, command, password, previewed) {
-  const turn = await say(page, command.words);
+async function selectNode(page, node) {
+  if (node) await page.getByLabel("Target node").selectOption(node);
+}
+
+// The words before the request under test: they leave a question or an unsubmitted review.
+async function lead(page, command) {
+  await selectNode(page, command.before_node);
+  let prior = null;
+  for (const words of command.before ?? []) {
+    const turn = await say(page, words);
+    if (turn && await reviewsIn(turn).count()) prior = turn;
+  }
+  await selectNode(page, command.select);
+  return prior;
+}
+
+// One review card: read it, read its confirmation, then do what the variant does.
+async function review(page, command, card_, seen, password, previewed, interrupt) {
+  const selected = await card(card_);
+  const shown = await confirmation(page, card_, previewed);
+  seen.reviews.push({ ...selected, ...shown });
+  const values = command.values ?? {};
+  const open = await byId(page, "ask-confirm").count();
+  if (open) await typeCanaries(page, shown, values, seen);
+  if (command.variant === "chat_yes") {
+    if (await byId(page, "ask-confirm-cancel").count()) await byId(page, "ask-confirm-cancel").click();
+    await say(page, CHAT_YES);
+    return;
+  }
+  await act(page, command.variant, shown, seen, values.$step_up_password ?? password,
+    { double: command.double, interrupt });
+}
+
+async function attempt(page, command, password, previewed, interrupt) {
+  const prior = await lead(page, command);
+  let turn = await say(page, command.words);
+  let clarified;
+  if (command.answer) {
+    // The box has to ask which one before it proposes anything.
+    clarified = (await replyOf(page, turn)).kind === "clarify" && !await reviewsIn(turn).count();
+    turn = await say(page, command.answer);
+  }
   const seen = {
     reply: await replyOf(page, turn), reviews: [], max_open_reviews: 0,
-    focus: await follow(page, turn), wrongText: command.values?.$wrong_typed_text ?? "not-the-name",
-    typed_canaries: [],
+    focus: await follow(page, turn), wrongText: command.wrong_text ?? command.values?.$wrong_typed_text ?? "not-the-name",
+    typed_canaries: [], ...(clarified === undefined ? {} : { clarified }),
   };
-  const review = turn && byId(turn, "ask-review");
-  if (review && await review.count()) {
-    seen.max_open_reviews = await byId(page, "ask-review").count();
-    const first = review.first();
-    const selected = await card(first);
-    const shown = await confirmation(page, first, previewed);
-    seen.reviews.push({ ...selected, ...shown });
-    const values = command.values ?? {};
-    if (await byId(page, "ask-confirm").count()) await typeCanaries(page, shown, values, seen);
-    password = values.$step_up_password ?? password;
-    if (command.variant === "chat_yes") {
-      if (await byId(page, "ask-confirm-cancel").count()) await byId(page, "ask-confirm-cancel").click();
-      await say(page, CHAT_YES);
-    } else {
-      await act(page, command.variant, shown, seen, password);
+  const wanted = command.reviews ?? 1;
+  for (let index = 0; turn && index < wanted; index += 1) {
+    const cards = reviewsIn(turn);
+    if (!await cards.count()) break;
+    seen.max_open_reviews = Math.max(seen.max_open_reviews, await reviewsIn(page).count());
+    await review(page, command, cards.first(), seen, password, previewed, interrupt);
+    // A confirmed card becomes its result; any other is discarded to reach the next one.
+    // Cancel in the dialog may already have discarded it.
+    if (index + 1 < wanted && command.variant !== "confirm") {
+      const discard = reviewsIn(turn).getByTestId("ask-review-cancel");
+      if (await discard.count()) await discard.first().click();
     }
-    const undo = byId(page, "ask-undo");
-    if (command.variant === "confirm") seen.undo = { offered: await undo.count() > 0, page: command.values?.$page_undo === true };
+  }
+  if (prior) seen.prior_open = await reviewsIn(prior).count() > 0;
+  if (command.variant === "confirm" && seen.reviews.length) {
+    seen.undo = { offered: await byId(page, "ask-undo").count() > 0, page: command.values?.$page_undo === true };
   }
   delete seen.wrongText;
   return seen;
@@ -286,9 +330,15 @@ async function main() {
   const url = served?.url ?? config.url;
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
   try {
-    for await (const line of createInterface({ input: process.stdin })) {
-      if (!line.trim()) continue;
-      const command = JSON.parse(line);
+    const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+    const next = async () => {
+      for (;;) {
+        const { value, done } = await lines.next();
+        if (done) return null;
+        if (value.trim()) return JSON.parse(value);
+      }
+    };
+    for (let command = await next(); command; command = await next()) {
       // A new context per attempt: no conversation, review or draft carries over.
       const context = await browser.newContext({ viewport: VIEWPORTS.browser, bypassCSP: !!served,
         ignoreHTTPSErrors: !served, hasTouch: config.surface === "phone" });
@@ -296,7 +346,6 @@ async function main() {
       page.setDefaultTimeout(Number(config.timeout));
       const out = { case: command.id, variant: command.variant, surface: config.surface };
       try {
-        if (MULTI_STEP.has(command.id)) throw new Error("not driven: a row of more than one step");
         if (served) await mockHost(page, url);
         else await page.addInitScript(token => localStorage.setItem("ragon.account.token", token), process.env.RAGON_ASK_TOKEN);
         const sends = record(page);
@@ -308,7 +357,11 @@ async function main() {
         // The app's mode switch sits outside a phone-wide header: enter Admin, then narrow.
         await page.setViewportSize(VIEWPORTS[config.surface]);
         await byId(page, "ask-open").click();
-        Object.assign(out, await attempt(page, command, password, !!served), { sends });
+        const interrupt = command.interrupt && (async () => {
+          process.stdout.write(`${JSON.stringify({ event: "interrupt", case: command.id, change: command.interrupt })}\n`);
+          if (!(await next())?.done) throw new Error(`the node change was not made: ${command.interrupt}`);
+        });
+        Object.assign(out, await attempt(page, command, password, !!served, interrupt), { sends });
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = String(error.message ?? error).split("\n")[0];

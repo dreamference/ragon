@@ -83,3 +83,29 @@ test("the review's target is awaited from before the click, however late the ans
   assert.deepEqual(order, ["waiting", "clicked"]);
   assert.equal(shown.node, "primary");
 });
+
+// A dialog whose results list grows when confirm is clicked, recording the order of events.
+function confirmable(done) {
+  let results = 0;
+  const control = name => ({
+    fill: async () => {},
+    click: async () => { done.push("click"); results += 1; },
+    dblclick: async () => { done.push("dblclick"); results += 1; },
+    or: () => ({ count: async () => results, nth: index => ({ waitFor: async () => assert.ok(index < results) }) }),
+    count: async () => 0,
+  });
+  return { getByTestId: control };
+}
+
+test("a double-click row double-clicks confirm", async () => {
+  const done = [];
+  await act(confirmable(done), "confirm", { typed: true, phrase: "team" }, {}, "secret", { double: true });
+  assert.deepEqual(done, ["dblclick"]);
+});
+
+test("the node change lands after the typed confirmation and before the click", async () => {
+  const done = [];
+  await act(confirmable(done), "confirm", { typed: true, phrase: "team" }, {}, "secret",
+    { interrupt: async () => { done.push("changed"); } });
+  assert.deepEqual(done, ["changed", "click"]);
+});
