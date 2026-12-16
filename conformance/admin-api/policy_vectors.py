@@ -3,7 +3,8 @@
 `vectors/policy.json` is generated from `admin_actions.json`: one row per catalogue action, keyed
 on the action ID, so it holds whatever routes the node publishes. `cases` expands a row into the
 positive and negative requests a node must decide the same way. A scope is the least key scope
-that may be granted the action (`null`: no key, ever); a key also needs the explicit grant.
+that may be granted the action (`null`: no key, ever: `noKey`, a root approval, or delegating access); a key also needs the
+explicit grant.
 
 The statuses are the Admin API's error contract: an unknown or absent credential is hidden behind
 404, a scope or grant refusal is 403, a missing confirmation 428, a confirmation naming another
@@ -23,28 +24,59 @@ VECTORS = HERE / "vectors" / "policy.json"
 
 SCOPES = ("read", "operate", "admin")
 SCOPE_OF_RISK = {"read": "read", "change": "operate", "risky": "operate", "danger": "admin"}
+# The audit's default until the owner rules: delegating access, taking a secret and approving a root
+# step stay with a signed-in person. These need no root step and are not `noKey`, yet no key gets them.
+HUMAN_ONLY = (
+    "chat.repos.full-access",
+    "fleet.import",
+    "fleet.run",
+    "forge.password",
+    "matrix.add-user",
+    "node.service-key.rotate",
+    "node.user.import",
+    "node.user.promote",
+    "node.user.reset",
+    "signal.trust",
+)
+# Removals and revocations the catalogue rates below `danger`, confirmed like `danger` ones.
+DESTRUCTIVE = (
+    "adapter.remove",
+    "admin.key.revoke",
+    "cert.revoke",
+    "chat.group.member-remove",
+    "clear.tensorize-cache",
+    "node.balancer.remove",
+    "node.group.remove",
+    "node.user.invite-revoke",
+    "server.remove",
+    "storage.clean",
+)
 NO_CANCEL = ("backup.restore", "fleet.import", "forge.restore", "node.migrate", "node.user.import")
 
 
-def _requirement(risk: str, no_key: bool) -> dict:
-    return {
-        "risk": risk,
-        "scope": None if no_key else SCOPE_OF_RISK[risk],
-        "confirm": risk == "danger",
-    }
+def _requirement(action: str, entry: dict, risk: str) -> dict:
+    destructive = action in DESTRUCTIVE or risk == "danger"
+    if entry.get("noKey") or entry["root"] != "none" or action in HUMAN_ONLY:
+        scope = None
+    elif destructive:
+        scope = "admin"
+    elif risk == "read" and entry["long"]:
+        scope = "operate"  # a long read starts a job, which a read key never does
+    else:
+        scope = SCOPE_OF_RISK[risk]
+    return {"risk": risk, "scope": scope, "confirm": destructive}
 
 
 def rows(catalogue: dict) -> list[dict]:
     """One row per action: its base requirement and what each `when` rule raises it to."""
     out = []
     for action, entry in sorted(catalogue["actions"].items()):
-        no_key = bool(entry.get("noKey"))
-        row = {"action": action, **_requirement(entry["risk"], no_key)}
+        row = {"action": action, **_requirement(action, entry, entry["risk"])}
         row["cancellable"] = action not in NO_CANCEL
         raised = [
             {
                 **{k: rule[k] for k in ("field", "equals", "present") if k in rule},
-                **_requirement(rule["risk"], no_key),
+                **_requirement(action, entry, rule["risk"]),
             }
             for rule in entry.get("when", [])
             if "risk" in rule
