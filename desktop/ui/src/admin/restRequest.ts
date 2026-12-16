@@ -15,8 +15,10 @@ export interface RestCall {
   stepUp?: string;
   /** Set when the person confirmed a destructive change on the named target. */
   confirm?: boolean;
-  /** The typed phrase and server ticket of a reviewed proposal. */
-  review?: { ticket: string; phrase: string };
+  /** The target the person confirmed, for the routes that take it in a header (account, devices). */
+  confirmTarget?: string;
+  /** The server ticket of a reviewed proposal, and the typed phrase when it asks for one. */
+  review?: { ticket: string; phrase?: string };
 }
 
 export interface RestRequest {
@@ -32,39 +34,70 @@ function segment(value: string): string {
   return encodeURIComponent(value);
 }
 
+// The server takes these from the body itself, so an input must never carry them.
+const RESERVED = ["confirm", "confirmPhrase"];
+
+function header(value: string): string {
+  if (!value || /[\r\n]/.test(value)) throw new Error("header");
+  return value;
+}
+
 export function restRequest(call: RestCall): RestRequest {
   const route: AdminRoute | undefined = Object.hasOwn(ADMIN_ROUTES, call.operation)
     ? ADMIN_ROUTES[call.operation]
     : undefined;
   if (!route) throw new Error("operation");
+  return buildRequest(route, call);
+}
+
+export function buildRequest(route: AdminRoute, call: RestCall): RestRequest {
   const values: Record<string, string | undefined> = { ...call.params, nodeId: call.node };
   const path = route.path.replace(/\{(\w+)\}/g, (_, name: string) => segment(values[name] ?? ""));
   const inputs = Object.entries(call.inputs ?? {}).filter(([, value]) => value !== undefined);
+  if (inputs.some(([name]) => RESERVED.includes(name))) throw new Error("reserved");
   const headers: Record<string, string> = {};
+  const url = `${PREFIX}${path}`;
 
   if (route.method === "GET") {
-    if (call.confirm || call.review || call.stepUp) throw new Error("read");
+    if (call.confirm || call.confirmTarget !== undefined || call.review || call.stepUp || call.nonce) {
+      throw new Error("read");
+    }
     const query = new URLSearchParams();
     for (const [name, value] of inputs) {
       for (const item of Array.isArray(value) ? value : [value]) query.append(name, String(item));
     }
     const text = query.toString();
-    return { method: route.method, url: `${PREFIX}${path}${text && `?${text}`}`, headers };
+    return { method: route.method, url: `${url}${text && `?${text}`}`, headers };
+  }
+
+  if (route.confirmHeader) {
+    if (call.confirm || call.confirmTarget === undefined) throw new Error("target");
+    headers["Admin-Confirm-Target"] = header(call.confirmTarget);
+  } else if (call.confirmTarget !== undefined) {
+    throw new Error("target");
+  }
+  if (call.nonce) headers["Idempotency-Key"] = call.nonce;
+  if (call.stepUp) headers["Admin-Step-Up"] = call.stepUp;
+
+  // A delete names everything in its path and headers; it has no body to carry inputs.
+  if (route.method === "DELETE") {
+    if (inputs.length || call.confirm || call.review) throw new Error("body");
+    return { method: route.method, url, headers };
   }
 
   const body: Record<string, unknown> = Object.fromEntries(inputs);
   if (call.confirm) {
+    // A fleet run is confirmed against a server-held selection, which no client can name yet.
+    if (call.operation === "fleet.run") throw new Error("target");
     const chosen = route.targetField === undefined ? undefined : body[route.targetField];
     const target = chosen === undefined ? call.node : chosen;
     if (!call.node || typeof target !== "string" || !target) throw new Error("target");
     body.confirm = { action: call.operation, nodeId: call.node, target };
   }
   if (call.review) {
-    body.confirmPhrase = call.review.phrase;
-    headers["Admin-Review"] = call.review.ticket;
+    headers["Admin-Review"] = header(call.review.ticket);
+    if (call.review.phrase !== undefined) body.confirmPhrase = call.review.phrase;
   }
   headers["Content-Type"] = "application/json";
-  if (call.nonce) headers["Idempotency-Key"] = call.nonce;
-  if (call.stepUp) headers["Admin-Step-Up"] = call.stepUp;
-  return { method: route.method, url: `${PREFIX}${path}`, headers, body: JSON.stringify(body) };
+  return { method: route.method, url, headers, body: JSON.stringify(body) };
 }

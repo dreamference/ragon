@@ -8,6 +8,8 @@ export interface AdminRoute {
   sourceAction?: string;
   targetField?: string;
   destructive?: boolean;
+  /** The confirmation is the named target in the Admin-Confirm-Target header. */
+  confirmHeader?: boolean;
 }
 
 export const ADMIN_ROUTES = {
@@ -278,21 +280,21 @@ export const ADMIN_ROUTES = {
   "newPair": {"method": "POST", "path": "/access/pairings", "binding": "resource"},
   "newPhonePair": {"method": "POST", "path": "/access/phone-pairings", "binding": "resource"},
   "deviceScope": {"method": "PATCH", "path": "/access/devices/{id}", "binding": "resource"},
-  "revokeDevice": {"method": "DELETE", "path": "/access/devices/{id}", "binding": "resource"},
+  "revokeDevice": {"method": "DELETE", "path": "/access/devices/{id}", "binding": "resource", "confirmHeader": true},
   "accessStatus": {"method": "GET", "path": "/access/status", "binding": "resource"},
   "accountToken": {"method": "POST", "path": "/account/token", "binding": "resource"},
   "revokeRefresh": {"method": "POST", "path": "/account:sign-out", "binding": "resource"},
   "ownProfile": {"method": "GET", "path": "/account", "binding": "resource"},
-  "deleteSelf": {"method": "DELETE", "path": "/account", "binding": "resource"},
+  "deleteSelf": {"method": "DELETE", "path": "/account", "binding": "resource", "confirmHeader": true},
   "ownSessions": {"method": "GET", "path": "/account/sessions", "binding": "resource"},
-  "clearSessions": {"method": "DELETE", "path": "/account/sessions", "binding": "resource"},
-  "clearSession": {"method": "DELETE", "path": "/account/sessions/{id}", "binding": "resource"},
+  "clearSessions": {"method": "DELETE", "path": "/account/sessions", "binding": "resource", "confirmHeader": true},
+  "clearSession": {"method": "DELETE", "path": "/account/sessions/{id}", "binding": "resource", "confirmHeader": true},
   "ownKeys": {"method": "GET", "path": "/account/keys", "binding": "resource"},
   "newKey": {"method": "POST", "path": "/account/keys", "binding": "resource"},
-  "revokeOwnKey": {"method": "DELETE", "path": "/account/keys/{id}", "binding": "resource"},
+  "revokeOwnKey": {"method": "DELETE", "path": "/account/keys/{id}", "binding": "resource", "confirmHeader": true},
   "bindings": {"method": "GET", "path": "/account/bindings", "binding": "resource"},
   "newBinding": {"method": "POST", "path": "/account/bindings", "binding": "resource"},
-  "unlink": {"method": "DELETE", "path": "/account/bindings/{id}", "binding": "resource"},
+  "unlink": {"method": "DELETE", "path": "/account/bindings/{id}", "binding": "resource", "confirmHeader": true},
   "changePassword": {"method": "POST", "path": "/account/password", "binding": "resource"},
   "ownUsage": {"method": "GET", "path": "/account/usage", "binding": "resource"},
   "getDescription": {"method": "GET", "path": "/openapi.json", "binding": "resource"},
