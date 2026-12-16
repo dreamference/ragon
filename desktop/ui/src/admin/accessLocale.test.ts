@@ -211,6 +211,23 @@ describe("public Account page in French (findings 1 and 3)", () => {
     expect(byId("status").textContent).toBe(fr("access.js.signInFailed"));
   });
 
+  it.each([
+    ["unreachable", "relayUnreachable"], ["bad_address", "relayBadAddress"], ["too_large", "relayTooLarge"],
+    ["not_passed_on", "relayNotPassedOn"], ["timeout", "relayTimeout"], ["unreadable", "relayUnreadable"],
+    ["toString", "signInFailed"],
+  ])("says why the server's relay refused (%s) in French on both pages", async (reason, key) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const refusal = { error: { code: "accounts_unavailable", reason, message: "fixture relay diagnostic" } };
+    const account = page(accountJs, "/account", url => url === "/oauth/token" ? [503, refusal] : [401, {}]);
+    const login = page(loginJs, "/login", url => url === "/api/auth/login" ? [503, refusal] : [404, {}]);
+    await settle();
+    account.byId("signin").on.submit({ preventDefault() {} });
+    login.byId("do-signin").on.click();
+    await settle();
+    expect(account.byId("status").textContent).toBe(fr(`access.js.${key}`));
+    expect(login.byId("message").textContent).toBe(fr(`access.js.${key}`));
+  });
+
   it("says a refused sign-in with a null or non-JSON body in French, never a parser's message", async () => {
     for (const body of [null, NOT_JSON]) {
       const { byId } = page(accountJs, "/account", url => url === "/oauth/token" ? [500, body] : [401, {}]);
