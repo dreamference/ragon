@@ -1,0 +1,928 @@
+//! Native sidecar entry point for the Telegram bridge (`bridge-telegram`, interfaces I1, I2, I7).
+//!
+//! Supervised by `ragon server run` as `ragon chat telegram serve --port <port> --data-dir <dir>
+//! --state-dir <dir>`:
+//! - Binds a loopback-only HTTP health and status server on `127.0.0.1:<port>` (default 3192):
+//!   - `GET /healthz` answers `200 OK` `{"ok": true}` once ready;
+//!   - `GET /status` answers `200 OK` `{"detail": "..."}` using Linux status wording (Q32).
+//! - Stays alive with zero outbound network traffic (`detail = "off"`) when no bot token is
+//!   configured in the node's secret store (so Q43's "all sidecars on at
+//!   install" never triggers W9's 5-failure crash-loop), starting the Telegram adapter as soon as
+//!   a token is configured and stopping it at once when `ragon chat telegram off` deletes it.
+//! - Pauses all outbound Bot API traffic (`detail = "paused (air-gapped)"`) while `RAGON_AIRGAPPED=1`
+//!   or the user-level air gap is `on` (W12 / Q40).
+//! - Refuses any `--token` / `--bot-token` argument on the command line (I2, Q63).
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::agent::{AgentHandle, WebTarget};
+use crate::bindings::Bindings;
+use crate::cli::{Environment, SupervisedDirs, chat_flag, hub_config_in, mode_line};
+use crate::hub::Hub;
+use crate::store::TelegramConfig;
+use crate::telegram::{self, RuntimeState, SupervisedTelegram};
+
+/// Descriptor id for the native Telegram bridge sidecar (I1).
+pub const SIDECAR_ID: &str = "bridge-telegram";
+
+/// Default loopback port for `bridge-telegram`'s `/healthz` and `/status` endpoints.
+pub const DEFAULT_PORT: u16 = 3192;
+
+const USAGE: &str = "Usage: ragon chat telegram serve [--port <port>] [--data-dir <dir>] [--state-dir <dir>] [--web-state <dir>] [--api-root <url>]";
+
+/// Parsed command-line options for `ragon chat telegram serve`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidecarOptions {
+    pub port: u16,
+    pub data_dir: Option<PathBuf>,
+    pub state_dir: Option<PathBuf>,
+    pub web_state: Option<PathBuf>,
+    pub api_root: String,
+    pub poll_interval: Duration,
+}
+
+impl Default for SidecarOptions {
+    fn default() -> Self {
+        Self {
+            port: DEFAULT_PORT,
+            data_dir: None,
+            state_dir: None,
+            web_state: None,
+            api_root: telegram::API_ROOT.to_string(),
+            poll_interval: Duration::from_secs(2),
+        }
+    }
+}
+
+impl SidecarOptions {
+    /// Parses arguments after `ragon chat telegram serve`. Refuses secret flags on argv (I2).
+    pub fn parse(args: &[String]) -> Result<SidecarOptions, String> {
+        let mut opts = SidecarOptions::default();
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            if arg == "--token"
+                || arg == "--bot-token"
+                || arg.starts_with("--token=")
+                || arg.starts_with("--bot-token=")
+            {
+                return Err(
+                    "refused: secrets come from the secret store, never from command-line arguments"
+                        .to_string(),
+                );
+            }
+            match arg.as_str() {
+                "--port" => {
+                    let raw = iter
+                        .next()
+                        .ok_or_else(|| format!("--port needs a port number\n{USAGE}"))?;
+                    opts.port = raw
+                        .parse::<u16>()
+                        .map_err(|_| format!("invalid --port {raw:?}\n{USAGE}"))?;
+                }
+                "--data-dir" => {
+                    let dir = iter
+                        .next()
+                        .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                        .ok_or_else(|| format!("--data-dir needs a folder\n{USAGE}"))?;
+                    opts.data_dir = Some(PathBuf::from(dir));
+                }
+                "--state-dir" => {
+                    let dir = iter
+                        .next()
+                        .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                        .ok_or_else(|| format!("--state-dir needs a folder\n{USAGE}"))?;
+                    opts.state_dir = Some(PathBuf::from(dir));
+                }
+                "--web-state" => {
+                    let dir = iter
+                        .next()
+                        .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                        .ok_or_else(|| format!("--web-state needs a folder\n{USAGE}"))?;
+                    opts.web_state = Some(PathBuf::from(dir));
+                }
+                "--api-root" => {
+                    let url = iter
+                        .next()
+                        .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                        .ok_or_else(|| format!("--api-root needs a URL\n{USAGE}"))?;
+                    opts.api_root = url.clone();
+                }
+                "-h" | "--help" => return Err(USAGE.to_string()),
+                other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
+            }
+        }
+        Ok(opts)
+    }
+}
+
+/// Tracks live air-gap state for a long-running `"network": "local"` sidecar (I2 line 36).
+///
+/// The supervisor passes `RAGON_AIRGAPPED=1|0` at process start and leaves `local` sidecars
+/// running when the operator later changes the node's air-gap setting. [`AirgapWatch`] respects an
+/// inherited `RAGON_AIRGAPPED=1` at boot while no configuration file has changed since startup, and
+/// follows live `config.toml` / `DREAMFERENCE_RAGON_AIRGAPPED` transitions (`on -> off` and
+/// `off -> on`) thereafter.
+pub struct AirgapWatch {
+    paths: Vec<PathBuf>,
+    startup_sup_env: bool,
+    initial_files: Vec<(PathBuf, Option<std::time::SystemTime>, Option<String>)>,
+    config_changed: std::sync::atomic::AtomicBool,
+}
+
+impl AirgapWatch {
+    pub fn new(node_dir: Option<&Path>, home: &Path) -> Self {
+        let mut paths = Vec::new();
+        if let Some(explicit) = std::env::var_os("DREAMFERENCE_CONFIG_PATH")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+        {
+            paths.push(explicit);
+        }
+        if let Some(node) = node_dir {
+            let node_cfg = node.join("config.toml");
+            if !paths.contains(&node_cfg) {
+                paths.push(node_cfg);
+            }
+        }
+        let user_cfg = home.join(".config/dreamference/config.toml");
+        if !paths.contains(&user_cfg) {
+            paths.push(user_cfg);
+        }
+        let startup_sup_env =
+            supervisor_env_airgapped(std::env::var("RAGON_AIRGAPPED").ok().as_deref());
+        let initial_files = Self::snapshot(&paths);
+        Self {
+            paths,
+            startup_sup_env,
+            initial_files,
+            config_changed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn snapshot(
+        paths: &[PathBuf],
+    ) -> Vec<(PathBuf, Option<std::time::SystemTime>, Option<String>)> {
+        paths
+            .iter()
+            .map(|p| {
+                let mtime = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+                let text = std::fs::read_to_string(p).ok();
+                (p.clone(), mtime, text)
+            })
+            .collect()
+    }
+
+    pub fn is_airgapped(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        let current = Self::snapshot(&self.paths);
+        if !self.config_changed.load(Ordering::SeqCst) && current != self.initial_files {
+            self.config_changed.store(true, Ordering::SeqCst);
+        }
+        let configs: Vec<(PathBuf, String)> = current
+            .into_iter()
+            .filter_map(|(path, _, text)| text.map(|t| (path, t)))
+            .collect();
+        let env_override = std::env::var(ragon_airgapped::ENV_VAR).ok();
+        let resolved = ragon_airgapped::resolve_from(None, env_override.as_deref(), &configs);
+        if resolved.level == ragon_airgapped::Level::On {
+            return true;
+        }
+        if self.config_changed.load(Ordering::SeqCst)
+            && resolved.source != ragon_airgapped::Source::Default
+        {
+            return false;
+        }
+        self.startup_sup_env
+            && supervisor_env_airgapped(std::env::var("RAGON_AIRGAPPED").ok().as_deref())
+    }
+}
+/// Whether `RAGON_AIRGAPPED` from the supervisor environment marks this sidecar air-gapped (I2).
+pub fn supervisor_env_airgapped(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "on" | "yes")
+    )
+}
+
+/// Resolves the `ragon web` state directory on a node (`--web-state`, else `<node_dir>/web/.ragon/web`,
+/// `<node_dir>/web`, or `<codex_home>/web`).
+pub fn resolve_web_state(
+    explicit: Option<&Path>,
+    node_dir: Option<&Path>,
+    codex_home: &Path,
+) -> PathBuf {
+    if let Some(dir) = explicit {
+        return dir.to_path_buf();
+    }
+    if let Some(node) = node_dir {
+        let node_web_ragon = node.join("web").join(".ragon").join("web");
+        if node_web_ragon.exists() || node.join("web").exists() {
+            return node_web_ragon;
+        }
+    }
+    ragon_web_server::auth::state_dir(codex_home)
+}
+
+/// Reads whether `id` is currently running from the supervisor's state files (`sidecars.json` per I2
+/// or `sidecars-state.json`).
+pub fn sidecar_running_in_state(state_dir: &Path, id: &str) -> Option<bool> {
+    for name in ["sidecars.json", "sidecars-state.json"] {
+        let Ok(text) = std::fs::read_to_string(state_dir.join(name)) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if let Some(running) = extract_sidecar_running(&doc, id) {
+            return Some(running);
+        }
+    }
+    None
+}
+
+fn entry_is_running(entry: &Value) -> bool {
+    if let Some(flag) = entry.get("running").and_then(Value::as_bool) {
+        return flag;
+    }
+    matches!(
+        entry.get("state").and_then(Value::as_str),
+        Some("running" | "healthy" | "starting")
+    )
+}
+
+fn extract_sidecar_running(doc: &Value, id: &str) -> Option<bool> {
+    if let Some(items) = doc.as_array() {
+        return items
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+            .map(entry_is_running);
+    }
+    if let Some(items) = doc.get("sidecars").and_then(Value::as_array) {
+        return items
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+            .map(entry_is_running);
+    }
+    if let Some(entry) = doc.get(id).filter(|v| v.is_object()) {
+        return Some(entry_is_running(entry));
+    }
+    None
+}
+
+/// Requests `start` or `stop` of `id` through `ragon server sidecar <action> <id>` (I2).
+pub fn control_sidecar(
+    ragon: &Path,
+    state_dir: Option<&Path>,
+    action: &str,
+    id: &str,
+) -> Result<(), String> {
+    if !matches!(action, "start" | "stop") {
+        return Err(format!("invalid sidecar action {action:?}"));
+    }
+    let mut cmd = std::process::Command::new(ragon);
+    cmd.args(["server", "sidecar", action, id]);
+    if let Some(dir) = state_dir {
+        cmd.arg("--state-dir").arg(dir);
+    }
+    let status = cmd
+        .status()
+        .map_err(|err| format!("could not run {}: {err}", ragon.display()))?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "`{} server sidecar {action} {id}` failed ({status})",
+        ragon.display()
+    ))
+}
+
+/// Formats the `/status` detail line for `bridge-telegram`, matching Linux wording (Q32).
+pub fn format_status_detail(
+    secondary: bool,
+    configured: bool,
+    airgapped: bool,
+    runtime: Option<&RuntimeState>,
+    paired_count: usize,
+) -> String {
+    if secondary {
+        return "off (secondary node)".to_string();
+    }
+    if !configured {
+        return "off".to_string();
+    }
+    if airgapped || matches!(runtime, Some(RuntimeState::PausedAirgapped)) {
+        return "paused (air-gapped)".to_string();
+    }
+    match runtime {
+        Some(RuntimeState::PausedAirgapped) => "paused (air-gapped)".to_string(),
+        Some(RuntimeState::Unauthorized) => "refused: Telegram refused the bot token".to_string(),
+        Some(RuntimeState::Answering(username)) if !username.is_empty() => {
+            format!("on (less private), @{username}, {paired_count} paired user(s)")
+        }
+        Some(RuntimeState::Answering(_)) => {
+            format!("on (less private), {paired_count} paired user(s)")
+        }
+        Some(RuntimeState::Retrying) => {
+            format!("on (less private), retrying, {paired_count} paired user(s)")
+        }
+        Some(RuntimeState::Connecting) | None => {
+            format!("on (less private), connecting, {paired_count} paired user(s)")
+        }
+    }
+}
+
+async fn serve_http_connection(mut stream: tokio::net::TcpStream, detail: Arc<RwLock<String>>) {
+    let mut buf = [0_u8; 4096];
+    let Ok(Ok(read)) =
+        tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await
+    else {
+        return;
+    };
+    if read == 0 {
+        return;
+    }
+    let request = String::from_utf8_lossy(&buf[..read]);
+    let first_line = request.lines().next().unwrap_or_default();
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let raw_path = parts.next().unwrap_or_default();
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
+
+    let (status_line, body) = match (method, path) {
+        ("GET", "/healthz") => ("200 OK", json!({ "ok": true }).to_string()),
+        ("GET", "/status") => {
+            let current = detail
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            ("200 OK", json!({ "detail": current }).to_string())
+        }
+        _ => ("404 Not Found", json!({ "error": "not found" }).to_string()),
+    };
+    let response = format!(
+        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+struct ActiveSession {
+    token: String,
+    telegram: SupervisedTelegram,
+    stop_hub: oneshot::Sender<()>,
+}
+
+impl ActiveSession {
+    fn stop(self) {
+        self.telegram.stop();
+        let _ = self.stop_hub.send(());
+    }
+}
+
+fn paired_user_count(dir: &Path, accounts: bool, config: &TelegramConfig) -> usize {
+    if accounts {
+        Bindings::load(dir).identities("telegram").len()
+    } else {
+        config.users.len()
+    }
+}
+
+/// Runs the supervised Telegram bridge sidecar until `ctrl_c` arrives.
+pub async fn run_cli(args: &[String], environment: &Environment, dirs: &SupervisedDirs) -> i32 {
+    let options = match SidecarOptions::parse(args) {
+        Ok(opts) => opts,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return if msg.starts_with("Usage:") { 0 } else { 2 };
+        }
+    };
+    let listener = match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], options.port))).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!(
+                "bridge-telegram: could not listen on 127.0.0.1:{}: {err}",
+                options.port
+            );
+            return 1;
+        }
+    };
+    run_with_listener(listener, options, environment.clone(), dirs.clone(), async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+}
+
+/// Runs the supervised Telegram bridge sidecar on an already-bound loopback `listener` until
+/// `shutdown` completes. Exposed so tests can bind port 0 and shut down deterministically.
+pub async fn run_with_listener(
+    listener: TcpListener,
+    options: SidecarOptions,
+    environment: Environment,
+    dirs: SupervisedDirs,
+    shutdown: impl Future<Output = ()>,
+) -> i32 {
+    let node_dir = dirs
+        .node_dir
+        .clone()
+        .or_else(|| std::env::var_os("RAGON_NODE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from));
+    let data_dir = options
+        .data_dir
+        .clone()
+        .or_else(|| dirs.chat_dir.clone())
+        .or_else(|| node_dir.as_ref().map(|d| d.join(SIDECAR_ID)))
+        .unwrap_or_else(|| environment.dir());
+    let mut secret_roots = Vec::new();
+    if let Some(nd) = &node_dir {
+        secret_roots.push(nd.clone());
+    }
+    secret_roots.push(environment.home.clone());
+
+    let web_state = resolve_web_state(
+        options.web_state.as_deref(),
+        node_dir.as_deref(),
+        &environment.codex_home,
+    );
+    let airgap_watch = Arc::new(AirgapWatch::new(node_dir.as_deref(), &environment.home));
+    let airgapped_fn: Arc<dyn Fn() -> bool + Send + Sync> = {
+        let watch = airgap_watch.clone();
+        Arc::new(move || watch.is_airgapped())
+    };
+
+    let secondary = matches!(
+        ragon_node_locator::node_role(&environment.home),
+        ragon_node_locator::NodeRole::Secondary { .. }
+    );
+    let initial_config = TelegramConfig::load_supervised(&data_dir, &secret_roots);
+    let initial_accounts = crate::bindings::accounts_mode(&data_dir, environment.accounts);
+    let initial_paired = initial_config
+        .as_ref()
+        .map_or(0, |c| paired_user_count(&data_dir, initial_accounts, c));
+    let detail = Arc::new(RwLock::new(format_status_detail(
+        secondary,
+        initial_config.is_some(),
+        (airgapped_fn)(),
+        None,
+        initial_paired,
+    )));
+
+    let http_detail = detail.clone();
+    let http_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let d = http_detail.clone();
+            tokio::spawn(serve_http_connection(stream, d));
+        }
+    });
+
+    let mut active: Option<ActiveSession> = None;
+    let mut settled_once = false;
+    let mut tick = tokio::time::interval(options.poll_interval);
+    tokio::pin!(shutdown);
+
+    loop {
+        tokio::select! {
+            () = &mut shutdown => {
+                if let Some(session) = active.take() {
+                    session.stop();
+                }
+                http_task.abort();
+                return 0;
+            }
+            _ = tick.tick() => {
+                let is_secondary = matches!(
+                    ragon_node_locator::node_role(&environment.home),
+                    ragon_node_locator::NodeRole::Secondary { .. }
+                );
+                let config = if is_secondary {
+                    None
+                } else {
+                    TelegramConfig::load_supervised(&data_dir, &secret_roots)
+                };
+
+                let needs_restart = match (&active, &config) {
+                    (Some(sess), Some(cfg)) => sess.token != cfg.token,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => true,
+                    (None, None) => false,
+                };
+
+                if needs_restart {
+                    if let Some(old) = active.take() {
+                        old.stop();
+                    }
+                    if let Some(cfg) = &config {
+                        if !settled_once {
+                            if let Some(line) = crate::bindings::settle_pairings(&data_dir, environment.accounts) {
+                                eprintln!("{line}");
+                            }
+                            settled_once = true;
+                        }
+                        let accounts = crate::bindings::accounts_mode(&data_dir, environment.accounts);
+                        eprintln!("{}", mode_line(environment.accounts, accounts));
+                        active = Some(start_session(
+                            cfg,
+                            &options,
+                            &environment,
+                            &dirs,
+                            &data_dir,
+                            node_dir.as_deref(),
+                            &secret_roots,
+                            &web_state,
+                            accounts,
+                            airgapped_fn.clone(),
+                        ).await);
+                    }
+                }
+
+                let accounts = crate::bindings::accounts_mode(&data_dir, environment.accounts);
+                let paired = config
+                    .as_ref()
+                    .map_or(0, |c| paired_user_count(&data_dir, accounts, c));
+                let runtime_state = active.as_ref().map(|s| s.telegram.state());
+                let next_detail = format_status_detail(
+                    is_secondary,
+                    config.is_some(),
+                    (airgapped_fn)(),
+                    runtime_state.as_ref(),
+                    paired,
+                );
+                if let Ok(mut guard) = detail.write() {
+                    *guard = next_detail;
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_session(
+    config: &TelegramConfig,
+    options: &SidecarOptions,
+    environment: &Environment,
+    dirs: &SupervisedDirs,
+    data_dir: &Path,
+    node_dir: Option<&Path>,
+    secret_roots: &[PathBuf],
+    web_state: &Path,
+    accounts: bool,
+    airgapped_fn: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> ActiveSession {
+    let (agent, commands) = AgentHandle::channel();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let (inbound_tx, inbound) = mpsc::unbounded_channel();
+    let hub_airgap = airgapped_fn.clone();
+    let user_config_path = dirs.user_config_for(environment);
+    let mut hub = Hub::new(
+        hub_config_in(&user_config_path, data_dir),
+        agent,
+        Box::new(move || (hub_airgap)()),
+    );
+    // Supervised sidecars never spawn an unmanaged `ragon web start` child; the supervisor owns `web` (I2/I3).
+    let supervised = options.state_dir.is_some()
+        || dirs.state_dir.is_some()
+        || std::env::var_os("RAGON_SIDECAR_ID").is_some();
+    let web_ragon = (!supervised).then(|| environment.ragon.clone());
+
+    if accounts {
+        let codex_home = environment.codex_home.clone();
+        hub = hub.with_owner_account(Box::new(move || {
+            ragon_web_server::telegram_app::home_account(&codex_home)
+        }));
+        let state_for_users = web_state.to_path_buf();
+        let ragon_for_users = web_ragon.clone();
+        let events_for_users = events_tx.clone();
+        hub = hub.with_user_links(Box::new(move |key| {
+            let (handle, commands) = AgentHandle::channel();
+            let target = WebTarget {
+                state: state_for_users.clone(),
+                ragon: ragon_for_users.clone(),
+                key: Some(key.to_string()),
+            };
+            tokio::spawn(crate::agent::run_link(
+                target,
+                commands,
+                events_for_users.clone(),
+            ));
+            handle
+        }));
+    }
+
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    let api = telegram::TelegramApi::new(&options.api_root, &config.token);
+    let text = std::fs::read_to_string(&user_config_path).unwrap_or_default();
+    let defaults = telegram::Options::default();
+    let tg_options = telegram::Options {
+        topics: chat_flag(&text, "telegram_topics").unwrap_or(defaults.topics),
+        rich: chat_flag(&text, "telegram_rich").unwrap_or(defaults.rich),
+        mini_app_url: ragon_web_server::telegram_app::mini_app_url(&text),
+        accounts,
+    };
+    let node_roots: Vec<PathBuf> = node_dir.into_iter().map(Path::to_path_buf).collect();
+    let supervised_tg = telegram::start_supervised(
+        api,
+        data_dir.to_path_buf(),
+        node_roots,
+        environment.home.clone(),
+        secret_roots.to_vec(),
+        inbound_tx,
+        out_rx,
+        tg_options,
+        airgapped_fn,
+    )
+    .await;
+    hub.add_adapter("telegram", out_tx);
+
+    let (stop_hub, stop_hub_rx) = oneshot::channel::<()>();
+    let target = WebTarget {
+        state: web_state.to_path_buf(),
+        ragon: web_ragon,
+        key: None,
+    };
+    let link_task = tokio::spawn(crate::agent::run_link(target, commands, events_tx));
+    tokio::spawn(async move {
+        tokio::select! {
+            () = hub.run(inbound, events) => {}
+            _ = stop_hub_rx => {}
+        }
+        link_task.abort();
+    });
+
+    ActiveSession {
+        token: config.token.clone(),
+        telegram: supervised_tg,
+        stop_hub,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn options_parse_valid_flags_and_refuse_cli_secrets() {
+        let opts = SidecarOptions::parse(&words(&[
+            "--port",
+            "3199",
+            "--data-dir",
+            "C:\\ProgramData\\Ragon\\bridge-telegram",
+            "--state-dir",
+            "C:\\ProgramData\\Ragon\\state",
+        ]))
+        .unwrap();
+        assert_eq!(opts.port, 3199);
+        assert_eq!(
+            opts.data_dir.unwrap(),
+            PathBuf::from("C:\\ProgramData\\Ragon\\bridge-telegram")
+        );
+        assert_eq!(
+            opts.state_dir.unwrap(),
+            PathBuf::from("C:\\ProgramData\\Ragon\\state")
+        );
+
+        for forbidden in [
+            &["--token", "123:abc"][..],
+            &["--bot-token", "123:abc"],
+            &["--token=123:abc"],
+            &["--bot-token=123:abc"],
+        ] {
+            let err = SidecarOptions::parse(&words(forbidden)).unwrap_err();
+            assert!(err.contains("secret store"), "{err}");
+        }
+        assert!(SidecarOptions::parse(&words(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn sidecar_running_in_state_reads_array_and_map_shapes() {
+        let dir = std::env::temp_dir().join(format!("ragon-tg-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(sidecar_running_in_state(&dir, SIDECAR_ID), None);
+
+        std::fs::write(
+            dir.join("sidecars.json"),
+            r#"[{"id":"web","state":"running"},{"id":"bridge-telegram","state":"running","port":3192,"pid":42}]"#,
+        )
+        .unwrap();
+        assert_eq!(sidecar_running_in_state(&dir, SIDECAR_ID), Some(true));
+
+        std::fs::remove_file(dir.join("sidecars.json")).unwrap();
+        std::fs::write(
+            dir.join("sidecars-state.json"),
+            r#"[{"id":"bridge-telegram","running":false,"state":"stopped"}]"#,
+        )
+        .unwrap();
+        assert_eq!(sidecar_running_in_state(&dir, SIDECAR_ID), Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn descriptor_program_resolves_adjacent_to_running_supervisor_executable() {
+        let raw = include_str!("../../supervisor/sidecars/bridge-telegram.json");
+        let doc: Value = serde_json::from_str(raw).unwrap();
+        let program = doc["program"].as_str().expect("program string");
+        assert_eq!(program, "ragon.exe");
+        assert!(!program.contains('/') && !program.contains('\\'));
+
+        let scratch = std::env::temp_dir().join(format!("ragon-tg-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let supervisor_exe = scratch.join("Program Files/Ragon/bin/ragon.exe");
+        let install_dir = supervisor_exe.parent().unwrap();
+        std::fs::create_dir_all(install_dir).unwrap();
+        std::fs::write(&supervisor_exe, b"MZ").unwrap();
+        assert!(!install_dir.join("bin/ragon.exe").exists());
+
+        let planned = install_dir.join(program);
+        assert_eq!(planned, supervisor_exe);
+        assert!(planned.is_file());
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[tokio::test]
+    async fn sidecar_answers_healthz_and_hot_loads_secret_store_token_and_respects_airgap() {
+        let scratch =
+            std::env::temp_dir().join(format!("ragon-tg-sidecar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let data_dir = scratch.join("ProgramData/Ragon/bridge-telegram");
+        let node_dir = scratch.join("ProgramData/Ragon");
+        let state_dir = node_dir.join("state");
+        let home = scratch.join("home");
+        let codex_home = home.join(".ragon");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&home.join(".config/dreamference")).unwrap();
+
+        // Stand-in Bot API counting calls (`getMe`, `setMyCommands`, `getUpdates`).
+        let api_calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_srv = api_calls.clone();
+        let bot_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bot_root = format!("http://127.0.0.1:{}", bot_listener.local_addr().unwrap().port());
+        let bot_srv = tokio::spawn(async move {
+            let app = axum::Router::new()
+                .route(
+                    "/{bot}/{method}",
+                    axum::routing::post(
+                        move |axum::extract::Path((_bot, method)): axum::extract::Path<(
+                            String,
+                            String,
+                        )>| {
+                            let calls = calls_for_srv.clone();
+                            async move {
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                match method.as_str() {
+                                    "getMe" => axum::Json(json!({
+                                        "ok": true,
+                                        "result": { "id": 1, "is_bot": true, "username": "win_node_bot" }
+                                    })),
+                                    "getUpdates" => {
+                                        tokio::time::sleep(Duration::from_millis(40)).await;
+                                        axum::Json(json!({ "ok": true, "result": [] }))
+                                    }
+                                    _ => axum::Json(json!({ "ok": true, "result": true })),
+                                }
+                            }
+                        },
+                    ),
+                );
+            let _ = axum::serve(bot_listener, app).await;
+        });
+
+        let sidecar_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = sidecar_listener.local_addr().unwrap().port();
+        let env = Environment {
+            codex_home,
+            home: home.clone(),
+            ragon: scratch.join("bin/ragon.exe"),
+            accounts: Some(false),
+        };
+        let dirs = SupervisedDirs {
+            chat_dir: Some(data_dir.clone()),
+            node_dir: Some(node_dir.clone()),
+            state_dir: Some(state_dir.clone()),
+        };
+        let opts = SidecarOptions {
+            port,
+            data_dir: Some(data_dir.clone()),
+            state_dir: Some(state_dir),
+            web_state: Some(scratch.join("web-state")),
+            api_root: bot_root,
+            poll_interval: Duration::from_millis(30),
+        };
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let handle = tokio::spawn(run_with_listener(
+            sidecar_listener,
+            opts,
+            env,
+            dirs,
+            async move {
+                let _ = stop_rx.await;
+            },
+        ));
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{port}");
+
+        // 1. Unconfigured at boot: /healthz is 200, /status is "off", zero Bot API traffic.
+        let health: Value = client
+            .get(format!("{base}/healthz"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health, json!({ "ok": true }));
+        let status: Value = client
+            .get(format!("{base}/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status, json!({ "detail": "off" }));
+        assert_eq!(api_calls.load(Ordering::SeqCst), 0);
+
+        // 2. Turn air-gap ON before placing the token in the node secret store: zero Bot API calls!
+        let user_cfg = home.join(".config/dreamference/config.toml");
+        std::fs::write(&user_cfg, "ragon_airgapped = \"on\"\n").unwrap();
+        crate::store::write_private(
+            &node_dir.join("secrets/telegram-bot-token"),
+            "999888:secret-bot-token\n",
+        )
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let status: Value = client
+            .get(format!("{base}/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status, json!({ "detail": "paused (air-gapped)" }));
+        assert_eq!(
+            api_calls.load(Ordering::SeqCst),
+            0,
+            "must not touch Bot API while air-gapped"
+        );
+
+        // 3. Lift air-gap: sidecar connects, runs getMe, and reports @win_node_bot.
+        std::fs::write(&user_cfg, "ragon_airgapped = \"off\"\n").unwrap();
+        let mut connected = false;
+        for _ in 0..30 {
+            let s: Value = client
+                .get(format!("{base}/status"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if s["detail"] == "on (less private), @win_node_bot, 0 paired user(s)" {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(connected, "sidecar did not transition to answering state");
+        assert!(api_calls.load(Ordering::SeqCst) >= 2);
+
+        // 4. Remove token from secret store: sidecar stops polling and reports "off".
+        TelegramConfig::remove_all(&data_dir, std::slice::from_ref(&node_dir));
+        let mut back_off = false;
+        for _ in 0..30 {
+            let s: Value = client
+                .get(format!("{base}/status"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if s["detail"] == "off" {
+                back_off = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(back_off, "sidecar did not return to off after token removal");
+
+        let _ = stop_tx.send(());
+        assert_eq!(handle.await.unwrap(), 0);
+        bot_srv.abort();
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+}

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "bridge-telegram",
+  "label": "Telegram bridge",
+  "program": "ragon.exe",
+  "args": [
+    "chat",
+    "telegram",
+    "serve",
+    "--port",
+    "{port:http}",
+    "--data-dir",
+    "{data_dir}",
+    "--state-dir",
+    "{state_dir}"
+  ],
+  "env": {},
+  "ports": [
+    {
+      "name": "http",
+      "port": 3192,
+      "bind": "loopback"
+    }
+  ],
+  "health": {
+    "kind": "http",
+    "port": "http",
+    "path": "/healthz",
+    "timeout_s": 2
+  },
+  "start_timeout_s": 30,
+  "stop_grace_s": 5,
+  "network": "local",
+  "gpu": null
+}
