@@ -158,8 +158,9 @@ pub fn forge_browse(
 /// The Windows node's browse ([`ragon_supervisor::cli::NodeHooks::browser`]): `_ragon-forge._tcp`
 /// on the LAN for [`BROWSE_WINDOW`](crate::node_advertise_windows::BROWSE_WINDOW), asked before each
 /// start of the forge while it keeps no role in `<data root>\forge\state.json` ([`forge_browse`]).
-/// The supervise loop waits the window, once per fresh node: the forge's exit 3 for want of an
-/// answer is not retried.
+/// The supervise loop waits the window before such a start (a fresh node's). A refusal (Public,
+/// category unread, no responder) holds the start, shown as `refused: ...` and tried again every
+/// 30 s, so the forge starts once the network is marked Private, never without an answer.
 /// `categories` reads the connected networks' categories (`network_categories` on Windows).
 pub fn forge_browser(
     data_root: std::path::PathBuf,

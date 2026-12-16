@@ -68,9 +68,9 @@ struct SidecarProcess {
 /// that is handed it ([`sidecar::BROWSED`]); the node's hooks give it
 /// ([`crate::cli::NodeHooks::browser`]). `None`: no browse is needed (the forge keeps its role), so
 /// no `--found`. `Some(Err)`: no answer to trust (a Public network, the category unread, no mDNS
-/// responder), so no `--found` either and the reason goes to the sidecar's log: a browse that did
-/// not run must never read as "the LAN has none". `Some(Ok)`: every record seen in the whole
-/// window, each as its `name` and its TXT entries, passed on as they came.
+/// responder): the start waits, refused with the reason and tried again, as for a taken port; a
+/// browse that did not run must never read as "the LAN has none". `Some(Ok)`: every record seen in
+/// the whole window, each as its `name` and its TXT entries, passed on as they came.
 pub type Browse = Arc<dyn Fn(&str) -> BrowseAnswer + Send + Sync>;
 /// What a [`Browse`] answers.
 pub type BrowseAnswer = Option<Result<Vec<Vec<(String, String)>>, String>>;
@@ -131,9 +131,13 @@ impl crate::core::Engine for SidecarProcess {
             match found.hand_over() {
                 Ok(true) => args.extend([crate::sidecar::FOUND_FLAG.to_string(), found.file.display().to_string()]),
                 Ok(false) => {}
+                // Not started without it: the fleet holds the start, shows why and tries again
+                // (crate::fleet::PORT_RECHECK), never counting it as a crash.
                 Err(why) => {
-                    let line = format!("supervisor: started without {}: no {} browse to hand over: {why}", crate::sidecar::FOUND_FLAG, found.service);
-                    let _ = self.log.lock().unwrap_or_else(|e| e.into_inner()).line(line.as_bytes());
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        format!("no {} browse to hand over: {why}", found.service),
+                    ));
                 }
             }
         }
@@ -1267,8 +1271,8 @@ mod tests {
     }
 
     /// The real start: the answer is written and named by `--found` on the command line the
-    /// sidecar gets; a browse with no answer to trust, or none needed, hands over nothing, and the
-    /// file of an earlier start never stays behind to be read as an answer.
+    /// sidecar gets; a browse with no answer to trust starts nothing (the fleet holds it), none
+    /// needed starts without the flag, and the file of an earlier start never stays behind.
     #[cfg(target_os = "linux")]
     #[test]
     fn each_start_hands_over_a_fresh_answer_or_none_and_never_an_old_one() {
@@ -1320,20 +1324,22 @@ mod tests {
         *answer.lock().unwrap() = Some(Ok(Vec::new()));
         let (args, seen) = run(&mut forge);
         assert_eq!((args.as_str(), seen.as_deref().map(str::trim)), (format!("--found|{}|", file.display()).as_str(), Some("[]")));
-        // No answer to trust: no flag, the earlier answer gone, the reason in the sidecar's log.
+        // No answer to trust: nothing starts (the fleet holds it, a WouldBlock), the earlier answer
+        // is gone and the reason is the refusal.
         *answer.lock().unwrap() = Some(Err("the network is marked Public".into()));
-        let (args, seen) = run(&mut forge);
-        assert_eq!((args.as_str(), seen), ("", None));
+        std::fs::remove_file(&args_seen).unwrap();
+        let err = forge.start().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(err.to_string(), "no _ragon-forge._tcp browse to hand over: the network is marked Public");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!args_seen.exists(), "a process was started");
         assert!(!file.exists(), "the earlier answer stayed behind");
-        let log = std::fs::read_to_string(&plan.log_path).unwrap();
-        assert!(log.contains("started without --found: no _ragon-forge._tcp browse to hand over: the network is marked Public"), "{log}");
-        // None needed (the forge keeps its role): no flag, no file, nothing in the log.
+        // None needed (the forge keeps its role): no flag, no file.
         std::fs::write(&file, "[]").unwrap();
         *answer.lock().unwrap() = None;
         let (args, _) = run(&mut forge);
         assert_eq!(args, "");
         assert!(!file.exists());
-        assert_eq!(std::fs::read_to_string(&plan.log_path).unwrap(), log);
         assert_eq!(asked.lock().unwrap().as_slice(), ["_ragon-forge._tcp"; 4]);
         // A sidecar that does not advertise the forge is never browsed for.
         let (mut plain, _) = make_browsing(&graced(&dir, "plain", "/bin/sh", &["-c", "exit 0"]), &flag, Some((&browse, &state)));
