@@ -13,11 +13,15 @@
 #   1. the hidden local account ghrunner (a member of Users only, never an administrator)
 #   2. the hooks in C:\actions-runner-rel11-hooks, read-only to ghrunner (inheritance cut, since
 #      C:\ lets every signed-in user modify what is created under it)
-#   3. C:\ci-lock, where the hooks and a box proof run over ssh share C:\ci-lock\box.lock
+#   3. C:\ci-lock and C:\ci-lock\shared: the two-level box lock (box-lock.ps1) that runner jobs
+#      (shared) and box proofs run over ssh (shared or exclusive) use together
 #   4. the runner (its SHA-256 checked against the release notes) in C:\actions-runner-rel11,
 #      registered to dreamference/ragon as a service that runs as ghrunner (only with a token)
 #   5. its .env naming the hooks, read-only to ghrunner, delete-child denied to ghrunner on the
 #      runner folder (its group has full control there), and a service restart
+#
+# A second runner instance for parallel test jobs: -Name rel11-win3-2 -RunnerDir C:\actions-runner-rel11-2
+# -Jobs 4 (same account and hooks; its own folder, work tree and cargo target).
 #
 # Pause for a gate night: Stop-Service <service>; resume: Start-Service <service>. Both print here.
 param(
@@ -29,6 +33,8 @@ param(
     # Empty = the latest release. 2.339.0's config.cmd fails on Windows 11 26H2 with a
     # PlatformNotSupportedException in its service helper; 2.338.2 configures, then updates itself.
     [string]$RunnerVersion = "2.338.2",
+    # cargo jobs per runner instance; several instances on one box (train inbox 146) each take fewer.
+    [int]$Jobs = 0,
     [switch]$DryRun
 )
 $ErrorActionPreference = "Stop"
@@ -91,7 +97,7 @@ if (-not $user) {
 Step "install the hooks in $HooksDir, read-only to $Account"
 if (-not $DryRun) {
     New-Item -ItemType Directory -Force -Path $HooksDir | Out-Null
-    Copy-Item -Force (Join-Path $here "job-started.ps1"), (Join-Path $here "job-completed.ps1") $HooksDir
+    Copy-Item -Force (Join-Path $here "job-started.ps1"), (Join-Path $here "job-completed.ps1"), (Join-Path $here "box-lock.ps1") $HooksDir
     Protect $HooksDir "ReadAndExecute"
 }
 
@@ -104,6 +110,10 @@ if (-not (Test-Path "C:\ci-lock")) {
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule("BUILTIN\Users", "Modify", "ContainerInherit,ObjectInherit", "None", "Allow")))
         Set-Acl -Path "C:\ci-lock" -AclObject $acl
     }
+}
+if (-not (Test-Path "C:\ci-lock\shared")) {
+    Step "create C:\ci-lock\shared (one file per shared holder; inherits the Users rule)"
+    if (-not $DryRun) { New-Item -ItemType Directory -Force -Path "C:\ci-lock\shared" | Out-Null }
 }
 
 # 4. The runner.
@@ -143,7 +153,7 @@ if (-not $configured) {
 $password = $null
 
 # 5. The runner's environment.
-$jobs = [Math]::Max(1, [int]((Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors / 2))
+$jobs = if ($Jobs -gt 0) { $Jobs } else { [Math]::Max(1, [int]((Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors / 2)) }
 $envText = "ACTIONS_RUNNER_HOOK_JOB_STARTED=$HooksDir\job-started.ps1`r`n" +
     "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=$HooksDir\job-completed.ps1`r`n" +
     "CARGO_BUILD_JOBS=$jobs`r`n"
