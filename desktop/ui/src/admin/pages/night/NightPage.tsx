@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { askAnchor } from "../../ask/anchors";
 import { night as en } from "./english";
 import { WINDOW, type NightApi, type NightStatus } from "./api";
 import { NightController } from "./controller";
@@ -18,7 +19,7 @@ export function NightView({ status, order, node, message, report, confirm, handl
   confirm?: { id: string; decision: "taken" | "dropped" }; handlers: NightHandlers; controls?: { order: boolean; report: boolean; decide: boolean; hours: boolean; pause: boolean; resume: boolean };
 }) {
   const queue = order.map(id => status.queue.find(task => task.id === id)).filter(task => task !== undefined);
-  return <section aria-label={en.title}>
+  return <section aria-label={en.title} {...askAnchor("night", "night.status")}>
     {message && <p role="status">{message}</p>}
     <p>{status.enabled ? en.enabled : en.disabled}{status.pausedUntil && ` ${en.pausedUntil(status.pausedUntil)}`}</p>
     <h2>{en.queue}</h2>
@@ -33,10 +34,10 @@ export function NightView({ status, order, node, message, report, confirm, handl
       event.preventDefault();
       handlers.setWindow(String(new FormData(event.currentTarget).get("window") ?? ""));
     }}>
-      <label>{en.window} <input name="window" defaultValue={status.window} pattern={WINDOW.source} required /></label>
-      <button data-admin-control="night.hours" type="submit">{status.enabled ? en.setHours : en.enableHours}</button>
+      <label>{en.window} <input data-ask-part="night.enable" name="window" defaultValue={status.window} pattern={WINDOW.source} required /></label>
+      <button {...askAnchor("night", "night.enable")} data-admin-control="night.hours" type="submit">{status.enabled ? en.setHours : en.enableHours}</button>
     </form> : <p>{status.window}</p>}
-    {(!controls || (status.pausedUntil ? controls.resume : controls.pause)) && <button data-admin-control="night.pause" onClick={handlers.togglePause}>{status.pausedUntil ? en.resume : en.pause}</button>}
+    {(!controls || (status.pausedUntil ? controls.resume : controls.pause)) && <button {...(status.pausedUntil ? askAnchor("night", "night.resume") : askAnchor("night", "night.pause"))} data-admin-control="night.pause" onClick={handlers.togglePause}>{status.pausedUntil ? en.resume : en.pause}</button>}
     <h2>{en.reports}</h2>
     {status.reports.length === 0 ? <p>{en.reportsEmpty}</p> : <ul>{status.reports.map(name => <li key={name}>
       {name} {(!controls || controls.report) && <button onClick={() => handlers.readReport(name)}>{en.open}</button>}</li>)}</ul>}
