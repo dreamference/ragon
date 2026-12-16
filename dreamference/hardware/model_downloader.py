@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.hardware.gpu_platform import current_platform, gpu_docker_args
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
@@ -97,10 +98,11 @@ class ModelDownloader:
         for path in (home, hub):
             if VOLUME_SEPARATOR in str(path):
                 raise ValueError(f"{path} cannot be mounted into the container: rename it")
-        home.mkdir(parents=True, exist_ok=True)
+        # As the user: Docker would create a missing source as root (HostMountSources).
+        HostMountSources.ensure_dir(home)
         args = ["-v", f"{home}:{cls.CONTAINER_HF_HOME}"]
         if hub != home / "hub":
-            hub.mkdir(parents=True, exist_ok=True)
+            HostMountSources.ensure_dir(hub)
             args += ["-v", f"{hub}:{cls.CONTAINER_HF_HUB_DIR}"]
         return args
 
@@ -345,7 +347,9 @@ class ModelDownloader:
                         f"serializer = TensorSerializer('{container_tfile}'); "
                         f"serializer.write_module(model); serializer.close()",
                     ]
-                    res = subprocess.run(cmd, capture_output=True, text=True)
+                    res = subprocess.run(
+                        HostMountSources.ensure(cmd), capture_output=True, text=True
+                    )
                     if res.returncode == 0 and staging.exists():
                         staging.replace(tensors_file)
                         serialization_success = True

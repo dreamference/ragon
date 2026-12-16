@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import ENGINE_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate_service import (
@@ -210,7 +211,7 @@ class ModelGate:
         if cls.app_server_launcher() is not None:
             cls.prepare_app_server_dirs()
         result = subprocess.run(
-            cls.run_command(port, docker_image),
+            HostMountSources.ensure(cls.run_command(port, docker_image)),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
