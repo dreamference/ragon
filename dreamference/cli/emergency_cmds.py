@@ -11,9 +11,7 @@ import json
 import sys
 from typing import Final
 
-from dreamference.node.emergency import MESSAGES
-from dreamference.node.emergency import VERBS
-from dreamference.node.emergency import Emergency
+from dreamference.node.emergency import MESSAGES, STATUS, VERBS, Emergency
 
 CODE_COMMAND: Final[str] = "emergency-code"
 PAGE_COMMAND: Final[str] = "emergency"
@@ -42,6 +40,7 @@ class EmergencyCommand:
 
     @classmethod
     def handles(cls, node_command: str | None) -> bool:
+        """Whether `node <node_command>` is one of the emergency commands."""
         return node_command in (CODE_COMMAND, PAGE_COMMAND)
 
     @classmethod
@@ -62,7 +61,7 @@ class EmergencyCommand:
             print(code)
             return 0
         verb = args.emergency_verb
-        answer = emergency.answer(verb, "" if verb == "status" else sys.stdin.read(4096))
+        answer = emergency.answer(verb, "" if verb == STATUS else sys.stdin.read(4096))
         if getattr(args, "json", False):
             print(json.dumps(answer))
         else:

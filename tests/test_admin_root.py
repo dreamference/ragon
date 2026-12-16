@@ -19,6 +19,7 @@ import pytest
 from dreamference.admin.root_ticket import RootTicket
 from dreamference.chat import desktop_installer
 from dreamference.hardware import adapter_signature
+from dreamference.node.emergency import Emergency
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server.host_root_helper import HostRootHelper
 
@@ -443,6 +444,19 @@ def test_emergency_check_needs_no_ticket_and_uses_the_code_up(box):
     assert not path.exists()
     again = box.run("emergency-check", stdin="123456\n")
     assert (again.returncode, again.stdout) == (1, "no match\n")
+
+
+def test_a_code_minted_by_the_emergency_page_backend_matches_the_real_helper_once(box):
+    emergency = Emergency(
+        helper_path=str(box.script_path),
+        code_file=str(box.path("var/lib/ragon-node-root/emergency-code")),
+        fails_file=str(box.path("var/lib/ragon-node-root/emergency-fails")),
+        run=lambda argv, **kw: box.run(*argv[3:], stdin=kw.get("input", "")),
+    )
+    code = emergency.mint(euid=0)
+    assert not emergency.code_matches("not-a-code")
+    assert emergency.code_matches(code)
+    assert not emergency.code_matches(code)
 
 
 def test_five_wrong_emergency_codes_delete_the_file_even_for_the_right_one_after(box):
