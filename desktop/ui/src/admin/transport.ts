@@ -101,6 +101,7 @@ export interface AdminTransport {
   stepUp(request: Request, proof: string): Promise<string>;
   run(request: Request, token?: string): Promise<Result | StepUpRequired>;
   jobs(node: string): Job[];
+  runningJobs?(node: string): Promise<Job[]>;
   cancel(id: string): void;
   /** Reads the selected node's structured catalogue fields. */
   read(node: string, action: string, args: Record<string, string | number | boolean>): Promise<unknown>;

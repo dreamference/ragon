@@ -3,6 +3,9 @@ import { POLICY as releasedPolicy } from "../../../shared/policy";
 import { placementText } from "./pages/placement/text";
 import { moveText } from "./pages/nodes/move/text";
 import { readMoveJob } from "./pages/nodes/move/moveFlow";
+import { night as nightText } from "./pages/night/english";
+import { storageText } from "./pages/storage/english";
+import { powerText } from "./pages/power/text";
 import { en } from "./english";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
@@ -166,6 +169,19 @@ const nodePages: Action[] = [
   { id: "node.undrain", area: "nodes", label: placementText["admin.placement.undrain"], risk: "risky", inputs: { name: { label: en.node, kind: "pick:node.list" } },
     effect: (node, inputs) => placementText["admin.placement.undrainConfirm"](String(inputs.name ?? node)), command: () => "" },
 ];
+const mountedActions: Action[] = [
+  { id: "services.restart", area: "services", label: powerText.restart, risk: "risky",
+    inputs: { service: { label: powerText.service, kind: "pick:node.services" }, node: { label: en.node, kind: "pick:node.list" } },
+    effect: (node, inputs) => powerText.restartEffect(String(inputs.service), node), command: () => "" },
+  { id: "night.status", area: "night", label: nightText.title, risk: "read", inputs: {}, effect: () => nightText.title, command: () => "" },
+  { id: "night.enable", area: "night", label: nightText.enableHours, risk: "change", inputs: {}, effect: () => nightText.enableHours, command: () => "" },
+  { id: "night.pause", area: "night", label: nightText.pause, risk: "change", inputs: {}, effect: () => nightText.pause, command: () => "" },
+  { id: "night.resume", area: "night", label: nightText.resume, risk: "change", inputs: {}, effect: () => nightText.resume, command: () => "" },
+  { id: "storage.usage", area: "storage", label: storageText.usageTitle, risk: "read", inputs: {}, effect: () => storageText.usageTitle, command: () => "" },
+  { id: "storage.clean", area: "storage", label: storageText.cleanTitle, risk: "change", inputs: {}, effect: (node, inputs) => en.cleanEffect(String(inputs.kind), node), command: () => "" },
+  { id: "node.reboot", area: "services", label: powerText.reboot, risk: "danger", inputs: {}, cuts: true, effect: (node, inputs) => powerText.effect(powerText.reboot, node, inputs.force === true), command: () => "" },
+  { id: "node.shutdown", area: "services", label: powerText.shutdown, risk: "danger", inputs: {}, cuts: true, effect: (node, inputs) => powerText.effect(powerText.shutdown, node, inputs.force === true), command: () => "" },
+];
 
 const summary: Action = {
   id: "dashboard.summary", area: "dashboard", label: en.summary, risk: "read", inputs: {},
@@ -308,7 +324,7 @@ function allowsOnce(request: Request): boolean {
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, usage, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...nodePages];
+  [summary, usage, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...nodePages, ...mountedActions];
 
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
   const [inventory, catalogue] = await Promise.all([
@@ -467,6 +483,16 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       };
     },
     read,
+    async runningJobs(node) {
+      known(node);
+      const body = successful(await send({ type: "admin/jobs", node, state: "running" }));
+      if (!Array.isArray(body.jobs)) throw Error(en.failed);
+      return body.jobs.map(value => {
+        const job = object(value);
+        if (job.node !== node || typeof job.id !== "string") throw Error(en.failed);
+        return { id: job.id, node, state: "running", label: String(job.action ?? ""), log: [] };
+      });
+    },
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     cancel(id) {
       const job = jobs.get(id);
