@@ -17,7 +17,10 @@ How `ragon-admin` commands aimed at another node, and every node-to-node call, m
 | `peer` | A step the target runs that no catalogue action names (`info`, job submit, Night Shift, Forge move steps, power plug, wipe) | Needs a named node-to-node operation. *Proposed:* one `peer.<verb>` action per row, which the target's API carries out by the same `serve-job` code, so there is still one implementation. |
 | `stream` | Bytes in or out (git packs, model and adapter files, Forge backup, job results) | Needs an upload or download operation with the same checks. |
 
-The map's `commands` section goes the other way: every catalogue action that names another node, with the operations it uses today. `no-cli` actions have no command in this release, so there is nothing to route; the test fails when one appears.
+The map's `commands` section goes the other way: every remote-capable command (the `node`, `forge`, `night` and `swe-bench` command trees, the matching catalogue actions and every action that names a node), with the operations it uses today, `local`, `bootstrap` or `no-cli`. `call_sites` counts each Python call that sends a pairing request, and `native_commands` lists the `ragon node` words of Windows. The test fails on a new verb, call, `ssh` user or command that the map does not cover.
+
+- `backup now` runs on a member as a job (`admin-job`): the start is the action's own route answering `202 Operation`; status, log and cancel are `GET operations/{id}`, `GET operations/{id}/log` and `POST operations/{id}:cancel`.
+- `node provision` copies weights over its own provisioning SSH session, which is bootstrap; over the pairing it asks `info` and `start`, and with `--role` sets up Forge mirrors.
 
 ## Who serves an operation
 
