@@ -1675,6 +1675,34 @@
    "perNode": false
   },
   {
+   "page": "night",
+   "id": "night.enable",
+   "kind": "action",
+   "action": "night.enable",
+   "perNode": false
+  },
+  {
+   "page": "night",
+   "id": "night.pause",
+   "kind": "action",
+   "action": "night.pause",
+   "perNode": false
+  },
+  {
+   "page": "night",
+   "id": "night.resume",
+   "kind": "action",
+   "action": "night.resume",
+   "perNode": false
+  },
+  {
+   "page": "night",
+   "id": "night.status",
+   "kind": "action",
+   "action": "night.status",
+   "perNode": false
+  },
+  {
    "page": "server",
    "id": "server.start",
    "kind": "action",
@@ -1694,6 +1722,41 @@
    "kind": "field",
    "action": "server.stop",
    "field": "port",
+   "perNode": false
+  },
+  {
+   "page": "services",
+   "id": "node.reboot",
+   "kind": "action",
+   "action": "node.reboot",
+   "perNode": false
+  },
+  {
+   "page": "services",
+   "id": "node.shutdown",
+   "kind": "action",
+   "action": "node.shutdown",
+   "perNode": false
+  },
+  {
+   "page": "services",
+   "id": "services.power-force",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "services",
+   "id": "services.restart",
+   "kind": "action",
+   "action": "services.restart",
+   "perNode": false
+  },
+  {
+   "page": "services",
+   "id": "services.restart.service",
+   "kind": "field",
+   "action": "services.restart",
+   "field": "service",
    "perNode": false
   },
   {
@@ -1811,6 +1874,20 @@
    "id": "voice.stop",
    "kind": "action",
    "action": "voice.stop",
+   "perNode": false
+  },
+  {
+   "page": "storage",
+   "id": "storage.clean",
+   "kind": "action",
+   "action": "storage.clean",
+   "perNode": false
+  },
+  {
+   "page": "storage",
+   "id": "storage.usage",
+   "kind": "action",
+   "action": "storage.usage",
    "perNode": false
   }
  ],
@@ -3119,8 +3196,12 @@
     "network": false,
     "root": "helper"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "services"
+   ],
+   "controls": [
+    "services/node.reboot"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -3133,9 +3214,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.reboot",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.reboot"
   },
   {
    "id": "node.shutdown",
@@ -3173,8 +3253,12 @@
     "network": false,
     "root": "helper"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "services"
+   ],
+   "controls": [
+    "services/node.shutdown"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -3187,9 +3271,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.shutdown",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.shutdown"
   },
   {
    "id": "node.set",
@@ -8717,8 +8800,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "night"
+   ],
+   "controls": [
+    "night/night.status"
+   ],
    "confirm": {
     "kind": "none"
    },
@@ -8757,8 +8844,12 @@
     "root": "none",
     "fleet": true
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "night"
+   ],
+   "controls": [
+    "night/night.enable"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -8766,9 +8857,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "night.enable",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "night.enable"
   },
   {
    "id": "night.disable",
@@ -8800,7 +8890,13 @@
     "cancel": true,
     "destructive": false
    },
-   "undo": null,
+   "undo": {
+    "action": "night.enable",
+    "carries": [],
+    "controls": [
+     "night/night.enable"
+    ]
+   },
    "proposable": false,
    "helpKey": "night.disable",
    "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
@@ -9163,8 +9259,12 @@
     "root": "none",
     "fleet": true
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "night"
+   ],
+   "controls": [
+    "night/night.pause"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -9172,9 +9272,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "night.pause",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "night.pause"
   },
   {
    "id": "night.resume",
@@ -9198,8 +9297,12 @@
     "root": "none",
     "fleet": true
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "night"
+   ],
+   "controls": [
+    "night/night.resume"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -9207,9 +9310,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "night.resume",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "night.resume"
   },
   {
    "id": "forge.status",
@@ -13458,8 +13560,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "storage"
+   ],
+   "controls": [
+    "storage/storage.usage"
+   ],
    "confirm": {
     "kind": "none"
    },
@@ -13510,10 +13616,12 @@
     "root": "none"
    },
    "pages": [
-    "dashboard"
+    "dashboard",
+    "storage"
    ],
    "controls": [
-    "dashboard/storage.clean"
+    "dashboard/storage.clean",
+    "storage/storage.clean"
    ],
    "confirm": {
     "kind": "typed",
@@ -13983,8 +14091,13 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "services"
+   ],
+   "controls": [
+    "services/services.restart",
+    "services/services.restart.service"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -13992,9 +14105,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "services.restart",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "services.restart"
   },
   {
    "id": "diag.bundle",
