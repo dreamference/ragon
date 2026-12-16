@@ -3765,7 +3765,7 @@ def test_read_worker_and_oneshot_runner_support_windows_and_macos_contracts(
 
 
 def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkeypatch, tmp_path):
-    """Row S06: `swe-bench.status` returns local picker lists cleanly without Docker or ModelGate probes."""
+    """Row S06: picker reads skip the CLI report; action runs keep it and degrade without Docker."""
     from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
     from dreamference.swe_bench import swe_bench_docker, swe_bench_settings
     from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
@@ -3779,18 +3779,44 @@ def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkey
     )
     SweBenchRunStore("s06-run").write_manifest({"dataset": "verified"})
 
-    docker_calls: list[object] = []
+    cli_calls: list[object] = []
 
-    def _forbid_docker(*args, **_kwargs):
-        docker_calls.append(args)
-        raise FileNotFoundError("docker not installed")
+    def _report_cli(ns):
+        cli_calls.append(ns)
+        print("Images: 3 validated")
+        print("Disk free: 120 GiB; gate ready")
 
-    monkeypatch.setattr(swe_bench_docker.subprocess, "run", _forbid_docker)
+    monkeypatch.setattr(AdminRunner, "_call_command", staticmethod(_report_cli))
 
-    out = AdminRunner.run(
+    # 1. Picker read (`_picker: True`) skips the CLI report completely and returns local lists.
+    pick_out = AdminRunner.run(
+        {"action": "swe-bench.status", "inputs": {"_picker": True}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert pick_out["ok"] is True
+    assert cli_calls == []
+    assert "s06-run" in pick_out["fields"]["runs"]
+    assert "phone-slice.txt" in pick_out["fields"]["lists"]
+
+    # 2. Direct action read preserves the full CLI report in `log` and `summary`.
+    full_out = AdminRunner.run(
         {"action": "swe-bench.status", "inputs": {}}, platform="linux", airgapped=False
     )
-    assert out["ok"] is True
-    assert docker_calls == []
-    assert "s06-run" in out["fields"]["runs"]
-    assert "phone-slice.txt" in out["fields"]["lists"]
+    assert full_out["ok"] is True
+    assert len(cli_calls) == 1
+    assert full_out["log"] == ["Images: 3 validated", "Disk free: 120 GiB; gate ready"]
+    assert full_out["summary"] == "Disk free: 120 GiB; gate ready"
+
+    # 3. If the CLI report fails (e.g. Docker binary missing), the action still returns the lists cleanly.
+    def _missing_docker(_ns):
+        raise FileNotFoundError("docker not installed")
+
+    monkeypatch.setattr(AdminRunner, "_call_command", staticmethod(_missing_docker))
+    monkeypatch.setattr(swe_bench_docker.subprocess, "run", _missing_docker)
+    degraded_out = AdminRunner.run(
+        {"action": "swe-bench.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert degraded_out["ok"] is True
+    assert "s06-run" in degraded_out["fields"]["runs"]
+    assert "phone-slice.txt" in degraded_out["fields"]["lists"]

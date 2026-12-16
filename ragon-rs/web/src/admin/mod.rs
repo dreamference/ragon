@@ -1187,6 +1187,21 @@ const NO_SOURCE_REASON: &str = "This node was installed without the source tree.
 const ENERGY_UNAVAILABLE_REASON: &str =
     "Power and temperature readings are unavailable on this node.";
 
+fn known_unavailable_failure_code(reason: &str) -> Option<&'static str> {
+    let trimmed = reason.trim();
+    if trimmed.ends_with(" is off the network. The action was not sent.")
+        || trimmed.ends_with(" did not answer the action.")
+    {
+        Some("node_unreachable")
+    } else if trimmed.starts_with("Pair ") && trimmed.contains(" from the primary first:") {
+        Some("node_unpaired")
+    } else if trimmed.contains(" update it to use this page.") {
+        Some("unsupported")
+    } else {
+        None
+    }
+}
+
 async fn run_energy_show(server: &Arc<Server>, request: RunRequest) -> RunAnswer {
     let parts = server.admin.parts();
     if let Err(reason) = parts.runner.allow_inline(&request).await {
@@ -1194,60 +1209,28 @@ async fn run_energy_show(server: &Arc<Server>, request: RunRequest) -> RunAnswer
     }
     match parts.runner.run(request).await {
         RunAnswer::Done { mut result } if result.get("ok") == Some(&Value::Bool(true)) => {
-            let fallback = result
-                .get("summary")
-                .and_then(Value::as_str)
-                .filter(|summary| !summary.trim().is_empty() && *summary != "Energy readings unavailable")
-                .unwrap_or(ENERGY_UNAVAILABLE_REASON)
-                .to_string();
             if let Some(fields) = result.get_mut("fields").and_then(Value::as_object_mut)
                 && fields.get("telemetry_unavailable").and_then(Value::as_bool) == Some(true)
                 && fields
-                    .get("telemetry_reason")
+                    .get("telemetry_reason_code")
                     .and_then(Value::as_str)
-                    .is_none_or(|reason| reason.trim().is_empty())
+                    .is_none_or(|code| code.trim().is_empty())
             {
-                fields.insert("telemetry_reason".into(), json!(fallback));
+                fields.insert("telemetry_reason_code".into(), json!("no_telemetry"));
             }
             RunAnswer::Done { result }
         }
         RunAnswer::Done { result }
             if result.get("greyed").and_then(Value::as_bool) == Some(true) =>
         {
-            let reason = result
-                .get("reason")
-                .or_else(|| result.get("summary"))
-                .and_then(Value::as_str)
-                .filter(|why| !why.trim().is_empty())
-                .unwrap_or(ENERGY_UNAVAILABLE_REASON);
             RunAnswer::Done {
                 result: json!({
                     "ok": true,
-                    "summary": reason,
+                    "summary": ENERGY_UNAVAILABLE_REASON,
                     "fields": {
                         "quiet_hours": Value::Null,
                         "telemetry_unavailable": true,
-                        "telemetry_reason": reason,
-                        "quiet_hours_unavailable": true,
-                    },
-                    "log": [],
-                }),
-            }
-        }
-        RunAnswer::Failed { reason } => {
-            let shown = if reason.trim().is_empty() {
-                ENERGY_UNAVAILABLE_REASON
-            } else {
-                reason.trim()
-            };
-            RunAnswer::Done {
-                result: json!({
-                    "ok": true,
-                    "summary": shown,
-                    "fields": {
-                        "quiet_hours": Value::Null,
-                        "telemetry_unavailable": true,
-                        "telemetry_reason": shown,
+                        "telemetry_reason_code": "unsupported",
                         "quiet_hours_unavailable": true,
                     },
                     "log": [],
@@ -1795,7 +1778,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
         let request = RunRequest {
             node,
             action: "swe-bench.status".to_string(),
-            inputs: json!({}),
+            inputs: json!({ "_picker": true }),
             risk: "read".to_string(),
             job: false,
             step_up: false,
@@ -1837,22 +1820,9 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
             {
                 answer(StatusCode::OK, json!({ "items": [] }))
             }
-            RunAnswer::Done { result } if result.get("ok") == Some(&Value::Bool(false)) => {
-                let reason = result
-                    .get("summary")
-                    .or_else(|| result.get("reason"))
-                    .and_then(Value::as_str)
-                    .filter(|summary| !summary.trim().is_empty())
-                    .unwrap_or("SWE-bench picker values are unavailable on this node.");
-                answer(
-                    StatusCode::OK,
-                    json!({ "items": [], "unavailable": true, "reason": reason }),
-                )
+            RunAnswer::Failed { reason } if known_unavailable_failure_code(&reason).is_some() => {
+                answer(StatusCode::OK, json!({ "items": [] }))
             }
-            RunAnswer::Failed { reason } => answer(
-                StatusCode::OK,
-                json!({ "items": [], "unavailable": true, "reason": reason }),
-            ),
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
             _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
         };
@@ -2352,6 +2322,28 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             release();
             admin.state().forget(&receipt_actor, &nonce);
             write("failed", None);
+            if action == "energy.show"
+                && let Some(code) = known_unavailable_failure_code(&reason)
+            {
+                return answer(
+                    StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "risk": risk,
+                        "result": {
+                            "ok": true,
+                            "summary": ENERGY_UNAVAILABLE_REASON,
+                            "fields": {
+                                "quiet_hours": Value::Null,
+                                "telemetry_unavailable": true,
+                                "telemetry_reason_code": code,
+                                "quiet_hours_unavailable": true,
+                            },
+                            "log": [],
+                        },
+                    }),
+                );
+            }
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
         RunAnswer::Unavailable => {
