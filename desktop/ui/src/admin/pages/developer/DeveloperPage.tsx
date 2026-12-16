@@ -1,3 +1,4 @@
+import { askAnchor } from "../../ask/anchors";
 import { useEffect, useRef, useState } from "react";
 import { Confirmation, FieldFrame, describedBy, fieldHint, fieldProblem, keepsDraft, numberInput, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
@@ -104,7 +105,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
     return (
       <div className="admin-field" data-field={id}>
         <label>
-          <input
+          <input {...askAnchor("developer", `${actionId}.${fieldKey}`)}
             type="checkbox"
             checked={value === true}
             onChange={event => update(event.target.checked)}
@@ -123,7 +124,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
       : base.slice("list:one:".length).split("|");
     const selected = Array.isArray(value) ? value : [];
     return (
-      <fieldset className="admin-list-field" data-field={id} aria-describedby={describedBy(id, undefined, error)}>
+      <fieldset {...askAnchor("developer", `${actionId}.${fieldKey}`)} className="admin-list-field" data-field={id} aria-describedby={describedBy(id, undefined, error)}>
         <legend>{label}{required && <> <span className="admin-required" aria-hidden="true">{en.fieldRequired}</span></>}</legend>
         {choices.length === 0 ? (
           <p className="admin-help">{text.noRuns}</p>
@@ -132,8 +133,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
             const checked = selected.includes(choice);
             return (
               <label key={`${actionId}-${fieldKey}-${choice}`}>
-                <input
-                  data-ask-part={`${actionId}.${fieldKey}`}
+                <input data-ask-part={`${actionId}.${fieldKey}`}
                   type="checkbox"
                   checked={checked}
                   onChange={event => {
@@ -174,7 +174,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
   const range = base.match(/^int:(-?\d+)\.\.(-?\d+)$/)?.slice(1);
   return (
     <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>
-      <input
+      <input {...askAnchor("developer", `${actionId}.${fieldKey}`)}
         type={range ? "number" : base === "time" ? "time" : "text"}
         aria-label={label}
         min={range?.[0]}
