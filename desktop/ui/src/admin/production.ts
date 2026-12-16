@@ -5,6 +5,7 @@ import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
 import { powerText } from "./pages/power/text";
 import { usageText } from "./pages/usage/text";
+import { settingsEn } from "./pages/settings/strings";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
 import { restRequest } from "./restRequest";
@@ -474,6 +475,11 @@ const usage: Action = {
   effect: () => usageText.scope, command: () => "",
 };
 
+const settingsActions: Action[] = [
+  { id: "settings.get", area: "settings", label: settingsEn.title, risk: "read", inputs: {}, effect: () => settingsEn.title, command: () => "" },
+  { id: "settings.set", area: "settings", label: settingsEn.save, risk: "change", inputs: {}, effect: () => settingsEn.save, command: () => "" },
+];
+
 const summary: Action = {
   id: "dashboard.summary", area: "dashboard", label: en.summary, risk: "read", inputs: {},
   effect: node => en.page(en.summary, node), command: () => "ragon-admin status",
@@ -615,7 +621,7 @@ function allowsOnce(request: Request): boolean {
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, usage];
+  [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, usage, ...settingsActions];
 // The API chooses what is offered. Input types and conditional risk come from the same
 // release catalogue as the transport validators, never from a generated command line.
 const families: Readonly<Record<string, Area>> = {
