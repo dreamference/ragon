@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from "react";
-import { CheckStatus, useCheck } from "../../CheckStatus";
+import { CheckStatus, useCheck, type CheckedValue, type CheckMode } from "../../CheckStatus";
 import { ActionForm } from "../../ActionForm";
 import { en } from "../../english";
 import type { AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
@@ -26,27 +26,33 @@ const eventLabels = new Map([
   ["oom", en.serverOutOfMemory], ["die", en.serverExited],
 ]);
 
+export function serverControlPort(summary: CheckedValue<Record<string, unknown>>): number | undefined {
+  const port = summary.phase === "complete" ? summary.value?.port : undefined;
+  return typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535
+    ? port : undefined;
+}
+
 export function ServerPage({ node, session, transport, openJob }: {
   node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
 }) {
   const { check: summary, run: runSummary } = useCheck<Record<string, unknown>>("pending");
   const { check: logs, run: runLogs } = useCheck<string[]>("pending");
-  const refreshSummary = useCallback(() => runSummary(async () => {
+  const refreshSummary = useCallback((mode: CheckMode = "interactive") => runSummary(async () => {
     const fields = asFields(await transport.read(node.id, "status", {}));
     if (!fields || typeof fields.health !== "string") throw new Error(en.serverUnavailable);
     return fields;
-  }), [node.id, transport, runSummary]);
-  const refreshLogs = useCallback(() => runLogs(async () => {
+  }, mode), [node.id, transport, runSummary]);
+  const refreshLogs = useCallback((mode: CheckMode = "interactive") => runLogs(async () => {
     const events = asFields(await transport.read(node.id, "server.logs", { lines: tailLines }))?.events;
     if (!Array.isArray(events)) throw new Error(en.serverUnavailable);
     return events.slice(-tailLines).filter(event => eventLabels.has(event));
-  }), [node.id, transport, runLogs]);
+  }, mode), [node.id, transport, runLogs]);
 
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
-      await Promise.all([refreshSummary(), refreshLogs()]);
+      await Promise.all([refreshSummary("background"), refreshLogs("background")]);
       if (active) timer = setTimeout(() => void refresh(), refreshMs);
     }
     void refresh();
@@ -64,9 +70,8 @@ export function ServerPage({ node, session, transport, openJob }: {
   const pagePool = freePages === en.serverUnavailable || totalPages === en.serverUnavailable
     ? en.serverUnavailable : en.serverPoolFree(freePages, totalPages);
   const actions = transport.catalogue(node.id);
-  const port = summary.phase === "failed" ? undefined : status?.port;
-  const hasPort = typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535;
-  const withPort = (inputs: Inputs): Inputs => hasPort && inputs.port === undefined ? { ...inputs, port } : inputs;
+  const port = serverControlPort(summary);
+  const withPort = (inputs: Inputs): Inputs => port !== undefined && inputs.port === undefined ? { ...inputs, port } : inputs;
   const withConfiguredPort = (request: Request): Request => ({ ...request, inputs: withPort(request.inputs) });
   const lifecycle: AdminTransport = {
     ...transport,
@@ -74,7 +79,7 @@ export function ServerPage({ node, session, transport, openJob }: {
     stepUp: (request, proof) => transport.stepUp(withConfiguredPort(request), proof),
   };
   const configured = (id: string) => {
-    const action = hasPort ? actions.find(action => action.id === id) : undefined;
+    const action = port !== undefined ? actions.find(action => action.id === id) : undefined;
     return action && { ...action, effect: (name: string, inputs: Inputs) => action.effect(name, withPort(inputs)),
       command: (inputs: Inputs) => action.command(withPort(inputs)) };
   };

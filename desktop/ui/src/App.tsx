@@ -131,7 +131,7 @@ import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette
 import { CheckStatus } from "./admin/CheckStatus";
 import { checkText } from "./admin/english";
 import { AdminShell, ModeSwitch } from "./admin/AdminShell";
-import { adminLocation, navigateAdmin, readAdminRoute, watchAdminRoute } from "./admin/navigation";
+import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAdminRoute } from "./admin/navigation";
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
@@ -285,7 +285,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const adminAccounts = adminSession?.accounts;
   const previousPrincipal = useRef<string | null>(null);
   useLayoutEffect(() => {
-    const changed = previousPrincipal.current !== null && previousPrincipal.current !== principal;
+    const changed = principalChanged(previousPrincipal.current, principal);
     previousPrincipal.current = principal;
     if (changed) setConnectedAdmin(undefined);
     if ((changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
