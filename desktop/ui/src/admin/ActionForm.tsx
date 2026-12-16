@@ -70,10 +70,11 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
         })} />)}
       {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
-          data-testid={box && !accounts && !askPhrase ? "ask-confirm-typed" : undefined}
+          data-testid={box ? !accounts && !askPhrase ? "ask-confirm-typed" : "ask-step-up" : undefined}
+          data-phrase={box && !accounts && !askPhrase ? node.name : undefined}
           onChange={event => setProof(event.target.value)} /></label>}
       {askPhrase && <label>{phrase.label}
-        <input required type="text" value={typed} autoComplete="off" spellCheck={false} data-testid="ask-confirm-typed"
+        <input required type="text" value={typed} autoComplete="off" spellCheck={false} data-testid="ask-confirm-typed" data-phrase={phrase.phrase}
           onChange={event => setTyped(event.target.value)} /></label>}
       <button disabled={!ready} data-testid={box ? "ask-confirm" : undefined}>{en.page(action.label, node.name)}</button>
     </form>

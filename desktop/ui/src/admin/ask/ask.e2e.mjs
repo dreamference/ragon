@@ -147,6 +147,8 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
 
     // Take me there: the destination is labelled from the page and focuses the field with a highlight.
     const there = await ask(page, "Where is the invite role setting?");
+    assert.equal(await there.getAttribute("data-kind"), "navigate");
+    assert.equal(await there.getAttribute("data-reply"), "destination");
     await there.getByRole("button", { name: "Go to Accounts → Role" }).click();
     await page.getByRole("heading", { name: "Accounts on Primary" }).waitFor();
     await page.locator("[data-ask-highlight]").waitFor();
@@ -165,6 +167,7 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     const yes = await ask(page, "Yes, do it.");
     assert.equal(await yes.getAttribute("data-kind"), "answer");
     await invite.getByTestId("ask-review-discarded").waitFor();
+    assert.equal(await invite.getAttribute("data-kind"), "dismiss");
     assert.deepEqual(await audit(page), [], "words in the chat never confirm");
 
     // Six questions a minute: the seventh waits, the box says so, and a minute later it goes through.
@@ -179,6 +182,9 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     await dialog.getByText("Create a one-time invite with role user on Primary.").waitFor();
     // Every write from the box asks for the phrase the primary named (here the node's name).
     assert.equal(await dialog.getByTestId("ask-confirm").isDisabled(), true);
+    assert.equal(await dialog.getByTestId("ask-confirm-typed").getAttribute("data-phrase"), "Primary");
+    assert.equal(await dialog.getByTestId("ask-confirm-typed").inputValue(), "");
+    assert.equal(await dialog.getByTestId("ask-step-up").count(), 0);
     await page.keyboard.press("Alt+Shift+A");
     assert.equal(await dialog.isVisible(), true, "the shortcut never steals focus from a page dialog");
     await dialog.getByLabel("Type Primary to confirm.").fill("Primary");
@@ -191,12 +197,25 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
       words: "Invite a regular user for a day", origin: "ask" }]);
 
     // Destructive: the page's password step-up and typing the node's name; nothing runs before both.
+    // A run the primary refuses after confirmation is reported as failed: no result, no undo, no audit entry.
+    await page.clock.fastForward(61_000);
+    await page.evaluate(() => sessionStorage.setItem("sample-ask-refuse", "ask_mismatch"));
+    const refused = await ask(page, "Turn the forge on");
+    await refused.getByTestId("ask-review-open").click();
+    await dialog.getByTestId("ask-confirm-typed").fill("Primary");
+    await dialog.getByTestId("ask-confirm").click();
+    await refused.locator('[data-testid="ask-result"][data-failed]').waitFor();
+    assert.equal(await refused.getByTestId("ask-undo").count(), 0);
+    assert.equal((await audit(page)).length, 1);
+    await page.evaluate(() => sessionStorage.removeItem("sample-ask-refuse"));
     const danger = await ask(page, "Make an admin invite for a day");
     const dangerCard = danger.getByTestId("ask-review");
     assert.equal(await dangerCard.getAttribute("data-risk"), "danger");
+    assert.equal(await danger.getAttribute("data-kind"), "propose");
     await dangerCard.getByTestId("ask-review-open").click();
     const confirm = dialog.getByTestId("ask-confirm");
     assert.equal(await confirm.isDisabled(), true);
+    assert.equal(await dialog.getByTestId("ask-step-up").getAttribute("type"), "password");
     await dialog.getByLabel("Enter a sample password").fill("sample");
     await dialog.getByLabel("Type Primary to confirm.").fill("Member");
     assert.equal(await confirm.isDisabled(), true);
@@ -213,21 +232,27 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     assert.equal(await stop.getByTestId("ask-review-open").count(), 0);
     const wipe = await ask(page, "Wipe this node");
     await wipe.getByTestId("ask-unavailable").waitFor();
+    assert.equal(await wipe.getAttribute("data-kind"), "unavailable");
     assert.equal(await wipe.getByTestId("ask-review").count(), 0);
     const missing = await ask(page, "Open the master override page");
     await missing.getByTestId("ask-unavailable").waitFor();
+    assert.equal(await missing.getAttribute("data-kind"), "unavailable");
     assert.equal((await audit(page)).length, 2);
 
     // Busy and down: the box says so and Admin stays usable.
     await page.evaluate(() => sessionStorage.setItem("sample-ask-model", "busy"));
     const busy = await ask(page, "Why is this node red?");
     await busy.getByText("The model is busy. Try again shortly, or open the Admin reference.").waitFor();
+    assert.equal(await busy.getAttribute("data-kind"), "busy");
     await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Jobs" }).click();
     await page.getByRole("heading", { name: /^Jobs on / }).waitFor();
     await page.evaluate(() => sessionStorage.setItem("sample-ask-model", "down"));
     await panel.getByRole("button", { name: "Close Ask Ragon" }).click();
     await opener.click();
     await id(page, "ask-down").getByText("The node's model is unavailable. You can still use Admin.").waitFor();
+    await page.clock.fastForward(61_000);
+    const down = await ask(page, "Why is this node red?");
+    assert.equal(await down.getAttribute("data-kind"), "down");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

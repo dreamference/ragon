@@ -105,7 +105,10 @@ export function AdminPage({
 export function AdminLayout({ session, transport, modes, phone, initialArea = "dashboard", initialNode, initialDeveloper = false, ask }: {
   session: Session; transport: AdminTransport; modes: ReactNode; phone: boolean;
   initialArea?: Area; initialNode?: string; initialDeveloper?: boolean;
-  /** The Ask Ragon box's answering and action paths; the preview uses sample ones. */
+  /**
+   * The Ask Ragon box's answering and action paths; the preview uses sample ones. Pass a stable object
+   * (built once beside the transport): a new one ends the box session and clears its history.
+   */
   ask?: AskPorts;
 }) {
   const [area, setArea] = useState<Area>(initialArea);

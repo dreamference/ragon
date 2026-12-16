@@ -105,6 +105,9 @@ export function previewActions(transport: AdminTransport, audit: PreviewAudit[])
         throw new Error("ask_mismatch");
       }
       if (typed !== ticket.confirm?.phrase) throw new Error("ask_confirm");
+      // Tests set this to see the primary refuse a confirmed run (for example a replayed ticket).
+      const refusal = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem("sample-ask-refuse");
+      if (refusal) throw new Error(refusal);
       // Tests set "sample-ask-slow" to hold the answer and see the dialog stay locked meanwhile.
       if (sample("sample-ask-slow")) await new Promise(resolve => setTimeout(resolve, 1500));
       held.running = true;
