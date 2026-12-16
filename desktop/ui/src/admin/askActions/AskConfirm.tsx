@@ -1,11 +1,18 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Dialog, Once } from "../ActionForm";
 import { en } from "../english";
 import type { Action, AdminTransport, AskReview, AskReviewRequest, Inputs } from "../transport";
-import { askReady, confirmAsked, type AskOutcome } from "./askActions";
+import {
+  askEffectText,
+  askReady,
+  createAskConfirmFlow,
+  validUploadFile,
+  type AskConfirmPhase,
+  type AskOutcome,
+} from "./askActions";
 import { askActionsText as t } from "./english";
 
-/** The trusted review card for an action the box asked for: target and effect from the primary's review and the page's own catalogue entry, never from the model. */
+/** The trusted review card for an action the box asked for: target (including frozen fleet members) and effect come exclusively from the primary's review and the page's own catalogue entry, never from the model or unreviewed proposal. */
 export function AskConfirm({ proposal, review, action, accounts, transport, openJob, done }: {
   proposal: AskReviewRequest; review: AskReview; action: Action; accounts: boolean; transport: AdminTransport;
   openJob(id: string): void; done(outcome: AskOutcome): void;
@@ -14,65 +21,84 @@ export function AskConfirm({ proposal, review, action, accounts, transport, open
   const [proof, setProof] = useState("");
   const [values, setValues] = useState<Inputs>({});
   const [required, setRequired] = useState(review.stepUp);
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<AskConfirmPhase>("idle");
   const [note, setNote] = useState("");
   const [once, setOnce] = useState<{ values: Record<string, string>; outcome: AskOutcome }>();
-  const name = review.target.name;
-  const ready = !busy && askReady(review, typed, values, required ? proof : undefined);
-  const nodeProof = review.stepUpKind === "nodeName" || !accounts;
-  function cancel() {
-    void transport.askCancel?.(review.ticket).catch(() => {});
-    done({ ok: false, summary: t.cancelled });
-  }
-  async function confirm() {
-    setBusy(true);
-    try {
-      const answer = await confirmAsked(transport, proposal, review, typed, values, required ? proof : undefined, t.undoWords(action.label));
-      if ("stepUp" in answer) {
-        // Nothing ran: the primary asks for the proof in this same card.
+  const flowRef = useRef<ReturnType<typeof createAskConfirmFlow> | null>(null);
+  if (!flowRef.current) {
+    flowRef.current = createAskConfirmFlow({
+      transport,
+      proposal,
+      review,
+      actionLabel: action.label,
+      openJob,
+      done,
+      onStepUp: () => {
         setRequired(true);
         setProof("");
-        return;
-      }
-      if (answer.outcome.refused === "ask_confirm") {
-        setNote(answer.outcome.summary);
-        return;
-      }
-      if (answer.outcome.job) openJob(answer.outcome.job);
-      if (answer.once) setOnce({ values: answer.once, outcome: answer.outcome });
-      else done(answer.outcome);
-    } catch {
-      setNote(en.failed);
-    } finally {
-      setBusy(false);
-    }
+      },
+      onOnce: (onceValues, outcome) => setOnce({ values: onceValues, outcome }),
+      onNote: setNote,
+      onPhase: setPhase,
+    });
   }
+  const name = review.target.name;
+  const members = review.target.members ?? [];
+  const locked = phase !== "idle";
+  const ready = !locked && askReady(review, typed, values, required ? proof : undefined, action.inputs);
+  const nodeProof = review.stepUpKind === "nodeName" || !accounts;
+
+  function requestDismiss() {
+    if (flowRef.current?.phase !== "idle") return;
+    void flowRef.current.cancel();
+  }
+
   if (once) return <Once values={once.values} close={() => done(once.outcome)} />;
-  return <Dialog title={t.title(action.label)} close={cancel}>
-    <p>{action.effect(name, proposal.inputs)}</p>
-    <p>{review.target.scope === "primary" ? t.onPrimary(name) : t.onNode(name)}</p>
+  return <Dialog title={t.title(action.label)} close={requestDismiss}>
+    <p>{askEffectText(review, action, transport)}</p>
+    {review.target.scope === "primary"
+      ? <p>{t.onPrimary(name)}</p>
+      : review.target.scope === "fleet"
+        ? <>
+          <p>{t.onFleet(members.length, members.map(member => member.name).join(", "))}</p>
+          {members.length > 0 && <ul data-testid="ask-fleet-members">{members.map(member =>
+            <li key={member.id}>{member.name} ({member.id})</li>)}</ul>}
+        </>
+        : <p>{t.onNode(name)}</p>}
     {review.cuts && <p>{en.disconnect(name)}</p>}
-    <form onSubmit={event => { event.preventDefault(); if (ready) void confirm(); }}>
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (ready) void flowRef.current?.confirm(typed, values, required ? proof : undefined);
+    }}>
       {review.pageInputs.map(({ field, required: needed }) => {
         const kind = String(action.inputs[field]?.kind ?? "secret");
+        const upload = /^upload:([^:]+):(\d+)\??$/.exec(kind);
         const label = t.pageOnly(action.inputs[field]?.label ?? field);
         return <label key={field}>{label}
-          {kind.startsWith("upload:")
-            ? <input type="file" required={needed} onChange={event => {
+          {upload
+            ? <input type="file" required={needed} accept={upload[1] === "json" ? ".json,application/json" : undefined} onChange={event => {
               const file = event.target.files?.[0];
-              setValues(previous => ({ ...previous, ...(file ? { [field]: file } : {}) }));
+              const ok = !file || validUploadFile(kind, file);
+              event.target.setCustomValidity(!ok ? en.uploadLimit(Number(upload[2])) : "");
+              setValues(previous => {
+                const next = { ...previous };
+                if (file && ok) next[field] = file;
+                else delete next[field];
+                return next;
+              });
             }} />
             : <input type="password" required={needed} autoComplete="off" maxLength={1024} value={String(values[field] ?? "")}
               onChange={event => setValues(previous => ({ ...previous, [field]: event.target.value }))} />}
         </label>;
       })}
       {review.confirm && <label>{review.confirm.kind === "object" ? t.typeObject(review.confirm.phrase) : t.typeNode(review.confirm.phrase)}
-        <input type="text" required autoComplete="off" spellCheck={false} value={typed} onChange={event => setTyped(event.target.value)} /></label>}
+        <input type="text" required autoComplete="off" spellCheck={false} disabled={locked} value={typed} onChange={event => setTyped(event.target.value)} /></label>}
       {required && <label>{nodeProof ? en.nameCheck(name) : en.password}
-        <input required type={nodeProof ? "text" : "password"} autoComplete="off" value={proof} onChange={event => setProof(event.target.value)} /></label>}
-      <button type="button" onClick={cancel}>{en.cancel}</button>
+        <input required type={nodeProof ? "text" : "password"} autoComplete="off" disabled={locked} value={proof} onChange={event => setProof(event.target.value)} /></label>}
+      <button type="button" disabled={locked} onClick={requestDismiss}>{en.cancel}</button>
       <button disabled={!ready}>{en.page(action.label, name)}</button>
     </form>
+    {phase === "cancelling" && <p role="status">{t.cancelling}</p>}
     {note && <p role="status">{note}</p>}
   </Dialog>;
 }

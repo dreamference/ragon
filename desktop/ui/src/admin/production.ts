@@ -28,7 +28,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
-import type { Action, AdminTransport, AskPageInput, AskRefusal, AskReview, AskReviewRequest, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import type { Action, AdminTransport, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -45,13 +45,19 @@ function object(value: unknown): ObjectValue {
 
 // A same-origin POST carries the browser's own Origin. The Electron main process uses GET
 // for the equivalent read messages and keeps the primary's TLS pin and token outside the page.
+const ASK_V1_ROUTES: Readonly<Record<string, string>> = {
+  "admin/askReview": "/api/admin/v1/assistant/reviews",
+  "admin/askCancel": "/api/admin/v1/assistant/reviews:cancel",
+};
+
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
   const match = /^admin\/(catalogue|nodes|pick|run|stepUp|askReview|askCancel|cancel|job|jobs)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const token = localStorage.getItem("ragon.account.token");
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const reply = await fetch(`/api/admin/${match[1]}`, {
+  const url = Object.hasOwn(ASK_V1_ROUTES, type) ? ASK_V1_ROUTES[type] : `/api/admin/${match[1]}`;
+  const reply = await fetch(url, {
     method: "POST", headers, body: JSON.stringify(fields), credentials: "same-origin", cache: "no-store", redirect: "error",
   });
   const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
@@ -117,14 +123,59 @@ function nonce(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-async function encodeInputs(inputs: Inputs): Promise<ObjectValue> {
+const UPLOAD_KIND_RE = /^upload:([^:]+):(\d+)$/;
+const BASE64_WIRE_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const CONTROL_WIRE_RE = /[\u0000-\u001f\u007f]/;
+
+function encodeBase64Bytes(bytes: Uint8Array): string {
+  const chunk = 0x8000;
+  const parts: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    parts.push(String.fromCharCode(...bytes.subarray(offset, offset + chunk)));
+  }
+  return btoa(parts.join(""));
+}
+
+function validateUploadWire(declaredKind: string, envelope: { name: string; type: string; size: number; data: string }): void {
+  const match = UPLOAD_KIND_RE.exec(declaredKind);
+  if (!match) throw new Error(en.failed);
+  const [, wanted, mostRaw] = match;
+  const most = Number(mostRaw);
+  const nameLength = [...envelope.name].length;
+  if (
+    nameLength < 1 ||
+    nameLength > 256 ||
+    CONTROL_WIRE_RE.test(envelope.name) ||
+    envelope.name.includes("/") ||
+    envelope.name.includes("\\") ||
+    envelope.name === "." ||
+    envelope.name === ".." ||
+    envelope.type !== wanted
+  ) {
+    throw new Error(en.failed);
+  }
+  if (!Number.isInteger(envelope.size) || envelope.size < 0 || envelope.size > most) throw new Error(en.failed);
+  if (envelope.data.length % 4 !== 0 || !BASE64_WIRE_RE.test(envelope.data)) throw new Error(en.failed);
+  const padding = envelope.data.length - envelope.data.replace(/=+$/, "").length;
+  if ((envelope.data.length / 4) * 3 - padding !== envelope.size) throw new Error(en.failed);
+}
+
+async function encodeInputs(inputs: Inputs, declaredInputs?: Record<string, string | string[]>): Promise<ObjectValue> {
   return Object.fromEntries(await Promise.all(Object.keys(inputs).sort().map(async key => {
     const value = inputs[key];
     if (Array.isArray(value) || typeof value !== "object") return [key, value];
+    if (!(value instanceof File)) {
+      return [key, value];
+    }
+    const rawKind = declaredInputs && Object.hasOwn(declaredInputs, key) ? declaredInputs[key] : undefined;
+    const declared = typeof rawKind === "string" ? rawKind.replace(/\?$/, "") : "";
+    const match = UPLOAD_KIND_RE.exec(declared);
+    if (!match) throw new Error(en.failed);
     const bytes = new Uint8Array(await value.arrayBuffer());
-    let binary = "";
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return [key, { data: btoa(binary), name: value.name, size: value.size, type: value.type }];
+    if (bytes.byteLength !== value.size) throw new Error(en.failed);
+    const envelope = { data: encodeBase64Bytes(bytes), name: value.name, size: bytes.byteLength, type: match[1] };
+    validateUploadWire(declared, envelope);
+    return [key, envelope];
   })));
 }
 
@@ -321,12 +372,28 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const known = (node: string) => {
     if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
   };
+  const declaredInputsOf = (action: string): Record<string, string | string[]> => {
+    const out: Record<string, string | string[]> = {};
+    const uiEntry = available.find(entry => entry.id === action);
+    if (uiEntry) {
+      for (const [field, spec] of Object.entries(uiEntry.inputs)) out[field] = spec.kind;
+    }
+    const catEntry = Object.hasOwn(actions, action) && actions[action] && typeof actions[action] === "object" ? (actions[action] as ObjectValue).inputs : null;
+    if (catEntry && typeof catEntry === "object" && !Array.isArray(catEntry)) {
+      for (const [field, kind] of Object.entries(catEntry as ObjectValue)) {
+        if (typeof kind === "string" || (Array.isArray(kind) && kind.every(item => typeof item === "string"))) {
+          out[field] = kind as string | string[];
+        }
+      }
+    }
+    return out;
+  };
   const submit = async ({ action, node, inputs, ask }: Request, stepUp?: string) => {
     known(node);
     if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
     return send({
-      type: "admin/run", action, node, inputs: await encodeInputs(inputs), nonce: nonce(), ...(stepUp && { stepUp }),
+      type: "admin/run", action, node, inputs: await encodeInputs(inputs, declaredInputsOf(action)), nonce: nonce(), ...(stepUp && { stepUp }),
       // A run the Ask box prepared carries its review and what the administrator typed on the page.
       ...(ask && { ask: ask.ticket }), ...(ask?.confirm !== undefined && { confirm: ask.confirm }),
     });
@@ -386,7 +453,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     async stepUp({ node, action, inputs }, proof) {
       known(node);
       if (!accounts) return proof;
-      const encoded = new TextEncoder().encode(JSON.stringify(await encodeInputs(inputs)));
+      const encoded = new TextEncoder().encode(JSON.stringify(await encodeInputs(inputs, declaredInputsOf(action))));
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoded));
       const inputsHash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
       const { token } = successful(await send({ type: "admin/stepUp", node, action, inputsHash, password: proof }));
@@ -483,7 +550,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     async askReview({ node, action, inputs, words }: AskReviewRequest): Promise<AskReview | AskRefusal> {
       known(node);
       if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
-      const reply = await send({ type: "admin/askReview", node, action, inputs: await encodeInputs(inputs), words });
+      const reply = await send({ type: "admin/askReview", node, action, inputs: await encodeInputs(inputs, declaredInputsOf(action)), words });
       if (reply.status === 200) return askReviewFrom(object(reply.body));
       const body = object(reply.body);
       if (typeof body.refused !== "string") throw new Error(en.failed);
@@ -495,8 +562,16 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         ...(body.clearDraft === true && { clearDraft: true }),
       };
     },
-    async askCancel(ticket: string) {
-      successful(await send({ type: "admin/askCancel", ticket }));
+    async askCancel(ticket: string): Promise<AskCancelResult> {
+      const body = successful(await send({ type: "admin/askCancel", ticket }));
+      const cancelled = body.cancelled === true;
+      const state: AskCancelState =
+        body.state === "cancelled" || body.state === "used" || body.state === "running" || body.state === "unknown"
+          ? body.state
+          : cancelled
+            ? "cancelled"
+            : "unknown";
+      return { cancelled, state };
     },
   };
 }
@@ -518,12 +593,20 @@ function askReviewFrom(body: ObjectValue): AskReview {
   const scope = target.scope === "primary" ? "primary" : target.scope === "fleet" ? "fleet" : target.scope === "node" ? "node" : null;
   const risk = body.risk;
   if (!scope || (risk !== "read" && risk !== "change" && risk !== "risky" && risk !== "danger")) throw new Error(en.failed);
+  let members: AskFleetMember[] | undefined;
+  if (scope === "fleet" || target.members != null) {
+    if (!Array.isArray(target.members) || (scope === "fleet" && target.members.length === 0)) throw new Error(en.failed);
+    members = target.members.map(raw => {
+      const entry = object(raw);
+      return { id: text(entry.id), name: text(entry.name), revision: text(entry.revision) };
+    });
+  }
   const confirm = body.confirm == null ? null : object(body.confirm);
   if (confirm && confirm.kind !== "object" && confirm.kind !== "node") throw new Error(en.failed);
   const undo = body.undo == null ? null : object(body.undo);
   return {
     ticket: text(body.ticket), action: text(body.action), node: text(body.node),
-    target: { id: text(target.id), name: text(target.name), scope },
+    target: { id: text(target.id), name: text(target.name), scope, ...(members && { members }) },
     inputs: object(body.inputs), pageInputs: pageInputsFrom(body.pageInputs),
     risk, cuts: flag(body.cuts), long: flag(body.long), stepUp: flag(body.stepUp),
     stepUpKind: body.stepUpKind === "nodeName" ? "nodeName" : "password",

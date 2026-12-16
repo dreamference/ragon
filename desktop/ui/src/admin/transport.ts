@@ -88,10 +88,14 @@ export interface Request { node: string; action: string; inputs: Inputs; ask?: A
 export interface AskReviewRequest { node: string; action: string; inputs: Inputs; words: string }
 /** A page input the box never carries: the page's masked or file control supplies it at confirmation. */
 export interface AskPageInput { field: string; required: boolean }
+/** One frozen server-resolved fleet member bound into a `fleet.run` review. */
+export interface AskFleetMember { id: string; name: string; revision: string }
+export type AskCancelState = "cancelled" | "used" | "running" | "unknown";
+export interface AskCancelResult { cancelled: boolean; state: AskCancelState }
 /** The primary's review of a proposal: what the trusted page shows, and the phrase the administrator types. */
 export interface AskReview {
   ticket: string; action: string; node: string;
-  target: { id: string; name: string; scope: "node" | "fleet" | "primary" };
+  target: { id: string; name: string; scope: "node" | "fleet" | "primary"; members?: AskFleetMember[] };
   inputs: Record<string, unknown>; pageInputs: AskPageInput[];
   risk: Action["risk"]; cuts: boolean; long: boolean;
   stepUp: boolean; stepUpKind: "password" | "nodeName";
@@ -130,8 +134,8 @@ export interface AdminTransport {
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
   /** The Ask Ragon box: the primary resolves a proposal into a single-use review (ADMIN_UI §18.2). */
   askReview?(proposal: AskReviewRequest): Promise<AskReview | AskRefusal>;
-  /** The administrator dismissed a review: nothing ran. */
-  askCancel?(ticket: string): Promise<void>;
+  /** The administrator dismissed a review: returns the server's acknowledgement and ticket state. */
+  askCancel?(ticket: string): Promise<AskCancelResult>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;

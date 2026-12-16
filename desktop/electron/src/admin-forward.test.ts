@@ -82,8 +82,8 @@ describe("the forwarder checks in the main process", () => {
     await forwarder.forward({ type: "admin/askCancel", ticket });
     await forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: ticket, confirm: "studio" });
     expect(seen.map(request => [request.method, request.url])).toEqual([
-      ["POST", "https://primary.example:3100/api/admin/askReview"],
-      ["POST", "https://primary.example:3100/api/admin/askCancel"],
+      ["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews"],
+      ["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews:cancel"],
       ["POST", "https://primary.example:3100/api/admin/run"],
     ]);
     expect(JSON.parse(seen[0].body ?? "")).toEqual(proposal);

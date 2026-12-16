@@ -1,16 +1,48 @@
 // The trusted page's half of the Ask box's actions (ADMIN_UI §18.2): the review drawn from the primary's
-// answer, the exact typed phrase, page-only secrets, step-up, nothing one-time handed back to the box,
-// and the `AskActionPort` adapter (`createAskActionPort`) for the Ask box panel.
+// answer (including frozen fleet members), the exact typed phrase, page-only secrets and policy-validated
+// file uploads, step-up, receipt-reconciled cancellation, nothing one-time handed back to the box, and the
+// `AskActionPort` adapter (`createAskActionPort`) for the Ask box panel.
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { vetAdminMessage } from "../../../../shared/policy";
 import { connectAdmin, webAdminMessage } from "../production";
-import type { Action, AdminTransport, AskReview, AskReviewRequest, Request, Result, StepUpRequired } from "../transport";
+import type {
+  Action,
+  AdminTransport,
+  AskCancelResult,
+  AskReview,
+  AskReviewRequest,
+  Job,
+  Request,
+  Result,
+  StepUpRequired,
+} from "../transport";
 import { AskConfirm } from "./AskConfirm";
-import { askReady, askRequest, confirmAsked, createAskActionPort } from "./askActions";
+import {
+  askReady,
+  askRequest,
+  confirmAsked,
+  createAskActionPort,
+  createAskConfirmFlow,
+  validUploadFile,
+  type AskConfirmPhase,
+  type AskOutcome,
+} from "./askActions";
 
 const NODE = "11111111-1111-4111-8111-111111111111";
+const NODE2 = "22222222-2222-4222-8222-222222222222";
 const TICKET = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 const review = (patch: Partial<AskReview> = {}): AskReview => ({
   ticket: TICKET, action: "node.user.remove", node: NODE,
@@ -34,7 +66,7 @@ function primary(answers: (Result | StepUpRequired)[]) {
 }
 
 describe("the Ask box's confirmation on the trusted page", () => {
-  it("is ready only with the exact phrase, the required page inputs and the asked proof", () => {
+  it("is ready only with the exact phrase, valid required page inputs and the asked proof", () => {
     expect(askReady(review(), "", {}, "pw")).toBe(false);
     expect(askReady(review(), "Ana", {}, "pw")).toBe(false);
     expect(askReady(review(), "studio", {}, "pw")).toBe(false);
@@ -44,11 +76,27 @@ describe("the Ask box's confirmation on the trusted page", () => {
     const page = review({ pageInputs: [{ field: "passphrase", required: true }], confirm: { kind: "node", phrase: "studio" } });
     expect(askReady(page, "studio", {}, "pw")).toBe(false);
     expect(askReady(page, "studio", { passphrase: "x" }, "pw")).toBe(true);
+    const uploadSpec = { file: { label: "Archive", kind: "upload:json:16" } };
+    const uploadReview = review({ action: "node.user.import", inputs: {}, pageInputs: [{ field: "file", required: true }], confirm: { kind: "node", phrase: "studio" } });
+    const goodFile = new File(["{}"], "users.json", { type: "application/json" });
+    const hugeFile = new File(["0123456789abcdef0"], "users.json", { type: "application/json" });
+    const badNameFile = new File(["{}"], "../users.json", { type: "application/json" });
+    expect(validUploadFile("upload:json:16", goodFile)).toBe(true);
+    expect(validUploadFile("upload:json:16", hugeFile)).toBe(false);
+    expect(validUploadFile("upload:json:16", badNameFile)).toBe(false);
+    expect(askReady(uploadReview, "studio", { file: goodFile }, "pw", uploadSpec)).toBe(true);
+    expect(askReady(uploadReview, "studio", { file: hugeFile }, "pw", uploadSpec)).toBe(false);
+    expect(askReady(uploadReview, "studio", { file: badNameFile }, "pw", uploadSpec)).toBe(false);
   });
 
-  it("sends exactly the reviewed proposal, adding only page-only fields, with the ticket and the typed phrase", () => {
-    const page = review({ action: "backup.destination", pageInputs: [{ field: "passphrase", required: true }], confirm: { kind: "node", phrase: "studio" } });
-    const asked = { ...proposal, action: "backup.destination", inputs: { destination: "nas" } };
+  it("sends exactly the server-reviewed inputs, adding only page-only fields, with the ticket and the typed phrase", () => {
+    const page = review({
+      action: "backup.destination",
+      inputs: { destination: "nas" },
+      pageInputs: [{ field: "passphrase", required: true }],
+      confirm: { kind: "node", phrase: "studio" },
+    });
+    const asked = { ...proposal, action: "backup.destination", inputs: { destination: "tampered-in-proposal" } };
     expect(askRequest(asked, page, " studio ", { passphrase: "page-only", destination: "elsewhere" })).toEqual({
       node: NODE, action: "backup.destination", inputs: { destination: "nas", passphrase: "page-only" }, ask: { ticket: TICKET, confirm: "studio" },
     });
@@ -77,7 +125,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
 
   it("draws the target, the phrase to type, the page-only field and a disabled confirm button", () => {
     const action = { id: "backup.destination", area: "backups", label: "Set backup destination", risk: "danger", inputs: { destination: { label: "Destination", kind: "pick:backup.destinations" }, passphrase: { label: "Passphrase", kind: "secret" } }, effect: (node: string) => `Back up ${node} to the share.` } as unknown as Action;
-    const page = review({ action: action.id, pageInputs: [{ field: "passphrase", required: true }], confirm: { kind: "node", phrase: "studio" } });
+    const page = review({ action: action.id, inputs: { destination: "nas" }, pageInputs: [{ field: "passphrase", required: true }], confirm: { kind: "node", phrase: "studio" } });
     const { transport } = primary([]);
     const markup = render(h(AskConfirm, { proposal: { ...proposal, action: action.id, inputs: { destination: "nas" } }, review: page, action, accounts: true, transport, openJob: () => {}, done: () => {} }));
     expect(markup).toContain("Back up studio to the share.");
@@ -86,6 +134,125 @@ describe("the Ask box's confirmation on the trusted page", () => {
     expect(markup).toContain("Passphrase (entered here only, never in the box)");
     expect(markup.match(/type="password"/g)).toHaveLength(2);
     expect(markup).toMatch(/<button disabled="">/);
+  });
+
+  it("X1 (5): exercises both delayed response orders, prevents dismissal while submitting, keeps cancel pending until acknowledged, and reconciles completed receipts", async () => {
+    // Order 1: Confirm is in flight -> Cancel / Escape dismissal is blocked -> Confirm completes once, never reported cancelled.
+    const runGate = deferred<Result>();
+    let cancelCalls = 0;
+    const order1Outcomes: AskOutcome[] = [];
+    const phases1: AskConfirmPhase[] = [];
+    const transport1 = {
+      nodes: [{ id: NODE, name: "studio", state: "online" }], primary: NODE,
+      catalogue: () => [], picks: () => [], jobs: () => [], cancel: () => {}, read: async () => ({}),
+      stepUp: async () => "step-tok",
+      run: () => runGate.promise,
+      askCancel: async () => { cancelCalls += 1; return { cancelled: true, state: "cancelled" as const }; },
+    } as unknown as AdminTransport;
+    const flow1 = createAskConfirmFlow({
+      transport: transport1, proposal, review: review(), actionLabel: "Remove user",
+      openJob: () => {}, done: outcome => order1Outcomes.push(outcome), onPhase: phase => phases1.push(phase),
+    });
+    const confirming = flow1.confirm("ana", {}, "pw");
+    expect(flow1.phase).toBe("submitting");
+    expect(await flow1.cancel()).toBe(false);
+    expect(cancelCalls).toBe(0);
+    expect(order1Outcomes).toEqual([]);
+    runGate.resolve({ summary: "User ana removed." });
+    await confirming;
+    expect(flow1.phase).toBe("done");
+    expect(cancelCalls).toBe(0);
+    expect(order1Outcomes).toEqual([{
+      ok: true, summary: "User ana removed.",
+      undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove user" },
+    }]);
+
+    // Order 2a: Cancel is delayed and server already spent the ticket -> pending until acknowledged, reconciles job receipt, NEVER says cancelled.
+    const cancelGateUsed = deferred<AskCancelResult>();
+    const activeJobs: Job[] = [{ id: "0123456789abcdef", node: NODE, label: "node.user.remove", state: "running", log: [] }];
+    const openedJobs: string[] = [];
+    const order2aOutcomes: AskOutcome[] = [];
+    const transport2a = {
+      nodes: [{ id: NODE, name: "studio", state: "online" }], primary: NODE,
+      catalogue: () => [], picks: () => [], jobs: () => activeJobs, cancel: () => {}, read: async () => ({}),
+      stepUp: async () => "step-tok", run: async () => ({ summary: "ok" }),
+      askCancel: () => cancelGateUsed.promise,
+    } as unknown as AdminTransport;
+    const flow2a = createAskConfirmFlow({
+      transport: transport2a, proposal, review: review(), actionLabel: "Remove user",
+      openJob: id => openedJobs.push(id), done: outcome => order2aOutcomes.push(outcome),
+    });
+    const cancellingUsed = flow2a.cancel();
+    expect(flow2a.phase).toBe("cancelling");
+    expect(order2aOutcomes).toEqual([]);
+    cancelGateUsed.resolve({ cancelled: false, state: "used" });
+    expect(await cancellingUsed).toBe(true);
+    expect(openedJobs).toEqual(["0123456789abcdef"]);
+    expect(order2aOutcomes).toHaveLength(1);
+    expect(order2aOutcomes[0].ok).toBe(true);
+    expect(order2aOutcomes[0].job).toBe("0123456789abcdef");
+    expect(order2aOutcomes[0].summary).not.toContain("Cancelled");
+
+    // Order 2b: Cancel is delayed -> stays pending if unacknowledged on transport error -> completes as cancelled only once acknowledged.
+    let attempt = 0;
+    const cancelGateOk = deferred<AskCancelResult>();
+    const notes: string[] = [];
+    const order2bOutcomes: AskOutcome[] = [];
+    const transport2b = {
+      nodes: [{ id: NODE, name: "studio", state: "online" }], primary: NODE,
+      catalogue: () => [], picks: () => [], jobs: () => [], cancel: () => {}, read: async () => ({}),
+      stepUp: async () => "step-tok", run: async () => ({ summary: "ok" }),
+      askCancel: () => {
+        attempt += 1;
+        if (attempt === 1) return Promise.reject(new Error("network lost"));
+        return cancelGateOk.promise;
+      },
+    } as unknown as AdminTransport;
+    const flow2b = createAskConfirmFlow({
+      transport: transport2b, proposal, review: review(), actionLabel: "Remove user",
+      openJob: () => {}, done: outcome => order2bOutcomes.push(outcome), onNote: note => notes.push(note),
+    });
+    expect(await flow2b.cancel()).toBe(false);
+    expect(flow2b.phase).toBe("idle");
+    expect(order2bOutcomes).toEqual([]);
+    expect(notes).toHaveLength(1);
+    const retryCancel = flow2b.cancel();
+    expect(flow2b.phase).toBe("cancelling");
+    expect(order2bOutcomes).toEqual([]);
+    cancelGateOk.resolve({ cancelled: true, state: "cancelled" });
+    expect(await retryCancel).toBe(true);
+    expect(order2bOutcomes).toEqual([{ ok: false, cancelled: true, summary: "Cancelled. Nothing changed." }]);
+  });
+
+  it("X1 (6): renders fleet scope with frozen reviewed members and reviewed inputs rather than proposal inputs", () => {
+    const action = {
+      id: "fleet.run", area: "nodes", label: "Run across fleet", risk: "change",
+      inputs: { action: { label: "Action", kind: "action:fleet" }, inputs: { label: "Inputs", kind: "inputs" }, tag: { label: "Tag", kind: "name?" } },
+      effect: (targetLabel: string, inputs: Record<string, unknown>) => `Pause night shift for ${String((inputs.inputs as Record<string, unknown>)?.for ?? "?")} on ${targetLabel}.`,
+    } as unknown as Action;
+    const fleetReview = review({
+      action: "fleet.run",
+      target: {
+        id: NODE, name: "studio", scope: "fleet",
+        members: [{ id: NODE, name: "studio", revision: "rev-1" }, { id: NODE2, name: "attic", revision: "rev-2" }],
+      },
+      inputs: { action: "night.pause", inputs: { for: "2h" }, tag: "gpu" },
+      risk: "change", stepUp: false, confirm: { kind: "node", phrase: "studio" }, undo: null,
+    });
+    const staleProposal: AskReviewRequest = {
+      node: NODE, action: "fleet.run",
+      inputs: { action: "night.pause", inputs: { for: "1h" } as unknown as string, tag: "gpu" },
+      words: "Pause night shift on gpu.",
+    };
+    const { transport } = primary([]);
+    const markup = render(h(AskConfirm, { proposal: staleProposal, review: fleetReview, action, accounts: true, transport, openJob: () => {}, done: () => {} }));
+    expect(markup).toContain("Across the fleet (2 nodes): studio, attic.");
+    expect(markup).not.toContain("On studio.");
+    expect(markup).toContain(`studio (${NODE})`);
+    expect(markup).toContain(`attic (${NODE2})`);
+    expect(markup).toContain("Pause night shift for 2h on studio, attic.");
+    expect(markup).not.toContain("1h");
+    expect((askRequest(staleProposal, fleetReview, "studio", {}).inputs.inputs as unknown as Record<string, unknown>).for).toBe("2h");
   });
 });
 
@@ -98,18 +265,43 @@ describe("the production transport and AskActionPort adapter", () => {
     const seen: Record<string, unknown>[] = [];
     const transport = await connectAdmin(async message => {
       const fields = message as Record<string, unknown>;
-      if (fields.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }] } };
-      if (fields.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" }, "chat.stop": { risk: "risky" }, "dashboard.summary": { risk: "read" } } } };
+      if (fields.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] } };
+      if (fields.type === "admin/catalogue") return {
+        status: 200,
+        body: {
+          actions: {
+            "node.user.remove": { risk: "danger" },
+            "chat.stop": { risk: "risky" },
+            "dashboard.summary": { risk: "read" },
+            "fleet.run": { risk: "read", inputs: { action: "action:fleet", inputs: "inputs", tag: "name?", nodes: "list:pick:node.list?" } },
+            "node.user.import": { risk: "danger", inputs: { file: "upload:json:1048576" } },
+          },
+        },
+      };
       seen.push(fields);
       return answer(fields);
     }, true);
     return { seen, transport };
   }
 
-  it("asks the primary for a review and reads back only what it resolved", async () => {
-    const { seen, transport } = await connect(() => ({ status: 200, body: { ...review(), extra: "ignored" } }));
-    expect(await transport.askReview!(proposal)).toEqual(review());
-    expect(seen).toEqual([{ type: "admin/askReview", node: NODE, action: "node.user.remove", inputs: { name: "ana" }, words: "Remove the user ana." }]);
+  it("asks the primary for a review (including frozen fleet members) and rejects fleet reviews lacking members", async () => {
+    const fleetBody = review({
+      action: "fleet.run",
+      target: {
+        id: NODE, name: "studio", scope: "fleet",
+        members: [{ id: NODE, name: "studio", revision: "r1" }, { id: NODE2, name: "attic", revision: "r2" }],
+      },
+      risk: "change",
+    });
+    let sendValid = true;
+    const { seen, transport } = await connect(() => ({
+      status: 200,
+      body: sendValid ? { ...fleetBody, extra: "ignored" } : { ...fleetBody, target: { id: NODE, name: "studio", scope: "fleet", members: [] } },
+    }));
+    expect(await transport.askReview!({ ...proposal, action: "fleet.run" })).toEqual(fleetBody);
+    expect(seen).toEqual([{ type: "admin/askReview", node: NODE, action: "fleet.run", inputs: { name: "ana" }, words: "Remove the user ana." }]);
+    sendValid = false;
+    await expect(transport.askReview!({ ...proposal, action: "fleet.run" })).rejects.toThrow();
     await expect(transport.askReview!({ ...proposal, action: "root.shell" })).rejects.toThrow();
   });
 
@@ -120,10 +312,42 @@ describe("the production transport and AskActionPort adapter", () => {
     expect(await transport.askReview!(proposal)).toEqual({ refused: "credential", error: "not kept", clearDraft: true });
     await expect(transport.run({ node: NODE, action: "chat.stop", inputs: {}, ask: { ticket: TICKET, confirm: "studio" } }))
       .rejects.toMatchObject({ message: "stale", refused: "ask_stale" });
-    expect(await confirmAsked(transport, { node: NODE, action: "chat.stop", inputs: {}, words: "Stop chat." }, review({ action: "chat.stop", stepUp: false, confirm: { kind: "node", phrase: "studio" } }), "studio", {}, undefined, "Undo"))
+    expect(await confirmAsked(transport, { node: NODE, action: "chat.stop", inputs: {}, words: "Stop chat." }, review({ action: "chat.stop", inputs: {}, stepUp: false, confirm: { kind: "node", phrase: "studio" } }), "studio", {}, undefined, "Undo"))
       .toEqual({ outcome: { ok: false, refused: "ask_stale", summary: "stale" } });
     expect(seen[1]).toMatchObject({ type: "admin/run", node: NODE, action: "chat.stop", ask: TICKET, confirm: "studio" });
     expect(seen[1]).not.toHaveProperty("stepUp");
+  });
+
+  it("X1 (5): returns the server's cancel acknowledgement and rejects cancelling an already-used review on AskActionPort", async () => {
+    let used = true;
+    const { transport } = await connect(message => message.type === "admin/askCancel"
+      ? { status: 200, body: used ? { ok: true, cancelled: false, state: "used" } : { ok: true, cancelled: true, state: "cancelled" } }
+      : { status: 200, body: review() });
+    expect(await transport.askCancel!(TICKET)).toEqual({ cancelled: false, state: "used" });
+    const port = createAskActionPort(transport);
+    await expect(port.cancel({ ticket: TICKET })).rejects.toMatchObject({ state: "used" });
+    used = false;
+    expect(await transport.askCancel!(TICKET)).toEqual({ cancelled: true, state: "cancelled" });
+    await expect(port.cancel({ ticket: TICKET })).resolves.toBeUndefined();
+  });
+
+  it("X1 (7): maps a browser File upload to its declared catalogue upload kind, passes vetAdminMessage, and rejects bad uploads before send", async () => {
+    const { seen, transport } = await connect(() => ({ status: 200, body: { ok: true, result: { ok: true, summary: "Imported." } } }));
+    const file = new File(['{"users":[]}'], "users.json", { type: "application/json" });
+    await transport.run({ node: NODE, action: "node.user.import", inputs: { file }, ask: { ticket: TICKET, confirm: "studio" } }, "step-token");
+    expect(seen).toHaveLength(1);
+    expect((seen[0].inputs as Record<string, unknown>).file).toEqual({
+      name: "users.json",
+      type: "json",
+      size: 12,
+      data: btoa('{"users":[]}'),
+    });
+    expect(() => vetAdminMessage(seen[0])).not.toThrow();
+    const badPath = new File(['{"users":[]}'], "../users.json", { type: "application/json" });
+    await expect(transport.run({ node: NODE, action: "node.user.import", inputs: { file: badPath } }, "step-token")).rejects.toThrow();
+    const undeclared = new File(["{}"], "users.json", { type: "application/json" });
+    await expect(transport.run({ node: NODE, action: "chat.stop", inputs: { file: undeclared } })).rejects.toThrow();
+    expect(seen).toHaveLength(1);
   });
 
   it("adapts AdminTransport to AskActionPort for review, step-up execute, cancel and read rejection", async () => {
@@ -133,7 +357,7 @@ describe("the production transport and AskActionPort adapter", () => {
         if (message.action === "dashboard.summary") return { status: 200, body: review({ action: "dashboard.summary", risk: "read", confirm: null, stepUp: false, undo: null }) };
         return { status: 200, body: review({ pageInputs: [{ field: "passphrase", required: true }] }) };
       }
-      if (message.type === "admin/askCancel") return { status: 200, body: { ok: true, cancelled: true } };
+      if (message.type === "admin/askCancel") return { status: 200, body: { ok: true, cancelled: true, state: "cancelled" } };
       if (message.type === "admin/stepUp") return { status: 200, body: { token: "bound-step-token" } };
       runCalls += 1;
       return runCalls === 1
@@ -160,7 +384,7 @@ describe("the production transport and AskActionPort adapter", () => {
     expect(seen[4]).toMatchObject({ type: "admin/run", ask: TICKET, confirm: "ana", stepUp: "bound-step-token" });
   });
 
-  it("posts askReview and askCancel through webAdminMessage in the browser", async () => {
+  it("posts askReview and askCancel to the official v1 assistant REST routes in the browser", async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     vi.stubGlobal("localStorage", { getItem: () => "jwt-token" });
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -170,8 +394,8 @@ describe("the production transport and AskActionPort adapter", () => {
     await webAdminMessage({ type: "admin/askReview", node: NODE, action: "chat.stop", inputs: {}, words: "Stop chat." });
     await webAdminMessage({ type: "admin/askCancel", ticket: TICKET });
     expect(calls.map(call => [call.url, call.init.method])).toEqual([
-      ["/api/admin/askReview", "POST"],
-      ["/api/admin/askCancel", "POST"],
+      ["/api/admin/v1/assistant/reviews", "POST"],
+      ["/api/admin/v1/assistant/reviews:cancel", "POST"],
     ]);
   });
 });
