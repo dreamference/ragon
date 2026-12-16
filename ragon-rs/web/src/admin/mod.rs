@@ -1027,6 +1027,45 @@ struct Picker {
 }
 
 const NO_SOURCE_REASON: &str = "This node was installed without the source tree.";
+const ENERGY_UNAVAILABLE_REASON: &str =
+    "Power and temperature readings are unavailable on this node.";
+
+fn known_unavailable_failure_code(reason: &str) -> Option<&'static str> {
+    let trimmed = reason.trim();
+    if trimmed.ends_with(" is off the network. The action was not sent.")
+        || trimmed.ends_with(" did not answer the action.")
+    {
+        Some("node_unreachable")
+    } else if trimmed.starts_with("Pair ") && trimmed.contains(" from the primary first:") {
+        Some("node_unpaired")
+    } else if trimmed.contains(" update it to use this page.") {
+        Some("unsupported")
+    } else {
+        None
+    }
+}
+
+async fn run_energy_show(server: &Arc<Server>, request: RunRequest) -> RunAnswer {
+    let parts = server.admin.parts();
+    if let Err(reason) = parts.runner.allow_inline(&request).await {
+        return RunAnswer::Failed { reason };
+    }
+    match parts.runner.run(request).await {
+        RunAnswer::Done { mut result } if result.get("ok") == Some(&Value::Bool(true)) => {
+            if let Some(fields) = result.get_mut("fields").and_then(Value::as_object_mut)
+                && fields.get("telemetry_unavailable").and_then(Value::as_bool) == Some(true)
+                && fields
+                    .get("telemetry_reason_code")
+                    .and_then(Value::as_str)
+                    .is_none_or(|code| code.trim().is_empty())
+            {
+                fields.insert("telemetry_reason_code".into(), json!("no_telemetry"));
+            }
+            RunAnswer::Done { result }
+        }
+        other => other,
+    }
+}
 pub(super) const CERT_LIFECYCLE_UNAVAILABLE_REASON: &str =
     "Certificate renewal and revocation are unavailable pending authoritative provider enforcement.";
 const CERT_SERVICES: [&str; 5] = [
@@ -1562,10 +1601,17 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
         };
     }
     if let Some(field) = swe_bench_pick_field(&list) {
-        let request = RunRequest {
-            node,
+        let is_primary =
+            authoritative_primary(parts.fleet.as_ref()).as_deref() == Some(node.as_str());
+        let initial_inputs = if is_primary {
+            json!({ "_picker": true })
+        } else {
+            json!({})
+        };
+        let make_request = |inputs: Value| RunRequest {
+            node: node.clone(),
             action: "swe-bench.status".to_string(),
-            inputs: json!({}),
+            inputs,
             risk: "read".to_string(),
             job: false,
             step_up: false,
@@ -1573,7 +1619,21 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
             admin_id: caller.user_id.clone(),
             admin_name: caller.username.clone(),
         };
-        return match parts.runner.run(request).await {
+        let mut outcome = parts.runner.run(make_request(initial_inputs)).await;
+        if is_primary
+            && (matches!(
+                &outcome,
+                RunAnswer::Done { result }
+                    if result.get("ok") == Some(&Value::Bool(false))
+                        && result.get("refused").and_then(Value::as_str) == Some("inputs")
+            ) || matches!(
+                &outcome,
+                RunAnswer::Failed { reason } if reason.contains("catalogue does not name")
+            ))
+        {
+            outcome = parts.runner.run(make_request(json!({}))).await;
+        }
+        return match outcome {
             RunAnswer::Done { result } if result.get("ok") == Some(&Value::Bool(true)) => {
                 let items = result["fields"][field].as_array().and_then(|values| {
                     values
@@ -1605,6 +1665,9 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
                 if result.get("ok") == Some(&Value::Bool(false))
                     && result.get("greyed") == Some(&Value::Bool(true)) =>
             {
+                answer(StatusCode::OK, json!({ "items": [] }))
+            }
+            RunAnswer::Failed { reason } if known_unavailable_failure_code(&reason).is_some() => {
                 answer(StatusCode::OK, json!({ "items": [] }))
             }
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
@@ -2029,6 +2092,8 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         }
     } else if action == "cert.list" {
         run_cert_list(server, caller, headers, &node, request).await
+    } else if action == "energy.show" {
+        run_energy_show(server, request).await
     } else {
         parts.runner.run(request).await
     };
@@ -2075,6 +2140,31 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
                     json!({ "ok": false, "refused": "no_source", "error": reason }),
                 );
             }
+            if !ok
+                && action == "energy.show"
+                && result.get("greyed").and_then(Value::as_bool) == Some(true)
+            {
+                admin.state().forget(&caller.user_id, &nonce);
+                write("failed", None);
+                return answer(
+                    StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "risk": risk,
+                        "result": {
+                            "ok": true,
+                            "summary": ENERGY_UNAVAILABLE_REASON,
+                            "fields": {
+                                "quiet_hours": Value::Null,
+                                "telemetry_unavailable": true,
+                                "telemetry_reason_code": "unsupported",
+                                "quiet_hours_unavailable": true,
+                            },
+                            "log": [],
+                        },
+                    }),
+                );
+            }
             write(if ok { "ok" } else { "failed" }, None);
             let mut result = scrub(&action, &inputs, &result);
             if action == "forge.status"
@@ -2104,6 +2194,28 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             release();
             admin.state().forget(&receipt_actor, &nonce);
             write("failed", None);
+            if action == "energy.show"
+                && let Some(code) = known_unavailable_failure_code(&reason)
+            {
+                return answer(
+                    StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "risk": risk,
+                        "result": {
+                            "ok": true,
+                            "summary": ENERGY_UNAVAILABLE_REASON,
+                            "fields": {
+                                "quiet_hours": Value::Null,
+                                "telemetry_unavailable": true,
+                                "telemetry_reason_code": code,
+                                "quiet_hours_unavailable": true,
+                            },
+                            "log": [],
+                        },
+                    }),
+                );
+            }
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
         RunAnswer::Unavailable => {
@@ -2112,5 +2224,40 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             write("failed", None);
             failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_unavailable_failure_code_tracks_hop_formatter_strings() {
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.unreachable", "node-beta")),
+            Some("node_unreachable")
+        );
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.transport", "node-beta")),
+            Some("node_unreachable")
+        );
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.no_pairing", "node-beta")),
+            Some("node_unpaired")
+        );
+        assert_eq!(
+            known_unavailable_failure_code(
+                "This node runs 0.9.9; update it to use this page."
+            ),
+            Some("unsupported")
+        );
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.sign", "node-beta")),
+            None
+        );
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.garbled", "node-beta")),
+            None
+        );
     }
 }

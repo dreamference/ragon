@@ -240,6 +240,7 @@ CODEX_TEST: Final[str] = "codex.test"
 DESKTOP_BUILD: Final[str] = "desktop.build"
 SWE_BENCH_PREFIX: Final[str] = "swe-bench."
 SWE_BENCH_STATUS: Final[str] = "swe-bench.status"
+_PICKER_ONLY_INPUT: Final[str] = "_picker"
 SWE_BENCH_PIN_IMAGES: Final[str] = "swe-bench.pin-images"
 SWE_BENCH_RUN: Final[str] = "swe-bench.run"
 DEVELOPER_CODEX_ACTIONS: Final[frozenset[str]] = frozenset({AUDIT_EGRESS, CODEX_BUILD, CODEX_TEST})
@@ -434,6 +435,9 @@ class AdminRunner:
     )
     _job_id: ClassVar[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
         "admin_runner_job_id", default=None
+    )
+    _picker_only: ClassVar[contextvars.ContextVar[bool]] = contextvars.ContextVar(
+        "admin_runner_picker_only", default=False
     )
 
     # Actions with their own result function, added to the built-in ones; the rest go through
@@ -1085,9 +1089,13 @@ class AdminRunner:
         )
         effective_platform = platform if platform is not None else cls._platform.get()
         step_up_flag = raw_step is True if raw_step is not None else cls._step_up.get()
+        picker_only = action == SWE_BENCH_STATUS and inputs.get(_PICKER_ONLY_INPUT) is True
+        if picker_only:
+            inputs = {key: val for key, val in inputs.items() if key != _PICKER_ONLY_INPUT}
         admin_token = cls._admin.set(admin_ctx)
         step_token = cls._step_up.set(step_up_flag)
         platform_token = cls._platform.set(effective_platform)
+        picker_token = cls._picker_only.set(picker_only)
         try:
             section = catalogue.load_catalogue()
             if action not in section["actions"]:
@@ -1107,6 +1115,7 @@ class AdminRunner:
             )
             return blocked or cls._execute_checked(action, inputs, section, effective_platform)
         finally:
+            cls._picker_only.reset(picker_token)
             cls._platform.reset(platform_token)
             cls._step_up.reset(step_token)
             cls._admin.reset(admin_token)
@@ -2774,7 +2783,11 @@ class AdminRunner:
                 pass
         return {
             "summary": "Energy readings unavailable",
-            "fields": {"quiet_hours": quiet_hours, "telemetry_unavailable": True},
+            "fields": {
+                "quiet_hours": quiet_hours,
+                "telemetry_unavailable": True,
+                "telemetry_reason_code": "no_telemetry",
+            },
         }
 
     @classmethod
@@ -3235,21 +3248,35 @@ class AdminRunner:
         from dreamference.swe_bench.swe_bench_images import SweBenchImages
         from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
 
-        cls._call_command(cls.build_namespace(SWE_BENCH_STATUS, {}))
+        report_printed = False
+        if not cls._picker_only.get():
+            with contextlib.suppress(
+                OSError,
+                subprocess.SubprocessError,
+                SystemExit,
+                RuntimeError,
+                ValueError,
+            ):
+                cls._call_command(cls.build_namespace(SWE_BENCH_STATUS, {}))
+                report_printed = True
         lists = cls._swe_bench_lists()
         validated = len(SweBenchImages.validated())
         rejected = len(SweBenchImages.rejected())
+        fields = {
+            "runs": lists["swe-bench.runs"],
+            "lists": lists["swe-bench.lists"],
+            "files": lists["swe-bench.files"],
+            "images": lists["swe-bench.images"],
+            "validatedCount": validated,
+            "rejectedCount": rejected,
+            "smokePassed": SweBenchRunner.smoke_passed(),
+            "harnessVersion": SweBenchHarness.installed_version(),
+        }
+        if report_printed:
+            return {"fields": fields}
         return {
-            "fields": {
-                "runs": lists["swe-bench.runs"],
-                "lists": lists["swe-bench.lists"],
-                "files": lists["swe-bench.files"],
-                "images": lists["swe-bench.images"],
-                "validatedCount": validated,
-                "rejectedCount": rejected,
-                "smokePassed": SweBenchRunner.smoke_passed(),
-                "harnessVersion": SweBenchHarness.installed_version(),
-            }
+            "summary": f"{len(lists['swe-bench.runs'])} SWE-bench run(s), {validated} validated instance(s).",
+            "fields": fields,
         }
 
     # ---- Host checks, root-helper metadata, and support bundle (row A44) -------------------

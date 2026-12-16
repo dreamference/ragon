@@ -25,6 +25,12 @@ export function EnergyTables({ view }: { view: EnergyReadings }) {
   </div>;
 }
 
+export function EnergyStatusNotice({ unavailableReason, error }: { unavailableReason: string; error: string }) {
+  if (error) return <p role="alert">{error}</p>;
+  if (unavailableReason) return <p role="status" data-admin-control="energy-unavailable">{unavailableReason}</p>;
+  return null;
+}
+
 interface Props { transport: AdminTransport; node: string }
 
 export function EnergyPage(props: Props) {
@@ -35,6 +41,8 @@ function NodeEnergy({ transport, node }: Props) {
   const [period, setPeriod] = useState<Period>("24h");
   const [refresh, setRefresh] = useState(0);
   const [view, setView] = useState<EnergyReadings | null>(null);
+  const [unavailableReason, setUnavailableReason] = useState("");
+  const [quietUnavailable, setQuietUnavailable] = useState(false);
   const [error, setError] = useState("");
   const [savedSpan, setSavedSpan] = useState<QuietHours | null>();
   const [draft, setDraft] = useState<QuietHours | null>(null);
@@ -52,12 +60,21 @@ function NodeEnergy({ transport, node }: Props) {
     let active = true;
     const requestedRevision = revision.current;
     setError("");
+    setUnavailableReason("");
+    setQuietUnavailable(false);
     setView(null);
     loadEnergy(transport, node, period).then(
       report => {
         if (!active) return;
         setView(report.telemetry);
-        if (!report.telemetry) setError(t.failed);
+        if (!report.telemetry) {
+          if (report.unavailableReason) {
+            setUnavailableReason(report.unavailableReason);
+            setQuietUnavailable(report.quietHoursUnavailable === true);
+          } else {
+            setError(t.failed);
+          }
+        }
         if (revision.current === requestedRevision) setSavedSpan(report.quietHours);
       },
       () => { if (active) setError(t.failed); },
@@ -90,11 +107,11 @@ function NodeEnergy({ transport, node }: Props) {
     <label>{t.period} <select {...askAnchor("energy", "energy.show.period")} value={period} onChange={e => setPeriod(e.target.value as Period)}>
       {periods.map(p => <option key={p} value={p}>{label[p]}</option>)}</select></label>
     <button onClick={() => setRefresh(count => count + 1)}>{t.refresh}</button>
-    {error && <p role="alert">{error}</p>}
+    <EnergyStatusNotice unavailableReason={unavailableReason} error={error} />
     {view && <EnergyTables view={view} />}
     <h3>{t.quietTitle}</h3><p>{t.quietNote}</p>
-    {savedSpan === null && <p>{t.off}</p>}
-    <fieldset disabled={savedSpan === undefined || saving}>
+    {savedSpan === null && !quietUnavailable && <p>{t.off}</p>}
+    <fieldset disabled={savedSpan === undefined || saving || quietUnavailable}>
       <legend>{t.quietUtc}</legend>
       <label>{t.quietFrom} <input {...askAnchor("energy", "quiet-hours.set.from")} type="time" value={span.from} onChange={e => setDraft({ ...span, from: e.target.value })} /></label>
       <label>{t.quietTo} <input {...askAnchor("energy", "quiet-hours.set.to")} type="time" value={span.to} onChange={e => setDraft({ ...span, to: e.target.value })} /></label>

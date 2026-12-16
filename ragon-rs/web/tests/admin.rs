@@ -2808,3 +2808,246 @@ async fn rest_access_open_link_and_owner_device_surfaces_enforce_single_use_and_
     );
     assert!(auth::load_devices(state_dir).is_empty());
 }
+
+#[tokio::test]
+async fn s06_unavailable_member_energy_read_and_swe_bench_pick_answer_structured_unavailable() {
+    use ragon_web_server::admin::hop::{Clock as HopClock, Hop, Reply, Resolver, Signer, Transport};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    struct FakeHopClock(AtomicU64);
+    impl HopClock for FakeHopClock {
+        fn now(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn sleep(&self, how_long: Duration) -> ragon_web_server::admin::Boxed<()> {
+            self.0.fetch_add(how_long.as_secs(), Ordering::SeqCst);
+            Box::pin(async {})
+        }
+    }
+    struct ToggleResolver(Arc<Mutex<Result<Option<String>, ()>>>);
+    impl Resolver for ToggleResolver {
+        fn resolve(&self, _node: &str) -> ragon_web_server::admin::Boxed<Result<Option<String>, ()>> {
+            let next = self.0.lock().unwrap().clone();
+            Box::pin(async move { next })
+        }
+    }
+    struct ToggleSigner(Arc<Mutex<bool>>);
+    impl Signer for ToggleSigner {
+        fn sign(&self, claims: Value) -> ragon_web_server::admin::Boxed<Option<String>> {
+            let allow = *self.0.lock().unwrap();
+            Box::pin(async move { allow.then(|| claims.to_string()) })
+        }
+    }
+    struct StaticTransport(Arc<Mutex<Result<String, ()>>>, Arc<Mutex<Vec<String>>>);
+    impl Transport for StaticTransport {
+        fn call(
+            &self,
+            _address: &str,
+            _operation: &str,
+            envelope: &str,
+        ) -> ragon_web_server::admin::Boxed<Result<String, ()>> {
+            self.1.lock().unwrap().push(envelope.to_string());
+            let parsed: Value = serde_json::from_str(envelope).unwrap_or(Value::Null);
+            if parsed["action"] == "swe-bench.status"
+                && parsed["inputs"].as_object().is_some_and(|m| !m.is_empty())
+            {
+                let refused = json!({
+                    "ok": false,
+                    "refused": "inputs",
+                    "summary": "`swe-bench.status` carries a field, which the catalogue does not name"
+                })
+                .to_string();
+                return Box::pin(async move { Ok(refused) });
+            }
+            let reply = self.0.lock().unwrap().clone();
+            Box::pin(async move { reply })
+        }
+    }
+
+    let env = env("s06-reads", true, &[]).await;
+
+    // 1. Real member `Hop` unreachable on `energy.show` answers 200 structured unavailable with
+    //    `telemetry_reason_code: "node_unreachable"`, audits `"failed"`, and forgets the nonce so a
+    //    retry with the same nonce executes again instead of replaying a cached "ok".
+    let resolver_state = Arc::new(Mutex::new(Ok(None)));
+    let signer_state = Arc::new(Mutex::new(true));
+    let transport_state = Arc::new(Mutex::new(Ok(String::new())));
+    let seen_envelopes = Arc::new(Mutex::new(Vec::new()));
+    {
+        let hop = Hop {
+            signer: Arc::new(ToggleSigner(Arc::clone(&signer_state))),
+            clock: Arc::new(FakeHopClock(AtomicU64::new(1_000))),
+            resolver: Arc::new(ToggleResolver(Arc::clone(&resolver_state))),
+            transport: Arc::new(StaticTransport(
+                Arc::clone(&transport_state),
+                Arc::clone(&seen_envelopes),
+            )),
+            ticket: None,
+            names: Arc::new(|id| format!("member-{id}")),
+        };
+        env.server.admin.set_parts(move |parts| {
+            parts.runner = Arc::new(hop);
+        });
+    }
+
+    let req = run_body(N2, "energy.show", json!({ "node": N2, "period": "24h" }), 1);
+    let (status, body) = send(&env, &Spec::post("run", req.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let parsed = json_of(&body);
+    assert_eq!(parsed["ok"], json!(true));
+    assert_eq!(parsed["result"]["fields"]["telemetry_unavailable"], json!(true));
+    assert_eq!(
+        parsed["result"]["fields"]["telemetry_reason_code"],
+        json!("node_unreachable")
+    );
+    assert_eq!(parsed["result"]["fields"]["quiet_hours_unavailable"], json!(true));
+    assert_eq!(
+        env.audit.0.lock().unwrap().last().unwrap()["result"],
+        json!("failed")
+    );
+
+    // Nonce was forgotten (not cached): once the member comes online, the same nonce runs live.
+    *resolver_state.lock().unwrap() = Ok(Some("member-addr".into()));
+    *transport_state.lock().unwrap() = Ok(json!({
+        "ok": true,
+        "summary": "Energy readings unavailable",
+        "fields": { "quiet_hours": null, "telemetry_unavailable": true }
+    })
+    .to_string());
+    let (retry_status, retry_body) = send(&env, &Spec::post("run", req.clone())).await;
+    assert_eq!(retry_status, StatusCode::OK, "{retry_body}");
+    assert_eq!(
+        json_of(&retry_body)["result"]["fields"]["telemetry_reason_code"],
+        json!("no_telemetry")
+    );
+    assert_eq!(
+        env.audit.0.lock().unwrap().last().unwrap()["result"],
+        json!("ok")
+    );
+
+    // Non-unavailable failures (signing error, garbled member line) stay 502 and audit `"failed"`.
+    *signer_state.lock().unwrap() = false;
+    let (sign_status, _) = send(
+        &env,
+        &Spec::post("run", run_body(N2, "energy.show", json!({ "node": N2, "period": "24h" }), 2)),
+    )
+    .await;
+    assert_eq!(sign_status, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        env.audit.0.lock().unwrap().last().unwrap()["result"],
+        json!("failed")
+    );
+    *signer_state.lock().unwrap() = true;
+    *transport_state.lock().unwrap() = Ok("not-json".into());
+    let (garbled_status, _) = send(
+        &env,
+        &Spec::post("run", run_body(N2, "energy.show", json!({ "node": N2, "period": "24h" }), 3)),
+    )
+    .await;
+    assert_eq!(garbled_status, StatusCode::BAD_GATEWAY);
+
+    // 2. Member hop reply carrying `greyed: true` and `refused: "platform"` preserves `greyed` as
+    //    `Reply::Result`, while `refused: "update_node"` keeps `Reply::Update`.
+    let hop_line = json!({
+        "ok": false,
+        "greyed": true,
+        "refused": "platform",
+        "reason": "Power telemetry is unavailable on this platform.",
+        "summary": "Power telemetry is unavailable on this platform."
+    })
+    .to_string();
+    assert!(matches!(
+        ragon_web_server::admin::hop::reply(&hop_line),
+        Some(Reply::Result(_))
+    ));
+    let update_line = json!({
+        "ok": false,
+        "greyed": true,
+        "refused": "update_node",
+        "reason": "Update required.",
+        "summary": "This node runs 0.9.9; update it to use this page."
+    })
+    .to_string();
+    assert!(matches!(
+        ragon_web_server::admin::hop::reply(&update_line),
+        Some(Reply::Update { .. })
+    ));
+
+    // 2b. Greyed `energy.show` refusal from a member audits `"failed"` and forgets the nonce while
+    //     returning structured `telemetry_reason_code: "unsupported"`.
+    *resolver_state.lock().unwrap() = Ok(Some("member-addr".into()));
+    *transport_state.lock().unwrap() = Ok(hop_line);
+    let greyed_req = run_body(N2, "energy.show", json!({ "node": N2, "period": "24h" }), 4);
+    let (greyed_status, greyed_body) = send(&env, &Spec::post("run", greyed_req.clone())).await;
+    assert_eq!(greyed_status, StatusCode::OK, "{greyed_body}");
+    assert_eq!(
+        json_of(&greyed_body)["result"]["fields"]["telemetry_reason_code"],
+        json!("unsupported")
+    );
+    assert_eq!(
+        env.audit.0.lock().unwrap().last().unwrap()["result"],
+        json!("failed")
+    );
+    *transport_state.lock().unwrap() = Ok(json!({
+        "ok": true,
+        "summary": "Energy readings unavailable",
+        "fields": { "quiet_hours": null, "telemetry_unavailable": true }
+    })
+    .to_string());
+    let (greyed_retry_status, greyed_retry_body) =
+        send(&env, &Spec::post("run", greyed_req)).await;
+    assert_eq!(greyed_retry_status, StatusCode::OK, "{greyed_retry_body}");
+    assert_eq!(
+        json_of(&greyed_retry_body)["result"]["fields"]["telemetry_reason_code"],
+        json!("no_telemetry")
+    );
+
+    // 3. `admin/pick` for SWE-bench lists answers `200 {"items": []}` when the member is unreachable
+    //    or greyed, sends `{}` (never `_picker`) to members so older releases do not refuse with
+    //    `refused: "inputs"`, and still fails closed with 502 on garbled/unsafe items.
+    *resolver_state.lock().unwrap() = Ok(Some("member-addr".into()));
+    *transport_state.lock().unwrap() = Ok(json!({
+        "ok": true,
+        "summary": "ok",
+        "fields": { "runs": ["member-run-1"] }
+    })
+    .to_string());
+    seen_envelopes.lock().unwrap().clear();
+    let (member_pick_status, member_pick_body) = send(
+        &env,
+        &Spec::post("pick", json!({ "node": N2, "list": "swe-bench.runs" })),
+    )
+    .await;
+    assert_eq!(member_pick_status, StatusCode::OK, "{member_pick_body}");
+    assert_eq!(
+        json_of(&member_pick_body),
+        json!({ "items": ["member-run-1"] })
+    );
+    let last_env: Value =
+        serde_json::from_str(seen_envelopes.lock().unwrap().last().unwrap()).unwrap();
+    assert_eq!(last_env["inputs"], json!({}));
+
+    *resolver_state.lock().unwrap() = Ok(None);
+    let (pick_status, pick_body) = send(
+        &env,
+        &Spec::post("pick", json!({ "node": N2, "list": "swe-bench.runs" })),
+    )
+    .await;
+    assert_eq!(pick_status, StatusCode::OK, "{pick_body}");
+    assert_eq!(json_of(&pick_body), json!({ "items": [] }));
+
+    *resolver_state.lock().unwrap() = Ok(Some("member-addr".into()));
+    *transport_state.lock().unwrap() = Ok(json!({
+        "ok": true,
+        "summary": "ok",
+        "fields": { "runs": ["../etc/passwd"] }
+    })
+    .to_string());
+    let (unsafe_status, _) = send(
+        &env,
+        &Spec::post("pick", json!({ "node": N2, "list": "swe-bench.runs" })),
+    )
+    .await;
+    assert_eq!(unsafe_status, StatusCode::BAD_GATEWAY);
+}
