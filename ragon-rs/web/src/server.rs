@@ -517,6 +517,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/auth/authorize", post(auth_authorize))
         .route("/pair", get(pair_page).post(pair))
         .route("/pair.css", get(pair_css))
+        .route("/pair.js", get(pair_js))
         .route("/account", get(crate::account::page))
         .route("/account.js", get(crate::account::script))
         .route("/oauth/token", any(crate::account::proxy))
@@ -592,7 +593,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
     let public = matches!(
         path,
-        "/login" | "/pair" | "/pair.css" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair"
+        "/login" | "/pair" | "/pair.css" | "/pair.js" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair"
     ) || (path == "/bridge.js" && server.front_host_ok(headers));
     if !public && !server.authenticated(path, headers) {
         let response = if path == "/" || path == "/index.html" {
@@ -712,6 +713,10 @@ async fn bridge_js() -> Response {
 
 async fn pair_css() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/css; charset=utf-8")], assets::PAIR_CSS).into_response()
+}
+
+async fn pair_js() -> Response {
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::PAIR_JS).into_response()
 }
 
 /// The node monitor's `status --json`, cached for ten seconds.

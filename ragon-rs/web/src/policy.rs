@@ -156,6 +156,8 @@ pub struct Policy {
     pub desktop_account: BTreeMap<String, BTreeMap<String, AccountField>>,
     /// The HTTP feed for a bound admin's fleet-monitor notices.
     pub monitor_notices: MonitorNotices,
+    /// The HTTP device-pairing routes and referrer policy under PW-33 (`devicePairing`).
+    pub device_pairing: DevicePairing,
     /// Admin mode's action catalogue (`adminActions`), checked at parse time.
     pub admin_actions: AdminCatalogue,
 }
@@ -170,6 +172,13 @@ impl MonitorNotices {
     pub fn permits(&self, path: &str, binding: &crate::web_login::LiveBridgeBinding) -> bool {
         path == self.path && binding.role == self.role
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevicePairing {
+    pub path: String,
+    pub script_path: String,
+    pub referrer_policy: String,
 }
 
 /// What one field of an account message may hold (policy.json `desktopAccount`).
@@ -255,6 +264,19 @@ impl Policy {
         if !notice_path.starts_with('/') {
             return Err("policy.json: `monitorNotices.path` must start with /".to_string());
         }
+        let device_pairing = value
+            .get("devicePairing")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| "policy.json: `devicePairing` must be an object".to_string())?;
+        let pair_path = string(device_pairing, "path")?;
+        let pair_script_path = string(device_pairing, "scriptPath")?;
+        let pair_referrer_policy = string(device_pairing, "referrerPolicy")?;
+        if !pair_path.starts_with('/') || !pair_script_path.starts_with('/') {
+            return Err("policy.json: `devicePairing` paths must start with /".to_string());
+        }
+        if pair_referrer_policy != "no-referrer" {
+            return Err("policy.json: `devicePairing.referrerPolicy` must be `no-referrer` (PW-33)".to_string());
+        }
         let policy = Policy {
             allowed_requests: strings(&value, "allowedRequests")?.into_iter().collect(),
             bridge_allowed_requests: strings(&value, "bridgeAllowedRequests")?.into_iter().collect(),
@@ -326,6 +348,11 @@ impl Policy {
             monitor_notices: MonitorNotices {
                 path: notice_path,
                 role: string(monitor_notices, "role")?,
+            },
+            device_pairing: DevicePairing {
+                path: pair_path,
+                script_path: pair_script_path,
+                referrer_policy: pair_referrer_policy,
             },
             admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
         };
@@ -1864,6 +1891,16 @@ mod tests {
         ] {
             let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
             file["monitorNotices"] = entry;
+            assert!(Policy::parse(&file.to_string()).is_err());
+        }
+        for entry in [
+            Value::Null,
+            serde_json::json!({"path": "/pair", "scriptPath": "/pair.js", "referrerPolicy": "origin"}),
+            serde_json::json!({"path": "pair", "scriptPath": "/pair.js", "referrerPolicy": "no-referrer"}),
+            serde_json::json!({"path": "/pair", "scriptPath": "pair.js", "referrerPolicy": "no-referrer"}),
+        ] {
+            let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+            file["devicePairing"] = entry;
             assert!(Policy::parse(&file.to_string()).is_err());
         }
     }
