@@ -247,7 +247,9 @@ impl ForgeProxy {
 
     /// Answers a request under `/forge/`. The caller has checked the credential (or that it is
     /// git's protocol on a LAN name, [`is_git`]).
-    pub async fn handle(&self, forge_url: Option<&str>, user_config: Option<&Path>, request: Request) -> Response {
+    /// `password_file` is the owner's password file ([`password_file`], or on a supervised Windows
+    /// node the native forge's, node_sidecars.rs `forge_password_file`).
+    pub async fn handle(&self, forge_url: Option<&str>, password_file: Option<&Path>, request: Request) -> Response {
         let path = request.uri().path().to_string();
         if path == PREFIX {
             let query = request.uri().query().map(|query| format!("?{query}")).unwrap_or_default();
@@ -260,7 +262,7 @@ impl ForgeProxy {
         let password = if git {
             None
         } else {
-            let Some(text) = password_file(user_config).and_then(|file| std::fs::read_to_string(file).ok()) else {
+            let Some(text) = password_file.and_then(|file| std::fs::read_to_string(file).ok()) else {
                 return page(
                     StatusCode::NOT_FOUND,
                     "No forge on this node",

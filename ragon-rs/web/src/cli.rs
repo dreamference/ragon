@@ -757,6 +757,69 @@ pub async fn open_listeners(
     Ok((listeners, tls))
 }
 
+/// The requests to stop a server: Ctrl-C; SIGTERM on Unix (systemd, launchd); on Windows the
+/// console closing and Ctrl-Break, which is how a node's supervisor asks its sidecars to end
+/// (rel11-w-shared's `ChildEngine::ask_to_end`, within web.json's `stop_grace_s`). Listening
+/// replaces the default handler, which would end the process at once with no cleanup.
+pub struct StopSignals {
+    #[cfg(unix)]
+    terminate: Option<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    close: Option<tokio::signal::windows::CtrlClose>,
+    #[cfg(windows)]
+    ctrl_break: Option<tokio::signal::windows::CtrlBreak>,
+}
+
+impl StopSignals {
+    pub fn listen() -> StopSignals {
+        StopSignals {
+            #[cfg(unix)]
+            terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok(),
+            #[cfg(windows)]
+            close: tokio::signal::windows::ctrl_close().ok(),
+            #[cfg(windows)]
+            ctrl_break: tokio::signal::windows::ctrl_break().ok(),
+        }
+    }
+
+    /// Resolves at the first request to stop.
+    pub async fn requested(self) {
+        #[cfg(unix)]
+        let terminate = wait_for(self.terminate, |mut signal| async move {
+            signal.recv().await;
+        });
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+        #[cfg(windows)]
+        let close = wait_for(self.close, |mut signal| async move {
+            signal.recv().await;
+        });
+        #[cfg(not(windows))]
+        let close = std::future::pending::<()>();
+        #[cfg(windows)]
+        let ctrl_break = wait_for(self.ctrl_break, |mut signal| async move {
+            signal.recv().await;
+        });
+        #[cfg(not(windows))]
+        let ctrl_break = std::future::pending::<()>();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            () = terminate => {}
+            () = close => {}
+            () = ctrl_break => {}
+        }
+    }
+}
+
+/// `received(signal)` when there is a listener; never when it could not be made.
+#[allow(dead_code)]
+async fn wait_for<S, F: std::future::Future<Output = ()>>(signal: Option<S>, received: impl FnOnce(S) -> F) {
+    match signal {
+        Some(signal) => received(signal).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
 /// The listeners a server binds: loopback alone, or every interface on an advertised node.
 pub async fn bind(port: u16, lan: bool) -> std::io::Result<Vec<tokio::net::TcpListener>> {
     if lan {
@@ -780,6 +843,9 @@ fn https_urls(port: u16, lan: bool) -> Vec<String> {
 }
 
 async fn serve_command(args: &[String], environment: &Environment, runner_gate: RunnerGate) -> i32 {
+    // Listening for a stop from the start: a request that comes while the server starts ends it
+    // cleanly too, never by the console's default handler.
+    let stop = StopSignals::listen();
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
         eprintln!("{}", lan_refusal(cfg!(windows)));
@@ -872,17 +938,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     if !https_urls.is_empty() {
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
-    let shutdown = async {
-        #[cfg(unix)]
-        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        // Windows' stand-in for SIGTERM: the console closing.
-        #[cfg(windows)]
-        let mut terminate = tokio::signal::windows::ctrl_close().ok();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => {}
-        }
-    };
+    let shutdown = stop.requested();
     #[cfg(target_os = "linux")]
     let scheduler = {
         let model_host = environment.child_env.iter()
@@ -907,6 +963,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     #[cfg(target_os = "linux")]
     scheduler.stop().await;
     remove_server_file_if_ours(&state, std::process::id());
+    if result.is_ok() {
+        eprintln!("Ragon web server stopped.");
+    }
     match result {
         Ok(()) => 0,
         Err(err) => {

@@ -1584,11 +1584,10 @@ fn project_forge_status(
         .iter()
         .find(|known| known.id == node)
         .map(|known| known.name.as_str());
-    let local_password_ready = server
-        .config
-        .user_config
-        .as_deref()
-        .map(|cfg| crate::forge::password_file(Some(cfg)).is_some_and(|file| file.is_file()));
+    // The same password file and forge address the `/forge/` route uses (supervised: the native
+    // forge's credential and the supervisor's live state).
+    let local_password_ready = server.forge_password_file().map(|file| file.is_file());
+    let forge_url = server.forge_url();
     let overlay = caller.reach == Reach::Overlay || server.through_proxy(headers);
     let context = if caller.key.is_some() || caller.client == "api" {
         crate::forge::AdminLinkContext::ApiKey
@@ -1610,7 +1609,7 @@ fn project_forge_status(
         primary.as_deref(),
         selected_name,
         server.config.port,
-        server.config.forge_url.as_deref(),
+        forge_url.as_deref(),
         local_password_ready,
         overlay,
         context,
