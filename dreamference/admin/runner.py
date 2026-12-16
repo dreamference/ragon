@@ -3210,11 +3210,11 @@ class AdminRunner:
         from dreamference.swe_bench.swe_bench_images import SweBenchImages
         from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
 
-        cls._call_command(cls.build_namespace(SWE_BENCH_STATUS, {}))
         lists = cls._swe_bench_lists()
         validated = len(SweBenchImages.validated())
         rejected = len(SweBenchImages.rejected())
         return {
+            "summary": f"{len(lists['swe-bench.runs'])} SWE-bench run(s), {validated} validated instance(s).",
             "fields": {
                 "runs": lists["swe-bench.runs"],
                 "lists": lists["swe-bench.lists"],
@@ -3224,7 +3224,7 @@ class AdminRunner:
                 "rejectedCount": rejected,
                 "smokePassed": SweBenchRunner.smoke_passed(),
                 "harnessVersion": SweBenchHarness.installed_version(),
-            }
+            },
         }
 
     # ---- Host checks, root-helper metadata, and support bundle (row A44) -------------------

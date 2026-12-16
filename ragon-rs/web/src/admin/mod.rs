@@ -1871,6 +1871,79 @@ struct Picker {
 }
 
 const NO_SOURCE_REASON: &str = "This node was installed without the source tree.";
+const ENERGY_UNAVAILABLE_REASON: &str =
+    "Power and temperature readings are unavailable on this node.";
+
+async fn run_energy_show(server: &Arc<Server>, request: RunRequest) -> RunAnswer {
+    let parts = server.admin.parts();
+    if let Err(reason) = parts.runner.allow_inline(&request).await {
+        return RunAnswer::Failed { reason };
+    }
+    match parts.runner.run(request).await {
+        RunAnswer::Done { mut result } if result.get("ok") == Some(&Value::Bool(true)) => {
+            let fallback = result
+                .get("summary")
+                .and_then(Value::as_str)
+                .filter(|summary| !summary.trim().is_empty() && *summary != "Energy readings unavailable")
+                .unwrap_or(ENERGY_UNAVAILABLE_REASON)
+                .to_string();
+            if let Some(fields) = result.get_mut("fields").and_then(Value::as_object_mut)
+                && fields.get("telemetry_unavailable").and_then(Value::as_bool) == Some(true)
+                && fields
+                    .get("telemetry_reason")
+                    .and_then(Value::as_str)
+                    .is_none_or(|reason| reason.trim().is_empty())
+            {
+                fields.insert("telemetry_reason".into(), json!(fallback));
+            }
+            RunAnswer::Done { result }
+        }
+        RunAnswer::Done { result }
+            if result.get("greyed").and_then(Value::as_bool) == Some(true) =>
+        {
+            let reason = result
+                .get("reason")
+                .or_else(|| result.get("summary"))
+                .and_then(Value::as_str)
+                .filter(|why| !why.trim().is_empty())
+                .unwrap_or(ENERGY_UNAVAILABLE_REASON);
+            RunAnswer::Done {
+                result: json!({
+                    "ok": true,
+                    "summary": reason,
+                    "fields": {
+                        "quiet_hours": Value::Null,
+                        "telemetry_unavailable": true,
+                        "telemetry_reason": reason,
+                        "quiet_hours_unavailable": true,
+                    },
+                    "log": [],
+                }),
+            }
+        }
+        RunAnswer::Failed { reason } => {
+            let shown = if reason.trim().is_empty() {
+                ENERGY_UNAVAILABLE_REASON
+            } else {
+                reason.trim()
+            };
+            RunAnswer::Done {
+                result: json!({
+                    "ok": true,
+                    "summary": shown,
+                    "fields": {
+                        "quiet_hours": Value::Null,
+                        "telemetry_unavailable": true,
+                        "telemetry_reason": shown,
+                        "quiet_hours_unavailable": true,
+                    },
+                    "log": [],
+                }),
+            }
+        }
+        other => other,
+    }
+}
 pub(super) const CERT_LIFECYCLE_UNAVAILABLE_REASON: &str =
     "Certificate renewal and revocation are unavailable pending authoritative provider enforcement.";
 const CERT_SERVICES: [&str; 5] = [
@@ -2451,6 +2524,22 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
             {
                 answer(StatusCode::OK, json!({ "items": [] }))
             }
+            RunAnswer::Done { result } if result.get("ok") == Some(&Value::Bool(false)) => {
+                let reason = result
+                    .get("summary")
+                    .or_else(|| result.get("reason"))
+                    .and_then(Value::as_str)
+                    .filter(|summary| !summary.trim().is_empty())
+                    .unwrap_or("SWE-bench picker values are unavailable on this node.");
+                answer(
+                    StatusCode::OK,
+                    json!({ "items": [], "unavailable": true, "reason": reason }),
+                )
+            }
+            RunAnswer::Failed { reason } => answer(
+                StatusCode::OK,
+                json!({ "items": [], "unavailable": true, "reason": reason }),
+            ),
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
             _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
         };
@@ -3320,6 +3409,8 @@ async fn run(
         }
     } else if action == "cert.list" {
         run_cert_list(server, caller, headers, &node, request).await
+    } else if action == "energy.show" {
+        run_energy_show(server, request).await
     } else {
         parts.runner.run(request).await
     };
