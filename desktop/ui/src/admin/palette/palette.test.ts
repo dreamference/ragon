@@ -66,7 +66,7 @@ describe("T28 labels", () => {
   it("renders nothing while closed and a labelled combobox, listbox and status while open", () => {
     expect(view(closed)).toBe("");
     const html = view(open);
-    expect(html).toContain('role="dialog"');
+    expect(html).toContain("<dialog");
     expect(html).toContain('aria-modal="true"');
     expect(html).toContain(`aria-label="${palette.title}"`);
     expect(html).toContain('role="combobox"');
