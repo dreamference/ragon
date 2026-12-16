@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ragon emergency page</title>
+<link rel="stylesheet" href="/pair.css">
+</head>
+<body>
+<main class="emergency">
+<h1>Emergency page of this node</h1>
+<p>This node is a secondary. Admin lives on its primary. While the primary cannot be reached, this page at the node itself can restart this node's model server or make this node the primary.</p>
+<section aria-labelledby="emergency-status-title">
+<h2 id="emergency-status-title">Status</h2>
+<dl>
+<dt>This node</dt><dd id="emergency-node">…</dd>
+<dt>Its primary</dt><dd id="emergency-primary">…</dd>
+<dt>The primary answers</dt><dd id="emergency-reach">…</dd>
+<dt>Model server</dt><dd id="emergency-server">…</dd>
+</dl>
+<button type="button" id="emergency-refresh" data-admin-control="emergency.refresh">Check again</button>
+</section>
+<p>Restart and promote need an emergency code. Make one at this node with <code>sudo ragon-admin node emergency-code</code>: it works once, for 10 minutes. Five wrong codes withdraw it.</p>
+<section aria-labelledby="emergency-restart-title">
+<h2 id="emergency-restart-title">Restart the model server</h2>
+<p>Restarts this node's model server with its configured options. Running sessions on this node end.</p>
+<p id="emergency-restart-greyed" hidden></p>
+<form id="emergency-restart" data-admin-control="emergency.restart">
+<label>Emergency code <input name="code" type="text" inputmode="numeric" autocomplete="off" required data-admin-control="emergency.restart.code"></label>
+<button type="submit" data-admin-control="emergency.restart.submit">Restart the model server</button>
+</form>
+</section>
+<section aria-labelledby="emergency-promote-title">
+<h2 id="emergency-promote-title">Make this node the primary</h2>
+<p>Restores accounts and settings from the newest backup onto this node and makes it the primary. When the old primary comes back, it joins as a secondary. Until it does, the other nodes' root steps answer "ticket key unknown"; run <code>sudo ragon-admin host root-helper install</code> on each of them to trust this node.</p>
+<p id="emergency-promote-greyed" hidden></p>
+<form id="emergency-promote" data-admin-control="emergency.promote">
+<label>Emergency code <input name="code" type="text" inputmode="numeric" autocomplete="off" required data-admin-control="emergency.promote.code"></label>
+<label>Backup passphrase <input name="passphrase" type="password" autocomplete="off" required data-admin-control="emergency.promote.passphrase"></label>
+<label><input name="understood" type="checkbox" required data-admin-control="emergency.promote.understood"> The primary is down and this node takes its place.</label>
+<button type="submit" class="danger" data-admin-control="emergency.promote.submit">Make this node the primary</button>
+</form>
+</section>
+<p id="emergency-result" role="status"></p>
+<section aria-labelledby="emergency-reconnect-title">
+<h2 id="emergency-reconnect-title">Reconnect</h2>
+<p>When the primary answers again, use Admin on the primary as before: nothing on this page needs undoing. If the primary does not come back, make this node the primary above.</p>
+</section>
+</main>
+<script src="/emergency.js"></script>
+</body>
+</html>
