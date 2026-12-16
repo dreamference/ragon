@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../../../clipboard";
 import { Confirmation, submit } from "../../ActionForm";
+import { askAnchor } from "../../ask/anchors";
 import { en, type Area } from "../../english";
 import {
   inputRisk,
@@ -93,11 +94,11 @@ export function HostView({
       <section className="admin-host-checks" aria-label={text.checksHeading}>
         <h2>{text.checksHeading} · {node.name}</h2>
         <div className="admin-host-toolbar">
-          <button type="button" disabled={busy || Boolean(greyedReason)} onClick={onCheck}>
+          <button {...askAnchor("host", "host.check")} type="button" disabled={busy || Boolean(greyedReason)} onClick={onCheck}>
             {text.checkNode}
           </button>
           {hasAutomatedFix && (
-            <button type="button" disabled={busy || Boolean(greyedReason)} onClick={onFixAll}>
+            <button {...askAnchor("host", "host.setup")} type="button" disabled={busy || Boolean(greyedReason)} onClick={onFixAll}>
               {text.fixAll}
             </button>
           )}
@@ -199,6 +200,7 @@ export function HostView({
         <div className="admin-host-helper-actions">
           {canHelperInstall && (
             <button
+              {...askAnchor("host", "host.root-helper.install")}
               type="button"
               disabled={busy || Boolean(greyedReason)}
               onClick={() => onShowManual("host.root-helper.install")}
@@ -208,6 +210,7 @@ export function HostView({
           )}
           {canHelperRemove && (
             <button
+              {...askAnchor("host", "host.root-helper.remove")}
               type="button"
               disabled={busy || Boolean(greyedReason)}
               onClick={() => onShowManual("host.root-helper.remove")}
@@ -224,6 +227,7 @@ export function HostView({
           <p>{text.bundleHint}</p>
           <div className="admin-host-bundle-actions">
             <button
+              {...askAnchor("host", "diag.bundle")}
               type="button"
               disabled={busy || bundleJob?.state === "queued" || bundleJob?.state === "running"}
               onClick={onMakeBundle}

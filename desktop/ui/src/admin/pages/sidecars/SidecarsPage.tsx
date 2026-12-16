@@ -318,7 +318,7 @@ function renderSidecarCard({
         const netBlocked = airgapped;
         return <>
           {start && <>
-            <button type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
+            <button {...askAnchor("sidecars", "searxng.start")} type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
               {c.startLabel}
             </button>
             <button
@@ -340,12 +340,12 @@ function renderSidecarCard({
         const netBlocked = airgapped;
         return <>
           {start && (
-            <button type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
+            <button {...askAnchor("sidecars", "google.start")} type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
               {c.startLabel}
             </button>
           )}
           {stop && (
-            <button type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
+            <button {...askAnchor("sidecars", "google.stop")} type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
               {c.stopLabel}
             </button>
           )}
@@ -389,6 +389,7 @@ function renderSidecarCard({
           )}
           {start && (
             <button
+              {...askAnchor("sidecars", "images.start")}
               type="button"
               disabled={isDisabled(start.id)}
               onClick={() => triggerAction(start, startInputs)}
@@ -397,7 +398,7 @@ function renderSidecarCard({
             </button>
           )}
           {stop && (
-            <button type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
+            <button {...askAnchor("sidecars", "images.stop")} type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
               {c.stopLabel}
             </button>
           )}
@@ -426,12 +427,12 @@ function renderSidecarCard({
         const c = text.cards.voice;
         return <>
           {start && (
-            <button type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
+            <button {...askAnchor("sidecars", "voice.start")} type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
               {c.startLabel}
             </button>
           )}
           {stop && (
-            <button type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
+            <button {...askAnchor("sidecars", "voice.stop")} type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
               {c.stopLabel}
             </button>
           )}
@@ -461,12 +462,12 @@ function renderSidecarCard({
         const c = text.cards.codex;
         return <>
           {start && (
-            <button type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
+            <button {...askAnchor("sidecars", "codex.start")} type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
               {c.startLabel}
             </button>
           )}
           {stop && (
-            <button type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
+            <button {...askAnchor("sidecars", "codex.stop")} type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
               {c.stopLabel}
             </button>
           )}
@@ -495,7 +496,7 @@ function renderSidecarCard({
         const c = text.cards.code;
         return <>
           {setup && <>
-            <button type="button" disabled={isDisabled(setup.id)} onClick={() => triggerAction(setup)}>
+            <button {...askAnchor("sidecars", "code.setup")} type="button" disabled={isDisabled(setup.id)} onClick={() => triggerAction(setup)}>
               {c.setupLabel}
             </button>
             <button
@@ -515,7 +516,7 @@ function renderSidecarCard({
         const c = text.cards.docs;
         return <>
           {setup && <>
-            <button type="button" disabled={isDisabled(setup.id)} onClick={() => triggerAction(setup)}>
+            <button {...askAnchor("sidecars", "docs.setup")} type="button" disabled={isDisabled(setup.id)} onClick={() => triggerAction(setup)}>
               {c.setupLabel}
             </button>
             <button
@@ -535,7 +536,7 @@ function renderSidecarCard({
         const c = text.cards.desktop;
         return <>
           {install && <>
-            <button type="button" disabled={isDisabled(install.id)} onClick={() => triggerAction(install)}>
+            <button {...askAnchor("sidecars", "desktop.install")} type="button" disabled={isDisabled(install.id)} onClick={() => triggerAction(install)}>
               {c.installLabel}
             </button>
             <button

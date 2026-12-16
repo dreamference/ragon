@@ -96,7 +96,7 @@ export function ServerPage({ node, session, transport, openJob }: {
     {start ? <>
       <ActionForm key={`start-${port}`} action={start} {...{ node, session, openJob }} transport={lifecycle} />
       <ActionForm key={`restart-${port}`} action={{ ...start, label: en.restartServer, effect: en.restartEffect }}
-        {...{ node, session, openJob }} transport={lifecycle} />
+        {...{ node, session, openJob }} transport={lifecycle} unanchored />
     </> : <>
       <button disabled>{en.startServer}</button>
       <button disabled>{en.restartServer}</button>

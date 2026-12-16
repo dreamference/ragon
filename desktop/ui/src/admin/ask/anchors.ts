@@ -15,8 +15,17 @@ export interface AskAnchor { "data-ask-id": string; "data-ask-page": Area; "data
 export const askAnchor = (page: Area, id: string, node?: string): AskAnchor =>
   node === undefined ? { "data-ask-id": id, "data-ask-page": page } : { "data-ask-id": id, "data-ask-page": page, "data-ask-node": node };
 
-/** Where "take me there" goes: a node, a page and one registered control (none: the page itself). */
-export interface AskDestination { node: string; page: Area; control?: string }
+/**
+ * Registers one row's control of a list (Purge on each removed account, Revoke on each key): the action's anchor
+ * plus `data-ask-row`, the object the row stands for. A destination that names the row reaches that row's control;
+ * one that does not reaches the list that holds the rows.
+ */
+export const askRow = (page: Area, id: string, row: string, node?: string): AskAnchor & { "data-ask-row": string } =>
+  ({ ...askAnchor(page, id, node), "data-ask-row": row });
+
+/** Where "take me there" goes: a node, a page and one registered control (none: the page itself), and for a
+ * row's control the row's object. */
+export interface AskDestination { node: string; page: Area; control?: string; row?: string }
 
 /** How long the highlight stays on the reached control, in milliseconds. */
 export const HIGHLIGHT_MS = 4000;
@@ -39,8 +48,18 @@ export function anchorSelector({ page, control }: { page: Area; control: string 
 export function findAnchor(root: ParentNode, destination: AskDestination & { control: string }): HTMLElement | null {
   const named = { page: destination.page, control: destination.control };
   const perNode = Array.from(root.querySelectorAll<HTMLElement>(anchorSelector(named, destination.node)));
-  const candidates = perNode.length ? perNode : Array.from(root.querySelectorAll<HTMLElement>(anchorSelector(named)))
+  let candidates = perNode.length ? perNode : Array.from(root.querySelectorAll<HTMLElement>(anchorSelector(named)))
     .filter(element => !element.hasAttribute("data-ask-node"));
+  const rows = candidates.filter(element => element.hasAttribute("data-ask-row"));
+  if (rows.length && rows.length === candidates.length) {
+    if (destination.row !== undefined) {
+      candidates = rows.filter(element => element.getAttribute("data-ask-row") === destination.row);
+    } else {
+      // No row named: the list that holds every row's control, when there is exactly one.
+      const list = rows[0].closest<HTMLElement>("ul,ol,table");
+      candidates = list && rows.every(element => list.contains(element)) ? [list] : [];
+    }
+  }
   if (candidates.length !== 1) return null;
   const [element] = candidates;
   return element.closest("[hidden],[aria-hidden='true'],[inert]") ? null : element;
