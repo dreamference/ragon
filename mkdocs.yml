@@ -138,6 +138,7 @@ nav:
   - Reference:
       - Overview: reference/overview.md
       - Admin REST API: reference/admin-rest.md
+      - Calling the Admin API as a signed-in person: reference/admin-rest-browser.md
       - Architecture:
           - Architecture: reference/architecture.md
           - Privacy & security: reference/privacy.md
