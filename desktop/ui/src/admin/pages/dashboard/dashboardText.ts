@@ -1,11 +1,19 @@
+import { adminLocale, formatDateTime, localized, msg } from "../../../i18n";
 import type { Area } from "../../english";
 
-export const dashboardText = {
+/** A backup time as the node reports it (ISO, UTC) in English; in the reader's date format elsewhere. */
+function backupTime(when: string): string {
+  const epoch = Date.parse(when);
+  if (adminLocale() === "en" || Number.isNaN(epoch)) return when;
+  return msg("{when} UTC", { when: formatDateTime(epoch) });
+}
+
+export const dashboardText = localized({
   problemsTitle: "Problems",
-  noProblems: (count: number) => `No active problems across ${count} ${count === 1 ? "node" : "nodes"}.`,
+  noProblems: (count: number) => msg("No active problems across {count, plural, one {# node} other {# nodes}}.", { count }),
   slowNode: "No answer yet",
   unpairedNotice: "Pair this node from the primary first",
-  unpairedCommand: (name: string) => `ragon-admin node add ${name}`,
+  unpairedCommand: (name: string) => `ragon-admin node add ${name}`, // i18n: keep (a command)
   up: "Up",
   down: "Down",
   primaryRole: "Primary",
@@ -14,22 +22,26 @@ export const dashboardText = {
   noModel: "None",
   sessionsInUse: "Sessions in use",
   memory: "Memory",
-  memoryValue: (used: number, total: number) => `${used} / ${total} GB`,
+  memoryValue: (used: number, total: number) => msg("{used} / {total} GB", { used, total }),
   gpu: "GPU",
-  gpuValue: (name: string | null, inUse: boolean) => name ? `${name} · ${inUse ? "in use" : "free"}` : "None",
+  gpuValue: (name: string | null, inUse: boolean) => name
+    ? inUse ? msg("{name} · in use", { name }) : msg("{name} · free", { name })
+    : msg("None"),
   temperature: "Temperature",
-  temperatureValue: (temp: number | null) => temp === null ? "—" : `${temp} °C`,
+  temperatureValue: (temp: number | null) => temp === null ? "—" : msg("{temp} °C", { temp }),
   version: "Version",
   lastBackup: "Last backup",
   backupValue: (state: "ok" | "failed" | "none", when: string | null) =>
-    state === "none" ? "None" : `${state}${when ? ` (${when})` : ""}`,
+    state === "none" ? msg("None")
+      : state === "ok" ? when ? msg("ok ({when})", { when: backupTime(when) }) : msg("ok")
+        : when ? msg("failed ({when})", { when: backupTime(when) }) : msg("failed"),
   bridges: "Bridges",
   bridgesOff: "Off",
   tags: "Tags",
   noTags: "No tags",
   newTag: "New tag",
   addTag: "Add tag",
-  removeTag: (tag: string) => `Remove tag ${tag}`,
+  removeTag: (tag: string) => msg("Remove tag {tag}", { tag }),
   cardsView: "Cards",
   tableView: "Table",
   fleetToolbar: "Fleet controls",
@@ -42,7 +54,7 @@ export const dashboardText = {
   offlineOnly: "Offline",
   withProblems: "With problems",
   allTags: "All tags",
-  showingNodes: (shown: number, total: number) => `Showing ${shown} of ${total} nodes`,
+  showingNodes: (shown: number, total: number) => msg("Showing {shown} of {total, plural, one {# node} other {# nodes}}", { shown, total }),
   showingNodesPaged: (start: number, end: number, matching: number, total: number) =>
     matching === 0
       ? `Showing 0 of ${total} nodes`
@@ -57,7 +69,7 @@ export const dashboardText = {
   fleetCardsLabel: "Fleet cards",
   nodeColumn: "Node",
   stateColumn: "State",
-  selectNode: (name: string) => `Select ${name}`,
+  selectNode: (name: string) => msg("Select {name}", { name }),
   selectVisibleNodes: (count: number) => `Select ${count} visible ${count === 1 ? "node" : "nodes"}`,
   selectedScoped: (visibleSelected: number, matching: number, isFiltered: boolean, excluded: number) => {
     if (visibleSelected === 0 && excluded === 0) return "";
@@ -69,8 +81,8 @@ export const dashboardText = {
     return `${visibleSelected} of ${matching} matching ${noun} selected`;
   },
   fleetAction: "Fleet action",
-  runOnTag: (tag: string) => `Run on tag ${tag}`,
-  runOnSelected: (count: number) => `Run on ${count} selected`,
+  runOnTag: (tag: string) => msg("Run on tag {tag}", { tag }),
+  runOnSelected: (count: number) => msg("Run on {count} selected", { count }),
   runOnSelectedScoped: (count: number, isFiltered: boolean) =>
     isFiltered
       ? `Run on ${count} selected matching ${count === 1 ? "node" : "nodes"}`
@@ -83,11 +95,25 @@ export const dashboardText = {
   metricLabel: "Metric",
   periodLabel: "Period",
   noSamples: "No samples yet",
-  fleetChartLabel: (metric: string, period: string) => `Fleet ${metric} over ${period}`,
-  nodeChartLabel: (node: string, metric: string) => `${node} ${metric} chart`,
+  fleetChartLabel: (metric: string, period: string) => msg("Fleet {metric} over {period}", { metric, period }),
+  nodeChartLabel: (node: string, metric: string) => msg("{node} {metric} chart", { node, metric }),
   more: "More",
   tilesTitle: "Fleet metrics",
-  openArea: (label: string) => `Open ${label}`,
+  layoutGroup: "Layout",
+  fleetCards: "Fleet cards",
+  selectColumn: "Select",
+  nodeColumn: "Node",
+  stateColumn: "State",
+  tileOnline: (online: number, total: number) => msg("{online} of {total} online", { online, total }),
+  tileServing: (serving: number, sessions: number) =>
+    msg("{serving} serving · {sessions, plural, one {# session} other {# sessions}}", { serving, sessions }),
+  tileJobs: (count: number) => msg("{count, plural, one {# job} other {# jobs}}", { count }),
+  tileSignedIn: (user: string) => msg("Signed in: {user}", { user }),
+  tileLocalAdmin: "Local admin",
+  tileEndpoints: (count: number) => msg("{count, plural, one {# fleet endpoint} other {# fleet endpoints}}", { count }),
+  tileWarnings: (count: number) => msg("{count, plural, one {# active warning} other {# active warnings}}", { count }),
+  tileAudit: "Admin action log",
+  openArea: (label: string) => msg("Open {label}", { label }),
   metrics: {
     sessions: "Sessions",
     speed: "Tokens/s",
@@ -102,18 +128,20 @@ export const dashboardText = {
     "30d": "30 days",
   },
   problemText: {
-    "node-down": (node: string) => `${node} is down.`,
+    "node-down": (node: string) => msg("{node} is down.", { node }),
     "disk-full": (node: string, freeGb?: number) =>
-      freeGb !== undefined ? `The disk on ${node} is nearly full (${freeGb} GB free).` : `The disk on ${node} is nearly full.`,
-    "memory-pressure": (node: string) => `${node} is short of memory.`,
-    "backup-failed": (node: string) => `The last backup on ${node} failed.`,
-    "update-failed": (node: string) => `The last update on ${node} failed.`,
+      freeGb !== undefined ? msg("The disk on {node} is nearly full ({freeGb} GB free).", { node, freeGb })
+        : msg("The disk on {node} is nearly full.", { node }),
+    "memory-pressure": (node: string) => msg("{node} is short of memory.", { node }),
+    "backup-failed": (node: string) => msg("The last backup on {node} failed.", { node }),
+    "update-failed": (node: string) => msg("The last update on {node} failed.", { node }),
     "older-version": (node: string, version: string, newest: string) =>
-      `${node} runs ${version}; newest in the fleet is ${newest}.`,
-    "cert-expiring": (node: string, days: number) => `The certificate on ${node} expires in ${days} day(s).`,
+      msg("{node} runs {version}; newest in the fleet is {newest}.", { node, version, newest }),
+    "cert-expiring": (node: string, days: number) =>
+      msg("The certificate on {node} expires in {days, plural, one {# day} other {# days}}.", { node, days }),
     "small-memory": (node: string, gb: number) =>
-      `${node} has ${gb} GB of memory, below the 36 GB the model is sized for. It starts, but expect one short conversation at a time and refused requests when other apps use memory.`,
-    "unpaired": (node: string) => `Pair ${node} from the primary first.`,
+      msg("{node} has {gb} GB of memory, below the 36 GB the model is sized for. It starts, but expect one short conversation at a time and refused requests when other apps use memory.", { node, gb }),
+    "unpaired": (node: string) => msg("Pair {node} from the primary first.", { node }),
   },
   fixLabels: {
     "disk-full": "Clean caches",
@@ -133,4 +161,4 @@ export const dashboardText = {
     host: "Warnings",
     audit: "Audit",
   } satisfies Partial<Record<Area, string>>,
-};
+});

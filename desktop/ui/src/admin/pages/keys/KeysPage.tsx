@@ -524,12 +524,12 @@ export function KeysPage({
                             </span>
                           </>
                         )}
-                        {evidenceTitle ? ` · ${text.evidenceLabel}: ${evidenceTitle}` : ""}
+                        {evidenceTitle ? ` · ${text.labelColon(text.evidenceLabel, evidenceTitle)}` : ""}
                         {cert.servesWebListener ? ` · ${text.webListenerActive}` : ""}
                       </p>
                       {cert.state === "available" ? (
                         <>
-                          <p>{`${text.expiresLabel}: ${formattedExpiry}`}</p>
+                          <p>{text.labelColon(text.expiresLabel, formattedExpiry)}</p>
                           {expiryState === "expired" && (
                             <p role="alert">{text.expiredAlert(formattedExpiry)}</p>
                           )}
@@ -551,7 +551,7 @@ export function KeysPage({
                           type="button"
                           disabled
                           aria-disabled="true"
-                          aria-label={`${text.renewButton} (${serviceTitle})`}
+                          aria-label={text.labelParen(text.renewButton, serviceTitle)}
                         >
                           {text.renewButton}
                         </button>
@@ -559,7 +559,7 @@ export function KeysPage({
                           type="button"
                           disabled
                           aria-disabled="true"
-                          aria-label={`${text.revokeCertButton} (${serviceTitle})`}
+                          aria-label={text.labelParen(text.revokeCertButton, serviceTitle)}
                         >
                           {text.revokeCertButton}
                         </button>

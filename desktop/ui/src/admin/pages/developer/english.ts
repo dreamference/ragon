@@ -1,5 +1,7 @@
 // English strings and help entries for the Developer area and Settings switch (row A55, RQ-26.1-2).
-export const developerText = {
+import { localized, msg } from "../../../i18n";
+
+export const developerText = localized({
   title: "Developer",
   settingsHeading: "Developer",
   switchLabel: "Enable Developer area",
@@ -24,7 +26,7 @@ export const developerText = {
   smoke: "Smoke check",
   smokePassed: "Passed",
   smokePending: "Not passed",
-  validated: (valid: number, rejected: number) => `${valid} validated · ${rejected} rejected`,
+  validated: (valid: number, rejected: number) => msg("{valid} validated · {rejected} rejected", { valid, rejected }),
   recordedRuns: "Recorded runs",
   noRuns: "None",
   statusUnavailable: "SWE-bench status unavailable.",
@@ -112,31 +114,33 @@ export const developerText = {
 
   // Action effects
   auditEgressEffect: (surface: string, node: string) =>
-    `Trace one ${surface || "selected"} session under strace on ${node} and record every connection.`,
-  codexBuildEffect: (node: string) => `Compile and install Ragon from the local checkout on ${node}.`,
-  desktopBuildEffect: (node: string) => `Build a distributable desktop bundle from desktop/ on ${node}.`,
-  codexTestEffect: (node: string) => `Run Codex's test suite against the patched tree on ${node}.`,
-  sweStatusEffect: (node: string) => `Read SWE-bench harness readiness, runs, and disk use on ${node}.`,
+    surface
+      ? msg("Trace one {surface} session under strace on {node} and record every connection.", { surface, node })
+      : msg("Trace one selected session under strace on {node} and record every connection.", { node }),
+  codexBuildEffect: (node: string) => msg("Compile and install Ragon from the local checkout on {node}.", { node }),
+  desktopBuildEffect: (node: string) => msg("Build a distributable desktop bundle from desktop/ on {node}.", { node }),
+  codexTestEffect: (node: string) => msg("Run Codex's test suite against the patched tree on {node}.", { node }),
+  sweStatusEffect: (node: string) => msg("Read SWE-bench harness readiness, runs, and disk use on {node}.", { node }),
   sweSmokeEffect: (node: string) =>
-    `Run one end-to-end SWE-bench smoke instance on ${node}. Uses the model server and GPU.`,
-  sweSetupEffect: (node: string) => `Download and prepare the SWE-bench dataset and harness on ${node}.`,
-  sweBuildImagesEffect: (node: string) => `Build local SWE-bench instance containers on ${node}.`,
+    msg("Run one end-to-end SWE-bench smoke instance on {node}. Uses the model server and GPU.", { node }),
+  sweSetupEffect: (node: string) => msg("Download and prepare the SWE-bench dataset and harness on {node}.", { node }),
+  sweBuildImagesEffect: (node: string) => msg("Build local SWE-bench instance containers on {node}.", { node }),
   sweRunEffect: (node: string) =>
-    `Start a SWE-bench benchmark run on ${node}. Holds the benchmark gate and GPU while running.`,
-  sweEvalEffect: (run: string, node: string) => `Grade predictions for run ${run || "<run>"} on ${node}.`,
-  sweReportEffect: (run: string, node: string) => `Read the score report for run ${run || "<run>"} on ${node}.`,
+    msg("Start a SWE-bench benchmark run on {node}. Holds the benchmark gate and GPU while running.", { node }),
+  sweEvalEffect: (run: string, node: string) => msg("Grade predictions for run {run} on {node}.", { run: run || "<run>", node }),
+  sweReportEffect: (run: string, node: string) => msg("Read the score report for run {run} on {node}.", { run: run || "<run>", node }),
   sweCleanEffect: (images: boolean, node: string) =>
     images
-      ? `Remove SWE-bench containers, scratch folders, and cached community instance images on ${node}.`
-      : `Remove SWE-bench containers and scratch folders on ${node}.`,
-  swePinImagesEffect: (node: string) => `Update pinned community image digests on ${node}.`,
+      ? msg("Remove SWE-bench containers, scratch folders, and cached community instance images on {node}.", { node })
+      : msg("Remove SWE-bench containers and scratch folders on {node}.", { node }),
+  swePinImagesEffect: (node: string) => msg("Update pinned community image digests on {node}.", { node }),
   sweShardEffect: (list: string, shards: number, node: string) =>
-    `Split ${list || "<list>"} into ${shards || 2} balanced shard files on ${node}.`,
+    msg("Split {list} into {shards} balanced shard files on {node}.", { list: list || "<list>", shards: shards || 2, node }),
   sweMergeEffect: (name: string, node: string) =>
-    `Merge selected shard runs into ${name || "<name>"} on ${node}.`,
-};
+    msg("Merge selected shard runs into {name} on {node}.", { name: name || "<name>", node }),
+});
 
-export const developerActionHelp: Record<string, string> = {
+export const developerActionHelp: Record<string, string> = localized({
   "audit.egress": "Traces a real session with strace and verifies every socket and DNS lookup against the allowlist.",
   "codex.build": "Builds Ragon, code-mode host, web tools, and indexes from the checkout on this node.",
   "codex.test": "Runs the patched Codex Rust test suite in an isolated export under bounded memory.",
@@ -152,9 +156,9 @@ export const developerActionHelp: Record<string, string> = {
   "swe-bench.pin-images": "Records local community image digests into the architecture's pinned digest table.",
   "swe-bench.shard": "Splits a benchmark task list into balanced shard files across repositories.",
   "swe-bench.merge": "Combines completed shard runs into one merged benchmark run directory.",
-};
+});
 
-export const developerFieldHelp: Record<string, string> = {
+export const developerFieldHelp: Record<string, string> = localized({
   "audit.egress.surface": "Which Ragon surface to trace (TUI, desktop app, web server, Claude compat, docs, or sync).",
   "audit.egress.prompt": "Optional prompt sent to the traced session (not used for the docs surface).",
   "codex.build.force": "Rebuild even when the installed binary stamp already matches the checkout.",
@@ -231,4 +235,4 @@ export const developerFieldHelp: Record<string, string> = {
   "swe-bench.shard.balanceBy": "Additional task lists balanced evenly across shards.",
   "swe-bench.merge.name": "Name of the new merged run folder.",
   "swe-bench.merge.runs": "Shard runs to combine.",
-};
+});

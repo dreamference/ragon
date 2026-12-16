@@ -239,15 +239,15 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
   const versions = Array.from(new Set(state.cards.map(card => card.version).filter(v => v !== "—")));
   const healthKnown = state.fleetCheck.phase === "complete";
   const tiles: { area: Area; title: string; detail: string }[] = [
-    { area: "nodes", title: t.tileNames.nodes, detail: healthKnown ? `${onlineCount} of ${state.cards.length} online` : "—" },
-    { area: "server", title: t.tileNames.server, detail: healthKnown ? `${serversUp} serving · ${totalSessions} sessions` : "—" },
-    { area: "jobs", title: t.tileNames.jobs, detail: `${jobsCount} job(s)` },
-    { area: "accounts", title: t.tileNames.accounts, detail: session.user ? `Signed in: ${session.user}` : "Local admin" },
-    { area: "remote", title: t.tileNames.remote, detail: `${state.cards.length} fleet endpoint(s)` },
+    { area: "nodes", title: t.tileNames.nodes, detail: healthKnown ? t.tileOnline(onlineCount, state.cards.length) : "—" },
+    { area: "server", title: t.tileNames.server, detail: healthKnown ? t.tileServing(serversUp, totalSessions) : "—" },
+    { area: "jobs", title: t.tileNames.jobs, detail: t.tileJobs(jobsCount) },
+    { area: "accounts", title: t.tileNames.accounts, detail: session.user ? t.tileSignedIn(session.user) : t.tileLocalAdmin },
+    { area: "remote", title: t.tileNames.remote, detail: t.tileEndpoints(state.cards.length) },
     { area: "messengers", title: t.tileNames.messengers, detail: activeBridges.length ? activeBridges.join(", ") : t.bridgesOff },
     { area: "updates", title: t.tileNames.updates, detail: versions.length ? versions.join(", ") : "—" },
-    { area: "host", title: t.tileNames.host, detail: healthKnown ? `${state.problems.length} active warning(s)` : "—" },
-    { area: "audit", title: t.tileNames.audit, detail: "Admin action log" },
+    { area: "host", title: t.tileNames.host, detail: healthKnown ? t.tileWarnings(state.problems.length) : "—" },
+    { area: "audit", title: t.tileNames.audit, detail: t.tileAudit },
   ];
   const statusMessage = state.status
     ? (state.status.viewNodeId === node.id ? state.status.text : "")

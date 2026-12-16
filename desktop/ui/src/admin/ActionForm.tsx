@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { copyText } from "../clipboard";
+import { translate } from "../i18n";
 import { en } from "./english";
 import { askAnchor, type AskAnchor } from "./ask/anchors";
 import { fieldKey } from "./help/helpText";
@@ -156,7 +157,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
     "data-step-needed": stepUp === true ? "yes" : "no",
     "data-ready": ready ? "yes" : "no",
   };
-  return <Dialog title={action.label} close={dismiss} describedBy={consequence}>
+  return <Dialog title={translate(action.label)} close={dismiss} describedBy={consequence}>
     <div id={consequence}>
       <p>{action.effect(node.name, inputs)}</p>
       {action.cuts && <p>{en.disconnect(node.name)}</p>}
@@ -185,7 +186,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
       <div className="dialog-buttons">
         <button type="button" onClick={dismiss} disabled={busy} data-testid={box ? "ask-confirm-cancel" : undefined}>{en.cancel}</button>
         <button className={danger ? "danger-button" : "primary"} disabled={!ready}
-          data-testid={box ? "ask-confirm" : undefined}>{verb ?? en.page(action.label, node.name)}</button>
+          data-testid={box ? "ask-confirm" : undefined}>{(verb ? translate(verb) : undefined) ?? en.page(translate(action.label), node.name)}</button>
       </div>
     </form>
   </Dialog>;
@@ -392,12 +393,13 @@ export function Field({ id: given, kind, label, value, picks, update, error, hel
   const hint = fieldHint(kind);
   const aria = { "aria-invalid": error ? true : undefined, "aria-describedby": describedBy(id, hint, error), "aria-required": required || undefined };
   const options = fixedChoices(kind) ?? (type.startsWith("pick:") ? picks(type.slice(5)) : null);
+  label = translate(label);
   if (type === "bool") return <div className="admin-field" data-field={id}><label><input {...anchor} type="checkbox" checked={value === true}
     onChange={event => update(event.target.checked)} />{label}</label>{help}</div>;
   const frame = (control: ReactNode) => <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>{control}</FieldFrame>;
   if (options) return frame(<select {...anchor} aria-label={label} required={required} value={String(value ?? "")} {...aria}
     onChange={event => update(event.target.value || undefined)}>
-    <option value="">{en.choose}</option>{options.map(item => <option key={item}>{item}</option>)}</select>);
+    <option value="">{en.choose}</option>{options.map(item => <option key={item} value={item}>{Object.hasOwn(en.options, item) ? en.options[item] : item}</option>)}</select>);
   if (rules.upload !== undefined) return frame(<input {...anchor} type="file" required={required} {...aria}
     accept={type.startsWith("upload:json") ? ".json" : undefined} onChange={event => {
       const file = event.target.files?.[0];
@@ -524,7 +526,7 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
             return next;
           });
         }} />)}
-      <button {...anchorOf(action.id)} className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{action.label}</button>
+      <button {...anchorOf(action.id)} className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{translate(action.label)}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])

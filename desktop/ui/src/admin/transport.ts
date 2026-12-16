@@ -879,7 +879,7 @@ export function mockPrimary(options: {
         state.quietHours = from === to ? null : { from, to };
         let summary = from === to ? en.quietOff : en.quietSaved(from, to);
         if (previous) summary += en.quietUndoSet(previous.from, previous.to);
-        else if (from !== to) summary += en.quietUndoClear;
+        else if (from !== to) summary += en.quietUndoClear();
         return { ok: true, summary };
       }
       // A reset link goes only to the person's own chat (RQ-27.2): the answer holds none.
