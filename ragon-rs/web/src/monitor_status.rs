@@ -77,11 +77,51 @@ fn escape(text: &str) -> String {
 
 /// The page for a monitor document, or for the reason there is none.
 pub fn page(status: &Result<Value, String>) -> String {
+    page_for(None, status)
+}
+
+/// The page for a monitor document naming the node it describes, with read-only retry and way back.
+pub fn page_for(node_name: Option<&str>, status: &Result<Value, String>) -> String {
+    let named = status
+        .as_ref()
+        .ok()
+        .and_then(|value| value.pointer("/node/name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .or_else(|| node_name.filter(|name| !name.is_empty()));
+    let title = match named {
+        Some(name) => format!("Node status · {name}"),
+        None => "Node status".to_string(),
+    };
+    let heading = match named {
+        Some(name) => format!("Node status: {}", escape(name)),
+        None => "Node status".to_string(),
+    };
     let body = match status {
-        Err(reason) => format!("<h1>Status</h1>\n<p>The node monitor could not be read: {}.</p>", escape(reason)),
+        Err(reason) => match named {
+            Some(name) => format!(
+                "<h1>{heading}</h1>\n<p class=\"error\">The node monitor on <code>{}</code> could not be read: {}.</p>",
+                escape(name),
+                escape(reason)
+            ),
+            None => format!(
+                "<h1>{heading}</h1>\n<p class=\"error\">The node monitor could not be read: {}.</p>",
+                escape(reason)
+            ),
+        },
         Ok(value) => {
             let node = value.pointer("/node/state").and_then(Value::as_str).unwrap_or("unknown");
-            let mut out = format!("<h1>Status</h1>\n<p>Node: <strong class=\"state {0}\">{0}</strong></p>\n<ul>\n", class(node));
+            let state_class = class(node);
+            let scope = match named {
+                Some(name) => format!(
+                    "<p>Node <code>{}</code>: <strong class=\"state {state_class}\">{state_class}</strong></p>",
+                    escape(name)
+                ),
+                None => format!(
+                    "<p>Node: <strong class=\"state {state_class}\">{state_class}</strong></p>"
+                ),
+            };
+            let mut out = format!("<h1>{heading}</h1>\n{scope}\n<ul>\n");
             for item in value.get("items").and_then(Value::as_array).into_iter().flatten() {
                 let text = |key| item.get(key).and_then(Value::as_str).unwrap_or("");
                 let state = text("state");
@@ -99,8 +139,8 @@ pub fn page(status: &Result<Value, String>) -> String {
         }
     };
     crate::devices::page(
-        "Status",
-        &format!("{body}\n<p><a href=\"/\">Back to Ragon</a></p>"),
+        &title,
+        &format!("{body}\n<p><a href=\"/status\">Retry</a> · <a href=\"/\">Back to Ragon</a></p>"),
     )
 }
 

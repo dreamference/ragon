@@ -225,8 +225,9 @@ paired devices only; then come back here.</p></section>\n",
 pub fn device_page() -> String {
     page(
         "Devices",
-        "<h1>Devices</h1>\n<p>Pair another device, or revoke one, on the Ragon machine itself: open this page there \
-(<code>ragon web open</code>), or run <code>ragon web pair</code>.</p>\n<p><a href=\"/\">Back to Ragon</a></p>",
+        "<h1>Devices</h1>\n<p class=\"error\">Only a session opened on the Ragon machine itself may pair or revoke devices.</p>\n\
+<p>Open this page on that machine (<code>ragon web open</code>), or run <code>ragon web pair</code> there.</p>\n\
+<p><a href=\"/\">Back to Ragon</a> · <a href=\"/pair\">Pair this device</a></p>",
     )
 }
 
