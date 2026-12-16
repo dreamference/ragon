@@ -145,9 +145,11 @@ export function translate(text: string, locale: AdminLocale = current): string {
  * Numbers follow the language's digits and grouping; text arguments are isolated in RTL languages.
  */
 export function msg(englishMessage: string, values: MessageValues = {}, locale: AdminLocale = current): string {
-  const message = translate(englishMessage, locale);
+  const translated = lookup(locale, keyFor(englishMessage));
+  const message = translated ?? englishMessage;
   const rtl = adminLocaleAttributes(locale).dir === "rtl";
-  const text = formatMessage(message, values, locale, rtl, englishMessage);
+  // Without a row the English source is shown, so English plural rules choose its form.
+  const text = formatMessage(message, values, locale, rtl, englishMessage, translated === undefined ? "en" : locale);
   // A message without right-to-left letters (a value and its unit, "{used} / {total} GB") reads left to right.
   return rtl && !RTL_LETTER.test(message) ? `\u2066${text}\u2069` : text;
 }
@@ -199,8 +201,8 @@ export function createAdminI18n(locale: AdminLocale = resolveAdminLocale()) {
     locale,
     attributes: adminLocaleAttributes(locale),
     t(key: AdminMessage, values: MessageValues = {}): string {
-      const message = lookup(locale, key) ?? english[key];
-      return formatMessage(message, values, locale, false, key);
+      const translated = lookup(locale, key);
+      return formatMessage(translated ?? english[key], values, locale, false, key, translated === undefined ? "en" : locale);
     },
   };
 }
