@@ -230,6 +230,8 @@
 /ragon-rs/search-service/tests/fixtures/arxiv/   @dreamference/web
 /ragon-rs/search-service/tests/fixtures/crossref/ @dreamference/web
 /ragon-rs/search-service/tests/fixtures/openalex/ @dreamference/web
+/ragon-rs/search-service/tests/fixtures/pubmed/  @dreamference/web
+/ragon-rs/search-service/tests/fixtures/semantic-scholar/ @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
