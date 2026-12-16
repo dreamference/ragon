@@ -1841,6 +1841,34 @@
     "perNode": false
   },
   {
+    "page": "night",
+    "id": "night.enable",
+    "kind": "action",
+    "action": "night.enable",
+    "perNode": false
+  },
+  {
+    "page": "night",
+    "id": "night.pause",
+    "kind": "action",
+    "action": "night.pause",
+    "perNode": false
+  },
+  {
+    "page": "night",
+    "id": "night.resume",
+    "kind": "action",
+    "action": "night.resume",
+    "perNode": false
+  },
+  {
+    "page": "night",
+    "id": "night.status",
+    "kind": "action",
+    "action": "night.status",
+    "perNode": false
+  },
+  {
     "page": "server",
     "id": "server.start",
     "kind": "action",
@@ -1860,6 +1888,41 @@
     "kind": "field",
     "action": "server.stop",
     "field": "port",
+    "perNode": false
+  },
+  {
+    "page": "services",
+    "id": "node.reboot",
+    "kind": "action",
+    "action": "node.reboot",
+    "perNode": false
+  },
+  {
+    "page": "services",
+    "id": "node.shutdown",
+    "kind": "action",
+    "action": "node.shutdown",
+    "perNode": false
+  },
+  {
+    "page": "services",
+    "id": "services.power-force",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "services",
+    "id": "services.restart",
+    "kind": "action",
+    "action": "services.restart",
+    "perNode": false
+  },
+  {
+    "page": "services",
+    "id": "services.restart.service",
+    "kind": "field",
+    "action": "services.restart",
+    "field": "service",
     "perNode": false
   },
   {
@@ -1977,6 +2040,20 @@
     "id": "voice.stop",
     "kind": "action",
     "action": "voice.stop",
+    "perNode": false
+  },
+  {
+    "page": "storage",
+    "id": "storage.clean",
+    "kind": "action",
+    "action": "storage.clean",
+    "perNode": false
+  },
+  {
+    "page": "storage",
+    "id": "storage.usage",
+    "kind": "action",
+    "action": "storage.usage",
     "perNode": false
   }
 ]
