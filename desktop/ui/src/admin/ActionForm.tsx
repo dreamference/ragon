@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useId, useRef, useState, type Rea
 import { copyText } from "../clipboard";
 import { en } from "./english";
 import { AdminAnswerError, inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
+import { askAnchor, type AskAnchor } from "./ask/anchors";
+import { fieldKey } from "./help/helpText";
 
 export function Dialog({ title, close, children, drawer, describedBy }: {
   drawer?: boolean; title: string; close(): void; children: ReactNode; describedBy?: string;
