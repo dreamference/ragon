@@ -11,6 +11,16 @@
     Object.keys(values || {}).forEach(function (name) { out = out.split("{" + name + "}").join(values[name]); });
     return out;
   };
+  // A refusal in the page's language. A code the page knows reads as that text alone; any other keeps the
+  // server's own code or words after it, so an unexpected failure can still be diagnosed.
+  function refusal(body, known, text) {
+    var error = body && body.error;
+    var object = !!error && typeof error === "object";
+    var code = typeof error === "string" ? error : object && typeof error.code === "string" ? error.code : "";
+    if (code && known.indexOf(code) >= 0) return text;
+    var detail = (body && typeof body.error_description === "string" && body.error_description) || (object && error.message) || code;
+    return detail ? text + " (" + detail + ")" : text;
+  }
   var KEY = "ragon.session";
   var BASE = "/api/admin/v1/access";
   var UI = {
@@ -176,7 +186,7 @@
         say("Choose a new password to sign in.", true);
         return;
       }
-      if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || UI.failed, true); return; }
+      if (!r.ok) { say(refusal(r.body, ["invalid_grant", "invalid_request"], t("access.js.signInFailed", "Sign in failed.")), true); return; }
       store(r.body).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } });
     });
   }
@@ -216,7 +226,7 @@
     }
     post(BASE + "/device-approvals", { user_code: code }, s.access_token).then(function (r) {
       if (r.ok) remember("");
-      say(r.ok ? UI.approved : (r.body.error_description || (r.body.error && r.body.error.message) || UI.codeRejected), !r.ok);
+      say(r.ok ? t("access.js.approved", "Approved. You can go back to the other device.") : refusal(r.body, ["invalid_request", "invalid_grant", "expired_token", "access_denied"], t("access.js.codeRejected", "That code was not accepted.")), !r.ok);
     });
   }
   if ($("device-form")) {
@@ -244,7 +254,7 @@
     post(BASE + "/authorizations", body, s.access_token).then(function (r) {
       var target = r.body && (r.body.redirect || r.body.redirect_to);
       if (r.ok && target) { location.href = target; return; }
-      say(r.body.error_description || (r.body.error && r.body.error.message) || UI.notAllowed, true);
+      say(refusal(r.body, ["access_denied", "invalid_request", "invalid_client", "invalid_grant"], t("access.js.notAllowed", "That was not allowed.")), true);
     });
   });
   // The company round trip leaves the page, so the code being approved waits in this tab only.
