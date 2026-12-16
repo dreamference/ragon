@@ -43,10 +43,11 @@ export function watchAdminRoute(update: () => void) {
   };
 }
 
-export function navigateAdmin(route: ReturnType<typeof readAdminRoute>) {
+export function navigateAdmin(route: ReturnType<typeof readAdminRoute>, mode: "push" | "replace" = "push") {
   const url = adminHref(new URL(window.location.href), route);
   if (window.location.href === url) return;
-  window.history.pushState(window.history.state, "", url);
+  if (mode === "replace") window.history.replaceState(window.history.state, "", url);
+  else window.history.pushState(window.history.state, "", url);
   window.dispatchEvent(new Event(routeEvent));
 }
 
