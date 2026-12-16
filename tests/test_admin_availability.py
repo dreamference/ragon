@@ -456,3 +456,15 @@ def test_adapters_reject_failed_refused_unwired_and_unavailable_envelopes(
     cat_actions = catalogue.load_catalogue()["actions"]
     for act in ("node.power-cycle", "swe-bench.clean", "fleet.export"):
         assert AdminAvailability.min_scope(cat_actions[act]) == "operate"
+
+    # 7. Installed ragon-admin runner covers Linux, macOS, and Windows; long jobs report PLATFORM on non-Linux.
+    for plat in ("linux", "darwin", "win32"):
+        assert AdminAvailability.has_python_runner(plat) is True
+    for non_linux in ("darwin", "win32"):
+        nl_inv = AdminAvailability.inventory(
+            NodeFacts(platform=non_linux, has_source=False, airgapped=False)
+        )
+        assert nl_inv["actions"]["labs.list"]["state"] == READY
+        assert nl_inv["actions"]["backup.status"]["state"] == READY
+        assert nl_inv["actions"]["model.download"]["state"] == PLATFORM
+        assert "jobs" in nl_inv["actions"]["model.download"]["reason"]

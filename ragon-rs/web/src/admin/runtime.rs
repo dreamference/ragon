@@ -1,5 +1,6 @@
 //! Production startup for local Admin actions, local/member jobs, and the signed member hop.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -52,16 +53,122 @@ fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
     sources.get(key).and_then(Value::as_bool) == Some(true)
 }
 
+fn process_home(is_windows: bool) -> Option<PathBuf> {
+    if is_windows {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    } else {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+pub(super) fn resolve_admin_executable_for(
+    home: &Path,
+    launcher: &Path,
+    env_override: Option<&OsStr>,
+    path_env: Option<&OsStr>,
+    is_windows: bool,
+) -> PathBuf {
+    if let Some(raw) = env_override.filter(|v| !v.is_empty()) {
+        let explicit = PathBuf::from(raw);
+        if explicit.is_file() {
+            return explicit;
+        }
+    }
+    let names: &[&str] = if is_windows {
+        &["ragon-admin.exe", "ragon-admin.cmd", "ragon-admin"]
+    } else {
+        &["ragon-admin"]
+    };
+    let mut dirs: Vec<PathBuf> = vec![home.join(".local/bin")];
+    if is_windows {
+        dirs.extend([
+            home.join(".local/share/dreamference/venv/Scripts"),
+            home.join("AppData/Local/dreamference/venv/Scripts"),
+            home.join("AppData/Local/Ragon/venv/Scripts"),
+            home.join("AppData/Local/Programs/dreamference/Scripts"),
+            home.join(".local/share/dreamference/venv/bin"),
+        ]);
+    } else {
+        dirs.extend([
+            home.join(".local/share/dreamference/venv/bin"),
+            home.join("Library/Application Support/dreamference/venv/bin"),
+            home.join("Library/Application Support/Ragon/venv/bin"),
+        ]);
+    }
+    if let Some(parent) = launcher.parent().filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(parent.to_path_buf());
+        if is_windows {
+            dirs.push(parent.join("Scripts"));
+        } else {
+            dirs.push(parent.join("bin"));
+        }
+    }
+    for dir in &dirs {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    if let Some(raw_path) = path_env.filter(|v| !v.is_empty()) {
+        let path_dirs: Vec<PathBuf> = if is_windows && !cfg!(windows) {
+            raw_path
+                .to_string_lossy()
+                .split(';')
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        } else {
+            std::env::split_paths(raw_path).collect()
+        };
+        for dir in path_dirs {
+            for name in names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    home.join(".local/bin").join(names[0])
+}
+
+pub(super) fn resolve_admin_executable(home: &Path, launcher: &Path) -> PathBuf {
+    let is_windows = cfg!(windows);
+    let use_ambient = process_home(is_windows).as_deref() == Some(home);
+    let env_override = use_ambient
+        .then(|| std::env::var_os("RAGON_ADMIN_BIN"))
+        .flatten();
+    let path_env = use_ambient.then(|| std::env::var_os("PATH")).flatten();
+    resolve_admin_executable_for(
+        home,
+        launcher,
+        env_override.as_deref(),
+        path_env.as_deref(),
+        is_windows,
+    )
+}
+
 pub fn install(server: &Server, home: &Path) {
-    let executable = home.join(".local/bin/ragon-admin");
-    let read_worker = Arc::new(super::warm_worker::WarmReadWorker::new(
-        home.to_path_buf(),
-        executable.clone(),
+    let home_buf = home.to_path_buf();
+    let launcher = server.config.launch.ragon.clone();
+    let resolver_home = home_buf.clone();
+    let resolver: super::warm_worker::ExecutableResolver =
+        Arc::new(move || resolve_admin_executable(&resolver_home, &launcher));
+    let read_worker = Arc::new(super::warm_worker::WarmReadWorker::with_resolver(
+        home_buf.clone(),
+        resolver.clone(),
         ACTION_TIMEOUT,
     ));
     let runtime = Arc::new(LocalRuntime {
-        home: home.to_path_buf(),
-        executable,
+        home: home_buf,
+        resolver,
         catalogue: server.policy.admin_actions.clone(),
         members: Arc::new(Semaphore::new(4)),
         locks: server.admin.shared_state(),
@@ -69,7 +176,10 @@ pub fn install(server: &Server, home: &Path) {
     });
     server.admin.jobs.set_board(runtime.clone());
     let reader = runtime.clone();
-    server.admin.jobs.set_backup_command(Arc::new(move || reader.command(&reader.executable)));
+    server
+        .admin
+        .jobs
+        .set_backup_command(Arc::new(move || reader.command(reader.executable())));
     server.admin.set_parts(move |parts| {
         parts.fleet = runtime.clone();
         parts.runner = runtime;
@@ -79,7 +189,7 @@ pub fn install(server: &Server, home: &Path) {
 #[derive(Clone)]
 struct LocalRuntime {
     home: PathBuf,
-    executable: PathBuf,
+    resolver: super::warm_worker::ExecutableResolver,
     catalogue: AdminCatalogue,
     members: Arc<Semaphore>,
     locks: Arc<Mutex<super::lock::State>>,
@@ -140,8 +250,17 @@ impl Runner for LocalRuntime {
     fn availability(&self, node: String) -> Boxed<Option<Value>> {
         let runtime = self.clone();
         Box::pin(async move {
-            if runtime.ready().ok()?.id != node { return None; }
-            let result = runtime.exec_json(json!({"op":"availability"}), RESPONSE_CAP).await.ok()?;
+            if runtime.ready().ok()?.id != node {
+                return None;
+            }
+            let payload = json!({"op": "availability"});
+            let result = match runtime.read_worker.query(&payload, RESPONSE_CAP).await {
+                Ok(answer) => answer,
+                Err(super::warm_worker::WarmError::LegacyOneshot) => {
+                    runtime.exec_json(payload, RESPONSE_CAP).await.ok()?
+                }
+                Err(_) => return None,
+            };
             (result["ok"] == true).then(|| result["fields"]["actions"].clone())
         })
     }
@@ -488,9 +607,13 @@ impl LocalRuntime {
         })
     }
 
+    fn executable(&self) -> PathBuf {
+        (self.resolver)()
+    }
+
     async fn control(&self, payload: Value) -> Result<Value, ()> {
         let mut child = self
-            .command(&self.executable)
+            .command(self.executable())
             .args(["node", "admin-hop"])
             .spawn()
             .map_err(|_| ())?;
@@ -504,6 +627,9 @@ impl LocalRuntime {
         command
             .current_dir(&self.home)
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -549,7 +675,7 @@ impl LocalRuntime {
             }
         }
         let payload = payload.to_string();
-        let Ok(mut child) = self.command(&self.executable).arg("admin-exec").spawn() else {
+        let Ok(mut child) = self.command(self.executable()).arg("admin-exec").spawn() else {
             return RunAnswer::Unavailable;
         };
         let collect = async {
@@ -616,7 +742,7 @@ impl LocalRuntime {
 
     async fn exec_json(&self, payload: Value, cap: u64) -> Result<Value, ()> {
         let mut child = self
-            .command(&self.executable)
+            .command(self.executable())
             .arg("admin-exec")
             .spawn()
             .map_err(|_| ())?;
@@ -631,7 +757,7 @@ impl LocalRuntime {
 
     fn ready(&self) -> Result<NodeInfo, JobError> {
         let local = self.local_node().ok_or(JobError::Unavailable)?;
-        if !self.owns_local() || !self.executable.is_file() {
+        if !self.owns_local() || !self.executable().is_file() {
             return Err(JobError::Unavailable);
         }
         Ok(local)
@@ -1813,6 +1939,268 @@ sys.exit(2)
             };
             assert_eq!(w3["fields"]["mode"], "fresh");
             assert_ne!(w3["fields"]["pid"], r1["fields"]["pid"]);
+
+            Ok::<_, std::io::Error>(())
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&home);
+        result.unwrap();
+    }
+
+    #[test]
+    fn resolve_admin_executable_covers_windows_and_macos_install_paths() {
+        let root = std::env::temp_dir().join(format!("ragon-admin-paths-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // 1. Windows: missing binary falls back to `.local/bin/ragon-admin.exe` (!is_file()).
+        let win_home = root.join("win-home");
+        let win_launcher = root.join("win-app/ragon.exe");
+        std::fs::create_dir_all(&win_home).unwrap();
+        let fallback_win =
+            resolve_admin_executable_for(&win_home, &win_launcher, None, None, true);
+        assert_eq!(fallback_win, win_home.join(".local/bin/ragon-admin.exe"));
+        assert!(!fallback_win.is_file());
+
+        // Windows PATH discovery (`;`-separated) with `.cmd` and `.exe` precedence.
+        let win_path_a = root.join("win-path-a");
+        let win_path_b = root.join("win-path-b");
+        std::fs::create_dir_all(&win_path_a).unwrap();
+        std::fs::create_dir_all(&win_path_b).unwrap();
+        let cmd_bin = win_path_a.join("ragon-admin.cmd");
+        std::fs::write(&cmd_bin, "@echo off\r\n").unwrap();
+        let joined_win_path = format!("{};{}", win_path_a.display(), win_path_b.display());
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            cmd_bin
+        );
+        let exe_on_path = win_path_b.join("ragon-admin.exe");
+        std::fs::write(&exe_on_path, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            cmd_bin
+        );
+        let exe_in_first = win_path_a.join("ragon-admin.exe");
+        std::fs::write(&exe_in_first, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            exe_in_first
+        );
+
+        // Windows sibling of `ragon.exe` beats PATH.
+        std::fs::create_dir_all(win_launcher.parent().unwrap()).unwrap();
+        let win_sibling = win_launcher.parent().unwrap().join("ragon-admin.exe");
+        std::fs::write(&win_sibling, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            win_sibling
+        );
+
+        // Windows AppData\Local venv\Scripts beats launcher sibling.
+        let win_appdata = win_home.join("AppData/Local/dreamference/venv/Scripts/ragon-admin.exe");
+        std::fs::create_dir_all(win_appdata.parent().unwrap()).unwrap();
+        std::fs::write(&win_appdata, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                None,
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            win_appdata
+        );
+
+        // Explicit RAGON_ADMIN_BIN override wins over all locations.
+        let win_override = root.join("override-ragon-admin.exe");
+        std::fs::write(&win_override, "mz").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &win_home,
+                &win_launcher,
+                Some(win_override.as_os_str()),
+                Some(OsStr::new(&joined_win_path)),
+                true
+            ),
+            win_override
+        );
+
+        // 2. macOS: venv without `.local/bin/ragon-admin` symlink, Application Support venv, and PATH.
+        let mac_home = root.join("mac-home");
+        let mac_launcher = root.join("Ragon.app/Contents/MacOS/ragon");
+        std::fs::create_dir_all(&mac_home).unwrap();
+        let mac_path_dir = root.join("opt-homebrew-bin");
+        std::fs::create_dir_all(&mac_path_dir).unwrap();
+        let mac_brew = mac_path_dir.join("ragon-admin");
+        std::fs::write(&mac_brew, "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &mac_home,
+                &mac_launcher,
+                None,
+                Some(mac_path_dir.as_os_str()),
+                false
+            ),
+            mac_brew
+        );
+
+        let mac_app_support =
+            mac_home.join("Library/Application Support/dreamference/venv/bin/ragon-admin");
+        std::fs::create_dir_all(mac_app_support.parent().unwrap()).unwrap();
+        std::fs::write(&mac_app_support, "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &mac_home,
+                &mac_launcher,
+                None,
+                Some(mac_path_dir.as_os_str()),
+                false
+            ),
+            mac_app_support
+        );
+
+        let mac_share_venv = mac_home.join(".local/share/dreamference/venv/bin/ragon-admin");
+        std::fs::create_dir_all(mac_share_venv.parent().unwrap()).unwrap();
+        std::fs::write(&mac_share_venv, "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_admin_executable_for(
+                &mac_home,
+                &mac_launcher,
+                None,
+                Some(mac_path_dir.as_os_str()),
+                false
+            ),
+            mac_share_venv
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn installed_venv_runner_without_local_bin_symlink_serves_warm_reads_availability_and_fresh_writes() {
+        let home =
+            std::env::temp_dir().join(format!("ragon-admin-mac-venv-{}", rand::random::<u64>()));
+        let config = home.join(".config/dreamference");
+        let venv_bin = home.join("Library/Application Support/dreamference/venv/bin");
+        let result = async {
+            std::fs::create_dir_all(&config)?;
+            let id = "11111111-1111-4111-8111-111111111111";
+            std::fs::write(config.join("node-id"), id)?;
+            let server = Server::new(Config::for_test(&home, home.join("ragon"), 3103))?;
+            install(&server, &home);
+            let runner = server.admin.parts().runner.clone();
+
+            // Before `ragon-admin` is installed anywhere under `home`, availability and reads fail closed.
+            assert!(runner.availability(id.into()).await.is_none());
+            let read_req = RunRequest {
+                node: id.into(),
+                action: "labs.list".into(),
+                inputs: json!({}),
+                risk: "read".into(),
+                job: false,
+                step_up: false,
+                request_key: String::new(),
+                admin_id: "sample".into(),
+                admin_name: "sample".into(),
+            };
+            assert!(matches!(runner.run(read_req.clone()).await, RunAnswer::Unavailable));
+
+            // Install `ragon-admin` in macOS Application Support venv (no `.local/bin` link) after startup.
+            std::fs::create_dir_all(&venv_bin)?;
+            let script = venv_bin.join("ragon-admin");
+            std::fs::write(
+                &script,
+                r#"#!/usr/bin/env python3
+import json, os, sys
+
+def answer(req, mode):
+    if req.get("op") == "availability":
+        return {
+            "ok": True,
+            "fields": {
+                "platform": "darwin",
+                "actions": {"labs.list": {"state": "ready", "pid": os.getpid(), "mode": mode}},
+            },
+        }
+    return {
+        "ok": True,
+        "fields": {
+            "pid": os.getpid(),
+            "mode": mode,
+            "userprofile_matches_home": os.environ.get("USERPROFILE") == os.environ.get("HOME"),
+            "utf8": os.environ.get("PYTHONUTF8"),
+        },
+    }
+
+if sys.argv[1:] == ["admin-exec", "--read-worker"]:
+    sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
+    sys.stdout.flush()
+    for raw in sys.stdin:
+        req = json.loads(raw)
+        rid = req.pop("_rid", None)
+        rep = answer(req, "warm")
+        if rid is not None:
+            rep["_rid"] = rid
+        sys.stdout.write(json.dumps(rep) + "\n")
+        sys.stdout.flush()
+    sys.exit(0)
+
+if sys.argv[1:] == ["admin-exec"]:
+    req = json.loads(sys.stdin.read())
+    sys.stdout.write(json.dumps(answer(req, "fresh")) + "\n")
+    sys.exit(0)
+
+sys.exit(2)
+"#,
+            )?;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+
+            let avail = runner.availability(id.into()).await.expect("availability resolved");
+            let warm_pid = avail["labs.list"]["pid"].as_i64().unwrap();
+            assert_eq!(avail["labs.list"]["mode"], "warm");
+
+            let RunAnswer::Done { result: r1 } = runner.run(read_req.clone()).await else {
+                panic!("expected warm read done");
+            };
+            assert_eq!(r1["fields"]["pid"].as_i64(), Some(warm_pid));
+            assert_eq!(r1["fields"]["userprofile_matches_home"], json!(true));
+            assert_eq!(r1["fields"]["utf8"], json!("1"));
+
+            let write_req = RunRequest {
+                action: "labs.set".into(),
+                inputs: json!({"switch": "sample", "on": true}),
+                risk: "change".into(),
+                ..read_req
+            };
+            let RunAnswer::Done { result: w1 } = runner.run(write_req).await else {
+                panic!("expected fresh write done");
+            };
+            assert_eq!(w1["fields"]["mode"], json!("fresh"));
+            assert_ne!(w1["fields"]["pid"].as_i64(), Some(warm_pid));
+            assert_eq!(w1["fields"]["userprofile_matches_home"], json!(true));
 
             Ok::<_, std::io::Error>(())
         }

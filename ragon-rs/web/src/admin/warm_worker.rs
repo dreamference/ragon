@@ -131,9 +131,11 @@ struct WorkerState {
     probe_timeouts: u8,
 }
 
+pub type ExecutableResolver = Arc<dyn Fn() -> PathBuf + Send + Sync>;
+
 pub struct WarmReadWorker {
     home: PathBuf,
-    executable: PathBuf,
+    resolver: ExecutableResolver,
     queue: Arc<Semaphore>,
     startup_timeout: Duration,
     read_timeout: Duration,
@@ -153,6 +155,20 @@ impl WarmReadWorker {
         )
     }
 
+    pub fn with_resolver(
+        home: PathBuf,
+        resolver: ExecutableResolver,
+        read_timeout: Duration,
+    ) -> Self {
+        Self::with_resolver_and_limits(
+            home,
+            resolver,
+            DEFAULT_QUEUE_LIMIT,
+            DEFAULT_STARTUP_TIMEOUT,
+            read_timeout,
+        )
+    }
+
     pub fn with_limits(
         home: PathBuf,
         executable: PathBuf,
@@ -160,9 +176,25 @@ impl WarmReadWorker {
         startup_timeout: Duration,
         read_timeout: Duration,
     ) -> Self {
+        Self::with_resolver_and_limits(
+            home,
+            Arc::new(move || executable.clone()),
+            queue_limit,
+            startup_timeout,
+            read_timeout,
+        )
+    }
+
+    pub fn with_resolver_and_limits(
+        home: PathBuf,
+        resolver: ExecutableResolver,
+        queue_limit: usize,
+        startup_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Self {
         Self {
             home,
-            executable,
+            resolver,
             queue: Arc::new(Semaphore::new(queue_limit.max(1))),
             startup_timeout,
             read_timeout,
@@ -263,6 +295,9 @@ impl WarmReadWorker {
             .args(["admin-exec", "--read-worker"])
             .current_dir(home)
             .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -271,7 +306,8 @@ impl WarmReadWorker {
     }
 
     async fn spawn_ready(&self, ever_ready: bool) -> Result<WorkerProc, SpawnFailure> {
-        let mut child = Self::build_command(&self.home, &self.executable)
+        let executable = (self.resolver)();
+        let mut child = Self::build_command(&self.home, &executable)
             .spawn()
             .map_err(|_| SpawnFailure::Unavailable)?;
         let Some(stdin) = child.stdin.take() else {

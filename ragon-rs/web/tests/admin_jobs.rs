@@ -2171,3 +2171,115 @@ if args == ["admin-exec"]:
     .await;
     assert_eq!(tampered_st, StatusCode::BAD_GATEWAY);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn installed_ragon_admin_in_venv_without_local_bin_serves_rest_reads_and_writes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = env("prod-venv-admin-runner", true, &[]).await;
+    let home = env._dir.0.join("venv-node-home");
+    let config = home.join(".config/dreamference");
+    let venv_bin = home.join(".local/share/dreamference/venv/bin");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&venv_bin).unwrap();
+    std::fs::write(config.join("node-id"), N1).unwrap();
+    std::fs::write(
+        config.join("node-advertise.json"),
+        r#"{"name":"MacNode","auth":"primary"}"#,
+    )
+    .unwrap();
+
+    let admin_bin = venv_bin.join("ragon-admin");
+    std::fs::write(
+        &admin_bin,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+def reply(req, mode):
+    op = req.get("op")
+    if op == "job.receipt":
+        return {"ok": True, "node": req["node"], "job": None}
+    if op == "availability":
+        return {
+            "ok": True,
+            "fields": {
+                "platform": "darwin",
+                "actions": {
+                    "labs.list": {"state": "ready", "risk": "read", "minScope": "read"},
+                    "labs.set": {"state": "ready", "risk": "change", "minScope": "operate"},
+                    "server.stop": {"state": "platform", "risk": "change", "reason": "Linux only"},
+                },
+            },
+        }
+    if req.get("action") == "labs.list":
+        return {
+            "ok": True,
+            "summary": f"{mode}:{os.getpid()}",
+            "fields": {
+                "switches": [
+                    {
+                        "name": "diffusion_sidecar",
+                        "on": os.environ.get("USERPROFILE") == os.environ.get("HOME"),
+                        "effect": f"pid={os.getpid()}",
+                        "rollback": mode,
+                    }
+                ]
+            },
+        }
+    return {"ok": True, "summary": f"{mode}:{os.getpid()}", "fields": {"changed": True}}
+
+if sys.argv[1:] == ["admin-exec", "--read-worker"]:
+    sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
+    sys.stdout.flush()
+    for line in sys.stdin:
+        req = json.loads(line)
+        rid = req.pop("_rid", None)
+        ans = reply(req, "warm")
+        if rid is not None:
+            ans["_rid"] = rid
+        sys.stdout.write(json.dumps(ans) + "\n")
+        sys.stdout.flush()
+    sys.exit(0)
+
+if sys.argv[1:] == ["admin-exec"]:
+    req = json.loads(sys.stdin.read())
+    sys.stdout.write(json.dumps(reply(req, "fresh")) + "\n")
+    sys.exit(0)
+
+sys.exit(2)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&admin_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+
+    let (st_r1, body_r1) = send(&env, &Spec::post("run", run_body(N1, "labs.list", json!({}), 1))).await;
+    assert_eq!(st_r1, StatusCode::OK, "{body_r1}");
+    let (st_r2, body_r2) = send(&env, &Spec::post("run", run_body(N1, "labs.list", json!({}), 2))).await;
+    assert_eq!(st_r2, StatusCode::OK, "{body_r2}");
+    let j1 = json_of(&body_r1);
+    let j2 = json_of(&body_r2);
+    assert_eq!(j1["result"]["fields"]["switches"][0]["on"], json!(true));
+    assert_eq!(j1["result"]["fields"]["switches"][0]["rollback"], json!("warm"));
+    assert_eq!(j1["result"]["summary"], j2["result"]["summary"]);
+
+    let (st_w, body_w) = send(
+        &env,
+        &Spec::post(
+            "run",
+            run_body(
+                N1,
+                "labs.set",
+                json!({ "switch": "diffusion_sidecar", "on": true }),
+                3,
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(st_w, StatusCode::OK, "{body_w}");
+    let jw = json_of(&body_w);
+    assert!(jw["result"]["summary"].as_str().unwrap().starts_with("fresh:"));
+    assert_ne!(jw["result"]["summary"], j1["result"]["summary"]);
+}

@@ -21,7 +21,6 @@ from dreamference.admin.runner import (
     AUDIT_SURFACE_FIELD,
     CERT_RENEW,
     CERT_REVOKE,
-    LINUX,
     NO_ROOT,
     PLANNED,
     READ_RISK,
@@ -75,8 +74,8 @@ NON_WARM_READ_ACTIONS: Final[frozenset[str]] = frozenset(
 )
 # Accounts live on the primary only (mod.rs `is_accounts_action`).
 PRIMARY_ONLY_PREFIXES: Final[tuple[str, ...]] = ("node.user.", "node.group.")
-# Platforms whose node half has no Python `ragon-admin` (WINDOWS_NODE WN1, MAC_NODE MN1).
-NO_PYTHON_RUNNER_PLATFORMS: Final[frozenset[str]] = frozenset({"win32", "darwin"})
+# Platforms where the installed `ragon-admin` Admin runner executes locally.
+SUPPORTED_RUNNER_PLATFORMS: Final[frozenset[str]] = frozenset({"linux", "darwin", "win32"})
 # Catalogue actions referenced by shipped Admin UI page models (desktop/ui/src/admin).
 PAGE_ACTIONS: Final[frozenset[str]] = frozenset(
     {
@@ -347,26 +346,52 @@ class AdminAvailability:
         if entry["root"] != NO_ROOT and action not in RUNTIME_ROOT_ACTIONS:
             kind = MANUAL if entry["root"] == ROOT_MANUAL else TICKET
             return kind, TEXT[kind]
+        from dreamference.node.node_serve import NodeServe
+
+        platform_reply = NodeServe.admin_platform_answer(
+            action,
+            job=bool(entry.get("long") or entry.get("cuts")),
+            platform=facts.platform,
+        )
+        platform_reason = (
+            str(platform_reply["reason"])
+            if platform_reply is not None
+            and isinstance(platform_reply.get("reason"), str)
+            and platform_reply["reason"]
+            else cls._reason("platform", entry, facts.platform)
+        )
         checks: tuple[tuple[bool, str, str], ...] = (
-            (PLANNED in entry, STATE_PLANNED, "planned"),
-            (action in (CERT_RENEW, CERT_REVOKE), LIFECYCLE, "cert_lifecycle_unavailable"),
+            (PLANNED in entry, STATE_PLANNED, cls._reason("planned", entry, facts.platform)),
+            (
+                action in (CERT_RENEW, CERT_REVOKE),
+                LIFECYCLE,
+                cls._reason("cert_lifecycle_unavailable", entry, facts.platform),
+            ),
             (
                 AdminRunner.is_developer_action(action) and not facts.has_source,
                 NO_SOURCE,
-                "no_source",
+                cls._reason("no_source", entry, facts.platform),
+            ),
+            (platform_reply is not None, PLATFORM, platform_reason),
+            (
+                action in SECRET_OUTPUT and not has_handler,
+                STATE_SECRET_OUTPUT,
+                cls._reason("secret_output", entry, facts.platform),
             ),
             (
-                AdminRunner.platform_answer(action, facts.platform) is not None,
-                PLATFORM,
-                "platform",
+                facts.airgapped and bool(entry.get("network")),
+                AIRGAPPED,
+                cls._reason("airgapped", entry, facts.platform),
             ),
-            (action in SECRET_OUTPUT and not has_handler, STATE_SECRET_OUTPUT, "secret_output"),
-            (facts.airgapped and bool(entry.get("network")), AIRGAPPED, "airgapped"),
-            (not has_handler and not AdminRunner.wired(action), NOT_WIRED, "not_wired"),
+            (
+                not has_handler and not AdminRunner.wired(action),
+                NOT_WIRED,
+                cls._reason("not_wired", entry, facts.platform),
+            ),
         )
-        for hit, state, key in checks:
+        for hit, state, reason_text in checks:
             if hit:
-                return state, cls._reason(key, entry, facts.platform)
+                return state, reason_text
         return READY, None
 
     @staticmethod
@@ -458,5 +483,5 @@ class AdminAvailability:
 
     @classmethod
     def has_python_runner(cls, platform: str) -> bool:
-        """Whether a shipped node of this platform carries the Python `ragon-admin` wheel."""
-        return platform == LINUX or platform not in NO_PYTHON_RUNNER_PLATFORMS
+        """Whether a shipped node of this platform runs the installed `ragon-admin` runner."""
+        return platform in SUPPORTED_RUNNER_PLATFORMS
