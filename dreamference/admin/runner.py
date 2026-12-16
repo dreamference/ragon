@@ -433,6 +433,8 @@ class AdminRunner:
             or {
                 SERVER_STATUS: cls.server_status,
                 SERVER_LOGS: cls.server_logs,
+                "settings.get": cls.settings_read,
+                "settings.set": cls.settings_write,
                 LABS_LIST: cls.labs_list,
                 LABS_SET: cls.labs_set,
                 FORGE_STATUS: cls.forge_status,
@@ -493,6 +495,30 @@ class AdminRunner:
             "summary": data.decode("utf-8").strip(),
             "fields": {},
         }
+
+    @staticmethod
+    def settings_read(inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Read a section and the structurally redacted config of this node."""
+        from dreamference.config.admin_settings import AdminSettings
+        from dreamference.config.config_path_resolver import ConfigPathResolver
+        from dreamference.hardware.support_bundle import SupportBundle
+
+        view = AdminSettings.get(inputs["section"], ConfigPathResolver.user_path())
+        view["raw"], _ = SupportBundle.scrub_toml_text(view["raw"])
+        return {"fields": view}
+
+    @staticmethod
+    def settings_write(inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Apply validated settings only to this node's user configuration."""
+        from dreamference.config.admin_settings import AdminSettings
+        from dreamference.config.config_path_resolver import ConfigPathResolver
+
+        result = AdminSettings.set(
+            inputs["section"], inputs["values"], ConfigPathResolver.user_path()
+        )
+        if error := result.get("error"):
+            return {"ok": False, "summary": error}
+        return result
 
     @classmethod
     def labs_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
