@@ -13,8 +13,7 @@ that folder on your PATH, with no administrator rights. Then Windows asks once f
 the sandbox the agent's commands run in (which /airgapped on needs), to let ragon find nodes on
 Private networks, and to run the egress audit; -NoSandbox skips that, and declining leaves a working
 client without a sandbox. The model runs on a Ragon node on your network (a DGX Spark or another
-GB10): `ragon` finds it by itself. A Windows PC as a node (-Role node) comes in Ragon 0.9.10.1;
-this release refuses that role and installs nothing.
+GB10): `ragon` finds it by itself.
 
 It also installs the desktop app, from the release's Ragon-Setup-<version>-<arm64|x64>.exe
 (checked against SHA256SUMS), silently and for you alone, under
@@ -741,15 +740,6 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
 $Repo = if ($env:RAGON_RELEASE_REPO) { $env:RAGON_RELEASE_REPO } else { "dreamference/ragon" }
 $Api = if ($env:RAGON_RELEASE_API) { $env:RAGON_RELEASE_API } else { "https://api.github.com" }
 $InstallDir = if ($env:RAGON_INSTALL_DIR) { $env:RAGON_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\Ragon\bin" }
-
-# -- the node role is not offered in 0.9.10 --------------------------------------------------------
-#
-# 0.9.10 ships the Windows client and the engine; the Windows node follows in 0.9.10.1. The refusal
-# comes before anything is fetched or placed. Removing a node installed earlier still works, and
-# RAGON_WINDOWS_NODE_EARLY=1 lets the node's own box proofs install it (docs/dev/install-modes.md).
-if ($Role -eq "node" -and -not $Uninstall -and $env:RAGON_WINDOWS_NODE_EARLY -ne "1") {
-    Fail "the Windows node comes in Ragon 0.9.10.1; the client and the engine work now (install the client with -Role client). Nothing was installed."
-}
 
 # -- which machine ---------------------------------------------------------------------------
 

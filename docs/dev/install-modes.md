@@ -32,7 +32,7 @@ GB10 node, the memory checks and the kernel floors: [Linux node on Strix Halo](a
 
 ## The Windows node (0.9.10.1)
 
-0.9.10 ships the Windows client and the Windows engine zip but not the Windows node (owner ruling 2026-12-15): `install.ps1 -Role node` refuses with one line, "the Windows node comes in Ragon 0.9.10.1", before it fetches or places anything. `-Role node -Uninstall` still removes a node installed earlier. The node's own box proofs set `RAGON_WINDOWS_NODE_EARLY=1` in the PowerShell session that runs the installer; that variable is internal and named nowhere in the user docs. The refusal and the variable go when 0.9.10.1 ships the node. Tests: `tests/windows/install-fit.tests.ps1` (refusal, nothing fetched, uninstall), `tests/test_install_node_ps1.py`.
+`install.ps1 -Role node` installs the Windows node from Ragon 0.9.10.1 (spec `specs/DREAMFERENCE_WINDOWS_NODE.md`). In 0.9.10 the role was refused with one line, "the Windows node comes in Ragon 0.9.10.1" (owner ruling 2026-12-15), and the node's own box proofs set `RAGON_WINDOWS_NODE_EARLY=1`; the refusal and that variable are gone. Tests: `tests/windows/install-fit.tests.ps1`, `tests/test_install_node_ps1.py`.
 
 ## The Mac node (0.9.10.1)
 
