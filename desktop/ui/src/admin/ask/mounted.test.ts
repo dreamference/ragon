@@ -37,6 +37,10 @@ function loadedFleet(): AdminTransport {
     },
     "node.user.invites": { invites: [{ id: "inv-1", role: "user", group: "eng", issuedBy: "sample-account", expires: 1_700_090_000 }] },
     "settings.get": { fields: [], raw: "" },
+    // One node open and one drained, so both drain controls of the Nodes page are on it.
+    "placement.show": { recent: [], nodes: [
+      { node: "one", accepts: true, reservedFor: null, drained: false }, { node: "two", accepts: true, reservedFor: null, drained: true },
+    ] },
     "node.group.list": { groups: [{ name: "eng", members: ["ana"], sessions: 4, tokensPerDay: 50000 }], fleet: { sessions: 8, tokensPerDay: 100000 } },
   };
   const backups: Record<string, Result> = {
@@ -55,6 +59,7 @@ function loadedFleet(): AdminTransport {
       const own = developer.catalogue(node);
       return [...own, ...[...presentedActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
     },
+    moveJob: async () => { throw new Error("no move job in this test"); },
     picks: (node, list) => list === "backup.list" ? [BACKUP] : developer.picks(node, list),
     read: (node, action, args) => action === "night.status" ? Promise.resolve({
       enabled: true, window: "22:00-06:00", queue: [], finished: [], reports: [], ...(node === developer.primary ? {} : { pausedUntil: "1h" }),

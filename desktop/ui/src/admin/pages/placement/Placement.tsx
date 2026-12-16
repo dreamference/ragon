@@ -1,4 +1,5 @@
 import { Confirmation, Dialog, submit } from "../../ActionForm";
+import { askAnchor, askRow } from "../../ask/anchors";
 import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
 import { useEffect, useMemo, useState } from "react";
 import { loadPlacement, placementLines, reservedLabel, setDrain, setRule, type Loaded, type PlacementTransport, type PlacementView } from "./placementFlow";
@@ -13,11 +14,11 @@ export function PlacementBody({ view, toggleAccepts, toggleDrain, offered }: {
     {offered && !offered("node.drain") && !offered("node.undrain") && <p>{t["admin.placement.drainUnavailable"]}</p>}
     <table><tbody>{view.nodes.map(n => <tr key={n.node}>
       <th scope="row">{n.node}</th>
-      <td><label><input data-admin-control="placement.accepts" type="checkbox" disabled={offered && !offered("placement.set")} checked={n.accepts} onChange={e => toggleAccepts(n.node, e.target.checked)} />
+      <td><label {...askRow("nodes", "placement.set", n.node)}><input data-ask-part="placement.set" data-admin-control="placement.accepts" type="checkbox" disabled={offered && !offered("placement.set")} checked={n.accepts} onChange={e => toggleAccepts(n.node, e.target.checked)} />
         {t["admin.placement.accepts"]}</label></td>
       <td>{t["admin.placement.reserved"]}: {reservedLabel(n.reservedFor)}</td>
       <td>{n.drained && <span>{t["admin.placement.drained"]} </span>}
-        <button data-admin-control="placement.drain" type="button" disabled={offered && !offered(n.drained ? "node.undrain" : "node.drain")} onClick={() => toggleDrain(n.node, !n.drained)}>
+        <button {...(n.drained ? askRow("nodes", "node.undrain", n.node) : askRow("nodes", "node.drain", n.node))} data-admin-control="placement.drain" type="button" disabled={offered && !offered(n.drained ? "node.undrain" : "node.drain")} onClick={() => toggleDrain(n.node, !n.drained)}>
           {n.drained ? t["admin.placement.undrain"] : t["admin.placement.drain"]}</button></td>
     </tr>)}</tbody></table>
     <h3>{t["admin.placement.recent"]}</h3>
@@ -35,7 +36,7 @@ export function Placement({ transport, confirm, offered }: {
   useEffect(reload, [transport]);
   const after = (ok: boolean) => { setError(!ok); reload(); };
   return <section>
-    <h2>{t["admin.placement.title"]}</h2>
+    <h2 {...askAnchor("nodes", "placement.show")}>{t["admin.placement.title"]}</h2>
     {state.phase === "loading" && <p role="status">{t["admin.placement.loading"]}</p>}
     {state.phase === "failed" && <p role="alert">{t["admin.placement.failed"]}</p>}
     {error && <p role="alert">{t["admin.placement.setFailed"]}</p>}
