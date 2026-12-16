@@ -31,7 +31,13 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
-import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import { jobsText } from "./pages/jobs/english";
+import {
+  humanActionLabel,
+  NO_CANCEL_ACTIONS,
+  parseJobRecord,
+} from "./pages/jobs/jobs";
+import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 import { sendOnV1, withBools } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
@@ -153,7 +159,7 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     return { status: reply.status, body };
   }
 
-  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
+  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|unlock|cancel|job|jobs|logTicket)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const verb = match[1];
 
@@ -301,6 +307,14 @@ async function webDownloadBundle(node: string, jobId: string): Promise<Downloade
 function successful({ status, body }: Answer): ObjectValue {
   if (status < 200 || status >= 300) throw new Error(en.failed);
   return object(body);
+}
+
+function errorMessage(body: unknown, fallback: string): string {
+  if (body !== null && typeof body === "object" && !Array.isArray(body)) {
+    const raw = (body as ObjectValue).error;
+    if (typeof raw === "string" && raw.trim()) return raw.trim();
+  }
+  return fallback;
 }
 
 function nonce(): string {
@@ -541,6 +555,60 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
+  const jobListeners = new Set<() => void>();
+  const notifyJobs = () => {
+    for (const listener of jobListeners) listener();
+  };
+  const resolveActionLabel = (actionId: string): string =>
+    humanActionLabel(actionId, available.find(item => item.id === actionId)?.label);
+  const ingestJobs = (rawList: unknown, scopedNode?: string) => {
+    if (!Array.isArray(rawList)) return;
+    const seen = new Set<string>();
+    for (const item of rawList) {
+      const parsed = parseJobRecord(item, resolveActionLabel, (item && typeof item === "object" && typeof (item as ObjectValue).id === "string") ? jobs.get(String((item as ObjectValue).id)) : undefined);
+      if (!parsed) continue;
+      seen.add(parsed.id);
+      jobs.set(parsed.id, parsed);
+    }
+    for (const [id, existing] of jobs) {
+      if (scopedNode && existing.node !== scopedNode) continue;
+      if (!seen.has(id) && existing.state !== "cancelling") {
+        jobs.delete(id);
+      }
+    }
+    notifyJobs();
+  };
+  const hasJobsMessage =
+    catalogue.messages !== null &&
+    typeof catalogue.messages === "object" &&
+    !Array.isArray(catalogue.messages) &&
+    Object.hasOwn(catalogue.messages, "admin/jobs");
+  if (hasJobsMessage) {
+    await send({ type: "admin/jobs", state: "all" })
+      .then(reply => {
+        if (reply.status >= 200 && reply.status < 300 && reply.body !== null && typeof reply.body === "object" && !Array.isArray(reply.body)) {
+          ingestJobs((reply.body as ObjectValue).jobs);
+        }
+      })
+      .catch(() => {});
+  }
+
+  let idleLock: IdleLockState = { locked: false, busy: false, error: "" };
+  const idleListeners = new Set<() => void>();
+  const lockedWaiters: { message: AdminMessage; resolve(answer: Answer): void; reject(error: Error): void }[] = [];
+  const setIdle = (next: IdleLockState) => {
+    idleLock = next;
+    for (const listener of idleListeners) listener();
+  };
+  const call = async (message: AdminMessage): Promise<Answer> => {
+    const reply = await send(message);
+    if (reply.status !== 423 || message.type === "admin/unlock") return reply;
+    setIdle({ locked: true, busy: false, error: "" });
+    return new Promise<Answer>((resolve, reject) => {
+      lockedWaiters.push({ message, resolve, reject });
+    });
+  };
+
   const nodeSources = new Map<string, SourceCapability | null>();
   for (const node of nodes) {
     const seeded = capabilityFromNode(node);
@@ -588,7 +656,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
     // A reviewed Ask request is sent exactly as it was reviewed: its node and its canonical inputs.
     const encoded = await encodeInputs(ask ? inputs : withBools(action, inputs), declaredInputsOf(action));
-    return send({
+    return call({
       type: "admin/run",
       action,
       node: ask ? node : home(action, node),
@@ -622,6 +690,46 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       throw error;
     }
   };
+  const cancelJob = async (id: string): Promise<void> => {
+    const current = jobs.get(id);
+    if (!current) throw new Error(en.failed);
+    const priorState: JobState = current.state === "cancelling" ? "running" : current.state;
+    jobs.set(id, { ...current, state: "cancelling", cancelError: undefined });
+    notifyJobs();
+    let reply: Answer;
+    try {
+      reply = await call({ type: "admin/cancel", job: id, nonce: nonce() });
+    } catch (err) {
+      const reason = err instanceof Error && err.message ? err.message : jobsText.cancelFailed;
+      const latest = jobs.get(id) ?? current;
+      jobs.set(id, { ...latest, state: priorState, cancelError: reason });
+      notifyJobs();
+      throw new Error(reason);
+    }
+    const isOk =
+      reply.status >= 200 &&
+      reply.status < 300 &&
+      reply.body !== null &&
+      typeof reply.body === "object" &&
+      !Array.isArray(reply.body) &&
+      (reply.body as ObjectValue).ok === true;
+    if (!isOk) {
+      const reason = errorMessage(reply.body, jobsText.cancelFailed);
+      const latest = jobs.get(id) ?? current;
+      jobs.set(id, { ...latest, state: priorState, cancelError: reason });
+      notifyJobs();
+      throw new Error(reason);
+    }
+    const latest = jobs.get(id) ?? current;
+    const nextStateRaw = (reply.body as ObjectValue).state;
+    const nextState: JobState =
+      typeof nextStateRaw === "string" && nextStateRaw === "running"
+        ? "cancelling"
+        : "cancelled";
+    jobs.set(id, { ...latest, state: nextState, cancelError: undefined });
+    notifyJobs();
+  };
+
   return {
     nodes, primary,
     sourceCapability: node => nodeSources.get(node) ?? null,
@@ -652,7 +760,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         ? parseNames({ summary: "", fields: object(await read(node, list, { node })) })
         : list === "backup.list"
           ? parseStatus({ summary: "", fields: object(await read(node, "backup.status", {})) })?.backups?.map(backup => backup.file) ?? []
-          : successful(await send({ type: "admin/pick", node: home(list, node), list })).items;
+          : successful(await call({ type: "admin/pick", node: home(list, node), list })).items;
       if (!Array.isArray(values) || !values.every(value => typeof value === "string")) throw new Error(en.failed);
       picks.set(JSON.stringify([node, list]), values);
       return values;
@@ -665,7 +773,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       const encoded = new TextEncoder().encode(JSON.stringify(normalized));
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoded));
       const inputsHash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-      const { token } = successful(await send({ type: "admin/stepUp", node: ask ? node : home(action, node), action, inputsHash, password: proof }));
+      const { token } = successful(await call({ type: "admin/stepUp", node: ask ? node : home(action, node), action, inputsHash, password: proof }));
       if (typeof token !== "string") throw new Error(en.failed);
       return token;
     },
@@ -750,8 +858,20 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         throw new Error(en.failed);
       }
       if (typeof body.job === "string") {
-        const label = request.action;
-        jobs.set(body.job, { id: body.job, node: request.node, label, state: "running", log: [] });
+        const label = resolveActionLabel(request.action);
+        const existing = jobs.get(body.job);
+        jobs.set(body.job, {
+          id: body.job,
+          node: request.node,
+          action: request.action,
+          label,
+          state: existing?.state ?? "running",
+          cancellable: !NO_CANCEL_ACTIONS.has(request.action),
+          inputs: request.inputs,
+          ...(existing?.started ? { started: existing.started } : {}),
+          log: existing?.log ?? [],
+        });
+        notifyJobs();
         return { job: body.job, summary: en.started };
       }
       const result = object(body.result);
@@ -766,15 +886,82 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     },
     read,
     jobs: node => [...jobs.values()].filter(job => job.node === node),
+    watchJobs(listener) {
+      jobListeners.add(listener);
+      return () => { jobListeners.delete(listener); };
+    },
+    async refreshJobs(targetNode) {
+      if (targetNode !== undefined) known(targetNode);
+      const body = successful(await call({
+        type: "admin/jobs",
+        ...(targetNode !== undefined ? { node: targetNode } : {}),
+        state: "all",
+      }));
+      ingestJobs(body.jobs, targetNode);
+      return targetNode !== undefined
+        ? [...jobs.values()].filter(job => job.node === targetNode)
+        : [...jobs.values()];
+    },
+    async readJob(id) {
+      if (!JOB_ID_RE.test(id)) return jobs.get(id) ?? null;
+      const body = successful(await call({ type: "admin/job", job: id }));
+      const parsed = parseJobRecord(body.job, resolveActionLabel, jobs.get(id));
+      if (!parsed) return jobs.get(id) ?? null;
+      jobs.set(id, parsed);
+      notifyJobs();
+      return parsed;
+    },
+    cancelJob,
     cancel(id) {
-      const job = jobs.get(id);
-      if (!job) return;
-      void send({ type: "admin/cancel", job: id, nonce: nonce() }).then(successful)
-        .then(body => { if (body.ok === true) job.state = "cancelled"; }).catch(() => {});
+      if (!jobs.has(id)) return;
+      void cancelJob(id).catch(() => {});
+    },
+    idleLock: () => idleLock,
+    watchIdleLock(listener) {
+      idleListeners.add(listener);
+      return () => { idleListeners.delete(listener); };
+    },
+    async unlock(password) {
+      if (!password) {
+        setIdle({ locked: true, busy: false, error: en.idleUnlockFailed });
+        return false;
+      }
+      setIdle({ locked: true, busy: true, error: "" });
+      let reply: Answer;
+      try {
+        reply = await send({ type: "admin/unlock", password });
+      } catch {
+        setIdle({ locked: true, busy: false, error: en.failed });
+        return false;
+      }
+      const ok =
+        reply.status >= 200 &&
+        reply.status < 300 &&
+        reply.body !== null &&
+        typeof reply.body === "object" &&
+        !Array.isArray(reply.body) &&
+        (reply.body as ObjectValue).ok === true;
+      if (!ok) {
+        setIdle({ locked: true, busy: false, error: errorMessage(reply.body, en.idleUnlockFailed) });
+        return false;
+      }
+      setIdle({ locked: false, busy: false, error: "" });
+      const pending = lockedWaiters.splice(0, lockedWaiters.length);
+      for (const item of pending) {
+        void call(item.message).then(item.resolve, item.reject);
+      }
+      return true;
+    },
+    dismissIdleLock() {
+      setIdle({ locked: false, busy: false, error: "" });
+      const pending = lockedWaiters.splice(0, lockedWaiters.length);
+      for (const item of pending) {
+        item.reject(new Error(en.failed));
+      }
     },
     async jobStatus(id: string): Promise<BundleJobStatus | null> {
       if (!JOB_ID_RE.test(id)) throw new Error(en.failed);
-      const body = successful(await send({ type: "admin/job", job: id }));
+      const body = successful(await call({ type: "admin/job", job: id }));
       return parseBundleJobStatus(body.job);
     },
     async operationStatus(node: string, id: string): Promise<AdminOperationStatus | null> {
