@@ -76,6 +76,13 @@ on:
         options:
           - box
           - github
+      windows_engine_runner:
+        # The Node engine job only: a JSON runs-on value (a self-hosted runner holding the staged engine,
+        # e.g. '["self-hosted","windows","x64","rel11-win"]'); empty: the WINDOWS_X64_RUNNER box, when the
+        # x86-64 build runs there. Lets the engine be packed on another box while the x86-64 build is on GitHub.
+        description: "Runner for the Windows node engine job only (JSON runs-on; empty: the WINDOWS_X64_RUNNER box when windows_x64_runner is box)"
+        type: string
+        default: ""
       build_clients:
         description: "Also build the client for Intel/AMD Linux and macOS (build-clients.yml)"
         type: boolean
@@ -259,6 +266,7 @@ jobs:
       ragon_runner: ${{ inputs.ragon_runner }}
       build_windows: ${{ inputs.build_windows }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
+      windows_engine_runner: ${{ inputs.windows_engine_runner }}
       build_clients: ${{ inputs.build_clients }}
       macos_runner: ${{ inputs.macos_runner }}
       build_mac_preview: ${{ inputs.build_mac_preview }}
