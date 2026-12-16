@@ -48,11 +48,21 @@
         var data = null;
         try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
         if (!r.ok) {
-          // The service's own words stay as diagnostics after the page's sentence, never instead of it.
+          // A reason the reader can act on reads in the page's language; the service's own words go to
+          // the console only, never onto the page.
           var error = data && data.error;
+          var code = error && typeof error === "object" ? error.code : error;
           var detail = error && typeof error === "object" ? (error.message || error.code) : error;
-          var text = t("access.js.requestFailed", "Request failed ({status}).", { status: r.status });
-          var err = new Error(typeof detail === "string" && detail ? text + " (" + detail + ")" : text);
+          if (detail) console.warn("Ragon account API " + r.status + ": " + detail);
+          var known = {
+            invalid_password: function () { return t("access.js.currentPasswordWrong", "The current password is wrong."); },
+            last_admin: function () { return t("access.js.lastAdmin", "This is the last admin account. Make another account an admin first."); },
+          }[code];
+          var text = known ? known()
+            : path === "/ragon/v1/users/me/password" && code === "invalid_request"
+              ? t("access.js.passwordRule", "Fill in both passwords; the new one may be at most 256 characters.")
+              : t("access.js.requestFailed", "Request failed ({status}).", { status: r.status });
+          var err = new Error(text);
           err.status = r.status;
           throw err;
         }
