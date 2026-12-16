@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
 import type { AdminTransport, IdleLockState, NodeInfo, Session } from "./transport";
-import { JobDrawer, JobsPage, jobsSnapshotKey } from "./pages/jobs/JobsPage";
+import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
@@ -65,8 +65,8 @@ export function AdminConnection({ failed }: { failed: boolean }) {
 
 function idleLockSnapshotKey(transport: AdminTransport): string {
   const state = transport.idleLock?.();
-  if (!state) return "0:0:";
-  return `${state.locked ? 1 : 0}:${state.busy ? 1 : 0}:${state.error}`;
+  if (!state) return "0:0:0:";
+  return `${state.locked ? 1 : 0}:${state.busy ? 1 : 0}:${state.bootstrap ? 1 : 0}:${state.error}`;
 }
 
 function IdleUnlockDialog({ transport, state }: { transport: AdminTransport; state: IdleLockState }) {
@@ -110,7 +110,7 @@ export function AdminPage({
   area, node, session, transport, openJob, openArea, phone = false, save = downloadFile,
   saveBundle = saveBundleFile, developerEnabled = false, onDeveloperChange,
 }: {
-  area: Area; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
+  area: Area; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string, opener?: HTMLElement | null): void;
   openArea?(area: Area, nodeId?: string): void; phone?: boolean; save?(name: string, text: string): void;
   saveBundle?(name: string, bytes: Uint8Array): void; developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
@@ -175,6 +175,31 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const [expanded, setExpanded] = useState(false);
   const [jobId, setJobId] = useState<string>();
   const [developerOn, setDeveloperOn] = useState(initialDeveloper);
+  const jobOpenerRef = useRef<HTMLElement | null>(null);
+  const restoreFocusJobRef = useRef<{ opener: HTMLElement | null; jobId: string } | null>(null);
+  const openJobDrawer = useCallback((id: string, opener?: HTMLElement | null) => {
+    setJobId(prev => {
+      if (opener !== undefined) {
+        jobOpenerRef.current = opener;
+      } else if (!prev) {
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        jobOpenerRef.current =
+          active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+            ? active
+            : null;
+      }
+      return id;
+    });
+  }, []);
+  const closeJobDrawer = useCallback(() => {
+    setJobId(prev => {
+      if (prev !== undefined) {
+        restoreFocusJobRef.current = { opener: jobOpenerRef.current, jobId: prev };
+        jobOpenerRef.current = null;
+      }
+      return undefined;
+    });
+  }, []);
   const node = transport.nodes.find(item => item.id === target) ?? transport.nodes[0];
   const subscribeSources = useMemo(
     () => transport.watchSourceCapability ?? (() => () => {}),
@@ -186,10 +211,6 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     () => sourceSnapshotKey(transport, node),
   );
   void sourceKey;
-  useEffect(() => {
-    if (node.state === "offline" || nodeSourceCapability(transport, node) !== null) return;
-    void transport.probeSourceCapability?.(node.id);
-  }, [node, transport]);
   const subscribeJobs = useMemo(
     () => transport.watchJobs ?? (() => () => {}),
     [transport],
@@ -211,15 +232,53 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   );
   void idleKey;
   const idleState = transport.idleLock?.() ?? { locked: false, busy: false, error: "" };
+  useEffect(() => {
+    if (idleState.bootstrap || transport.nodes.some(item => item.id === target)) return;
+    setTarget(initialNode && transport.nodes.some(item => item.id === initialNode) ? initialNode : transport.primary);
+  }, [idleState.bootstrap, initialNode, target, transport]);
+  useEffect(() => {
+    if (idleState.bootstrap || node.state === "offline" || nodeSourceCapability(transport, node) !== null) return;
+    void transport.probeSourceCapability?.(node.id);
+  }, [idleState.bootstrap, node, transport]);
   const nodeHasSource = nodeSourceCapability(transport, node)?.hasSource === true;
   const developerVisible = developerOn && nodeHasSource;
   const visibleAreas = (Object.keys(areas) as Area[]).filter(id => id !== "developer" || developerVisible);
   const activeArea: Area = area === "developer" && !developerVisible ? "dashboard" : area;
   const job = transport.nodes.flatMap(item => transport.jobs(item.id)).find(item => item.id === jobId);
   const jobNode = job ? (transport.nodes.find(item => item.id === job.node) ?? node) : node;
+  useEffect(() => {
+    if (job || typeof document === "undefined") return;
+    const pending =
+      restoreFocusJobRef.current ??
+      (jobId !== undefined ? { opener: jobOpenerRef.current, jobId } : null);
+    if (!pending) return;
+    restoreFocusJobRef.current = null;
+    jobOpenerRef.current = null;
+    if (jobId !== undefined) setJobId(undefined);
+    restoreJobsDrawerFocus(pending.opener, pending.jobId);
+  }, [job, jobId]);
   const askPorts = useMemo(() => ask ?? (transport.preview ? previewAsk(transport) : undefined), [ask, transport]);
-  const askBox = useAskBox({ ports: idleState.locked ? undefined : askPorts, transport, session, area: activeArea, node, phone, openJob: setJobId, visible: visibleAreas,
+  const askBox = useAskBox({ ports: idleState.locked ? undefined : askPorts, transport, session, area: activeArea, node, phone, openJob: openJobDrawer, visible: visibleAreas,
     openArea: (next, nodeId) => { setTarget(nodeId); setArea(next); setExpanded(false); } });
+  if (idleState.bootstrap) {
+    return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined}>
+      <aside>{modes}</aside>
+      <main>
+        <p role="status">{en.idleLockNotice}</p>
+        {!idleState.locked && (
+          <button
+            type="button"
+            className="primary"
+            data-admin-control="idle-unlock-reopen"
+            onClick={() => transport.reopenIdleLock?.()}
+          >
+            {en.idleUnlockAction}
+          </button>
+        )}
+      </main>
+      {idleState.locked && <IdleUnlockDialog transport={transport} state={idleState} />}
+    </div>;
+  }
   return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined} data-ask-open={(askBox.open && !phone) || undefined}>
     <aside>{modes}
       {phone && <button className="admin-menu" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en.menu}</button>}
@@ -227,12 +286,12 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
         <button key={id} aria-current={activeArea === id ? "page" : undefined}
           onClick={() => { setArea(id); setExpanded(false); }}><Icon name={areaIcons[id]} />{areas[id]}</button>)}</nav>}
     </aside>
-    <main>{askBox.button}<label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
+    <main>{askBox.button}<label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); jobOpenerRef.current = null; restoreFocusJobRef.current = null; }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
       <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
         area={activeArea} developerEnabled={developerOn} onDeveloperChange={setDeveloperOn}
-        openJob={setJobId} openArea={(next, nodeId) => {
+        openJob={openJobDrawer} openArea={(next, nodeId) => {
           if (nodeId && transport.nodes.some(item => item.id === nodeId)) setTarget(nodeId);
           setArea(next);
           setExpanded(false);
@@ -240,7 +299,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     </main>
     {askBox.panel}
     {job && <JobDrawer job={job} node={jobNode} session={session} transport={transport}
-      close={() => setJobId(undefined)} openJob={setJobId} />}
+      close={closeJobDrawer} openJob={openJobDrawer} />}
     {idleState.locked && <IdleUnlockDialog transport={transport} state={idleState} />}
   </div>;
 }

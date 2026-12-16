@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Confirmation, Dialog, submit } from "../../ActionForm";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Job, type NodeInfo, type Request, type Session } from "../../transport";
 import { jobsText as t } from "./english";
@@ -13,13 +13,52 @@ import {
 
 const noopSubscribe = () => () => {};
 
+function logDigest(lines: readonly string[]): string {
+  let hash = 0x811c9dc5;
+  for (const line of lines) {
+    for (let i = 0; i < line.length; i += 1) {
+      hash ^= line.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 0x0a;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${lines.length}:${(hash >>> 0).toString(16)}`;
+}
+
 export function jobsSnapshotKey(transport: AdminTransport): string {
   return transport.nodes
     .flatMap(item => transport.jobs(item.id))
     .map(job =>
-      `${job.id}:${job.state}:${job.progress ?? ""}:${job.stage ?? ""}:${job.summary ?? ""}:${job.cancelError ?? ""}:${job.log.length}`,
+      `${job.id}:${job.state}:${job.progress ?? ""}:${job.stage ?? ""}:${job.summary ?? ""}:${job.cancelError ?? ""}:${logDigest(job.log)}`,
     )
     .join("|");
+}
+
+export function restoreJobsDrawerFocus(opener: HTMLElement | null, closedJobId: string): void {
+  if (typeof document === "undefined") return;
+  if (opener && opener.isConnected) {
+    opener.focus();
+    if (document.activeElement === opener) return;
+  }
+  if (/^[0-9a-zA-Z_-]+$/.test(closedJobId)) {
+    const byId = document.querySelector<HTMLElement>(
+      `[data-admin-control="job-open-${closedJobId}"]`,
+    );
+    if (byId && byId.isConnected) {
+      byId.focus();
+      if (document.activeElement === byId) return;
+    }
+  }
+  const table = document.querySelector<HTMLElement>('[data-admin-control="jobs-table"]');
+  if (table && table.isConnected) {
+    table.focus();
+    return;
+  }
+  const section = document.querySelector<HTMLElement>(".admin-jobs-page");
+  if (section && section.isConnected) {
+    section.focus();
+  }
 }
 
 function outcomeSummary(job: Job): string {
@@ -33,7 +72,7 @@ export function JobsPage({ node, transport, openJob }: {
   node: NodeInfo;
   session: Session;
   transport: AdminTransport;
-  openJob(id: string): void;
+  openJob(id: string, opener?: HTMLElement | null): void;
 }) {
   const [filter, setFilter] = useState<JobsStateFilter>("all");
   const [scope, setScope] = useState<JobsScope>("node");
@@ -48,15 +87,17 @@ export function JobsPage({ node, transport, openJob }: {
   );
   void snap;
 
+  const bootstrapLocked = transport.idleLock?.().bootstrap === true;
+
   useEffect(() => {
-    if (!transport.refreshJobs) return;
+    if (!transport.refreshJobs || bootstrapLocked) return;
     let active = true;
     setError("");
     void transport.refreshJobs().catch(() => {
       if (active) setError(t.loadFailed);
     });
     return () => { active = false; };
-  }, [transport, node.id]);
+  }, [transport, node.id, bootstrapLocked]);
 
   const rawItems = scope === "fleet"
     ? transport.nodes.flatMap(item => transport.jobs(item.id))
@@ -77,7 +118,7 @@ export function JobsPage({ node, transport, openJob }: {
     }
   };
 
-  return <section className="admin-jobs-page" aria-label={t.title}>
+  return <section className="admin-jobs-page" aria-label={t.title} tabIndex={-1}>
     <div className="admin-jobs-toolbar">
       <label>{t.filterLabel}{" "}
         <select
@@ -115,7 +156,7 @@ export function JobsPage({ node, transport, openJob }: {
     ) : items.length === 0 ? (
       <p data-admin-control="jobs-empty-filter">{t.emptyFiltered}</p>
     ) : (
-      <table className="admin-jobs-table" data-admin-control="jobs-table">
+      <table className="admin-jobs-table" data-admin-control="jobs-table" tabIndex={-1}>
         <thead>
           <tr>
             <th>{t.colAction}</th>
@@ -138,7 +179,7 @@ export function JobsPage({ node, transport, openJob }: {
                 <button
                   type="button"
                   data-admin-control={`job-open-${job.id}`}
-                  onClick={() => openJob(job.id)}
+                  onClick={event => openJob(job.id, event.currentTarget)}
                 >
                   {t.openDetails}
                 </button>
@@ -157,29 +198,60 @@ export function JobDrawer({ job, node, session, transport, close, openJob }: {
   session: Session;
   transport: AdminTransport;
   close(): void;
-  openJob(id: string): void;
+  openJob(id: string, opener?: HTMLElement | null): void;
 }) {
   const [pendingRetry, setPendingRetry] = useState<{ action: Action; request: Request; stepUp: boolean }>();
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState("");
+  const drawerBodyRef = useRef<HTMLDivElement>(null);
+  const cancelInitiatedRef = useRef(false);
+  const trackedJobIdRef = useRef(job.id);
+  if (trackedJobIdRef.current !== job.id) {
+    trackedJobIdRef.current = job.id;
+    cancelInitiatedRef.current = false;
+  }
 
   useEffect(() => {
-    if (!transport.readJob) return;
+    if (typeof document === "undefined") return;
+    const body = drawerBodyRef.current;
+    if (!body || !body.isConnected) return;
+    const dialogEl = body.closest("dialog");
+    if (dialogEl && dialogEl.contains(document.activeElement)) return;
+    const firstButton = body.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    firstButton?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (cancelInitiatedRef.current && job.state === "cancelled") {
+      cancelInitiatedRef.current = false;
+      close();
+    }
+  }, [job.state, close]);
+
+  const locked = transport.idleLock?.().locked === true;
+
+  useEffect(() => {
+    if (!transport.readJob || locked) return;
     let active = true;
     void transport.readJob(job.id).catch(() => {});
     if (!isJobActive(job.state)) return () => { active = false; };
     const timer = window.setInterval(() => {
-      if (active) void transport.readJob!(job.id).catch(() => {});
+      if (active && !transport.idleLock?.().locked) {
+        void transport.readJob!(job.id).catch(() => {});
+      }
     }, 2000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [transport, job.id, job.state]);
+  }, [transport, job.id, job.state, locked]);
 
   const handleCancel = () => {
+    cancelInitiatedRef.current = true;
     if (transport.cancelJob) {
-      void transport.cancelJob(job.id).catch(() => {});
+      void transport.cancelJob(job.id).catch(() => {
+        cancelInitiatedRef.current = false;
+      });
     } else {
       transport.cancel(job.id);
     }
@@ -211,8 +283,8 @@ export function JobDrawer({ job, node, session, transport, close, openJob }: {
   };
 
   const handleRetryClick = () => {
-    if (!job.action || retrying) return;
-    const inputs = job.inputs ?? {};
+    if (!job.action || !job.inputs || retrying) return;
+    const inputs = job.inputs;
     const request: Request = { node: job.node, action: job.action, inputs };
     const catalogueAction = transport.catalogue(job.node).find(item => item.id === job.action);
     if (catalogueAction) {
@@ -231,6 +303,16 @@ export function JobDrawer({ job, node, session, transport, close, openJob }: {
 
   return <>
     <Dialog drawer title={t.drawerTitle} close={close}>
+      <div
+        ref={drawerBodyRef}
+        onKeyDown={event => {
+          if (event.key === "Escape" && !pendingRetry) {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+          }
+        }}
+      >
       <h3>{t.headingOnNode(job.label, node.name)}</h3>
       <dl className="admin-job-meta">
         <dt>{t.fieldState}</dt><dd>{t.states[job.state]}</dd>
@@ -290,6 +372,7 @@ export function JobDrawer({ job, node, session, transport, close, openJob }: {
         <button type="button" data-admin-control="job-drawer-close" onClick={close}>
           {t.close}
         </button>
+      </div>
       </div>
     </Dialog>
     {pendingRetry && (
