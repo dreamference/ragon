@@ -6,6 +6,7 @@ import { storageText } from "./pages/storage/english";
 import { powerText } from "./pages/power/text";
 import { usageText } from "./pages/usage/text";
 import { settingsEn } from "./pages/settings/strings";
+import { POLICY as releasedPolicy } from "../../../shared/policy";
 import { placementText } from "./pages/placement/text";
 import { moveText } from "./pages/nodes/move/text";
 import { readMoveJob } from "./pages/nodes/move/moveFlow";
@@ -486,9 +487,9 @@ const settingsActions: Action[] = [
 const nodePages: Action[] = [
   { id: "node.primary", area: "nodes", label: moveText.title, risk: "danger", inputs: {}, cuts: true, effect: () => moveText.title, command: () => "" },
   { id: "placement.show", area: "nodes", label: placementText["admin.placement.nodes"], risk: "read", inputs: {},
-    effect: node => placementText["admin.placement.title"](node), command: () => "" },
+    effect: () => placementText["admin.placement.title"], command: () => "" },
   { id: "placement.set", area: "nodes", label: placementText["admin.placement.save"], risk: "change", inputs: {},
-    effect: node => placementText["admin.placement.title"](node), command: () => "" },
+    effect: () => placementText["admin.placement.title"], command: () => "" },
   { id: "node.drain", area: "nodes", label: placementText["admin.placement.drain"], risk: "risky", inputs: { name: { label: en.node, kind: "pick:node.list" } },
     effect: (node, inputs) => placementText["admin.placement.drainConfirm"](String(inputs.name ?? node)), command: () => "" },
   { id: "node.undrain", area: "nodes", label: placementText["admin.placement.undrain"], risk: "risky", inputs: { name: { label: en.node, kind: "pick:node.list" } },
@@ -1048,7 +1049,9 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
+    catalogue: node => available.filter(action => (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id) || node === primary)
+      && (!["node.drain", "node.undrain"].includes(action.id) || !releasedPolicy.adminActions.actions[action.id]?.planned)
+      && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     picks: (node, list) => picks.get(JSON.stringify([node, list])) ?? [],
     async fetchPicks(node, list) {
       known(node);
