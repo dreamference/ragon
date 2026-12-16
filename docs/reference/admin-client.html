@@ -22,7 +22,7 @@
     <button data-call="experiments">List experiments</button>
     <button data-call="backups/status">Backup status</button>
     <label>Backup request UUID (keep it for retries) <input id="request"></label>
-    <button data-call="backups">Start backup on this node</button>
+    <button data-call="backups:now">Start backup on this node</button>
     <label>Operation ID <input id="operation"></label>
     <button data-call="operations/">Operation status</button>
   </fieldset>
@@ -58,7 +58,7 @@ for (const button of controls.querySelectorAll("button")) {
       let path = base + "/nodes/" + segment(node) + "/" + button.dataset.call;
       const options = {...policy, headers: {Accept: "application/json", Authorization: "Bearer " + key}};
       if (button.dataset.call === "operations/") path += segment(field("operation").value.trim());
-      if (button.dataset.call === "backups") {
+      if (button.dataset.call === "backups:now") {
         const id = field("request").value.trim();
         if (!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) throw Error("Enter a request UUID.");
         options.method = "POST";
@@ -69,7 +69,7 @@ for (const button of controls.querySelectorAll("button")) {
       const response = await fetch(path, options);
       if (!response.ok) throw Error("Admin returned HTTP " + response.status + ".");
       const result = await response.json();
-      if (button.dataset.call === "backups") field("operation").value = result.id;
+      if (button.dataset.call === "backups:now") field("operation").value = result.id;
       field("result").textContent = JSON.stringify(result, null, 2);
     } catch (error) {
       field("result").textContent = error.message;

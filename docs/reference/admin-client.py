@@ -32,7 +32,7 @@ def main():
         parser.error("Expected one node ID.")
     prefix = base.rstrip("/") + "/api/admin/v1/nodes/" + urllib.parse.quote(args.node, safe="") + "/"
     routes = {"server": "server", "experiments": "experiments", "backups": "backups/status",
-              "start-backup": "backups", "operation": "operations/"}
+              "start-backup": "backups:now", "operation": "operations/"}
     path = routes[args.command]
     headers = {"Accept": "application/json", "Authorization": "Bearer " + token}
     body = None
