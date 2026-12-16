@@ -140,6 +140,23 @@ mod tests {
         assert!(refused.contains("no enabled Windows Firewall rule blocks") || refused.contains("is not on for the"), "{refused}");
     }
 
+    /// Box proof W7-1b, elevated, on a Windows node: `RAGON_W7_CONFINE_PROGRAM` names a program
+    /// that the proof gave one rule, and `RAGON_W7_CONFINE_EXPECT` says what that rule is: `block`
+    /// (inbound Block, every profile, nothing else) must prove confinement, `narrowed` (the same
+    /// rule limited to one port) must not.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "box proof W7-1b: needs an elevated firewall rule"]
+    fn an_elevated_block_rule_proves_confinement_and_a_narrowed_one_does_not() {
+        let program = std::env::var("RAGON_W7_CONFINE_PROGRAM").expect("RAGON_W7_CONFINE_PROGRAM");
+        let result = prove(Path::new(&program));
+        match std::env::var("RAGON_W7_CONFINE_EXPECT").as_deref() {
+            Ok("block") => assert!(result.is_ok(), "{result:?}"),
+            Ok("narrowed") => assert!(result.unwrap_err().contains("no enabled Windows Firewall rule blocks")),
+            other => panic!("RAGON_W7_CONFINE_EXPECT is block or narrowed, not {other:?}"),
+        }
+    }
+
     #[test]
     fn only_a_namespace_with_loopback_alone_is_confined() {
         let lo = "    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0\n";
