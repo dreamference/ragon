@@ -24,6 +24,7 @@ from dreamference.accounts.accounts_enterprise_flow import (
 )
 from dreamference.accounts.accounts_enterprise_member_flow import (
     FIRST_PATH,
+    MODE_PATH,
     METHODS_PATH,
     AccountsEnterpriseMemberFlow,
 )
@@ -214,6 +215,7 @@ class AccountsOauth:
             step_up=self.step_up,
         )
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
+        self.routes[MODE_PATH] = ((POST,), self.enterprise_route(self.enterprise.mode_route))
         self.routes[METHODS_PATH] = ((GET, DELETE), self.sign_in_methods)
         self.device.cancelled = self.enterprise.links.cancelled
         for path, step in (
@@ -744,6 +746,11 @@ class AccountsOauth:
         wait = self.limiter.code_wait(source, DEVICE)
         if wait:
             return self.limits.after(unknown, wait)
+        if fields.get("decision") == "deny":
+            if not self.device.deny(user_code.strip()):
+                self.limiter.code_failed(source, DEVICE)
+                return unknown
+            return 200, {}, {"approved": False, "denied": True}
         if not self.device.approve(user_code.strip(), user["user_id"]):
             self.limiter.code_failed(source, DEVICE)
             return unknown
