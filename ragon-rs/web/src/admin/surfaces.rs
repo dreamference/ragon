@@ -386,6 +386,21 @@ async fn call_accounts(
     Ok((status, parsed))
 }
 
+/// The Ask box keeps a conversation and its pending review for one Admin session only (ADMIN_UI
+/// 18.2): signing out ends this session's; clearing every session or deleting the account ends all
+/// of this administrator's. Done before the accounts service is asked, while the token still names
+/// its user, so a refused or failed revocation never leaves a conversation behind.
+async fn end_ask_conversations(server: &Arc<Server>, headers: &HeaderMap, every_session: bool) {
+    server.admin.conversations.end_session(&super::ask::session_of(headers));
+    if every_session {
+        if let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)) {
+            if let Some(identity) = server.login.verify(token).await {
+                server.admin.conversations.clear_user(&identity.user_id);
+            }
+        }
+    }
+}
+
 pub(super) async fn pre_admit(
     server: &Arc<Server>,
     head: RequestParts,
@@ -571,6 +586,8 @@ pub(super) async fn pre_admit(
             ))
         }
         "signOut" => {
+            // Whatever the accounts service answers, this session's Ask conversation ends here.
+            end_ask_conversations(server, &head.headers, false).await;
             if head.uri.query().is_some() {
                 return err(
                     StatusCode::BAD_REQUEST,
@@ -1366,6 +1383,7 @@ async fn account_bearer_surface(
                     "Admin-Confirm-Target must match your username.",
                 );
             }
+            end_ask_conversations(server, &head.headers, true).await;
             match call_accounts(
                 server,
                 Method::DELETE,
@@ -1469,6 +1487,7 @@ async fn account_bearer_surface(
                     );
                 }
             }
+            end_ask_conversations(server, &head.headers, true).await;
             match call_accounts(
                 server,
                 Method::DELETE,
