@@ -1386,6 +1386,18 @@
   },
   {
     "page": "keys",
+    "id": "keys.filter-scope",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "keys.filter-status",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "keys",
     "id": "node.user.stop",
     "kind": "action",
     "action": "node.user.stop",
