@@ -153,7 +153,7 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
       pathname: "/signin",
       appSession: true,
       responder: (_method, url, body) => {
-        if (url === "/api/auth/login") return { status: 200, body: { access_token: "at1", refresh_token: "rt1", echo: body } };
+        if (url === "/api/admin/v1/access/logins") return { status: 200, body: { access_token: "at1", refresh_token: "rt1", echo: body } };
         return { status: 200, body: { username: "ann", role: "admin" } };
       },
     });
@@ -165,57 +165,57 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
     env.byId.get("signin-form")?.submit();
     await flushMicrotasks();
 
-    const loginCall = env.calls.find((c) => c.url === "/api/auth/login");
+    const loginCall = env.calls.find((c) => c.url === "/api/admin/v1/access/logins");
     expect(loginCall?.body).toEqual({ username: "ann", password: "secret", create: false });
     expect(env.byId.get("done")?.hidden).toBe(false);
   });
 
-  it("skips /api/auth/session only when neither cookie nor served account exists, hands over when served account exists, tolerates 403 on /device, preserves session on 503, and always sends DELETE on sign-out (S02, R1)", async () => {
-    // No cookie + no served account (appSession=false): zero /api/auth/session POST calls on /device and /signin.
+  it("skips /api/admin/v1/access/session only when neither cookie nor served account exists, hands over when served account exists, tolerates 403 on /device, preserves session on 503, and always sends DELETE on sign-out (S02, R1)", async () => {
+    // No cookie + no served account (appSession=false): zero /api/admin/v1/access/session POST calls on /device and /signin.
     const unconfiguredDevice = bootLoginPage({
       pathname: "/device",
       appSession: false,
       savedSession: { access_token: "at0", refresh_token: "rt0" },
     });
     await flushMicrotasks();
-    expect(unconfiguredDevice.calls.some((c) => c.url === "/api/auth/session")).toBe(false);
+    expect(unconfiguredDevice.calls.some((c) => c.url === "/api/admin/v1/access/session")).toBe(false);
     expect(unconfiguredDevice.byId.get("device")?.hidden).toBe(false);
 
-    // Sign-out ALWAYS sends DELETE /api/auth/session when a saved token exists, even when appSession=false.
+    // Sign-out ALWAYS sends DELETE /api/admin/v1/access/session when a saved token exists, even when appSession=false.
     unconfiguredDevice.byId.get("do-device-logout")?.click();
     await flushMicrotasks();
-    expect(unconfiguredDevice.calls.some((c) => c.method === "DELETE" && c.url === "/api/auth/session" && c.auth === "Bearer at-new")).toBe(true);
+    expect(unconfiguredDevice.calls.some((c) => c.method === "DELETE" && c.url === "/api/admin/v1/access/session" && c.auth === "Bearer at-new")).toBe(true);
 
-    // Served account with no cookie (appSession=true): hands tokens to /api/auth/session!
+    // Served account with no cookie (appSession=true): hands tokens to /api/admin/v1/access/session!
     const servedNoCookie = bootLoginPage({
       pathname: "/signin",
       appSession: true,
       savedSession: { access_token: "at0", refresh_token: "rt0" },
     });
     await flushMicrotasks();
-    expect(servedNoCookie.calls.some((c) => c.method === "POST" && c.url === "/api/auth/session")).toBe(true);
+    expect(servedNoCookie.calls.some((c) => c.method === "POST" && c.url === "/api/admin/v1/access/session")).toBe(true);
     expect(servedNoCookie.byId.get("done")?.hidden).toBe(false);
 
-    // On /device with appSession=true, a 403 on /api/auth/session does not block device approval.
+    // On /device with appSession=true, a 403 on /api/admin/v1/access/session does not block device approval.
     const device403 = bootLoginPage({
       pathname: "/device",
       appSession: true,
       savedSession: { access_token: "at0", refresh_token: "rt0" },
       responder: (_method, url) => {
-        if (url === "/api/auth/session") return { status: 403, body: { error: "wrong_account" } };
+        if (url === "/api/admin/v1/access/session") return { status: 403, body: { error: "wrong_account" } };
         return { status: 200, body: { access_token: "at1", refresh_token: "rt1" } };
       },
     });
     await flushMicrotasks();
     expect(device403.byId.get("device")?.hidden).toBe(false);
 
-    // Transient 503 on /api/auth/session preserves saved session in localStorage instead of deleting it.
+    // Transient 503 on /api/admin/v1/access/session preserves saved session in localStorage instead of deleting it.
     const transient503 = bootLoginPage({
       pathname: "/signin",
       appSession: true,
       responder: (_method, url) => {
-        if (url === "/api/auth/login") return { status: 200, body: { access_token: "at1", refresh_token: "rt1" } };
-        if (url === "/api/auth/session") return { status: 503, body: { error_description: "Accounts service busy." } };
+        if (url === "/api/admin/v1/access/logins") return { status: 200, body: { access_token: "at1", refresh_token: "rt1" } };
+        if (url === "/api/admin/v1/access/session") return { status: 503, body: { error_description: "Accounts service busy." } };
         return { status: 200, body: {} };
       },
     });
@@ -231,8 +231,8 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
       pathname: "/signin",
       appSession: true,
       responder: (_method, url) => {
-        if (url === "/api/auth/login") return { status: 200, body: { access_token: "bt1", refresh_token: "rtb" } };
-        if (url === "/api/auth/session") {
+        if (url === "/api/admin/v1/access/logins") return { status: 200, body: { access_token: "bt1", refresh_token: "rtb" } };
+        if (url === "/api/admin/v1/access/session") {
           return { status: 403, body: { error: "wrong_account", error_description: "This ragon web belongs to another account." } };
         }
         return { status: 200, body: {} };
@@ -271,7 +271,7 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
     expect(dev.headingNode?.textContent).toBe("Approve a device");
     expect(dev.byId.get("do-approve")?.textContent).toBe("Approve device");
 
-    // Unverified application query must NEVER echo attacker client_id into the consent prompt, and makes no GET /api/auth/authorize call.
+    // Unverified application query must NEVER echo attacker client_id into the consent prompt, and makes no GET /api/admin/v1/access/authorizations call.
     const unverified = bootLoginPage({
       pathname: "/oauth/authorize",
       search: "?client_id=PhishingBackupApp&redirect_uri=https://evil.invalid/cb",
