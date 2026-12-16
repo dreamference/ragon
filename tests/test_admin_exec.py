@@ -240,6 +240,40 @@ def test_t27_a_platform_that_cannot_do_it_gets_a_greyed_answer(monkeypatch, plat
     assert run(monkeypatch, "backup.status", {}, platform=platform, airgapped=False)["ok"] is True
 
 
+def test_dashboard_reads_the_tags_fleet_wrote_without_importing_fleet(tmp_path):
+    """The runner reads the file `Fleet` writes (same place, same parsing) in a fresh interpreter in
+    which the fleet module is never imported, so the Windows runner never needs its SSH side."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    env.pop("PYTHONPATH", None)
+    seed = (
+        "import sys\n"
+        "sys.path.insert(0, %r)\n"
+        "from dreamference.admin.fleet import Fleet\n"
+        "Fleet.tag_set('node-a', 'canary', known=['node-a'])\n"
+        "Fleet.tag_set('node-a', 'edge', known=['node-a'])\n"
+        "print(Fleet.tags_path())\n"
+    ) % str(Path(__file__).resolve().parents[1])
+    written = subprocess.run([sys.executable, "-I", "-c", seed], env=env, capture_output=True, text=True, check=True).stdout.strip()
+    assert written.startswith(str(home))
+    read = (
+        "import json, sys\n"
+        "sys.path.insert(0, %r)\n"
+        "from dreamference.admin.runner import AdminRunner\n"
+        "tags = AdminRunner._read_fleet_tags()\n"
+        "assert 'dreamference.admin.fleet' not in sys.modules\n"
+        "print(json.dumps(tags))\n"
+    ) % str(Path(__file__).resolve().parents[1])
+    out = subprocess.run([sys.executable, "-I", "-c", read], env=env, capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == {"node-a": ["canary", "edge"]}
+
+
 def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
     import json
     import os
@@ -312,7 +346,8 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
                 and tag_out["reason"] == expected_reason
                 and tag_out["summary"] == expected_reason
             )
-        assert "dreamference.admin.fleet" not in sys.modules
+        # The fleet module now loads on Windows (its lock imports `fcntl` where it is taken, and the
+        # tag actions above reached it and greyed from that ImportError), so it may be in sys.modules.
         summary = AdminRunner.run(
             {"action": "dashboard.summary", "inputs": {}},
             platform="win32",
@@ -331,7 +366,8 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
             and egress["greyed"] is True
             and egress["reason"] == expected_reason
         )
-        assert "dreamference.audit.egress_audit" not in sys.modules
+        # The audit modules now load on Windows (their lock imports `fcntl` where it is taken), so
+        # the dashboard may have imported egress_audit; the action itself stays greyed, above.
         """
     )
     repo = str(Path(__file__).resolve().parents[1])
@@ -353,7 +389,7 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        assert module.EgressAudit is None
+        assert module.EgressAudit is not None  # the audit modules load without fcntl since the lock imports it lazily
         """
     )
     subprocess.run(

@@ -158,6 +158,8 @@ ADMIN_STATE_REL: Final[str] = ".local/share/dreamference/admin"
 BACKUP_STATUS_FILE: Final[str] = "backup-status.json"
 UPDATE_STATUS_FILE: Final[str] = "update-status.json"
 TAGS_STATE_FILE: Final[str] = "admin-fleet-tags.json"
+# Where `Fleet.tags_path()` keeps it (AdminJobs.state_dir()); a test pins the two together.
+FLEET_TAGS_REL: Final[str] = ".local/state/dreamference"
 TABLE_SAMPLES: Final[str] = "samples"
 TABLE_METRICS: Final[str] = "metrics"
 STATE_OK: Final[str] = "ok"
@@ -2042,11 +2044,14 @@ class AdminRunner:
 
     @classmethod
     def _read_fleet_tags(cls) -> dict[str, list[str]]:
-        with contextlib.suppress(ImportError):
-            from dreamference.admin.fleet import Fleet
-
-            return Fleet.tags()
-        raw = cls._read_state_json(TAGS_STATE_FILE)
+        """The fleet's tags, read from the file `Fleet` writes (never importing `Fleet`: its module
+        is the SSH side, which the Windows and macOS runner must not need to answer the dashboard)."""
+        try:
+            raw = json.loads((Path.home() / FLEET_TAGS_REL / TAGS_STATE_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
         return {
             str(node): sorted({tag for tag in tags if isinstance(tag, str)})
             for node, tags in raw.items()
@@ -2323,15 +2328,17 @@ class AdminRunner:
     @classmethod
     def fleet_tag_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`fleet.tag.set`: attaches a tag to a node on the primary (RQ-38.2)."""
+        node = str(inputs["node"])
+        tag = str(inputs["tag"])
         try:
             from dreamference.admin.fleet import Fleet
+
+            # The tag file's lock needs `fcntl`, imported where it is taken: where it is missing
+            # (Windows) the ImportError comes from the call, not from the module import.
+            answer = Fleet.tag_set(node, tag)
         except ImportError:
             reason = cls._text("platform", platform=PLATFORM_NAMES["win32"])
             return {"ok": False, "greyed": True, "reason": reason, "summary": reason}
-
-        node = str(inputs["node"])
-        tag = str(inputs["tag"])
-        answer = Fleet.tag_set(node, tag)
         return {
             "ok": bool(answer["ok"]),
             "summary": str(answer["summary"]),
@@ -2341,15 +2348,17 @@ class AdminRunner:
     @classmethod
     def fleet_tag_remove(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`fleet.tag.remove`: removes a tag from a node on the primary (RQ-38.2)."""
+        node = str(inputs["node"])
+        tag = str(inputs["tag"])
         try:
             from dreamference.admin.fleet import Fleet
+
+            # The tag file's lock needs `fcntl`, imported where it is taken: where it is missing
+            # (Windows) the ImportError comes from the call, not from the module import.
+            answer = Fleet.tag_remove(node, tag)
         except ImportError:
             reason = cls._text("platform", platform=PLATFORM_NAMES["win32"])
             return {"ok": False, "greyed": True, "reason": reason, "summary": reason}
-
-        node = str(inputs["node"])
-        tag = str(inputs["tag"])
-        answer = Fleet.tag_remove(node, tag)
         return {
             "ok": bool(answer["ok"]),
             "summary": str(answer["summary"]),
