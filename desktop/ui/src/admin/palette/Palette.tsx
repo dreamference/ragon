@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Dialog } from "../ActionForm";
 import type { Area } from "../english";
 import type { Action } from "../transport";
@@ -39,20 +39,41 @@ export function CommandPalette({ catalogue, visibleAreas, choose }: {
   catalogue: Action[]; visibleAreas: readonly Area[]; choose(command: Command): void;
 }) {
   const [state, setState] = useState<PaletteState>(closed);
+  const opener = useRef<HTMLElement | null>(null);
+  const open = useCallback((from: Element | null) => {
+    opener.current = from instanceof HTMLElement ? from : null;
+    setState({ ...closed, open: true });
+  }, []);
+  useEffect(() => {
+    if (state.open) return;
+    if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+    opener.current = null;
+  }, [state.open]);
   useEffect(() => {
     const listen = (event: KeyboardEvent) => {
       if (!opensPalette(event) || event.defaultPrevented || event.repeat) return;
       const modal = document.querySelector("dialog[open]");
       if (modal && !modal.classList.contains("admin-palette")) return;
       event.preventDefault();
-      setState(current => (current.open ? closed : { ...closed, open: true }));
+      if (state.open) setState(closed);
+      else open(document.activeElement);
     };
+    const closeOnBack = () => setState(closed);
     window.addEventListener("keydown", listen);
-    return () => window.removeEventListener("keydown", listen);
-  }, []);
+    window.addEventListener("popstate", closeOnBack);
+    return () => {
+      window.removeEventListener("keydown", listen);
+      window.removeEventListener("popstate", closeOnBack);
+    };
+  }, [open, state.open]);
+
   return <>
     <button type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"
-      data-admin-control="palette-open" onClick={() => setState({ ...closed, open: true })}>{palette.search}</button>
-    <PaletteView commands={commandsFor(catalogue).filter(command => visibleAreas.includes(command.area))} {...{ state, setState, choose }} />
+      data-admin-control="palette-open" onClick={event => open(event.currentTarget)}>{palette.search}</button>
+    <PaletteView commands={commandsFor(catalogue).filter(command => visibleAreas.includes(command.area))}
+      state={state} setState={setState} choose={command => {
+        if (command.action) opener.current = null;
+        choose(command);
+      }} />
   </>;
 }
