@@ -84,6 +84,9 @@ export function previewActions(transport: AdminTransport, audit: PreviewAudit[])
         throw new Error("ask_mismatch");
       }
       if (typed !== ticket.confirm?.phrase) throw new Error("ask_confirm");
+      // Tests set this to see the primary refuse a confirmed run (for example a replayed ticket).
+      const refusal = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem("sample-ask-refuse");
+      if (refusal) throw new Error(refusal);
       const answer = await submit(transport, request, proof);
       if (!("stepUp" in answer)) {
         tickets.delete(ticket.ticket);

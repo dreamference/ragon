@@ -23,7 +23,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   const [checking, setChecking] = useState(false);
   const [refused, setRefused] = useState(false);
   const [stepUp, setStepUp] = useState(false);
-  const [result, setResult] = useState<{ summary: string; node: string; job?: string; undo?: AskProposal }>();
+  const [result, setResult] = useState<{ summary: string; node: string; job?: string; undo?: AskProposal; failed?: boolean }>();
   const [once, setOnce] = useState<Record<string, string>>();
   const [undo, setUndo] = useState<AskProposal>();
   const running = useRef(false);
@@ -34,7 +34,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   }
   if (result) {
     const undoProposal = result.undo;
-    return <div className="ask-result" role="status" data-testid="ask-result">
+    return <div className="ask-result" role="status" data-testid="ask-result" data-failed={result.failed || undefined}>
       <p>{t("admin.ask.review.result", { node: result.node, summary: result.summary })}</p>
       {result.job && <button type="button" onClick={() => openJob(result.job!)}>{t("admin.ask.review.openJob")}</button>}
       {undoProposal && <button type="button" data-testid="ask-undo" onClick={() => setUndo(undoProposal)}>
@@ -105,7 +105,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       onState("done", t("admin.ask.review.result", { node: target.name, summary }));
     } catch {
       setTicket(undefined);
-      setResult({ summary: en.failed, node: target.name });
+      setResult({ summary: en.failed, node: target.name, failed: true });
       onState("done", t("admin.ask.review.result", { node: target.name, summary: en.failed }));
     }
   }

@@ -69,8 +69,13 @@ function reveal(element: HTMLElement): void {
   if (!control) target.tabIndex = -1;
   target.scrollIntoView?.({ block: "center" });
   target.focus({ preventScroll: true });
+  // The attribute is styled in ask.css; the class is the shared Admin stylesheet's hook (adm-style-parity).
   element.setAttribute("data-ask-highlight", "");
-  setTimeout(() => element.removeAttribute("data-ask-highlight"), 4000);
+  element.classList.add("ask-highlight");
+  setTimeout(() => {
+    element.removeAttribute("data-ask-highlight");
+    element.classList.remove("ask-highlight");
+  }, 4000);
 }
 
 export function useAskBox(options: AskBoxOptions): AskBox {
@@ -232,9 +237,13 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
   const over = used > limits.questionBytes;
   const reference = docsLink(areas[area]);
   const modelState = model;
+  // A selected field is a control id; it is shown by its catalogue label and sent only when it resolves.
+  const fieldPlace = field ? resolveTarget(transport, { area, control: field }, node) : null;
+  const fieldLabel = fieldPlace?.control && fieldPlace.place.includes(" → ") ? fieldPlace.place.split(" → ").slice(1).join(" → ") : undefined;
+  const selected = fieldLabel ? fieldPlace!.control : undefined;
 
   function send(words: string) {
-    const outcome = store.send(words, { area, node: node.id, nodeName: node.name, field, locale: text.locale });
+    const outcome = store.send(words, { area, node: node.id, nodeName: node.name, field: selected, locale: text.locale });
     // A sent question leaves the box; a draft that looked like a secret is cleared without echo.
     if (outcome === "sent" || outcome === "secret") setDraft("");
     input.current?.focus();
@@ -256,7 +265,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
             title={t("admin.ask.close")} onClick={close}>×</button>
         </header>}
     <p className="ask-context">{isolate(t("admin.ask.context", { area: areas[area], node: mark }), node.name)}</p>
-    {field && <p className="ask-context">{isolate(t("admin.ask.field", { field: mark }), field)}</p>}
+    {fieldLabel && <p className="ask-context">{isolate(t("admin.ask.field", { field: mark }), fieldLabel)}</p>}
     {modelState !== "ready" && <p role="status" className="ask-state" data-testid={modelState === "busy" ? "ask-busy" : "ask-down"}>
       {t(modelState === "busy" ? "admin.ask.busy" : "admin.ask.down")}{" "}
       <a href={reference} target="_blank" rel="noopener noreferrer">{t("admin.ask.reference")}</a></p>}

@@ -194,6 +194,17 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
       words: "Invite a regular user for a day", origin: "ask" }]);
 
     // Destructive: the page's password step-up and typing the node's name; nothing runs before both.
+    // A run the primary refuses after confirmation is reported as failed: no result, no undo, no audit entry.
+    await page.clock.fastForward(61_000);
+    await page.evaluate(() => sessionStorage.setItem("sample-ask-refuse", "ask_mismatch"));
+    const refused = await ask(page, "Turn the forge on");
+    await refused.getByTestId("ask-review-open").click();
+    await dialog.getByTestId("ask-confirm-typed").fill("Primary");
+    await dialog.getByTestId("ask-confirm").click();
+    await refused.locator('[data-testid="ask-result"][data-failed]').waitFor();
+    assert.equal(await refused.getByTestId("ask-undo").count(), 0);
+    assert.equal((await audit(page)).length, 1);
+    await page.evaluate(() => sessionStorage.removeItem("sample-ask-refuse"));
     const danger = await ask(page, "Make an admin invite for a day");
     const dangerCard = danger.getByTestId("ask-review");
     assert.equal(await dangerCard.getAttribute("data-risk"), "danger");
