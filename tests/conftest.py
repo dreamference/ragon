@@ -8,6 +8,8 @@ Below: no real `docker` command that changes something, no sudo and no systemd u
 
 import os
 import re
+import shutil
+import socketserver
 import sys
 import threading
 from pathlib import Path
@@ -1136,3 +1138,28 @@ def _docker_stand_in_where_docker_is_absent(request, monkeypatch):
         return
     if sys.platform != "linux":
         monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+
+
+def _bind_without_reverse_lookup(self):
+    """`HTTPServer.server_bind` without `socket.getfqdn`, which takes 35 s on a Mac for 127.0.0.1."""
+    socketserver.TCPServer.server_bind(self)
+    self.server_name, self.server_port = self.server_address[:2]
+
+
+def pytest_configure(config):
+    """macOS: a short temp folder for a Unix socket, and no reverse lookup when a test server binds.
+
+    The per-user temp folder of a Mac is ~100 characters, which with a test's folder passes the 104
+    bytes of a Unix socket's path; a loopback bind that asks DNS for its own name stalls for 35 s.
+    Linux runs are untouched.
+    """
+    if sys.platform != "darwin":
+        return
+    import http.server
+
+    http.server.HTTPServer.server_bind = _bind_without_reverse_lookup
+    if config.option.basetemp or hasattr(config, "workerinput"):
+        return
+    base = Path("/tmp") / f"pt-{os.getpid()}"
+    config.option.basetemp = base
+    config.add_cleanup(lambda: shutil.rmtree(base, ignore_errors=True))

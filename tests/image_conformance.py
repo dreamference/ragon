@@ -27,6 +27,7 @@ import json
 import os
 import re
 import socket
+import socketserver
 import struct
 import subprocess
 import sys
@@ -571,7 +572,14 @@ def serve_reference(port: int) -> None:
 
     Handler.service = linux.build_service()
     Handler.expected = os.environ.get(linux.SECRET_ENV, "")
-    ThreadingHTTPServer((sc.LOOPBACK, port), Handler).serve_forever()
+
+    class Server(ThreadingHTTPServer):
+        def server_bind(self) -> None:
+            # `HTTPServer.server_bind` asks DNS for the host's name, which stalls for 35 s on a Mac.
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+
+    Server((sc.LOOPBACK, port), Handler).serve_forever()
 
 
 if __name__ == "__main__":
