@@ -681,6 +681,117 @@ async fn browser_devices_forms_submit_same_origin_fetch_while_origin_null_form_p
     assert!(auth::load_devices(&server.config.state_dir).is_empty());
 }
 
+#[tokio::test]
+async fn owner_devices_conformance_vectors_hold() {
+    let policy = ragon_web_server::policy::Policy::embedded();
+    assert_eq!(policy.owner_devices.path, "/devices");
+    assert_eq!(policy.owner_devices.script_path, "/devices.js");
+    assert_eq!(
+        policy.owner_devices.post_paths,
+        vec!["/devices/pair", "/devices/phone", "/devices/scope", "/devices/revoke"]
+    );
+    assert_eq!(policy.owner_devices.referrer_policy, "no-referrer");
+
+    let scratch = scratch("devices-vectors");
+    let mut cfg = config(&scratch.dir, 3100, vec!["node.local".to_string()]);
+    #[cfg(unix)]
+    {
+        cfg.phone_admin = Some(fake_admin(&scratch.dir));
+    }
+    let server = Server::new(cfg).unwrap();
+
+    let pair_code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    let (pair_status, pair_headers, _) = call(&server, pair_form(&pair_code, "tablet")).await;
+    assert_eq!(pair_status, StatusCode::SEE_OTHER);
+    let device_cookie = pair_headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let device_id = auth::load_devices(&server.config.state_dir)[0].id.clone();
+    let owner_cookie = sign_in(&server).await;
+
+    let vectors: Value = serde_json::from_str(include_str!("../vectors/devices.json")).unwrap();
+    let mut minted_code = false;
+    let mut revoked_device = false;
+
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let method = case["method"].as_str().unwrap();
+        let uri = case["uri"].as_str().unwrap();
+        let host = case["host"].as_str().unwrap();
+        let mut builder = Request::builder().method(method).uri(uri).header(header::HOST, host);
+        match case["auth"].as_str().unwrap() {
+            "owner" => {
+                builder = builder.header(header::COOKIE, &owner_cookie);
+            }
+            "device" => {
+                builder = builder.header(header::COOKIE, &device_cookie);
+            }
+            "none" => {}
+            other => panic!("{name}: unknown auth {other}"),
+        }
+        if let Some(origin) = case.get("origin").and_then(Value::as_str) {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        let body = if method == "POST" {
+            builder = builder
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "text/html");
+            match case["form"].as_str().unwrap() {
+                "empty" => Body::empty(),
+                "scope_watch" => Body::from(format!("device={device_id}&scope=watch")),
+                "revoke" => Body::from(format!("device={device_id}")),
+                other => panic!("{name}: unknown form {other}"),
+            }
+        } else {
+            Body::empty()
+        };
+
+        let (status, headers, text) = call(&server, builder.body(body).unwrap()).await;
+        assert_eq!(status.as_u16(), case["status"].as_u64().unwrap() as u16, "{name}: {text}");
+        if let Some(rp) = case.get("referrerPolicy").and_then(Value::as_str) {
+            assert_eq!(headers[header::REFERRER_POLICY], rp, "{name}");
+        }
+        if let Some(ct) = case.get("contentType").and_then(Value::as_str) {
+            assert_eq!(headers[header::CONTENT_TYPE], ct, "{name}");
+        }
+        if let Some(loc) = case.get("location").and_then(Value::as_str) {
+            assert_eq!(headers[header::LOCATION], loc, "{name}");
+        }
+        if let Some(snippet) = case.get("contains").and_then(Value::as_str) {
+            assert!(text.contains(snippet), "{name}: missing {snippet:?} in {text:?}");
+        }
+        if let Some(snippet) = case.get("alsoContains").and_then(Value::as_str) {
+            assert!(text.contains(snippet), "{name}: missing {snippet:?} in {text:?}");
+        }
+        if let Some(forbidden) = case.get("notContains").and_then(Value::as_str) {
+            assert!(!text.contains(forbidden), "{name}: unexpected {forbidden:?} in {text:?}");
+        }
+        match case.get("mintsCode").and_then(Value::as_bool) {
+            Some(false) => {
+                let pairing_dir = server.config.state_dir.join("pairing");
+                assert!(
+                    !pairing_dir.exists() || std::fs::read_dir(&pairing_dir).unwrap().next().is_none(),
+                    "{name}: unexpected pairing code minted"
+                );
+            }
+            Some(true) => {
+                assert_eq!(shown_code(&text).len(), 8, "{name}");
+                minted_code = true;
+            }
+            None => {}
+        }
+        if let Some(scope_name) = case.get("expectedScope").and_then(Value::as_str) {
+            let expected = auth::Scope::parse(scope_name).unwrap();
+            assert_eq!(auth::load_devices(&server.config.state_dir)[0].scope, expected, "{name}");
+        }
+        if let Some(count) = case.get("expectedDevices").and_then(Value::as_u64) {
+            assert_eq!(auth::load_devices(&server.config.state_dir).len(), count as usize, "{name}");
+            if count == 0 {
+                revoked_device = true;
+            }
+        }
+    }
+    assert!(minted_code && revoked_device, "conformance suite must exercise code-mint and revoke success cases");
+}
+
 /// An attachment the disk took only part of is an error, not a saved file: run in a child process
 /// of this test binary whose files may not grow past 1 MiB, as a full disk refuses a write.
 #[cfg(unix)]

@@ -1,0 +1,189 @@
+{
+  "comment": "HTTP conformance for policy.json's ownerDevices routes under PW-33 (`Referrer-Policy: no-referrer`, strict CSP with no inline script, `ragon_session` owner cookie, and same-origin `Origin` check). The fixture serves loopback (`127.0.0.1:3100`) and one LAN name (`node.local:3100`), with one paired browser device (`tablet`).",
+  "cases": [
+    {
+      "name": "anonymous GET /devices is refused 401 with Referrer-Policy: no-referrer",
+      "method": "GET",
+      "uri": "/devices",
+      "host": "127.0.0.1:3100",
+      "auth": "none",
+      "status": 401,
+      "referrerPolicy": "no-referrer"
+    },
+    {
+      "name": "anonymous GET /devices.js is refused 401 without loosening guard()",
+      "method": "GET",
+      "uri": "/devices.js",
+      "host": "127.0.0.1:3100",
+      "auth": "none",
+      "status": 401,
+      "referrerPolicy": "no-referrer"
+    },
+    {
+      "name": "paired non-owner device GET /devices is refused 403 and omits /devices.js",
+      "method": "GET",
+      "uri": "/devices",
+      "host": "node.local:3100",
+      "auth": "device",
+      "status": 403,
+      "referrerPolicy": "no-referrer",
+      "notContains": "/devices.js"
+    },
+    {
+      "name": "paired non-owner device GET /devices.js is refused 403",
+      "method": "GET",
+      "uri": "/devices.js",
+      "host": "node.local:3100",
+      "auth": "device",
+      "status": 403,
+      "referrerPolicy": "no-referrer"
+    },
+    {
+      "name": "owner GET /devices keeps Referrer-Policy: no-referrer, loads external /devices.js, and includes <noscript> CLI fallback",
+      "method": "GET",
+      "uri": "/devices",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "status": 200,
+      "referrerPolicy": "no-referrer",
+      "contains": "<script src=\"/devices.js\"></script>",
+      "alsoContains": "<noscript>",
+      "notContains": "<script>"
+    },
+    {
+      "name": "owner GET /devices.js serves external script with Referrer-Policy: no-referrer and no innerHTML",
+      "method": "GET",
+      "uri": "/devices.js",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "status": 200,
+      "referrerPolicy": "no-referrer",
+      "contentType": "text/javascript; charset=utf-8",
+      "contains": "fetch(",
+      "notContains": "innerHTML"
+    },
+    {
+      "name": "raw HTML form POST /devices/pair under Referrer-Policy: no-referrer sends Origin: null and is refused 403 without minting code",
+      "method": "POST",
+      "uri": "/devices/pair",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": "null",
+      "form": "empty",
+      "status": 403,
+      "mintsCode": false
+    },
+    {
+      "name": "raw HTML form POST /devices/phone under Referrer-Policy: no-referrer sends Origin: null and is refused 403",
+      "method": "POST",
+      "uri": "/devices/phone",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": "null",
+      "form": "empty",
+      "status": 403,
+      "mintsCode": false
+    },
+    {
+      "name": "raw HTML form POST /devices/scope under Referrer-Policy: no-referrer sends Origin: null and is refused 403 without changing scope",
+      "method": "POST",
+      "uri": "/devices/scope",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": "null",
+      "form": "scope_watch",
+      "status": 403,
+      "expectedScope": "control"
+    },
+    {
+      "name": "raw HTML form POST /devices/revoke under Referrer-Policy: no-referrer sends Origin: null and is refused 403 without revoking device",
+      "method": "POST",
+      "uri": "/devices/revoke",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": "null",
+      "form": "revoke",
+      "status": 403,
+      "expectedDevices": 1
+    },
+    {
+      "name": "POST /devices/revoke without Origin header is refused 403 without revoking device",
+      "method": "POST",
+      "uri": "/devices/revoke",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": null,
+      "form": "revoke",
+      "status": 403,
+      "expectedDevices": 1
+    },
+    {
+      "name": "cross-site POST /devices/revoke is refused 403 without revoking device",
+      "method": "POST",
+      "uri": "/devices/revoke",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": "http://evil.example",
+      "form": "revoke",
+      "status": 403,
+      "expectedDevices": 1
+    },
+    {
+      "name": "POST /devices/pair to an unserved Host is refused 421 without minting code",
+      "method": "POST",
+      "uri": "/devices/pair",
+      "host": "evil.example:3100",
+      "auth": "owner",
+      "origin": "http://evil.example:3100",
+      "form": "empty",
+      "status": 421,
+      "mintsCode": false
+    },
+    {
+      "name": "same-origin script fetch POST /devices/pair with concrete Origin and no Referer mints pairing code and QR",
+      "method": "POST",
+      "uri": "/devices/pair",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": "http://127.0.0.1:3100",
+      "form": "empty",
+      "status": 200,
+      "contains": "<svg",
+      "mintsCode": true
+    },
+    {
+      "name": "same-origin script fetch POST /devices/phone with concrete Origin and no Referer answers 200",
+      "method": "POST",
+      "uri": "/devices/phone",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": "http://127.0.0.1:3100",
+      "form": "empty",
+      "status": 200
+    },
+    {
+      "name": "same-origin script fetch POST /devices/scope with concrete Origin and no Referer narrows device scope to watch",
+      "method": "POST",
+      "uri": "/devices/scope",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": "http://127.0.0.1:3100",
+      "form": "scope_watch",
+      "status": 303,
+      "location": "/devices",
+      "expectedScope": "watch"
+    },
+    {
+      "name": "same-origin script fetch POST /devices/revoke with concrete Origin and no Referer revokes device",
+      "method": "POST",
+      "uri": "/devices/revoke",
+      "host": "127.0.0.1:3100",
+      "auth": "owner",
+      "origin": "http://127.0.0.1:3100",
+      "form": "revoke",
+      "status": 303,
+      "location": "/devices",
+      "expectedDevices": 0
+    }
+  ]
+}
