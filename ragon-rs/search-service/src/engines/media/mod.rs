@@ -9,10 +9,19 @@ use reqwest::RequestBuilder;
 use serde::de::DeserializeOwned;
 use std::time::UNIX_EPOCH;
 
+mod api_news;
+mod keyed_images;
 mod open_images;
+mod rss_news;
+mod web_images;
 
 pub fn engines() -> Vec<Box<dyn Engine>> {
-    open_images::engines()
+    let mut all = open_images::engines();
+    all.extend(keyed_images::engines());
+    all.extend(web_images::engines());
+    all.extend(rss_news::engines());
+    all.extend(api_news::engines());
+    all
 }
 
 pub(super) async fn send_checked(
@@ -415,5 +424,24 @@ mod tests {
         assert!(http_url("https://user:pass@example.com/a.jpg").is_none());
         assert_eq!(language_code("pt-BR"), Some("pt"));
         assert_eq!(language_code("auto"), None);
+    }
+
+    #[test]
+    fn registers_only_live_recorded_working_engines_and_omits_deferred_ones() {
+        let list = engines();
+        let summary: Vec<(&str, &[crate::Category], bool)> = list
+            .iter()
+            .map(|e| (e.id(), e.categories(), e.needs_key()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("wikicommons.images", &[crate::Category::Images][..], false),
+                ("openverse", &[crate::Category::Images][..], false),
+                ("bing images", &[crate::Category::Images][..], false),
+                ("google news", &[crate::Category::News][..], false),
+                ("bing news", &[crate::Category::News][..], false),
+            ]
+        );
     }
 }
