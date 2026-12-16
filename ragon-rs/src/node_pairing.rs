@@ -243,11 +243,11 @@ pub fn record_json(node: &str, name: &str, user: &str, ssh_port: u16) -> serde_j
     serde_json::json!({"node": node, "name": name, "user": user, "ssh_port": ssh_port})
 }
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
 }
 
-fn nodes_dir(home: &Path) -> PathBuf {
+pub(crate) fn nodes_dir(home: &Path) -> PathBuf {
     home.join(".config").join("dreamference").join("nodes")
 }
 
@@ -353,6 +353,7 @@ pub enum Served {
     /// [`NIGHT_REFUSAL`] as the JSON error the sender reads, so its task fails with that reason
     /// instead of waiting for a node that will never work it.
     Night(Vec<String>),
+    ModelTransfer { key: String, probe: bool },
 }
 
 /// Why a node other than a Linux or Windows one (the Mac node) takes no Night Shift task from
@@ -367,6 +368,9 @@ pub fn route(words: &[String]) -> Option<Served> {
     let word = |w: &String| !w.is_empty() && !w.starts_with('-') && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '='));
     match (operation.as_str(), arguments) {
         ("info", []) => Some(Served::Info),
+        ("model-sync-version" | "model-sync-v2", [key]) if word(key) => Some(Served::ModelTransfer {
+            key: key.clone(), probe: operation == "model-sync-version",
+        }),
         ("unpair", []) => Some(Served::Unpair),
         ("status" | "start" | "stop", []) => Some(Served::Server(vec![operation.clone()])),
         ("night-submit" | "night-status" | "night-cancel" | "night-fetched", [_]) => Some(Served::Night(words.to_vec())),
@@ -448,6 +452,7 @@ pub fn run_serve_job(args: &[String]) -> i32 {
         return 2;
     };
     match served {
+        Served::ModelTransfer { key, probe } => crate::node_model_transfer::receive_windows(&key, tag, probe),
         Served::Info => match own_node_id() {
             Some(id) => {
                 println!("{}", info_json(&id, &host_name(), &user_name(), env!("CARGO_PKG_VERSION"), ragon_node_locator::DEFAULT_MODEL_PORT));

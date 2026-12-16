@@ -136,6 +136,7 @@ fn named(name: &str) -> Node {
 pub const PIN_ENV: &str = "RAGON_NODE";
 
 const USAGE: &str = "Usage: ragon node [list [--json]] | ragon node use <name|address> | ragon node forget\n       \
+                     ragon node sync-model <paired-node> <model-key>   (send an adopted Windows model)\n       \
                      ragon node peers [--json]   (node peers NetBird lists; none is used by itself)\n       \
                      ragon node use <overlay name> [--yes]   (adopt one, after checking it is the node)\n       \
                      ragon node remote join --code <8 digits>   (remote access, on the node's LAN)";
@@ -947,6 +948,7 @@ pub fn is_pairing_words(args: &[&str]) -> bool {
 
 /// Runs `ragon node …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
+    if let Some(result) = crate::node_model_transfer::command(args) { return result; }
     if let Request::Pairing(rest) = Request::from_args(args) {
         return match rest.as_slice() {
             [cmd, target] if cmd == "pair" => crate::node_pairing::run_pair(target, 22),

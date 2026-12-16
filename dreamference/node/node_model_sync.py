@@ -25,6 +25,8 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final
 
+SYNC_PROTOCOL: Final[bytes] = b"RAGON-MODEL-SYNC 2"
+REFUSED: Final[int] = 2
 GIB: Final[int] = 1024**3
 
 # Free space a copy leaves on the receiving disk.
@@ -177,6 +179,16 @@ class NodeModelSync:
             # node on the network first (NodePairing.resolve).
             record = dict(record, address=address, address_fixed=True)
         hub = cls.hub()
+        resumed = cls._native_sync(record, model_key, hub)
+        if resumed is not None:
+            return resumed
+        return cls._legacy_sync(record, model_key, hub)
+
+    @classmethod
+    def _legacy_sync(cls, record: dict[str, Any], model_key: str, hub: Path) -> int:
+        """Stream a cache tar to a node that takes the original model-receive operation."""
+        from dreamference.node.node_pairing import NodePairing
+
         repos = cls.repos(model_key)
         found = {repo: cls.members(hub, repo) for repo in repos}
         missing = [cls._described(repo) for repo, paths in found.items() if paths is None]
@@ -227,6 +239,84 @@ class NodeModelSync:
             f"Serve it there with: ragon-admin node set {record['name']} --model {model_key}"
         )
         return 0
+
+    @classmethod
+    def _native_sync(cls, record: dict[str, Any], key: str, hub: Path) -> int | None:
+        """Use the verified-file protocol when both ends carry it."""
+        from dreamference.node.node_pairing import NodePairing
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        binary = CodexInstaller.get_codex_executable()
+        if not binary:
+            return None
+        try:
+            if not cls._supports_native(binary, key):
+                return None
+            probe = subprocess.run(
+                NodePairing.ssh_command(record, f"model-sync-version {key}"),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            if probe.returncode == REFUSED:
+                return None
+            if probe.returncode or probe.stdout.strip() != SYNC_PROTOCOL:
+                raise ValueError("the paired node did not confirm the model transfer protocol")
+            command = NodePairing.ssh_command(record, f"model-sync-v2 {key}")
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
+                assert peer.stdin is not None and peer.stdout is not None
+                try:
+                    sent = subprocess.run(
+                        [binary, "node", "model-upload", key, str(hub)],
+                        stdin=peer.stdout,
+                        stdout=peer.stdin,
+                        check=False,
+                    )
+                finally:
+                    peer.stdin.close()
+                reply = peer.stdout.readline(4096)
+                if sent.returncode or peer.wait():
+                    raise ValueError("the transfer stopped before adoption")
+                acknowledgement = json.loads(reply)
+                if (
+                    not isinstance(acknowledgement, dict)
+                    or acknowledgement.get("adopted") is not True
+                ):
+                    raise ValueError("the paired node did not adopt the model")
+        except (OSError, ValueError, LookupError, subprocess.TimeoutExpired) as error:
+            _warn(f"Model sync failed: {error}")
+            return 1
+        _say(f"✅ {record['name']} has {key}. {json.dumps(acknowledgement.get('transfer', {}))}")
+        return 0
+
+    @staticmethod
+    def _supports_native(binary: str, key: str) -> bool:
+        """Check the installed launcher's own registry and wire protocol."""
+        result = subprocess.run(
+            [binary, "node", "model-sync-version", key],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        return result.returncode == 0 and result.stdout.strip() == SYNC_PROTOCOL
+
+    @classmethod
+    def native_receive(cls, key: str, probe: bool) -> int:
+        """Serve the portable resumable receiver through a paired Linux command."""
+        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        binary = CodexInstaller.get_codex_executable()
+        if not binary or key not in ModelMatrixRegistry.MATRIX or not cls._supports_native(binary, key):
+            return 2
+        if probe:
+            _say(SYNC_PROTOCOL.decode("ascii"))
+            return 0
+        return subprocess.run(
+            [binary, "node", "model-download", key, str(cls.hub())], check=False
+        ).returncode
 
     @classmethod
     def _described(cls, repo: str) -> str:

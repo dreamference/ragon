@@ -108,6 +108,38 @@ impl ModelRegistry {
         self.model.engines.get(&self.model.default_engine)
     }
 
+    /// The registry this build carries: the export committed beside the crate.
+    pub fn bundled() -> Result<Self, String> {
+        Self::parse(include_str!("../vectors/model-registry.json"))
+    }
+
+    /// The repositories a node needs to serve `model_key`, each at the revision its folder holds:
+    /// the checkpoint, every recipe's drafter and engine assets, the default engine's first,
+    /// without duplicates. These are the folders `ragon-admin node sync-model` sends
+    /// (`NodeModelSync.repos`, compared by vectors/model-sync-folders.json). None for a key this
+    /// registry does not carry.
+    pub fn sync_folders(&self, model_key: &str) -> Option<Vec<(String, String)>> {
+        if model_key != self.default_model {
+            return None;
+        }
+        let revision = self.model.pinned_revision.clone().or_else(|| self.default_recipe().map(|r| r.revision.clone()))?;
+        let mut folders = vec![(self.model.hf_repo_id.clone(), revision)];
+        let recipes = self
+            .default_recipe()
+            .into_iter()
+            .chain(self.model.engines.iter().filter(|(name, _)| **name != self.model.default_engine).map(|(_, r)| r));
+        for recipe in recipes {
+            let drafter = recipe.speculative_config.iter().map(|d| (d.model.clone(), d.revision.clone()));
+            let assets = recipe.engine_assets.iter().map(|a| (a.repo.clone(), a.revision.clone()));
+            for (repo, revision) in drafter.chain(assets) {
+                if !folders.iter().any(|(r, _)| *r == repo) {
+                    folders.push((repo, revision));
+                }
+            }
+        }
+        Some(folders)
+    }
+
     /// The SHA-256 of a file of a release-hosted repository (the drafter, the sparse head).
     pub fn release_sha256(&self, repo: &str, file: &str) -> Option<&str> {
         self.model.release_sources.get(repo)?.files.get(file).map(|f| f.sha256.as_str())

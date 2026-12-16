@@ -67,6 +67,8 @@ MONITOR_STATUS_MAX_ARGUMENTS: Final[int] = 1
 SET_MODEL_OPERATION: Final[str] = "set-model"
 UNPAIR_OPERATION: Final[str] = "unpair"
 WIPE_OPERATION: Final[str] = "wipe"
+MODEL_SYNC_VERSION: Final[str] = "model-sync-version"
+MODEL_SYNC_RECEIVE: Final[str] = "model-sync-v2"
 MODEL_RECEIVE_OPERATION: Final[str] = "model-receive"
 MODEL_RECEIVE_ARGUMENTS: Final[int] = 2  # <key> <size>
 JOB_SUBMIT: Final[str] = "job-submit"
@@ -415,14 +417,8 @@ class NodeServe:
         Returns:
             int | None: The exit code, or None when this is not one of these operations.
         """
-        if (
-            operation == MODEL_RECEIVE_OPERATION
-            and len(arguments) == MODEL_RECEIVE_ARGUMENTS
-            and COUNT.fullmatch(arguments[1])
-        ):
-            from dreamference.node.node_model_sync import NodeModelSync
-
-            return NodeModelSync.receive(arguments[0], int(arguments[1]))
+        if operation in (MODEL_SYNC_VERSION, MODEL_SYNC_RECEIVE, MODEL_RECEIVE_OPERATION):
+            return cls._model_operation(operation, arguments)
         if operation == RECEIVE_OPERATION:
             from dreamference.node.node_adapter_sync import NodeAdapterSync
 
@@ -435,6 +431,23 @@ class NodeServe:
             operation == MONITOR_STATUS_OPERATION and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
         ):
             return cls.subsystem_operation(operation, arguments)
+        return None
+
+    @classmethod
+    def _model_operation(cls, operation: str, arguments: list[str]) -> int | None:
+        """Route only the model protocol's fixed request shapes."""
+        if operation in (MODEL_SYNC_VERSION, MODEL_SYNC_RECEIVE) and len(arguments) == 1:
+            from dreamference.node.node_model_sync import NodeModelSync
+
+            return NodeModelSync.native_receive(arguments[0], operation == MODEL_SYNC_VERSION)
+        if (
+            operation == MODEL_RECEIVE_OPERATION
+            and len(arguments) == MODEL_RECEIVE_ARGUMENTS
+            and COUNT.fullmatch(arguments[1])
+        ):
+            from dreamference.node.node_model_sync import NodeModelSync
+
+            return NodeModelSync.receive(arguments[0], int(arguments[1]))
         return None
 
     @classmethod
