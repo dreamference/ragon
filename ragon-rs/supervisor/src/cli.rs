@@ -45,7 +45,7 @@ pub const STALE_AFTER_S: u64 = 15;
 
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
-[--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]";
+[--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {

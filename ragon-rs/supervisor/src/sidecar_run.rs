@@ -891,8 +891,12 @@ pub fn take_requests(state_dir: &Path) -> Vec<(bool, String)> {
 ///
 /// `server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]` (administrator): makes
 /// the `lan` ports' firewall rules afresh after a port changed in the settings.
+///
+/// `server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]` (administrator, installed
+/// service): [`prepare_step`], what `ragon update` runs with a new tree's ragon before any of its
+/// sidecars starts.
 pub fn request_cli(args: &[String], default_state_dir: PathBuf) -> i32 {
-    let usage = "usage: server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]";
+    let usage = "usage: server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]\n       server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]";
     let mut state_dir = default_state_dir;
     let mut name = crate::cli::DEFAULT_SERVICE_NAME.to_string();
     let mut dir = None;
@@ -916,10 +920,13 @@ pub fn request_cli(args: &[String], default_state_dir: PathBuf) -> i32 {
             _ => dir = Some(PathBuf::from(value)),
         }
     }
-    if words == ["firewall"] {
+    if words == ["firewall"] || words == ["prepare"] {
         if !crate::firewall::service_name_ok(&name) {
             eprintln!("--name {name:?}: letters, digits, '_' and '-' only, and no '-SC-'");
             return 2;
+        }
+        if words == ["prepare"] {
+            return prepare_cli(&name, &state_dir, dir.as_deref());
         }
         return firewall_cli(&name, &state_dir, dir.as_deref());
     }
@@ -973,6 +980,87 @@ fn firewall_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
             println!("would make {}", r.describe(name).trim_start_matches("firewall: "));
         }
         0
+    }
+}
+
+/// The account name a service's configuration holds (`QueryServiceConfigW`), as `LookupAccountName`
+/// and `icacls` take it: `LocalSystem` is `NT AUTHORITY\SYSTEM`, a local `.\name` is `name`.
+pub fn service_account_name(start_name: &str) -> String {
+    let name = start_name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("LocalSystem") {
+        return r"NT AUTHORITY\SYSTEM".into();
+    }
+    name.strip_prefix(".\\").unwrap_or(name).to_string()
+}
+
+/// One line: every run of whitespace (PowerShell's and icacls' line breaks too) made one space.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `server sidecar prepare`: for every sidecar the descriptors describe (switched off ones too), its
+/// own folder made private to the installed service's account and read back (`dirs`,
+/// [`make_private_dirs`] on a node), then the sidecar firewall rules made afresh as `server sidecar
+/// firewall` makes them (`apply`, [`crate::firewall::apply_sidecars`], which reads every rule back
+/// by its name after the run). `account` is the installed service's account, `None` when it is not
+/// installed. Returns the lines to print; an error is one line naming the sidecar (or the rule,
+/// whose name holds the sidecar's id) and what failed. A descriptor the loader refuses is left out
+/// here as it is at every start: it is never started, so it needs neither folder nor rule.
+pub fn prepare_step(
+    name: &str,
+    state_dir: &Path,
+    plans: Result<Vec<Plan>, String>,
+    account: impl FnOnce(&str) -> Result<Option<String>, String>,
+    dirs: impl Fn(&Path, &[Plan], &str) -> Result<Vec<PathBuf>, String>,
+    apply: impl FnOnce(&str, &[crate::firewall::SidecarRule]) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let plans = plans.map_err(|e| one_line(&format!("sidecar descriptors: {e}")))?;
+    let account = match account(name) {
+        Ok(Some(account)) => service_account_name(&account),
+        Ok(None) => return Err(format!("service {name} is not installed: run `ragon server install` first")),
+        Err(e) => return Err(one_line(&format!("service {name}: its account cannot be read: {e}"))),
+    };
+    let mut lines = Vec::new();
+    for plan in &plans {
+        let made = dirs(state_dir, std::slice::from_ref(plan), &account).map_err(|e| one_line(&format!("sidecar {}: its folder: {e}", plan.id)))?;
+        lines.extend(made.iter().map(|d| format!("sidecar folder: {} (SYSTEM, Administrators, {account}; checked)", d.display())));
+    }
+    let rules = firewall_rules(&plans);
+    apply(name, &rules).map_err(|e| one_line(&format!("sidecar firewall rules: {e}")))?;
+    lines.extend(rules.iter().map(|r| r.describe(name)));
+    Ok(lines)
+}
+
+fn prepare_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
+    let Some(dir) = sidecars_dir(dir) else {
+        eprintln!("sidecar prepare: no sidecars folder: pass --sidecars-dir");
+        return 2;
+    };
+    #[cfg(windows)]
+    let done = prepare_step(
+        name,
+        state_dir,
+        plans(state_dir, &dir),
+        |n| crate::windows_service::account(n).map_err(|e| e.to_string()),
+        make_private_dirs,
+        crate::firewall::apply_sidecars,
+    );
+    // The Linux and Mac nodes keep their own folders and firewall: the folders are made, the rules
+    // shown, not made.
+    #[cfg(not(windows))]
+    let done = prepare_step(name, state_dir, plans(state_dir, &dir), |_| Ok(Some("the service's account".into())), make_private_dirs, |_, _| Ok(()))
+        .map(|lines| lines.into_iter().map(|l| l.strip_prefix("firewall: ").map_or(l.clone(), |r| format!("would make {r}"))).collect::<Vec<_>>());
+    match done {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("sidecar prepare: {e}");
+            1
+        }
     }
 }
 
@@ -1356,6 +1444,130 @@ mod tests {
         // An outbound sidecar (the tunnel, search) is not blocked.
         let outbound = Descriptor::parse(&text.replace("confined", "outbound"), "x").unwrap().plan(&policy, &on, Tier::Large, &folders).unwrap();
         assert!(firewall_rules(&[outbound]).iter().all(|r| r.block.is_none()));
+    }
+
+    /// `server sidecar prepare` (what `ragon update` runs with a new tree's ragon): every described
+    /// sidecar's folder, a switched-off one too, for the installed service's account, then the rules;
+    /// a failure is one line naming the sidecar or its rule, and nothing is applied after a folder
+    /// fails.
+    #[test]
+    fn prepare_makes_every_folder_then_the_rules_and_a_failure_is_one_line_naming_it() {
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let plan = |text: &str, id: &str| Descriptor::parse(text, id).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
+        let plans = vec![
+            plan(r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined"}"#, "netbird-server"),
+            plan(r#"{"schema": 1, "id": "standin", "program": "standin.exe"}"#, "standin"),
+        ];
+        assert!(!plans[0].enabled, "netbird-server ships off and is still prepared");
+        let state = Path::new("/d/node");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let dirs = |_: &Path, p: &[Plan], account: &str| -> Result<Vec<PathBuf>, String> {
+            asked.borrow_mut().push(format!("{} {account}", p[0].id));
+            Ok(vec![PathBuf::from(format!("/d/{}", p[0].id))])
+        };
+        let mut applied = Vec::new();
+        let lines = prepare_step("ragon-node", state, Ok(plans.clone()), |n| Ok(Some(format!(r"NT SERVICE\{n}"))), dirs, |service, rules| {
+            applied = rules.iter().map(|r| format!("{service} {} {}", r.id, r.port_name)).collect();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*asked.borrow(), [r"netbird-server NT SERVICE\ragon-node", r"standin NT SERVICE\ragon-node"]);
+        assert_eq!(applied, ["ragon-node netbird-server block-inbound", "ragon-node netbird-server block-outbound"]);
+        assert_eq!(lines[0], r"sidecar folder: /d/netbird-server (SYSTEM, Administrators, NT SERVICE\ragon-node; checked)");
+        assert!(lines[2].starts_with("firewall: Ragon-Node-ragon-node-SC-netbird-server-block-inbound.* ("), "{lines:?}");
+        assert_eq!(lines.len(), 4);
+        // The account as the service's configuration holds it.
+        let local = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(Some("LocalSystem".into())), dirs, |_, _| Ok(())).unwrap();
+        assert!(local[0].ends_with(r"(SYSTEM, Administrators, NT AUTHORITY\SYSTEM; checked)"), "{local:?}");
+        let no_apply = |_: &str, _: &[crate::firewall::SidecarRule]| -> Result<(), String> { panic!("no rule may be made") };
+        // Not installed: nothing is made.
+        asked.borrow_mut().clear();
+        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(None), dirs, no_apply).unwrap_err();
+        assert_eq!(err, "service ragon-node is not installed: run `ragon server install` first");
+        assert!(asked.borrow().is_empty());
+        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Err("OpenService ragon-node:\r\n Access is denied.".into()), dirs, no_apply).unwrap_err();
+        assert_eq!(err, "service ragon-node: its account cannot be read: OpenService ragon-node: Access is denied.");
+        // A folder that is not private: named by its sidecar, and no rule is made.
+        let open = |_: &Path, p: &[Plan], _: &str| -> Result<Vec<PathBuf>, String> {
+            if p[0].id == "standin" { Err("C:\\ProgramData\\Ragon\\standin: not private:\n  it also admits S-1-1-0".into()) } else { Ok(Vec::new()) }
+        };
+        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(Some("x".into())), open, no_apply).unwrap_err();
+        assert_eq!(err, r"sidecar standin: its folder: C:\ProgramData\Ragon\standin: not private: it also admits S-1-1-0");
+        // A rule that cannot be made: one line, the rule's name holding the sidecar's id.
+        let refused = |_: &str, _: &[crate::firewall::SidecarRule]| -> Result<(), String> {
+            Err("firewall rules: powershell exit code: 1: rule Ragon-Node-ragon-node-SC-netbird-server-block-inbound.0a1b2c3d not made:\r\n Access is denied.\r\n".into())
+        };
+        let err = prepare_step("ragon-node", state, Ok(plans), |_| Ok(Some("x".into())), dirs, refused).unwrap_err();
+        assert!(!err.contains(['\n', '\r']) && err.starts_with("sidecar firewall rules: ") && err.contains("SC-netbird-server-block-inbound") && err.ends_with("Access is denied."), "{err}");
+        let err = prepare_step("ragon-node", state, Err("policy.json: no budget".into()), |_| panic!("not asked"), dirs, no_apply).unwrap_err();
+        assert_eq!(err, "sidecar descriptors: policy.json: no budget");
+    }
+
+    #[test]
+    fn a_service_account_is_named_as_the_lookup_takes_it() {
+        assert_eq!(service_account_name("LocalSystem"), r"NT AUTHORITY\SYSTEM");
+        assert_eq!(service_account_name(""), r"NT AUTHORITY\SYSTEM");
+        assert_eq!(service_account_name(r".\ragon"), "ragon");
+        assert_eq!(service_account_name(r"NT SERVICE\ragon-node"), r"NT SERVICE\ragon-node");
+        assert_eq!(service_account_name(r"NT AUTHORITY\LocalService"), r"NT AUTHORITY\LocalService");
+    }
+
+    /// The verb itself, from the command line: the descriptors' folders are made (each sidecar's
+    /// `{data_dir}` beside the state folder) and the rules shown; descriptors that cannot be read
+    /// and a bad service name are refused.
+    #[cfg(not(windows))]
+    #[test]
+    fn server_sidecar_prepare_makes_each_folder_and_refuses_what_it_cannot_read() {
+        let dir = std::env::temp_dir().join(format!("sidecar-prepare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, sidecars) = (dir.join("node"), dir.join("sidecars"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&sidecars).unwrap();
+        let (state_arg, sidecars_arg) = (state.display().to_string(), sidecars.display().to_string());
+        let args = |name: &str| -> Vec<String> {
+            ["prepare", "--name", name, "--state-dir", &state_arg, "--sidecars-dir", &sidecars_arg].map(String::from).to_vec()
+        };
+        assert_eq!(request_cli(&args("ragon-node"), PathBuf::new()), 1, "no policy.json: nothing to prepare from");
+        std::fs::write(sidecars.join(sidecar::POLICY_FILE), include_str!("../sidecars/policy.json")).unwrap();
+        std::fs::write(sidecars.join("netbird-server.json"), r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined"}"#).unwrap();
+        std::fs::write(sidecars.join("standin.json"), r#"{"schema": 1, "id": "standin", "program": "standin.exe"}"#).unwrap();
+        assert_eq!(request_cli(&args("ragon-node"), PathBuf::new()), 0);
+        assert!(dir.join("netbird-server").is_dir() && dir.join("standin").is_dir());
+        assert_eq!(request_cli(&args("a-SC-b"), PathBuf::new()), 2);
+        assert_eq!(request_cli(&["prepare".into(), "--name".into()], PathBuf::new()), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Elevated (a box proof): the real folder step and rules for the current user as the account;
+    /// a folder another account may read (an explicit Everyone entry the grant leaves in place)
+    /// fails the preparation, naming the sidecar.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs an administrator: run by the box proof of `server sidecar prepare`"]
+    fn prepare_on_windows_reads_each_folder_back_and_refuses_one_another_account_may_read() {
+        let dir = std::env::temp_dir().join(format!("sidecar-prepare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = dir.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        let service = format!("ragon-test-prep-{}", std::process::id());
+        let folders = Folders { install: dir.clone(), data_root: dir.clone(), state: state.clone() };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let plans = vec![Descriptor::parse(r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined"}"#, "netbird-server")
+            .unwrap()
+            .plan(&policy, &Settings::default(), Tier::Large, &folders)
+            .unwrap()];
+        let me = std::env::var("USERNAME").unwrap();
+        let account = |_: &str| -> Result<Option<String>, String> { Ok(Some(me.clone())) };
+        let lines = prepare_step(&service, &state, Ok(plans.clone()), account, make_private_dirs, crate::firewall::apply_sidecars).unwrap();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let everyone = std::process::Command::new("icacls").args([dir.join("netbird-server").display().to_string(), "/grant".into(), "*S-1-1-0:(R)".into()]).output().unwrap();
+        assert!(everyone.status.success());
+        let err = prepare_step(&service, &state, Ok(plans), account, make_private_dirs, crate::firewall::apply_sidecars).unwrap_err();
+        assert!(err.starts_with("sidecar netbird-server: its folder: ") && err.contains("S-1-1-0") && !err.contains('\n'), "{err}");
+        crate::firewall::apply_sidecars(&service, &[]).unwrap();
+        crate::firewall::remove(&service).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The real start: `build` from a sidecars folder, two sidecars with a GPU reserve and room for
