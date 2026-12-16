@@ -21,9 +21,9 @@ import {
 } from "./backups";
 
 /** Presentation only: the state of the backups as the page shows it. */
-export function BackupsView({ status, node }: { status: BackupStatus; node: string }) {
+export function BackupsView({ status }: { status: BackupStatus; node: string }) {
   return <section className="admin-backups" aria-label={text.title}>
-    <h2>{text.title} · {node}</h2>
+    <h2>{text.scheduleHeading}</h2>
     <p {...askAnchor("backups", "fact.backups.destination")}>{text.destination}: {status.destination || text.noDestination}</p>
     <p {...askAnchor("backups", "fact.backups.key")}>{status.fingerprint ? text.fingerprint(status.fingerprint) : text.noKey}</p>
     <p>{text.keyNote}</p>

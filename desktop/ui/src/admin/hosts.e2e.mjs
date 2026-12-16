@@ -160,7 +160,7 @@ for (const host of ["web", "electron"]) {
       }
       await changeRole("admin");
       await button("Admin").click();
-      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
       await page.evaluate(() => { document.documentElement.dir = "rtl"; });
       const menu = await page.locator(".admin-shell aside").boundingBox();
       const content = await page.locator(".admin-shell main").boundingBox();
@@ -415,10 +415,10 @@ for (const host of ["web", "electron"]) {
       }, host);
       await page.goto(origin);
       await page.getByRole("button", { name: "Admin", exact: true }).click();
-      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
       const target = page.getByLabel("Target node");
       await target.selectOption(MEMBER);
-      await page.getByRole("heading", { name: "Dashboard on Member" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
       assert.equal(await page.locator(".admin-preview").count(), 0);
 
       const menu = page.getByRole("navigation", { name: "Areas" });
@@ -1074,11 +1074,11 @@ for (const host of ["web", "electron"]) {
       const dialog = page.getByRole("dialog");
       const target = page.getByLabel("Target node");
       await button("Admin").click();
-      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
       await button("Forge").click();
 
       // Primary node shows record state, storage alarm, backup state, and clean primary link.
-      await page.getByRole("heading", { name: "Forge · Primary" }).waitFor();
+      await page.getByRole("heading", { name: "Forge on Primary" }).waitFor();
       await page.getByText("Forge of record").waitFor();
       await page.getByText("owner/ragon (shared)").waitFor();
       await page.getByText("1.73 GB (10 GB budget)").waitFor();
@@ -1091,7 +1091,7 @@ for (const host of ["web", "electron"]) {
 
       // Member node shows distinct mirror state, held backup, and distinct member destination.
       await target.selectOption(MEMBER);
-      await page.getByRole("heading", { name: "Forge · Member" }).waitFor();
+      await page.getByRole("heading", { name: "Forge on Member" }).waitFor();
       await page.getByText("Read-only mirror of Primary").waitFor();
       await page.getByText("owner/ragon-mirror (private, mirror)").waitFor();
       await page.getByText("450.0 MB (10 GB budget)").waitFor();
@@ -1348,7 +1348,7 @@ for (const host of ["web", "electron"]) {
       const target = page.getByLabel("Target node");
 
       await button("Admin").click();
-      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
 
       // RQ-26.1: Developer area is off by default in navigation even when Primary has source.
       assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
@@ -1406,7 +1406,7 @@ for (const host of ["web", "electron"]) {
 
       // Switching to ineligible source-less Member hides Developer nav, steps off Developer view, and hides Settings switch.
       await target.selectOption(MEMBER);
-      await page.getByRole("heading", { name: "Dashboard on Member" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
       assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
       assert.equal(await page.getByRole("button", { name: "Build Ragon from source" }).count(), 0);
       await nav.getByRole("button", { name: "Settings", exact: true }).click();
@@ -1493,7 +1493,7 @@ for (const host of ["web", "electron"]) {
       await page.goto(`${origin}/`);
       const nav = page.getByRole("navigation", { name: "Areas" });
       await page.getByRole("button", { name: "Admin", exact: true }).click();
-      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
       assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
       await nav.getByRole("button", { name: "Settings", exact: true }).click();
       await page.getByRole("heading", { name: "Settings on Primary" }).waitFor();
@@ -1825,7 +1825,7 @@ for (const host of ["web", "electron"]) {
       const target = page.getByLabel("Target node");
 
       await button("Admin").click();
-      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
       await nav.getByRole("button", { name: "Host", exact: true }).click();
       await page.getByRole("heading", { name: "Host on Primary", exact: true }).waitFor();
 
@@ -2196,7 +2196,7 @@ for (const host of ["web", "electron"]) {
       const target = page.getByLabel("Target node");
 
       await button("Admin").click();
-      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
       await nav.getByRole("button", { name: "Sidecars", exact: true }).click();
       await page.getByRole("heading", { name: "Sidecars on Primary", exact: true }).waitFor();
 
@@ -2713,9 +2713,9 @@ for (const host of ["web", "electron"]) {
       const target = page.getByLabel("Target node");
 
       await button("Admin").click();
-      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
       await nav.getByRole("button", { name: "Keys and certificates", exact: true }).click();
-      await page.getByRole("heading", { name: "Keys and certificates on Primary", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Keys and certificates", exact: true }).waitFor();
 
       // RQ-56.1: Verified node UUID, service rows, fingerprints, expiry warnings (expired + soon), and disabled mutations.
       await page.getByText(`Verified node UUID: ${PRIMARY}`).waitFor();
@@ -2754,7 +2754,7 @@ for (const host of ["web", "electron"]) {
 
       // Switch to Member: Member's certificate fingerprint renders, AND primary's all-users keys remain revocable!
       await target.selectOption(MEMBER);
-      await page.getByRole("heading", { name: "Keys and certificates on Member", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Keys and certificates", exact: true }).waitFor();
       await page.getByText(`Verified node UUID: ${MEMBER}`).waitFor();
       await page.getByText(fixture.memberFpLeaf).waitFor();
 
@@ -2774,14 +2774,14 @@ for (const host of ["web", "electron"]) {
 
       // Switching to MismatchNode fails closed on node UUID mismatch while keeping primary regular keys visible.
       await target.selectOption(fixture.MISMATCH_MEMBER);
-      await page.getByRole("heading", { name: "Keys and certificates on MismatchNode", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Keys and certificates", exact: true }).waitFor();
       await page.getByText("Certificate inventory unavailable: the reported node UUID did not match the selected node.").waitFor();
       assert.equal(await page.getByText(fixture.primaryFpLeaf).count(), 0);
       await page.getByText("workstation-cli").waitFor();
 
       // Switching to OfflineNode shows disconnected certificate inventory state while keeping primary regular keys visible.
       await target.selectOption(fixture.OFFLINE_MEMBER);
-      await page.getByRole("heading", { name: "Keys and certificates on OfflineNode", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Keys and certificates", exact: true }).waitFor();
       await page.getByText("Certificate inventory unavailable: the selected node could not be reached.").waitFor();
       await page.getByText("workstation-cli").waitFor();
 

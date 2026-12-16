@@ -302,8 +302,8 @@ export function KeysPage({
         )}
       </section>
 
-      <section aria-label={text.keysHeading}>
-        <h2>{text.keysHeading}</h2>
+      <section aria-label={text.keysHeading(primaryDisplayName)}>
+        <h2>{text.keysHeading(primaryDisplayName)}</h2>
         <p>{text.keysPrimaryNote(primaryDisplayName)}</p>
 
         {!session.accounts ? (

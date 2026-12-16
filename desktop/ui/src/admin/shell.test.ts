@@ -1,7 +1,7 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
+import { AdminConnection, AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
 import { Confirmation, Once, submit } from "./ActionForm";
 import { areas, type Area } from "./english";
 import { transportAudit } from "./pages/audit/auditTransport";
@@ -48,14 +48,16 @@ describe("T15 shared renderer", () => {
       for (const [id, label] of Object.entries(areas)) {
         const area = id as Area;
         const html = render(h(AdminPage, { area, node, session: admin, transport, openJob: noop }));
-        expect(html).toContain(`<h1>${label} on ${node.name}</h1>`);
+        const heading = area === "dashboard" ? "Fleet overview" : area === "audit" ? "Fleet audit log" : area === "keys" ? label : `${label} on ${node.name}`;
+        expect(html).toContain(`<h1>${heading}</h1>`);
+        expect(html.match(/<h1>/g)).toHaveLength(1);
         if (area === "server") {
           expect(html).toContain("<h2>Model Server</h2>");
           expect(html).toContain('<button disabled="">Restart server</button>');
           continue;
         }
         if (area === "forge") {
-          expect(html).toContain(`<h2>Forge · ${node.name}</h2>`);
+          expect(html).not.toContain(`<h2>Forge · ${node.name}</h2>`);
           expect(html).toContain("Turn on Forge");
           expect(html).toContain("Turn off Forge");
           expect(html).toContain("Show command");
@@ -70,7 +72,7 @@ describe("T15 shared renderer", () => {
           const enabledHtml = render(
             h(AdminPage, { area, node, session: admin, transport, openJob: noop, developerEnabled: true }),
           );
-          expect(enabledHtml).toContain(`<h2>Developer · ${node.name}</h2>`);
+          expect(enabledHtml).not.toContain(`<h2>Developer · ${node.name}</h2>`);
           expect(enabledHtml).toContain("Show command");
           continue;
         }
@@ -90,7 +92,7 @@ describe("T15 shared renderer", () => {
         }
         if (area === "keys") {
           expect(html).toContain(`<h2>TLS certificates · ${node.name}</h2>`);
-          expect(html).toContain("<h2>API keys</h2>");
+          expect(html).toContain("<h2>API keys · Primary (Primary)</h2>");
           expect(html).toContain("Renew certificate");
           expect(html).toContain("Revoke certificate");
           continue;
@@ -111,7 +113,7 @@ describe("T15 shared renderer", () => {
       `"<aside><button class="admin-menu" aria-expanded="false">Areas</button></aside>"`
     );
     expect(html).toContain("Target node");
-    expect(html).toContain("Dashboard on Primary");
+    expect(html).toContain("Fleet overview");
   });
 
   it("names the effect, target, credential and once-only result", () => {
@@ -182,7 +184,7 @@ describe("A21 audit area wiring", () => {
   const node = transport.nodes[0];
   it("puts the Audit page into the audit area only", () => {
     const audit = render(h(AdminPage, { area: "audit", node, session: admin, transport, openJob: noop }));
-    expect(audit).toContain("<h1>Audit on Primary</h1>");
+    expect(audit).toContain("<h1>Fleet audit log</h1>");
     expect(audit).toContain("Export period");
     expect(render(h(AdminPage, { area: "server", node, session: admin, transport, openJob: noop }))).not.toContain("Export period");
   });
@@ -322,7 +324,7 @@ describe("A52 Forge mount in AdminPage", () => {
       area: "forge", node: withForge.nodes[0], session: admin, transport: withForge, openJob: noop,
     }));
     expect(mounted).toContain("Forge on Primary");
-    expect(mounted).toContain("Forge · Primary");
+    expect(mounted).not.toContain("Forge · Primary");
     expect(mounted).toContain("Turn on Forge");
     expect(mounted).toContain("Turn off Forge");
 
@@ -362,7 +364,7 @@ describe("A55 Developer mount in AdminShell", () => {
       }),
     );
     expect(memberOn).not.toContain(">Developer</button>");
-    expect(memberOn).toContain("Dashboard on Member");
+    expect(memberOn).toContain("Fleet overview");
   });
 });
 
@@ -427,7 +429,7 @@ describe("A53 Keys and certificates mount in AdminPage", () => {
     const primaryHtml = render(h(AdminPage, {
       area: "keys", node: transport.nodes[0], session: admin, transport, openJob: noop,
     }));
-    expect(primaryHtml).toContain("Keys and certificates on Primary");
+    expect(primaryHtml).toContain("<h1>Keys and certificates</h1>");
     expect(primaryHtml).toContain("TLS certificates · Primary");
     expect(primaryHtml).toContain("API keys");
     expect(primaryHtml).toContain("Certificate renewal and revocation are unavailable");
@@ -475,4 +477,8 @@ it("shows messenger group controls on the primary and refuses a stale member sel
   expect(submitted).toHaveLength(0);
   expect(await transport.run({ ...request, node: "primary" })).toEqual({ summary: "Named." });
   expect(submitted).toHaveLength(1);
+});
+
+it("gives a primary connection failure its own page heading", () => {
+  expect(render(h(AdminConnection, { failed: true }))).toContain("<h1>Primary unreachable</h1>");
 });

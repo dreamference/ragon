@@ -96,7 +96,7 @@ describe("A52 Forge link and structured result validation", () => {
       "Forge uses 10.5 GB, above its 10 GB budget.",
     ]);
     const html = render(h(ForgeCardView, { node: "Primary", status, storage }));
-    expect(html).toContain("Forge · Primary");
+    expect(html).not.toContain("Forge · Primary");
     expect(html).toContain("Forge admin pages are unavailable on this node.");
     expect(html).toContain("Backup did not reach two paired nodes.");
     for (const secret of [
