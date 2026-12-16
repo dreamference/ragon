@@ -30,6 +30,10 @@ export function adminHref(location: URL, route: ReturnType<typeof readAdminRoute
   return url.href;
 }
 
+export function principalChanged(previous: string | null, current: string | null): boolean {
+  return previous !== null && previous !== current;
+}
+
 export function adminLocation() {
   return typeof window === "undefined" ? "" : window.location.search;
 }
