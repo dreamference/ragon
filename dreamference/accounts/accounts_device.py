@@ -36,6 +36,12 @@ GRANT_AUTH_CODE: Final[str] = "authorization_code"
 SHAPE_CODEX: Final[str] = "codex"
 SHAPE_STANDARD: Final[str] = "standard"
 SHAPE_HOME: Final[str] = "home"
+# What the approver reads for a client: a name, never the internal client id.
+CLIENT_LABELS: Final[dict[str, str]] = {
+    "app_codex_device": "Codex",
+    "ragon-cli": "Ragon command line",
+    "ragon-web": "Ragon web page",
+}
 CALLBACK_PATH: Final[str] = "/deviceauth/callback"
 
 
@@ -179,7 +185,9 @@ class AccountsDevice:
 
     # ----- per-account homes (enterprise sign-in §3) ---------------------------------------
 
-    def start_home(self, handle_hash: str, origin: str, lifetime: float = HOME_LIFETIME_S) -> DeviceEntry:
+    def start_home(
+        self, handle_hash: str, origin: str, lifetime: float = HOME_LIFETIME_S
+    ) -> DeviceEntry:
         """Opens a code for one home: bound to the hash of its server-side handle and its origin.
 
         The code lives `lifetime` seconds (five minutes) and is taken once, only by that handle
@@ -201,7 +209,10 @@ class AccountsDevice:
         """
         with self.lock:
             now = self.clock()
-            entry = next((e for e in self.entries.values() if e.home_hash == handle_hash and e.home_hash), None)
+            entry = next(
+                (e for e in self.entries.values() if e.home_hash == handle_hash and e.home_hash),
+                None,
+            )
             if entry is None or entry.expires_at <= now:
                 if entry is not None:
                     del self.entries[entry.device_id]
@@ -209,6 +220,8 @@ class AccountsDevice:
             if entry.origin != origin:
                 return "invalid_grant", None
             word = self.pending_word(entry)
+            if word == WORD_OK and entry.user and self.cancelled(entry.user, entry.approved_at):
+                word = "invalid_grant"  # unlinked or removed since the approval: nothing is minted
             if word != WORD_PENDING:
                 del self.entries[entry.device_id]
             return word, entry if word == WORD_OK else None
@@ -221,9 +234,8 @@ class AccountsDevice:
             if entry is None or entry.denied or entry.user is not None:
                 return None
             return {
-                "client": entry.client_id,
-                "kind": entry.shape,
-                "origin": entry.origin,
+                "client": CLIENT_LABELS.get(entry.client_id, entry.client_id),
+                "machine": entry.origin or entry.machine,
                 "requested_at": int(entry.created_at),
                 "expires_in": max(0, int(entry.expires_at - self.clock())),
             }

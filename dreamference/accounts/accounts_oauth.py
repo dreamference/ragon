@@ -17,7 +17,7 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE, AccountsDevice
-from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+from dreamference.accounts.accounts_device_guard import DeviceCodeGuard
 from dreamference.accounts.accounts_enterprise_flow import (
     CALLBACK_PATH,
     HANDOFF_PATH,
@@ -29,7 +29,6 @@ from dreamference.accounts.accounts_enterprise_home import (
     HOME_TAKE_PATH,
     AccountsEnterpriseHome,
 )
-from dreamference.accounts.accounts_enterprise_limiter import LIMIT_START
 from dreamference.accounts.accounts_enterprise_member_flow import (
     FIRST_PATH,
     METHODS_PATH,
@@ -225,6 +224,7 @@ class AccountsOauth:
         )
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
         self.home = AccountsEnterpriseHome(self.enterprise, self.device)
+        self.code_guard = DeviceCodeGuard()
         self.routes[HOME_START_PATH] = ((POST,), self.enterprise_route(self.home.start_route))
         self.routes[HOME_TAKE_PATH] = ((POST,), self.enterprise_route(self.home.take_route))
         self.routes["/oauth/device/lookup"] = ((POST,), self.device_lookup)
@@ -753,14 +753,14 @@ class AccountsOauth:
         user = self.signed_in_person(headers)
         if user is None:
             return self.unauthorized()
-        try:
-            self.enterprise.limited(LIMIT_START, headers.get(PEER_HEADER, ""))
-        except EnterpriseError:
-            return self.api_error(429, "slow_down", "Too many attempts; try again shortly.")
+        source = headers.get(PEER_HEADER, "")
+        if self.code_guard.wait(source) > 0:
+            return self.api_error(429, "slow_down", "Too many wrong codes; try again later.")
         fields = self.parse_body(headers, body) or {}
         user_code = fields.get("user_code")
         found = self.device.describe(user_code) if isinstance(user_code, str) else None
         if found is None:
+            self.code_guard.failed(source)
             return self.api_error(400, "invalid_grant", "The code is unknown or has expired.")
         return 200, {}, found
 
