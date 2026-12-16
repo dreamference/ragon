@@ -965,6 +965,7 @@ impl LocalRuntime {
 
     async fn refresh_member(&self, record: &Value) -> Result<Value, JobError> {
         let mut clean = scrub_job_record(record.clone());
+        let saved_log = clean.as_object_mut().and_then(|map| map.remove("log"));
         let payload = json!({ "op": "job.index", "record": clean, "refresh": true });
         let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|_| JobError::Unavailable)?;
         let entry = &answer["entry"];
@@ -978,6 +979,11 @@ impl LocalRuntime {
         }
         clean["action"] = entry["action"].clone();
         clean["admin"] = entry["admin"].clone();
+        if let Some(log) = saved_log
+            && let Some(map) = clean.as_object_mut()
+        {
+            map.insert("log".to_string(), log);
+        }
         Ok(clean)
     }
 
