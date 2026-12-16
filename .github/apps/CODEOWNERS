@@ -356,6 +356,7 @@
 /dreamference/admin/units/                       @dreamference/nodes
 /tests/test_admin_jobs.py                       @dreamference/nodes
 /tests/test_service_key_callers.py             @dreamference/nodes
+/tests/test_accounts_limiter.py               @dreamference/nodes @dreamference/security
 /tests/test_accounts_service_start.py          @dreamference/nodes
 /tests/enterprise_certificates.py                  @dreamference/nodes @dreamference/security
 /tests/enterprise_fake_provider.py                 @dreamference/nodes @dreamference/security
