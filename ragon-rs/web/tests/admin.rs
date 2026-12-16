@@ -3292,3 +3292,19 @@ async fn clearing_every_session_or_deleting_the_account_ends_all_of_the_admin_s_
         assert_eq!((status, held(&env)), (StatusCode::OK, [0, 0, 1]), "{path}: both of ana's sessions, never bo's ({body})");
     }
 }
+
+#[tokio::test]
+async fn rest_a_started_command_and_its_retry_name_the_operation_in_location() {
+    let env = env("rest-location", true, &[]).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "job-stop-1".into(), member: false };
+    let request = rest_post(N1, "server:stop", json!({}), 913);
+    for send in ["first send", "retry"] {
+        let (status, headers, _) = send_head(&env, &request).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{send}");
+        assert_eq!(
+            headers[header::LOCATION],
+            format!("/api/admin/v1/nodes/{N1}/operations/job-stop-1").as_str(),
+            "{send}"
+        );
+    }
+}
