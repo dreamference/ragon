@@ -814,15 +814,14 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 /// `ragon pair signal --identity +NUMBER --out FILE`, what `ragon signal setup` runs once the QR
 /// link is done (AUTH §14.1): the signed-in user gives the password again, the primary mints a
 /// pairing code for that user, and this machine redeems it at once with the node's service key for
-/// the Signal account. The binding (`{username, key, identity}`) goes to FILE (created `0600`, never
-/// stdout, so the prompts stay on the terminal and the key in no pipe or log), from which setup
+/// the Signal account. The binding (`{username, key, identity}`) goes to FILE (created private:
+/// [`create_secret_file`]; never stdout, so the prompts stay on the terminal and the key in no pipe or log), from which setup
 /// hands it to the bridge. Exit [`PAIR_NO_ACCOUNTS`] when the node has no accounts.
 ///
 /// # Errors
 /// The accounts server cannot be reached or FILE cannot be written.
-#[cfg(unix)]
-async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
-    use std::os::unix::fs::OpenOptionsExt;
+#[cfg(any(unix, windows))]
+async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Option<&Path>, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
         writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it)")?;
@@ -842,8 +841,9 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         writeln!(io.out, "{text}")?;
         return Ok(Outcome::done(1));
     }
-    let home = codex_home.parent().unwrap_or(codex_home);
-    let Some(service_key) = ragon_chat::bindings::service_key(home) else {
+    // The user's command reads the user's key only (in the user's profile, wherever CODEX_HOME
+    // is); the machine store is the supervised bridge's (ragon_chat::bindings::supervised_service_key).
+    let Some(service_key) = user_service_key(profile) else {
         writeln!(io.out, "This machine has no node service key (RAGON_API_KEY or ~/.config/dreamference/service-key), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.")?;
         return Ok(Outcome::done(1));
     };
@@ -854,19 +854,136 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         writeln!(io.out, "Could not get a pairing code: {} answered {}.", primary.primary_name(), status.as_u16())?;
         return Ok(Outcome::done(1));
     };
+    // The private file first: a file that cannot be made private never costs a redeemed key.
+    let mut file = create_secret_file(Path::new(&out)).with_context(|| format!("could not create {out}"))?;
     let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone() };
     let bound = match redeemer.redeem(code, SIGNAL_KIND, &identity).await {
         Ok(bound) => bound,
         Err(refused) => {
+            drop(file);
+            let _ = std::fs::remove_file(&out);
             writeln!(io.out, "{} did not bind Signal {identity} to {username} ({refused:?}): is the service key current?", primary.primary_name())?;
             return Ok(Outcome::done(1));
         }
     };
     let binding = json!({ "username": bound.username, "key": bound.key, "identity": identity }).to_string();
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out).with_context(|| format!("could not create {out}"))?;
-    file.write_all(binding.as_bytes())?;
+    if let Err(err) = file.write_all(binding.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&out);
+        return Err(err).with_context(|| format!("could not write {out}"));
+    }
     writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
     Ok(Outcome::done(0))
+}
+
+/// Creates FILE for a secret, refusing one that exists: mode `0600` on Unix. On Windows the create
+/// call itself carries the secret's security descriptor: a protected DACL (nothing inherited from the
+/// folder) that gives full control to this account's token SID and SYSTEM only, so the file never
+/// exists with the folder's default permissions, not even before a byte is written.
+///
+/// # Errors
+/// FILE exists or cannot be created, or (Windows) the descriptor cannot be built, or FILE's volume
+/// keeps no file permissions (FAT, exFAT: the descriptor would be dropped), in which case the
+/// new file is removed again.
+pub fn create_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        secret_dacl::create(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
+    }
+}
+
+/// `FILE_PERSISTENT_ACLS`, in a volume's file-system flags: it keeps a file's DACL.
+pub const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
+
+/// Whether a volume with the file-system FLAGS (`GetVolumeInformationByHandleW`) keeps the DACL a
+/// secret file is created with; FAT and exFAT accept the descriptor and drop it.
+#[must_use]
+pub fn volume_keeps_acls(flags: u32) -> bool {
+    flags & FILE_PERSISTENT_ACLS != 0
+}
+
+/// The protected DACL [`create_secret_file`] gives a secret on Windows, at creation.
+#[cfg(windows)]
+mod secret_dacl {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use std::path::Path;
+
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES, GetVolumeInformationByHandleW};
+
+    /// Full control for `sid` and SYSTEM, nothing inherited.
+    pub fn sddl(sid: &str) -> String {
+        format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)")
+    }
+
+    /// Creates PATH (never opening one that exists), unshared, with the secret descriptor for the
+    /// token's own user.
+    pub fn create(path: &Path) -> std::io::Result<std::fs::File> {
+        let sid = ragon_supervisor::windows_service::current_user_sid()?;
+        let sddl: Vec<u16> = sddl(&sid).encode_utf16().chain(Some(0)).collect();
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        if name[..name.len() - 1].contains(&0) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the path holds a NUL"));
+        }
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: both strings are NUL-terminated; the descriptor the conversion allocates is read by
+        // CreateFileW (which copies it into the new file) and freed with LocalFree after it; the
+        // handle CreateFileW returns is owned by the File made from it and by nothing else;
+        // GetVolumeInformationByHandleW reads that open handle and writes `flags` only.
+        unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &raw mut descriptor, std::ptr::null_mut()) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let handle = CreateFileW(name.as_ptr(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, &raw const attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+            let result = if handle == INVALID_HANDLE_VALUE {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(std::fs::File::from_raw_handle(handle as _))
+            };
+            let _ = LocalFree(descriptor);
+            let file = result?;
+            // A volume that keeps no DACL took the descriptor and dropped it: the file is open to
+            // whoever can read the folder. It is removed, before any secret is asked for.
+            let mut flags = 0u32;
+            let read = GetVolumeInformationByHandleW(
+                file.as_raw_handle() as _,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut flags,
+                std::ptr::null_mut(),
+                0,
+            ) != 0;
+            if read && super::volume_keeps_acls(flags) {
+                return Ok(file);
+            }
+            let why = if read { "its volume keeps no file permissions (FAT or exFAT?)".to_string() } else { format!("its volume cannot be asked ({})", std::io::Error::last_os_error()) };
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{} would not stay private: {why}; choose --out on an NTFS volume", path.display())))
+        }
+    }
 }
 
 /// The `login` commands that prompt for a password.
@@ -892,6 +1009,9 @@ pub fn no_accounts_pair_line(kind: &str) -> String {
     }
 }
 
+/// What `ragon pair signal` says on a platform that cannot create the binding file private.
+const SIGNAL_UNSUPPORTED: &str = "`ragon pair signal` is not available on this platform: it cannot create the binding file private.";
+
 /// `ragon pair <chat kind>`: asks the primary for a pairing code for this signed-in user and
 /// prints it, and leaves the chat bridge what it needs to redeem it: the gate, the node's name and
 /// the primary's CA, in the chat folder (`<codex_home>/chat`).
@@ -899,11 +1019,26 @@ pub fn no_accounts_pair_line(kind: &str) -> String {
 /// # Errors
 /// The accounts server cannot be reached or the chat folder cannot be written.
 pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
-    run_pair_for_platform(args, gate, codex_home, io, cfg!(unix)).await
+    run_pair_for_platform(args, gate, codex_home, user_profile().as_deref(), io, cfg!(any(unix, windows))).await
 }
 
-/// [`run_pair`] with an explicit Signal private-writer capability flag so cross-platform tests can
-/// exercise the non-Unix Signal refusal path directly.
+/// The signed-in user's profile (`HOME`, else `USERPROFILE`), where the user's service key lives
+/// (`.config/dreamference/service-key`). Never derived from CODEX_HOME, which may be anywhere.
+pub fn user_profile() -> Option<PathBuf> {
+    ragon_node_locator::home_dir()
+}
+
+/// The user's service key: `RAGON_API_KEY`, else the key in PROFILE (none without a profile).
+fn user_service_key(profile: Option<&Path>) -> Option<String> {
+    match profile {
+        Some(profile) => ragon_chat::bindings::service_key(profile),
+        None => std::env::var("RAGON_API_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+    }
+}
+
+/// [`run_pair`] with the user's profile ([`user_profile`]) and the Signal private-writer
+/// capability flag given, so tests choose where the user's key is and, on any platform, can
+/// exercise the refusal on a platform without a writer ([`create_secret_file`]: Unix and Windows).
 ///
 /// # Errors
 /// The accounts server cannot be reached or the chat folder cannot be written.
@@ -911,22 +1046,23 @@ pub async fn run_pair_for_platform(
     args: &[String],
     gate: &str,
     codex_home: &Path,
+    profile: Option<&Path>,
     io: &mut Io<'_>,
     signal_supported: bool,
 ) -> anyhow::Result<Outcome> {
     if args.first().is_some_and(|kind| kind == SIGNAL_KIND) {
         if !signal_supported {
-            writeln!(io.out, "`ragon pair signal` is not available on Windows yet.")?;
+            writeln!(io.out, "{SIGNAL_UNSUPPORTED}")?;
             return Ok(Outcome::done(2));
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
-            return pair_signal(&args[1..], gate, codex_home, io).await;
+            return pair_signal(&args[1..], gate, codex_home, profile, io).await;
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
-            let _ = (gate, codex_home);
-            writeln!(io.out, "`ragon pair signal` is not available on Windows yet.")?;
+            let _ = (gate, codex_home, profile);
+            writeln!(io.out, "{SIGNAL_UNSUPPORTED}")?;
             return Ok(Outcome::done(2));
         }
     }
@@ -984,15 +1120,15 @@ pub async fn run_pair_for_platform(
     }
     writeln!(io.out, "Pairing code for {kind}: {code}")?;
     writeln!(io.out, "Send it to the {kind} bot as a message (or /pair {code}); it works once, for {minutes} minutes.")?;
-    let home = codex_home.parent().unwrap_or(codex_home);
+    // The supervised bridge's key places (the node's roots, its own folder), then the user's key in
+    // PROFILE, never CODEX_HOME's parent. Without a profile its own folder stands in for the home,
+    // so nothing outside the node's and the bridge's places is read.
     let has_service_key = match &node_service_root {
-        Some(root) => ragon_chat::bindings::supervised_service_key(
-            &root.join(ragon_chat::sidecar::SIDECAR_ID),
-            std::slice::from_ref(root),
-            home,
-        )
-        .is_some(),
-        None => ragon_chat::bindings::service_key(home).is_some(),
+        Some(root) => {
+            let dir = root.join(ragon_chat::sidecar::SIDECAR_ID);
+            ragon_chat::bindings::supervised_service_key(&dir, std::slice::from_ref(root), profile.unwrap_or(&dir)).is_some()
+        }
+        None => user_service_key(profile).is_some(),
     };
     if !has_service_key {
         writeln!(io.out, "Note: this machine has no service key (RAGON_API_KEY or ~/.config/dreamference/service-key); the bridge cannot redeem codes without it.")?;
