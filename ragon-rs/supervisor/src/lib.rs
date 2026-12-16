@@ -5,6 +5,7 @@
 
 pub mod canary;
 pub mod cli;
+pub mod confine;
 pub mod core;
 pub mod counters;
 pub mod firewall;
