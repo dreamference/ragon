@@ -160,30 +160,31 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const [expanded, setExpanded] = useState(false);
   const [jobId, setJobId] = useState<string>();
   const [developerOn, setDeveloperOn] = useState(initialDeveloper);
+  const currentJobIdRef = useRef<string | undefined>(jobId);
+  currentJobIdRef.current = jobId;
   const jobOpenerRef = useRef<HTMLElement | null>(null);
   const restoreFocusJobRef = useRef<{ opener: HTMLElement | null; jobId: string } | null>(null);
   const openJobDrawer = useCallback((id: string, opener?: HTMLElement | null) => {
-    setJobId(prev => {
-      if (opener !== undefined) {
-        jobOpenerRef.current = opener;
-      } else if (!prev) {
-        const active = typeof document !== "undefined" ? document.activeElement : null;
-        jobOpenerRef.current =
-          active instanceof HTMLElement && active !== document.body && active !== document.documentElement
-            ? active
-            : null;
-      }
-      return id;
-    });
+    if (opener !== undefined) {
+      jobOpenerRef.current = opener;
+    } else if (currentJobIdRef.current === undefined) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      jobOpenerRef.current =
+        active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+          ? active
+          : null;
+    }
+    currentJobIdRef.current = id;
+    setJobId(id);
   }, []);
   const closeJobDrawer = useCallback(() => {
-    setJobId(prev => {
-      if (prev !== undefined) {
-        restoreFocusJobRef.current = { opener: jobOpenerRef.current, jobId: prev };
-        jobOpenerRef.current = null;
-      }
-      return undefined;
-    });
+    const closing = currentJobIdRef.current;
+    if (closing !== undefined) {
+      restoreFocusJobRef.current = { opener: jobOpenerRef.current, jobId: closing };
+      jobOpenerRef.current = null;
+      currentJobIdRef.current = undefined;
+    }
+    setJobId(undefined);
   }, []);
   const node = transport.nodes.find(item => item.id === target) ?? transport.nodes[0];
   const subscribeSources = useMemo(
@@ -232,16 +233,12 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const job = transport.nodes.flatMap(item => transport.jobs(item.id)).find(item => item.id === jobId);
   const jobNode = job ? (transport.nodes.find(item => item.id === job.node) ?? node) : node;
   useEffect(() => {
-    if (job || typeof document === "undefined") return;
-    const pending =
-      restoreFocusJobRef.current ??
-      (jobId !== undefined ? { opener: jobOpenerRef.current, jobId } : null);
+    if (jobId !== undefined || typeof document === "undefined") return;
+    const pending = restoreFocusJobRef.current;
     if (!pending) return;
     restoreFocusJobRef.current = null;
-    jobOpenerRef.current = null;
-    if (jobId !== undefined) setJobId(undefined);
     restoreJobsDrawerFocus(pending.opener, pending.jobId);
-  }, [job, jobId]);
+  }, [jobId]);
   if (idleState.bootstrap) {
     return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined}>
       <aside>{modes}</aside>
@@ -268,7 +265,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
         <button key={id} aria-current={activeArea === id ? "page" : undefined}
           onClick={() => { setArea(id); setExpanded(false); }}><Icon name={areaIcons[id]} />{areas[id]}</button>)}</nav>}
     </aside>
-    <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); jobOpenerRef.current = null; restoreFocusJobRef.current = null; }}>
+    <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); currentJobIdRef.current = undefined; jobOpenerRef.current = null; restoreFocusJobRef.current = null; }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
       <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
