@@ -599,7 +599,8 @@ function syntheticAccountsAdmin(authority) {
         assert.equal(message.node, authority);
         assert.ok(["node.user.invite", "node.user.reset", "node.user.stop", "node.user.purge"].includes(message.action));
         // A wrong password is refused before anything runs, as the primary's step-up does.
-        if (message.password !== "sample-accounts-proof") return { status: 403, body: { error: { message: "The password is wrong." } } };
+        if (message.password === "sample-locked-proof") return { status: 429, body: { error: "Too many wrong passwords: try again in ten minutes." } };
+        if (message.password !== "sample-accounts-proof") return { status: 403, body: { error: "The password was not accepted." } };
         return ok({ token: `accounts-step-up:${message.node}:${message.action}:${message.inputsHash}` });
       case "admin/run": {
         assert.match(message.nonce, /^[a-f0-9-]{36}$/);
@@ -713,6 +714,8 @@ for (const host of ["web", "electron"]) {
     const page = await browser.newPage({ bypassCSP: true });
     const origin = new URL(server.resolvedUrls.local[0]).origin;
     const fixture = syntheticAccountsAdmin(host === "web" ? PRIMARY : MEMBER);
+    const consoleLines = [];
+    page.on("console", message => consoleLines.push(message.text()));
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerAccountsAdmin", fixture.answer);
@@ -833,13 +836,25 @@ for (const host of ["web", "electron"]) {
       assert.deepEqual(shape.order, ["p", "p", "p", "password", "Cancel", "Delete kept-person permanently"]);
       assert.deepEqual(shape.row, ["Cancel", "Delete kept-person permanently"]);
       assert.equal(await dialog.getByRole("button", { name: "Delete kept-person permanently" }).isEnabled(), false);
+      // Typed, then Cancel: no step-up and no change is sent, and the reopened field is empty.
+      const exchanges = () => fixture.calls.filter(m => m.type === "admin/stepUp").length;
+      const exchanged = exchanges();
+      await password.fill("typed-then-cancelled");
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       await dialog.waitFor({ state: "detached" });
       assert.equal(changes(), unchanged);
+      assert.equal(exchanges(), exchanged);
       await purgeSection.getByRole("button", { name: "Delete kept-person permanently" }).click();
+      assert.equal(await password.inputValue(), "");
       await password.fill("not-the-account-password");
       await dialog.getByRole("button", { name: "Delete kept-person permanently" }).click();
-      await dialog.getByRole("alert").getByText("Nothing was changed: what you typed was not accepted. Check it and try again.").waitFor();
+      await dialog.getByRole("alert").getByText("Nothing was changed: the password was not accepted. Check it and try again.").waitFor();
+      assert.equal(await password.inputValue(), "");
+      assert.equal(changes(), unchanged);
+      // A lockout is not reported as a wrong password, and still runs nothing.
+      await password.fill("sample-locked-proof");
+      await dialog.getByRole("button", { name: "Delete kept-person permanently" }).click();
+      await dialog.getByRole("alert").getByText("Nothing was changed: too many wrong passwords. Try again in ten minutes.").waitFor();
       assert.equal(await password.inputValue(), "");
       assert.equal(changes(), unchanged);
       await removedList.getByText("kept-person", { exact: true }).waitFor();
@@ -863,9 +878,11 @@ for (const host of ["web", "electron"]) {
       await page.getByText("The primary API key store is unavailable.").waitFor();
 
       const html = await page.content();
-      for (const secret of [PLANTED_RAW_KEY, PLANTED_KEY_HASH, "+15550009999", ANA_KEY_SELECTOR, "sample-accounts-proof", "not-the-account-password"]) {
+      const typed = ["sample-accounts-proof", "not-the-account-password", "sample-locked-proof", "typed-then-cancelled"];
+      for (const secret of [PLANTED_RAW_KEY, PLANTED_KEY_HASH, "+15550009999", ANA_KEY_SELECTOR, ...typed]) {
         assert.equal(html.includes(secret), false, `leaked ${secret}`);
       }
+      for (const secret of typed) assert.equal(consoleLines.some(line => line.includes(secret)), false, `logged ${secret}`);
     } finally {
       await page.close();
     }
