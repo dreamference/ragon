@@ -5,6 +5,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { LANGUAGE_KEY, loadAdminLocale, resolveAdminLocale, setAdminLocale } from "../i18n";
 import { AdminConnecting } from "./AdminShell";
+import { InviteSummary, KeySummary } from "./pages/accounts/AccountsPage";
 import { accountsText } from "./pages/accounts/english";
 import { EnergyTables } from "./pages/energy/EnergyPage";
 import { UsageTable } from "./pages/usage/UsagePage";
@@ -18,6 +19,7 @@ vi.mock("../../i18n/fr.json", () => ({
     "admin.keys.keysText.expiresKeyLabel": "expire le",
     "admin.keys.keysText.lastUseLabel": "dernière utilisation",
     "admin.keys.keysText.labelValue": "{label} {value}",
+    "admin.accounts.accountsText.never": "Jamais",
     "admin.shell.en.connecting": "Connexion à Admin…",
     "admin.shell.en.connectFailed": "Admin n'a pas pu joindre le nœud principal.",
   },
@@ -67,6 +69,22 @@ describe("Admin populated views in the chosen language, not the browser's", () =
   it("labels the Accounts rows in French", () => {
     expect(accountsText.labelValue(accountsText.expiresLabel, "6 déc. 2025 UTC")).toBe("expire le 6 déc. 2025 UTC");
     expect(accountsText.labelValue(accountsText.lastUseLabel, "Jamais")).toBe("dernière utilisation Jamais");
+  });
+
+  it("renders a populated invite row and key rows in French", () => {
+    const invite = render(h(InviteSummary, { inv: {
+      id: "inv-1", role: "user", group: "eng", note: null, issuedBy: "root", expires: 1_765_000_000,
+    } }));
+    expect(invite).toContain("inv-1 · user · eng · expire le ");
+    expect(invite).toContain("6 déc. 2025");
+    expect(invite).toContain("UTC");
+    expect(invite).not.toMatch(/expires|2025-12-06/);
+    const used = render(h(KeySummary, { entry: { selector: "s1", username: "ana", name: "work", lastUse: 1_765_000_000 } }));
+    expect(used).toContain("dernière utilisation ");
+    expect(used).toContain("6 déc. 2025");
+    expect(used).not.toContain("last use");
+    const unused = render(h(KeySummary, { entry: { selector: "s2", username: "ana", name: "spare", lastUse: null } }));
+    expect(unused).toContain("dernière utilisation Jamais");
   });
 
   it("shows the Admin connection screen in French, marked with the language", () => {
