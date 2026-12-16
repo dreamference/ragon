@@ -37,7 +37,8 @@
       ]
     },
     "admin/job": {
-      "job": "jobId"
+      "job": "jobId",
+      "node": "nodeId?"
     },
     "admin/cancel": {
       "job": "jobId",
@@ -2784,7 +2785,8 @@
     "admin.key.mint": {
       "inputs": {
         "name": "name",
-        "actions": "list:action:safe",
+        "actions": "list:action",
+        "scope": "one:read|operate|admin?",
         "expires": "duration:90d"
       },
       "risk": "danger",

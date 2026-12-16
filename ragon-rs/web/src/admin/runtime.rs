@@ -139,6 +139,17 @@ impl Fleet for LocalRuntime {
 }
 
 impl Runner for LocalRuntime {
+    fn availability(&self, node: String) -> Boxed<Option<Value>> {
+        let runtime = self.clone();
+        Box::pin(async move {
+            if runtime.ready().ok()?.id != node {
+                return None;
+            }
+            let result = runtime.exec_json(json!({ "op": "availability" }), RESPONSE_CAP).await.ok()?;
+            (result["ok"] == true).then(|| result["fields"]["actions"].clone())
+        })
+    }
+
     fn local_receipt(&self, request: &RunRequest) -> Boxed<Option<String>> {
         let runtime = self.clone();
         let request = request.clone();

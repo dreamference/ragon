@@ -746,6 +746,14 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
         spec
     };
     assert_eq!(send(&env, &own(Spec::get("nodes"))).await.0, StatusCode::OK);
+    let mut browser = own(Spec::get("v1/session"));
+    browser.origin = None;
+    assert_eq!(send(&env, &browser).await.0, StatusCode::OK);
+    browser.headers.push(("sec-fetch-site", "cross-site"));
+    assert_eq!(send(&env, &browser).await.0, StatusCode::FORBIDDEN);
+    browser.headers.pop();
+    browser.token = Some(ANA);
+    assert_eq!(send(&env, &browser).await.0, StatusCode::FORBIDDEN);
     for peer in ["192.168.1.9", "100.101.102.103"] {
         assert_eq!(send(&env, &own(Spec::get("nodes")).from(peer)).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()), "{peer}");
     }
@@ -2154,4 +2162,283 @@ async fn a_supervised_nodes_forge_link_needs_the_native_forge_running_with_its_c
     // Running with it: the link.
     std::fs::write(secrets.join("owner-password"), "pw\n").unwrap();
     assert_eq!(admin_url(&env, control_cookie).await, json!("http://127.0.0.1:3100/forge/"));
+}
+
+fn rest_post(node: &str, path: &str, body: Value, id: u32) -> Spec {
+    let mut request = Spec::post(&format!("v1/nodes/{node}/{path}"), body);
+    let nonce = Box::leak(uuid(id).into_boxed_str());
+    request.headers.push(("idempotency-key", nonce));
+    request
+}
+
+/// Mint through the HTTP route and the stand-in accounts service; return its one-time value.
+async fn rest_key(env: &Env, scope: &str, actions: &[&str], id: u32) -> &'static str {
+    let mut request = rest_post(N1, "admin-keys:mint", json!({
+        "name":scope, "scope":scope, "actions":actions, "expires":"1d",
+        "confirm":{"action":"admin.key.mint","nodeId":N1,"target":scope}
+    }), id);
+    request.headers.push(("admin-step-up", "good"));
+    let (status, body) = send(env, &request).await;
+    assert_eq!(status, StatusCode::OK);
+    let secret = json_of(&body)["result"]["once"]["key"].as_str().expect("minted").to_owned();
+    assert!(!last_audit(env).to_string().contains(&secret));
+    Box::leak(secret.into_boxed_str())
+}
+
+#[tokio::test]
+async fn rest_browser_session_reads_without_origin() {
+    let env = env("rest-browser-read", true, &[]).await;
+    for path in ["v1/session", "v1/nodes", &format!("v1/nodes/{N1}/server/logs?lines=20")] {
+        let mut read = Spec::get(path);
+        read.origin = None;
+        assert_eq!(send(&env, &read).await.0, StatusCode::OK, "{path}");
+        read.headers.push(("sec-fetch-site", "same-origin"));
+        assert_eq!(send(&env, &read).await.0, StatusCode::OK, "{path}");
+        read.origin = Some("https://example.test");
+        assert_eq!(send(&env, &read).await.0, StatusCode::FORBIDDEN, "{path}");
+        read.origin = None;
+        for site in ["same-site", "cross-site"] {
+            read.headers = vec![("sec-fetch-site", site)];
+            assert_eq!(send(&env, &read).await.0, StatusCode::FORBIDDEN, "{path} {site}");
+        }
+    }
+    // The desktop page and the node have different schemes. Check its explicit Origin.
+    let mut desktop = Spec::get("v1/session");
+    desktop.headers.push(("sec-fetch-site", "cross-site"));
+    for origin in ["app://-", "app://ragon"] {
+        desktop.origin = Some(origin);
+        assert_eq!(send(&env, &desktop).await.0, StatusCode::OK);
+    }
+    desktop.origin = Some("app://other");
+    assert_eq!(send(&env, &desktop).await.0, StatusCode::FORBIDDEN);
+    let mut write = Spec::post("v1/session:unlock", json!({}));
+    write.origin = None;
+    write.headers.push(("sec-fetch-site", "same-origin"));
+    assert_eq!(send(&env, &write).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn rest_scoped_keys_check_credential_origin_target_and_resolved_risk() {
+    let env = env("rest-scopes", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let read = rest_key(&env, "read", &["status"], 1).await;
+    let operate = rest_key(&env, "operate", &["chat.stop"], 2).await;
+    let admin = rest_key(&env, "admin", &["node.user.remove"], 3).await;
+    let mut inventory = Spec::get(&format!("v1/nodes/{N1}/server")).as_token(read);
+    inventory.origin = None;
+    assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
+    assert_eq!(last_audit(&env)["key"], "read");
+    let mut list = Spec::get("v1/nodes?pageSize=1").as_token(read);
+    list.origin = None;
+    let (page_status, page_body) = send(&env, &list).await;
+    assert_eq!(page_status, StatusCode::OK);
+    let first = json_of(&page_body);
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    let cursor = first["nextPageToken"].as_str().unwrap();
+    let mut next = Spec::get(&format!("v1/nodes?pageSize=1&pageToken={cursor}")).as_token(read);
+    next.origin = None;
+    let (page_status, page_body) = send(&env, &next).await;
+    assert_eq!(page_status, StatusCode::OK);
+    let second = json_of(&page_body);
+    assert!(second["nextPageToken"].is_null());
+    assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+    assert_eq!(send(&env, &next.as_token(operate)).await.0, StatusCode::BAD_REQUEST);
+    let mut ambient = inventory.clone();
+    ambient.headers.push(("cookie", "ambient=present"));
+    assert_eq!(send(&env, &ambient).await.0, StatusCode::FORBIDDEN);
+    let before_mixed = runs(&env);
+    ambient.origin = Spec::get("v1/nodes").origin;
+    assert_eq!(send(&env, &ambient).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(runs(&env), before_mixed);
+    let mut change = rest_post(N1, "messengers/chat:stop", json!({}), 4);
+    change.origin = None;
+    assert_eq!(send(&env, &change.clone().as_token(read)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(&env, &change.as_token(operate)).await.0, StatusCode::OK);
+    let target = "account-under-test";
+    let confirmed = json!({"name":target, "confirm":{"action":"node.user.remove","nodeId":N1,"target":target}});
+    let accepted_before = runs(&env);
+    for (node, token, body, expected) in [
+        (N1, CY, confirmed.clone(), StatusCode::NOT_FOUND),
+        (N1, read, confirmed.clone(), StatusCode::FORBIDDEN),
+        (N1, operate, confirmed.clone(), StatusCode::FORBIDDEN),
+        (N2, admin, confirmed.clone(), StatusCode::FORBIDDEN),
+        (N1, admin, json!({"name":target}), StatusCode::PRECONDITION_REQUIRED),
+        (N1, admin, json!({"name":target,"confirm":{"action":"node.user.remove","nodeId":N1,"target":"different"}}), StatusCode::BAD_REQUEST),
+        (N1, ANA, confirmed.clone(), StatusCode::PRECONDITION_REQUIRED),
+    ] {
+        let request = rest_post(node, "accounts:remove", body, 5).as_token(token);
+        assert_eq!(send(&env, &request).await.0, expected);
+        assert_eq!(runs(&env), accepted_before);
+    }
+    let mut removal = rest_post(N1, "accounts:remove", confirmed, 5).as_token(admin);
+    removal.origin = None;
+    assert_eq!(send(&env, &removal).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), accepted_before + 1);
+    let record = last_audit(&env);
+    assert_eq!(record["key"], "admin");
+    assert_eq!(record["action"], "node.user.remove");
+    assert_eq!(record["inputs"]["name"], target);
+    assert!(!record.to_string().contains(admin));
+    assert_eq!(send(&env, &removal).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), accepted_before + 1);
+    removal.body = Some(json!({"name":"other","confirm":{"action":"node.user.remove","nodeId":N1,"target":"other"}}));
+    assert_eq!(send(&env, &removal).await.0, StatusCode::CONFLICT);
+    assert_eq!(runs(&env), accepted_before + 1);
+    let before = runs(&env);
+    let mut legacy = Spec::post("run", run_body(N1, "status", json!({}), 12)).as_token(read);
+    legacy.origin = inventory.origin;
+    assert!(!send(&env, &legacy).await.0.is_success());
+    let mut retry = inventory.clone();
+    retry.headers.push(("admin-review", "unissued"));
+    assert_eq!(send(&env, &retry).await.0, StatusCode::FORBIDDEN);
+    env.server.admin.clock.advance(86400);
+    assert!(!send(&env, &inventory).await.0.is_success());
+    assert_eq!(runs(&env), before);
+
+}
+
+#[tokio::test]
+async fn rest_operate_scopes_require_admin_and_confirmation_for_conditional_danger() {
+    let env = env("rest-conditional-scopes", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let actions = ["node.power-cycle", "swe-bench.clean", "fleet.export"];
+    let operate = rest_key(&env, "operate", &actions, 1).await;
+    let admin = rest_key(&env, "admin", &actions, 2).await;
+    let doc = json_of(ragon_web_server::admin::openapi::description());
+
+    let cases = [
+        ("node.power-cycle", "membership:power-cycle", json!({"name":N2,"offSeconds":5,"waitMinutes":1}), "force", N2),
+        ("swe-bench.clean", "developer/swe-bench:clean", json!({"run":"run-a"}), "images", "run-a"),
+        ("fleet.export", "fleet:export", json!({"passphrase":"test-fixture"}), "accounts", N1),
+    ];
+    for (index, (action, path, mut inputs, flag, target)) in cases.into_iter().enumerate() {
+        let wire = &doc["paths"][format!("/nodes/{{nodeId}}/{path}")]["post"];
+        assert_eq!(wire["operationId"], action);
+        assert_eq!(wire["x-ragon-key-scope"], "operate", "{action}");
+
+        let nonce = 10 + index as u32 * 4;
+        let before = runs(&env);
+        inputs[flag] = json!(false);
+        let ordinary = rest_post(N1, path, inputs.clone(), nonce).as_token(operate);
+        assert!(send(&env, &ordinary).await.0.is_success(), "{action} ordinary");
+        assert_eq!(runs(&env), before + 1);
+
+        inputs[flag] = json!(true);
+        let unconfirmed = rest_post(N1, path, inputs.clone(), nonce + 1).as_token(admin);
+        assert_eq!(send(&env, &unconfirmed).await.0, StatusCode::PRECONDITION_REQUIRED, "{action}");
+        inputs["confirm"] = json!({"action":action,"nodeId":N1,"target":"other-target"});
+        let wrong_target = rest_post(N1, path, inputs.clone(), nonce + 2).as_token(admin);
+        assert_eq!(send(&env, &wrong_target).await.0, StatusCode::BAD_REQUEST, "{action}");
+        inputs["confirm"]["target"] = json!(target);
+        let confirmed = rest_post(N1, path, inputs, nonce + 3);
+        assert_eq!(send(&env, &confirmed.clone().as_token(operate)).await.0, StatusCode::FORBIDDEN, "{action}");
+        assert_eq!(runs(&env), before + 1);
+        assert!(send(&env, &confirmed.as_token(admin)).await.0.is_success(), "{action} confirmed");
+        assert_eq!(runs(&env), before + 2);
+    }
+}
+
+#[tokio::test]
+async fn rest_reads_bind_typed_query_and_review_proof_fails_closed() {
+    let env = env("rest-policy", true, &[]).await;
+    let logs = |query: &str| Spec::get(&format!("v1/nodes/{N1}/server/logs?{query}"));
+    assert_eq!(send(&env, &logs("lines=20")).await.0, StatusCode::OK);
+    assert_eq!(env.runs.lock().unwrap().last().unwrap().inputs, json!({"lines":20}));
+    for query in ["lines=20&lines=30","lines=20&unregistered=abc","lines=invalid"] {
+        assert_eq!(send(&env, &logs(query)).await.0, StatusCode::BAD_REQUEST);
+    }
+    let mut review = rest_post(N1, "membership:disable", json!({
+        "confirm":{"action":"node.disable","nodeId":N1,"target":N1},
+        "confirmPhrase":"unverified"
+    }), 8);
+    review.headers.push(("admin-review","unissued"));
+    review.headers.push(("admin-step-up","good"));
+    assert!(!send(&env, &review).await.0.is_success());
+    assert_eq!(runs(&env), 1);
+    let line = last_audit(&env).to_string();
+    assert!(!line.contains("unissued") && !line.contains("unverified"));
+    let mut destructive = rest_post(N1, "membership:disable", json!({
+        "confirm":{"action":"node.disable","nodeId":N1,"target":N1}
+    }), 9);
+    destructive.headers.push(("admin-step-up","good"));
+    assert_eq!(send(&env, &destructive).await.0, StatusCode::OK);
+    assert_eq!(env.tokens.asked.lock().unwrap().last().unwrap().1, "node.disable");
+}
+
+#[tokio::test]
+async fn rest_offline_description_matches_registry_and_policy_inputs() {
+    use ragon_web_server::admin::registry::{Binding, OPERATIONS};
+    let env = env("rest-description", true, &[]).await;
+    let mut request = Spec::get("v1/openapi.json");
+    request.token = None;
+    request.origin = None;
+    let (status, body) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::OK);
+    let doc = json_of(&body);
+    assert_eq!(body, ragon_web_server::admin::openapi::description());
+    assert_eq!(doc["openapi"], "3.1.0");
+    let paths = doc["paths"].as_object().unwrap();
+    let registered: usize = paths.values().map(|methods| methods.as_object().unwrap().len()).sum();
+    assert_eq!(registered, OPERATIONS.len());
+    for op in OPERATIONS.iter() {
+        let wire = &paths[&op.path][op.method.to_ascii_lowercase()];
+        assert_eq!(wire["operationId"], op.id);
+        for response in op.success.values() {
+            assert!(doc["components"]["schemas"].get(&response.schema).is_some(), "{}", response.schema);
+        }
+        if op.binding == Binding::Catalogue {
+            assert!(wire["parameters"].as_array().unwrap().iter().any(|p| p["name"] == "Admin-Review" && p["in"] == "header"));
+            if op.method != "GET" {
+                let note = wire["requestBody"]["content"]["application/json"]["schema"]["properties"]["confirm"]["description"].as_str().unwrap();
+                if op.id == "fleet.run" { assert!(note.contains("snapshot")); }
+                else if let Some(field) = &op.target_field { assert!(note.contains(&format!("`{field}`"))); }
+                else { assert!(note.contains("path node ID")); }
+            }
+            let inputs = env.server.policy.admin_actions.actions()[&op.id]["inputs"].as_object().unwrap();
+            for name in inputs.keys() {
+                if op.method == "GET" {
+                    assert!(wire["parameters"].as_array().unwrap().iter().any(|p| p["name"] == *name && p["in"] == "query"));
+                } else {
+                    assert!(wire["requestBody"]["content"]["application/json"]["schema"]["properties"].get(name).is_some());
+                }
+            }
+        }
+    }
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn rest_every_catalogue_operation_hides_an_absent_actor_and_requires_its_exact_grant() {
+    use ragon_web_server::admin::registry::{Binding, OPERATIONS};
+    let env = env("rest-all-grants", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let read = rest_key(&env, "read", &["status"], 1).await;
+    for op in OPERATIONS.iter().filter(|o| o.binding == Binding::Catalogue) {
+        let path = format!("v1{}", op.path.replace("{nodeId}", N1));
+        let mut request = if op.method == "GET" { Spec::get(&path) } else { Spec::post(&path,json!({})) };
+        assert_eq!(request.method, op.method, "{}", op.id);
+        request.token = None;
+        assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{}", op.id);
+        if op.id != "status" {
+            request.token = Some(read);
+            assert_eq!(send(&env, &request).await.0, StatusCode::FORBIDDEN, "{}", op.id);
+        }
+    }
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn rest_account_review_refuses_an_unknown_selected_node_before_resolving_the_primary() {
+    let env = env("rest-review-node", true, &[]).await;
+    let request = Spec::post("v1/assistant/reviews", json!({
+        "node":uuid(795), "action":"node.user.invite", "inputs":{"role":"user","expires":"1d"},
+        "words":"Invite a member for one day."
+    }));
+    let (status, body) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(matches!(last_audit(&env)["result"].as_str(), Some("refused: unknown_node" | "refused: unknown review node")));
+    assert_eq!(runs(&env), 0);
 }

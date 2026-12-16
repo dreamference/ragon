@@ -1,5 +1,6 @@
 //! Translate an admitted Admin v1 REST operation to one vetted catalogue execution.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
@@ -105,7 +106,7 @@ pub(super) fn canonical_inputs(
 
 /// Keyed HMAC-SHA256 digest using a node-private per-process random 32-byte key so secret inputs
 /// never sit unkeyed in in-memory replay entries.
-pub(super) fn intent_digest(payload: &Value) -> String {
+pub(super) fn intent_digest(domain: &str, payload: &Value) -> String {
     static KEY: LazyLock<[u8; 32]> = LazyLock::new(rand::random);
     let mut ipad = [0x36u8; 64];
     let mut opad = [0x5cu8; 64];
@@ -115,7 +116,7 @@ pub(super) fn intent_digest(payload: &Value) -> String {
     }
     let mut inner = Sha256::new();
     inner.update(ipad);
-    inner.update(payload.to_string().as_bytes());
+    inner.update(json!([domain, payload]).to_string().as_bytes());
     let inner_digest = inner.finalize();
 
     let mut outer = Sha256::new();
@@ -179,6 +180,20 @@ pub(super) fn refusal(
     status: StatusCode,
     code: &'static str,
 ) -> Response {
+    refusal_attributed(server, caller, None, None, op, node, status, code)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn refusal_attributed(
+    server: &Server,
+    caller: &Caller,
+    selected_node: Option<&str>,
+    receipt_id: Option<&str>,
+    op: &str,
+    node: &str,
+    status: StatusCode,
+    code: &'static str,
+) -> Response {
     let valid_node = server
         .admin
         .parts()
@@ -188,8 +203,11 @@ pub(super) fn refusal(
         .find(|known| known.id == node)
         .map(|known| known.id);
     let audit_node = valid_node.as_deref().unwrap_or("-");
-    server.admin.write(
+    let selected = selected_node.filter(|sel| valid_node.as_deref().is_some_and(|n| n != *sel));
+    server.admin.write_targeted_receipt(
         caller,
+        selected,
+        receipt_id,
         Record {
             node: audit_node,
             action: op,
@@ -212,7 +230,75 @@ pub(super) async fn command(
     node: &str,
     body: Body,
 ) -> Response {
-    let refuse = |status, code: &'static str| refusal(server, caller, &operation.id, node, status, code);
+    // Inspect and verify `Admin-Review` up front so early validation refusals retain verified
+    // Ask provenance, selected-member attribution and bound receipt correlation without logging
+    // unvalidated inputs or raw unissued tokens.
+    let session = super::ask_actions::session_of(headers);
+    let peek_nonce = one_header(headers, "idempotency-key")
+        .ok()
+        .flatten()
+        .filter(|id| crate::policy::admin_node_id(id))
+        .map(str::to_owned);
+    let (attributed_caller, selected_for_audit, early_receipt_id, review_ticket) =
+        match one_header(headers, "admin-review") {
+            Err(()) => {
+                return refusal(
+                    server,
+                    caller,
+                    &operation.id,
+                    node,
+                    StatusCode::FORBIDDEN,
+                    "review_refused",
+                );
+            }
+            Ok(Some(_)) if caller.key.is_some() => {
+                return refusal(
+                    server,
+                    caller,
+                    &operation.id,
+                    node,
+                    StatusCode::FORBIDDEN,
+                    "review_refused",
+                );
+            }
+            Ok(Some(ticket_id)) => {
+                let verified = match server.admin.ask().lookup(&caller.user_id, &session, ticket_id) {
+                    super::ask_actions::Lookup::Found(ticket) => {
+                        let node_ok = ticket.node == node
+                            || (super::is_accounts_action(&operation.id) && ticket.target == node);
+                        (ticket.action == operation.id && node_ok).then_some(ticket)
+                    }
+                    super::ask_actions::Lookup::Unknown => None,
+                };
+                if let Some(ticket) = verified {
+                    let asked = Caller {
+                        ask: Some(ticket.words),
+                        ..caller.clone()
+                    };
+                    let selected = (ticket.node != node).then_some(ticket.node);
+                    let rid = peek_nonce
+                        .as_deref()
+                        .map(|n| super::ask_actions::ask_receipt_id(ticket_id, n));
+                    (asked, selected, rid, Some(ticket_id.to_owned()))
+                } else {
+                    (caller.clone(), None, None, Some(ticket_id.to_owned()))
+                }
+            }
+            Ok(None) => (caller.clone(), None, None, None),
+        };
+
+    let refuse = |status, code: &'static str| {
+        refusal_attributed(
+            server,
+            &attributed_caller,
+            selected_for_audit.as_deref(),
+            early_receipt_id.as_deref(),
+            &operation.id,
+            node,
+            status,
+            code,
+        )
+    };
     let invalid = || refuse(StatusCode::BAD_REQUEST, "invalid_request");
     let is_read = operation.method == Method::GET.as_str();
     if !is_read && !is_json(headers) {
@@ -274,8 +360,8 @@ pub(super) async fn command(
         Ok(None) => {}
         Err(()) => return invalid(),
     }
-    match one_header(headers, "admin-review") {
-        Ok(Some(ticket)) if caller.key.is_none() => {
+    match review_ticket {
+        Some(ticket) => {
             message["ask"] = json!(ticket);
             if let Some(phrase) = typed {
                 if !phrase.is_string() {
@@ -284,8 +370,8 @@ pub(super) async fn command(
                 message["confirm"] = phrase;
             }
         }
-        Ok(None) if typed.is_none() => {}
-        _ => return refuse(StatusCode::FORBIDDEN, "review_refused"),
+        None if typed.is_none() => {}
+        None => return refuse(StatusCode::FORBIDDEN, "review_refused"),
     }
     let submission = Submission {
         operation,
@@ -299,4 +385,83 @@ pub(super) async fn command(
         Some(&submission),
     )
     .await
+}
+
+tokio::task_local! { static REQUEST_ID: String; }
+
+pub(super) fn current_request_id() -> String {
+    REQUEST_ID
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| super::hop::fresh_nonce())
+}
+
+pub(super) fn tagged(mut line: Value) -> Value {
+    let _ = REQUEST_ID.try_with(|id| line["requestId"] = json!(id));
+    line
+}
+
+/// Give admitted v1 failures a stable machine code and the node's audit request ID while
+/// preserving hidden 404 responses and structured refusal attributes (`refused`, `stepUp`, `clearDraft`).
+pub(super) async fn respond(future: impl Future<Output = Response>) -> Response {
+    let id = super::hop::fresh_nonce();
+    let response = REQUEST_ID.scope(id.clone(), future).await;
+    let status = response.status();
+    if status.is_success() || status.is_redirection() || status == StatusCode::NOT_FOUND {
+        return response;
+    }
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let fallback = match status {
+        StatusCode::BAD_REQUEST => "invalid_request",
+        StatusCode::UNAUTHORIZED => "unauthorized",
+        StatusCode::FORBIDDEN => "policy_refused",
+        StatusCode::CONFLICT => "conflict",
+        StatusCode::LOCKED => "idle_locked",
+        StatusCode::PRECONDITION_REQUIRED => "step_up_required",
+        StatusCode::TOO_MANY_REQUESTS => "rate_limited",
+        StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
+        StatusCode::BAD_GATEWAY => "target_unavailable",
+        StatusCode::GATEWAY_TIMEOUT => "gateway_timeout",
+        _ => "unavailable",
+    };
+    let code = body["error"]["code"]
+        .as_str()
+        .or_else(|| body["code"].as_str())
+        .or_else(|| body["refused"].as_str())
+        .filter(|s| s.len() <= 64 && s.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
+        .unwrap_or(fallback)
+        .to_owned();
+    let message = body["error"]["message"]
+        .as_str()
+        .or_else(|| body["error"].as_str())
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or("Request failed"))
+        .to_owned();
+    let mut detail = json!({
+        "code": code,
+        "message": message,
+        "requestId": id,
+    });
+    if matches!(code.as_str(), "confirmation_required" | "invalid_confirmation") {
+        detail["fields"] = json!([{
+            "field": "confirm.target",
+            "reason": if code == "confirmation_required" { "required" } else { "mismatch" }
+        }]);
+    }
+    let retry_delay = body["retryAfter"].as_u64();
+    let mut out = match body {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    out.insert("error".into(), detail);
+    let mut reply = answer(status, Value::Object(out));
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let delay = retry_delay.unwrap_or(1);
+        reply
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, delay.into());
+    }
+    reply
 }

@@ -1356,6 +1356,10 @@ impl AdminVetter<'_> {
                 }
                 return Err(format!("`{owner}`: `{key}` is missing"));
             };
+            // Unscoped requests retain the legacy safe-action set.
+            let kind = if owner == "admin.key.mint" && key == "actions" && !given.contains_key("scope") {
+                Ok("list:action:safe")
+            } else { kind };
             if let Some(why) = self.value(kind, item, given) {
                 return Err(format!("`{owner}`: `{key}` is {why}"));
             }

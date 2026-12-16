@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::keys::KeyRecord;
 use super::keys::MintError;
+use super::registry::Scope;
 use crate::policy::AdminCatalogue;
 
 pub type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -61,6 +62,11 @@ pub trait Runner: Send + Sync {
     /// Verifies that an inline request's key is not reserved for or bound to a queued job start.
     fn allow_inline(&self, _request: &RunRequest) -> Boxed<Result<(), String>> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// Target-local inventory from the installed Admin runner.
+    fn availability(&self, _node: String) -> Boxed<Option<Value>> {
+        Box::pin(async { None })
     }
 
     fn run(&self, request: RunRequest) -> Boxed<RunAnswer>;
@@ -141,13 +147,17 @@ impl Fleet for SoleNode {
 /// value (`key_hash`, the SHA-256 of it), never to its name alone.
 pub trait Keys: Send + Sync {
     fn allows(&self, key_name: &str, user_id: &str, key_hash: &str, action: &str) -> bool;
+    /// A live, explicitly scoped grant for this exact credential and action.
+    fn scoped_grant(&self, _name: &str, _user_id: &str, _key_hash: &str, _action: &str) -> Option<Scope> {
+        None
+    }
     /// Whether a key of this form could be minted now.
-    fn check_mint(&self, _catalogue: &AdminCatalogue, _user_id: &str, _name: &str, _actions: &[String], _expires: &str) -> Result<u64, MintError> {
+    fn check_mint(&self, _catalogue: &AdminCatalogue, _user_id: &str, _name: &str, _actions: &[String], _expires: &str, _scope: Option<Scope>) -> Result<u64, MintError> {
         Err(MintError::Full)
     }
     /// Keeps the rules of a key the accounts service just made.
     #[allow(clippy::too_many_arguments)]
-    fn record(&self, _catalogue: &AdminCatalogue, _user_id: &str, _username: &str, _name: &str, _key_hash: &str, _actions: &[String], _expires: &str) -> Result<KeyRecord, MintError> {
+    fn record(&self, _catalogue: &AdminCatalogue, _user_id: &str, _username: &str, _name: &str, _key_hash: &str, _actions: &[String], _expires: &str, _scope: Option<Scope>) -> Result<KeyRecord, MintError> {
         Err(MintError::Full)
     }
     /// The live keys of one admin.
