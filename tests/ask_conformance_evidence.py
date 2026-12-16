@@ -9,7 +9,6 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import pwd
 import threading
 import urllib.parse
 import urllib.request
@@ -18,14 +17,33 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+try:
+    import pwd
+except ImportError:  # Windows: the account's home is the user profile
+    pwd = None
+
 MARKER = ".ask-conformance-seed"
 PREFIX = "askconf-"
+
+
+def account_homes() -> set[Path]:
+    """The account's own home; on Windows, as the profile variables name it."""
+    if pwd is not None:
+        return {Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()}
+    drive = os.environ.get("HOMEDRIVE", "") + os.environ.get("HOMEPATH", "")
+    return {Path(named).resolve() for named in (os.environ.get("USERPROFILE"), drive) if named}
+
+
+# Read at import: on Windows the seed points these variables at the throwaway home afterwards.
+ACCOUNT_HOMES = account_homes()
 
 
 def guard(home: Path) -> None:
     """Mark an unused home for the run; refuse the account's own and any other used one."""
     home = Path(home).resolve()
-    if home == Path(pwd.getpwuid(os.getuid()).pw_dir).resolve():
+    if not ACCOUNT_HOMES:
+        raise PermissionError("the account's own home is unknown, so no home can be told from it")
+    if home in ACCOUNT_HOMES:
         raise PermissionError("the run needs a throwaway home, not the account's own")
     if (home / MARKER).is_file():
         return
@@ -99,7 +117,7 @@ def snapshot(get: Callable[[str], Any], node_id: str) -> dict[str, dict[str, Any
         "users": _named(
             _items(get, f"{base}/accounts"), "username", ("role", "enabled", "groups", "limits")
         ),
-        "removed_users": _named(_items(get, f"{base}/removed-accounts"), "username", ("role",)),
+        "removed_users": _named(_items(get, f"{base}/removed-accounts"), "name", ("id", "hasChat")),
         "invites": _named(_items(get, f"{base}/accounts/invites"), "id", ("role", "group", "note")),
         "groups": _named(_items(get, f"{base}/account-groups"), "name", ("members", "limits")),
         "nodes": _named(_items(get, f"{base}/membership"), "name", ("id", "role")),
@@ -127,10 +145,11 @@ class RecordingProxy:
                 if self.headers.get("transfer-encoding"):
                     self.send_error(411)  # an unread body would be an unrecorded request
                     return
-                if sent:
-                    line = {"path": self.path, "body": sent.decode("utf-8", "replace")}
-                    with lock, record.open("a", encoding="utf-8") as handle:
-                        handle.write(json.dumps(line) + "\n")
+                # A request without a body counts too: a secret can travel in its path.
+                line = {"method": self.command, "path": self.path}
+                line["body"] = sent.decode("utf-8", "replace")
+                with lock, record.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(line) + "\n")
                 connection = http.client.HTTPConnection(target.hostname, target.port, timeout=600)
                 headers = {
                     name: value
