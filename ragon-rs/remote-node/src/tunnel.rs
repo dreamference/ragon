@@ -49,6 +49,16 @@ pub fn tunnel_start(airgapped: Option<&str>, dirs: &RemoteDirs, dns_name: &str, 
     }
 }
 
+/// The variable the supervisor sets for `outbound` sidecars: `0` open, `1` air-gapped.
+pub const AIRGAPPED_ENV: &str = "RAGON_AIRGAPPED";
+
+/// [`tunnel_start`] for this process: reads [`AIRGAPPED_ENV`] as the supervisor left it. This is
+/// what `ragon node remote tunnel` calls; a value that is not Unicode counts as not known.
+pub fn tunnel_start_here(dirs: &RemoteDirs, dns_name: &str) -> TunnelStart {
+    let airgapped = std::env::var(AIRGAPPED_ENV).ok();
+    tunnel_start(airgapped.as_deref(), dirs, dns_name, cfg!(windows))
+}
+
 /// The tunnel's arguments (after the program), as the Linux unit's `ExecStart`.
 pub fn ssh_args(dirs: &RemoteDirs, dns_name: &str, windows: bool) -> Vec<String> {
     let no_config = if windows { "none" } else { "/dev/null" };
@@ -89,6 +99,41 @@ mod tests {
         for unknown in [None, Some(""), Some("yes"), Some("01")] {
             assert!(matches!(tunnel_start(unknown, &dirs, "remote.example.org", true), TunnelStart::Hold(why) if why.contains("not known")), "{unknown:?}");
         }
+    }
+
+    /// The child half of the test below: run only inside the process it starts.
+    #[test]
+    fn report_the_start_this_process_would_make() {
+        if std::env::var_os("RAGON_REMOTE_TUNNEL_CHILD").is_none() {
+            return;
+        }
+        let dirs = RemoteDirs::unix(Path::new("/srv/node-a"));
+        match tunnel_start_here(&dirs, "remote.example.org") {
+            TunnelStart::Dial(_) => println!("START=dial"),
+            TunnelStart::Hold(why) => println!("START=hold {why}"),
+        }
+    }
+
+    /// The real environment path: this test binary, started again with the variable unset, empty,
+    /// `1` and `0`, as the supervisor would start the sidecar.
+    #[test]
+    fn the_tunnel_reads_the_level_the_supervisor_left_in_its_environment() {
+        let start = |level: Option<&str>| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "tunnel::tests::report_the_start_this_process_would_make", "--nocapture", "--test-threads=1"]);
+            child.env("RAGON_REMOTE_TUNNEL_CHILD", "1").env_remove(AIRGAPPED_ENV);
+            if let Some(level) = level {
+                child.env(AIRGAPPED_ENV, level);
+            }
+            let out = child.output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.lines().find_map(|line| line.strip_prefix("START=").map(str::to_string)).unwrap_or_else(|| panic!("no START line: {text}"))
+        };
+        assert!(start(None).starts_with("hold the air-gap level is not known"));
+        assert!(start(Some("")).starts_with("hold the air-gap level is not known"));
+        assert!(start(Some("1")).starts_with("hold air-gapped"));
+        assert_eq!(start(Some("0")), "dial");
     }
 
     #[test]

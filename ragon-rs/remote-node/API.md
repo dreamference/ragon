@@ -38,7 +38,7 @@ A change to a module someone else owns goes through that owner (an inbox line). 
 ### `confine`
 - `Confined` is the proof the first start needs. It can only be made by:
   - `prove(program)`, which picks one of the two checks below for this system;
-  - `by_firewall(answer, program)`, over the output of `firewall_query(program)`: an enabled inbound Block rule for the program, on every profile, with no other condition, and the firewall on;
+  - `by_firewall(answer, program)`, over the output of `firewall_query(program)`: an enabled inbound Block rule for the program, on every profile, with no other condition, and the firewall on; The real query is run read-only on Windows by `confine::tests::the_real_firewall_refuses_a_program_no_rule_names`; the accepting case needs an elevated rule (box proof W7-1b). The rule itself is made by the elevated install (rel11-w-shared).
   - `by_namespace(net_dev)`: only loopback.
 
 ### `management` (NetBird's REST API over a caller-supplied HTTPS)
@@ -57,6 +57,7 @@ A change to a module someone else owns goes through that owner (an inbox line). 
 - `BOX_TUNNEL_PORT` (8443), `BOX_TUNNEL_USER`.
 - `ssh_program(windows, system_root, path_ssh)`, `ssh_args(&dirs, dns, windows)`.
 - `tunnel_start(RAGON_AIRGAPPED, …) -> TunnelStart::{Dial(args), Hold(reason)}`: it dials only on an explicit `0`.
+- `tunnel_start_here(&dirs, dns_name) -> TunnelStart`: the same, reading `AIRGAPPED_ENV` (`RAGON_AIRGAPPED`) from this process's environment as the supervisor left it, on this system. `ragon node remote tunnel` calls this one; unset, empty or anything but `0` holds.
 
 ### `peer` and `watch` (rel11-w-remote-client)
 - `parse_status(netbird status --json) -> PeerState { fqdn, ip, management, signal, peers_connected, peers_total }`.

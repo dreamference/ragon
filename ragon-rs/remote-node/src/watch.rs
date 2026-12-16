@@ -232,6 +232,20 @@ mod tests {
         assert!(matches!(observed, Observed::NoClient(reason) if reason.contains("cannot be run")));
     }
 
+    /// `ask_client` on a script this test just wrote. Another test's child forked while the script
+    /// was open for writing keeps that descriptor until its exec, and Linux refuses to run a file
+    /// open for writing (ETXTBSY, os error 26): ask again until that child has moved on.
+    #[cfg(unix)]
+    fn ask_written_script(fake: &Path) -> Observed {
+        for _ in 0..100 {
+            match ask_client(fake) {
+                Observed::NoClient(reason) if reason.contains("os error 26") => std::thread::sleep(Duration::from_millis(20)),
+                observed => return observed,
+            }
+        }
+        ask_client(fake)
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_clients_answer_is_read_from_its_cli() {
@@ -242,7 +256,7 @@ mod tests {
         std::fs::write(&fake, "#!/bin/sh\necho '{\"netbirdIp\":\"OVERLAY_IP/16\",\"fqdn\":\"ragon-n.netbird.selfhosted\",\"management\":{\"connected\":true},\"signal\":{\"connected\":true},\"peers\":{\"total\":0,\"connected\":0}}'\n".replace("OVERLAY_IP", &ip)).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let observed = ask_client(&fake);
+        let observed = ask_written_script(&fake);
         assert!(matches!(&observed, Observed::Status(state) if state.up() && state.ip == ip), "{observed:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -260,7 +274,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let asked = std::time::Instant::now();
-        let observed = ask_client(&fake);
+        let observed = ask_written_script(&fake);
         assert!(matches!(&observed, Observed::Status(state) if state.up()), "{observed:?}");
         assert!(asked.elapsed() < CLIENT_TIMEOUT, "{:?}", asked.elapsed());
         let _ = std::fs::remove_dir_all(&dir);

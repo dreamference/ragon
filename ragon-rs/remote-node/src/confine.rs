@@ -129,6 +129,17 @@ mod tests {
 
     const NET_DEV: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
 
+    /// The real Windows path, read-only: the query runs against this machine's firewall, its answer
+    /// is parsed, and a program no rule names is refused for that reason (not for an unreadable
+    /// answer). The accepting side needs an elevated block rule: box proof W7-1b.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_firewall_refuses_a_program_no_rule_names() {
+        let program = std::env::temp_dir().join(format!("ragon-confine-{}", std::process::id())).join("netbird-server.exe");
+        let refused = prove(&program).unwrap_err();
+        assert!(refused.contains("no enabled Windows Firewall rule blocks") || refused.contains("is not on for the"), "{refused}");
+    }
+
     #[test]
     fn only_a_namespace_with_loopback_alone_is_confined() {
         let lo = "    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0\n";
