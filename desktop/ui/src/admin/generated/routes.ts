@@ -17,7 +17,7 @@ export interface AdminRoute {
   dangerWhen?: readonly { field: string; equals?: string | boolean; present?: boolean }[];
   /** The input a confirmation would name is a list, which v1 cannot confirm. */
   listTarget?: boolean;
-  /** The success body keeps the command's answer whole (outcome) or names its job (operation). */
+  /** The success body says what the command did (outcome) or names its job (operation). */
   answers?: "outcome" | "operation";
 }
 
