@@ -66,19 +66,22 @@ async function run(fields: Fields, found: AdminRoute, exchange: Exchange): Promi
     return { status: 200, body: { ok: false, result: { greyed: true, reason } } };
   }
   return answer.status === 200 || answer.status === 202
-    ? { status: 200, body: legacyBody(found, answer.status, answer.body) }
+    ? legacyBody(answer.status, answer.body)
     : answer;
 }
 
 /** A v1 success body in the shape of the old route's. */
-function legacyBody(found: AdminRoute, status: number, body: unknown): unknown {
-  const answered = (body ?? {}) as { id?: unknown; job?: unknown; summary?: unknown; result?: unknown; once?: unknown };
-  // A 202 is an Operation, whose id is the job's.
-  const job = status === 202 ? answered.id ?? answered.job : answered.job;
-  if (typeof job === "string") return { ok: true, job };
-  // An Outcome may carry only its own fields, and a job's route that answered at once only a summary.
-  const own = { summary: answered.summary, ...(answered.once !== undefined && { once: answered.once }) };
-  return { ok: true, result: found.answers === "outcome" ? answered.result ?? own : own };
+function legacyBody(status: number, body: unknown): AdminAnswer {
+  const answered = (body ?? {}) as { id?: unknown; summary?: unknown; once?: unknown };
+  // A 202 is an Operation, whose id is the job's; without one the job cannot be followed.
+  if (status === 202) {
+    return typeof answered.id === "string" && answered.id
+      ? { status: 200, body: { ok: true, job: answered.id } }
+      : { status: 502, body: null };
+  }
+  // Only what the Outcome schema declares. No action the page reads fields of answers as one.
+  const result = { summary: answered.summary, ...(answered.once !== undefined && { once: answered.once }) };
+  return { status: 200, body: { ok: true, result } };
 }
 
 async function choices(node: string, list: string, exchange: Exchange): Promise<AdminAnswer> {

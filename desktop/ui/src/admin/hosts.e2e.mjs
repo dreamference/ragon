@@ -50,17 +50,23 @@ const refused = (status, code) => ({ status, body: { error: { code, message: "re
 const wrapped = answer => answer.status < 300 || answer.status === 404 ? answer
   : refused(answer.status, answer.status === 428 ? "step_up_required" : "unavailable");
 // rest.rs command(): a refused command is a 4xx or 5xx, a job is a 202, and a success body is
-// rebuilt for the route's schema (only an Outcome keeps the command's answer whole).
+// rebuilt for the route's schema. Only declared properties are sent (admin-rest-types.json).
 function projected(route, answer) {
-  if (answer.status !== 200) return answer;
+  if (answer.status !== 200 && answer.status !== 202) return answer;
   const { ok, job, result } = answer.body;
   if (ok === false && result?.greyed) {
     return { status: 503, body: { error: { code: "command_refused", message: result.reason, requestId: "0" } } };
   }
   if (ok === false) return refused(400, "command_refused");
-  if (job) return { status: 202, body: { id: job, state: "queued" } };
+  if (job) {
+    const now = "2026-01-01T00:00:00Z";
+    return { status: 202, body: { id: job, node: "", action: "", state: "queued", cancellable: true,
+      submittedAt: now, startedAt: null, endedAt: null, result: null, error: null, children: [] } };
+  }
   const summary = result?.summary ?? "";
-  if (route.answers === "outcome") return { status: 200, body: { summary, changed: true, result } };
+  if (route.answers === "outcome") {
+    return { status: 200, body: { summary, changed: true, ...(result?.once && { once: result.once }) } };
+  }
   assert.equal(route.answers, "operation", "a lossy route was called over v1");
   return { status: 200, body: { summary, items: [] } };
 }
