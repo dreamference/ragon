@@ -30,6 +30,7 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../pages/first-run/FirstRunWizard.tsx", 'name="first-run-role"'],
   // The idle lock's unlock password is a proof field, like the confirmation's.
   ["../AdminShell.tsx", 'data-admin-control="idle-unlock-password"'],
+  ["../pages/nodes/move/MovePage.tsx", 'name="password"'],
 ];
 
 describe("the Ask reference's page side", () => {

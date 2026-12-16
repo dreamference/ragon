@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { askAnchor } from "../../../ask/anchors";
 import type { NodeInfo } from "../../../transport";
 import { choose, confirm, follow, followDelay, moveRequest, start, stepLines, type MoveState, type MoveTransport } from "./moveFlow";
 import { moveText as t } from "./text";
@@ -13,7 +14,7 @@ export function MoveBody({ state, primary, accounts = true, onPick, onStart, onB
       <p>{t.intro(primary)}</p>
       {state.blocked && <p role="alert">{state.blocked}</p>}
       <label>{t.choose}{" "}
-        <select data-admin-control="nodes.move-target" disabled={!!state.blocked} defaultValue="" onChange={e => onPick(e.target.value)}>
+        <select {...askAnchor("nodes", "node.primary")} data-admin-control="nodes.move-target" disabled={!!state.blocked} defaultValue="" onChange={e => onPick(e.target.value)}>
           <option value="" disabled />
           {state.candidates.map(id => <option key={id} value={id}>{id}</option>)}
         </select></label>
