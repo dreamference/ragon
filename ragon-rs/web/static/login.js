@@ -14,11 +14,14 @@
   // A refusal in the page's language. A code the page knows reads as that text alone; any other keeps the
   // server's own code or words after it, so an unexpected failure can still be diagnosed.
   function refusal(body, known, text) {
-    var error = body && body.error;
-    var object = !!error && typeof error === "object";
-    var code = typeof error === "string" ? error : object && typeof error.code === "string" ? error.code : "";
+    // Two shapes arrive: the OAuth one ({error: code, error_description}) and the API one
+    // ({error: {code, message}}) that the accounts service answers device approvals with.
+    var error = body ? body.error : undefined;
+    var nested = error && typeof error === "object";
+    var code = nested ? (typeof error.code === "string" ? error.code : "") : (typeof error === "string" ? error : "");
     if (code && known.indexOf(code) >= 0) return text;
-    var detail = (body && typeof body.error_description === "string" && body.error_description) || (object && error.message) || code;
+    var words = nested ? error.message : body && body.error_description;
+    var detail = (typeof words === "string" && words) || code;
     return detail ? text + " (" + detail + ")" : text;
   }
   var KEY = "ragon.session";
@@ -190,7 +193,7 @@
       // and the command to run there, which no table can say for it.
       var own = r.body.error_description || (r.body.error && r.body.error.message);
       if (!r.ok && code === "first_account_on_node" && own) { say(own, true); return; }
-      if (!r.ok) { say(refusal(r.body, ["invalid_grant", "invalid_request"], t("access.js.signInFailed", "Sign in failed.")), true); return; }
+      if (!r.ok) { say(refusal(r.body, ["invalid_grant"], t("access.js.signInFailed", "Sign in failed.")), true); return; }
       store(r.body).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } });
     });
   }
@@ -258,7 +261,7 @@
     post(BASE + "/authorizations", body, s.access_token).then(function (r) {
       var target = r.body && (r.body.redirect || r.body.redirect_to);
       if (r.ok && target) { location.href = target; return; }
-      say(refusal(r.body, ["access_denied", "invalid_request", "invalid_client", "invalid_grant"], t("access.js.notAllowed", "That was not allowed.")), true);
+      say(refusal(r.body, ["access_denied"], t("access.js.notAllowed", "That was not allowed.")), true);
     });
   });
   // The company round trip leaves the page, so the code being approved waits in this tab only.
