@@ -430,6 +430,31 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     expect(referenceEntry(item("backup.now", { page: "backups", pages: "backups,dashboard,nowhere", label: "Back up now" })))
       .toEqual({ id: "backup.now", page: "backups", pages: ["backups", "dashboard"], label: "Back up now", text: undefined });
   });
+  it("never guesses a page from an id: a page-less reference action stays no destination", () => {
+    const transport = mockPrimary();
+    // adminReference sends actions no page presents without a `page` attribute; their ids may still start with a page name.
+    const entries = [item("services.restart", { kind: "action", label: "Restart services" }),
+      item("forge.move", { kind: "action", label: "Move Forge" })].map(referenceEntry).filter(entry => entry !== undefined);
+    expect(entries.map(entry => entry.page)).toEqual([undefined, undefined]);
+    const known = knownControl(entries);
+    expect(known("services", "services.restart")).toBeUndefined();
+    expect(known("forge", "forge.move")).toBeUndefined();
+    expect(resolveTarget(transport, { area: "services", control: "services.restart" }, transport.nodes[0], known)).toBeNull();
+    expect(resolveTarget(transport, { area: "forge", control: "forge.move" }, transport.nodes[0], known)).toBeNull();
+    expect(hitTargets(entries, "restart")).toEqual([]);
+    expect(hitTargets(entries, "move")).toEqual([]);
+  });
+  it("a citation of another node's fact points at that node", () => {
+    const entries = installed.map(referenceEntry).filter(entry => entry !== undefined);
+    expect(askReply({ status: 200, body: { summary: "Second has two problems.", referenceIds: [], review: null, citations: [
+      { id: "fact.dashboard.problems", node: "second", value: "2", source: "health", observedAt: "2026-12-16T08:30:00Z" },
+      { id: "node.user.invite.role", node: "a b", value: "user" },
+      { id: "fact.dashboard.memory", value: "1 GiB" }] } }, ctx, entries))
+      .toEqual({ kind: "answer", text: "Second has two problems.", evidence: [
+        { area: "dashboard", node: "second", observedAt: "2026-12-16T08:30:00Z" },
+        { area: "accounts", node: "primary", control: "node.user.invite.role" },
+        { area: "dashboard", node: "primary" }] });
+  });
   it("maps every reply and error, and refuses anything malformed", () => {
     const entries = installed.map(referenceEntry).filter(entry => entry !== undefined);
     const ok = (body: unknown) => askReply({ status: 200, body }, ctx, entries);

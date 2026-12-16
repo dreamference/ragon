@@ -48,7 +48,8 @@ export function referenceEntry(item: unknown): AskReferenceEntry | undefined {
     }
     return undefined;
   };
-  const page = area(attribute("page", "area")) ?? area(id.split(".")[0]);
+  // Only the reference's own page attribute places an entry; an action no page presents has none, whatever its id.
+  const page = area(attribute("page", "area"));
   const label = attribute("label", "title", "name");
   if (!label) return undefined;
   // A control on several pages lists them all (`pages`, comma separated); only known pages count.
@@ -88,7 +89,10 @@ function citations(value: unknown, entries: readonly AskReferenceEntry[], node: 
     const id = text(fields?.id);
     if (!id || !controlId.test(id)) continue;
     const parts = id.split(".");
-    const at = place(id, entries, node) ?? (parts[0] === "fact" && area(parts[1]) ? { area: area(parts[1])!, node } : undefined);
+    // A fact of another fleet node names that node; anything else is the node asked about.
+    const cited = text(fields?.node);
+    const where = cited && nodeId.test(cited) ? cited : node;
+    const at = place(id, entries, where) ?? (parts[0] === "fact" && area(parts[1]) ? { area: area(parts[1])!, node: where } : undefined);
     if (!at) continue;
     const observed = text(fields?.observedAt);
     found.push(observed && !Number.isNaN(Date.parse(observed)) ? { ...at, observedAt: observed } : at);
