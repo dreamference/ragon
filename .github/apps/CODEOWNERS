@@ -469,6 +469,7 @@
 /ragon-rs/web/src/admin/wire_json.rs             @dreamference/security @dreamference/web
 /ragon-rs/web/src/admin/registry.rs              @dreamference/web @dreamference/security
 /ragon-rs/web/static/design.css                  @dreamference/desktop @dreamference/web
+/ragon-rs/web/static/ragon-app-icon.png           @dreamference/web @dreamference/desktop
 /desktop/ui/src/fonts.css                        @dreamference/desktop
 /ragon-rs/web/policy.json                        @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/account.json               @dreamference/security @dreamference/web @dreamference/desktop

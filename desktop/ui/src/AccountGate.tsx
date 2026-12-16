@@ -11,6 +11,8 @@ import {
   type AccountState, type AccountView, type FieldName, type FormFields, type FormMode, type SignInAnswer,
 } from "./account";
 
+import { RagonMark } from "./icons";
+
 export type Submit = (mode: FormMode, username: string, password: string) => Promise<SignInAnswer>;
 
 /** What the dialog shows besides its fields: an error at a field, or the empty-password question. */
@@ -122,7 +124,7 @@ export function AccountGate(props: {
     return (
       <div className="dialog-backdrop" onKeyDown={keys}>
         <section className="dialog account-gate" role="dialog" aria-modal="true" aria-labelledby="account-title" aria-describedby="account-body">
-          <header><h2 id="account-title">{say(text, "AccountLabel")}</h2></header>
+          <header><RagonMark size={24} /><h2 id="account-title">{say(text, "AccountLabel")}</h2></header>
           <p id="account-body" className="dialog-note" role={view.kind === "unreachable" ? "alert" : undefined}>{body}</p>
           <div className="buttons dialog-buttons">
             <button ref={note} className="primary" onClick={props.onRetry}>{say(text, "RetryAction")}</button>
@@ -151,7 +153,7 @@ export function AccountGate(props: {
   return (
     <div className="dialog-backdrop" onKeyDown={keys}>
       <section className="dialog account-gate" role="dialog" aria-modal="true" aria-labelledby="account-title" aria-describedby="account-hint" aria-busy={status.busy || undefined}>
-        <header><h2 id="account-title">{title}</h2></header>
+        <header><RagonMark size={24} /><h2 id="account-title">{title}</h2></header>
         <p id="account-hint" className="dialog-note">{hint}</p>
         {status.askEmpty ? (
           <div className="account-ask" role="alertdialog" aria-labelledby="account-ask">
