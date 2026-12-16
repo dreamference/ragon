@@ -13,6 +13,7 @@ identity, through `AccountsEnterpriseLinks`:
 Nothing is ever matched by name or email.
 """
 
+import urllib.parse
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
@@ -220,13 +221,26 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
             return False
         return True
 
-    def mode_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
-        """`POST /internal/enterprise/mode`: whether the login page shows the company button.
+    def is_home(self, host: str) -> bool:
+        """Whether `host` (a `host:port`) is not the web origin the provider redirects back to.
 
-        It says nothing else about the configuration.
+        Such a page is a per-account home: it signs in by a home transaction, not the redirect.
         """
-        del headers, fields
-        return 200, {"enabled": self.company_on()}
+        config = self.state.config(SLOT_ACTIVE)
+        if not host or config is None:
+            return False
+        redirect = self.redirect_uri(config, self.state.accounts.primary_name)
+        return urllib.parse.urlsplit(redirect).netloc.lower() != host.lower()
+
+    def mode_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
+        """`POST /internal/enterprise/mode {host}`: whether the login page shows the company button.
+
+        It says nothing else about the configuration; `home` tells a per-account home at another
+        origin to use the home transaction.
+        """
+        del headers
+        enabled = self.company_on()
+        return 200, {"enabled": enabled, "home": enabled and self.is_home(self.text(fields, "host"))}
 
     # ----- first sign-in ---------------------------------------------------------------------
 

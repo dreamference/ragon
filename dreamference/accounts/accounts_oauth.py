@@ -17,11 +17,19 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE, AccountsDevice
+from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_flow import (
     CALLBACK_PATH,
     HANDOFF_PATH,
+    PEER_HEADER,
     START_PATH,
 )
+from dreamference.accounts.accounts_enterprise_home import (
+    HOME_START_PATH,
+    HOME_TAKE_PATH,
+    AccountsEnterpriseHome,
+)
+from dreamference.accounts.accounts_enterprise_limiter import LIMIT_START
 from dreamference.accounts.accounts_enterprise_member_flow import (
     FIRST_PATH,
     METHODS_PATH,
@@ -216,6 +224,10 @@ class AccountsOauth:
             step_up=self.step_up,
         )
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
+        self.home = AccountsEnterpriseHome(self.enterprise, self.device)
+        self.routes[HOME_START_PATH] = ((POST,), self.enterprise_route(self.home.start_route))
+        self.routes[HOME_TAKE_PATH] = ((POST,), self.enterprise_route(self.home.take_route))
+        self.routes["/oauth/device/lookup"] = ((POST,), self.device_lookup)
         self.routes[MODE_PATH] = ((POST,), self.enterprise_route(self.enterprise.mode_route))
         self.routes[METHODS_PATH] = ((GET, DELETE), self.sign_in_methods)
         self.device.cancelled = self.enterprise.links.cancelled
@@ -732,6 +744,25 @@ class AccountsOauth:
             params["state"] = state
         joiner = "&" if QUERY_MARK in redirect_uri else QUERY_MARK
         return 200, {}, {"redirect_to": redirect_uri + joiner + urllib.parse.urlencode(params)}
+
+    def device_lookup(self, headers: dict[str, str], body: bytes) -> Answer:
+        """`POST /oauth/device/lookup`: what a signed-in approver may check before deciding.
+
+        Only the client, where it asks from and since when; rate limited like a sign-in start.
+        """
+        user = self.signed_in_person(headers)
+        if user is None:
+            return self.unauthorized()
+        try:
+            self.enterprise.limited(LIMIT_START, headers.get(PEER_HEADER, ""))
+        except EnterpriseError:
+            return self.api_error(429, "slow_down", "Too many attempts; try again shortly.")
+        fields = self.parse_body(headers, body) or {}
+        user_code = fields.get("user_code")
+        found = self.device.describe(user_code) if isinstance(user_code, str) else None
+        if found is None:
+            return self.api_error(400, "invalid_grant", "The code is unknown or has expired.")
+        return 200, {}, found
 
     def device_approve(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /oauth/device/approve`: the signed-in user approves a device code."""
