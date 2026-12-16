@@ -1,8 +1,8 @@
-import { ActionForm, Confirmation, submit } from "../../ActionForm";
-import type { AdminTransport, NodeInfo, Request, Session } from "../../transport";
+import { Confirmation, submit } from "../../ActionForm";
+import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
 import { parseRootHelperStatus } from "../host/host";
 import { createElement as h, useEffect, useState } from "react";
-import { requestPower, type PowerKind, type PowerState } from "./powerFlow";
+import { powerRefusal, requestPower, type PowerKind, type PowerState } from "./powerFlow";
 import { powerText } from "./text";
 
 /** The Power page body: the three buttons, the force box and the last answer. Behaviour lives in powerFlow. */
@@ -33,13 +33,45 @@ export function PowerPage(props: PowerProps) {
     }
     return () => { active = false; };
   }, [node.id, transport, restart?.id]);
-  const bind = (request: Request): Request => ({ ...request, inputs: { ...request.inputs, node: node.id } });
   return <>
-    {restart && <ActionForm {...props} action={{ ...restart, inputs: { service: restart.inputs.service } }}
-      transport={{ ...transport, picks: () => services, run: (r, token) => transport.run(bind(r), token),
-        stepUp: (r, proof) => transport.stepUp(bind(r), proof) }} />}
+    {restart && <ServiceRestart {...props} action={restart} services={services} />}
     {actions.some(a => a.id === "node.reboot" || a.id === "node.shutdown") && <MachinePower {...props} />}
   </>;
+}
+
+function ServiceRestart({ action, services, node, session, transport, openJob }: PowerProps & { action: Action; services: string[] }) {
+  const [service, setService] = useState("");
+  const [confirm, setConfirm] = useState<"review" | "proof">();
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const inputs = { node: node.id, service };
+  async function send(proof: string) {
+    if (!confirm || busy || !services.includes(service)) return;
+    const needsProof = confirm === "proof";
+    setConfirm(undefined);
+    setBusy(true);
+    try {
+      const result = await submit(transport, { action: action.id, node: node.id, inputs }, needsProof ? proof : undefined);
+      if ("stepUp" in result) {
+        if (needsProof) throw Error();
+        setConfirm("proof");
+      } else {
+        setNote(result.summary);
+        if (result.ok !== false && !result.greyed && result.job) openJob(result.job);
+      }
+    } catch { setNote(powerText.failed); }
+    finally { setBusy(false); }
+  }
+  return <section>
+    <label>{powerText.service}<select data-admin-control="power.service" value={service} onChange={event => setService(event.target.value)}>
+      <option value="">{powerText.chooseService}</option>
+      {services.map(name => <option key={name}>{name}</option>)}
+    </select></label>
+    <button data-admin-control="power.restart" disabled={busy || !services.includes(service)} onClick={() => setConfirm("review")}>{powerText.restart}</button>
+    {note && <p role="status">{note}</p>}
+    {confirm && <Confirmation {...{ action, node, inputs }} accounts={session.accounts} stepUp={confirm === "proof"}
+      close={() => setConfirm(undefined)} confirm={proof => void send(proof)} />}
+  </section>;
 }
 
 function MachinePower({ node, session, transport, openJob }: PowerProps) {
@@ -61,16 +93,23 @@ function MachinePower({ node, session, transport, openJob }: PowerProps) {
   }, [node.id, transport]);
   const action = actions.find(a => pending && a.id === `node.${pending}`);
   const allowed = (kind: PowerKind) => !!helper && !busy && actions.some(a => a.id === `node.${kind}` && a.risk === "danger");
+  const jobs = (target: string) => transport.runningJobs ? transport.runningJobs(target) : Promise.reject(Error());
+  const review = async (kind: PowerKind) => {
+    if (!allowed(kind)) return;
+    setBusy(true);
+    try {
+      const blocked = await powerRefusal(jobs, node.id, force);
+      setState(blocked);
+      if (!blocked) setPending(kind);
+    } finally { setBusy(false); }
+  };
   const send = async (proof: string) => {
     if (!pending || !allowed(pending) || !proof) return;
     setBusy(true);
     setPending(undefined);
     try {
       setState(await requestPower({
-        jobs: async target => {
-          if (!transport.runningJobs) throw Error();
-          return transport.runningJobs(target);
-        },
+        jobs,
         services: async () => [],
         call: async request => {
           const result = await submit(transport, request, proof);
@@ -83,7 +122,7 @@ function MachinePower({ node, session, transport, openJob }: PowerProps) {
   };
   return <><PowerBody node={node.name} state={state} force={force} onForce={setForce}
     allowed={{ reboot: allowed("reboot"), shutdown: allowed("shutdown") }}
-    onReboot={() => setPending("reboot")} onShutdown={() => setPending("shutdown")} />
+    onReboot={() => void review("reboot")} onShutdown={() => void review("shutdown")} />
     {helper === false && <p>{powerText.helperRequired}</p>}
     {action && <Confirmation action={action} node={node} accounts={session.accounts}
       inputs={{ name: node.id, force }} close={() => setPending(undefined)} confirm={proof => void send(proof)} />}
