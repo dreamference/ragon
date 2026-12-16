@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import english from "../../i18n/en.json";
 import {
-  adminLanguageNames, adminLocales, formatDateTime, loadAdminLocale, msg, resolveAdminLocale, setAdminLocale, storeAdminLanguage, translate,
+  adminLanguageNames, adminLocales, formatDateTime, isolated, loadAdminLocale, msg, resolveAdminLocale, setAdminLocale, storeAdminLanguage, translate,
   type AdminLocale,
 } from "../i18n";
 import { AdminLayout, AdminPage } from "./AdminShell";
@@ -87,6 +87,14 @@ describe("Admin in the reader's language", () => {
     const arabic = msg("Type {node} to confirm.", { node: "node-02" }, "ar");
     expect(arabic).toContain("⁨node-02⁩");
     expect(arabic).not.toContain("Type");
+  });
+
+  it("keeps a value and its unit left to right inside right-to-left pages", () => {
+    expect(msg("{used} / {total} GB", { used: 84, total: 128 })).toBe("84 / 128 GB");
+    expect(msg("{used} / {total} GB", { used: 84, total: 128 }, "ar")).toBe("\u206684 / 128 GB\u2069");
+    expect(msg("Type {node} to confirm.", { node: "n" }, "ar").startsWith("\u2066")).toBe(false);
+    expect(isolated("0.9.0-dev.62", "ar")).toBe("\u20680.9.0-dev.62\u2069");
+    expect(isolated("0.9.0-dev.62", "en")).toBe("0.9.0-dev.62");
   });
 
   it("shows dates in the language and in UTC", () => {
