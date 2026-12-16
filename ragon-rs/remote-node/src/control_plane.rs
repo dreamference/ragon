@@ -283,7 +283,10 @@ mod tests {
             vec![("NB_DISABLE_GEOLOCATION".to_string(), "true".to_string()), ("NB_SETUP_PAT_ENABLED".to_string(), "true".to_string())]
         );
         assert_eq!(first.program, program);
-        assert_eq!(first.args, vec!["--config", "/srv/node-a/.config/dreamference/remote/server/config.yaml"]);
+        // Compared as paths: a test host joins these Linux paths with its own separator.
+        assert_eq!(first.args.len(), 2);
+        assert_eq!(first.args[0], "--config");
+        assert_eq!(Path::new(&first.args[1]), Path::new("/srv/node-a/.config/dreamference/remote/server/config.yaml"));
         let later = server_command(&install, &dirs, false);
         assert_eq!(later.env, vec![("NB_DISABLE_GEOLOCATION".to_string(), "true".to_string())]);
         assert_eq!(later.args, first.args);
