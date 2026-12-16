@@ -223,7 +223,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
               }}>
               {text.demote}
             </button>}
-            {account.username !== session.user && find("node.user.remove") && <button type="button" disabled={busy}
+            {account.username !== session.user && find("node.user.remove") && <button className="danger-button" type="button" disabled={busy}
               {...askRow("accounts", "node.user.remove", account.username)}
               onClick={() => dispatch(find("node.user.remove"), removeUserRequest(node.id, account.username, usernames))}>
               {text.deleteUser}
@@ -269,7 +269,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
       {snapshot.invites.length === 0 ? <p>{text.noInvites}</p> : <ul>
         {snapshot.invites.map(inv => <li key={inv.id}>
           {inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · expires {formatEpochUtc(inv.expires)}
-          {find("node.user.invite-revoke") && <button type="button" disabled={busy}
+          {find("node.user.invite-revoke") && <button className="danger-button" type="button" disabled={busy}
             {...askRow("accounts", "node.user.invite-revoke", inv.id)}
             onClick={() => dispatch(find("node.user.invite-revoke"), inviteRevokeRequest(node.id, inv.id, openInviteIds))}>
             {text.revokeInvite}
@@ -338,7 +338,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
         {snapshot.groups.map(grp => <li key={grp.name}>
           <strong>{grp.name}</strong> ({grp.members.join(", ") || "no members"})
           {` · sessions ${grp.sessions ?? text.unlimited} · tokens ${grp.tokensPerDay ?? text.unlimited}`}
-          {find("node.group.remove") && <button type="button" disabled={busy}
+          {find("node.group.remove") && <button className="danger-button" type="button" disabled={busy}
             {...askRow("accounts", "node.group.remove", grp.name)}
             onClick={() => dispatch(find("node.group.remove"), groupRemoveRequest(node.id, grp.name, groupNames))}>
             {text.removeGroup}
@@ -414,7 +414,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
         : <ul>
           {snapshot.keys.map(entry => <li key={entry.selector}>
             <strong>{entry.username}</strong> · <span>{entry.name}</span> · last use {formatEpochUtc(entry.lastUse, text.never)}
-            {find("node.user.stop") && <button type="button" disabled={busy}
+            {find("node.user.stop") && <button className="danger-button" type="button" disabled={busy}
               aria-label={`${text.revokeKey} ${entry.name} (${entry.username})`}
               onClick={() => revokeKey(entry)}>
               {text.revokeKey}
@@ -436,7 +436,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
             })}>
             {text.restoreUser}
           </button>}
-          {find("node.user.purge") && <button type="button" disabled={busy}
+          {find("node.user.purge") && <button className="danger-button" type="button" disabled={busy}
             {...askRow("accounts", "node.user.purge", entry.selector)}
             onClick={() => dispatch(find("node.user.purge"), removedUserRequest(node.id, "node.user.purge", entry.selector, snapshot.removed), {
               label: text.purgeUser,
