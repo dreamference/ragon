@@ -1,3 +1,5 @@
+import { CheckStatus } from "../../CheckStatus";
+import { checkText } from "../../english";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ActionForm, Confirmation, Once } from "../../ActionForm";
 import { askAnchor, askRow } from "../../ask/anchors";
@@ -12,6 +14,7 @@ import { dashboardText as t } from "./dashboardText";
 import { Sparkline } from "./Sparkline";
 
 export interface DashboardHandlers {
+  retryFleet?(): void;
   onViewMode(mode: "cards" | "table"): void;
   onSearch(search: string): void;
   onStateFilter(state: FleetFilter["state"]): void;
@@ -139,15 +142,16 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
     card.bridges.matrix ? "Matrix" : "",
   ].filter(Boolean))));
   const versions = Array.from(new Set(state.cards.map(card => card.version).filter(v => v !== "—")));
+  const healthKnown = state.fleetCheck.phase === "complete";
   const tiles: { area: Area; title: string; detail: string }[] = [
-    { area: "nodes", title: t.tileNames.nodes, detail: `${onlineCount} of ${state.cards.length} online` },
-    { area: "server", title: t.tileNames.server, detail: `${serversUp} serving · ${totalSessions} sessions` },
+    { area: "nodes", title: t.tileNames.nodes, detail: healthKnown ? `${onlineCount} of ${state.cards.length} online` : "—" },
+    { area: "server", title: t.tileNames.server, detail: healthKnown ? `${serversUp} serving · ${totalSessions} sessions` : "—" },
     { area: "jobs", title: t.tileNames.jobs, detail: `${jobsCount} job(s)` },
     { area: "accounts", title: t.tileNames.accounts, detail: session.user ? `Signed in: ${session.user}` : "Local admin" },
     { area: "remote", title: t.tileNames.remote, detail: `${state.cards.length} fleet endpoint(s)` },
     { area: "messengers", title: t.tileNames.messengers, detail: activeBridges.length ? activeBridges.join(", ") : t.bridgesOff },
     { area: "updates", title: t.tileNames.updates, detail: versions.length ? versions.join(", ") : "—" },
-    { area: "host", title: t.tileNames.host, detail: `${state.problems.length} active warning(s)` },
+    { area: "host", title: t.tileNames.host, detail: healthKnown ? `${state.problems.length} active warning(s)` : "—" },
     { area: "audit", title: t.tileNames.audit, detail: "Admin action log" },
   ];
   const statusMessage = state.status
@@ -157,8 +161,9 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
   return <div className="admin-dashboard">
     <section {...askAnchor("dashboard", "fact.dashboard.problems")} className="admin-dashboard-problems" aria-label={t.problemsTitle}>
       <h2>{t.problemsTitle}</h2>
-      {state.problems.length === 0 ? <p>{t.noProblems(state.cards.length)}</p> : <ul>
-        {state.problems.map(problem => <li key={problem.id} data-ask-part="fact.dashboard.problems" data-ask-node={problem.nodeId} data-problem-kind={problem.kind}>
+      <CheckStatus id="fleet" check={state.fleetCheck} retry={handlers.retryFleet} failure={checkText.fleetFailed} />
+      {state.problems.length === 0 ? state.fleetCheck.phase === "complete" && <p>{t.noProblems(state.cards.length)}</p> : <ul>
+        {state.problems.map(problem => <li key={problem.id} data-problem-kind={problem.kind}>
           <span><strong>{problem.message}</strong>{problem.detail ? ` ${problem.detail}` : ""}</span>{" "}
           {problem.fix && <button type="button" disabled={state.busy} {...fixAnchor(problem.fix.actionId, problem.nodeId)}
             onClick={() => handlers.onFix(problem.id)}>{problem.fix.label}</button>}{" "}
@@ -308,6 +313,7 @@ export function DashboardPage({ node, session, transport, openJob, openArea, pho
   const dashboardActions = transport.catalogue(node.id).filter(action => action.area === "dashboard");
   const jobsCount = transport.nodes.reduce((sum, item) => sum + transport.jobs(item.id).length, 0);
   const handlers: DashboardHandlers = {
+    retryFleet: () => { void controller.load(); },
     onViewMode: mode => controller.setViewMode(mode),
     onSearch: search => controller.setSearch(search),
     onStateFilter: filterState => controller.setStateFilter(filterState),

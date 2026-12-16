@@ -29,7 +29,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     const initialHtml = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(initialHtml).toContain("<h1>Dashboard on Primary</h1>");
     const labels = initialHtml.replace(/<svg [^>]*aria-hidden="true"[^>]*>.*?<\/svg>/g, "");
-    expect(labels).toContain('aria-current="page">Dashboard</button>');
+    expect(labels).toMatch(/aria-current="page"[^>]*>Dashboard<\/a>/);
     expect(initialHtml).toContain('aria-pressed="true">Cards</button>');
     expect(initialHtml).toContain("No answer yet");
 
@@ -252,6 +252,35 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     release();
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(controller.snapshot().tags).toEqual([]);
+  });
+
+  it("shows fleet pending, failure, and a successful retry without advancing a stale timestamp", async () => {
+    const { transport } = mockFleet(2);
+    const read = transport.read;
+    let rejectAlerts = false;
+    transport.read = async (node, action, args) => {
+      if (rejectAlerts && action === "alerts.list") throw new Error("alerts unavailable");
+      return read(node, action, args);
+    };
+    const controller = dashboardFor(transport);
+    const view = () => render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(controller.snapshot().fleetCheck).toEqual({ phase: "pending" });
+    const first = controller.load();
+    expect(view()).not.toContain("Check complete.");
+    await first;
+    const lastSuccess = controller.snapshot().fleetCheck.lastSuccess;
+    expect(lastSuccess).toBeGreaterThan(0);
+    rejectAlerts = true;
+    const failed = controller.load();
+    expect(controller.snapshot().fleetCheck).toEqual({ phase: "pending", lastSuccess });
+    await failed;
+    expect(controller.snapshot().fleetCheck).toEqual({ phase: "failed", lastSuccess });
+    expect(view()).toContain('data-admin-control="retry-fleet"');
+    expect(view()).not.toContain("No active problems");
+    rejectAlerts = false;
+    await controller.load();
+    expect(controller.snapshot().fleetCheck.phase).toBe("complete");
+    expect(controller.snapshot().fleetCheck.lastSuccess).toBeGreaterThanOrEqual(lastSuccess!);
   });
 
   it("marks a slow node 'No answer yet' at the timeout and fills in when it answers later", async () => {

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { copyText } from "../../../clipboard";
+import { CheckStatus, useCheck } from "../../CheckStatus";
 import { Confirmation, Dialog, submit } from "../../ActionForm";
 import { askAnchor, askRow } from "../../ask/anchors";
 import { en } from "../../english";
@@ -86,7 +87,8 @@ export function AccountsPage({ node, session, transport, openJob }: {
   transport: AdminTransport;
   openJob(id: string): void;
 }) {
-  const [snapshot, setSnapshot] = useState<AccountsSnapshot | undefined | null>(null);
+  const { check, run } = useCheck<AccountsSnapshot>("pending");
+  const snapshot = check.value;
   const [pending, setPending] = useState<Pending>();
   const [required, setRequired] = useState(false);
   const [once, setOnce] = useState<{ values: Record<string, string>; handOverUser?: string }>();
@@ -111,19 +113,14 @@ export function AccountsPage({ node, session, transport, openJob }: {
   const find = (id: string) => catalogue.find(entry => entry.id === id);
   const primaryNode = transport.nodes.find(item => item.id === transport.primary);
 
-  async function refresh() {
+  const refresh = useCallback(() => run(async () => {
     const next = await loadAccounts(transport, node.id);
-    setSnapshot(next);
-  }
+    if (!next) throw new Error(text.unreadable);
+    return next;
+  }), [run, transport, node.id]);
 
-  useEffect(() => {
-    let live = true;
-    setSnapshot(null);
-    loadAccounts(transport, node.id)
-      .then(next => { if (live) setSnapshot(next); })
-      .catch(() => { if (live) setSnapshot(undefined); });
-    return () => { live = false; };
-  }, [transport, node.id]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const checkStatus = <CheckStatus id="accounts" check={check} retry={refresh} failure={text.unreadable} pending={text.loading} stale />;
 
   async function execute(item: Pending, proof?: string) {
     setPending(undefined);
@@ -160,8 +157,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
     else void execute(item);
   }
 
-  if (snapshot === null) return <p>{text.loading}</p>;
-  if (!snapshot) return <p>{text.unreadable}</p>;
+  if (!snapshot) return checkStatus;
 
   const usernames = snapshot.users.map(u => u.username);
   const groupNames = snapshot.groups.map(g => g.name);
@@ -186,6 +182,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
   }
 
   return <div className="admin-accounts">
+    {checkStatus}
     <p>{text.primaryNote(primaryNode?.name ?? transport.primary)}</p>
     {session.signedIn && session.role === "admin" && !session.apiKey && <PrimaryFeedback key={session.user} />}
     <p>{text.fleetDefaults(fleetSessions, fleetTokens)}</p>
