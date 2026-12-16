@@ -181,6 +181,7 @@ export interface AdminTransport {
   stepUp(request: Request, proof: string): Promise<string>;
   run(request: Request, token?: string): Promise<Result | StepUpRequired>;
   jobs(node: string): Job[];
+  runningJobs?(node: string): Promise<Job[]>;
   cancel(id: string): void;
   watchJobs?(listener: () => void): () => void;
   refreshJobs?(node?: string): Promise<Job[]>;
