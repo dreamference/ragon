@@ -548,6 +548,31 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn a_code_taken_by_many_requests_at_once_is_taken_once() {
+        let dir = scratch("takeonce");
+        std::fs::create_dir_all(&dir).unwrap();
+        issue_code(&dir, "abc123", Duration::from_secs(60)).unwrap();
+        let wins = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    if take_code(&dir, "abc123") {
+                        wins.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(wins.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!take_code(&dir, "abc123"), "a used code stays used");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert!(leftovers.is_empty(), "no claimed file is left behind: {leftovers:?}");
+        issue_code(&dir, "old456", Duration::from_secs(0)).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(!take_code(&dir, "old456"), "an expired code is refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
