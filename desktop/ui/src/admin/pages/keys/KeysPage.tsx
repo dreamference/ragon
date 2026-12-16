@@ -43,6 +43,8 @@ interface UnifiedKeyRow {
   owner: string;
   kind: "user" | "admin";
   scopeLabel: string;
+  /** The row's revoke or stop control for the Ask reference. */
+  ask?: ReturnType<typeof askRow>;
   lastUse: number | null;
   lastUseLabel: string;
   statusKind: "active" | "revoked" | "expired";
@@ -121,6 +123,7 @@ export function KeysInventoryTable({
         name: entry.name,
         owner: entry.username,
         kind: "user",
+        ask: askRow("keys", "node.user.stop", entry.selector ?? `${entry.accountId}:${entry.keyId}:${entry.status}`),
         scopeLabel: text.scopeUserApi,
         lastUse: entry.lastUse,
         lastUseLabel: formatEpochUtc(entry.lastUse, text.neverUsed),
@@ -150,6 +153,7 @@ export function KeysInventoryTable({
         name: entry.name,
         owner,
         kind: "admin",
+        ask: askRow("keys", "admin.key.revoke", entry.id),
         scopeLabel: entry.actions.length > 0
           ? text.scopeAdminActions(entry.actions.join(", "))
           : text.scopeAdminApi,
@@ -274,6 +278,7 @@ export function KeysInventoryTable({
                   {row.created !== null && <p>{text.createdDetail(formatEpochUtc(row.created, text.neverUsed))}</p>}
                   {row.canRevoke ? (
                     <button
+                      {...row.ask}
                       className="danger-button"
                       type="button"
                       disabled={busy}
