@@ -14,6 +14,7 @@ REGISTRY = ROOT / "ragon-rs/web/admin-rest.json"
 OUTPUT = ROOT / "desktop/ui/src/admin/generated/routes.ts"
 POLICY = ROOT / "ragon-rs/web/policy.json"
 DANGER = "danger"
+LIST = "list:"
 BOOL = "bool"
 CHECK = "--check"
 CONFIRM_HEADER = "Admin-Confirm-Target"
@@ -37,6 +38,8 @@ export interface AdminRoute {
   /** The policy calls this action dangerous, always or for some inputs. */
   danger?: boolean;
   dangerWhen?: readonly { field: string; equals?: string | boolean; present?: boolean }[];
+  /** The input a confirmation would name is a list, which v1 cannot confirm. */
+  listTarget?: boolean;
 }
 """
 
@@ -71,6 +74,11 @@ def render(operations: list[dict], actions: dict) -> str:
             entry["confirmHeader"] = True
         if operation["id"] in actions:
             entry.update(policy_facts(actions[operation["id"]]))
+            target = (
+                actions[operation["id"]].get("inputs", {}).get(operation.get("targetField"), "")
+            )
+            if target.startswith(LIST):
+                entry["listTarget"] = True
         rows.append(f"  {json.dumps(operation['id'])}: {json.dumps(entry)},")
     return "\n".join(
         [
