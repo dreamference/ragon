@@ -10,6 +10,31 @@ export const energyText = {
   nodeUnpaired: "Pair this node from the primary first to read power and temperature telemetry.",
   telemetryUnsupported: "Power and temperature readings are not supported on this node.",
   none: "No readings in this period.", failed: "The energy view could not be loaded.",
+  readingsToolbar: "Energy readings controls",
+  filterReadings: "Filter readings",
+  filterPlaceholder: "Time, watts or temperature",
+  clearFilters: "Clear filters",
+  noMatchingReadings: "No readings match this filter.",
+  showingReadings: (start: number, end: number, matching: number, total: number) =>
+    matching === 0
+      ? `0 of ${total} readings`
+      : start === 1 && end === matching && matching === total
+        ? `Showing ${total} ${total === 1 ? "reading" : "readings"}`
+        : start === 1 && end === matching
+          ? `Showing ${matching} of ${total} readings`
+          : `Showing ${start}–${end} of ${matching} readings`,
+  dailyToolbar: "Daily energy estimate controls",
+  filterDaily: "Filter days",
+  filterDailyPlaceholder: "Date or Wh",
+  noMatchingDays: "No daily estimates match this filter.",
+  showingDays: (start: number, end: number, matching: number, total: number) =>
+    matching === 0
+      ? `0 of ${total} days`
+      : start === 1 && end === matching && matching === total
+        ? `Showing ${total} ${total === 1 ? "day" : "days"}`
+        : start === 1 && end === matching
+          ? `Showing ${matching} of ${total} days`
+          : `Showing ${start}–${end} of ${matching} days`,
   estimate: "Energy per day is an estimate from the sampled watts.",
   quietTitle: "Background quiet hours",
   quietNote: "Indexing, Night Shift and benchmarks do not start inside these hours. They are not the phone quiet hours of the alerts.",

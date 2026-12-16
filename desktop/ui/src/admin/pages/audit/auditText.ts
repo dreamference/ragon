@@ -10,6 +10,19 @@ export const auditText = {
   via: { page: "Page", key: "Admin API key", phone: "Phone approval" },
   columns: { when: "When", who: "Who", what: "Action", node: "Node", result: "Result", via: "From" },
   none: "No audit lines match.", count: (n: number) => `${n} line${n === 1 ? "" : "s"}`,
+  resultsToolbar: "Audit result controls",
+  filterResults: "Filter results",
+  filterPlaceholder: "Who, action, node or result",
+  clearFilters: "Clear filters",
+  noFilteredResults: "No loaded audit lines match this filter.",
+  showingCount: (start: number, end: number, matching: number, total: number) =>
+    matching === 0
+      ? `0 of ${total} line${total === 1 ? "" : "s"}`
+      : start === 1 && end === matching && matching === total
+        ? `${total} line${total === 1 ? "" : "s"}`
+        : start === 1 && end === matching
+          ? `Showing ${matching} of ${total} line${total === 1 ? "" : "s"}`
+          : `Showing ${start}–${end} of ${matching} line${matching === 1 ? "" : "s"}`,
   badRange: "Enter both dates as YYYY-MM-DD, with From not after To.",
   failed: "The audit could not be read.", exported: (n: number, name: string) => `Saved ${n} lines to ${name}.`,
   retention: "Lines older than 90 days are removed.",

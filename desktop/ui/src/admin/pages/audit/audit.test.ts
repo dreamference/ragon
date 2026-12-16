@@ -70,6 +70,23 @@ describe("T19 export through the page", () => {
     const line = { when: "2026-12-02T23:59:59Z", who: "a", what: "b", node: "primary", result: "ok" as const, via: "page" as const };
     expect(matches(line, { from: "2026-12-02", to: "2026-12-02", result: "any" })).toBe(true);
   });
+
+  it("F14: adopts the shared table toolbar with scoped filter, sortable columns, paging and no bulk checkboxes", () => {
+    const lines = Array.from({ length: 30 }, (_, index) => ({
+      when: `2026-12-02T08:${String(index % 60).padStart(2, "0")}:00Z`,
+      who: `admin-${String(index).padStart(2, "0")}`,
+      what: index % 2 === 0 ? "status" : "backup.now",
+      node: index % 2 === 0 ? "primary" : "member",
+      result: "ok" as const,
+      via: "page" as const,
+    }));
+    const html = render(h(AuditPage, { source: mockAudit(), save: noop, initial: { lines } }));
+    expect(html).toContain('data-admin-control="audit-results.filter"');
+    expect(html).toContain('data-admin-control="audit-results.sort.when"');
+    expect(html).toContain("Showing 1–25 of 30 lines");
+    expect(html).toContain("Page 1 of 2");
+    expect(html).not.toContain('type="checkbox"');
+  });
 });
 
 it("labels the date zone and distinguishes the applied results from a whole-period export", () => {
