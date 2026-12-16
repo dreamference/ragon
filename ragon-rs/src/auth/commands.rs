@@ -820,6 +820,7 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 ///
 /// # Errors
 /// The accounts server cannot be reached or FILE cannot be written.
+#[cfg(any(unix, windows))]
 async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
@@ -841,9 +842,10 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         return Ok(Outcome::done(1));
     }
     let home = codex_home.parent().unwrap_or(codex_home);
-    let env_key = std::env::var("RAGON_API_KEY").ok();
-    let Some(service_key) = pair_service_key(env_key.as_deref(), home, machine_store().as_deref()) else {
-        writeln!(io.out, "This machine has no node service key (RAGON_API_KEY, ~/.config/dreamference/service-key{}), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.", if cfg!(windows) { r" or %ProgramData%\Ragon\secrets\service-key" } else { "" })?;
+    // The user's command reads the user's key only; the machine store is the supervised bridge's
+    // (ragon_chat::bindings::supervised_service_key).
+    let Some(service_key) = ragon_chat::bindings::service_key(home) else {
+        writeln!(io.out, "This machine has no node service key (RAGON_API_KEY or ~/.config/dreamference/service-key), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.")?;
         return Ok(Outcome::done(1));
     };
     let response = primary.authed_json(reqwest::Method::POST, "/ragon/v1/bindings", Some(json!({ "chat_kind": SIGNAL_KIND }))).await?;
@@ -873,30 +875,6 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
     }
     writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
     Ok(Outcome::done(0))
-}
-
-/// The node service key `ragon pair signal` redeems with, in this order: ENV_KEY (`RAGON_API_KEY`),
-/// the user's `<home>/.config/dreamference/service-key`, then the machine store
-/// (`<machine>/secrets/service-key`, `%ProgramData%\Ragon` on Windows). Nothing else: never a folder
-/// above HOME, which other accounts may write.
-pub fn pair_service_key(env_key: Option<&str>, home: &Path, machine: Option<&Path>) -> Option<String> {
-    if let Some(key) = env_key.map(str::trim).filter(|key| !key.is_empty()) {
-        return Some(key.to_string());
-    }
-    let user = home.join(".config/dreamference/service-key");
-    std::iter::once(user)
-        .chain(machine.map(|dir| dir.join("secrets").join("service-key")))
-        .find_map(|path| std::fs::read_to_string(path).ok().map(|raw| raw.trim().to_string()).filter(|key| !key.is_empty()))
-}
-
-/// The machine-wide node folder whose `secrets\service-key` a Windows node keeps:
-/// `%ProgramData%\Ragon`. None elsewhere.
-pub fn machine_store() -> Option<PathBuf> {
-    if cfg!(windows) {
-        Some(std::env::var_os("ProgramData").map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from).join("Ragon"))
-    } else {
-        None
-    }
 }
 
 /// Creates FILE for a secret, refusing one that exists: mode `0600` on Unix. On Windows the create
@@ -998,6 +976,9 @@ pub fn no_accounts_pair_line(kind: &str) -> String {
     }
 }
 
+/// What `ragon pair signal` says on a platform that cannot create the binding file private.
+const SIGNAL_UNSUPPORTED: &str = "`ragon pair signal` is not available on this platform: it cannot create the binding file private.";
+
 /// `ragon pair <chat kind>`: asks the primary for a pairing code for this signed-in user and
 /// prints it, and leaves the chat bridge what it needs to redeem it: the gate, the node's name and
 /// the primary's CA, in the chat folder (`<codex_home>/chat`).
@@ -1005,8 +986,36 @@ pub fn no_accounts_pair_line(kind: &str) -> String {
 /// # Errors
 /// The accounts server cannot be reached or the chat folder cannot be written.
 pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    run_pair_for_platform(args, gate, codex_home, io, cfg!(any(unix, windows))).await
+}
+
+/// [`run_pair`] with an explicit Signal private-writer capability flag, so tests on any platform
+/// can exercise the refusal on a platform without one ([`create_secret_file`]: Unix and Windows).
+///
+/// # Errors
+/// The accounts server cannot be reached or the chat folder cannot be written.
+pub async fn run_pair_for_platform(
+    args: &[String],
+    gate: &str,
+    codex_home: &Path,
+    io: &mut Io<'_>,
+    signal_supported: bool,
+) -> anyhow::Result<Outcome> {
     if args.first().is_some_and(|kind| kind == SIGNAL_KIND) {
-        return pair_signal(&args[1..], gate, codex_home, io).await;
+        if !signal_supported {
+            writeln!(io.out, "{SIGNAL_UNSUPPORTED}")?;
+            return Ok(Outcome::done(2));
+        }
+        #[cfg(any(unix, windows))]
+        {
+            return pair_signal(&args[1..], gate, codex_home, io).await;
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (gate, codex_home);
+            writeln!(io.out, "{SIGNAL_UNSUPPORTED}")?;
+            return Ok(Outcome::done(2));
+        }
     }
     let kinds = ragon_chat::bindings::KINDS;
     let kind = match args {

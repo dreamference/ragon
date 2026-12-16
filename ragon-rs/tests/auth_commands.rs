@@ -347,15 +347,14 @@ async fn pair_in(args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (i3
 async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_bridge() {
     let stub = stub(&[]);
     let base = tempdir("pair-signal");
-    let home = base.join(".ragon");
-    // Windows: the machine store goes to this test's folder, so a node installed on the box running
-    // the test lends it no key, and the pairing below runs on the machine store alone.
-    #[cfg(windows)]
-    // SAFETY: Windows serialises environment access, and no other test in this binary reads ProgramData.
-    unsafe {
-        std::env::set_var("ProgramData", base.join("ProgramData"));
-    }
+    let user_home = base.join("users/ann");
+    let home = user_home.join(".ragon");
     std::fs::create_dir_all(&home).unwrap();
+    // Unrelated service-key files in parent or sibling folders must never override `~/.config/dreamference/service-key`.
+    std::fs::create_dir_all(base.join("users/secrets")).unwrap();
+    std::fs::write(base.join("users/service-key"), "sk-wrong-parent\n").unwrap();
+    std::fs::write(base.join("users/secrets/service-key"), "sk-wrong-parent-secret\n").unwrap();
+    std::fs::write(user_home.join("service-key"), "sk-wrong-home-root\n").unwrap();
     let file = base.join("binding.json");
     let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
     let (code, out) = pair_in(&args, &stub, &home, "").await;
@@ -369,9 +368,8 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("no node service key"), "{out}");
-    let key_dir = if cfg!(windows) { base.join("ProgramData/Ragon/secrets") } else { base.join(".config/dreamference") };
-    std::fs::create_dir_all(&key_dir).unwrap();
-    std::fs::write(key_dir.join("service-key"), "sk-ragon-svc\n").unwrap();
+    std::fs::create_dir_all(user_home.join(".config/dreamference")).unwrap();
+    std::fs::write(user_home.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
     let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("Signal +15550001 is bound to ann") && !out.contains("sk-ragon-bound"), "{out}");
@@ -423,6 +421,36 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));
 }
 
+/// Without a platform private-file writer for Signal (neither Unix nor Windows), `ragon pair signal` refuses
+/// before contacting the gate or creating `--out` with inherited permissions.
+#[test]
+async fn pair_signal_refuses_without_writing_binding_when_platform_lacks_private_writer() {
+    let stub = stub(&[]);
+    let base = tempdir("pair-signal-gated");
+    let home = base.join(".ragon");
+    std::fs::create_dir_all(base.join(".config/dreamference")).unwrap();
+    std::fs::write(base.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    stub.seen.lock().unwrap().clear();
+
+    let file = base.join("binding.json");
+    let args: Vec<String> = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()]
+        .iter()
+        .map(|a| (*a).to_string())
+        .collect();
+    let mut input = Cursor::new(b"right\n".to_vec());
+    let mut out = Vec::new();
+    let outcome = {
+        let mut io = Io { input: &mut input, out: &mut out, tty: false };
+        commands::run_pair_for_platform(&args, &stub.gate, &home, &mut io, false).await.unwrap()
+    };
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(outcome.code, 2, "{out}");
+    assert!(out.contains("not available on this platform"), "{out}");
+    assert!(!file.exists(), "must never create an unprotected binding file");
+    assert!(stub.seen.lock().unwrap().is_empty(), "must not mint or redeem a binding code");
+}
+
 /// A gate that answers 404 to everything: a node without accounts (0.9.8's default).
 fn no_accounts_gate() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -454,8 +482,16 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     assert!(out.contains("ragon chat discord pair"), "{out}");
     let (_, out) = pair(&["matrix"], &stub, &home).await;
     assert!(out.contains("ragon-admin matrix add-user"), "{out}");
-    let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
-    assert_eq!(code, commands::PAIR_NO_ACCOUNTS, "{out}");
+    #[cfg(any(unix, windows))]
+    {
+        let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
+        assert_eq!(code, commands::PAIR_NO_ACCOUNTS, "{out}");
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
+        assert_eq!(code, 2, "{out}");
+    }
     #[cfg(target_os = "linux")]
     assert_eq!(commands::PAIR_NO_ACCOUNTS, ragon_signal::setup::PAIR_NO_ACCOUNTS, "what `ragon signal setup` reads as accounts off");
     assert!(!home.join("chat/primary.json").exists(), "nothing is written for the bridge");
@@ -534,29 +570,4 @@ fn the_desktop_text_fixture_is_the_string_table() {
     // Line endings are the checkout's business (`core.autocrlf` on Windows); the table has no raw CR.
     let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(have == want, "{} is stale: run this test with RAGON_WRITE_FIXTURES=1", path.display());
-}
-
-/// `ragon pair signal`'s service key: `RAGON_API_KEY`, then the user's key, then the machine store;
-/// the user's key wins a conflict, and nothing above the home is read.
-#[test]
-fn the_pair_service_key_reads_the_user_then_the_machine_store_and_nothing_above_the_home() {
-    let base = tempdir("pair-service-key");
-    let home = base.join("home");
-    let machine = base.join("machine");
-    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
-    std::fs::create_dir_all(machine.join("secrets")).unwrap();
-    for planted in [base.join("service-key"), base.join("secrets/service-key"), home.join("service-key"), home.join("secrets/service-key")] {
-        std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
-        std::fs::write(planted, "sk-planted\n").unwrap();
-    }
-    assert_eq!(commands::pair_service_key(None, &home, Some(&machine)), None, "only the user's and the machine's files count");
-    std::fs::write(machine.join("secrets/service-key"), "sk-machine\n").unwrap();
-    assert_eq!(commands::pair_service_key(None, &home, Some(&machine)).as_deref(), Some("sk-machine"), "machine only");
-    assert_eq!(commands::pair_service_key(None, &home, None), None, "no machine store off Windows");
-    std::fs::write(home.join(".config/dreamference/service-key"), "sk-user\n").unwrap();
-    assert_eq!(commands::pair_service_key(None, &home, Some(&machine)).as_deref(), Some("sk-user"), "the user's key wins");
-    assert_eq!(commands::pair_service_key(Some(" sk-env "), &home, Some(&machine)).as_deref(), Some("sk-env"));
-    assert_eq!(commands::pair_service_key(Some(" "), &home, Some(&machine)).as_deref(), Some("sk-user"), "an empty variable is no key");
-    std::fs::write(home.join(".config/dreamference/service-key"), "\n").unwrap();
-    assert_eq!(commands::pair_service_key(None, &home, Some(&machine)).as_deref(), Some("sk-machine"), "an empty file is no key");
 }
