@@ -109,25 +109,6 @@ REQUIRED_SCHEMA_FIELDS: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
-class AdminAdapterError(ValueError):
-    """Raised when a runner envelope is failed, refused, greyed, unavailable or unwired."""
-
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        *,
-        status: int = HTTP_BAD_REQUEST,
-        greyed: bool = False,
-    ) -> None:
-        """Initializes an adapter error with its wire code, message and HTTP status."""
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.status = status
-        self.greyed = greyed
-
-
 def _status_for_code(code: str, *, greyed: bool = False) -> int:
     if greyed or code in STATUS_503_CODES:
         return HTTP_UNAVAILABLE
@@ -145,18 +126,6 @@ def _first_present(mapping: Mapping[str, object], *keys: str, default: object = 
         if key in mapping and mapping[key] is not None:
             return mapping[key]
     return default
-
-
-@dataclass(frozen=True)
-class AdaptContext:
-    """Call-site context for projecting a runner envelope into a REST schema."""
-
-    action: str = ""
-    node_id: str = ""
-    node_name: str = ""
-    role: str = ROLE_PRIMARY
-    page_size: int = DEFAULT_PAGE_SIZE
-    page_token: str | None = None
 
 
 def _str_or_none(value: object) -> str | None:
@@ -206,6 +175,35 @@ def _entry(entry_id: str, mapping: Mapping[str, Any]) -> dict[str, Any]:
 
 class AdminResultAdapters:
     """Projects `AdminRunner.run` envelopes into OpenAPI v1 response payloads."""
+
+    class Error(ValueError):
+        """Raised when a runner envelope is failed, refused, greyed, unavailable or unwired."""
+
+        def __init__(
+            self,
+            code: str,
+            message: str,
+            *,
+            status: int = HTTP_BAD_REQUEST,
+            greyed: bool = False,
+        ) -> None:
+            """Initializes an adapter error with its wire code, message and HTTP status."""
+            super().__init__(message)
+            self.code = code
+            self.message = message
+            self.status = status
+            self.greyed = greyed
+
+    @dataclass(frozen=True)
+    class Context:
+        """Call-site context for projecting a runner envelope into a REST schema."""
+
+        action: str = ""
+        node_id: str = ""
+        node_name: str = ""
+        role: str = ROLE_PRIMARY
+        page_size: int = DEFAULT_PAGE_SIZE
+        page_token: str | None = None
 
     @classmethod
     def paginate(
@@ -1061,3 +1059,7 @@ class AdminResultAdapters:
             "nextPageToken": paged["nextPageToken"],
             "limits": caps["limits"],
         }
+
+
+AdminAdapterError = AdminResultAdapters.Error
+AdaptContext = AdminResultAdapters.Context
