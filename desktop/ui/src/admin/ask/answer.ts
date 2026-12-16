@@ -8,14 +8,19 @@ import type { Inputs } from "../transport";
 import { limits } from "./session";
 import type { AskAnswerPort, AskContext, AskProposal, AskReferenceEntry, AskReply, AskTarget } from "./port";
 
-/** One call of an official operation, as restRequest takes it; `retryAfter` is the Retry-After header in seconds. */
+/**
+ * One call of an official operation, in restRequest's RestCall shape: a read (adminReference) puts its
+ * inputs in the query, a change (askAdmin) sends them as the JSON body. `retryAfter` is the Retry-After
+ * header in seconds.
+ */
 export type AskOperation = "askAdmin" | "adminReference";
-export interface AskCall { operation: AskOperation; inputs?: Record<string, unknown>; params?: Record<string, string | number> }
+export interface AskCall { operation: AskOperation; inputs: Record<string, unknown> }
 export interface AskResponse { status: number; body: unknown; retryAfter?: number }
 export type AskRestSend = (call: AskCall) => Promise<AskResponse>;
 
 const controlId = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const nodeId = /^[A-Za-z0-9._:-]{1,128}$/;
+const reviewId = /^[A-Za-z0-9._:-]{1,256}$/;
 /** The schema's own bound (askAdmin question maxLength). */
 export const questionMax = 4000;
 /** Reference pages read per box session: 200 entries a page. */
@@ -62,7 +67,11 @@ function proposal(value: unknown, node: string): AskProposal | undefined {
   const inputs = record(fields?.inputs);
   if (!fields || !action || !controlId.test(action) || !inputs) return undefined;
   const at = text(fields.node);
-  return { action, node: at && nodeId.test(at) ? at : node, inputs: inputs as Inputs };
+  const id = text(fields.id);
+  const expires = text(fields.expiresAt);
+  // The server's review of this proposal, handed on to the action port; the page still confirms it.
+  const review = id && reviewId.test(id) && expires && !Number.isNaN(Date.parse(expires)) ? { id, expiresAt: expires } : undefined;
+  return { action, node: at && nodeId.test(at) ? at : node, inputs: inputs as Inputs, ...(review ? { review } : {}) };
 }
 
 const retry = (seconds: number | undefined) =>
@@ -75,7 +84,9 @@ export function askReply(response: AskResponse, context: AskContext, entries: re
     const error = record(record(body)?.error);
     const code = text(error?.code) ?? "";
     if (status === 429) return { kind: "throttled", retryAfterMs: retry(response.retryAfter) };
-    if (status === 503 && /busy|capacity|overload/i.test(code)) return { kind: "busy", retryAfterMs: retry(response.retryAfter) };
+    // Busy is the 503 that says when to come back (Retry-After) or names itself busy; any other 502/503 is down.
+    if (status === 503 && (response.retryAfter !== undefined || /busy|capacity|overload/i.test(code)))
+      return { kind: "busy", retryAfterMs: retry(response.retryAfter) };
     if (status === 502 || status === 503) return { kind: "down" };
     const fields = Array.isArray(error?.fields) ? error.fields : [];
     if (status === 413 || (status === 400 && fields.some(field => record(field)?.field === "question")))
@@ -107,9 +118,10 @@ export function createAskAnswerPort(send: AskRestSend): AskAnswerPort {
     const entries: AskReferenceEntry[] = [];
     let token: string | undefined;
     for (let page = 0; page < referencePages; page++) {
-      const reply = await send({ operation: "adminReference", params: token ? { pageSize: 200, pageToken: token } : { pageSize: 200 } });
+      const reply = await send({ operation: "adminReference", inputs: token ? { pageSize: 200, pageToken: token } : { pageSize: 200 } });
       const fields = record(reply.body);
-      if (reply.status !== 200 || !fields || !Array.isArray(fields.items)) break;
+      // A failed or malformed page fails the read, so the next call reads again instead of keeping a partial list.
+      if (reply.status !== 200 || !fields || !Array.isArray(fields.items)) throw new Error(`reference ${reply.status}`);
       for (const item of fields.items) {
         const entry = referenceEntry(item);
         if (entry) entries.push(entry);

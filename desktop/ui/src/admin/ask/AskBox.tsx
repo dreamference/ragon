@@ -165,6 +165,8 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   // The installed reference, read once per box session for local search and trusted destinations.
   const [entries, setEntries] = useState<AskReferenceEntry[]>();
   useEffect(() => { setEntries(undefined); }, [ports]);
+  // A reference that could not be read is read again the next time the box opens.
+  useEffect(() => { if (!open) setEntries(found => found?.length ? found : undefined); }, [open]);
   useEffect(() => {
     if (!open || entries || !ports?.answer.reference) return;
     let live = true;

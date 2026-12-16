@@ -222,6 +222,15 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
     expect(render(h(Confirmation, { action: extra[1], inputs: { note: "n" }, node: primary, accounts: true, box: true,
       fields: ["file"], confirm: () => {}, close: () => {} }))).toContain('type="file"');
   });
+  it("asks for a typed phrase only when the primary's ticket names one (risky, not destructive)", () => {
+    const risky: Action = { id: "sample.restart", area: "server", label: "Restart", risk: "risky", inputs: {},
+      effect: () => "", command: () => "" };
+    const without = render(h(Confirmation, { action: risky, inputs: {}, node: primary, accounts: false, box: true,
+      confirm: () => {}, close: () => {} }));
+    expect(without).not.toContain("data-phrase");
+    expect(render(h(Confirmation, { action: risky, inputs: {}, node: primary, accounts: false, box: true,
+      typed: { label: "Type it", phrase: "Alpha" }, confirm: () => {}, close: () => {} }))).toContain('data-phrase="Alpha"');
+  });
 
   it("labels a destination from the catalogue, never from the model", () => {
     expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.role" }, primary))
@@ -370,7 +379,7 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     const port = createAskAnswerPort(async call => {
       calls.push(call);
       if (call.operation === "adminReference") {
-        return call.params?.pageToken
+        return call.inputs.pageToken
           ? { status: 200, body: { summary: "", items: installed.slice(2), nextPageToken: null } }
           : { status: 200, body: { summary: "", items: [...installed.slice(0, 2), { id: "<img>", attributes: [] }], nextPageToken: "p2" } };
       }
@@ -380,11 +389,25 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
       { id: "node.user.invite.role", page: "accounts", label: "Role", text: undefined },
       { id: "dashboard", page: "dashboard", label: "Dashboard", text: undefined },
       { id: "forge.on", page: "forge", label: "Turn on", text: undefined }]);
-    expect(calls.slice(0, 2)).toEqual([{ operation: "adminReference", params: { pageSize: 200 } },
-      { operation: "adminReference", params: { pageSize: 200, pageToken: "p2" } }]);
+    // RestCall shape: a read's inputs become the query; nothing goes in path params.
+    expect(calls.slice(0, 2)).toEqual([{ operation: "adminReference", inputs: { pageSize: 200 } },
+      { operation: "adminReference", inputs: { pageSize: 200, pageToken: "p2" } }]);
     expect(await port.ask("where is the role?", ctx, new AbortController().signal))
       .toEqual({ kind: "destination", text: "Here.", target: { area: "accounts", node: "primary", control: "node.user.invite.role" } });
     expect(calls.filter(call => call.operation === "adminReference")).toHaveLength(2);
+    expect(calls.every(call => Object.keys(call).sort().join() === "inputs,operation")).toBe(true);
+  });
+  it("a failed reference read is not kept: the next call reads again", async () => {
+    let fail = true;
+    const port = createAskAnswerPort(async () => fail
+      ? { status: 503, retryAfter: 5, body: { error: { code: "unavailable", message: "m", requestId: "q" } } }
+      : { status: 200, body: { summary: "", items: installed, nextPageToken: null } });
+    await expect(port.reference!()).rejects.toThrow("reference 503");
+    fail = false;
+    expect(await port.reference!()).toHaveLength(3);
+    const broken = createAskAnswerPort(async call => call.inputs.pageToken
+      ? { status: 429, body: undefined } : { status: 200, body: { summary: "", items: installed, nextPageToken: "p2" } });
+    await expect(broken.reference!()).rejects.toThrow("reference 429");
   });
   it("maps every reply and error, and refuses anything malformed", () => {
     const entries = installed.map(referenceEntry).filter(entry => entry !== undefined);
@@ -394,7 +417,10 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
         { area: "accounts", node: "primary", control: "node.user.invite.role" }] });
     expect(ok({ summary: "Nothing", referenceIds: ["made.up"], review: null })).toEqual({ kind: "answer", text: "Nothing", evidence: undefined });
     expect(ok({ summary: "Ready", referenceIds: [], review: { id: "r1", expiresAt: "2026-12-16T15:00:00Z", action: "forge.on",
-      node: "primary", inputs: {} } })).toEqual({ kind: "proposal", text: "Ready", proposal: { action: "forge.on", node: "primary", inputs: {} } });
+      node: "primary", inputs: {} } })).toEqual({ kind: "proposal", text: "Ready", proposal: { action: "forge.on", node: "primary", inputs: {},
+      review: { id: "r1", expiresAt: "2026-12-16T15:00:00Z" } } });
+    expect(ok({ summary: "", referenceIds: [], review: { id: "a b", expiresAt: "soon", action: "forge.on", node: "primary", inputs: {} } }))
+      .toEqual({ kind: "proposal", text: undefined, proposal: { action: "forge.on", node: "primary", inputs: {} } });
     expect(ok({ summary: "", referenceIds: [], review: { action: "rm -rf /", node: "primary", inputs: {} } })).toMatchObject({ kind: "refusal" });
     expect(ok({ summary: "", referenceIds: [], review: { action: "forge.on", node: "primary" } })).toMatchObject({ kind: "refusal" });
     expect(ok({ summary: "x", referenceIds: [] })).toEqual({ kind: "refusal", text: "" });
@@ -404,6 +430,7 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     expect(error(429, "rate_limited", 7)).toEqual({ kind: "throttled", retryAfterMs: 7000 });
     expect(error(503, "model_busy", 12)).toEqual({ kind: "busy", retryAfterMs: 12_000 });
     expect(error(503, "model_unavailable")).toEqual({ kind: "down" });
+    expect(error(503, "unavailable", 4)).toEqual({ kind: "busy", retryAfterMs: 4000 });
     expect(error(502, "member_unavailable")).toEqual({ kind: "down" });
     expect(error(413, "payload_too_large")).toEqual({ kind: "tooLong", limit: 2048 });
     expect(error(400, "invalid_field", undefined, [{ field: "question", reason: "maxLength" }])).toEqual({ kind: "tooLong", limit: 2048 });
