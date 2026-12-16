@@ -92,3 +92,20 @@ describe("A30 move primary", () => {
     expect(html).toContain("<code>On n-new: rm ~/.config/dreamference/primary-jwt.pub.pem</code>");
   });
 });
+
+it("mounts both node workflows from the selected catalogue and checks move job identity", async () => {
+  const { AdminPage } = await import("../../../AdminShell");
+  const { mockPrimary } = await import("../../../transport");
+  const { readMoveJob } = await import("./moveFlow");
+  const transport = mockPrimary();
+  const base = transport.catalogue(transport.primary)[0];
+  const scoped = { ...transport, catalogue: () => ["node.primary", "placement.show"].map(id => ({ ...base, id, area: "nodes" as const })),
+    moveJob: async () => ({ state: "running" as const }) };
+  const page = render(h(AdminPage, { area: "nodes", node: transport.nodes[1], session: { signedIn: true, role: "admin", accounts: true,
+    local: false, reachable: true, user: "sample", apiKey: false }, transport: scoped, openJob() {} }));
+  expect(page).toContain("Placement on Member");
+  expect(page).toContain("Move the primary");
+  const record = { id: "job", node: "p", action: "node.primary", state: "queued" };
+  expect(readMoveJob(record, "p", "job")).toEqual({ state: "running" });
+  expect(() => readMoveJob(record, "other", "job")).toThrow();
+});

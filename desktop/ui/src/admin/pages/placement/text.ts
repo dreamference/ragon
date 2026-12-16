@@ -13,6 +13,7 @@ export const placementText = {
   "admin.placement.drained": "Drained",
   "admin.placement.drainConfirm": (node: string) => `Drain ${node}? It takes no new sessions and waits for the running ones to end.`,
   "admin.placement.undrainConfirm": (node: string) => `Undrain ${node}? It takes new sessions again.`,
+  "admin.placement.confirm": "Confirm", "admin.placement.cancel": "Cancel",
   "admin.placement.save": "Save",
   "admin.placement.loading": "Loading the placement rules.",
   "admin.placement.failed": "The placement rules could not be read.",
