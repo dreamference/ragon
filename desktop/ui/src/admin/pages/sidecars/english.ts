@@ -1,8 +1,10 @@
 // English strings and help texts for Admin Sidecars & Air-Gap (row A51, RQ-49.1, RQ-49.2).
-export const sidecarsText = {
+import { localized, msg } from "../../../i18n";
+
+export const sidecarsText = localized({
   title: "Sidecars and web tools",
   airgapTitle: "Node air-gap",
-  airgapHeading: (node: string) => `Air-gap mode · ${node}`,
+  airgapHeading: (node: string) => msg("Air-gap mode · {node}", { node }),
   airgapState: "Current mode",
   airgapOn: "Air-gapped (on)",
   airgapOff: "Network allowed (off)",
@@ -13,9 +15,9 @@ export const sidecarsText = {
   airgapSetLabel: "Set node air-gap mode",
   airgapLevelField: "Air-gap mode",
   airgapOnEffect: (node: string) =>
-    `Turn on air-gap mode on ${node}. Sandboxed commands lose network access and network-marked Admin actions on ${node} are disabled.`,
+    msg("Turn on air-gap mode on {node}. Sandboxed commands lose network access and network-marked Admin actions on {node} are disabled.", { node }),
   airgapOffEffect: (node: string) =>
-    `Turn off air-gap mode on ${node}. New sessions may give sandboxed commands network access, load non-vendor plugins, and run network-marked Admin actions on ${node}.`,
+    msg("Turn off air-gap mode on {node}. New sessions may give sandboxed commands network access, load non-vendor plugins, and run network-marked Admin actions on {node}.", { node }),
   airgapExplanation:
     "Turning air-gap on puts every sandboxed agent command into an empty network namespace with host control sockets masked, refuses Full Access, disables session plugins and web/image search tools, stops outbound Forge mirrors and release checks, and disables every network-marked Admin action on this node.",
   airgapStaysLocal:
@@ -32,10 +34,10 @@ export const sidecarsText = {
     "The node's air-gap configuration file is unreadable or unwritable; changes are disabled.",
   lastAuditLabel: "Last egress audit",
   lastAuditNone: "No egress audit recorded on this node yet.",
-  lastAuditPass: (at: string, surface: string) => `Passed (${surface}) · ${at}`,
+  lastAuditPass: (at: string, surface: string) => msg("Passed ({surface}) · {at}", { surface, at }),
   lastAuditFail: (at: string, surface: string, count: number) =>
-    `Failed (${surface}, ${count} problem${count === 1 ? "" : "s"}) · ${at}`,
-  lastAuditUnproven: (at: string, surface: string) => `Unproven (${surface}) · ${at}`,
+    msg("Failed ({surface}, {count, plural, one {# problem} other {# problems}}) · {at}", { surface, count, at }),
+  lastAuditUnproven: (at: string, surface: string) => msg("Unproven ({surface}) · {at}", { surface, at }),
   airgappedDisabled: "This node is air-gapped.",
   openJobs: "Open Jobs page",
   runningLabel: "Running",
@@ -66,6 +68,36 @@ export const sidecarsText = {
   noSiglipField: "Skip SigLIP pre-filter",
   helperManualNote:
     "Desktop sandbox profile setup requires the root-helper ticket path or running `ragon-admin desktop install` at the node.",
+  memoryGiB: (value: string) => msg("{value} GiB", { value }),
+  memoryMiB: (value: string) => msg("{value} MiB", { value }),
+  wordReady: "ready",
+  wordMissing: "missing",
+  wordNone: "none",
+  wordCovered: "covered",
+  wordNeedsProfile: "needs profile",
+  siglipRunning: "SigLIP running",
+  siglipOff: "SigLIP off",
+  mcpReady: "MCP ready",
+  mcpMissing: "MCP missing",
+  settingsPortLan: (port: string) => msg("Port {port} (LAN)", { port }),
+  settingsPortLoopback: (port: string) => msg("Port {port} (loopback)", { port }),
+  settingsConfig: (mode: string) => msg("config: {mode}", { mode }),
+  settingsEnginesSuspended: (healthy: number, suspended: number) =>
+    msg("engines: {healthy} ok, {suspended} suspended", { healthy, suspended }),
+  settingsEngines: (healthy: number) => msg("engines: {healthy} ok", { healthy }),
+  settingsGoogle: (port: string, count: number) =>
+    msg("Port {port} (loopback) · {count, plural, one {# connected account} other {# connected accounts}} · browser sign-in at node", { port, count }),
+  settingsImages: (port: string, siglip: string, stored: number, mcp: string) =>
+    msg("Port {port} (loopback) · {siglip} · {stored} cached · {mcp}", { port, siglip, stored, mcp }),
+  settingsVoice: (port: string, model: string, device: string) =>
+    msg("Port {port} (loopback) · {model} ({device})", { port, model, device }),
+  settingsCodex: (binary: string) => msg("Binary {binary} · local daemon", { binary }),
+  settingsCode: (binary: string, installed: number, total: number) =>
+    msg("Binary {binary} · {installed} of {total} language indexers", { binary, installed, total }),
+  settingsDocs: (binary: string, runtime: string, ocr: string) =>
+    msg("Binary {binary} · runtime {runtime} · OCR {ocr}", { binary, runtime, ocr }),
+  settingsDesktop: (version: string, bundled: string, sandbox: string) =>
+    msg("Version {version} · bundled ragon {bundled} · sandbox {sandbox}", { version, bundled, sandbox }),
   cards: {
     searxng: {
       title: "SearXNG search",
@@ -73,7 +105,7 @@ export const sidecarsText = {
       statusLabel: "SearXNG status",
       startLabel: "Start SearXNG",
       restartLabel: "Restart SearXNG",
-      startEffect: (node: string) => `Start or refresh the SearXNG container on ${node}.`,
+      startEffect: (node: string) => msg("Start or refresh the SearXNG container on {node}.", { node }),
     },
     google: {
       title: "Google service",
@@ -82,11 +114,11 @@ export const sidecarsText = {
       startLabel: "Start Google service",
       stopLabel: "Stop Google service",
       restartLabel: "Restart Google service",
-      startEffect: (node: string) => `Start the Google service container on ${node}.`,
+      startEffect: (node: string) => msg("Start the Google service container on {node}.", { node }),
       stopEffect: (node: string) =>
-        `Stop the Google service container on ${node}. Connected accounts remain stored.`,
+        msg("Stop the Google service container on {node}. Connected accounts remain stored.", { node }),
       restartEffect: (node: string) =>
-        `Restart the Google service container on ${node}. Active app reads pause briefly.`,
+        msg("Restart the Google service container on {node}. Active app reads pause briefly.", { node }),
     },
     images: {
       title: "Image search",
@@ -95,9 +127,9 @@ export const sidecarsText = {
       startLabel: "Start image search",
       stopLabel: "Stop image search",
       restartLabel: "Restart image search",
-      startEffect: (node: string) => `Start the image search sidecar on ${node}.`,
-      stopEffect: (node: string) => `Stop the image search and SigLIP containers on ${node}.`,
-      restartEffect: (node: string) => `Restart the image search sidecar on ${node}.`,
+      startEffect: (node: string) => msg("Start the image search sidecar on {node}.", { node }),
+      stopEffect: (node: string) => msg("Stop the image search and SigLIP containers on {node}.", { node }),
+      restartEffect: (node: string) => msg("Restart the image search sidecar on {node}.", { node }),
     },
     voice: {
       title: "Voice transcription",
@@ -106,9 +138,9 @@ export const sidecarsText = {
       startLabel: "Start voice sidecar",
       stopLabel: "Stop voice sidecar",
       restartLabel: "Restart voice sidecar",
-      startEffect: (node: string) => `Start the speech-to-text container on ${node}.`,
-      stopEffect: (node: string) => `Stop the speech-to-text container on ${node}. Dictation stops until restarted.`,
-      restartEffect: (node: string) => `Restart the speech-to-text container on ${node}.`,
+      startEffect: (node: string) => msg("Start the speech-to-text container on {node}.", { node }),
+      stopEffect: (node: string) => msg("Stop the speech-to-text container on {node}. Dictation stops until restarted.", { node }),
+      restartEffect: (node: string) => msg("Restart the speech-to-text container on {node}.", { node }),
     },
     codex: {
       title: "Ragon app-server daemon",
@@ -116,23 +148,23 @@ export const sidecarsText = {
       startLabel: "Start app-server daemon",
       stopLabel: "Stop app-server daemon",
       restartLabel: "Restart app-server daemon",
-      startEffect: (node: string) => `Start the ragon app-server daemon on ${node}.`,
-      stopEffect: (node: string) => `Stop the ragon app-server daemon on ${node}.`,
-      restartEffect: (node: string) => `Restart the ragon app-server daemon on ${node}.`,
+      startEffect: (node: string) => msg("Start the ragon app-server daemon on {node}.", { node }),
+      stopEffect: (node: string) => msg("Stop the ragon app-server daemon on {node}.", { node }),
+      restartEffect: (node: string) => msg("Restart the ragon app-server daemon on {node}.", { node }),
     },
     code: {
       title: "Code index (`ragon-code`)",
       description: "Language indexers and graph store for symbol definitions, references, and callers.",
       setupLabel: "Set up code index tools",
       restartLabel: "Refresh code index tools",
-      setupEffect: (node: string) => `Install or refresh pinned language indexers for ragon-code on ${node}.`,
+      setupEffect: (node: string) => msg("Install or refresh pinned language indexers for ragon-code on {node}.", { node }),
     },
     docs: {
       title: "Local file index (`ragon-docs`)",
       description: "Sandboxed local document and OCR index with no network sockets.",
       setupLabel: "Set up local file index",
       restartLabel: "Refresh local file index",
-      setupEffect: (node: string) => `Install or refresh local runtime and OCR libraries for ragon-docs on ${node}.`,
+      setupEffect: (node: string) => msg("Install or refresh local runtime and OCR libraries for ragon-docs on {node}.", { node }),
     },
     desktop: {
       title: "Desktop app",
@@ -140,12 +172,12 @@ export const sidecarsText = {
       statusLabel: "Desktop status",
       installLabel: "Install desktop prerequisites",
       restartLabel: "Reinstall desktop prerequisites",
-      installEffect: (node: string) => `Install desktop packages and sandbox profile prerequisites on ${node}.`,
+      installEffect: (node: string) => msg("Install desktop packages and sandbox profile prerequisites on {node}.", { node }),
     },
   },
-};
+});
 
-export const sidecarsActionHelp: Record<string, string> = {
+export const sidecarsActionHelp: Record<string, string> = localized({
   "airgap.status":
     "Reads the node's effective air-gap level, stricter-tier overrides, last egress audit verdict, and local sidecar status.",
   "airgap.set":
@@ -184,11 +216,11 @@ export const sidecarsActionHelp: Record<string, string> = {
     "Checks whether the desktop app, bundled `ragon` binary, and sandbox profile are ready on this node.",
   "desktop.install":
     "Installs desktop toolchain packages and the Chromium user-namespace AppArmor profile.",
-};
+});
 
-export const sidecarsFieldHelp: Record<string, string> = {
+export const sidecarsFieldHelp: Record<string, string> = localized({
   "airgap.set.level":
     "Choose `on` to cut sandboxed command network access and disable Net actions, or `off` to allow network access.",
   "images.start.noSiglip":
     "When checked, skips starting the optional SigLIP pre-filter container and ranks candidates directly.",
-};
+});

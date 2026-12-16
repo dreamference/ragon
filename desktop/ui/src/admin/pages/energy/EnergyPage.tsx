@@ -4,7 +4,7 @@ import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
 import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type Period, type QuietHours } from "./energy";
 
-const label: Record<Period, string> = { "24h": t.day, "7d": t.week, "30d": t.month };
+const label = (period: Period): string => ({ "24h": t.day, "7d": t.week, "30d": t.month })[period];
 const utc = (seconds: number) => new Date(seconds * 1000).toISOString();
 const sensor = (value: number | null) => value === null ? t.unavailable : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
 const empty = { from: "", to: "" };
@@ -88,7 +88,7 @@ function NodeEnergy({ transport, node }: Props) {
   const valid = validQuietHours(span.from, span.to);
   return <section aria-label={t.title}>
     <label>{t.period} <select {...askAnchor("energy", "energy.show.period")} value={period} onChange={e => setPeriod(e.target.value as Period)}>
-      {periods.map(p => <option key={p} value={p}>{label[p]}</option>)}</select></label>
+      {periods.map(p => <option key={p} value={p}>{label(p)}</option>)}</select></label>
     <button onClick={() => setRefresh(count => count + 1)}>{t.refresh}</button>
     {error && <p role="alert">{error}</p>}
     {view && <EnergyTables view={view} />}

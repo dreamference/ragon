@@ -1,22 +1,46 @@
 import english from "../../i18n/en.json";
+import { messageArguments, parseMessage, pluralCases, visibleText } from "./format";
 import type { AdminLocale, AdminMessage } from "./index";
-import { placeholders } from "./placeholders";
 
 export type TranslationIssue = {
   key: string;
   issue: "missing" | "unknown" | "empty" | "invalid" | "placeholders" | "too-long" | "untranslated";
 };
 
-function argumentNames(message: string): string[] {
-  return Array.from(message.matchAll(placeholders), (match) => match[1]).sort();
+// The arguments a translation reads must be the English ones. A language without plural forms may
+// read a plural count as a plain number and the other way round. Top-level arguments outside plurals
+// keep their count (a repeated argument stays repeated); inside cases a language may drop or repeat them.
+function argumentsMatch(englishMessage: string, translation: string): boolean {
+  try {
+    const kinds = (message: string) => new Map(Array.from(messageArguments(message),
+      ([name, kind]) => [name, kind === "plural" ? "plain" : kind] as const));
+    const counted = (message: string, skip: Set<string>) => parseMessage(message)
+      .flatMap((node) => (node.kind === "argument" && !skip.has(node.name) ? [node.name] : [])).sort().join(",");
+    const before = kinds(englishMessage);
+    const after = kinds(translation);
+    if (before.size !== after.size) return false;
+    for (const [name, kind] of before) if (after.get(name) !== kind) return false;
+    const plurals = new Set([...pluralCases(englishMessage).keys(), ...pluralCases(translation).keys()]);
+    return counted(englishMessage, plurals) === counted(translation, plurals);
+  } catch {
+    return false;
+  }
 }
 
 // Count visible template text. Interpolated node names and other runtime values have their own limits.
-function characterLimit(key: string): number {
+// Labels stay short; sentences and help texts may grow in languages that need more words than English.
+function characterLimit(key: string, source: string): number {
   if (key.startsWith("admin.area.") || key.startsWith("admin.node.") || key === "mode.admin") {
     return 40;
   }
-  return key === "admin.pageTitle" ? 60 : 240;
+  if (key === "admin.pageTitle") return 60;
+  return Math.max(240, Math.ceil(Array.from(source).length * 2.5));
+}
+
+// A plural case the language never selects is harmless; a missing "other" is caught by the parser.
+function pluralsValid(message: string): boolean {
+  for (const cases of pluralCases(message).values()) if (!cases.includes("other")) return false;
+  return true;
 }
 
 /** Validate one locale against English. Exemptions are for intentionally identical text. */
@@ -26,10 +50,11 @@ export function checkTranslationRow(
   sharedMessages: readonly AdminMessage[] = [],
 ): TranslationIssue[] {
   const issues: TranslationIssue[] = [];
+  const source = english as Record<string, string>;
   for (const key of Object.keys(row)) {
-    if (!Object.hasOwn(english, key)) issues.push({ key, issue: "unknown" });
+    if (!Object.hasOwn(source, key)) issues.push({ key, issue: "unknown" });
   }
-  for (const key of Object.keys(english) as AdminMessage[]) {
+  for (const key of Object.keys(source) as AdminMessage[]) {
     if (!Object.hasOwn(row, key)) {
       issues.push({ key, issue: "missing" });
       continue;
@@ -44,14 +69,17 @@ export function checkTranslationRow(
       issues.push({ key, issue: "empty" });
       continue;
     }
-    const visibleText = message.replace(placeholders, "");
-    if (/[{}]/.test(visibleText) || argumentNames(message).join(",") !== argumentNames(english[key]).join(",")) {
+    if (!argumentsMatch(source[key], message) || !pluralsValid(message)) {
       issues.push({ key, issue: "placeholders" });
+      continue;
     }
-    if (Array.from(visibleText).length > characterLimit(key)) {
+    parseMessage(message);
+    if (Array.from(visibleText(message)).length > characterLimit(key, visibleText(source[key]))) {
       issues.push({ key, issue: "too-long" });
     }
-    if (locale !== "en" && message === english[key] && !sharedMessages.includes(key)) {
+    // Units, symbols and placeholders alone ("{value} GiB", "{node}: {why}") read the same in every language.
+    const words = /\p{Ll}{3,}/u.test(visibleText(source[key]));
+    if (locale !== "en" && words && message === source[key] && !sharedMessages.includes(key)) {
       issues.push({ key, issue: "untranslated" });
     }
   }

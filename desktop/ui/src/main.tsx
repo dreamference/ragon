@@ -1,3 +1,5 @@
+// The Admin language first: text modules read it when they are evaluated and rendered.
+import "./i18n/start";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 

@@ -65,7 +65,7 @@ function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
 function NodeDetailsList({ card }: { card: NodeCardData }) {
   const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
   return <dl className="admin-node-fields">
-    <dt>State</dt><dd {...askAnchor("dashboard", "fact.dashboard.state", card.id)}>{statusText}</dd>
+    <dt>{t.stateColumn}</dt><dd {...askAnchor("dashboard", "fact.dashboard.state", card.id)}>{statusText}</dd>
     <dt>{t.servedModel}</dt><dd {...askAnchor("dashboard", "fact.dashboard.served-model", card.id)}>{card.model ?? t.noModel}</dd>
     <dt>{t.sessionsInUse}</dt><dd {...askAnchor("dashboard", "fact.dashboard.sessions", card.id)}>{card.sessions}</dd>
     <dt>{t.memory}</dt><dd {...askAnchor("dashboard", "fact.dashboard.memory", card.id)}>{t.memoryValue(card.memory.usedGb, card.memory.totalGb)}</dd>
@@ -140,15 +140,15 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
   ].filter(Boolean))));
   const versions = Array.from(new Set(state.cards.map(card => card.version).filter(v => v !== "—")));
   const tiles: { area: Area; title: string; detail: string }[] = [
-    { area: "nodes", title: t.tileNames.nodes, detail: `${onlineCount} of ${state.cards.length} online` },
-    { area: "server", title: t.tileNames.server, detail: `${serversUp} serving · ${totalSessions} sessions` },
-    { area: "jobs", title: t.tileNames.jobs, detail: `${jobsCount} job(s)` },
-    { area: "accounts", title: t.tileNames.accounts, detail: session.user ? `Signed in: ${session.user}` : "Local admin" },
-    { area: "remote", title: t.tileNames.remote, detail: `${state.cards.length} fleet endpoint(s)` },
+    { area: "nodes", title: t.tileNames.nodes, detail: t.tileOnline(onlineCount, state.cards.length) },
+    { area: "server", title: t.tileNames.server, detail: t.tileServing(serversUp, totalSessions) },
+    { area: "jobs", title: t.tileNames.jobs, detail: t.tileJobs(jobsCount) },
+    { area: "accounts", title: t.tileNames.accounts, detail: session.user ? t.tileSignedIn(session.user) : t.tileLocalAdmin },
+    { area: "remote", title: t.tileNames.remote, detail: t.tileEndpoints(state.cards.length) },
     { area: "messengers", title: t.tileNames.messengers, detail: activeBridges.length ? activeBridges.join(", ") : t.bridgesOff },
     { area: "updates", title: t.tileNames.updates, detail: versions.length ? versions.join(", ") : "—" },
-    { area: "host", title: t.tileNames.host, detail: `${state.problems.length} active warning(s)` },
-    { area: "audit", title: t.tileNames.audit, detail: "Admin action log" },
+    { area: "host", title: t.tileNames.host, detail: t.tileWarnings(state.problems.length) },
+    { area: "audit", title: t.tileNames.audit, detail: t.tileAudit },
   ];
   const statusMessage = state.status
     ? (state.status.viewNodeId === node.id ? state.status.text : "")
@@ -170,7 +170,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
     {statusMessage && <p role="status">{statusMessage}</p>}
 
     <section className="admin-dashboard-controls" aria-label={t.fleetToolbar}>
-      <div role="group" aria-label="Layout">
+      <div role="group" aria-label={t.layoutGroup}>
         <button type="button" aria-pressed={state.view === "cards"}
           onClick={() => handlers.onViewMode("cards")}>{t.cardsView}</button>
         <button type="button" aria-pressed={state.view === "table"}
@@ -208,7 +208,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
     </section>
 
     {state.filtered.length === 0 ? <p>{t.noMatchingNodes}</p>
-      : state.view === "cards" || phone ? <section className="admin-node-cards" aria-label="Fleet cards">
+      : state.view === "cards" || phone ? <section className="admin-node-cards" aria-label={t.fleetCards}>
         {state.filtered.map(card => <NodeCard key={card.id} card={card}
           points={nodeChartPoints(periodSeries[card.id] ?? [], state.metric)}
           metricLabel={metricLabel} compact={phone && state.view === "table"}
@@ -216,9 +216,9 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
       </section>
       : <table className="admin-fleet-table">
         <thead><tr>
-          <th>Select</th>
-          <th>Node</th>
-          <th>State</th>
+          <th>{t.selectColumn}</th>
+          <th>{t.nodeColumn}</th>
+          <th>{t.stateColumn}</th>
           <th>{t.servedModel}</th>
           <th>{t.sessionsInUse}</th>
           <th>{t.memory}</th>

@@ -1,3 +1,4 @@
+import { formatAdminNumber } from "../../../i18n";
 import { en } from "../../english";
 import type { Action, AdminTransport } from "../../transport";
 import { sidecarsActionHelp, sidecarsFieldHelp, sidecarsText as text } from "./english";
@@ -91,7 +92,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "airgap.status",
     area: "sidecars",
-    label: text.airgapStatusLabel,
+    get label() { return text.airgapStatusLabel; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.airgapStatusLabel, node),
@@ -100,11 +101,11 @@ export const sidecarsActions: Action[] = [
   {
     id: "airgap.set",
     area: "sidecars",
-    label: text.airgapSetLabel,
+    get label() { return text.airgapSetLabel; },
     risk: "change",
     when: inputs => (inputs.level === "off" ? "risky" : undefined),
     inputs: {
-      level: { label: text.airgapLevelField, kind: ["off", "on"] },
+      level: { get label() { return text.airgapLevelField; }, kind: ["off", "on"] },
     },
     effect: (node, inputs) =>
       inputs.level === "off" ? text.airgapOffEffect(node) : text.airgapOnEffect(node),
@@ -113,7 +114,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "searxng.status",
     area: "sidecars",
-    label: text.cards.searxng.statusLabel,
+    get label() { return text.cards.searxng.statusLabel; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.cards.searxng.statusLabel, node),
@@ -122,7 +123,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "searxng.start",
     area: "sidecars",
-    label: text.cards.searxng.startLabel,
+    get label() { return text.cards.searxng.startLabel; },
     risk: "change",
     inputs: {},
     effect: text.cards.searxng.startEffect,
@@ -131,7 +132,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "google.status",
     area: "sidecars",
-    label: text.cards.google.statusLabel,
+    get label() { return text.cards.google.statusLabel; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.cards.google.statusLabel, node),
@@ -140,7 +141,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "google.start",
     area: "sidecars",
-    label: text.cards.google.startLabel,
+    get label() { return text.cards.google.startLabel; },
     risk: "change",
     inputs: {},
     effect: text.cards.google.startEffect,
@@ -149,7 +150,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "google.stop",
     area: "sidecars",
-    label: text.cards.google.stopLabel,
+    get label() { return text.cards.google.stopLabel; },
     risk: "risky",
     inputs: {},
     effect: text.cards.google.stopEffect,
@@ -158,7 +159,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "images.status",
     area: "sidecars",
-    label: text.cards.images.statusLabel,
+    get label() { return text.cards.images.statusLabel; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.cards.images.statusLabel, node),
@@ -167,10 +168,10 @@ export const sidecarsActions: Action[] = [
   {
     id: "images.start",
     area: "sidecars",
-    label: text.cards.images.startLabel,
+    get label() { return text.cards.images.startLabel; },
     risk: "change",
     inputs: {
-      noSiglip: { label: text.noSiglipField, kind: "bool" },
+      noSiglip: { get label() { return text.noSiglipField; }, kind: "bool" },
     },
     effect: text.cards.images.startEffect,
     command: inputs =>
@@ -179,7 +180,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "images.stop",
     area: "sidecars",
-    label: text.cards.images.stopLabel,
+    get label() { return text.cards.images.stopLabel; },
     risk: "risky",
     inputs: {},
     effect: text.cards.images.stopEffect,
@@ -188,7 +189,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "voice.status",
     area: "sidecars",
-    label: text.cards.voice.statusLabel,
+    get label() { return text.cards.voice.statusLabel; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.cards.voice.statusLabel, node),
@@ -197,7 +198,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "voice.start",
     area: "sidecars",
-    label: text.cards.voice.startLabel,
+    get label() { return text.cards.voice.startLabel; },
     risk: "change",
     inputs: {},
     effect: text.cards.voice.startEffect,
@@ -206,7 +207,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "voice.stop",
     area: "sidecars",
-    label: text.cards.voice.stopLabel,
+    get label() { return text.cards.voice.stopLabel; },
     risk: "risky",
     inputs: {},
     effect: text.cards.voice.stopEffect,
@@ -215,7 +216,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "codex.start",
     area: "sidecars",
-    label: text.cards.codex.startLabel,
+    get label() { return text.cards.codex.startLabel; },
     risk: "change",
     inputs: {},
     effect: text.cards.codex.startEffect,
@@ -224,7 +225,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "codex.stop",
     area: "sidecars",
-    label: text.cards.codex.stopLabel,
+    get label() { return text.cards.codex.stopLabel; },
     risk: "risky",
     inputs: {},
     effect: text.cards.codex.stopEffect,
@@ -233,7 +234,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "code.setup",
     area: "sidecars",
-    label: text.cards.code.setupLabel,
+    get label() { return text.cards.code.setupLabel; },
     risk: "change",
     inputs: {},
     effect: text.cards.code.setupEffect,
@@ -242,7 +243,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "docs.setup",
     area: "sidecars",
-    label: text.cards.docs.setupLabel,
+    get label() { return text.cards.docs.setupLabel; },
     risk: "change",
     inputs: {},
     effect: text.cards.docs.setupEffect,
@@ -251,7 +252,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "desktop.status",
     area: "sidecars",
-    label: text.cards.desktop.statusLabel,
+    get label() { return text.cards.desktop.statusLabel; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.cards.desktop.statusLabel, node),
@@ -260,7 +261,7 @@ export const sidecarsActions: Action[] = [
   {
     id: "desktop.install",
     area: "sidecars",
-    label: text.cards.desktop.installLabel,
+    get label() { return text.cards.desktop.installLabel; },
     risk: "change",
     inputs: {},
     effect: text.cards.desktop.installEffect,
@@ -274,16 +275,18 @@ export function isSidecarsActionId(actionId: string): boolean {
   return SIDECAR_IDS_SET.has(actionId);
 }
 
+/** Adds a help entry that reads its text when asked, so a language switch shows at once. */
+function lazyHelp(table: Record<string, string>, key: string, read: () => string): void {
+  if (key in table) return;
+  Object.defineProperty(table, key, { get: read, enumerable: true, configurable: true });
+}
+
 export function registerSidecarsHelp(target: {
   actionHelp: Record<string, string>;
   fieldHelp: Record<string, string>;
 }): void {
-  for (const [key, value] of Object.entries(sidecarsActionHelp)) {
-    target.actionHelp[key] ??= value;
-  }
-  for (const [key, value] of Object.entries(sidecarsFieldHelp)) {
-    target.fieldHelp[key] ??= value;
-  }
+  for (const key of Object.keys(sidecarsActionHelp)) lazyHelp(target.actionHelp, key, () => sidecarsActionHelp[key]);
+  for (const key of Object.keys(sidecarsFieldHelp)) lazyHelp(target.fieldHelp, key, () => sidecarsFieldHelp[key]);
 }
 
 function plainObject(value: unknown): Record<string, unknown> | null {
@@ -444,8 +447,9 @@ export function parseAirgapSnapshot(fields: unknown): AirgapSnapshot | null {
 
 export function formatMemoryBytes(bytes: number | null, id: SidecarId, running: boolean | null): string {
   if (bytes !== null && Number.isFinite(bytes) && bytes >= 0) {
-    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
-    return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+    const one = (value: number) => formatAdminNumber(value, { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false });
+    if (bytes >= 1024 ** 3) return text.memoryGiB(one(bytes / 1024 ** 3));
+    return text.memoryMiB(one(bytes / 1024 ** 2));
   }
   if (id === "code" || id === "docs") return text.memoryOnDemand;
   if (id === "desktop") return text.memoryClientSession;
@@ -462,40 +466,45 @@ export function formatAuditSummary(audit: LastEgressAudit | null): string {
 
 export function describeSettings(card: SidecarCardData): string {
   const s = card.settings;
+  const ready = (flag: unknown) => flag === true ? text.wordReady : text.wordMissing;
   switch (card.id) {
     case "searxng": {
-      const parts = [`Port ${s.port ?? 8888} (${s.bind === "lan" ? "LAN" : "loopback"})`];
+      const port = String(s.port ?? 8888);
+      const parts = [s.bind === "lan" ? text.settingsPortLan(port) : text.settingsPortLoopback(port)];
       if (typeof s.configMode === "string" && s.configMode !== "absent") {
-        parts.push(`config: ${s.configMode}`);
+        parts.push(text.settingsConfig(s.configMode));
       }
       if (typeof s.healthyEngines === "number") {
-        const susp = typeof s.suspendedEngines === "number" && s.suspendedEngines > 0
-          ? `, ${s.suspendedEngines} suspended`
-          : "";
-        parts.push(`engines: ${s.healthyEngines} ok${susp}`);
+        parts.push(typeof s.suspendedEngines === "number" && s.suspendedEngines > 0
+          ? text.settingsEnginesSuspended(s.healthyEngines, s.suspendedEngines)
+          : text.settingsEngines(s.healthyEngines));
       }
       return parts.join(" · ");
     }
     case "google": {
       const count = typeof s.connectedAccounts === "number" ? s.connectedAccounts : 0;
-      return `Port ${s.port ?? 8767} (loopback) · ${count} connected account${count === 1 ? "" : "s"} · browser sign-in at node`;
+      return text.settingsGoogle(String(s.port ?? 8767), count);
     }
     case "images": {
-      const siglip = s.siglipRunning === true ? "SigLIP running" : "SigLIP off";
+      const siglip = s.siglipRunning === true ? text.siglipRunning : text.siglipOff;
       const stored = typeof s.storedImages === "number" ? s.storedImages : 0;
-      const mcp = s.mcpReady === true ? "MCP ready" : "MCP missing";
-      return `Port ${s.port ?? 8768} (loopback) · ${siglip} · ${stored} cached · ${mcp}`;
+      const mcp = s.mcpReady === true ? text.mcpReady : text.mcpMissing;
+      return text.settingsImages(String(s.port ?? 8768), siglip, stored, mcp);
     }
     case "voice":
-      return `Port ${s.port ?? 8100} (loopback) · ${s.model ?? "Systran/faster-whisper-small"} (${s.device ?? "cpu"})`;
+      return text.settingsVoice(String(s.port ?? 8100), String(s.model ?? "Systran/faster-whisper-small"), String(s.device ?? "cpu"));
     case "codex":
-      return `Binary ${s.binaryReady === true ? "ready" : "missing"} · local daemon`;
+      return text.settingsCodex(ready(s.binaryReady));
     case "code":
-      return `Binary ${s.binaryReady === true ? "ready" : "missing"} · ${s.installedIndexers ?? 0} of ${s.totalIndexers ?? 0} language indexers`;
+      return text.settingsCode(ready(s.binaryReady), Number(s.installedIndexers ?? 0), Number(s.totalIndexers ?? 0));
     case "docs":
-      return `Binary ${s.binaryReady === true ? "ready" : "missing"} · runtime ${s.runtimeReady === true ? "ready" : "missing"} · OCR ${s.ocrReady === true ? "ready" : "missing"}`;
+      return text.settingsDocs(ready(s.binaryReady), ready(s.runtimeReady), ready(s.ocrReady));
     case "desktop":
-      return `Version ${typeof s.version === "string" ? s.version : "none"} · bundled ragon ${s.bundledRagon === true ? "ready" : "missing"} · sandbox ${s.sandboxCovered === true ? "covered" : "needs profile"}`;
+      return text.settingsDesktop(
+        typeof s.version === "string" ? s.version : text.wordNone,
+        ready(s.bundledRagon),
+        s.sandboxCovered === true ? text.wordCovered : text.wordNeedsProfile,
+      );
   }
 }
 

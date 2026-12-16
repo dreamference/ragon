@@ -253,12 +253,12 @@ export function KeysPage({
                             </span>
                           </>
                         )}
-                        {evidenceTitle ? ` · ${text.evidenceLabel}: ${evidenceTitle}` : ""}
+                        {evidenceTitle ? ` · ${text.labelColon(text.evidenceLabel, evidenceTitle)}` : ""}
                         {cert.servesWebListener ? ` · ${text.webListenerActive}` : ""}
                       </p>
                       {cert.state === "available" ? (
                         <>
-                          <p>{`${text.expiresLabel}: ${formattedExpiry}`}</p>
+                          <p>{text.labelColon(text.expiresLabel, formattedExpiry)}</p>
                           {expiryState === "expired" && (
                             <p role="alert">{text.expiredAlert(formattedExpiry)}</p>
                           )}
@@ -280,7 +280,7 @@ export function KeysPage({
                           type="button"
                           disabled
                           aria-disabled="true"
-                          aria-label={`${text.renewButton} (${serviceTitle})`}
+                          aria-label={text.labelParen(text.renewButton, serviceTitle)}
                         >
                           {text.renewButton}
                         </button>
@@ -288,7 +288,7 @@ export function KeysPage({
                           type="button"
                           disabled
                           aria-disabled="true"
-                          aria-label={`${text.revokeCertButton} (${serviceTitle})`}
+                          aria-label={text.labelParen(text.revokeCertButton, serviceTitle)}
                         >
                           {text.revokeCertButton}
                         </button>
@@ -330,11 +330,11 @@ export function KeysPage({
                       {" · "}
                       <span>{isActive ? text.statusActive : text.statusRevoked}</span>
                       {entry.created !== null
-                        ? ` · ${text.createdLabel} ${formatEpochUtc(entry.created, text.neverUsed)}`
+                        ? ` · ${text.labelValue(text.createdLabel, formatEpochUtc(entry.created, text.neverUsed))}`
                         : ""}
-                      {` · ${text.lastUseLabel} ${formatEpochUtc(entry.lastUse, text.neverUsed)}`}
+                      {` · ${text.labelValue(text.lastUseLabel, formatEpochUtc(entry.lastUse, text.neverUsed))}`}
                       {!isActive && entry.revokedAt !== null
-                        ? ` · ${text.revokedAtLabel} ${formatEpochUtc(entry.revokedAt, text.neverUsed)}`
+                        ? ` · ${text.labelValue(text.revokedAtLabel, formatEpochUtc(entry.revokedAt, text.neverUsed))}`
                         : ""}
                       {isActive && stopAction && (
                         <button className="danger-button"
@@ -367,12 +367,12 @@ export function KeysPage({
                     <span>{entry.name}</span>
                     {entry.actions.length > 0 ? ` · (${entry.actions.join(", ")})` : ""}
                     {entry.created !== null
-                      ? ` · ${text.createdLabel} ${formatEpochUtc(entry.created, text.neverUsed)}`
+                      ? ` · ${text.labelValue(text.createdLabel, formatEpochUtc(entry.created, text.neverUsed))}`
                       : ""}
                     {entry.expires !== null
-                      ? ` · ${text.expiresKeyLabel} ${formatEpochUtc(entry.expires, text.neverUsed)}`
+                      ? ` · ${text.labelValue(text.expiresKeyLabel, formatEpochUtc(entry.expires, text.neverUsed))}`
                       : ""}
-                    {` · ${text.lastUseLabel} ${formatEpochUtc(entry.lastUse, text.neverUsed)}`}
+                    {` · ${text.labelValue(text.lastUseLabel, formatEpochUtc(entry.lastUse, text.neverUsed))}`}
                     {entry.revocable && adminRevokeAction && (
                       <button className="danger-button"
                         type="button"

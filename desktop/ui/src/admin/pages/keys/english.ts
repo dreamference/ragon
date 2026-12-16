@@ -1,8 +1,10 @@
-export const keysText = {
-  certsHeading: (node: string) => `TLS certificates · ${node}`,
+import { localized, msg } from "../../../i18n";
+
+export const keysText = localized({
+  certsHeading: (node: string) => msg("TLS certificates · {node}", { node }),
   certsIntro:
     "Configured TLS trust anchors and listener certificates for the selected node. Private key material is never read or transmitted.",
-  boundNodeUuid: (uuid: string) => `Verified node UUID: ${uuid}`,
+  boundNodeUuid: (uuid: string) => msg("Verified node UUID: {uuid}", { uuid }),
   certsLoading: "Loading certificate and API key inventory…",
   certsEmpty: "No TLS certificates are configured on this node.",
   certsUnavailableMismatch:
@@ -14,14 +16,14 @@ export const keysText = {
   certsUnavailableGeneric: "Certificate inventory is unavailable for this node.",
 
   expiryBannerExpired: (count: number) =>
-    `${count} certificate(s) on this node have expired. Connections that verify certificate validity will fail.`,
+    msg("{count} certificate(s) on this node have expired. Connections that verify certificate validity will fail.", { count }),
   expiryBannerSoon: (count: number) =>
-    `${count} certificate(s) on this node expire within 30 days.`,
+    msg("{count} certificate(s) on this node expire within 30 days.", { count }),
   expiredBadge: "Expired",
   expiringSoonBadge: "Expiring soon",
   validBadge: "Valid",
-  expiredAlert: (utc: string) => `Expired on ${utc} — clients checking expiry will reject this certificate.`,
-  expiringSoonAlert: (utc: string) => `Expires soon (${utc}) — within the 30-day renewal window.`,
+  expiredAlert: (utc: string) => msg("Expired on {utc} — clients checking expiry will reject this certificate.", { utc }),
+  expiringSoonAlert: (utc: string) => msg("Expires soon ({utc}) — within the 30-day renewal window.", { utc }),
 
   stateAvailable: "Available",
   stateNotConfigured: "Not configured",
@@ -64,7 +66,7 @@ export const keysText = {
 
   keysHeading: (primary: string) => primary === "Primary" ? "API keys · Primary" : `API keys · Primary (${primary})`,
   keysPrimaryNote: (primary: string) =>
-    `API keys live in the authoritative primary accounts store (${primary}) and apply across the fleet. Raw key values are never stored or shown here.`,
+    msg("API keys live in the authoritative primary accounts store ({primary}) and apply across the fleet. Raw key values are never stored or shown here.", { primary }),
   accountsOffNote: "User accounts are switched off on this node.",
   regularKeysSubheading: "User API keys (all accounts)",
   regularKeysUnavailable: "The primary API key store is unavailable.",
@@ -82,20 +84,25 @@ export const keysText = {
   neverUsed: "Never",
 
   revokeRegularButton: "Revoke key",
-  revokeRegularAria: (name: string, username: string) => `Revoke API key ${name} (${username})`,
+  revokeRegularAria: (name: string, username: string) => msg("Revoke API key {name} ({username})", { name, username }),
   revokeRegularEffect: (name: string, username: string, primary: string) =>
-    `Revoke API key ${name} of ${username} on ${primary}. Calls using this key stop immediately and ${username} receives a notice.`,
+    msg("Revoke API key {name} of {username} on {primary}. Calls using this key stop immediately and {username} receives a notice.", { name, username, primary }),
 
   revokeAdminButton: "Revoke admin key",
-  revokeAdminAria: (name: string, username: string) => `Revoke admin key ${name} (${username})`,
+  revokeAdminAria: (name: string, username: string) => msg("Revoke admin key {name} ({username})", { name, username }),
   revokeAdminEffect: (name: string, node: string) =>
-    `Revoke scoped Admin API key ${name} on ${node}. Automated Admin calls using it stop immediately.`,
-  adminKeyRevokedSummary: (name: string) => `Admin API key ${name} revoked.`,
+    msg("Revoke scoped Admin API key {name} on {node}. Automated Admin calls using it stop immediately.", { name, node }),
+  adminKeyRevokedSummary: (name: string) => msg("Admin API key {name} revoked.", { name }),
 
   certListLabel: "List certificates and API keys",
   adminKeyListLabel: "List admin API keys",
   adminKeyRevokeLabel: "Revoke admin API key",
   adminKeyField: "Admin key name",
+  labelColon: (label: string, value: string) => msg("{label}: {value}", { label, value }),
+  labelValue: (label: string, value: string) => msg("{label} {value}", { label, value }),
+  labelParen: (label: string, detail: string) => msg("{label} ({detail})", { label, detail }),
+  deviceField: "Device",
+  sessionField: "Session",
   stopRegularKeyLabel: "Stop account credential",
   failed: "The action could not be completed.",
 
@@ -118,4 +125,4 @@ export const keysText = {
   userStopDeviceHelp: "The signed-in device name to sign out across sessions.",
   userStopKeyHelp: "The opaque account API key reference to revoke on the primary store.",
   userStopSessionHelp: "The active session identifier to terminate.",
-} as const;
+});

@@ -144,10 +144,10 @@ export function HostView({
           <table>
             <thead>
               <tr>
-                <th>Check</th>
-                <th>Status</th>
-                <th>Details</th>
-                <th>Action</th>
+                <th>{text.columnCheck}</th>
+                <th>{text.columnStatus}</th>
+                <th>{text.columnDetails}</th>
+                <th>{text.columnAction}</th>
               </tr>
             </thead>
             <tbody>
@@ -161,9 +161,10 @@ export function HostView({
                       <button
                         type="button"
                         disabled={busy || Boolean(greyedReason)}
-                        aria-label={`${
-                          item.fix.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix
-                        } ${item.title}`}
+                        aria-label={text.fixLabel(
+                          item.fix.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix,
+                          item.title,
+                        )}
                         onClick={() => onFixCheck(item)}
                       >
                         {item.fix.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix}
@@ -192,7 +193,7 @@ export function HostView({
       <section className="admin-host-helper" aria-label={text.rootHelperHeading}>
         <h2>{text.rootHelperHeading}</h2>
         <dl>
-          <dt>Status</dt>
+          <dt>{text.columnStatus}</dt>
           <dd>{helper?.installed && helper.works ? text.rootHelperReady : text.rootHelperMissing}</dd>
           <dt>{text.rootHelperVerbs}</dt>
           <dd>{helper && helper.verbs.length > 0 ? helper.verbs.join(", ") : text.rootHelperNone}</dd>
