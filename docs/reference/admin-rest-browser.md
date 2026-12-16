@@ -20,7 +20,7 @@ A caller the node does not admit gets a 404, the same as for a path that does no
 
 - Use the method the description gives. Some reads are `POST`, such as `main-model:inspect`, `mail:search` and `updates:check`.
 - A `GET` takes its inputs in the query. A list input repeats its name.
-- A `POST` command carries a JSON object of inputs and an `Idempotency-Key` header holding a new UUID, whether it reads or changes. Send the same key again only to repeat the same request.
+- A `POST` command carries a JSON object of inputs with `Content-Type: application/json` (`fetch` sends `text/plain` unless you set it; the node answers 415) and an `Idempotency-Key` header holding a new UUID, whether it reads or changes. Send the same key again only to repeat the same request.
 - Account and group operations are accepted only with the primary's id as `{nodeId}`.
 - `diag.bundle`, `energy.show`, `backup.destinations`, `services.restart`, `storage.clean`, `storage.usage` and `quiet-hours.set` take a `node` input that must equal `{nodeId}`.
 
@@ -32,14 +32,53 @@ Without a confirmation the node answers 428 `confirmation_required`. Add to the 
 "confirm": {"action": "node.remove", "nodeId": "<nodeId>", "target": "<name of what is destroyed>"}
 ```
 
-`target` is the value of the operation's target input, or the node id when it has none. A wrong value answers 400 `invalid_confirmation`. `DELETE` operations carry no body:
+`target` depends on the operation. The description does not mark it, so this is the list: for the operations below it is the value of the named input, or the node id when you leave that input out. For every other operation it is the node id, whatever inputs it takes. A wrong value answers 400 `invalid_confirmation`.
+
+| Operation | `target` is the input |
+| --- | --- |
+| `node.remove` | `name` |
+| `node.reboot` | `name` |
+| `node.shutdown` | `name` |
+| `node.power-cycle` | `name` |
+| `node.primary` | `primaryId` |
+| `node.balancer.remove` | `name` |
+| `node.promote` | `name` |
+| `node.user.invite-revoke` | `invite` |
+| `node.user.reset` | `name` |
+| `node.user.remove` | `name` |
+| `node.user.purge` | `name` |
+| `node.group.remove` | `group` |
+| `node.user.promote` | `name` |
+| `node.user.demote` | `name` |
+| `node.user.second-step.reset` | `name` |
+| `node.user.key` | `name` |
+| `remote.revoke` | `peer` |
+| `signal.remove` | `name` |
+| `chat.group.member-remove` | `group` |
+| `chat.telegram.remove` | `id` |
+| `forge.move` | `node` |
+| `forge.promote` | `node` |
+| `swe-bench.clean` | `run` |
+| `adapter.remove` | `name` |
+| `admin.key.mint` | `name` |
+| `admin.key.revoke` | `key` |
+| `backup.destination` | `destination` |
+| `backup.restore` | `backup` |
+| `storage.clean` | `node` |
+| `cert.revoke` | `cert` |
+
+`node.migrate` names a list of nodes and `fleet.run` a changing selection; this API cannot confirm either.
+
+`DELETE` operations carry no body:
 
 | Operation | `Admin-Confirm-Target` header |
 | --- | --- |
 | `DELETE /access/devices/{id}`, `/account/sessions/{id}`, `/account/keys/{id}`, `/account/bindings/{id}` | the `{id}` in the path |
 | `DELETE /account` | your username |
 | `DELETE /account/sessions` | `sessions` or your username |
-| `DELETE /access/session` (sign out) | none | Show the person what will be destroyed before you send it.
+| `DELETE /access/session` (sign out) | none |
+
+Show the person what will be destroyed before you send it.
 
 ## Typing the password again
 
