@@ -47,6 +47,8 @@ pub struct Operation {
     #[serde(default)]
     pub parameters: Vec<Value>,
     pub request_body: Option<Value>,
+    /// A projected resource must also authorize its underlying catalogue read.
+    pub source_action: Option<String>,
 }
 
 pub static OPERATIONS: LazyLock<Vec<Operation>> =
@@ -74,6 +76,14 @@ pub fn validate(operations: &[Operation], catalogue: &AdminCatalogue) -> Result<
         if op.binding == Binding::Resource {
             if catalogue.actions().contains_key(&op.id) || op.scope.is_some() {
                 return Err(format!("resource adapter has a catalogue grant: {}", op.id));
+            }
+            if let Some(action) = &op.source_action {
+                let read = catalogue.actions().get(action).is_some_and(|entry| {
+                    entry["risk"] == "read" && entry["long"] == false && entry["cuts"] == false
+                });
+                if !read || op.method != "GET" {
+                    return Err(format!("invalid projected resource: {}", op.id));
+                }
             }
             continue;
         }
