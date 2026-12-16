@@ -357,12 +357,20 @@ pub fn run_read_worker_io(
             }
             Ok(Some(line)) => {
                 let ans = match serde_json::from_str::<Value>(&line) {
-                    Ok(req) if req.is_object() => {
-                        if is_read_worker_allowed(&req) {
+                    Ok(mut req) if req.is_object() => {
+                        let rid = req
+                            .as_object_mut()
+                            .and_then(|m| m.remove("_rid"))
+                            .filter(|v| v.is_u64() || v.is_i64() || v.is_string());
+                        let mut reply = if is_read_worker_allowed(&req) {
                             run_one(home, &req)
                         } else {
                             refused(READ_ONLY_WORKER_MSG, "read_only_worker")
+                        };
+                        if let (Some(id_val), Some(obj)) = (rid, reply.as_object_mut()) {
+                            obj.insert("_rid".into(), id_val);
                         }
+                        reply
                     }
                     _ => refused(BAD_REQUEST_MSG, "request"),
                 };
@@ -731,6 +739,24 @@ fn availability_op(home: &Path, request: &Value) -> Value {
                 ("ready", None)
             };
 
+        let no_key = entry.get("noKey").and_then(Value::as_bool).unwrap_or(false);
+        let cuts = entry.get("cuts").and_then(Value::as_bool).unwrap_or(false);
+        let has_inherit = entry.get("inherit").is_some_and(|v| !v.is_null());
+        let min_scope: Value = if no_key {
+            Value::Null
+        } else if risk == "danger" {
+            json!("admin")
+        } else if risk == "read" && !long && !has_inherit {
+            json!("read")
+        } else {
+            json!("operate")
+        };
+        let warm_read = !NON_WARM_READ_ACTIONS.contains(&name.as_str())
+            && !has_inherit
+            && risk == "read"
+            && !long
+            && !cuts
+            && (root == "none" || PURE_INSTRUCTION_READS.contains(&name.as_str()));
         *counts.entry(state.to_string()).or_insert(0) += 1;
         let mut row = json!({
             "state": state,
@@ -739,7 +765,9 @@ fn availability_op(home: &Path, request: &Value) -> Value {
             "root": root,
             "network": network,
             "primaryOnly": name.starts_with("node.user.") || name.starts_with("node.group."),
-            "noKey": entry.get("noKey").and_then(Value::as_bool).unwrap_or(false),
+            "noKey": no_key,
+            "minScope": min_scope,
+            "warmRead": warm_read,
             "cli": handler,
             "handler": handler,
         });
@@ -1740,7 +1768,25 @@ fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
     ok_answer("Alert settings updated.", Value::Object(stored))
 }
 
+fn owns_primary_role(home: &Path) -> bool {
+    let adv_path = config_dir(home).join("node-advertise.json");
+    if !adv_path.exists() {
+        return true;
+    }
+    let Some(adv) = read_json_file(&adv_path) else {
+        return false;
+    };
+    let primary_unset = adv.get("primary").is_none_or(Value::is_null);
+    let auth_ok = adv
+        .get("auth")
+        .is_none_or(|a| a.is_null() || a.as_str() == Some("primary"));
+    primary_unset && auth_ok
+}
+
 fn action_placement_show(home: &Path) -> Value {
+    if !owns_primary_role(home) {
+        return refused("Placement rules live on the primary node only.", "ownership");
+    }
     let stored = read_json_file(&state_dir(home).join("admin-placement.json"))
         .unwrap_or_else(|| json!({}));
     let rules = stored.get("nodes").and_then(Value::as_object);
@@ -1748,11 +1794,29 @@ fn action_placement_show(home: &Path) -> Value {
         .into_iter()
         .map(|id| {
             let rule = rules.and_then(|m| m.get(&id)).and_then(Value::as_object);
+            let r_for = rule
+                .and_then(|r| r.get("reservedFor"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let r_user = r_for
+                .as_object()
+                .filter(|m| m.get("kind").and_then(Value::as_str) == Some("user"))
+                .and_then(|m| m.get("name"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let r_group = r_for
+                .as_object()
+                .filter(|m| m.get("kind").and_then(Value::as_str) == Some("group"))
+                .and_then(|m| m.get("name"))
+                .cloned()
+                .unwrap_or(Value::Null);
             json!({
                 "id": id,
                 "node": id,
                 "accepts": rule.and_then(|r| r.get("accepts")).and_then(Value::as_bool).unwrap_or(true),
-                "reservedFor": rule.and_then(|r| r.get("reservedFor")).cloned().unwrap_or(Value::Null),
+                "reservedFor": r_for,
+                "reservedUser": r_user,
+                "reservedGroup": r_group,
                 "drained": rule.and_then(|r| r.get("drained")).and_then(Value::as_bool).unwrap_or(false),
             })
         })
@@ -1764,12 +1828,18 @@ fn action_placement_show(home: &Path) -> Value {
 }
 
 fn action_placement_set(home: &Path, inputs: &Value) -> Value {
+    if !owns_primary_role(home) {
+        return refused("Placement rules live on the primary node only.", "ownership");
+    }
     let Some(node) = inputs.get("node").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
         return refused("Missing node.", "inputs");
     };
     let Some(accepts) = inputs.get("accepts").and_then(Value::as_bool) else {
         return refused("Boolean `accepts` is required.", "inputs");
     };
+    if !known_node_ids(home).iter().any(|known| known == node) {
+        return refused("Unknown fleet node.", "inputs");
+    }
     let r_group = inputs.get("reservedGroup").and_then(Value::as_str).filter(|s| !s.is_empty());
     let r_user = inputs.get("reservedUser").and_then(Value::as_str).filter(|s| !s.is_empty());
     if r_group.is_some() && r_user.is_some() {
@@ -1791,9 +1861,21 @@ fn action_placement_set(home: &Path, inputs: &Value) -> Value {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let drained = nodes
+        .get(node)
+        .and_then(Value::as_object)
+        .and_then(|p| p.get("drained"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     nodes.insert(
         node.to_string(),
-        json!({ "accepts": accepts, "reservedFor": reserved, "drained": false }),
+        json!({
+            "accepts": accepts,
+            "reservedFor": reserved,
+            "reservedUser": r_user,
+            "reservedGroup": r_group,
+            "drained": drained,
+        }),
     );
     root.insert("nodes".into(), Value::Object(nodes));
     if atomic_write_json(&path, &Value::Object(root)).is_err() {
@@ -1801,7 +1883,14 @@ fn action_placement_set(home: &Path, inputs: &Value) -> Value {
     }
     ok_answer(
         format!("Updated placement rule for {node}."),
-        json!({ "changed": true, "node": node, "accepts": accepts, "reservedFor": reserved }),
+        json!({
+            "changed": true,
+            "node": node,
+            "accepts": accepts,
+            "reservedFor": reserved,
+            "reservedUser": r_user,
+            "reservedGroup": r_group,
+        }),
     )
 }
 
