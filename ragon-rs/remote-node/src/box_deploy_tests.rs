@@ -1,0 +1,313 @@
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+
+/// The folder the Python rendered the fixtures with.
+const F: &str = "/tmp/ragon-remote-stage-00112233445566778899aabbccddeeff";
+const DNS: &str = "remote.example.org";
+const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample ragon-remote-tunnel";
+
+fn fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/box").join(name);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn scratch() -> (PathBuf, RemoteDirs) {
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    let root = std::env::temp_dir().join(format!("ragon-remote-box-{}-{n}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let dirs = RemoteDirs::unix(&root);
+    (root, dirs)
+}
+
+#[test]
+fn the_box_texts_are_the_pythons_byte_for_byte() {
+    assert_eq!(haproxy_config(DNS), fixture("haproxy.cfg"));
+    assert_eq!(relay_unit(DNS), fixture("ragon-relay.service"));
+    assert_eq!(relay_unit("relay.example.org"), fixture("ragon-relay-named.service"));
+    assert_eq!(sshd_drop_in(), fixture("sshd-tunnel.conf"));
+    assert_eq!(install_script("amd64", "apt", F).unwrap(), fixture("install-amd64-apt.sh"));
+    assert_eq!(install_script("arm64", "dnf", F).unwrap(), fixture("install-arm64-dnf.sh"));
+    assert_eq!(update_relay_script(F), fixture("update-relay.sh"));
+    assert_eq!(remove_script(), fixture("remove.sh"));
+    assert_eq!(upload_command(F), fixture("upload.sh"));
+    assert_eq!(AS_ROOT, fixture("as-root.sh"));
+    assert_eq!(authorized_line(KEY), fixture("authorized_keys"));
+    assert!(install_script("riscv64", "apt", F).is_none(), "no pin, no script");
+}
+
+#[test]
+fn words_are_quoted_as_shlex_quotes_them() {
+    assert_eq!(shell_quote(F), F);
+    assert_eq!(shell_quote("a b"), "'a b'");
+    assert_eq!(shell_quote(""), "''");
+    assert_eq!(shell_quote("it's"), r#"'it'"'"'s'"#);
+    assert_eq!(shell_quote("$(reboot)"), "'$(reboot)'");
+}
+
+#[test]
+fn architectures_and_pins() {
+    assert_eq!(architecture("x86_64\n"), Some("amd64"));
+    assert_eq!(architecture("aarch64"), Some("arm64"));
+    assert_eq!(architecture("armv7l"), None);
+    let (digest, sha) = relay_pin("amd64").unwrap();
+    assert!(digest.starts_with("sha256:") && digest.len() == 71);
+    assert_eq!(sha.len(), 64);
+    assert!(relay_pin("arm64").is_some());
+    assert!(relay_pin("s390x").is_none());
+}
+
+#[test]
+fn staging_folders_are_random_and_under_the_prefix() {
+    let (a, b) = (stage_folder().unwrap(), stage_folder().unwrap());
+    assert_ne!(a, b);
+    assert!(a.starts_with(STAGE_PREFIX));
+    assert_eq!(a.len(), STAGE_PREFIX.len() + 32);
+    assert!(a[STAGE_PREFIX.len()..].bytes().all(|b| b.is_ascii_hexdigit()));
+}
+
+#[test]
+fn the_probe_is_parsed_like_the_pythons() {
+    let facts = parse_probe("arch=aarch64\nroot=yes\npackages=dnf\nhost_key=ssh-ed25519 AAAAhost root@box\n");
+    let get = |k: &str| facts.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+    assert_eq!(get("arch"), Some("arm64"));
+    assert_eq!(get("root"), Some("yes"));
+    assert_eq!(get("packages"), Some("dnf"));
+    assert_eq!(get("host_key"), Some("ssh-ed25519 AAAAhost root@box"));
+    let odd = parse_probe("arch=mips\npackages=\n");
+    assert!(odd.contains(&("arch".to_string(), String::new())));
+    assert!(odd.contains(&("packages".to_string(), String::new())));
+}
+
+fn unpack(archive: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    tar.entries()
+        .unwrap()
+        .map(|e| {
+            let mut e = e.unwrap();
+            let mut data = Vec::new();
+            e.read_to_end(&mut data).unwrap();
+            (e.path().unwrap().to_string_lossy().into_owned(), e.header().mode().unwrap(), data)
+        })
+        .collect()
+}
+
+#[test]
+fn the_stage_is_sorted_and_private() {
+    let entries = unpack(&stage(&[("b", b"2".to_vec()), ("a", b"1".to_vec())]));
+    assert_eq!(entries, [("a".to_string(), 0o600, b"1".to_vec()), ("b".to_string(), 0o600, b"2".to_vec())]);
+}
+
+/// Records every call and answers from a queue.
+struct FakeSsh {
+    calls: Vec<(Vec<String>, Option<Vec<u8>>)>,
+    answers: Vec<RunOutput>,
+}
+
+impl Ssh for FakeSsh {
+    fn run(&mut self, argv: &[String], input: Option<&[u8]>, _timeout: Duration) -> RunOutput {
+        self.calls.push((argv.to_vec(), input.map(<[u8]>::to_vec)));
+        if self.answers.is_empty() { RunOutput::default() } else { self.answers.remove(0) }
+    }
+}
+
+fn ok(stdout: &str) -> RunOutput {
+    RunOutput { code: 0, stdout: stdout.into(), stderr: String::new() }
+}
+
+fn files<'a>() -> BoxFiles<'a> {
+    BoxFiles {
+        dns_name: DNS,
+        relay_name: DNS,
+        arch: "amd64",
+        packages: "apt",
+        secret: "s3cret",
+        relay_certificate: b"CERT",
+        relay_key: b"KEY",
+        tunnel_public_key: KEY,
+        relay_binary: b"RELAY",
+    }
+}
+
+#[test]
+fn deploy_copies_to_a_random_folder_then_runs_the_install_as_root() {
+    let ssh = Path::new("ssh");
+    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok(""), ok("...\nragon-box-ready\n")] };
+    deploy(ssh, "mybox", &files(), &mut fake).unwrap();
+    assert_eq!(fake.calls.len(), 2);
+
+    let (upload, archive) = &fake.calls[0];
+    assert_eq!(&upload[..6], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "mybox"]);
+    let command = &upload[6];
+    let folder = command.strip_prefix("umask 077; mkdir ").unwrap().split(' ').next().unwrap();
+    assert!(folder.starts_with(STAGE_PREFIX) && folder != F);
+    assert_eq!(command, &upload_command(folder));
+    let entries = unpack(archive.as_ref().unwrap());
+    let names: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        ["authorized_keys", "haproxy.cfg", "netbird-relay", "ragon-relay.service", "relay.crt", "relay.env", "relay.key", "sshd-tunnel.conf"]
+    );
+    let by_name: HashMap<&str, &Vec<u8>> = entries.iter().map(|(n, _, d)| (n.as_str(), d)).collect();
+    assert_eq!(by_name["relay.env"].as_slice(), b"NB_AUTH_SECRET=s3cret\n");
+    assert_eq!(String::from_utf8_lossy(by_name["authorized_keys"]), fixture("authorized_keys") + "\n");
+    assert_eq!(String::from_utf8_lossy(by_name["haproxy.cfg"]), fixture("haproxy.cfg"));
+    assert_eq!(by_name["netbird-relay"].as_slice(), b"RELAY");
+
+    let (root, script) = &fake.calls[1];
+    assert_eq!(root.last().unwrap(), AS_ROOT);
+    let script = String::from_utf8(script.clone().unwrap()).unwrap();
+    assert_eq!(script, fixture("install-amd64-apt.sh").replace(F, folder), "the same script, in the fresh folder");
+}
+
+#[test]
+fn deploy_fails_without_the_mark_or_on_a_failed_copy() {
+    let ssh = Path::new("ssh");
+    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok(""), ok("installed but no mark")] };
+    assert!(deploy(ssh, "mybox", &files(), &mut fake).unwrap_err().contains("did not finish"));
+    let mut fake =
+        FakeSsh { calls: Vec::new(), answers: vec![RunOutput { code: 1, stdout: String::new(), stderr: "disk full".into() }] };
+    let error = deploy(ssh, "mybox", &files(), &mut fake).unwrap_err();
+    assert!(error.contains("Could not copy") && error.contains("disk full"));
+    assert_eq!(fake.calls.len(), 1, "no root script after a failed copy");
+    let mut unpinned = files();
+    unpinned.arch = "s390x";
+    let mut fake = FakeSsh { calls: Vec::new(), answers: Vec::new() };
+    assert!(deploy(ssh, "mybox", &unpinned, &mut fake).is_err());
+    assert!(fake.calls.is_empty());
+}
+
+#[test]
+fn update_relay_and_remove() {
+    let ssh = Path::new("ssh");
+    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok(""), ok("ragon-box-ready\n")] };
+    update_relay(ssh, "mybox", "relay.example.org", b"C", b"K", &mut fake).unwrap();
+    let names: Vec<String> = unpack(fake.calls[0].1.as_ref().unwrap()).into_iter().map(|(n, _, _)| n).collect();
+    assert_eq!(names, ["ragon-relay.service", "relay.crt", "relay.key"]);
+    let folder = fake.calls[0].0[6].strip_prefix("umask 077; mkdir ").unwrap().split(' ').next().unwrap().to_string();
+    let script = String::from_utf8(fake.calls[1].1.clone().unwrap()).unwrap();
+    assert_eq!(script, fixture("update-relay.sh").replace(F, &folder));
+
+    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok("ragon-box-removed\n")] };
+    remove(ssh, "mybox", &mut fake).unwrap();
+    assert_eq!(fake.calls[0].1.as_deref(), Some(fixture("remove.sh").as_bytes()));
+    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok("")] };
+    assert!(remove(ssh, "mybox", &mut fake).is_err());
+}
+
+#[test]
+fn probe_and_unit_states_over_ssh() {
+    let ssh = Path::new("ssh");
+    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok("arch=x86_64\nroot=no\npackages=apt\nhost_key=\n")] };
+    let facts = probe(ssh, "mybox", &mut fake);
+    assert_eq!(fake.calls[0].0[6], PROBE);
+    assert!(facts.contains(&("root".to_string(), "no".to_string())));
+    assert!(facts.contains(&("arch".to_string(), "amd64".to_string())));
+    let mut fake =
+        FakeSsh { calls: Vec::new(), answers: vec![RunOutput { code: 255, stdout: String::new(), stderr: "refused".into() }] };
+    assert_eq!(probe(ssh, "mybox", &mut fake), [("error".to_string(), "refused".to_string())]);
+
+    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok("active\ninactive\n")] };
+    assert_eq!(unit_states(ssh, "mybox", &mut fake), Some(vec![("haproxy", "active".into()), ("relay", "inactive".into())]));
+    let mut fake = FakeSsh { calls: Vec::new(), answers: vec![ok("")] };
+    assert_eq!(unit_states(ssh, "mybox", &mut fake), None);
+}
+
+fn layer(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut builder = tar::Builder::new(encoder);
+    for (name, data) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder.append_data(&mut header, name, *data).unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+fn digest(data: &[u8]) -> String {
+    format!("sha256:{}", sha256_hex(data))
+}
+
+/// A registry with one image: the token, the manifest and its blobs, by URL.
+struct FakeRegistry {
+    answers: HashMap<String, Vec<u8>>,
+    asked: Vec<(String, Option<String>)>,
+}
+
+impl FakeRegistry {
+    fn image(layers: &[Vec<u8>]) -> (FakeRegistry, String) {
+        let mut answers = HashMap::new();
+        answers.insert(REGISTRY_TOKEN.to_string(), br#"{"token":"T"}"#.to_vec());
+        let listed: Vec<String> = layers
+            .iter()
+            .map(|l| {
+                let d = digest(l);
+                answers.insert(format!("{REGISTRY}/v2/{RELAY_REPOSITORY}/blobs/{d}"), l.clone());
+                format!(r#"{{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"{d}","size":{}}}"#, l.len())
+            })
+            .collect();
+        let manifest = format!(r#"{{"schemaVersion":2,"layers":[{}]}}"#, listed.join(",")).into_bytes();
+        let manifest_digest = digest(&manifest);
+        answers.insert(format!("{REGISTRY}/v2/{RELAY_REPOSITORY}/manifests/{manifest_digest}"), manifest);
+        (FakeRegistry { answers, asked: Vec::new() }, manifest_digest)
+    }
+}
+
+impl Registry for FakeRegistry {
+    fn get(&mut self, url: &str, _accept: &str, bearer: Option<&str>) -> Result<Vec<u8>, String> {
+        self.asked.push((url.to_string(), bearer.map(str::to_string)));
+        self.answers.get(url).cloned().ok_or_else(|| format!("404 {url}"))
+    }
+}
+
+#[test]
+fn a_file_is_pulled_from_the_top_layer_that_holds_it() {
+    let lower = layer(&[("go/bin/netbird-relay", b"old"), ("etc/passwd", b"x")]);
+    let upper = layer(&[("./go/bin/netbird-relay", b"new")]);
+    let (mut registry, manifest) = FakeRegistry::image(&[lower, upper]);
+    let data = pull_file(&mut registry, RELAY_REPOSITORY, &manifest, RELAY_BINARY_IN_IMAGE).unwrap();
+    assert_eq!(data, b"new");
+    assert_eq!(registry.asked[0], (REGISTRY_TOKEN.to_string(), None), "the token is asked without one");
+    assert!(registry.asked[1..].iter().all(|(_, bearer)| bearer.as_deref() == Some("T")));
+    assert_eq!(registry.asked.len(), 3, "the lower layer is not fetched");
+    assert!(pull_file(&mut registry, RELAY_REPOSITORY, &manifest, "/missing").unwrap_err().contains("holds no"));
+}
+
+#[test]
+fn every_byte_is_checked_against_its_digest() {
+    let one = layer(&[("go/bin/netbird-relay", b"bin")]);
+    let (mut registry, manifest) = FakeRegistry::image(&[one.clone()]);
+    let wrong = format!("sha256:{}", "0".repeat(64));
+    registry.answers.insert(format!("{REGISTRY}/v2/{RELAY_REPOSITORY}/manifests/{wrong}"), b"{}".to_vec());
+    assert!(pull_file(&mut registry, RELAY_REPOSITORY, &wrong, RELAY_BINARY_IN_IMAGE).unwrap_err().contains("manifest"));
+
+    registry.answers.insert(format!("{REGISTRY}/v2/{RELAY_REPOSITORY}/blobs/{}", digest(&one)), layer(&[("go/bin/netbird-relay", b"evil")]));
+    let error = pull_file(&mut registry, RELAY_REPOSITORY, &manifest, RELAY_BINARY_IN_IMAGE).unwrap_err();
+    assert!(error.contains("layer"), "{error}");
+    assert!(pull_file(&mut registry, RELAY_REPOSITORY, "md5:abc", RELAY_BINARY_IN_IMAGE).is_err());
+}
+
+#[test]
+fn the_relay_binary_must_match_its_pin_and_is_kept() {
+    let (root, dirs) = scratch();
+    // A registry that has nothing: the pinned image is never reachable in a test.
+    let (mut empty, _) = FakeRegistry::image(&[]);
+    assert!(relay_binary(&dirs, "amd64", &mut empty).is_err());
+    assert!(!relay_cache(&dirs, "amd64").exists());
+    assert!(relay_binary(&dirs, "s390x", &mut empty).unwrap_err().contains("not pinned"));
+
+    // A kept copy with the wrong content is not used.
+    fs::create_dir_all(relay_cache(&dirs, "amd64").parent().unwrap()).unwrap();
+    fs::write(relay_cache(&dirs, "amd64"), b"tampered").unwrap();
+    empty.asked.clear();
+    assert!(relay_binary(&dirs, "amd64", &mut empty).is_err());
+    assert_eq!(empty.asked.len(), 2, "a wrong kept copy goes back to the registry (token, manifest)");
+    let _ = fs::remove_dir_all(root);
+}

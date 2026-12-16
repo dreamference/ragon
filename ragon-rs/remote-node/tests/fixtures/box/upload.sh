@@ -1,0 +1,1 @@
+umask 077; mkdir /tmp/ragon-remote-stage-00112233445566778899aabbccddeeff && cat > /tmp/ragon-remote-stage-00112233445566778899aabbccddeeff/stage.tgz
