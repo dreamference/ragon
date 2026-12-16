@@ -518,3 +518,6 @@
 /forge/windows/tests/upstream-unit-packages.txt @dreamference/quality
 /forge/windows/tests/backup-retention.ps1       @dreamference/quality
 /forge/windows/tests/staged-units.ps1           @dreamference/quality
+/tests/data/sidecar_conformance/w3/librispeech-test-clean-manifest.json @dreamference/quality
+/tests/data/sidecar_conformance/w3/w3_corpus.py @dreamference/quality
+/tests/test_w3_corpus.py @dreamference/quality
