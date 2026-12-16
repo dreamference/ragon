@@ -1,3 +1,4 @@
+import { askAnchor } from "../../ask/anchors";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Confirmation, Dialog, submit } from "../../ActionForm";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Job, type NodeInfo, type Request, type Session } from "../../transport";
@@ -122,7 +123,7 @@ export function JobsPage({ node, transport, openJob }: {
     <div className="admin-jobs-toolbar">
       <label>{t.filterLabel}{" "}
         <select
-          data-admin-control="jobs-filter-state"
+          {...askAnchor("jobs", "jobs.filter-state")} data-admin-control="jobs-filter-state"
           value={filter}
           onChange={event => setFilter(event.target.value as JobsStateFilter)}
         >
@@ -133,7 +134,7 @@ export function JobsPage({ node, transport, openJob }: {
       </label>
       {transport.nodes.length > 1 && <label>{t.scopeLabel}{" "}
         <select
-          data-admin-control="jobs-scope"
+          {...askAnchor("jobs", "jobs.scope")} data-admin-control="jobs-scope"
           value={scope}
           onChange={event => setScope(event.target.value as JobsScope)}
         >
