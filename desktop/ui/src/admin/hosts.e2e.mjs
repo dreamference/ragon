@@ -49,6 +49,18 @@ const refused = (status, code) => ({ status, body: { error: { code, message: "re
 // Every refusal but a 404 is rewritten to a code, a message and a request id.
 const wrapped = answer => answer.status < 300 || answer.status === 404 ? answer
   : refused(answer.status, answer.status === 428 ? "step_up_required" : "unavailable");
+// rest.rs command(): a refused command is a 4xx or 5xx, a job is a 202, and a success body is
+// rebuilt for the route's schema (only an Outcome keeps the command's answer whole).
+function projected(route, answer) {
+  if (answer.status !== 200) return answer;
+  const { ok, job, result } = answer.body;
+  if (ok === false) return refused(400, "command_refused");
+  if (job) return { status: 202, body: { id: job, job, ok: true } };
+  const summary = result?.summary ?? "";
+  if (route.answers === "outcome") return { status: 200, body: { summary, changed: true, result } };
+  assert.equal(route.answers, "operation", "a lossy route was called over v1");
+  return { status: 200, body: { summary, items: [] } };
+}
 const primaryOf = fixture => fixture.answer({ type: "admin/nodes" }).body.primary;
 
 async function answerWeb(fixture, request) {
@@ -84,8 +96,8 @@ async function answerWeb(fixture, request) {
   if (confirm && (confirm.action !== action || confirm.nodeId !== node
     || confirm.target !== (inputs[route.targetField] ?? node))) return refused(400, "invalid_confirmation");
   const stepUp = headers["admin-step-up"];
-  return wrapped(fixture.answer({ type: "admin/run", action, node, inputs,
-    nonce: headers["idempotency-key"] ?? "00000000-0000-4000-8000-000000000000", ...(stepUp && { stepUp }) }));
+  return projected(route, wrapped(fixture.answer({ type: "admin/run", action, node, inputs,
+    nonce: headers["idempotency-key"] ?? "00000000-0000-4000-8000-000000000000", ...(stepUp && { stepUp }) })));
 }
 
 for (const host of ["web", "electron"]) {
