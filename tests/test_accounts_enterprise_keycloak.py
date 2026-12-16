@@ -294,7 +294,6 @@ def test_the_assigned_user_passes_and_signs_in_and_the_unassigned_one_is_refused
     signer = AccountsJwt(tmp_path / "signing-key.pem", "https://primary.local:8000")
     oauth = AccountsOauth(store, signer)
     flow, state = oauth.enterprise, oauth.enterprise.state
-    flow.airgapped = lambda: False
     state.edit(issuer=keycloak.issuer, client_id=CLIENT, secret=client_secret, ca=keycloak.ca_pem)
     state.edit(endpoints=flow.provider.discover(keycloak.issuer, keycloak.ca_pem), approved=True)
 
@@ -340,6 +339,9 @@ def test_the_assigned_user_passes_and_signs_in_and_the_unassigned_one_is_refused
     assert status == 200
     assert signer.verify(tokens["access_token"])["preferred_username"] == "alice"
     assert flow.identity.refresh
+    # An offline token, not one that dies with the provider's browser session.
+    payload = AccountsJwt.b64url_decode(flow.identity.refresh[0].split(".")[1])
+    assert json.loads(payload)["typ"] == "Offline"
 
     # The kept provider refresh token works for the re-check the next lane builds.
     config = state.config("active")

@@ -3,7 +3,7 @@
 Two configuration revisions at most: the **staged** one an operator edits and the **active** one
 people sign in with. Only a passing test turns the staged one into the active one, in one
 transaction, so a failed edit or test leaves the active revision as it was. Sign-in
-transactions, the one-time test tickets and the waiting token sets live here too, so they are
+transactions, the one-time test tickets and the finished sign-ins waiting for their browser live here too, so they are
 consumed once across processes and restarts. None of these tables is part of `user export`.
 """
 
@@ -30,7 +30,6 @@ MODE_OFF: Final[str] = "off"
 MODE_OPTIONAL: Final[str] = "optional"
 MODES: Final[tuple[str, ...]] = (MODE_OFF, MODE_OPTIONAL)
 CLIENT_SECRET: Final[str] = "client-secret"
-HANDOFF: Final[str] = "handoff"
 
 SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS enterprise_config (
@@ -48,7 +47,7 @@ CREATE TABLE IF NOT EXISTS enterprise_tickets (
     used INTEGER NOT NULL DEFAULT 0, outcome TEXT
 );
 CREATE TABLE IF NOT EXISTS enterprise_handoffs (
-    handle_hash TEXT PRIMARY KEY, tokens TEXT NOT NULL, expires REAL NOT NULL
+    handle_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires REAL NOT NULL
 );
 """
 
@@ -277,25 +276,21 @@ class AccountsEnterpriseStore:
 
     # ----- the sign-in handoff -----------------------------------------------------------
 
-    def keep_handoff(self, handle: str, tokens: dict[str, Any]) -> None:
-        """Holds a new session's token set, sealed, for the browser that signed in."""
+    def keep_handoff(self, handle: str, user_id: str) -> None:
+        """Notes who signed in, for the browser that did; no session exists until it asks."""
         self.expire()
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO enterprise_handoffs VALUES (?, ?, ?)",
-                (
-                    self.digest(handle),
-                    self.box.seal(json.dumps(tokens), HANDOFF),
-                    self.clock() + HANDOFF_LIFETIME_S,
-                ),
+                (self.digest(handle), user_id, self.clock() + HANDOFF_LIFETIME_S),
             )
 
-    def take_handoff(self, handle: str) -> dict[str, Any] | None:
-        """The waiting token set of a browser handle, once."""
+    def take_handoff(self, handle: str) -> str | None:
+        """The user id waiting for a browser handle, once."""
         key = self.digest(handle)
         with self.db:
             row = self.db.execute(
-                "SELECT tokens FROM enterprise_handoffs WHERE handle_hash = ? AND expires > ?",
+                "SELECT user_id FROM enterprise_handoffs WHERE handle_hash = ? AND expires > ?",
                 (key, self.clock()),
             ).fetchone()
             gone = self.db.execute(
@@ -303,4 +298,4 @@ class AccountsEnterpriseStore:
             ).rowcount
         if row is None or gone != 1:
             return None
-        return json.loads(self.box.open(row[0], HANDOFF))
+        return str(row[0])

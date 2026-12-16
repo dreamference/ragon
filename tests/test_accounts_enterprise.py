@@ -237,6 +237,7 @@ def test_a_linked_person_gets_one_ordinary_session_handed_to_that_browser_once(n
     assert "username" not in answer
     assert "access_token" not in answer
     assert node.identity.refresh[(ISSUER, "subject-0001")].startswith("provider-refresh-")
+    assert node.store.db.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
     assert node.post("handoff", handle="someone else")[0] == 400
     status, tokens = node.post("handoff", handle=started["handle"])
     assert status == 200
@@ -253,6 +254,17 @@ def test_the_waiting_session_expires(node):
     started = node.start("signin")
     node.finish(started)
     node.clock.now += 61
+
+    assert node.post("handoff", handle=started["handle"])[0] == 400
+
+
+def test_a_person_removed_before_the_browser_asks_gets_no_session(node):
+    node.pass_test()
+    node.store.create_user("root", "a password")
+    node.link()
+    started = node.start("signin")
+    node.finish(started)
+    node.store.remove_user("alice")
 
     assert node.post("handoff", handle=started["handle"])[0] == 400
 

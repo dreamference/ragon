@@ -8,7 +8,7 @@ transaction has one of two purposes:
 * `test`: started with the one-time ticket `ragon-admin node sso test` prints. A pass activates
   the staged configuration. It never makes an account, changes a role or opens a session.
 * `signin`: asks `EnterpriseIdentity` for the local user and, for one, opens an ordinary
-  session whose tokens wait for that browser to fetch them once. Tokens are never in a URL.
+  session when that browser asks, once. Tokens are never in a URL.
 """
 
 import base64
@@ -285,7 +285,7 @@ class AccountsEnterpriseFlow:
         refresh: str,
         handle: str,
     ) -> dict[str, Any]:
-        """The local user's ordinary session, waiting for this browser to fetch it once."""
+        """Notes the local user; this browser then fetches an ordinary session, once."""
         user = self.identity.resolve_user(claims["iss"], claims["sub"], claims)
         if isinstance(user, EnterpriseRefusal):
             return {"ok": False, "reason": user.code, "message": user.message}
@@ -293,7 +293,7 @@ class AccountsEnterpriseFlow:
             return {"ok": False, "reason": "service-account", "message": "Not a person's account."}
         if refresh:
             self.identity.store_provider_refresh(claims["iss"], claims["sub"], refresh)
-        self.state.keep_handoff(handle, self.open_session(user))
+        self.state.keep_handoff(handle, str(user["user_id"]))
         return {
             "ok": True,
             "reason": "ok",
@@ -333,12 +333,14 @@ class AccountsEnterpriseFlow:
         return 200, self.callback(query, self.text(fields, "handle"), headers.get(PEER_HEADER, ""))
 
     def handoff_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
-        """`POST /internal/enterprise/handoff`: the waiting token set, once."""
+        """`POST /internal/enterprise/handoff`: opens the session of a finished sign-in, once."""
         del headers
-        tokens = self.state.take_handoff(self.text(fields, "handle"))
-        if tokens is None:
+        user_id = self.state.take_handoff(self.text(fields, "handle"))
+        accounts = self.state.accounts
+        user = None if user_id is None else accounts.user_by_id(user_id)
+        if user is None:
             return 400, {"error": "invalid_grant", "error_description": "Sign in again."}
-        return 200, tokens
+        return 200, self.open_session(user)
 
     @classmethod
     def text(cls, fields: dict[str, Any], name: str) -> str:
