@@ -53,12 +53,19 @@ fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
 }
 
 pub fn install(server: &Server, home: &Path) {
+    let executable = home.join(".local/bin/ragon-admin");
+    let read_worker = Arc::new(super::warm_worker::WarmReadWorker::new(
+        home.to_path_buf(),
+        executable.clone(),
+        ACTION_TIMEOUT,
+    ));
     let runtime = Arc::new(LocalRuntime {
         home: home.to_path_buf(),
-        executable: home.join(".local/bin/ragon-admin"),
+        executable,
         catalogue: server.policy.admin_actions.clone(),
         members: Arc::new(Semaphore::new(4)),
         locks: server.admin.shared_state(),
+        read_worker,
     });
     server.admin.jobs.set_board(runtime.clone());
     let reader = runtime.clone();
@@ -76,6 +83,7 @@ struct LocalRuntime {
     catalogue: AdminCatalogue,
     members: Arc<Semaphore>,
     locks: Arc<Mutex<super::lock::State>>,
+    read_worker: Arc<super::warm_worker::WarmReadWorker>,
 }
 
 impl Fleet for LocalRuntime {
@@ -494,7 +502,20 @@ impl LocalRuntime {
         command
     }
 
+    fn finish_short_result(result: Value) -> RunAnswer {
+        if result["ok"] == false && result["refused"] == "ownership" {
+            let reason = result["summary"]
+                .as_str()
+                .filter(|summary| !summary.trim().is_empty())
+                .unwrap_or("Could not read the primary's job receipts.")
+                .to_string();
+            return RunAnswer::Failed { reason };
+        }
+        RunAnswer::Done { result }
+    }
+
     async fn short_action(&self, request: RunRequest) -> RunAnswer {
+        let warm_eligible = super::warm_worker::is_warm_read(&self.catalogue, &request);
         let mut payload = json!({
             "action": request.action,
             "inputs": request.inputs,
@@ -505,6 +526,18 @@ impl LocalRuntime {
         }
         if request.step_up {
             payload["stepUp"] = json!(true);
+        }
+        if warm_eligible {
+            match self.read_worker.query(&payload, RESPONSE_CAP).await {
+                Ok(result) => return Self::finish_short_result(result),
+                Err(super::warm_worker::WarmError::LegacyOneshot) => {}
+                Err(super::warm_worker::WarmError::Unavailable) => return RunAnswer::Unavailable,
+                Err(super::warm_worker::WarmError::Failed) => {
+                    return RunAnswer::Done {
+                        result: json!({ "ok": false, "summary": "The node did not confirm the action's result." }),
+                    };
+                }
+            }
         }
         let payload = payload.to_string();
         let Ok(mut child) = self.command(&self.executable).arg("admin-exec").spawn() else {
@@ -517,15 +550,7 @@ impl LocalRuntime {
             Ok::<_, ()>(result)
         };
         match tokio::time::timeout(ACTION_TIMEOUT, collect).await {
-            Ok(Ok(result)) if result["ok"] == false && result["refused"] == "ownership" => {
-                let reason = result["summary"]
-                    .as_str()
-                    .filter(|summary| !summary.trim().is_empty())
-                    .unwrap_or("Could not read the primary's job receipts.")
-                    .to_string();
-                RunAnswer::Failed { reason }
-            }
-            Ok(Ok(result)) => RunAnswer::Done { result },
+            Ok(Ok(result)) => Self::finish_short_result(result),
             _ => {
                 // A child that started may already have applied the action. Keep the nonce answer.
                 RunAnswer::Done {
@@ -631,11 +656,18 @@ impl LocalRuntime {
             "requestKey": request.request_key,
             "inline": true,
         });
-        match self
-            .exec_json(payload, CONTROL_CAP)
-            .await
-            .and_then(|answer| receipt_job(&answer, &request.node, &request.action))
-        {
+        let reply = if super::warm_worker::is_warm_read(&self.catalogue, request) {
+            match self.read_worker.query(&payload, CONTROL_CAP).await {
+                Ok(answer) => Ok(answer),
+                Err(super::warm_worker::WarmError::LegacyOneshot) => {
+                    self.exec_json(payload, CONTROL_CAP).await
+                }
+                Err(_) => Err(()),
+            }
+        } else {
+            self.exec_json(payload, CONTROL_CAP).await
+        };
+        match reply.and_then(|answer| receipt_job(&answer, &request.node, &request.action)) {
             Ok(None) => Ok(()),
             Ok(Some(_)) | Err(()) => Err("Could not read the primary's job receipts.".into()),
         }
@@ -1664,5 +1696,118 @@ esac
             assert!(!valid_index_row(&bad), "{field}: {bad}");
         }
         assert!(is_node_id("node-b") && is_node_id("a.b_c-d") && !is_node_id("-node"));
+    }
+
+    #[tokio::test]
+    async fn warm_worker_serves_reads_while_every_change_spawns_a_fresh_process() {
+        let home =
+            std::env::temp_dir().join(format!("ragon-admin-warm-rt-{}", rand::random::<u64>()));
+        let config = home.join(".config/dreamference");
+        let bin = home.join(".local/bin");
+        let result = async {
+            std::fs::create_dir_all(&config)?;
+            std::fs::create_dir_all(&bin)?;
+            let id = "11111111-1111-4111-8111-111111111111";
+            std::fs::write(config.join("node-id"), id)?;
+            let script = bin.join("ragon-admin");
+            std::fs::write(
+                &script,
+                r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+if sys.argv[1:] == ["admin-exec", "--read-worker"]:
+    sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
+    sys.stdout.flush()
+    for raw in sys.stdin:
+        req = json.loads(raw)
+        if req.get("op") == "job.receipt":
+            reply = {"ok": True, "node": req["node"], "job": None}
+        else:
+            reply = {"ok": True, "fields": {"pid": os.getpid(), "mode": "warm"}}
+        sys.stdout.write(json.dumps(reply) + "\n")
+        sys.stdout.flush()
+    sys.exit(0)
+
+if sys.argv[1:] == ["admin-exec"]:
+    req = json.loads(sys.stdin.read())
+    if req.get("op") == "job.receipt":
+        sys.stdout.write(json.dumps({"ok": True, "node": req["node"], "job": None}) + "\n")
+        sys.exit(0)
+    if req.get("inputs", {}).get("slow"):
+        time.sleep(0.35)
+    sys.stdout.write(json.dumps({"ok": True, "fields": {"pid": os.getpid(), "mode": "fresh"}}) + "\n")
+    sys.exit(0)
+
+sys.exit(2)
+"#,
+            )?;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+            let server = Server::new(Config::for_test(&home, home.join("ragon"), 3102))?;
+            install(&server, &home);
+            let runner = server.admin.parts().runner.clone();
+
+            let read_req = RunRequest {
+                node: id.into(),
+                action: "labs.list".into(),
+                inputs: json!({}),
+                risk: "read".into(),
+                job: false,
+                step_up: false,
+                request_key: String::new(),
+                admin_id: "sample".into(),
+                admin_name: "sample".into(),
+            };
+            let RunAnswer::Done { result: r1 } = runner.run(read_req.clone()).await else {
+                panic!("expected read 1 done");
+            };
+            let RunAnswer::Done { result: r2 } = runner.run(read_req.clone()).await else {
+                panic!("expected read 2 done");
+            };
+            assert_eq!(r1["fields"]["mode"], "warm");
+            assert_eq!(r1["fields"]["pid"], r2["fields"]["pid"]);
+
+            // Consecutive changes while the warm worker is idle still get distinct fresh PIDs.
+            let write_req = RunRequest {
+                action: "labs.set".into(),
+                inputs: json!({"switch": "sample", "on": true}),
+                risk: "change".into(),
+                ..read_req.clone()
+            };
+            let RunAnswer::Done { result: w1 } = runner.run(write_req.clone()).await else {
+                panic!("expected write 1 done");
+            };
+            let RunAnswer::Done { result: w2 } = runner.run(write_req.clone()).await else {
+                panic!("expected write 2 done");
+            };
+            assert_eq!(w1["fields"]["mode"], "fresh");
+            assert_eq!(w2["fields"]["mode"], "fresh");
+            assert_ne!(w1["fields"]["pid"], r1["fields"]["pid"]);
+            assert_ne!(w1["fields"]["pid"], w2["fields"]["pid"]);
+
+            // A read completes on the warm worker concurrently during an in-flight change.
+            let slow_write = RunRequest {
+                inputs: json!({"switch": "sample", "on": true, "slow": true}),
+                ..write_req
+            };
+            let runner_write = runner.clone();
+            let write_task = tokio::spawn(async move { runner_write.run(slow_write).await });
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let read_started = std::time::Instant::now();
+            let RunAnswer::Done { result: r3 } = runner.run(read_req).await else {
+                panic!("expected concurrent read done");
+            };
+            assert!(read_started.elapsed() < Duration::from_millis(250));
+            assert_eq!(r3["fields"]["pid"], r1["fields"]["pid"]);
+            let RunAnswer::Done { result: w3 } = write_task.await.unwrap() else {
+                panic!("expected slow write done");
+            };
+            assert_eq!(w3["fields"]["mode"], "fresh");
+            assert_ne!(w3["fields"]["pid"], r1["fields"]["pid"]);
+
+            Ok::<_, std::io::Error>(())
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&home);
+        result.unwrap();
     }
 }
