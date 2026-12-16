@@ -36,11 +36,11 @@ A change to a module someone else owns goes through that owner (an inbox line). 
 - `management_url(dns)`, `relay_address(relay)`, `program_name(windows)`, `node_peer_name(node_id)` (`ragon-<id>`), `overlay_name(node_id)` (`ragon-<id>.netbird.selfhosted`).
 
 ### `confine`
-- `Confined` is the proof the first start needs. It can only be made by:
-  - `prove(program)`, which picks the check for this system;
-  - `by_namespace(net_dev)`: only loopback (Linux, and the bwrap integration test).
-- On Windows `prove` refuses for now. The descriptor `sidecars/netbird-server.json` is `confined` (I1), so the shared install gives the program an unnarrowed inbound and outbound block on every profile (`ragon_supervisor::sidecar_run::firewall_rules`, `firewall::Block::BOTH`; tested from the real descriptor and policy by `tests/confined_descriptor.rs`). Reading those two rules back is firewall code, so it is rel11-w-shared's (HOOK sent); `prove` will call it.
-- The `confined` class and its rules are on rel11/w-shared (PR #522). Until #522 is in next/0.9.11 the descriptor test is behind the `shared-confined` feature: `cargo test --features shared-confined` with rel11/w-shared's supervisor in ../supervisor.
+- `Confined` is the proof the first start needs. Outside this crate's tests only `prove(program)` makes one, and it reads the platform itself (it takes no evidence from its caller):
+  - Windows: the shared firewall code's read-back `ragon_supervisor::firewall::confined_blocks(program) -> Result<Vec<Block>, String>` (rel11-w-shared; signature agreed by HOOK 12-16). Both `Block::Inbound` and `Block::Outbound` must be blocked now; a missing direction, or a read-back that fails (a profile off, local rules not honoured, nothing readable), refuses and names what is missing.
+  - elsewhere: the kernel's `/proc/self/net/dev` for this process, which must list only `lo` (the bwrap integration test).
+- A build without the shared read-back (feature `shared-confined` off) refuses on Windows: a Windows primary's first start needs rel11/w-shared's read-back (PR #522). Once #522 is in next/0.9.11 the feature goes and every build has it.
+- The descriptor `sidecars/netbird-server.json` is `confined` (I1), so the shared install gives the program an unnarrowed inbound and outbound block on every profile (`ragon_supervisor::sidecar_run::firewall_rules`, `firewall::Block::BOTH`), each tier checked on its own by `tests/confined_descriptor.rs` (`cargo test --features shared-confined` with rel11/w-shared's supervisor in ../supervisor). Its Windows `box_proof` tests (ignored, elevated) make the rules on the real firewall and read the proof back, also with either block switched off.
 
 ### `management` (NetBird's REST API over a caller-supplied HTTPS)
 - `trait Transport { fn request(&mut self, method, path, body: Option<&str>, token: Option<&str>) -> (u16, String) }`. It sends `Authorization: Token <token>` and returns status 0 when nothing answered. The launcher's implementation (reqwest and rustls, CA pinned) belongs to rel11-w-remote-client.
