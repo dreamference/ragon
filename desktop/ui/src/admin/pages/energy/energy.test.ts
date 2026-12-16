@@ -74,32 +74,32 @@ describe("A56 energy", () => {
   });
 
   it("S06 surfaces structured member unavailable and greyed reasons without generic load-error alert", async () => {
-    const reason = "node-beta is off the network. The action was not sent.";
+    const expectedReason = "This node could not be reached, so power and temperature readings are unavailable.";
     const memberUnavailable = await loadEnergy(stub({
       ok: true,
-      summary: reason,
+      summary: "Untranslated server prose",
       fields: {
         quiet_hours: null,
         telemetry_unavailable: true,
-        telemetry_reason: reason,
+        telemetry_reason_code: "node_unreachable",
         quiet_hours_unavailable: true,
       },
     }), "node-beta", "24h");
     expect(memberUnavailable).toEqual({
       telemetry: null,
       quietHours: null,
-      unavailableReason: reason,
+      unavailableReason: expectedReason,
       quietHoursUnavailable: true,
     });
     const greyed = await loadEnergy(stub({
       summary: "Power telemetry is unavailable on this platform.",
       greyed: true,
     }), "node-mac", "24h");
-    expect(greyed.unavailableReason).toBe("Power telemetry is unavailable on this platform.");
+    expect(greyed.unavailableReason).toBe("Power and temperature readings are not supported on this node.");
     expect(greyed.quietHoursUnavailable).toBe(true);
 
-    const notice = render(h(EnergyStatusNotice, { unavailableReason: reason, error: "" }));
-    expect(notice).toContain(reason);
+    const notice = render(h(EnergyStatusNotice, { unavailableReason: expectedReason, error: "" }));
+    expect(notice).toContain(expectedReason);
     expect(notice).toContain('role="status"');
     expect(notice).not.toContain('role="alert"');
   });
