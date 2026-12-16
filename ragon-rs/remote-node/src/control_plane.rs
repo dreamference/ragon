@@ -260,14 +260,14 @@ mod tests {
 
     #[test]
     fn only_the_first_start_may_hand_out_a_setup_token() {
-        let first = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/home/n")), false, Some(&Confined::for_test()));
+        let first = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/srv/node-a")), false, Some(&Confined::for_test()));
         assert_eq!(
             first.env,
             vec![("NB_DISABLE_GEOLOCATION".to_string(), "true".to_string()), ("NB_SETUP_PAT_ENABLED".to_string(), "true".to_string())]
         );
         assert_eq!(first.program, PathBuf::from("/opt/ragon/netbird-server"));
-        assert_eq!(first.args, vec!["--config", "/home/n/.config/dreamference/remote/server/config.yaml"]);
-        let later = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/home/n")), false, None);
+        assert_eq!(first.args, vec!["--config", "/srv/node-a/.config/dreamference/remote/server/config.yaml"]);
+        let later = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/srv/node-a")), false, None);
         assert_eq!(later.env, vec![("NB_DISABLE_GEOLOCATION".to_string(), "true".to_string())]);
         assert_eq!(later.args, first.args);
     }

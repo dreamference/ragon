@@ -175,11 +175,13 @@ mod tests {
     fn health_and_status_answer_and_the_client_is_asked_once_per_cache_period() {
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
+        let ip = crate::peer::test_overlay_ip();
+        let observed_ip = ip.clone();
         let addr = start(move || {
             counted.fetch_add(1, Ordering::SeqCst);
             Observed::Status(PeerState {
                 fqdn: "ragon-abc.netbird.selfhosted".into(),
-                ip: "100.92.0.9".into(),
+                ip: observed_ip.clone(),
                 management: true,
                 signal: true,
                 peers_connected: 1,
@@ -189,7 +191,7 @@ mod tests {
         assert!(get(addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n").starts_with("HTTP/1.1 200 OK"));
         let first = wait_for(addr, "1 of 2 peers connected");
         assert!(first.starts_with("HTTP/1.1 200 OK"), "{first}");
-        assert!(first.contains("ragon-abc.netbird.selfhosted (100.92.0.9), 1 of 2 peers connected"), "{first}");
+        assert!(first.contains(&format!("ragon-abc.netbird.selfhosted ({ip}), 1 of 2 peers connected")), "{first}");
         let _ = get(addr, "GET /status HTTP/1.1\r\n\r\n");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(get(addr, "GET /other HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404"));
@@ -236,11 +238,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-remote-watch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("netbird");
-        std::fs::write(&fake, "#!/bin/sh\necho '{\"netbirdIp\":\"100.92.0.9/16\",\"fqdn\":\"ragon-n.netbird.selfhosted\",\"management\":{\"connected\":true},\"signal\":{\"connected\":true},\"peers\":{\"total\":0,\"connected\":0}}'\n").unwrap();
+        let ip = crate::peer::test_overlay_ip();
+        std::fs::write(&fake, "#!/bin/sh\necho '{\"netbirdIp\":\"OVERLAY_IP/16\",\"fqdn\":\"ragon-n.netbird.selfhosted\",\"management\":{\"connected\":true},\"signal\":{\"connected\":true},\"peers\":{\"total\":0,\"connected\":0}}'\n".replace("OVERLAY_IP", &ip)).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let observed = ask_client(&fake);
-        assert!(matches!(&observed, Observed::Status(state) if state.up() && state.ip == "100.92.0.9"), "{observed:?}");
+        assert!(matches!(&observed, Observed::Status(state) if state.up() && state.ip == ip), "{observed:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -252,7 +255,8 @@ mod tests {
         let fake = dir.join("netbird");
         // 512 KiB of padding before the fields: a pipe holds 64 KiB, so a reader that waits for
         // the exit first never sees the end.
-        std::fs::write(&fake, "#!/bin/sh\nprintf '{\"pad\":\"'\nhead -c 524288 /dev/zero | tr '\\0' a\nprintf '\",\"netbirdIp\":\"100.92.0.9/16\",\"fqdn\":\"ragon-n.netbird.selfhosted\",\"management\":{\"connected\":true},\"signal\":{\"connected\":true},\"peers\":{\"total\":0,\"connected\":0}}'\n").unwrap();
+        let ip = crate::peer::test_overlay_ip();
+        std::fs::write(&fake, "#!/bin/sh\nprintf '{\"pad\":\"'\nhead -c 524288 /dev/zero | tr '\\0' a\nprintf '\",\"netbirdIp\":\"OVERLAY_IP/16\",\"fqdn\":\"ragon-n.netbird.selfhosted\",\"management\":{\"connected\":true},\"signal\":{\"connected\":true},\"peers\":{\"total\":0,\"connected\":0}}'\n".replace("OVERLAY_IP", &ip)).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let asked = std::time::Instant::now();

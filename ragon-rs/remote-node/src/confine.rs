@@ -8,7 +8,10 @@
 //! container on an internal network; natively it is one of:
 //!
 //! - Windows: an enabled Windows Firewall rule that blocks inbound traffic to the server's
-//!   program on every profile, with the firewall on for every profile. The rule is the shared
+//!   program on every profile and is not narrowed by any other condition: every protocol, local
+//!   and remote port and address, interface, interface type, service and user is `Any`. The
+//!   firewall must be on for every profile. A rule narrowed to one port, address or interface
+//!   leaves the wildcard listeners open elsewhere, so it proves nothing. The rule is the shared
 //!   firewall code's (rel11-w-shared); this only reads it, through `Get-NetFirewall*`, whose
 //!   enumerations are printed by name, so the answer does not depend on the system's language.
 //! - Anywhere: a network namespace with only the loopback interface (how the integration test
@@ -56,14 +59,25 @@ pub fn firewall_query(program: &Path) -> Vec<String> {
         "$ErrorActionPreference='Stop'; $p='{program}'; \
          $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object {{ [pscustomobject]@{{Name=\"$($_.Name)\";Enabled=\"$($_.Enabled)\"}} }}); \
          $rules=@(Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -Program $p -ErrorAction SilentlyContinue | Get-NetFirewallRule -PolicyStore ActiveStore | ForEach-Object {{ \
-         $f=$_ | Get-NetFirewallApplicationFilter; [pscustomobject]@{{Enabled=\"$($_.Enabled)\";Direction=\"$($_.Direction)\";Action=\"$($_.Action)\";Profile=\"$($_.Profile)\";Program=[Environment]::ExpandEnvironmentVariables(\"$($f.Program)\")}} }}); \
+         $f=$_ | Get-NetFirewallApplicationFilter; $o=$_ | Get-NetFirewallPortFilter; $a=$_ | Get-NetFirewallAddressFilter; \
+         $i=$_ | Get-NetFirewallInterfaceFilter; $t=$_ | Get-NetFirewallInterfaceTypeFilter; $s=$_ | Get-NetFirewallServiceFilter; $u=$_ | Get-NetFirewallSecurityFilter; \
+         [pscustomobject]@{{Enabled=\"$($_.Enabled)\";Direction=\"$($_.Direction)\";Action=\"$($_.Action)\";Profile=\"$($_.Profile)\";Program=[Environment]::ExpandEnvironmentVariables(\"$($f.Program)\"); \
+         Package=\"$($f.Package)\";Protocol=\"$($o.Protocol)\";LocalPort=\"$($o.LocalPort)\";RemotePort=\"$($o.RemotePort)\";IcmpType=\"$($o.IcmpType)\"; \
+         LocalAddress=\"$($a.LocalAddress)\";RemoteAddress=\"$($a.RemoteAddress)\";InterfaceAlias=\"$($i.InterfaceAlias)\";InterfaceType=\"$($t.InterfaceType)\";Service=\"$($s.Service)\"; \
+         LocalUser=\"$($u.LocalUser)\";RemoteUser=\"$($u.RemoteUser)\";RemoteMachine=\"$($u.RemoteMachine)\"}} }}); \
          ConvertTo-Json -Compress -Depth 3 -InputObject @{{profiles=$profiles;rules=$rules}}"
     );
     ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", &script].iter().map(|arg| arg.to_string()).collect()
 }
 
+/// Every condition of a rule besides its program: each must be `Any`, or the rule blocks only part
+/// of what reaches the server. An unknown or missing field counts as narrowed.
+pub const UNNARROWED: [&str; 11] =
+    ["Protocol", "LocalPort", "RemotePort", "LocalAddress", "RemoteAddress", "InterfaceAlias", "InterfaceType", "Service", "LocalUser", "RemoteUser", "RemoteMachine"];
+
 /// From [`firewall_query`]'s answer: confined when the firewall is on for Domain, Private and
-/// Public, and one enabled inbound Block rule for exactly `program` covers all three.
+/// Public, and one enabled inbound Block rule for exactly `program` covers all three with no other
+/// condition ([`UNNARROWED`], and no app package).
 pub fn by_firewall(answer: &str, program: &Path) -> Result<Confined, String> {
     use ragon_supervisor::json::{self, Value};
     let answer = json::parse(answer.trim()).map_err(|_| "the firewall's answer could not be read".to_string())?;
@@ -85,11 +99,13 @@ pub fn by_firewall(answer: &str, program: &Path) -> Result<Confined, String> {
             && field(rule, "Action") == "Block"
             && covers(&field(rule, "Profile"))
             && field(rule, "Program").eq_ignore_ascii_case(&wanted)
+            && field(rule, "Package").is_empty()
+            && UNNARROWED.iter().all(|key| field(rule, key) == "Any")
     });
     if blocks {
         Ok(Confined { how: "a Windows Firewall rule blocking inbound traffic to the control plane on every profile".to_string() })
     } else {
-        Err(format!("no enabled Windows Firewall rule blocks inbound traffic to {wanted} on every profile"))
+        Err(format!("no enabled Windows Firewall rule blocks all inbound traffic to {wanted} on every profile without other conditions"))
     }
 }
 
@@ -124,12 +140,61 @@ mod tests {
     }
 
     fn answer(profiles: &[(&str, &str)], rules: &[(&str, &str, &str, &str, &str)]) -> String {
+        narrowed(profiles, rules, None)
+    }
+
+    /// The query's answer; `narrow` sets one condition of every rule to a value other than `Any`.
+    fn narrowed(profiles: &[(&str, &str)], rules: &[(&str, &str, &str, &str, &str)], narrow: Option<(&str, &str)>) -> String {
         let profiles: Vec<String> = profiles.iter().map(|(n, e)| format!(r#"{{"Name":"{n}","Enabled":"{e}"}}"#)).collect();
         let rules: Vec<String> = rules
             .iter()
-            .map(|(e, d, a, p, prog)| format!(r#"{{"Enabled":"{e}","Direction":"{d}","Action":"{a}","Profile":"{p}","Program":"{}"}}"#, prog.replace('\\', "\\\\")))
+            .map(|(e, d, a, p, prog)| {
+                let conditions: Vec<String> = UNNARROWED
+                    .iter()
+                    .map(|key| match narrow {
+                        Some((k, v)) if k == *key => format!(r#""{key}":"{v}""#),
+                        _ => format!(r#""{key}":"Any""#),
+                    })
+                    .collect();
+                let package = match narrow {
+                    Some(("Package", v)) => v.to_string(),
+                    _ => String::new(),
+                };
+                format!(
+                    r#"{{"Enabled":"{e}","Direction":"{d}","Action":"{a}","Profile":"{p}","Program":"{}","Package":"{package}",{}}}"#,
+                    prog.replace('\\', "\\\\"),
+                    conditions.join(",")
+                )
+            })
             .collect();
         format!(r#"{{"profiles":[{}],"rules":[{}]}}"#, profiles.join(","), rules.join(","))
+    }
+
+    #[test]
+    fn a_rule_narrowed_by_any_other_condition_proves_nothing() {
+        let program = Path::new(SERVER);
+        let rule = [("True", "Inbound", "Block", "Any", SERVER)];
+        assert!(by_firewall(&narrowed(&ON, &rule, None), program).is_ok());
+        for (key, value) in [
+            ("Protocol", "TCP"),
+            ("LocalPort", "33446"),
+            ("RemotePort", "443"),
+            ("LocalAddress", "LocalSubnet"),
+            ("RemoteAddress", "LocalSubnet"),
+            ("InterfaceAlias", "Ethernet"),
+            ("InterfaceType", "Wireless"),
+            ("Service", "netbird"),
+            ("LocalUser", "D:(A;;CC;;;S-1-5-80-0)"),
+            ("RemoteUser", "D:(A;;CC;;;S-1-5-80-0)"),
+            ("RemoteMachine", "D:(A;;CC;;;S-1-5-80-0)"),
+            ("Package", "S-1-15-2-1"),
+        ] {
+            assert!(by_firewall(&narrowed(&ON, &rule, Some((key, value))), program).is_err(), "{key}={value}");
+        }
+        // A rule that leaves a condition out of the answer is not taken as unrestricted.
+        let missing = format!(r#"{{"profiles":[{}],"rules":[{{"Enabled":"True","Direction":"Inbound","Action":"Block","Profile":"Any","Program":"{}"}}]}}"#,
+            ON.iter().map(|(n, e)| format!(r#"{{"Name":"{n}","Enabled":"{e}"}}"#)).collect::<Vec<_>>().join(","), SERVER.replace('\\', "\\\\"));
+        assert!(by_firewall(&missing, program).is_err());
     }
 
     const ON: [(&str, &str); 3] = [("Domain", "True"), ("Private", "True"), ("Public", "True")];
@@ -164,6 +229,11 @@ mod tests {
         let argv = firewall_query(Path::new(r"C:\it's\netbird-server.exe"));
         assert_eq!(argv[..4], ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]);
         assert!(argv[4].contains(r"$p='C:\it''s\netbird-server.exe'"), "{}", argv[4]);
-        assert!(argv[4].contains("-Direction") || argv[4].contains("Direction="), "{}", argv[4]);
+        for filter in ["Get-NetFirewallPortFilter", "Get-NetFirewallAddressFilter", "Get-NetFirewallInterfaceFilter", "Get-NetFirewallInterfaceTypeFilter", "Get-NetFirewallServiceFilter", "Get-NetFirewallSecurityFilter"] {
+            assert!(argv[4].contains(filter), "{filter}");
+        }
+        for key in UNNARROWED {
+            assert!(argv[4].contains(&format!("{key}=")), "{key}");
+        }
     }
 }

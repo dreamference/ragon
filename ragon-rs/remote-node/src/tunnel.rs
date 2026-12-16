@@ -39,12 +39,14 @@ pub enum TunnelStart {
     Hold(&'static str),
 }
 
-/// [`TunnelStart`] from `RAGON_AIRGAPPED` (`1` air-gapped, anything else or unset: not).
+/// [`TunnelStart`] from `RAGON_AIRGAPPED`. Only an explicit `0` lets it dial: `1`, a missing
+/// variable or anything else holds, so a node whose level is not known never reaches out.
 pub fn tunnel_start(airgapped: Option<&str>, dirs: &RemoteDirs, dns_name: &str, windows: bool) -> TunnelStart {
-    if airgapped.map(str::trim) == Some("1") {
-        return TunnelStart::Hold("air-gapped: the tunnel to the box waits until the node may reach the internet");
+    match airgapped.map(str::trim) {
+        Some("0") => TunnelStart::Dial(ssh_args(dirs, dns_name, windows)),
+        Some("1") => TunnelStart::Hold("air-gapped: the tunnel to the box waits until the node may reach the internet"),
+        _ => TunnelStart::Hold("the air-gap level is not known (RAGON_AIRGAPPED): the tunnel to the box does not dial"),
     }
-    TunnelStart::Dial(ssh_args(dirs, dns_name, windows))
 }
 
 /// The tunnel's arguments (after the program), as the Linux unit's `ExecStart`.
@@ -81,23 +83,25 @@ mod tests {
 
     #[test]
     fn an_air_gapped_node_holds_its_tunnel_instead_of_dialling() {
-        let dirs = RemoteDirs::unix(Path::new("/home/n"));
+        let dirs = RemoteDirs::unix(Path::new("/srv/node-a"));
         assert!(matches!(tunnel_start(Some("1"), &dirs, "remote.example.org", false), TunnelStart::Hold(why) if why.starts_with("air-gapped")));
         assert_eq!(tunnel_start(Some("0"), &dirs, "remote.example.org", false), TunnelStart::Dial(ssh_args(&dirs, "remote.example.org", false)));
-        assert!(matches!(tunnel_start(None, &dirs, "remote.example.org", true), TunnelStart::Dial(_)));
+        for unknown in [None, Some(""), Some("yes"), Some("01")] {
+            assert!(matches!(tunnel_start(unknown, &dirs, "remote.example.org", true), TunnelStart::Hold(why) if why.contains("not known")), "{unknown:?}");
+        }
     }
 
     #[test]
     fn linux_runs_the_units_exact_command() {
-        let dirs = RemoteDirs::unix(Path::new("/home/n"));
+        let dirs = RemoteDirs::unix(Path::new("/srv/node-a"));
         let args = ssh_args(&dirs, "remote.example.org", false);
         let joined = args.join(" ");
         assert_eq!(
             joined,
-            "-N -i /home/n/.config/dreamference/remote/tunnel_ed25519 -F /dev/null -o BatchMode=yes \
+            "-N -i /srv/node-a/.config/dreamference/remote/tunnel_ed25519 -F /dev/null -o BatchMode=yes \
              -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
              -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes \
-             -o UserKnownHostsFile=/home/n/.config/dreamference/remote/known_hosts \
+             -o UserKnownHostsFile=/srv/node-a/.config/dreamference/remote/known_hosts \
              -R 127.0.0.1:8443:127.0.0.1:33073 ragon-tunnel@remote.example.org"
         );
     }

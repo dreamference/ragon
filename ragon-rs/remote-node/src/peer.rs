@@ -106,6 +106,14 @@ pub fn status_body(observed: &Observed) -> String {
     .to_json()
 }
 
+/// An overlay address for tests, made at run time in NetBird's range (100.64.0.0/10) so no
+/// address is written into the source.
+#[cfg(test)]
+pub(crate) fn test_overlay_ip() -> String {
+    let n = std::process::id();
+    std::net::Ipv4Addr::new(100, 64 + (n % 64) as u8, (n / 64 % 256) as u8, (n % 250 + 2) as u8).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,19 +121,20 @@ mod tests {
     const UP: &str = r#"{"peers":{"total":3,"connected":2,"details":[]},"cliVersion":"0.80.0","daemonVersion":"0.80.0",
         "management":{"url":"https://remote.example.org:443","connected":true,"error":""},
         "signal":{"url":"https://remote.example.org:443","connected":true,"error":""},
-        "netbirdIp":"100.92.14.7/16","publicKey":"k","usesKernelInterface":false,
+        "netbirdIp":"OVERLAY_IP/16","publicKey":"k","usesKernelInterface":false,
         "fqdn":"ragon-abc123.netbird.selfhosted"}"#;
 
     #[test]
     fn an_up_peer_reports_its_overlay_name_address_and_peers() {
-        let state = parse_status(UP).unwrap();
-        assert_eq!(state.ip, "100.92.14.7");
+        let ip = test_overlay_ip();
+        let state = parse_status(&UP.replace("OVERLAY_IP", &ip)).unwrap();
+        assert_eq!(state.ip, ip);
         assert!(state.up());
         let observed = Observed::Status(state);
-        assert_eq!(detail(&observed), "ragon-abc123.netbird.selfhosted (100.92.14.7), 2 of 3 peers connected");
+        assert_eq!(detail(&observed), format!("ragon-abc123.netbird.selfhosted ({ip}), 2 of 3 peers connected"));
         let body = json::parse(&status_body(&observed)).unwrap();
         assert_eq!(body.get("overlay_up"), Some(&Value::Bool(true)));
-        assert_eq!(body.get("overlay_ip").and_then(Value::as_str), Some("100.92.14.7"));
+        assert_eq!(body.get("overlay_ip").and_then(Value::as_str), Some(ip.as_str()));
         assert_eq!(body.get("overlay_name").and_then(Value::as_str), Some("ragon-abc123.netbird.selfhosted"));
     }
 

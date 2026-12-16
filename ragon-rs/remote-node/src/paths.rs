@@ -104,12 +104,12 @@ mod tests {
 
     #[test]
     fn linux_keeps_the_python_layout_so_either_side_reads_the_same_state() {
-        let dirs = RemoteDirs::from_env(false, env(&[("HOME", "/home/n")])).unwrap();
-        assert_eq!(dirs.state, PathBuf::from("/home/n/.config/dreamference/remote"));
-        assert_eq!(dirs.server, PathBuf::from("/home/n/.config/dreamference/remote/server"));
-        assert_eq!(dirs.server_config(), PathBuf::from("/home/n/.config/dreamference/remote/server/config.yaml"));
-        assert_eq!(dirs.server_data(), PathBuf::from("/home/n/.config/dreamference/remote/server/data"));
-        assert_eq!(dirs.record(), PathBuf::from("/home/n/.config/dreamference/remote/remote.json"));
+        let dirs = RemoteDirs::from_env(false, env(&[("HOME", "/srv/node-a")])).unwrap();
+        assert_eq!(dirs.state, PathBuf::from("/srv/node-a/.config/dreamference/remote"));
+        assert_eq!(dirs.server, PathBuf::from("/srv/node-a/.config/dreamference/remote/server"));
+        assert_eq!(dirs.server_config(), PathBuf::from("/srv/node-a/.config/dreamference/remote/server/config.yaml"));
+        assert_eq!(dirs.server_data(), PathBuf::from("/srv/node-a/.config/dreamference/remote/server/data"));
+        assert_eq!(dirs.record(), PathBuf::from("/srv/node-a/.config/dreamference/remote/remote.json"));
     }
 
     #[test]

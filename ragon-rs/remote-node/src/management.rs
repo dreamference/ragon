@@ -31,27 +31,21 @@ pub trait Transport {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused(pub String);
 
-/// What went wrong, without the answer itself: an answer to a setup, token or key request can
-/// carry the credential even when it is incomplete, so only NetBird's own error message is shown,
-/// and only when the answer is an error object holding nothing but `message` and `code`.
-fn refused(what: &str, status: u16, answer: Option<&Value>) -> Refused {
-    if status == 0 {
-        return Refused(format!("The control plane did not answer {what}"));
-    }
-    match answer.and_then(error_message) {
-        Some(message) => Refused(format!("The control plane refused {what} ({status}): {message}")),
-        None => Refused(format!("The control plane refused {what} ({status})")),
-    }
-}
-
-fn error_message(answer: &Value) -> Option<String> {
-    let Value::Object(fields) = answer else { return None };
-    if fields.iter().any(|(key, _)| key != "message" && key != "code") {
-        return None;
-    }
-    let message: String = text(answer, "message")?.chars().filter(|c| !c.is_control()).take(160).collect();
-    // NetBird's tokens start `nbp_`; an error never needs to name one.
-    (!message.contains("nbp_")).then_some(message)
+/// What went wrong, in fixed words from the HTTP status alone: an answer to a setup, token or key
+/// request can carry a credential, even an error or an incomplete one, so no text the server sent
+/// ever reaches the console.
+fn refused(what: &str, status: u16) -> Refused {
+    let why = match status {
+        0 => return Refused(format!("The control plane did not answer {what}")),
+        200..=299 => "its answer was incomplete",
+        400 | 422 => "it found the request invalid",
+        401 | 403 => "the token was not accepted",
+        404 => "it does not know what was asked for",
+        409 | 412 => "it was already done",
+        500..=599 => "it failed on its side",
+        _ => "for a reason it gave",
+    };
+    Refused(format!("The control plane refused {what} ({status}): {why}"))
 }
 
 fn call(transport: &mut impl Transport, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> (u16, Option<Value>) {
@@ -96,7 +90,7 @@ pub fn first_setup(transport: &mut impl Transport, _confined: &Confined, node_pe
     let (status, parsed) = call(transport, "POST", "/api/setup", Some(&body), None);
     match (status, parsed.as_ref().and_then(|b| text(b, "personal_access_token")), parsed.as_ref().and_then(|b| text(b, "user_id"))) {
         (200, Some(token), Some(user_id)) => Ok(FirstSetup { token, user_id }),
-        _ => Err(refused("its first setup", status, parsed.as_ref())),
+        _ => Err(refused("its first setup", status)),
     }
 }
 
@@ -110,7 +104,7 @@ pub fn owner_id(transport: &mut impl Transport, token: &str) -> Result<String, R
         .and_then(|u| text(u, "id"));
     match (status, owner) {
         (200, Some(id)) => Ok(id),
-        _ => Err(refused("the list of users", status, parsed.as_ref())),
+        _ => Err(refused("the list of users", status)),
     }
 }
 
@@ -125,10 +119,10 @@ pub fn renew_token(transport: &mut impl Transport, token: &str, user_id: &str, t
     let (status, parsed) = call(transport, "POST", &format!("/api/users/{user_id}/tokens"), Some(&body), Some(token));
     let parsed = match parsed {
         Some(parsed) if status == 200 => parsed,
-        other => return Err(refused("a management token", status, other.as_ref())),
+        _ => return Err(refused("a management token", status)),
     };
     let Some(plain) = text(&parsed, "plain_token") else {
-        return Err(refused("a management token", status, None));
+        return Err(refused("a management token", status));
     };
     let keep = parsed.get("personal_access_token").and_then(|p| text(p, "id"));
     if let Some(keep) = keep {
@@ -174,7 +168,7 @@ pub fn setup_key(transport: &mut impl Transport, token: &str, name: &str, minute
     let (status, parsed) = call(transport, "POST", "/api/setup-keys", Some(&body), Some(token));
     match (status, parsed.as_ref().and_then(|b| text(b, "key"))) {
         (200, Some(key)) => Ok(key),
-        _ => Err(refused("a setup key", status, parsed.as_ref())),
+        _ => Err(refused("a setup key", status)),
     }
 }
 
@@ -273,24 +267,26 @@ mod tests {
     #[test]
     fn an_error_never_repeats_an_answer_that_carries_a_credential() {
         let confined = Confined::for_test();
-        // A setup answer with the token and no user id: refused, and the token is not in it.
-        let partial = first_setup(&mut Script::new(&[(200, r#"{"personal_access_token":"nbp_SECRET"}"#)]), &confined, "ragon-abc", "pw").unwrap_err();
-        assert!(!partial.0.contains("nbp_SECRET"), "{}", partial.0);
-        assert_eq!(partial.0, "The control plane refused its first setup (200)");
-        // An error object carrying anything besides message and code is not shown either.
-        let mixed = first_setup(&mut Script::new(&[(500, r#"{"message":"x","personal_access_token":"nbp_SECRET"}"#)]), &confined, "ragon-abc", "pw").unwrap_err();
-        assert!(!mixed.0.contains("SECRET") && !mixed.0.contains(": x"), "{}", mixed.0);
+        let setup = |status: u16, body: &str| first_setup(&mut Script::new(&[(status, body)]), &confined, "ragon-abc", "pw").unwrap_err().0;
+        // A setup answer with the token and no user id: refused in fixed words.
+        assert_eq!(setup(200, r#"{"personal_access_token":"nbp_SECRET"}"#), "The control plane refused its first setup (200): its answer was incomplete");
+        // Nothing the server wrote is shown, not even its own error message.
+        assert_eq!(setup(412, r#"{"message":"setup already completed","code":412}"#), "The control plane refused its first setup (412): it was already done");
+        for (status, body) in [
+            (500, r#"{"message":"x","personal_access_token":"nbp_SECRET"}"#),
+            (400, r#"{"message":"bad token SECRET"}"#),
+            (502, "upstream said SECRET"),
+            (418, "SECRET"),
+        ] {
+            let error = setup(status, body);
+            assert!(!error.contains("SECRET") && !error.contains("upstream") && !error.contains("bad token"), "{error}");
+        }
         let key = setup_key(&mut Script::new(&[(201, r#"{"key":"ABCD-SECRET","id":"k1"}"#)]), "nbp_t", "laptop", 10, false).unwrap_err();
         assert!(!key.0.contains("SECRET"), "{}", key.0);
         let token = renew_token(&mut Script::new(&[(200, r#"{"plain_token":"","personal_access_token":{"id":"nbp_SECRET"}}"#)]), "nbp_t", "u1", "20261215").unwrap_err();
         assert!(!token.0.contains("SECRET"), "{}", token.0);
-        let raw = first_setup(&mut Script::new(&[(502, "upstream said nbp_SECRET")]), &confined, "ragon-abc", "pw").unwrap_err();
-        assert!(!raw.0.contains("SECRET"), "{}", raw.0);
-        // NetBird's own error message is kept, one line, short.
-        let error = first_setup(&mut Script::new(&[(412, r#"{"message":"setup already completed\nagain","code":412}"#)]), &confined, "ragon-abc", "pw").unwrap_err();
-        assert_eq!(error.0, "The control plane refused its first setup (412): setup already completedagain");
-        let leaked = first_setup(&mut Script::new(&[(400, r#"{"message":"bad token nbp_SECRET"}"#)]), &confined, "ragon-abc", "pw").unwrap_err();
-        assert!(!leaked.0.contains("SECRET"), "{}", leaked.0);
+        let users = owner_id(&mut Script::new(&[(401, r#"{"message":"token nbp_SECRET expired"}"#)]), "nbp_t").unwrap_err();
+        assert_eq!(users.0, "The control plane refused the list of users (401): the token was not accepted");
         assert_eq!(first_setup(&mut Script::new(&[]), &confined, "ragon-abc", "pw").unwrap_err().0, "The control plane did not answer its first setup");
     }
 
