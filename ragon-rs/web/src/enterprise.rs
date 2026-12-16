@@ -41,6 +41,7 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/auth/enterprise/callback",
     "/auth/enterprise/session",
     "/auth/enterprise/first",
+    "/auth/enterprise/mode",
     "/auth/enterprise/test",
     "/auth/enterprise/test.js",
 ];
@@ -71,6 +72,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/auth/enterprise/callback", get(callback))
         .route("/auth/enterprise/session", post(session))
         .route("/auth/enterprise/first", post(first))
+        .route("/auth/enterprise/mode", get(mode))
         .route("/auth/enterprise/test", get(test_page))
         .route("/auth/enterprise/test.js", get(test_js))
 }
@@ -243,5 +245,16 @@ async fn first(
     if signed_in {
         set_cookie(&mut response, "", 0);
     }
+    response
+}
+
+/// Whether the login page shows the company button: the mode is Optional or Required and the
+/// provider is set up. It says nothing else, and answers without a credential.
+async fn mode(State(server): State<Arc<Server>>, extensions: Extensions) -> Response {
+    let Ok((_, answer)) = server.login.enterprise("mode", &json!({}), &peer(&extensions), None).await else {
+        return json_answer(StatusCode::OK, &json!({ "enabled": false }));
+    };
+    let mut response = json_answer(StatusCode::OK, &json!({ "enabled": answer["enabled"].as_bool().unwrap_or(false) }));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }

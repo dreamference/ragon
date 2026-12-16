@@ -16,11 +16,18 @@
 <label>Password <input id="password" type="password" autocomplete="current-password"></label>
 <button id="do-signin" type="button">Sign in</button>
 <button id="do-create" type="button">Create an account</button>
+<p id="company-box" hidden><button id="do-company" type="button">Sign in with company account</button></p>
+</section>
+<section id="first" hidden>
+<p id="first-intro">Your company account is new here. Choose a name for your account on this node.</p>
+<label>Name <input id="first-name" autocomplete="username"></label>
+<button id="do-first" type="button">Continue</button>
 </section>
 <section id="device" hidden>
 <p>Enter the code shown on the other device.</p>
 <label>Code <input id="user-code" autocomplete="off" maxlength="9"></label>
 <button id="do-approve" type="button">Approve</button>
+<button id="do-deny" type="button">Deny</button>
 </section>
 <section id="authorize" hidden>
 <p>An application asks to use your account.</p>
