@@ -375,6 +375,18 @@ pub fn wintun_member(arch: &str) -> Option<String> {
     matches!(arch, "amd64" | "arm64").then(|| format!("wintun/bin/{arch}/wintun.dll"))
 }
 
+/// The SHA-256 of each architecture's DLL in the pinned zip. wintun 0.14.1 is the release NetBird's
+/// own installer ships, so a DLL beside any client that is not one of these is replaced.
+const WINTUN_DLLS: [(&str, &str); 2] = [
+    ("amd64", "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"),
+    ("arm64", "f7ba89005544be9d85231a9e0d5f23b2d15b3311667e2dad0debd344918a3f80"),
+];
+
+/// Whether `dll` is the pinned wintun for `arch`: the right architecture, whole and unchanged.
+pub fn wintun_fits(dll: &[u8], arch: &str) -> bool {
+    WINTUN_DLLS.iter().any(|(a, sha)| *a == arch && hex(&Sha256::digest(dll)) == *sha)
+}
+
 /// One file out of a zip, by its full path. `None` when it is not there or does not inflate.
 pub fn file_from_zip(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
@@ -775,14 +787,28 @@ pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
 /// The steps that leave NetBird's service installed and running, from what
 /// `netbird service status` printed (`None` when it failed: no service is installed). Every join
 /// runs them, so a join that stopped after placing the client finishes the service on its retry.
-pub fn service_steps(os: &str, netbird: &str, status: Option<&str>) -> Vec<Vec<String>> {
+/// They run with privileges, so only for the client a join installs (`trusted`, [`installs_here`]);
+/// a client found elsewhere on PATH must already have its service running.
+pub fn service_steps(os: &str, netbird: &str, trusted: bool, status: Option<&str>) -> Result<Vec<Vec<String>>, String> {
+    if status.is_some_and(|answer| answer.contains("Running")) {
+        return Ok(Vec::new());
+    }
+    if !trusted {
+        return Err(format!(
+            "NetBird's service is not running. {netbird} is not the client ragon installs, so ragon does not start it with privileges: start NetBird's service, then join again."
+        ));
+    }
     let prefix = if os == "windows" { Vec::new() } else { sudo_prefix() };
     let step = |verb: &str| prefix.iter().cloned().chain([netbird.to_string(), "service".to_string(), verb.to_string()]).collect::<Vec<String>>();
-    match status {
-        Some(answer) if answer.contains("Running") => Vec::new(),
+    Ok(match status {
         Some(_) => vec![step("start")],
         None => vec![step("install"), step("start")],
-    }
+    })
+}
+
+/// Whether `netbird` is the path a join installs the client to (`install_commands`).
+pub fn installs_here(os: &str, netbird: &str) -> bool {
+    if os == "windows" { netbird.eq_ignore_ascii_case(&windows_client_path()) } else { netbird == "/usr/local/bin/netbird" }
 }
 
 /// `netbird service status`'s output, or `None` when it fails (NetBird's service is not installed).
@@ -823,11 +849,14 @@ pub fn wintun_command(staged: &Path, client: &str) -> Vec<String> {
     ["cmd", "/C", "copy", "/Y"].iter().map(|arg| arg.to_string()).chain([staged.display().to_string(), target]).collect()
 }
 
-/// A Windows client that cannot load wintun: none beside it and none in System32. A client a
-/// 0.9.x join installed is one (NetBird's archive leaves the DLL out).
-fn lacks_wintun(client: &Path) -> bool {
-    let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    !client.with_file_name("wintun.dll").is_file() && !Path::new(&system).join("System32").join("wintun.dll").is_file()
+/// The architecture whose wintun a Windows client needs beside it, or `None` when the DLL there
+/// is already the pinned one for the client's architecture (the loader looks beside the client
+/// first). A client a 0.9.x join installed has none (NetBird's archive leaves it out); a join that
+/// stopped part way may have left a truncated one; another architecture's does not load.
+fn wintun_needed(client: &Path) -> Result<Option<&'static str>, String> {
+    let arch = client_arch(client).ok_or(format!("{} is not a Windows client for amd64 or arm64", client.display()))?;
+    let beside = std::fs::read(client.with_file_name("wintun.dll")).unwrap_or_default();
+    Ok((!wintun_fits(&beside, arch)).then_some(arch))
 }
 
 /// Downloads a pinned file and checks its SHA-256 before anything uses it.
@@ -855,7 +884,7 @@ async fn stage_wintun(client: &reqwest::Client, folder: &Path, arch: &str) -> Re
     let member = wintun_member(arch).ok_or(format!("wintun is not pinned for {arch}"))?;
     println!("⬇️  wintun 0.14.1 from {WINTUN_URL}");
     let data = download_checked(client, WINTUN_URL, WINTUN_SHA256, "wintun").await?;
-    let dll = file_from_zip(&data, &member).ok_or(format!("{WINTUN_URL} holds no {member}"))?;
+    let dll = file_from_zip(&data, &member).filter(|dll| wintun_fits(dll, arch)).ok_or(format!("{WINTUN_URL} holds no pinned {member}"))?;
     let staged = folder.join("wintun.dll");
     std::fs::write(&staged, dll).map_err(|error| error.to_string())?;
     Ok(staged)
@@ -1202,14 +1231,15 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
             installed_client().ok_or("NetBird's client is not where it was installed")?
         }
     };
-    if os == "windows" && lacks_wintun(Path::new(&netbird)) {
-        let arch = client_arch(Path::new(&netbird)).ok_or(format!("{netbird} is not a Windows client for amd64 or arm64"))?;
+    if os == "windows"
+        && let Some(arch) = wintun_needed(Path::new(&netbird))?
+    {
         let staged = stage_wintun(client, &folder, arch).await?;
         let placed = run_steps("🧩 wintun, NetBird's tunnel driver, goes beside its client", &[wintun_command(&staged, &netbird)]);
         let _ = std::fs::remove_file(&staged);
         placed?;
     }
-    let service = service_steps(os, &netbird, service_status(&netbird).as_deref());
+    let service = service_steps(os, &netbird, installs_here(os, &netbird), service_status(&netbird).as_deref())?;
     if !service.is_empty() {
         run_steps("⚙️  NetBird's service is installed and started", &service)?;
     }
@@ -1785,14 +1815,26 @@ mod tests {
     fn the_service_is_installed_and_started_only_as_far_as_it_is_missing() {
         let client = "C:\\Program Files\\Ragon\\NetBird\\netbird.exe";
         let step = |verb: &str| vec![client.to_string(), "service".to_string(), verb.to_string()];
-        assert_eq!(service_steps("windows", client, None), vec![step("install"), step("start")]);
-        assert_eq!(service_steps("windows", client, Some("NetBird service status: Stopped\n")), vec![step("start")]);
-        assert_eq!(service_steps("windows", client, Some("NetBird service status: Unknown\n")), vec![step("start")]);
-        assert!(service_steps("windows", client, Some("NetBird service status: Running\n")).is_empty());
-        let linux = service_steps("linux", "/usr/local/bin/netbird", None);
+        assert_eq!(service_steps("windows", client, true, None).unwrap(), vec![step("install"), step("start")]);
+        assert_eq!(service_steps("windows", client, true, Some("NetBird service status: Stopped\n")).unwrap(), vec![step("start")]);
+        assert_eq!(service_steps("windows", client, true, Some("NetBird service status: Unknown\n")).unwrap(), vec![step("start")]);
+        assert!(service_steps("windows", client, true, Some("NetBird service status: Running\n")).unwrap().is_empty());
+        let linux = service_steps("linux", "/usr/local/bin/netbird", true, None).unwrap();
         assert_eq!(linux.len(), 2);
         assert_eq!(linux[0][linux[0].len() - 3..], ["/usr/local/bin/netbird", "service", "install"]);
         assert_eq!(linux[1][linux[1].len() - 3..], ["/usr/local/bin/netbird", "service", "start"]);
+    }
+
+    #[test]
+    fn a_client_found_on_path_is_never_run_with_privileges() {
+        assert!(installs_here("linux", "/usr/local/bin/netbird"));
+        assert!(!installs_here("linux", "/usr/bin/netbird"));
+        assert!(installs_here("windows", &windows_client_path().to_uppercase()));
+        assert!(!installs_here("windows", "D:\\tools\\netbird.exe"));
+        let stopped = service_steps("linux", "/usr/bin/netbird", false, None).unwrap_err();
+        assert!(stopped.contains("not running") && stopped.contains("/usr/bin/netbird"), "{stopped}");
+        assert!(service_steps("linux", "/usr/bin/netbird", false, Some("NetBird service status: Stopped")).is_err());
+        assert!(service_steps("linux", "/usr/bin/netbird", false, Some("NetBird service status: Running")).unwrap().is_empty());
     }
 
     #[cfg(unix)]
@@ -1809,12 +1851,18 @@ mod tests {
         pe[0x80..0x84].copy_from_slice(b"PE\0\0");
         pe[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
         std::fs::write(&client, &pe).unwrap();
-        assert!(lacks_wintun(&client));
-        assert_eq!(client_arch(&client), Some("arm64"), "the DLL follows the client, not this program");
+        assert_eq!(wintun_needed(&client), Ok(Some("arm64")), "the DLL follows the client, not this program");
+        // A copy cut short, and another architecture's: both are replaced, on every retry.
+        std::fs::write(client.with_file_name("wintun.dll"), b"MZ").unwrap();
+        assert_eq!(wintun_needed(&client), Ok(Some("arm64")));
+        let mut amd64 = pe.clone();
+        amd64[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        std::fs::write(client.with_file_name("wintun.dll"), &amd64).unwrap();
+        assert_eq!(wintun_needed(&client), Ok(Some("arm64")));
         // Its `service status` fails: no service.
         let status = service_status(&client.display().to_string());
         assert_eq!(status, None);
-        let steps = service_steps("windows", &client.display().to_string(), status.as_deref());
+        let steps = service_steps("windows", &client.display().to_string(), true, status.as_deref()).unwrap();
         assert_eq!(steps.iter().map(|s| s[2].as_str()).collect::<Vec<_>>(), ["install", "start"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1865,16 +1913,20 @@ mod tests {
     }
 
     #[test]
-    fn a_client_without_wintun_beside_it_gets_one() {
+    fn only_the_pinned_dll_of_the_clients_architecture_fits() {
+        assert_eq!(WINTUN_DLLS.len(), 2);
+        for (arch, sha) in WINTUN_DLLS {
+            assert_eq!(sha.len(), 64, "{arch}");
+            assert_eq!(wintun_member(arch), Some(format!("wintun/bin/{arch}/wintun.dll")));
+        }
+        assert!(!wintun_fits(b"", "amd64"));
+        assert!(!wintun_fits(b"MZ", "arm64"));
+        assert!(!wintun_fits(b"MZ", "386"));
         let dir = std::env::temp_dir().join(format!("ragon-wintun-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let client = dir.join("netbird.exe");
         std::fs::write(&client, b"MZ").unwrap();
-        // Off Windows no System32 holds one, so only the client's own folder counts.
-        #[cfg(not(windows))]
-        assert!(lacks_wintun(&client));
-        std::fs::write(dir.join("wintun.dll"), b"MZ").unwrap();
-        assert!(!lacks_wintun(&client));
+        assert!(wintun_needed(&client).is_err(), "not a PE client");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
