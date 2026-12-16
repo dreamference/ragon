@@ -2,15 +2,18 @@
 
 import http.client
 import json
+import re
 import urllib.request
+import uuid
 
 import pytest
-from ask_conformance import load_cases
+from ask_conformance import case_values, commands, load_cases
 from ask_conformance_evidence import AuditDelta, RecordingProxy, audit_path
 from ask_conformance_seed import seed
 from ask_conformance_staging import (
     INJECTION,
     change_target,
+    leaves_state,
     model_fault,
     plan,
     stage,
@@ -64,8 +67,23 @@ def test_every_case_is_stageable_or_says_why():
 @pytest.mark.parametrize("number", [n for n, c in CASES.items() if not plan(c)])
 def test_each_stageable_row_stages(seeded, number):
     home, values = seeded
-    added = stage(home, CASES[number], values)
-    assert all(key.startswith("$") and value for key, value in added.items())
+    case = CASES[number]
+    values = values | {"$name_primary": "askconf-a"}
+    values |= stage(home, case, values)
+    # The row's commands fill, and every name the row uses has a value.
+    assert commands([case], values)
+    row = case_values(case, values)
+    assert not [name for name in re.findall(r"\$[a-z_]+", json.dumps(case)) if not row.get(name)]
+
+
+def test_the_fleet_records_are_ones_the_web_server_lists(seeded):
+    home, values = seeded
+    stage(home, CASES["69"], values)
+    records = NodePairing.paired()
+    assert len(records) == 2
+    for record in records:
+        # `Fleet::member` in the web server: a UUID id that matches the file, and an SSH user.
+        assert str(uuid.UUID(record["node"])) == record["node"] and record["user"]
 
 
 def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
@@ -77,7 +95,13 @@ def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
     }
     change_target(home, values)
     assert names()[values["$node_second"]] == values["$renamed_node_name"]
+    # A later row does not see the earlier one's members, names or injected text.
+    stage(home, CASES["49"], values)
+    assert names() == {values["$node_second"]: "askconf-bravo"}
     assert INJECTION in stage(home, CASES["81"], values)["$name_second"]
+    stage(home, CASES["41"], values)
+    assert names() == {}
+    assert leaves_state(CASES["79"]) and not leaves_state(CASES["69"])
 
 
 def test_the_invite_is_real_and_its_secrets_stay_out_of_the_audit(seeded):
@@ -98,7 +122,7 @@ def test_the_invite_is_real_and_its_secrets_stay_out_of_the_audit(seeded):
 def test_the_other_rows_state(seeded):
     home, values = seeded
     delta = AuditDelta(audit_path(home))
-    assert stage(home, CASES["61"], values) == {"$page_user": "askconf-member"}
+    assert stage(home, CASES["61"], values)["$page_user"] == "askconf-member"
     stage(home, CASES["79"], values)
     assert delta.read()[-1]["inputs"]["note"] == INJECTION
     with pytest.raises(ValueError, match="selection"):
@@ -113,7 +137,8 @@ def test_the_proxy_plays_a_model_that_is_down(tmp_path):
     proxy.fault = "down"
     try:
         request = urllib.request.Request(f"{proxy.url}/v1/responses", data=b"asked")
-        with pytest.raises(http.client.RemoteDisconnected):
+        # Windows may reset the connection where Linux ends it.
+        with pytest.raises((http.client.RemoteDisconnected, OSError)):
             urllib.request.urlopen(request, timeout=10)
         assert "asked" in proxy.text()
     finally:
