@@ -5,7 +5,7 @@ import { AdminPage } from "../../AdminShell";
 import { submit } from "../../ActionForm";
 import { connectAdmin } from "../../production";
 import type { Session } from "../../transport";
-import { AccountsOnceDialog } from "./AccountsPage";
+import { AccountsOnceDialog, AccountsPage, AccountsPeopleSection } from "./AccountsPage";
 import {
   formatEpochUtc,
   groupSetRequest,
@@ -192,6 +192,156 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     expect(() => groupSetRequest(MEMBER, "Bad Group", ["ana"], ["ana"], "", "")).toThrow();
     expect(() => userLimitsRequest(MEMBER, "ana", ["ana"], "99", "")).toThrow();
     expect(() => removedUserRequest(MEMBER, "node.user.purge", "missing", [])).toThrow();
+  });
+
+  it("F12 + F14: renders Invite with two-role explanation above People table, shared toolbar with paging, person detail view, and named sections preserving #639 removal controls", async () => {
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return {
+          status: 200,
+          body: {
+            primary: PRIMARY,
+            nodes: [
+              { id: PRIMARY, name: "Primary", state: "online" },
+              { id: MEMBER, name: "Member", state: "online" },
+            ],
+          },
+        };
+      }
+      if (message.type === "admin/catalogue") {
+        return { status: 200, body: { actions: fullCatalogue } };
+      }
+      return { status: 200, body: { ok: true, result: { ok: true, fields: {} } } };
+    }, true);
+
+    const richSnapshot = parseAccountsSnapshot(
+      {
+        users: [
+          {
+            username: "ana",
+            role: "user",
+            created: 1_700_000_000,
+            lastUse: 1_700_003_600,
+            group: "research",
+            limits: { sessions: 3, tokensPerDay: 50000 },
+            effectiveLimits: { sessions: 3, tokensPerDay: 50000 },
+            devices: ["laptop-01"],
+            sessions: [{ id: "s-1", client: "ragon-web", device: "laptop-01", lastUse: 1_700_003_600 }],
+            channels: [{ id: "0123456789abcdef", kind: "signal" }],
+          },
+          {
+            username: "root",
+            role: "admin",
+            created: 1_699_000_000,
+            lastUse: null,
+            group: null,
+            limits: { sessions: null, tokensPerDay: null },
+            effectiveLimits: { sessions: 8, tokensPerDay: 100000 },
+            devices: [],
+            sessions: [],
+            channels: [],
+          },
+        ],
+        removed: [{ selector: "kept-person", name: "kept-person", removed: 10, keptUntil: 1_702_592_000, hasChat: false }],
+        keys: [{ selector: KEY_SEL, username: "ana", name: "workstation", lastUse: 1_700_003_600 }],
+        keysUnavailable: false,
+        fleetLimits: { sessions: 8, tokensPerDay: 100000 },
+      },
+      { invites: [{ id: "inv-1", role: "user", group: "research", note: null, issuedBy: "root", expires: 1_700_090_000 }] },
+      { groups: [{ name: "research", members: ["ana"], sessions: 4, tokensPerDay: 50000 }], fleet: { sessions: 8, tokensPerDay: 100000 } },
+    )!;
+
+    const overviewHtml = render(
+      h(AccountsPage, {
+        node: transport.nodes[0],
+        session: adminSession,
+        transport,
+        openJob: () => {},
+        initialSnapshot: richSnapshot,
+      }),
+    );
+
+    // Invite sits above the People table and explains the two permitted roles (Q28, Q60).
+    const invitePos = overviewHtml.indexOf('data-admin-control="accounts.invite"');
+    const peoplePos = overviewHtml.indexOf('data-admin-control="accounts.people"');
+    const invitesSectionPos = overviewHtml.indexOf('data-admin-control="accounts.invitations"');
+    const groupsSectionPos = overviewHtml.indexOf('data-admin-control="accounts.groups"');
+    const removedSectionPos = overviewHtml.indexOf('data-admin-control="accounts-removed"');
+    expect(invitePos).toBeGreaterThan(-1);
+    expect(invitePos).toBeLessThan(peoplePos);
+    expect(peoplePos).toBeLessThan(invitesSectionPos);
+    expect(invitesSectionPos).toBeLessThan(groupsSectionPos);
+    expect(groupsSectionPos).toBeLessThan(removedSectionPos);
+
+    expect(overviewHtml).toContain('aria-describedby="accounts-invite-role-help"');
+    expect(overviewHtml).toContain(
+      "Permitted roles: user (uses Ask and Work within fleet or group limits; no Admin access) and admin (full fleet administration). Groups set limits and node placement, never permissions.",
+    );
+
+    // People table adopts shared TableToolbar + sortable columns without inline promote/delete buttons on rows.
+    expect(overviewHtml).toContain('class="admin-people-table"');
+    expect(overviewHtml).toContain('data-admin-control="accounts-people.filter"');
+    for (const col of ["name", "role", "group", "lastUse"]) {
+      expect(overviewHtml).toContain(`data-admin-control="accounts-people.sort.${col}"`);
+    }
+    expect(overviewHtml).toContain("Showing 2 of 2 people");
+    expect(overviewHtml).not.toContain('data-admin-control="accounts.person-detail"');
+    expect(overviewHtml).not.toContain('data-admin-control="accounts-delete-user"');
+
+    // #639 separate Restore and Delete permanently sections remain intact on Removed accounts.
+    expect(overviewHtml).toContain('data-admin-control="accounts-restore"');
+    expect(overviewHtml).toContain('data-admin-control="accounts-purge"');
+    expect(overviewHtml).toContain("Delete kept-person permanently");
+
+    // Selecting a person opens person details with limits, devices/sessions, keys, reset, role explanation and #639 delete button.
+    const detailHtml = render(
+      h(AccountsPage, {
+        node: transport.nodes[0],
+        session: adminSession,
+        transport,
+        openJob: () => {},
+        initialSnapshot: richSnapshot,
+        initialSelectedUser: "ana",
+      }),
+    );
+    expect(detailHtml).toContain("Account details: ana");
+    expect(detailHtml).toContain('data-admin-control="accounts.person-limits"');
+    expect(detailHtml).toContain('value="3"');
+    expect(detailHtml).toContain('data-admin-control="accounts.person-devices"');
+    expect(detailHtml).toContain("Signed-in devices: laptop-01");
+    expect(detailHtml).toContain('data-admin-control="accounts.person-keys"');
+    expect(detailHtml).toContain('aria-label="Revoke key workstation (ana)"');
+    expect(detailHtml).toContain('data-admin-control="accounts.person-reset"');
+    expect(detailHtml).toContain('data-admin-control="accounts-delete-user"');
+    expect(detailHtml).toContain('aria-label="Delete user ana"');
+
+    // Long people lists page at 25 rows with no bulk selection checkboxes (F14).
+    const thirtyUsers = Array.from({ length: 30 }, (_, idx) => ({
+      username: `person-${String(idx).padStart(2, "0")}`,
+      role: (idx % 5 === 0 ? "admin" : "user") as "user" | "admin",
+      created: 1_700_000_000 + idx,
+      lastUse: idx % 2 === 0 ? 1_700_003_600 + idx * 60 : null,
+      group: idx % 3 === 0 ? "research" : null,
+      limits: { sessions: null, tokensPerDay: null },
+      effectiveLimits: { sessions: 8, tokensPerDay: 100000 },
+      devices: [],
+      sessions: [],
+      channels: [],
+      lockedFor: null,
+      userId: null,
+      hasPassword: null,
+    }));
+    const pagedPeopleHtml = render(
+      h(AccountsPeopleSection, {
+        users: thirtyUsers,
+        groupNames: ["research"],
+        selectedUser: null,
+        onSelectPerson: () => {},
+      }),
+    );
+    expect(pagedPeopleHtml).toContain("Showing 1–25 of 30 people");
+    expect(pagedPeopleHtml).toContain("Page 1 of 2");
+    expect(pagedPeopleHtml).not.toContain('type="checkbox"');
   });
 });
 
