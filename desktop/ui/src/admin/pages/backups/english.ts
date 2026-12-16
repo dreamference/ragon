@@ -20,7 +20,7 @@ export const backupsText = {
     `Replaces the accounts and settings on ${node} with those in the chosen backup. Changes made on ${node} since that backup are lost.`,
   restoreFiles: (count: number) => `Backup files (${count})`,
   needsPassphrase: "needs passphrase",
-  restore: "Restore", restoreChoose: "Choose a backup", restoreNone: "There is no backup in the destination.",
+  restore: "Restore", restoreChoose: "Choose a backup", restoreChooseUtc: "Choose a backup (times in UTC)", restoreNone: "There is no backup in the destination.",
   verified: "verified",
   unverified: "unverified",
   unverifiedNote: "Backups marked unverified have not been checked with this node's held key yet; their timestamp and contents are authenticated before restore applies anything.",
