@@ -2119,14 +2119,14 @@ for (const host of ["web", "electron"]) {
 
       // RQ-49.1: All eight §7.12 sidecar and web-tool cards render with running, memory, settings, and restart.
       for (const heading of [
-        "SearXNG search · Primary",
-        "Google service · Primary",
-        "Image search · Primary",
-        "Voice transcription · Primary",
-        "Ragon app-server daemon · Primary",
-        "Code index (`ragon-code`) · Primary",
-        "Local file index (`ragon-docs`) · Primary",
-        "Desktop app · Primary",
+        "SearXNG search",
+        "Google service",
+        "Image search",
+        "Voice transcription",
+        "Ragon app-server daemon",
+        "Code index (`ragon-code`)",
+        "Local file index (`ragon-docs`)",
+        "Desktop app",
       ]) {
         await page.getByRole("heading", { name: heading, exact: true }).waitFor();
       }

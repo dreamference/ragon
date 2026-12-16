@@ -77,7 +77,7 @@ describe("T15 shared renderer", () => {
           continue;
         }
         if (area === "host") {
-          expect(html).toContain(`<h2>Health checks · ${node.name}</h2>`);
+          expect(html).toContain(`<h2>Health checks</h2>`);
           expect(html).toContain("Check this node");
           expect(html).toContain("Make a support bundle");
           expect(html).toContain("Show command");
@@ -85,14 +85,14 @@ describe("T15 shared renderer", () => {
         }
         if (area === "sidecars") {
           expect(html).toContain(`<h2>Air-gap mode · ${node.name}</h2>`);
-          expect(html).toContain(`<h3>SearXNG search · ${node.name}</h3>`);
-          expect(html).toContain(`<h3>Voice transcription · ${node.name}</h3>`);
+          expect(html).toContain("<h3>SearXNG search</h3>");
+          expect(html).toContain("<h3>Voice transcription</h3>");
           expect(html).toContain("Show command");
           continue;
         }
         if (area === "keys") {
           expect(html).toContain(`<h2>TLS certificates · ${node.name}</h2>`);
-          expect(html).toContain("<h2>API keys · Primary (Primary)</h2>");
+          expect(html).toContain("<h2>API keys · Primary</h2>");
           expect(html).toContain("Renew certificate");
           expect(html).toContain("Revoke certificate");
           continue;
@@ -401,14 +401,14 @@ describe("A51 Sidecars and air-gap mount in AdminPage", () => {
     expect(html).toContain("Sidecars on Primary");
     expect(html).toContain("Air-gap mode · Primary");
     expect(html).toContain("Turn on air-gap");
-    expect(html).toContain("SearXNG search · Primary");
-    expect(html).toContain("Google service · Primary");
-    expect(html).toContain("Image search · Primary");
-    expect(html).toContain("Voice transcription · Primary");
-    expect(html).toContain("Ragon app-server daemon · Primary");
-    expect(html).toContain("Code index (`ragon-code`) · Primary");
-    expect(html).toContain("Local file index (`ragon-docs`) · Primary");
-    expect(html).toContain("Desktop app · Primary");
+    expect(html).toContain("<h3>SearXNG search</h3>");
+    expect(html).toContain("<h3>Google service</h3>");
+    expect(html).toContain("<h3>Image search</h3>");
+    expect(html).toContain("<h3>Voice transcription</h3>");
+    expect(html).toContain("<h3>Ragon app-server daemon</h3>");
+    expect(html).toContain("<h3>Code index (`ragon-code`)</h3>");
+    expect(html).toContain("<h3>Local file index (`ragon-docs`)</h3>");
+    expect(html).toContain("<h3>Desktop app</h3>");
 
     const withoutSidecars = await connectAdmin(async message => {
       if (message.type === "admin/nodes") {

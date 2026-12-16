@@ -20,7 +20,7 @@ import {
 } from "./backups";
 
 /** Presentation only: the state of the backups as the page shows it. */
-export function BackupsView({ status }: { status: BackupStatus; node: string }) {
+export function BackupsView({ status }: { status: BackupStatus }) {
   return <section className="admin-backups" aria-label={text.title}>
     <h2>{text.scheduleHeading}</h2>
     <p>{text.destination}: {status.destination || text.noDestination}</p>
@@ -114,7 +114,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
   const form = (id: string) => find(id) !== undefined;
   const files = entries.map(entry => entry.file);
   return <>
-    <BackupsView status={status} node={node.name} />
+    <BackupsView status={status} />
     {message && <p role="status">{message}</p>}
     {problem && <p role="alert">{problem}</p>}
     {form("backup.destination") && <form onSubmit={event => {

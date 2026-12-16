@@ -121,14 +121,14 @@ describe("A51 Sidecars & Air-Gap model and page", () => {
       }),
     );
     expect(html).toContain("Air-gap mode · Primary");
-    expect(html).toContain("SearXNG search · Primary");
-    expect(html).toContain("Google service · Primary");
-    expect(html).toContain("Image search · Primary");
-    expect(html).toContain("Voice transcription · Primary");
-    expect(html).toContain("Ragon app-server daemon · Primary");
-    expect(html).toContain("Code index (`ragon-code`) · Primary");
-    expect(html).toContain("Local file index (`ragon-docs`) · Primary");
-    expect(html).toContain("Desktop app · Primary");
+    expect(html).toContain("<h3>SearXNG search</h3>");
+    expect(html).toContain("<h3>Google service</h3>");
+    expect(html).toContain("<h3>Image search</h3>");
+    expect(html).toContain("<h3>Voice transcription</h3>");
+    expect(html).toContain("<h3>Ragon app-server daemon</h3>");
+    expect(html).toContain("<h3>Code index (`ragon-code`)</h3>");
+    expect(html).toContain("<h3>Local file index (`ragon-docs`)</h3>");
+    expect(html).toContain("<h3>Desktop app</h3>");
     expect(html).not.toContain("codex.build");
     expect(html).not.toContain("codex.test");
     expect(html).not.toContain("desktop.build");

@@ -99,7 +99,6 @@ describe("T15 backups", () => {
   it("shows the destination, the key note, the UTC schedule and formatted UTC timestamps", () => {
     expect(backupsText.at).toContain("UTC");
     const html = render(h(BackupsView, {
-      node: "Primary",
       status: {
         destination: "nas",
         fingerprint: "abcd",
@@ -121,7 +120,7 @@ describe("T15 backups", () => {
       expect(html).toContain(word);
     }
     expect(html).not.toContain("+00:00");
-    const empty = render(h(BackupsView, { node: "Primary", status: { destination: "", fingerprint: "", next: "" } }));
+    const empty = render(h(BackupsView, { status: { destination: "", fingerprint: "", next: "" } }));
     for (const word of ["No destination is set yet.", "No backup key yet.", "No backup has run yet."]) expect(empty).toContain(word);
   });
 
