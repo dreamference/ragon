@@ -47,17 +47,146 @@ pub fn install_script(service: &str, supervisor: &str, engine: &str, port: u16) 
     )
 }
 
-/// The script that removes them (no error when they are not there: a lookup that finds nothing
-/// leaves `$?` false, and `powershell -Command` would exit 1 on it, so the script collects what it
-/// found, removes that and exits 0 unless a removal failed).
+/// The script that removes them, and every sidecar's rule (no error when they are not there: a
+/// lookup that finds nothing leaves `$?` false, and `powershell -Command` would exit 1 on it, so the
+/// script collects what it found, removes that and exits 0 unless a removal failed).
 pub fn remove_script(service: &str) -> String {
     format!(
         "$ErrorActionPreference = 'Stop'; \
          $found = @(Get-NetFirewallRule -Name {},{} -ErrorAction SilentlyContinue); \
-         if ($found.Count -gt 0) {{ $found | Remove-NetFirewallRule }}; exit 0",
+         if ($found.Count -gt 0) {{ $found | Remove-NetFirewallRule }}; {}; exit 0",
         ps(&mdns_rule_name(service)),
-        ps(&tcp_rule_name(service))
+        ps(&tcp_rule_name(service)),
+        remove_sidecar_rules(service)
     )
+}
+
+/// One sidecar port reached from the LAN (a descriptor's `bind: lan` port, src/sidecar.rs), or one
+/// of a `confined` sidecar's two block rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidecarRule {
+    pub id: String,
+    pub port_name: String,
+    pub program: String,
+    pub port: u16,
+    /// A `confined` sidecar's rule instead: every connection of `program` in that direction blocked,
+    /// on every profile and with no other condition (`port_name` is the direction's key, `port` 0).
+    /// Windows Firewall does not filter loopback, so the sidecar stays reachable on 127.0.0.1.
+    pub block: Option<Block>,
+}
+
+/// The direction of a `confined` sidecar's block rule; it makes one of each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Block {
+    Inbound,
+    Outbound,
+}
+
+impl Block {
+    pub const BOTH: [Block; 2] = [Block::Inbound, Block::Outbound];
+
+    /// The rule-name part.
+    pub fn key(self) -> &'static str {
+        match self {
+            Block::Inbound => "block-inbound",
+            Block::Outbound => "block-outbound",
+        }
+    }
+
+    fn direction(self) -> &'static str {
+        match self {
+            Block::Inbound => "Inbound",
+            Block::Outbound => "Outbound",
+        }
+    }
+}
+
+impl SidecarRule {
+    /// The install's line for the rule.
+    pub fn describe(&self, service: &str) -> String {
+        // Each run names its rules with a suffix of its own (`sidecar_script`): `<name>.<run>`.
+        let name = format!("{}.*", sidecar_rule_name(service, &self.id, &self.port_name));
+        match self.block {
+            Some(Block::Inbound) => format!("firewall: {name} (every inbound connection to {} blocked, all profiles; loopback is not filtered)", self.program),
+            Some(Block::Outbound) => format!("firewall: {name} (every outbound connection of {} blocked, all profiles)", self.program),
+            None => format!("firewall: {name} (TCP {}, {}), Private and Domain only", self.port, self.program),
+        }
+    }
+}
+
+/// `Ragon-Node-<service>-SC-<id>-<port name>`: all of a node's sidecar rules share the prefix
+/// [`sidecar_rule_prefix`], so the next install and the uninstall find every one.
+pub fn sidecar_rule_name(service: &str, id: &str, port_name: &str) -> String {
+    format!("{}{id}-{port_name}", sidecar_rule_prefix(service))
+}
+
+pub fn sidecar_rule_prefix(service: &str) -> String {
+    format!("Ragon-Node-{service}-SC-")
+}
+
+/// Whether `service` can name a node's rules: letters, digits, `_` and `-`, and no `-SC-` (which
+/// would make its sidecar prefix the start of another service's).
+pub fn service_name_ok(service: &str) -> bool {
+    !service.is_empty()
+        && service.len() <= 64
+        && service.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !service.to_ascii_uppercase().contains("-SC-")
+        && !service.to_ascii_uppercase().ends_with("-SC")
+}
+
+/// Removes every sidecar rule of the service: a literal, case-insensitive prefix of the rule's
+/// name (no wildcard, so no character of the service name can widen the match).
+fn remove_sidecar_rules(service: &str) -> String {
+    format!(
+        "$sc = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Name.StartsWith({}, [System.StringComparison]::OrdinalIgnoreCase) }}); \
+         if ($sc.Count -gt 0) {{ $sc | Remove-NetFirewallRule }}",
+        ps(&sidecar_rule_prefix(service))
+    )
+}
+
+/// The script that makes the sidecars' rules afresh. TCP, per program and port, Private and Domain
+/// only; a confined sidecar's program gets an unnarrowed inbound and outbound block on every
+/// profile. The new rules are made first, under this run's own suffix (`.<8 hex>`), and only when
+/// every one is made are the others of the prefix removed (a sidecar removed or moved keeps no
+/// rule). A rule that cannot be made removes what this run made and fails the script, so the
+/// rules of the last good run, blocks included, stay as they were.
+pub fn sidecar_script(service: &str, rules: &[SidecarRule]) -> String {
+    let mut script = String::from("$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $g = '.' + [guid]::NewGuid().ToString('N').Substring(0, 8); $made = @(); $n = ''; try {");
+    for r in rules {
+        let n = ps(&sidecar_rule_name(service, &r.id, &r.port_name));
+        let new = match r.block {
+            Some(block) => format!(
+                "New-NetFirewallRule -Name $n -DisplayName {d} -Direction {dir} -Action Block -Program {p} -Profile Any -ErrorAction Stop | Out-Null",
+                d = ps(&format!("Ragon node sidecar {} (confined: no {} connection, {service})", r.id, block.direction().to_lowercase())),
+                dir = block.direction(),
+                p = ps(&r.program),
+            ),
+            None => format!(
+                "New-NetFirewallRule -Name $n -DisplayName {d} -Direction Inbound -Action Allow -Protocol TCP \
+                 -LocalPort {port} -Program {p} -Profile {profiles} -ErrorAction Stop | Out-Null",
+                d = ps(&format!("Ragon node sidecar {} ({} TCP {}, {service})", r.id, r.port_name, r.port)),
+                port = r.port,
+                p = ps(&r.program),
+                profiles = PROFILES.join(","),
+            ),
+        };
+        script.push_str(&format!(" $n = {n} + $g; {new}; $made += $n;"));
+    }
+    // A failure is one line on stderr naming the rule (its name holds the sidecar's id). After the
+    // old rules are gone, the rules under the prefix are read back: exactly the ones this run made,
+    // each enabled, or the run fails.
+    let prefix = ps(&sidecar_rule_prefix(service));
+    let under = format!("@(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Name.StartsWith({prefix}, [System.StringComparison]::OrdinalIgnoreCase)");
+    script.push_str(&format!(
+        " }} catch {{ foreach ($m in $made) {{ Remove-NetFirewallRule -Name $m -ErrorAction SilentlyContinue }}; \
+         [Console]::Error.WriteLine('rule ' + $n + ' not made: ' + ($_.Exception.Message -replace '\\s+', ' ')); exit 1 }}; \
+         try {{ $old = {under} -and -not $_.Name.EndsWith($g) }}); if ($old.Count -gt 0) {{ $old | Remove-NetFirewallRule }} }} \
+         catch {{ [Console]::Error.WriteLine('the earlier rules not removed: ' + ($_.Exception.Message -replace '\\s+', ' ')); exit 1 }}; \
+         $all = {under} }}); $on = @($all | Where-Object {{ [string]$_.Enabled -eq 'True' }} | ForEach-Object {{ $_.Name }}); \
+         $missing = @($made | Where-Object {{ $on -notcontains $_ }}); \
+         if ($missing.Count -gt 0 -or $all.Count -ne $made.Count) {{ [Console]::Error.WriteLine('rules not as made: missing or off ' + ($missing -join ', ') + '; ' + $all.Count + ' under the prefix for ' + $made.Count + ' made'); exit 1 }}; exit 0"
+    ));
+    script
 }
 
 #[cfg(windows)]
@@ -86,6 +215,12 @@ pub fn remove(service: &str) -> Result<(), String> {
     powershell(&remove_script(service))
 }
 
+/// Makes the sidecars' rules afresh (administrator).
+#[cfg(windows)]
+pub fn apply_sidecars(service: &str, rules: &[SidecarRule]) -> Result<(), String> {
+    powershell(&sidecar_script(service, rules))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +244,56 @@ mod tests {
         let s = remove_script("n");
         assert!(s.contains("'Ragon-Node-n-mDNS','Ragon-Node-n-TCP'") && !s.contains("Ragon-mDNS-"));
         assert!(s.contains("if ($found.Count -gt 0)") && s.ends_with("exit 0"));
+        assert!(s.contains("$_.Name.StartsWith('Ragon-Node-n-SC-', [System.StringComparison]::OrdinalIgnoreCase)"), "{s}");
+        // A wildcard in the name stays a literal character.
+        assert!(remove_script("a*").contains("StartsWith('Ragon-Node-a*-SC-',"));
+        assert!(service_name_ok("ragon-node") && service_name_ok("Ragon_2"));
+        for bad in ["", "a*", "a[b]", "x-SC-y", "x-sc", "a'b", "a b"] {
+            assert!(!service_name_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn sidecar_rules_are_remade_per_program_and_port_on_private_and_domain_only() {
+        let rules = [SidecarRule { id: "web".into(), port_name: "https".into(), program: r"C:\R\ragon.exe".into(), port: 3100, block: None }];
+        let s = sidecar_script("ragon-node", &rules);
+        let add = s.find("$n = 'Ragon-Node-ragon-node-SC-web-https' + $g; New-NetFirewallRule -Name $n ").unwrap();
+        let undo = s.find("catch { foreach ($m in $made) { Remove-NetFirewallRule -Name $m").unwrap();
+        let named = s.find("[Console]::Error.WriteLine('rule ' + $n + ' not made: '").unwrap();
+        let old = s.find("-and -not $_.Name.EndsWith($g) }); if ($old.Count -gt 0) { $old | Remove-NetFirewallRule }").unwrap();
+        let back = s.find("$missing = @($made | Where-Object { $on -notcontains $_ }); if ($missing.Count -gt 0 -or $all.Count -ne $made.Count)").unwrap();
+        assert!(add < undo && undo < named && named < old && old < back, "new rules first; a failure undoes them, names its rule and keeps the old; the old go; then the rules are read back: {s}");
+        assert!(s.contains("$made += $n;") && s.contains("[string]$_.Enabled -eq 'True'"), "{s}");
+        assert!(s.contains("-Protocol TCP -LocalPort 3100 -Program 'C:\\R\\ragon.exe' -Profile Private,Domain"), "{s}");
+        assert!(!s.contains("Public") && s.ends_with("exit 0"));
+        // No progress records on the redirected stderr (module load), so a failure stays one line.
+        assert!(s.starts_with("$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"), "{s}");
+        // No sidecar on the LAN: the script only removes.
+        assert!(!sidecar_script("ragon-node", &[]).contains("New-NetFirewallRule"));
+        assert!(sidecar_script("a[b]", &[]).contains("StartsWith('Ragon-Node-a[b]-SC-',"));
+    }
+
+    /// A `confined` sidecar's rule blocks its program's every outbound connection, with no condition
+    /// that would narrow it (what remote access's confinement check requires), under the same prefix.
+    #[test]
+    fn a_confined_sidecar_gets_an_unnarrowed_block_each_way() {
+        let rules: Vec<SidecarRule> = Block::BOTH
+            .iter()
+            .map(|b| SidecarRule { id: "netbird-server".into(), port_name: b.key().into(), program: r"C:\R\netbird-server.exe".into(), port: 0, block: Some(*b) })
+            .collect();
+        let s = sidecar_script("ragon-node", &rules);
+        for (way, key) in [("Inbound", "block-inbound"), ("Outbound", "block-outbound")] {
+            let rule = &s[s.find(&format!("$n = 'Ragon-Node-ragon-node-SC-netbird-server-{key}' + $g; New-NetFirewallRule -Name $n ")).unwrap()..];
+            let rule = &rule[..rule.find(" | Out-Null").unwrap()];
+            assert!(rule.contains(&format!("-Direction {way} -Action Block -Program 'C:\\R\\netbird-server.exe'")) && rule.ends_with("-Profile Any -ErrorAction Stop"), "{rule}");
+            for narrowing in ["-Protocol", "Port", "Address", "-InterfaceType", "-InterfaceAlias", "-Service", "-Package", "-Authentication", "-Encryption"] {
+                assert!(!rule.contains(narrowing), "{narrowing} in {rule}");
+            }
+        }
+        // The install line names the rules as each run makes them: `<name>.<run suffix>`.
+        assert!(rules[0].describe("ragon-node").starts_with("firewall: Ragon-Node-ragon-node-SC-netbird-server-block-inbound.* ("));
+        assert!(rules[0].describe("ragon-node").contains("every inbound connection to C:\\R\\netbird-server.exe blocked"));
+        assert!(rules[1].describe("ragon-node").contains("every outbound connection of C:\\R\\netbird-server.exe blocked"));
     }
 
     // A service installed without --advertise has no rules; its uninstall must still succeed
@@ -119,4 +304,36 @@ mod tests {
     fn removing_rules_that_are_not_there_succeeds() {
         assert_eq!(remove("ragon-test-no-such-service-7c1e"), Ok(()));
     }
+
+    /// Elevated (a box proof): a rule that cannot be made (here a second rule of the same name, which
+    /// Windows refuses) fails the run, leaves none of its new rules, and keeps the last good run's.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs an administrator: run by the box proof of the sidecar firewall"]
+    fn a_rule_that_cannot_be_made_keeps_the_last_good_rules() {
+        let service = format!("ragon-test-fw-{}", std::process::id());
+        let names = || -> Vec<String> {
+            let list = format!(
+                "Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Name.StartsWith({}) }} | ForEach-Object {{ $_.Name }}",
+                ps(&sidecar_rule_prefix(&service))
+            );
+            let out = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &list]).output().unwrap();
+            let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+            names.sort();
+            names
+        };
+        let rule = |id: &str| SidecarRule { id: id.into(), port_name: "http".into(), program: r"C:\Windows\System32\notepad.exe".into(), port: 3999, block: None };
+        let block = SidecarRule { id: "kept".into(), port_name: Block::Inbound.key().into(), program: r"C:\Windows\System32\notepad.exe".into(), port: 0, block: Some(Block::Inbound) };
+        apply_sidecars(&service, &[rule("kept"), block.clone()]).unwrap();
+        let good = names();
+        assert_eq!(good.len(), 2, "{good:?}");
+        let err = apply_sidecars(&service, &[rule("new"), rule("new")]).unwrap_err();
+        assert_eq!(names(), good, "the last good rules stay and nothing new is left: {err}");
+        // One line, naming the rule that could not be made (its name holds the sidecar's id).
+        assert!(!err.contains('\n') && err.contains(&format!("rule {}.", sidecar_rule_name(&service, "new", "http"))), "{err}");
+        apply_sidecars(&service, &[]).unwrap();
+        assert!(names().is_empty());
+        remove(&service).unwrap();
+    }
 }
+

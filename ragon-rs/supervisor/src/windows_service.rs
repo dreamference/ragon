@@ -29,12 +29,12 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService, OpenSCManagerW,
-    OpenServiceW, QueryServiceStatusEx, RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_RESTART,
+    OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatusEx, RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_RESTART,
     SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_SHUTDOWN,
     SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
     SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONFIG_SERVICE_SID_INFO, SERVICE_CONTROL_INTERROGATE,
     SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL,
-    SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_SID_INFO,
+    SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_SID_INFO,
     SERVICE_SID_TYPE_UNRESTRICTED, SERVICE_START, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
     SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
     SetServiceObjectSecurity, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
@@ -123,6 +123,32 @@ fn query_handle(service: &Sc) -> io::Result<Query> {
             return Err(last_error("QueryServiceStatusEx"));
         }
         Ok(Query { state: state_name(status.dwCurrentState), pid: status.dwProcessId })
+    }
+}
+
+/// The account the installed service runs as (its configuration's start name, `NT SERVICE\<name>`
+/// for the install's default); `Ok(None)` when it is not installed.
+pub fn account(name: &str) -> io::Result<Option<String>> {
+    let Some(service) = open(name, SERVICE_QUERY_CONFIG)? else { return Ok(None) };
+    // SAFETY: the first call asks the size; the second fills a buffer of that size, aligned for
+    // the structure (u64 words), whose string pointers point inside the same buffer.
+    unsafe {
+        let mut needed = 0u32;
+        QueryServiceConfigW(service.0, std::ptr::null_mut(), 0, &mut needed);
+        if needed == 0 {
+            return Err(last_error("QueryServiceConfigW"));
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        let config = buf.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+        if QueryServiceConfigW(service.0, config, (buf.len() * 8) as u32, &mut needed) == 0 {
+            return Err(last_error("QueryServiceConfigW"));
+        }
+        let text = (*config).lpServiceStartName;
+        if text.is_null() {
+            return Ok(Some(String::new()));
+        }
+        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+        Ok(Some(String::from_utf16_lossy(std::slice::from_raw_parts(text, len))))
     }
 }
 

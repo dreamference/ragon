@@ -1,0 +1,1620 @@
+//! What `server run` needs to hold the sidecars ([`crate::fleet`]) on a real machine: the
+//! processes (each in a Job Object of its own on Windows, src/process.rs), their health checks, the
+//! port check with the owner's name, the machine's memory, the start and stop requests
+//! (`server sidecar start|stop <id>`, a file in the state directory the loop picks up), and the
+//! status files `server status` and the Admin page read (`sidecars.txt`, `sidecar-cards.json`).
+//!
+//! The Linux readers are here as well: the same code is meant to serve the Mac and Linux nodes later
+//! (owner answers Q77, Q78), and they let the drills run on the build machines.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::core::Probe;
+use crate::fleet::{Fleet, Made, PortCheck, PortOwner};
+use crate::probe::HttpProbe;
+use crate::process::ChildEngine;
+use crate::sidecar::{self, Bind, Descriptor, Folders, Health, Network, Plan, Policy, Settings, Tier};
+
+/// The status lines, one per sidecar (`server status` prints them after the engine's).
+pub const STATUS_LINES: &str = "sidecars.txt";
+/// The state file (interface page I2): what ragon web, the CLI and the Admin page read.
+pub const STATE: &str = "sidecars-state.json";
+/// A request file: `sidecar-start-<id>` or `sidecar-stop-<id>` in the state directory.
+pub const REQUEST_PREFIX: &str = "sidecar-";
+
+/// Up while the process runs: for a sidecar with no port.
+pub struct Alive;
+
+impl Probe for Alive {
+    fn healthy(&mut self) -> bool {
+        true
+    }
+}
+
+/// A TCP connection to the port on loopback is accepted.
+pub struct TcpProbe(pub u16);
+
+impl Probe for TcpProbe {
+    fn healthy(&mut self) -> bool {
+        TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.0)), Duration::from_secs(2)).is_ok()
+    }
+}
+
+/// A sidecar's process: [`ChildEngine`] with `RAGON_AIRGAPPED` read from the fleet's flag at each
+/// start (interface page I2).
+struct SidecarProcess {
+    child: ChildEngine,
+    base_env: Vec<(String, String)>,
+    airgapped: Arc<AtomicBool>,
+    log: crate::sidecar_log::Shared,
+    /// The descriptor's `stop_grace_s`: how long an orderly end may take before the kill.
+    grace: Duration,
+    /// When the running process was asked to end, if it was.
+    asked_at: Option<Instant>,
+    /// The plan's arguments as loaded: `{gpu_device}` is resolved from `gpu` at each start.
+    args: Vec<String>,
+    /// The fleet's placement for the next start (a plan with a GPU reserve): granted or not.
+    gpu: Option<bool>,
+}
+
+impl crate::core::Engine for SidecarProcess {
+    fn start(&mut self) -> std::io::Result<u32> {
+        let mut env = self.base_env.clone();
+        env.push(("RAGON_AIRGAPPED".into(), if self.airgapped.load(Ordering::SeqCst) { "1" } else { "0" }.into()));
+        if let Some(granted) = self.gpu {
+            env.push(("RAGON_SIDECAR_GPU".into(), if granted { "granted" } else { "denied" }.into()));
+        }
+        // A plan without a GPU reserve has no `{gpu_device}` (refused at load).
+        let granted = self.gpu.unwrap_or(true);
+        self.child.args = self.args.iter().map(|a| crate::sidecar::place_gpu(a, granted)).collect();
+        self.child.env = env;
+        self.asked_at = None;
+        let pid = self.child.start()?;
+        // Two threads copy stdout and stderr into the rotated log; they end with the process.
+        if let Some((out, err)) = self.child.take_output() {
+            crate::sidecar_log::pump(out, self.log.clone());
+            crate::sidecar_log::pump(err, self.log.clone());
+        }
+        Ok(pid)
+    }
+    fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+        self.child.try_wait()
+    }
+    /// A stop is orderly first: the process is asked to end (unless `ask_to_end` already
+    /// did) and gets the rest of its grace to exit by itself; then it, and whatever it left, is killed.
+    fn kill(&mut self) -> std::io::Result<()> {
+        crate::core::Engine::ask_to_end(self);
+        if let Some(asked) = self.asked_at.take() {
+            while asked.elapsed() < self.grace {
+                if self.child.try_wait()?.is_some() {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        self.child.kill()
+    }
+    fn ask_to_end(&mut self) {
+        if self.asked_at.is_none() && !self.grace.is_zero() && self.child.ask_to_end() {
+            self.asked_at = Some(Instant::now());
+        }
+    }
+    fn place(&mut self, gpu: bool) {
+        self.gpu = Some(gpu);
+    }
+}
+
+/// The variables every sidecar gets before its descriptor's own (interface page I2).
+pub fn base_env(plan: &Plan) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("RAGON_SIDECAR_ID".to_string(), plan.id.clone()),
+        ("RAGON_NODE_DIR".to_string(), plan.node_dir.display().to_string()),
+        // On demand, the sidecar may end itself when idle (exit 0); always, it keeps running.
+        ("RAGON_SIDECAR_START_MODE".to_string(), plan.start.key().to_string()),
+    ];
+    env.extend(plan.env.iter().cloned());
+    env
+}
+
+/// The process and health check of a plan; the process passes `airgapped` as `RAGON_AIRGAPPED`.
+pub fn make(plan: &Plan, airgapped: &Arc<AtomicBool>) -> Made {
+    let probe: Box<dyn Probe + Send> = match (&plan.health, plan.health_port()) {
+        (Health::Http { path, .. }, Some(port)) => Box::new(HttpProbe {
+            host: "127.0.0.1".into(),
+            port,
+            path: path.clone(),
+            timeout: plan.health_timeout,
+        }),
+        (Health::Tcp { .. }, Some(port)) => Box::new(TcpProbe(port)),
+        _ => Box::new(Alive),
+    };
+    let dir = plan.log_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = plan.log_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| plan.id.clone());
+    let log = Arc::new(std::sync::Mutex::new(crate::sidecar_log::Log::new(&dir, &stem)));
+    match ChildEngine::new(plan.program.clone(), plan.args.clone(), None) {
+        Ok(mut child) => {
+            child.capture = true;
+            child.reap_tree = true;
+            let process = SidecarProcess {
+                child,
+                base_env: base_env(plan),
+                airgapped: airgapped.clone(),
+                log,
+                grace: plan.stop_grace,
+                asked_at: None,
+                args: plan.args.clone(),
+                gpu: None,
+            };
+            (Box::new(process), probe)
+        }
+        Err(e) => (Box::new(Unstartable(format!("cannot prepare {}: {e}", plan.id))), probe),
+    }
+}
+
+/// A process that cannot be made (no Job Object): every start fails with the reason, so the
+/// crash-loop rule stops it and the status line shows why.
+struct Unstartable(String);
+
+impl crate::core::Engine for Unstartable {
+    fn start(&mut self) -> std::io::Result<u32> {
+        Err(std::io::Error::other(self.0.clone()))
+    }
+    fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+        Ok(Some(-1))
+    }
+    fn kill(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether the port can be listened on, and who holds it if not. A port in one of Windows'
+/// excluded ranges (Hyper-V and others reserve some) fails with "access denied", not "in use":
+/// that is named too.
+pub fn check_port(port: u16, bind: Bind) -> Option<PortOwner> {
+    let host = match bind {
+        Bind::Loopback => [127, 0, 0, 1],
+        Bind::Lan => [0, 0, 0, 0],
+    };
+    match TcpListener::bind(SocketAddr::from((host, port))) {
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            Some(PortOwner { pid: None, program: Some("the system (a reserved port range)".into()) })
+        }
+        Err(_) => Some(listener_of(port).unwrap_or(PortOwner { pid: None, program: None })),
+    }
+}
+
+/// The process listening on a TCP port.
+fn listener_of(port: u16) -> Option<PortOwner> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut inodes = Vec::new();
+        for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            if let Ok(text) = std::fs::read_to_string(table) {
+                inodes.extend(listening_inodes(&text, port));
+            }
+        }
+        let pid = inodes.iter().find_map(|inode| pid_of_socket(*inode))?;
+        let program = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string());
+        Some(PortOwner { pid: Some(pid), program })
+    }
+    #[cfg(windows)]
+    {
+        let pid = win::listener_pid(port)?;
+        Some(PortOwner { pid: Some(pid), program: win::image_name(pid) })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = port;
+        None
+    }
+}
+
+/// A sidecar's memory: its process and every process under it (a launcher script and its JVM,
+/// a server and its workers), each counted as [`process_memory`] counts it. None when the sidecar's
+/// own process cannot be read.
+pub fn memory_of(pid: u32) -> Option<u64> {
+    let own = process_memory(pid)?;
+    #[cfg(windows)]
+    let child_of = |child: u32, parent: u32| win::started_after(child, parent);
+    // Linux gives an orphan to init (or a subreaper), so a parent pid is never a reused number.
+    #[cfg(not(windows))]
+    let child_of = |_: u32, _: u32| true;
+    let rest: u64 = tree(pid, &process_parents(), child_of).into_iter().skip(1).filter_map(process_memory).sum();
+    Some(own + rest)
+}
+
+/// `root` and its descendants in `parents` (`(pid, parent pid)` rows), root first. `child_of(c, p)`
+/// confirms an edge: Windows keeps a dead parent's pid in its orphans, and that number may now be
+/// another process's.
+pub fn tree(root: u32, parents: &[(u32, u32)], child_of: impl Fn(u32, u32) -> bool) -> Vec<u32> {
+    let mut out = vec![root];
+    let mut i = 0;
+    while i < out.len() {
+        let parent = out[i];
+        for &(pid, ppid) in parents {
+            // pid 0 is no parent; a pid seen already (a reused number) is not followed twice.
+            if ppid == parent && pid != 0 && !out.contains(&pid) && child_of(pid, parent) {
+                out.push(pid);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Every process's `(pid, parent pid)`.
+pub fn process_parents() -> Vec<(u32, u32)> {
+    #[cfg(windows)]
+    {
+        win::parents()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+        dir.flatten()
+            .filter_map(|e| {
+                let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+                let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+                Some((pid, stat_parent(&stat)?))
+            })
+            .collect()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Vec::new()
+}
+
+/// The parent pid of a `/proc/<pid>/stat` line (the field after the state, after the name's `)`).
+pub fn stat_parent(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// One process's memory: its private commit on Windows (what it holds of the machine's memory,
+/// paged or not), its resident set on Linux.
+pub fn process_memory(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        win::private_bytes(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        text.lines().find_map(|l| l.strip_prefix("VmRSS:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()).map(|kib| kib << 10)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The machine's available memory, for the shed rule.
+pub fn available_memory() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        crate::host_watch::available_memory()
+    }
+    #[cfg(not(windows))]
+    meminfo_kib("MemAvailable:").map(|kib| kib << 10)
+}
+
+/// The rows of `GetExtendedTcpTable` for listeners: `(local port in network order, owning pid)`.
+pub fn listener_on(rows: &[(u32, u32)], port: u16) -> Option<u32> {
+    rows.iter().find(|(p, _)| u16::from_be((*p & 0xffff) as u16) == port).map(|(_, pid)| *pid)
+}
+
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, FILETIME};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, GetProcessTimes, QueryFullProcessImageNameW};
+
+    const AF_INET: u32 = 2;
+    const AF_INET6: u32 = 23;
+
+    /// The listener table of one address family as `(dwLocalPort, dwOwningPid)` rows.
+    fn rows(family: u32) -> Vec<(u32, u32)> {
+        let mut size = 0u32;
+        // SAFETY: a null buffer asks for the size.
+        unsafe { GetExtendedTcpTable(std::ptr::null_mut(), &mut size, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+        for _ in 0..3 {
+            let mut buf = vec![0u64; (size as usize).div_ceil(8) + 1];
+            let mut len = (buf.len() * 8) as u32;
+            // SAFETY: `buf` is `len` bytes, 8-aligned; the table starts with its row count.
+            let err = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut len, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+            if err == 122 {
+                // ERROR_INSUFFICIENT_BUFFER: the table grew between the calls.
+                size = len;
+                continue;
+            }
+            if err != 0 {
+                return Vec::new();
+            }
+            let base = buf.as_ptr().cast::<u8>();
+            // SAFETY: the call filled a MIB_TCPTABLE_OWNER_PID / MIB_TCP6TABLE_OWNER_PID: a u32 count,
+            // then the rows at the row type's alignment (4).
+            unsafe {
+                let count = *base.cast::<u32>() as usize;
+                let first = base.add(4);
+                return (0..count)
+                    .map(|i| {
+                        if family == AF_INET {
+                            let row = &*first.cast::<MIB_TCPROW_OWNER_PID>().add(i);
+                            (row.dwLocalPort, row.dwOwningPid)
+                        } else {
+                            let row = &*first.cast::<MIB_TCP6ROW_OWNER_PID>().add(i);
+                            (row.dwLocalPort, row.dwOwningPid)
+                        }
+                    })
+                    .collect();
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn listener_pid(port: u16) -> Option<u32> {
+        super::listener_on(&rows(AF_INET), port).or_else(|| super::listener_on(&rows(AF_INET6), port))
+    }
+
+    /// `name.exe` of a process; `System` for pid 4, which no handle opens.
+    pub fn image_name(pid: u32) -> Option<String> {
+        if pid == 4 {
+            return Some("System".into());
+        }
+        // SAFETY: plain calls on a handle we close.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if handle == 0 {
+                return None;
+            }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+            CloseHandle(handle);
+            if ok == 0 {
+                return None;
+            }
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            path.rsplit('\\').next().map(str::to_string)
+        }
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// A SID as `S-1-...`.
+    unsafe fn sid_string(sid: windows_sys::Win32::Foundation::PSID) -> Option<String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: a valid SID in; the string out is freed with LocalFree.
+        unsafe {
+            if ConvertSidToStringSidW(sid, &mut text) == 0 || text.is_null() {
+                return None;
+            }
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            Some(out)
+        }
+    }
+
+    /// The SID of an account name (`NT SERVICE\ragon-node`).
+    pub fn account_sid(account: &str) -> Result<String, String> {
+        use windows_sys::Win32::Security::{LookupAccountNameW, SID_NAME_USE};
+        let name = wide(account);
+        let mut sid = vec![0u8; 256];
+        let mut sid_len = sid.len() as u32;
+        let mut domain = vec![0u16; 256];
+        let mut domain_len = domain.len() as u32;
+        let mut kind: SID_NAME_USE = 0;
+        // SAFETY: sized buffers with their sizes.
+        unsafe {
+            if LookupAccountNameW(std::ptr::null(), name.as_ptr(), sid.as_mut_ptr().cast(), &mut sid_len, domain.as_mut_ptr(), &mut domain_len, &mut kind) == 0 {
+                return Err(format!("{account}: {}", std::io::Error::last_os_error()));
+            }
+            sid_string(sid.as_mut_ptr().cast()).ok_or_else(|| format!("{account}: its SID cannot be read"))
+        }
+    }
+
+    /// A folder's DACL: whether it is protected from inheritance, and each entry's
+    /// `(ace_type, SID string)`.
+    pub fn dacl(path: &std::path::Path) -> Result<(bool, Vec<(u8, String)>), String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+        use windows_sys::Win32::Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION, GetAce,
+            GetAclInformation, GetSecurityDescriptorControl, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+        };
+        let name = wide(&path.display().to_string());
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: out-pointers filled by the call; the descriptor is freed with LocalFree; ACEs are
+        // read inside the ACL the descriptor holds, by their headers' types.
+        unsafe {
+            let code = GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut acl,
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            if code != 0 {
+                return Err(format!("{}: {}", path.display(), std::io::Error::from_raw_os_error(code as i32)));
+            }
+            let mut control: u16 = 0;
+            let mut revision: u32 = 0;
+            let protected = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
+            // Fail closed: an entry that cannot be enumerated or whose SID cannot be read is an error,
+            // never skipped; entries of other types go to `dacl_is_private`, which refuses them.
+            let read = || -> Result<Vec<(u8, String)>, String> {
+                if acl.is_null() {
+                    return Err("no DACL (everyone admitted)".into());
+                }
+                let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+                if GetAclInformation(acl, (&mut info as *mut ACL_SIZE_INFORMATION).cast(), std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) == 0 {
+                    return Err(format!("its DACL cannot be read: {}", std::io::Error::last_os_error()));
+                }
+                let mut aces = Vec::new();
+                for i in 0..info.AceCount {
+                    let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                    if GetAce(acl, i, &mut ace) == 0 || ace.is_null() {
+                        return Err(format!("entry {i} of its DACL cannot be read"));
+                    }
+                    let header = &*(ace as *const ACE_HEADER);
+                    // Allowed (0) and denied (1) entries share the layout: the SID starts at SidStart.
+                    let sid = if header.AceType <= 1 {
+                        sid_string((&(*(ace as *const ACCESS_ALLOWED_ACE)).SidStart as *const u32).cast_mut().cast())
+                            .ok_or_else(|| format!("the SID of entry {i} of its DACL cannot be read"))?
+                    } else {
+                        String::new()
+                    };
+                    aces.push((header.AceType, sid));
+                }
+                Ok(aces)
+            };
+            let aces = read();
+            LocalFree(sd.cast());
+            aces.map(|aces| (protected, aces)).map_err(|why| format!("{}: {why}", path.display()))
+        }
+    }
+
+    /// Every process's `(pid, parent pid)` from a process snapshot.
+    pub fn parents() -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        // SAFETY: a sized entry struct filled by the snapshot calls; the snapshot is closed.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == -1 || snap == 0 {
+                return out;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snap, &mut entry) != 0;
+            while more {
+                out.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                more = Process32NextW(snap, &mut entry) != 0;
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
+
+    /// Whether `child` started after `parent` (so it can be `parent`'s child and not an orphan of
+    /// an earlier process with the same number); unknown times count as not.
+    pub fn started_after(child: u32, parent: u32) -> bool {
+        matches!((created(child), created(parent)), (Some(c), Some(p)) if c >= p)
+    }
+
+    fn created(pid: u32) -> Option<u64> {
+        // SAFETY: four FILETIME out-parameters; the handle is closed.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if handle == 0 {
+                return None;
+            }
+            let mut times: [FILETIME; 4] = std::mem::zeroed();
+            let [a, b, c, d] = &mut times;
+            let ok = GetProcessTimes(handle, a, b, c, d);
+            CloseHandle(handle);
+            (ok != 0).then(|| (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime))
+        }
+    }
+
+    pub fn private_bytes(pid: u32) -> Option<u64> {
+        // SAFETY: a zeroed counters struct with its size; the handle is closed.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if handle == 0 {
+                return None;
+            }
+            let mut counters: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+            let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            counters.cb = size;
+            let ok = K32GetProcessMemoryInfo(handle, (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(), size);
+            CloseHandle(handle);
+            (ok != 0).then_some(counters.PrivateUsage as u64)
+        }
+    }
+}
+
+/// The socket inodes listening on `port` in a `/proc/net/tcp` table (state `0A`).
+pub fn listening_inodes(table: &str, port: u16) -> Vec<u64> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            let local = cols.get(1)?;
+            let p = u16::from_str_radix(local.rsplit(':').next()?, 16).ok()?;
+            (p == port && cols.get(3) == Some(&"0A")).then(|| cols.get(9)?.parse().ok()).flatten()
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn pid_of_socket(inode: u64) -> Option<u32> {
+    let want = format!("socket:[{inode}]");
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else { continue };
+        if fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|l| l.as_os_str() == want.as_str())) {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+/// The machine's physical memory, for the tier.
+pub fn physical_memory() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: a zeroed MEMORYSTATUSEX with its length set is what the call expects.
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            return Some(status.ullTotalPhys);
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    meminfo_kib("MemTotal:").map(|kib| kib << 10)
+}
+
+#[cfg(not(windows))]
+fn meminfo_kib(key: &str) -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    text.lines().find_map(|l| l.strip_prefix(key)?.trim().strip_suffix("kB")?.trim().parse().ok())
+}
+
+/// The ports a node record carries from its sidecars (the Linux record's keys: `web`, `search`,
+/// and the forge's own record's HTTP and SSH ports).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordPorts {
+    pub web: Option<u16>,
+    pub search: Option<u16>,
+    pub forge: Option<u16>,
+    pub forge_ssh: Option<u16>,
+}
+
+/// [`RecordPorts`] from [`Fleet::advertised`]; a key the record does not know is left out.
+pub fn record_ports(advertised: &[(String, u16)]) -> RecordPorts {
+    let find = |key: &str| advertised.iter().find(|(k, _)| k == key).map(|(_, p)| *p);
+    RecordPorts { web: find("web"), search: find("search"), forge: find("forge"), forge_ssh: find("forge-ssh") }
+}
+
+/// The installed descriptors' folder: `--sidecars-dir`, or `sidecars` beside the running program
+/// when it holds a `policy.json` (what the installer lays down), or none.
+pub fn sidecars_dir(given: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = given {
+        return Some(dir.to_path_buf());
+    }
+    let beside = std::env::current_exe().ok()?.parent()?.join("sidecars");
+    beside.join(sidecar::POLICY_FILE).is_file().then_some(beside)
+}
+
+/// The plans of the installed descriptors, as `server run` would make them (refusals dropped).
+pub fn plans(state_dir: &Path, dir: &Path) -> Result<Vec<Plan>, String> {
+    let (folders, tier) = here(state_dir);
+    sidecar::load(dir, &folders.data_root.join(sidecar::SETTINGS_FILE), tier, &folders).map(|l| l.plans)
+}
+
+/// The folders and memory tier of this node: data root = the state folder's parent.
+fn here(state_dir: &Path) -> (Folders, Tier) {
+    let data_root = state_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| state_dir.to_path_buf());
+    let install = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let folders = Folders { install, data_root, state: state_dir.to_path_buf() };
+    (folders, physical_memory().map(Tier::of).unwrap_or(Tier::Large))
+}
+
+/// The `icacls` arguments that make `dir` a sidecar's private folder: inheritance from
+/// `ProgramData` cut (no Users), full control for SYSTEM and Administrators, modify for the
+/// service's account; what is made inside inherits that.
+pub fn private_dir_args(dir: &Path, account: &str) -> Vec<String> {
+    vec![
+        dir.display().to_string(),
+        "/inheritance:r".into(),
+        "/grant:r".into(),
+        "*S-1-5-18:(OI)(CI)F".into(),
+        "*S-1-5-32-544:(OI)(CI)F".into(),
+        format!("{account}:(OI)(CI)M"),
+    ]
+}
+
+/// SYSTEM and the Administrators group, the two besides the service that a private folder admits.
+pub const SID_SYSTEM: &str = "S-1-5-18";
+pub const SID_ADMINISTRATORS: &str = "S-1-5-32-544";
+
+/// Whether a folder's DACL is private to the service: protected from inheritance (nothing from
+/// `ProgramData`, whose Users may read), every allowing entry (`ace_type` 0) for SYSTEM,
+/// Administrators or `service_sid`, and one for the service. `aces` are `(ace_type, SID string)`.
+/// Fails closed: an entry other than a plain allow (0) or deny (1) one (object, callback or
+/// conditional entries, which may grant) is refused, as the check cannot say whom it admits.
+pub fn dacl_is_private(protected: bool, aces: &[(u8, String)], service_sid: &str) -> Result<(), String> {
+    if !protected {
+        return Err("it still inherits from its parent".into());
+    }
+    if let Some((kind, _)) = aces.iter().find(|(t, _)| *t > 1) {
+        return Err(format!("it has an entry of type {kind}, which this check does not read"));
+    }
+    if let Some((_, sid)) = aces.iter().find(|(t, sid)| *t == 0 && ![SID_SYSTEM, SID_ADMINISTRATORS, service_sid].contains(&sid.as_str())) {
+        return Err(format!("it also admits {sid}"));
+    }
+    if !aces.iter().any(|(t, sid)| *t == 0 && sid == service_sid) {
+        return Err(format!("the service ({service_sid}) is not admitted"));
+    }
+    Ok(())
+}
+
+/// Makes each installed sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to
+/// the service's account, SYSTEM and Administrators (a bridge keeps its keys there); switched-off
+/// ones too, so one switched on later finds its folder ready. Run by the elevated install; returns
+/// the folders made.
+pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
+    let (folders, _) = here(state_dir);
+    let mut made = Vec::new();
+    for plan in plans {
+        let dir = folders.data(&plan.id);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if cfg!(windows) {
+            let out = std::process::Command::new("icacls")
+                .args(private_dir_args(&dir, account))
+                .output()
+                .map_err(|e| format!("icacls: {e}"))?;
+            if !out.status.success() {
+                return Err(format!("icacls {}: {}", dir.display(), String::from_utf8_lossy(&out.stdout).trim()));
+            }
+            // Read back what the folder now has (an existing folder too), not what was asked.
+            #[cfg(windows)]
+            {
+                let service = win::account_sid(account)?;
+                let (protected, aces) = win::dacl(&dir)?;
+                dacl_is_private(protected, &aces, &service).map_err(|why| format!("{}: not private: {why}", dir.display()))?;
+            }
+        }
+        made.push(dir);
+    }
+    Ok(made)
+}
+
+/// The firewall rules of the plans: an inbound rule per `lan` port of a sidecar that is on, and an
+/// inbound and an outbound block for every `confined` sidecar's program, on or off (a block costs
+/// nothing while it is off, and is there before its setup switches it on, with no elevated step).
+pub fn firewall_rules(plans: &[Plan]) -> Vec<crate::firewall::SidecarRule> {
+    plans
+        .iter()
+        .flat_map(|p| {
+            let program = p.program.display().to_string();
+            let inbound = p.ports.iter().filter(|q| p.enabled && q.bind == Bind::Lan).map(|q| crate::firewall::SidecarRule {
+                id: p.id.clone(),
+                port_name: q.name.clone(),
+                program: program.clone(),
+                port: q.port,
+                block: None,
+            });
+            let confined = if p.network == Network::Confined { &crate::firewall::Block::BOTH[..] } else { &[] };
+            let blocks = confined.iter().map(|b| crate::firewall::SidecarRule {
+                id: p.id.clone(),
+                port_name: b.key().to_string(),
+                program: program.clone(),
+                port: 0,
+                block: Some(*b),
+            });
+            inbound.chain(blocks).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The fleet `server run` holds: the descriptors in `sidecars_dir` (the installed pieces) and the
+/// processes the launcher's hooks hand over (`(name, command line)`, up while they run). A
+/// descriptor that cannot be read is skipped with a line through `say`; the others still run.
+pub fn build(state_dir: &Path, sidecars_dir: Option<&Path>, handed: Vec<(String, Vec<String>)>, say: &dyn Fn(&str)) -> Fleet {
+    let (folders, tier) = here(state_dir);
+    let data_root = folders.data_root.clone();
+    let settings_path = data_root.join(sidecar::SETTINGS_FILE);
+    // The handed-over processes keep the logs where they always were: the state directory. Their
+    // plans come from the same policy and settings as the descriptors', and count in its budget.
+    let handed_folders = Folders { install: PathBuf::new(), data_root: state_dir.to_path_buf(), state: state_dir.to_path_buf() };
+    let handed_plans = |policy: &Policy, settings: &Settings| -> Vec<Plan> {
+        handed
+            .iter()
+            .filter_map(|(name, argv)| {
+                let mut plan = match Descriptor::process(name, argv)?.plan(policy, settings, tier, &handed_folders) {
+                    Ok(plan) => plan,
+                    Err(e) => {
+                        say(&format!("sidecar not started: {name}: {e}"));
+                        return None;
+                    }
+                };
+                plan.log_path = state_dir.join(format!("{name}.log"));
+                Some(plan)
+            })
+            .collect()
+    };
+    let unbounded = || Policy {
+        budget_small_mb: u64::MAX >> 21,
+        budget_large_mb: u64::MAX >> 21,
+        gpu_small_mb: None,
+        gpu_large_mb: None,
+        rules: Default::default(),
+        default: sidecar::Rule {
+            share_mb: 512,
+            shed_rank: 5,
+            start_small: sidecar::StartMode::Always,
+            start_large: sidecar::StartMode::Always,
+            enabled: true,
+        },
+    };
+    let mut plans = None;
+    let mut gpu_budget_mb = None;
+    if let Some(dir) = self::sidecars_dir(sidecars_dir).as_deref() {
+        match sidecar::load_with(dir, &settings_path, tier, &folders, handed_plans) {
+            Ok(loaded) => {
+                for refused in &loaded.refused {
+                    say(&format!("sidecar not started: {refused}"));
+                }
+                gpu_budget_mb = loaded.gpu_budget_mb;
+                plans = Some(loaded.plans);
+            }
+            Err(e) => say(&format!("no sidecars started: {e}")),
+        }
+    }
+    // No descriptors (or none readable): the handed-over processes alone, with no budget to keep.
+    let plans = plans.unwrap_or_else(|| handed_plans(&unbounded(), &Settings::default()));
+    let check: PortCheck = Arc::new(check_port);
+    let flag = Arc::new(AtomicBool::new(false));
+    Fleet::new(plans, |plan| make(plan, &flag), check)
+        .with_airgap_flag(flag.clone())
+        .with_gpu_budget(gpu_budget_mb)
+        .with_memory(Arc::new(memory_of), Box::new(available_memory))
+        .with_detail(Arc::new(status_detail))
+}
+
+/// The longest detail a status line carries, its `...` included.
+pub const DETAIL_MAX: usize = 120;
+/// The whole of one `GET /status`, connect to last byte, by the wall clock.
+pub const DETAIL_DEADLINE: Duration = Duration::from_secs(1);
+/// The most of a `/status` answer that is read.
+const DETAIL_READ_MAX: usize = 16 * 1024;
+
+/// A healthy http sidecar's own detail: its optional `GET /status` on the health port answering
+/// `{"detail": "..."}` (interface page I2). None for anything else, and never later than
+/// [`DETAIL_DEADLINE`] after the call, however slowly the sidecar answers.
+pub fn status_detail(plan: &Plan) -> Option<String> {
+    let (Health::Http { .. }, Some(port)) = (&plan.health, plan.health_port()) else { return None };
+    let deadline = Instant::now() + DETAIL_DEADLINE;
+    let left = || deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
+    let mut stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), left()?).ok()?;
+    stream.set_write_timeout(left()).ok()?;
+    let request = format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while raw.len() < DETAIL_READ_MAX {
+        let Some(wait) = left() else { break };
+        stream.set_read_timeout(Some(wait)).ok()?;
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n.min(DETAIL_READ_MAX - raw.len())]),
+        }
+    }
+    detail_from_answer(&String::from_utf8_lossy(&raw))
+}
+
+/// The detail of a raw HTTP answer: a 200 whose body holds `{"detail": "<text>"}` (a chunked body
+/// of one chunk too). The text is made one line of printable characters, [`DETAIL_MAX`] at most.
+pub fn detail_from_answer(raw: &str) -> Option<String> {
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    if crate::probe::parse_status_line(head.as_bytes())? != 200 {
+        return None;
+    }
+    let (open, close) = (body.find('{')?, body.rfind('}')?);
+    if close < open {
+        return None;
+    }
+    let json = &body[open..=close];
+    let value = crate::json::parse(json).ok()?;
+    let text: String = value.get("detail")?.as_str()?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    if text.chars().count() <= DETAIL_MAX {
+        return Some(text);
+    }
+    let cut = text.char_indices().nth(DETAIL_MAX - 3).map_or(text.len(), |(i, _)| i);
+    Some(format!("{}...", &text[..cut]))
+}
+
+/// The requests waiting in the state directory, oldest first, removed as they are read:
+/// `(true, id)` to start, `(false, id)` to stop.
+pub fn take_requests(state_dir: &Path) -> Vec<(bool, String)> {
+    let Ok(entries) = std::fs::read_dir(state_dir) else { return Vec::new() };
+    let mut found: Vec<(std::time::SystemTime, bool, String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            let rest = name.strip_prefix(REQUEST_PREFIX)?;
+            let (start, id) = match rest.split_once('-')? {
+                ("start", id) => (true, id),
+                ("stop", id) => (false, id),
+                _ => return None,
+            };
+            sidecar::id_ok(id).then(|| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), start, id.to_string(), e.path()))
+        })
+        .collect();
+    found.sort();
+    found
+        .into_iter()
+        .filter_map(|(_, start, id, path)| std::fs::remove_file(path).ok().map(|_| (start, id)))
+        .collect()
+}
+
+/// `server sidecar <start|stop> <id> [--state-dir D]`: leaves the request for the running
+/// supervisor, which picks it up within two seconds.
+///
+/// `server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]` (administrator): makes
+/// the `lan` ports' firewall rules afresh after a port changed in the settings.
+///
+/// `server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]` (administrator, installed
+/// service): [`prepare_step`], what `ragon update` runs with a new tree's ragon before any of its
+/// sidecars starts.
+pub fn request_cli(args: &[String], default_state_dir: PathBuf) -> i32 {
+    let usage = "usage: server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]\n       server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]";
+    let mut state_dir = default_state_dir;
+    let mut name = crate::cli::DEFAULT_SERVICE_NAME.to_string();
+    let mut dir = None;
+    let mut words = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let target = match a.as_str() {
+            "--state-dir" | "--name" | "--sidecars-dir" => a.as_str(),
+            _ => {
+                words.push(a.as_str());
+                continue;
+            }
+        };
+        let Some(value) = it.next() else {
+            eprintln!("{usage}");
+            return 2;
+        };
+        match target {
+            "--state-dir" => state_dir = PathBuf::from(value),
+            "--name" => name = value.clone(),
+            _ => dir = Some(PathBuf::from(value)),
+        }
+    }
+    if words == ["firewall"] || words == ["prepare"] {
+        if !crate::firewall::service_name_ok(&name) {
+            eprintln!("--name {name:?}: letters, digits, '_' and '-' only, and no '-SC-'");
+            return 2;
+        }
+        if words == ["prepare"] {
+            return prepare_cli(&name, &state_dir, dir.as_deref());
+        }
+        return firewall_cli(&name, &state_dir, dir.as_deref());
+    }
+    let (verb, id) = match words.as_slice() {
+        [verb @ ("start" | "stop"), id] if sidecar::id_ok(id) => (*verb, *id),
+        _ => {
+            eprintln!("{usage}");
+            return 2;
+        }
+    };
+    let path = state_dir.join(format!("{REQUEST_PREFIX}{verb}-{id}"));
+    match std::fs::write(&path, b"") {
+        Ok(()) => {
+            println!("{verb} request for {id} left for the node's supervisor");
+            0
+        }
+        Err(e) => {
+            eprintln!("cannot leave the request at {}: {e}", path.display());
+            1
+        }
+    }
+}
+
+fn firewall_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
+    let Some(dir) = sidecars_dir(dir) else {
+        eprintln!("no sidecars folder: pass --sidecars-dir");
+        return 2;
+    };
+    let rules = match plans(state_dir, &dir) {
+        Ok(plans) => firewall_rules(&plans),
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    #[cfg(windows)]
+    {
+        if let Err(e) = crate::firewall::apply_sidecars(name, &rules) {
+            eprintln!("{e} (run it as an administrator)");
+            return 1;
+        }
+        for r in &rules {
+            println!("{}", r.describe(name));
+        }
+        0
+    }
+    #[cfg(not(windows))]
+    {
+        // The Linux and Mac nodes keep their own firewall handling; the rules are shown, not made.
+        for r in &rules {
+            println!("would make {}", r.describe(name).trim_start_matches("firewall: "));
+        }
+        0
+    }
+}
+
+/// The account name a service's configuration holds (`QueryServiceConfigW`), as `LookupAccountName`
+/// and `icacls` take it: `LocalSystem` is `NT AUTHORITY\SYSTEM`, a local `.\name` is `name`.
+pub fn service_account_name(start_name: &str) -> String {
+    let name = start_name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("LocalSystem") {
+        return r"NT AUTHORITY\SYSTEM".into();
+    }
+    name.strip_prefix(".\\").unwrap_or(name).to_string()
+}
+
+/// One line: every run of whitespace (PowerShell's and icacls' line breaks too) made one space.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `server sidecar prepare`: for every sidecar the descriptors describe (switched off ones too), its
+/// own folder made private to the installed service's account and read back (`dirs`,
+/// [`make_private_dirs`] on a node), then the sidecar firewall rules made afresh as `server sidecar
+/// firewall` makes them (`apply`, [`crate::firewall::apply_sidecars`], which reads every rule back
+/// by its name after the run). `account` is the installed service's account, `None` when it is not
+/// installed. Returns the lines to print; an error is one line naming the sidecar (or the rule,
+/// whose name holds the sidecar's id) and what failed. A descriptor the loader refuses is left out
+/// here as it is at every start: it is never started, so it needs neither folder nor rule.
+pub fn prepare_step(
+    name: &str,
+    state_dir: &Path,
+    plans: Result<Vec<Plan>, String>,
+    account: impl FnOnce(&str) -> Result<Option<String>, String>,
+    dirs: impl Fn(&Path, &[Plan], &str) -> Result<Vec<PathBuf>, String>,
+    apply: impl FnOnce(&str, &[crate::firewall::SidecarRule]) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let plans = plans.map_err(|e| one_line(&format!("sidecar descriptors: {e}")))?;
+    let account = match account(name) {
+        Ok(Some(account)) => service_account_name(&account),
+        Ok(None) => return Err(format!("service {name} is not installed: run `ragon server install` first")),
+        Err(e) => return Err(one_line(&format!("service {name}: its account cannot be read: {e}"))),
+    };
+    let mut lines = Vec::new();
+    for plan in &plans {
+        let made = dirs(state_dir, std::slice::from_ref(plan), &account).map_err(|e| one_line(&format!("sidecar {}: its folder: {e}", plan.id)))?;
+        lines.extend(made.iter().map(|d| format!("sidecar folder: {} (SYSTEM, Administrators, {account}; checked)", d.display())));
+    }
+    let rules = firewall_rules(&plans);
+    apply(name, &rules).map_err(|e| one_line(&format!("sidecar firewall rules: {e}")))?;
+    lines.extend(rules.iter().map(|r| r.describe(name)));
+    Ok(lines)
+}
+
+fn prepare_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
+    let Some(dir) = sidecars_dir(dir) else {
+        eprintln!("sidecar prepare: no sidecars folder: pass --sidecars-dir");
+        return 2;
+    };
+    #[cfg(windows)]
+    let done = prepare_step(
+        name,
+        state_dir,
+        plans(state_dir, &dir),
+        |n| crate::windows_service::account(n).map_err(|e| e.to_string()),
+        make_private_dirs,
+        crate::firewall::apply_sidecars,
+    );
+    // The Linux and Mac nodes keep their own folders and firewall: the folders are made, the rules
+    // shown, not made.
+    #[cfg(not(windows))]
+    let done = prepare_step(name, state_dir, plans(state_dir, &dir), |_| Ok(Some("the service's account".into())), make_private_dirs, |_, _| Ok(()))
+        .map(|lines| lines.into_iter().map(|l| l.strip_prefix("firewall: ").map_or(l.clone(), |r| format!("would make {r}"))).collect::<Vec<_>>());
+    match done {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("sidecar prepare: {e}");
+            1
+        }
+    }
+}
+
+/// Writes the status lines and the cards when either changed; `last` holds what was written (empty
+/// before the first write, which therefore always happens: a run with no sidecars replaces the
+/// previous run's files with its empty snapshot).
+pub fn write_status(state_dir: &Path, fleet: &Fleet, now: Instant, last: &mut String) {
+    let mut lines = fleet.status_lines(now).join("\n");
+    if !lines.is_empty() {
+        lines.push('\n');
+    }
+    let state = fleet.state(now).to_json_pretty();
+    let written = format!("{lines}\u{0}{state}");
+    if written == *last {
+        return;
+    }
+    if write_replace(&state_dir.join(STATUS_LINES), &lines).is_ok() && write_replace(&state_dir.join(STATE), &state).is_ok() {
+        *last = written;
+    }
+}
+
+fn write_replace(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listening_socket_is_found_in_the_proc_table_by_port_and_state() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+           0: 0100007F:22B8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4711 1\n\
+           1: 0100007F:22B8 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 4712 1\n\
+           2: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4713 1\n";
+        assert_eq!(listening_inodes(table, 8888), [4711]);
+        assert_eq!(listening_inodes(table, 8080), [4713]);
+        assert!(listening_inodes(table, 22).is_empty());
+    }
+
+    #[test]
+    fn a_status_answer_gives_one_short_line_and_anything_else_none() {
+        let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"detail\": \"overlay peer-address\\nup\"}";
+        assert_eq!(detail_from_answer(ok).as_deref(), Some("overlay peer-address up"));
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1c\r\n{\"detail\": \"3 engines paused\"}\r\n0\r\n\r\n";
+        assert_eq!(detail_from_answer(chunked).as_deref(), Some("3 engines paused"));
+        assert_eq!(detail_from_answer("HTTP/1.1 404 Not Found\r\n\r\n{\"detail\": \"x\"}"), None);
+        assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n{\"other\": 1}"), None);
+        assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n} nothing here {"), None);
+        assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n}{"), None);
+        assert_eq!(detail_from_answer("HTTP/1.1 200 OK\r\n\r\n{\"detail\": \"  \"}"), None);
+        let long = format!("HTTP/1.1 200 OK\r\n\r\n{{\"detail\": \"{}\"}}", "\u{e9}".repeat(300));
+        assert_eq!(detail_from_answer(&long).unwrap().chars().count(), DETAIL_MAX);
+        let exact = format!("HTTP/1.1 200 OK\r\n\r\n{{\"detail\": \"{}\"}}", "a".repeat(DETAIL_MAX));
+        assert_eq!(detail_from_answer(&exact).unwrap(), "a".repeat(DETAIL_MAX));
+    }
+
+    /// A plan for `program args` with a process health check and a 2 s `stop_grace_s`, its log in `dir`.
+    fn graced(dir: &Path, id: &str, program: &str, args: &[&str]) -> Plan {
+        let args: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
+        let text = format!(
+            r#"{{"schema": 1, "id": "{id}", "program": {program:?}, "args": [{}], "health": {{"kind": "process"}}, "stop_grace_s": 2}}"#,
+            args.join(", ")
+        );
+        let folders = Folders { install: dir.to_path_buf(), data_root: dir.to_path_buf(), state: dir.to_path_buf() };
+        std::fs::create_dir_all(folders.logs()).unwrap();
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        Descriptor::parse(&text, id).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_is_orderly_within_the_grace_and_a_kill_once_it_expires() {
+        use crate::core::Engine;
+        let dir = std::env::temp_dir().join(format!("sidecar-grace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let flag = Arc::new(AtomicBool::new(false));
+        // Ends by itself on SIGTERM, leaving a word.
+        let bye = dir.join("bye");
+        let script = format!("trap 'echo bye > {}; exit 0' TERM; while :; do sleep 0.1; done", bye.display());
+        let (mut polite, _) = make(&graced(&dir, "polite", "/bin/sh", &["-c", &script]), &flag);
+        polite.start().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let asked = Instant::now();
+        polite.kill().unwrap();
+        assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
+        assert_eq!(std::fs::read_to_string(&bye).unwrap().trim(), "bye", "it ran its own shutdown");
+        // Ignores SIGTERM: killed when the 2 s grace is over, not before, not much after.
+        let (mut stubborn, _) = make(&graced(&dir, "stubborn", "/bin/sh", &["-c", "trap '' TERM; while :; do sleep 0.1; done"]), &flag);
+        let pid = stubborn.start().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let asked = Instant::now();
+        stubborn.kill().unwrap();
+        let took = asked.elapsed();
+        assert!(took >= Duration::from_secs(2) && took < Duration::from_millis(3500), "{took:?}");
+        assert!(!Path::new(&format!("/proc/{pid}")).exists(), "killed and reaped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows: a stop's Ctrl-Break, from a supervisor without a console (the service) and from one
+    /// with its own (`server run` in a terminal). Each runs the real check in a copy of this test
+    /// program started that way, which stops two sidecars one after the other and must live to say
+    /// it passed (a Ctrl-Break that reached it would end it with STATUS_CONTROL_C_EXIT).
+    #[cfg(windows)]
+    #[test]
+    fn a_stop_ends_each_sidecar_within_its_grace_with_or_without_a_console() {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        for (flags, console) in [(DETACHED_PROCESS, "0"), (CREATE_NEW_CONSOLE, "1")] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "sidecar_run::tests::two_stops_are_each_a_ctrl_break_the_sidecar_obeys", "--nocapture", "--test-threads=1"])
+                .env("RAGON_TEST_CONSOLE", console)
+                .creation_flags(flags)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "console {console}: {:?}\n{text}", out.status);
+        }
+    }
+
+    /// The sidecar of the check: this test program, asleep. A Rust program sets no Ctrl-Break
+    /// handler, so Windows ends it with STATUS_CONTROL_C_EXIT, an exit code the supervisor's own
+    /// kill (its Job Object ended with exit code 1) never gives.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "the sidecar that two_stops_are_each_a_ctrl_break_the_sidecar_obeys starts"]
+    fn a_minute_asleep() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run with and without a console by a_stop_ends_each_sidecar_within_its_grace_with_or_without_a_console"]
+    fn two_stops_are_each_a_ctrl_break_the_sidecar_obeys() {
+        use crate::core::Engine;
+        const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
+        let console = std::env::var("RAGON_TEST_CONSOLE").unwrap() == "1";
+        assert_eq!(crate::process::has_console(), console, "started as the caller meant");
+        let dir = std::env::temp_dir().join(format!("sidecar-grace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let me = std::env::current_exe().unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut sleepers: Vec<_> = ["first", "second"]
+            .iter()
+            .map(|id| make(&graced(&dir, id, &me.display().to_string(), &["--ignored", "--exact", "sidecar_run::tests::a_minute_asleep"]), &flag).0)
+            .collect();
+        for sleeper in &mut sleepers {
+            sleeper.start().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+        // One after the other, as a node stop and two stop requests do: the second attach (or send)
+        // must work as the first did, and neither may reach this process.
+        for (i, sleeper) in sleepers.iter_mut().enumerate() {
+            assert_eq!(sleeper.try_wait().unwrap(), None, "sidecar {i} is up");
+            let asked = Instant::now();
+            Engine::ask_to_end(sleeper);
+            // It ends by itself, well inside its 2 s grace, and by the Ctrl-Break: nothing kills it here.
+            let code = loop {
+                if let Some(code) = sleeper.try_wait().unwrap() {
+                    break code;
+                }
+                assert!(asked.elapsed() < Duration::from_millis(1500), "sidecar {i} still running {:?} after the Ctrl-Break", asked.elapsed());
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            assert_eq!(code as u32, STATUS_CONTROL_C_EXIT, "sidecar {i} ended by the Ctrl-Break, not killed");
+            sleeper.kill().unwrap();
+        }
+        // Still here, after both: give a late event the time to arrive, then say so.
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_status_answer_that_drips_is_given_up_at_the_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let text = format!(r#"{{"schema": 1, "id": "slow", "program": "x", "ports": [{{"name": "http", "port": {port}}}],
+            "health": {{"kind": "http", "port": "http"}}}}"#);
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let plan = Descriptor::parse(&text, "slow").unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            // One byte every 100 ms for 3 s: each read is quick, the whole is not.
+            for _ in 0..30 {
+                if conn.write_all(b" ").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let started = Instant::now();
+        assert_eq!(status_detail(&plan), None);
+        assert!(started.elapsed() < DETAIL_DEADLINE + Duration::from_millis(400), "{:?}", started.elapsed());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_private_only_when_protected_and_for_the_three() {
+        let svc = "S-1-5-80-1-2-3-4-5";
+        let ok = [(0u8, SID_SYSTEM.to_string()), (0, SID_ADMINISTRATORS.to_string()), (0, svc.to_string())];
+        assert_eq!(dacl_is_private(true, &ok, svc), Ok(()));
+        assert!(dacl_is_private(false, &ok, svc).unwrap_err().contains("inherits"));
+        let mut users = ok.to_vec();
+        users.push((0, "S-1-5-32-545".into()));
+        assert!(dacl_is_private(true, &users, svc).unwrap_err().contains("S-1-5-32-545"));
+        // A deny entry for anyone is no admission.
+        let mut deny = ok.to_vec();
+        deny.push((1, "S-1-1-0".into()));
+        assert_eq!(dacl_is_private(true, &deny, svc), Ok(()));
+        assert!(dacl_is_private(true, &ok[..2], svc).unwrap_err().contains("not admitted"));
+        // Object (5), callback (9) and callback-object (11) allow entries can grant: refused, as is
+        // any type the check does not read, even beside a complete set of the three.
+        for kind in [5u8, 6, 9, 11, 17] {
+            let mut odd = ok.to_vec();
+            odd.push((kind, String::new()));
+            assert!(dacl_is_private(true, &odd, svc).unwrap_err().contains(&format!("type {kind}")), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_sidecar_folder_is_cut_from_inheritance_and_given_to_the_service_only() {
+        let args = private_dir_args(Path::new(r"C:\ProgramData\Ragon\bridge-signal"), r"NT SERVICE\ragon-node");
+        assert_eq!(args[1..3], ["/inheritance:r", "/grant:r"]);
+        assert_eq!(args.last().unwrap(), r"NT SERVICE\ragon-node:(OI)(CI)M");
+        assert!(!args.iter().any(|a| a.contains("Users") || a.contains("S-1-5-32-545")));
+    }
+
+    #[test]
+    fn a_sidecar_is_counted_with_the_processes_under_it() {
+        let rows = [(10, 1), (11, 10), (12, 11), (13, 1), (14, 12), (0, 0), (15, 99)];
+        assert_eq!(tree(10, &rows, |_, _| true), [10, 11, 12, 14]);
+        // An orphan whose dead parent's number is reused is not taken in.
+        assert_eq!(tree(10, &rows, |c, _| c != 11), [10]);
+        assert_eq!(stat_parent("4711 (a (b) c) S 4700 4711 4711 0 -1"), Some(4700));
+        assert_eq!(stat_parent("garbage"), None);
+        if cfg!(target_os = "linux") {
+            let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+            let me = std::process::id();
+            assert!(tree(me, &process_parents(), |_, _| true).contains(&child.id()));
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn a_port_in_use_names_its_program_and_a_free_one_is_free() {
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let owner = check_port(port, Bind::Loopback).expect("taken");
+        if cfg!(target_os = "linux") {
+            assert_eq!(owner.pid, Some(std::process::id()));
+            assert!(owner.program.is_some());
+        }
+        drop(held);
+        assert_eq!(check_port(port, Bind::Loopback), None);
+    }
+
+    #[test]
+    fn a_listener_row_matches_its_port_in_network_order() {
+        // dwLocalPort holds the port in network byte order in its low 16 bits.
+        let rows = [(u32::from(8888u16.to_be()), 77), (u32::from(80u16.to_be()), 4)];
+        assert_eq!(listener_on(&rows, 8888), Some(77));
+        assert_eq!(listener_on(&rows, 80), Some(4));
+        assert_eq!(listener_on(&rows, 81), None);
+    }
+
+    #[test]
+    fn this_process_has_memory_and_the_machine_has_some_available() {
+        if cfg!(any(windows, target_os = "linux")) {
+            assert!(memory_of(std::process::id()).is_some_and(|b| b > 0));
+            // Read a moment apart while other tests allocate: the tree's total is not below the
+            // process's own reading by more than that drift.
+            let (tree, own) = (memory_of(std::process::id()).unwrap(), process_memory(std::process::id()).unwrap());
+            assert!(tree + (64 << 20) >= own, "{tree} < {own}");
+            assert!(available_memory().is_some_and(|b| b > 0));
+        }
+    }
+
+    #[test]
+    fn a_run_with_no_sidecars_replaces_the_last_runs_status_files() {
+        let state = std::env::temp_dir().join(format!("sidecar-empty-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join(STATUS_LINES), "Web (web): running\n").unwrap();
+        std::fs::write(state.join(STATE), "[{\"id\": \"web\"}]").unwrap();
+        let fleet = build(&state, Some(&state.join("no-such-dir")), Vec::new(), &|_| {});
+        let mut last = String::new();
+        write_status(&state, &fleet, Instant::now(), &mut last);
+        assert_eq!(std::fs::read_to_string(state.join(STATUS_LINES)).unwrap(), "");
+        assert_eq!(std::fs::read_to_string(state.join(STATE)).unwrap().trim(), "[]");
+        // Unchanged: not written again.
+        std::fs::write(state.join(STATE), "touched").unwrap();
+        write_status(&state, &fleet, Instant::now(), &mut last);
+        assert_eq!(std::fs::read_to_string(state.join(STATE)).unwrap(), "touched");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn the_record_carries_the_linux_keys_and_only_lan_ports_get_rules() {
+        let ports = record_ports(&[("web".into(), 3100), ("forge-ssh".into(), 2222), ("other".into(), 1)]);
+        assert_eq!(ports, RecordPorts { web: Some(3100), search: None, forge: None, forge_ssh: Some(2222) });
+        let text = r#"{"schema": 1, "id": "forge", "program": "forgejo.exe",
+            "ports": [{"name": "http", "port": 3000}, {"name": "ssh", "port": 2222, "bind": "lan", "advertise": "forge-ssh"}]}"#;
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let plan = Descriptor::parse(text, "forge").unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
+        let rules = firewall_rules(std::slice::from_ref(&plan));
+        assert_eq!(rules.len(), 1);
+        assert_eq!((rules[0].port_name.as_str(), rules[0].port, rules[0].program.replace('\\', "/").as_str()), ("ssh", 2222, "/i/forgejo.exe"));
+        let off = Plan { enabled: false, ..plan };
+        assert!(firewall_rules(&[off]).is_empty());
+        // The record carries no SSH port, so clients look at 2222: moving it is refused, and the
+        // same setting kept at 2222 (or moving the HTTP port the record does carry) is taken.
+        let descriptor = Descriptor::parse(text, "forge").unwrap();
+        let moved = Settings::parse(r#"{"forge": {"ports": {"ssh": 2223}}}"#, "s").unwrap();
+        let why = descriptor.plan(&policy, &moved, Tier::Large, &folders).unwrap_err();
+        assert!(why.contains("\"forge\".ports.\"ssh\" cannot move from 2222"), "{why}");
+        let kept = Settings::parse(r#"{"forge": {"ports": {"ssh": 2222, "http": 3300}}}"#, "s").unwrap();
+        let plan = descriptor.plan(&policy, &kept, Tier::Large, &folders).unwrap();
+        assert_eq!(plan.ports.iter().map(|p| p.port).collect::<Vec<_>>(), [3300, 2222]);
+        // A descriptor that declares another port for it is refused too.
+        let moved_text = text.replace("\"port\": 2222", "\"port\": 2223");
+        let why = Descriptor::parse(&moved_text, "forge").unwrap_err();
+        assert!(why.contains("port \"ssh\" (2223) must be 2222"), "{why}");
+        // A refusal over the fixed port says to free it, never to move it.
+        assert!(plan.port_remedy("ssh").starts_with("free it: forge's ssh port cannot move"));
+        assert_eq!(plan.port_remedy("http"), "set sidecars.json: \"forge\".ports.\"http\" to another port");
+    }
+
+    #[test]
+    fn requests_are_taken_once_and_bad_names_are_left_alone() {
+        let dir = std::env::temp_dir().join(format!("sidecar-req-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(request_cli(&["start".into(), "voice".into(), "--state-dir".into(), dir.display().to_string()], PathBuf::new()), 0);
+        assert_eq!(request_cli(&["start".into(), "../x".into()], dir.clone()), 2);
+        std::fs::write(dir.join("sidecar-start-Bad"), b"").unwrap();
+        assert_eq!(take_requests(&dir), [(true, "voice".to_string())]);
+        assert!(take_requests(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handed_over_processes_run_beside_the_descriptors_and_log_to_the_state_directory() {
+        let dir = std::env::temp_dir().join(format!("sidecar-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = dir.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        let fleet = build(&state, None, vec![("night".into(), vec!["ragon".into(), "night".into()])], &|_| {});
+        let night = fleet.member("night").unwrap();
+        assert_eq!(night.plan.log_path, state.join("night.log"));
+        assert_eq!(night.plan.health, Health::Process);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_confined_sidecar_is_blocked_both_ways_and_may_not_listen_on_the_lan() {
+        let text = r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined",
+            "ports": [{"name": "http", "port": 3180}]}"#;
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let on = Settings::parse(r#"{"netbird-server": {"enabled": true}}"#, "s").unwrap();
+        let descriptor = Descriptor::parse(text, "netbird-server").unwrap();
+        let program = "/i/netbird-server.exe".to_string();
+        use crate::firewall::Block;
+        let both = [("block-inbound", 0, Some(Block::Inbound), program.clone()), ("block-outbound", 0, Some(Block::Outbound), program)];
+        // Off by default, and blocked already: its setup switches it on with no elevated step.
+        for settings in [Settings::default(), on.clone()] {
+            let rules = firewall_rules(&[descriptor.plan(&policy, &settings, Tier::Large, &folders).unwrap()]);
+            let seen: Vec<_> = rules.iter().map(|r| (r.port_name.as_str(), r.port, r.block, r.program.replace('\\', "/"))).collect();
+            assert_eq!(seen, both);
+        }
+        // A block wins over an allow, so a LAN port on a confined program could never be reached.
+        let lan = text.replace(r#""port": 3180}"#, r#""port": 3180, "bind": "lan"}"#);
+        assert!(Descriptor::parse(&lan, "x").unwrap_err().contains("confined"), "a lan port is refused");
+        // An outbound sidecar (the tunnel, search) is not blocked.
+        let outbound = Descriptor::parse(&text.replace("confined", "outbound"), "x").unwrap().plan(&policy, &on, Tier::Large, &folders).unwrap();
+        assert!(firewall_rules(&[outbound]).iter().all(|r| r.block.is_none()));
+    }
+
+    /// `server sidecar prepare` (what `ragon update` runs with a new tree's ragon): every described
+    /// sidecar's folder, a switched-off one too, for the installed service's account, then the rules;
+    /// a failure is one line naming the sidecar or its rule, and nothing is applied after a folder
+    /// fails.
+    #[test]
+    fn prepare_makes_every_folder_then_the_rules_and_a_failure_is_one_line_naming_it() {
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let plan = |text: &str, id: &str| Descriptor::parse(text, id).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
+        let plans = vec![
+            plan(r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined"}"#, "netbird-server"),
+            plan(r#"{"schema": 1, "id": "standin", "program": "standin.exe"}"#, "standin"),
+        ];
+        assert!(!plans[0].enabled, "netbird-server ships off and is still prepared");
+        let state = Path::new("/d/node");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let dirs = |_: &Path, p: &[Plan], account: &str| -> Result<Vec<PathBuf>, String> {
+            asked.borrow_mut().push(format!("{} {account}", p[0].id));
+            Ok(vec![PathBuf::from(format!("/d/{}", p[0].id))])
+        };
+        let mut applied = Vec::new();
+        let lines = prepare_step("ragon-node", state, Ok(plans.clone()), |n| Ok(Some(format!(r"NT SERVICE\{n}"))), dirs, |service, rules| {
+            applied = rules.iter().map(|r| format!("{service} {} {}", r.id, r.port_name)).collect();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*asked.borrow(), [r"netbird-server NT SERVICE\ragon-node", r"standin NT SERVICE\ragon-node"]);
+        assert_eq!(applied, ["ragon-node netbird-server block-inbound", "ragon-node netbird-server block-outbound"]);
+        assert_eq!(lines[0], r"sidecar folder: /d/netbird-server (SYSTEM, Administrators, NT SERVICE\ragon-node; checked)");
+        assert!(lines[2].starts_with("firewall: Ragon-Node-ragon-node-SC-netbird-server-block-inbound.* ("), "{lines:?}");
+        assert_eq!(lines.len(), 4);
+        // The account as the service's configuration holds it.
+        let local = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(Some("LocalSystem".into())), dirs, |_, _| Ok(())).unwrap();
+        assert!(local[0].ends_with(r"(SYSTEM, Administrators, NT AUTHORITY\SYSTEM; checked)"), "{local:?}");
+        let no_apply = |_: &str, _: &[crate::firewall::SidecarRule]| -> Result<(), String> { panic!("no rule may be made") };
+        // Not installed: nothing is made.
+        asked.borrow_mut().clear();
+        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(None), dirs, no_apply).unwrap_err();
+        assert_eq!(err, "service ragon-node is not installed: run `ragon server install` first");
+        assert!(asked.borrow().is_empty());
+        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Err("OpenService ragon-node:\r\n Access is denied.".into()), dirs, no_apply).unwrap_err();
+        assert_eq!(err, "service ragon-node: its account cannot be read: OpenService ragon-node: Access is denied.");
+        // A folder that is not private: named by its sidecar, and no rule is made.
+        let open = |_: &Path, p: &[Plan], _: &str| -> Result<Vec<PathBuf>, String> {
+            if p[0].id == "standin" { Err("C:\\ProgramData\\Ragon\\standin: not private:\n  it also admits S-1-1-0".into()) } else { Ok(Vec::new()) }
+        };
+        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(Some("x".into())), open, no_apply).unwrap_err();
+        assert_eq!(err, r"sidecar standin: its folder: C:\ProgramData\Ragon\standin: not private: it also admits S-1-1-0");
+        // A rule that cannot be made: one line, the rule's name holding the sidecar's id.
+        let refused = |_: &str, _: &[crate::firewall::SidecarRule]| -> Result<(), String> {
+            Err("firewall rules: powershell exit code: 1: rule Ragon-Node-ragon-node-SC-netbird-server-block-inbound.0a1b2c3d not made:\r\n Access is denied.\r\n".into())
+        };
+        let err = prepare_step("ragon-node", state, Ok(plans), |_| Ok(Some("x".into())), dirs, refused).unwrap_err();
+        assert!(!err.contains(['\n', '\r']) && err.starts_with("sidecar firewall rules: ") && err.contains("SC-netbird-server-block-inbound") && err.ends_with("Access is denied."), "{err}");
+        let err = prepare_step("ragon-node", state, Err("policy.json: no budget".into()), |_| panic!("not asked"), dirs, no_apply).unwrap_err();
+        assert_eq!(err, "sidecar descriptors: policy.json: no budget");
+    }
+
+    #[test]
+    fn a_service_account_is_named_as_the_lookup_takes_it() {
+        assert_eq!(service_account_name("LocalSystem"), r"NT AUTHORITY\SYSTEM");
+        assert_eq!(service_account_name(""), r"NT AUTHORITY\SYSTEM");
+        assert_eq!(service_account_name(r".\ragon"), "ragon");
+        assert_eq!(service_account_name(r"NT SERVICE\ragon-node"), r"NT SERVICE\ragon-node");
+        assert_eq!(service_account_name(r"NT AUTHORITY\LocalService"), r"NT AUTHORITY\LocalService");
+    }
+
+    /// The verb itself, from the command line: the descriptors' folders are made (each sidecar's
+    /// `{data_dir}` beside the state folder) and the rules shown; descriptors that cannot be read
+    /// and a bad service name are refused.
+    #[cfg(not(windows))]
+    #[test]
+    fn server_sidecar_prepare_makes_each_folder_and_refuses_what_it_cannot_read() {
+        let dir = std::env::temp_dir().join(format!("sidecar-prepare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, sidecars) = (dir.join("node"), dir.join("sidecars"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&sidecars).unwrap();
+        let (state_arg, sidecars_arg) = (state.display().to_string(), sidecars.display().to_string());
+        let args = |name: &str| -> Vec<String> {
+            ["prepare", "--name", name, "--state-dir", &state_arg, "--sidecars-dir", &sidecars_arg].map(String::from).to_vec()
+        };
+        assert_eq!(request_cli(&args("ragon-node"), PathBuf::new()), 1, "no policy.json: nothing to prepare from");
+        std::fs::write(sidecars.join(sidecar::POLICY_FILE), include_str!("../sidecars/policy.json")).unwrap();
+        std::fs::write(sidecars.join("netbird-server.json"), r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined"}"#).unwrap();
+        std::fs::write(sidecars.join("standin.json"), r#"{"schema": 1, "id": "standin", "program": "standin.exe"}"#).unwrap();
+        assert_eq!(request_cli(&args("ragon-node"), PathBuf::new()), 0);
+        assert!(dir.join("netbird-server").is_dir() && dir.join("standin").is_dir());
+        assert_eq!(request_cli(&args("a-SC-b"), PathBuf::new()), 2);
+        assert_eq!(request_cli(&["prepare".into(), "--name".into()], PathBuf::new()), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Elevated (a box proof): the real folder step and rules for the current user as the account;
+    /// a folder another account may read (an explicit Everyone entry the grant leaves in place)
+    /// fails the preparation, naming the sidecar.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs an administrator: run by the box proof of `server sidecar prepare`"]
+    fn prepare_on_windows_reads_each_folder_back_and_refuses_one_another_account_may_read() {
+        let dir = std::env::temp_dir().join(format!("sidecar-prepare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = dir.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        let service = format!("ragon-test-prep-{}", std::process::id());
+        let folders = Folders { install: dir.clone(), data_root: dir.clone(), state: state.clone() };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let plans = vec![Descriptor::parse(r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined"}"#, "netbird-server")
+            .unwrap()
+            .plan(&policy, &Settings::default(), Tier::Large, &folders)
+            .unwrap()];
+        let me = std::env::var("USERNAME").unwrap();
+        let account = |_: &str| -> Result<Option<String>, String> { Ok(Some(me.clone())) };
+        let lines = prepare_step(&service, &state, Ok(plans.clone()), account, make_private_dirs, crate::firewall::apply_sidecars).unwrap();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let everyone = std::process::Command::new("icacls").args([dir.join("netbird-server").display().to_string(), "/grant".into(), "*S-1-1-0:(R)".into()]).output().unwrap();
+        assert!(everyone.status.success());
+        let err = prepare_step(&service, &state, Ok(plans), account, make_private_dirs, crate::firewall::apply_sidecars).unwrap_err();
+        assert!(err.starts_with("sidecar netbird-server: its folder: ") && err.contains("S-1-1-0") && !err.contains('\n'), "{err}");
+        crate::firewall::apply_sidecars(&service, &[]).unwrap();
+        crate::firewall::remove(&service).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The real start: `build` from a sidecars folder, two sidecars with a GPU reserve and room for
+    /// one; each child reports what it was handed (the GPU variable, the start mode and its
+    /// `{gpu_device}` argument), and the state file says which holds the GPU.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gpu_reserve_is_granted_while_it_fits_and_the_other_sidecar_starts_on_the_cpu() {
+        let dir = std::env::temp_dir().join(format!("sidecar-gpu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, sidecars) = (dir.join("node"), dir.join("sidecars"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&sidecars).unwrap();
+        std::fs::write(
+            sidecars.join(sidecar::POLICY_FILE),
+            r#"{"budget_mb": {"64": 8192, "128": 8192}, "gpu_budget_mb": {"64": 1280, "128": 1280},
+                "default": {"share_mb": 512, "shed_rank": 5}}"#,
+        )
+        .unwrap();
+        let seen = |id: &str| dir.join(format!("{id}.seen"));
+        for id in ["voice-a", "voice-b"] {
+            let script = format!("echo \"$RAGON_SIDECAR_GPU $RAGON_SIDECAR_START_MODE $1\" > {}.part && mv {0}.part {0}; exec sleep 30", seen(id).display());
+            let text = format!(
+                r#"{{"schema": 1, "id": "{id}", "program": "/bin/sh", "args": ["-c", {script:?}, "sh", "{{gpu_device}}"],
+                   "health": {{"kind": "process"}}, "gpu": {{"vram_reserve_mb": 1280}}, "stop_grace_s": 1}}"#
+            );
+            std::fs::write(sidecars.join(format!("{id}.json")), text).unwrap();
+        }
+        let mut fleet = build(&state, Some(&sidecars), Vec::new(), &|line| panic!("{line}"));
+        let mut now = Instant::now();
+        for _ in 0..50 {
+            fleet.tick(now);
+            if seen("voice-a").exists() && seen("voice-b").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            now += Duration::from_millis(100);
+        }
+        let mut told: Vec<String> = ["voice-a", "voice-b"].iter().map(|id| std::fs::read_to_string(seen(id)).unwrap().trim().to_string()).collect();
+        told.sort();
+        assert_eq!(told, ["denied always cpu", "granted always auto"]);
+        fleet.tick(now);
+        let mut last = String::new();
+        write_status(&state, &fleet, now, &mut last);
+        let cards: String = std::fs::read_to_string(state.join(STATE)).unwrap().chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(cards.contains("\"gpu\":\"granted\"") && cards.contains("\"gpu\":\"denied\""), "{cards}");
+        fleet.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

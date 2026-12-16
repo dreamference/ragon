@@ -45,7 +45,7 @@ pub const STALE_AFTER_S: u64 = 15;
 
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
-[--advertise NODE_ID] [--launchd daemon|agent] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)";
+[--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -65,6 +65,8 @@ pub struct Options {
     /// The node id to advertise on the LAN while `run` supervises (the launcher's hooks register
     /// it); on Windows `install` with it also makes the node's firewall rules (src/firewall.rs).
     pub advertise: Option<String>,
+    /// The installed sidecars' descriptors (src/sidecar.rs); `run` starts and watches each one.
+    pub sidecars_dir: Option<PathBuf>,
     pub engine: Vec<String>,
 }
 
@@ -104,6 +106,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         jobs_dir: None,
         launchd: None,
         advertise: None,
+        sidecars_dir: None,
         engine: Vec::new(),
     };
     while let Some(arg) = it.next() {
@@ -113,7 +116,14 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                 opts.engine = it.by_ref().cloned().collect();
                 break;
             }
-            "--name" => opts.name = value("--name")?,
+            "--name" => {
+                let name = value("--name")?;
+                // It names the service, its firewall rules and their cleanup prefix.
+                if !crate::firewall::service_name_ok(&name) {
+                    return Err(format!("--name {name:?}: letters, digits, '_' and '-' only, and no '-SC-'"));
+                }
+                opts.name = name;
+            }
             "--state-dir" => opts.state_dir = PathBuf::from(value("--state-dir")?),
             "--host" => opts.host = value("--host")?,
             "--port" => opts.port = value("--port")?.parse().map_err(|_| "--port needs a number".to_string())?,
@@ -126,6 +136,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             "--service" => opts.service = true,
             "--jobs-dir" => opts.jobs_dir = Some(PathBuf::from(value("--jobs-dir")?)),
             "--launchd" => opts.launchd = Some(value("--launchd")?),
+            "--sidecars-dir" => opts.sidecars_dir = Some(PathBuf::from(value("--sidecars-dir")?)),
             "--advertise" => {
                 let id = value("--advertise")?;
                 if id.trim().is_empty() || id.starts_with('-') {
@@ -175,7 +186,20 @@ pub trait NodeHooks {
     fn canary(&self) -> bool {
         false
     }
+    /// The node's air-gap state from the one reader (`ragon airgapped --json`), asked every
+    /// [`AIRGAP_RECHECK`]; `None` when these hooks do not read it. Shown on the status line of a
+    /// sidecar that needs the network; nothing is stopped for it.
+    fn airgapped(&self) -> Option<bool> {
+        None
+    }
+    /// The node-record entries of the running sidecars (`(key, port)`: `web`, `search`, `forge`,
+    /// `forge-ssh`; [`crate::sidecar_run::record_ports`]), on each change; [`NodeHooks::on_state`]
+    /// is called right after, so the record follows at once.
+    fn on_sidecars(&mut self, _advertised: &[(String, u16)]) {}
 }
+
+/// How often the sidecars' air-gap state is asked again.
+pub const AIRGAP_RECHECK: Duration = Duration::from_secs(30);
 
 /// No sidecars, nothing on a state change.
 pub struct NoHooks;
@@ -205,6 +229,9 @@ pub fn run_with_owned(args: &[String], mut hooks: Box<dyn NodeHooks + Send>) -> 
 pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some("job") {
         return crate::job_cli::run(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("sidecar") {
+        return crate::sidecar_run::request_cli(&args[1..], default_state_dir());
     }
     let opts = match parse(args) {
         Ok(opts) => opts,
@@ -246,6 +273,9 @@ pub fn run_args(opts: &Options, service: bool) -> Vec<String> {
     }
     if let Some(id) = &opts.advertise {
         args.extend(["--advertise".into(), id.clone()]);
+    }
+    if let Some(dir) = &opts.sidecars_dir {
+        args.extend(["--sidecars-dir".into(), dir.display().to_string()]);
     }
     args.push("--".into());
     args.extend(opts.engine.iter().cloned());
@@ -337,15 +367,6 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     })
 }
 
-/// A sidecar is up while its process runs: it has no health endpoint the supervisor knows.
-struct Alive;
-
-impl core::Probe for Alive {
-    fn healthy(&mut self) -> bool {
-        true
-    }
-}
-
 /// Whether the hooks hear the reported state now: on a change, and again every `recheck`.
 fn on_state_due(changed: bool, recheck: Option<Duration>, since_told: Duration) -> bool {
     changed || recheck.is_some_and(|every| since_told >= every)
@@ -417,24 +438,26 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
     let mut sup = Supervisor::new(engine, probe, policy);
     let me = std::process::id();
     let mut power = PowerWatch::default();
-    let mut sidecars = Vec::new();
-    for (name, argv) in hooks.sidecars() {
-        let Some((program, args)) = argv.split_first() else { continue };
-        let log = opts.state_dir.join(format!("{name}.log"));
-        match ChildEngine::new(PathBuf::from(program), args.to_vec(), Some(log)) {
-            Ok(child) => sidecars.push((name, Supervisor::new(child, Alive, Policy::default()), String::new())),
-            Err(e) => eprintln!("server run: {name}: {e}"),
+    let log = opts.state_dir.join(SUPERVISOR_LOG);
+    let say = move |line: &str| {
+        use std::io::Write;
+        eprintln!("server run: {line}");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+            let _ = writeln!(f, "server run: {line}");
         }
-    }
+    };
+    let mut fleet = crate::sidecar_run::build(&opts.state_dir, opts.sidecars_dir.as_deref(), hooks.sidecars(), &say);
+    let mut fleet_lines = String::new();
+    let mut advertised: Vec<(String, u16)> = Vec::new();
+    let mut airgap_read_at: Option<Instant> = None;
     let mut reported = (String::new(), true);
     let mut told_at = Instant::now();
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
     loop {
         if stop.load(Ordering::SeqCst) || stop_file.exists() {
-            for (_, sidecar, _) in &mut sidecars {
-                sidecar.stop();
-            }
+            fleet.stop_all();
+            crate::sidecar_run::write_status(&opts.state_dir, &fleet, Instant::now(), &mut fleet_lines);
             sup.stop();
             let _ = std::fs::remove_file(&stop_file);
             write_status(opts, &url, &sup.snapshot(Instant::now()), None, None);
@@ -442,14 +465,31 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks
             return 0;
         }
         let mut wait = sup.tick(Instant::now());
-        for (name, sidecar, last) in &mut sidecars {
-            wait = wait.min(sidecar.tick(Instant::now()));
-            let snap = sidecar.snapshot(Instant::now());
-            if snap.state.as_str() != last.as_str() {
-                *last = snap.state.as_str().to_string();
-                eprintln!("server run: {name}: {last} (pid {})", opt(snap.engine_pid));
+        for (start, id) in crate::sidecar_run::take_requests(&opts.state_dir) {
+            let answer = if start { fleet.request_start(&id) } else { fleet.request_stop(&id) };
+            if let crate::fleet::Answer::Refused(why) = answer {
+                say(&format!("sidecar request refused: {why}"));
             }
         }
+        if airgap_read_at.is_none_or(|t| t.elapsed() >= AIRGAP_RECHECK) {
+            airgap_read_at = Some(Instant::now());
+            if let Some(on) = hooks.airgapped() {
+                fleet.set_airgapped(on);
+            }
+        }
+        wait = wait.min(fleet.tick(Instant::now()));
+        let now_advertised = fleet.advertised();
+        if now_advertised != advertised {
+            advertised = now_advertised;
+            hooks.on_sidecars(&advertised);
+            // Heard again below, with the new ports.
+            reported = (String::new(), true);
+        }
+        // A sidecar's change of state goes to supervisor.log once (the service's stderr goes nowhere).
+        for line in fleet.changes(Instant::now()) {
+            say(&format!("sidecar: {line}"));
+        }
+        crate::sidecar_run::write_status(&opts.state_dir, &fleet, Instant::now(), &mut fleet_lines);
         let battery = power.poll(Instant::now());
         let snap = sup.snapshot(Instant::now());
         let healthy = snap.state.as_str() == "healthy";
@@ -659,6 +699,12 @@ fn status(opts: &Options) -> i32 {
     let (text, code) =
         status_report(&opts.name, &service_state(opts), file.as_deref(), unix_now(), live.status_code(), &probe.url());
     print!("{text}");
+    // One line per sidecar, as the running supervisor last wrote them (src/fleet.rs).
+    if let Ok(lines) = std::fs::read_to_string(opts.state_dir.join(crate::sidecar_run::STATUS_LINES)) {
+        for line in lines.lines().filter(|l| !l.is_empty()) {
+            println!("sidecar: {line}");
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         let source = mac::output("pmset", &["-g".into(), "batt".into()])
@@ -866,6 +912,51 @@ fn install(opts: &Options) -> i32 {
             }
             println!("firewall: {} (UDP 5353, ragon) and {} (TCP {}, the engine), Private and Domain only",
                 crate::firewall::mdns_rule_name(&opts.name), crate::firewall::tcp_rule_name(&opts.name), opts.port);
+        }
+        // The sidecars' LAN ports (a descriptor's `bind: lan`), for their own programs, Private and
+        // Domain only (Q16). The service account cannot make rules, so they are made here; after a
+        // port change in the settings, `server sidecar firewall` makes them again.
+        if let Some(dir) = crate::sidecar_run::sidecars_dir(opts.sidecars_dir.as_deref()) {
+            let plans = crate::sidecar_run::plans(&opts.state_dir, &dir);
+            // Each sidecar's own folder, private to the service (a bridge's keys live there), read
+            // back after it is set. A folder that is not private stops the install: the service is
+            // removed again before it ever runs, so no sidecar writes a key into an open folder.
+            match plans.as_ref().map_err(String::clone).and_then(|p| crate::sidecar_run::make_private_dirs(&opts.state_dir, p, &account)) {
+                Ok(dirs) => {
+                    for d in &dirs {
+                        println!("sidecar folder: {} (SYSTEM, Administrators, {account}; checked)", d.display());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("server install: sidecar folders: {e}; the service is removed again");
+                    if opts.advertise.is_some() {
+                        let _ = crate::firewall::remove(&opts.name);
+                    }
+                    if virtual_account {
+                        let _ = crate::counters::revoke(&opts.name);
+                    }
+                    let _ = crate::windows_service::uninstall(&opts.name);
+                    return 1;
+                }
+            }
+            match sidecar_rules_step(&opts.name, plans, crate::firewall::apply_sidecars) {
+                Ok(lines) => {
+                    for line in &lines {
+                        println!("{line}");
+                    }
+                }
+                // Not a node without them: a confined sidecar's blocks are part of what the install
+                // promises (I1), so the install fails and is undone, as for the folders above.
+                Err(e) => {
+                    eprintln!("server install: {e}; the service is removed again");
+                    let _ = crate::firewall::remove(&opts.name);
+                    if virtual_account {
+                        let _ = crate::counters::revoke(&opts.name);
+                    }
+                    let _ = crate::windows_service::uninstall(&opts.name);
+                    return 1;
+                }
+            }
         }
         0
     }
@@ -1176,6 +1267,20 @@ pub fn status_path(state_dir: &Path) -> PathBuf {
     state_dir.join(STATUS_FILE)
 }
 
+/// The sidecars' firewall rules at install, made through APPLY (`firewall::apply_sidecars`): the
+/// lines to print, or why the install must fail (the plans could not be read, or a rule could not
+/// be made; the script then leaves the rules of the last good run as they were).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn sidecar_rules_step(
+    service: &str,
+    plans: Result<Vec<crate::sidecar::Plan>, String>,
+    apply: impl FnOnce(&str, &[crate::firewall::SidecarRule]) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let rules = crate::sidecar_run::firewall_rules(&plans.map_err(|e| format!("sidecar firewall rules: {e}"))?);
+    apply(service, &rules).map_err(|e| format!("sidecar firewall rules: {e}"))?;
+    Ok(rules.iter().map(|r| r.describe(service)).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1348,4 +1453,28 @@ mod tests {
         let (stale, _) = status_report("ragon-node", "n/a", Some(&on_battery), NOW + 60, None, "u");
         assert!(stale.ends_with("\nupdated: 2026-11-25T10:00:00Z\n"), "{stale}");
     }
+
+    #[test]
+    fn an_install_fails_when_a_sidecar_rule_cannot_be_made() {
+        use crate::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+        let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let text = r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined"}"#;
+        let plan = Descriptor::parse(text, "netbird-server").unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap();
+        // Made: both blocks are printed, for a sidecar that is still off.
+        let mut asked = Vec::new();
+        let lines = sidecar_rules_step("ragon-node", Ok(vec![plan.clone()]), |service, rules| {
+            asked.extend(rules.iter().map(|r| (service.to_string(), r.port_name.clone())));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(asked, [("ragon-node".to_string(), "block-inbound".to_string()), ("ragon-node".to_string(), "block-outbound".to_string())]);
+        assert!(lines.len() == 2 && lines[0].contains("every inbound connection") && lines[1].contains("every outbound connection"), "{lines:?}");
+        // Refused by the firewall, or no plans: the install fails with the reason.
+        let refused = sidecar_rules_step("ragon-node", Ok(vec![plan]), |_, _| Err("Access is denied".into())).unwrap_err();
+        assert_eq!(refused, "sidecar firewall rules: Access is denied");
+        let unread = sidecar_rules_step("ragon-node", Err("policy.json: no budget".into()), |_, _| panic!("nothing to apply")).unwrap_err();
+        assert!(unread.contains("no budget"), "{unread}");
+    }
 }
+
