@@ -28,6 +28,8 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../ActionForm.tsx", "aria-label={en.manualCopyLabel(label)}"],
   // The first-run wizard is the shell's overlay, not a page of the fleet: nothing navigates into it.
   ["../pages/first-run/FirstRunWizard.tsx", 'name="first-run-role"'],
+  // The idle lock's unlock password is a proof field, like the confirmation's.
+  ["../AdminShell.tsx", 'data-admin-control="idle-unlock-password"'],
 ];
 
 describe("the Ask reference's page side", () => {
