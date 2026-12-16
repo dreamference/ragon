@@ -85,4 +85,25 @@ describe("T15 labs cases", () => {
     expect(html).toContain('data-labs-row="diffusion_sidecar"');
     expect(html).toContain('data-admin-control="labs-switch-diffusion_sidecar"');
   });
+
+  it("F22b review: a greyed, refused or ok:false answer is a failure on the row, never Saved", async () => {
+    const node = "primary";
+    for (const answer of [{ summary: "Not on this platform.", greyed: true as const }, { ok: false, refused: "x", summary: "no" }, { ok: false, summary: "no" }]) {
+      const transport = { ...mockPrimary(), fetchPicks: undefined, run: async () => answer };
+      await expect(transportLabs(transport, node).set("diffusion_sidecar", true)).rejects.toThrow();
+    }
+  });
+
+  it("F22b review: two rows settling in the same turn keep each other's result", () => {
+    const switches = [{ name: "a", on: false, effect: "e", rollback: "r" }, { name: "b", on: false, effect: "e", rollback: "r" }];
+    let rows = labsSaving(labsSaving({}, "a", true), "b", true);
+    let state = switches;
+    // The page applies each settlement as a functional update on the latest state.
+    for (const name of ["a", "b"]) {
+      state = labsSettled(state, {}, name, true, { summary: "On" }).switches;
+      rows = labsSettled([switches.find(item => item.name === name)!], rows, name, true, { summary: "On" }).rows;
+    }
+    expect(state.map(item => item.on)).toEqual([true, true]);
+    expect(Object.values(rows).map(row => row.phase)).toEqual(["saved", "saved"]);
+  });
 });

@@ -47,13 +47,14 @@ export function LabsPage({ source, initial }: { source: LabsSource; initial?: La
   const [rows, setRows] = useState<LabsRows>({});
   const [note, setNote] = useState("");
   const scope = useRef<AbortController>(null);
-  const current = useRef<{ switches: LabsSwitch[]; rows: LabsRows }>({ switches: initial ?? [], rows: {} });
-  current.current = { switches: switches ?? [], rows };
+  // Switches with a change on the way, updated at once (not at the next render) so a second click cannot slip in.
+  const inFlight = useRef(new Set<string>());
   useEffect(() => {
     const controller = new AbortController();
     scope.current = controller;
     setSwitches(initial);
     setRows({});
+    inFlight.current = new Set();
     setNote("");
     if (!initial) {
       void source.list().then(items => {
@@ -67,15 +68,18 @@ export function LabsPage({ source, initial }: { source: LabsSource; initial?: La
 
   async function toggle(item: LabsSwitch, on: boolean) {
     const signal = scope.current?.signal;
-    if (!signal || signal.aborted || current.current.rows[item.name]?.phase === "saving") return;
+    if (!signal || signal.aborted || inFlight.current.has(item.name)) return;
+    const pending = inFlight.current;
+    pending.add(item.name);
     setRows(previous => labsSaving(previous, item.name, on));
     let outcome: { summary: string } | { failed: true };
     try { outcome = { summary: await source.set(item.name, on) }; }
     catch { outcome = { failed: true }; }
+    pending.delete(item.name);
     if (signal.aborted) return;
-    const next = labsSettled(current.current.switches, current.current.rows, item.name, on, outcome);
-    setSwitches(next.switches);
-    setRows(next.rows);
+    // Functional updates: two rows settling in the same turn each change only their own entry.
+    setSwitches(previous => previous && labsSettled(previous, {}, item.name, on, outcome).switches);
+    setRows(previous => labsSettled([{ ...item }], previous, item.name, on, outcome).rows);
   }
   return <section className="admin-labs">
     <h2>{t.title}</h2>
