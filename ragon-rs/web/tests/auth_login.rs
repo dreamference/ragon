@@ -191,6 +191,19 @@ async fn a_create_the_node_refuses_comes_back_as_its_plain_sentence() {
 }
 
 #[tokio::test]
+async fn a_sign_in_with_no_accounts_service_says_why_in_the_relays_shape() {
+    let (_, dir) = server_for("down").await;
+    // Nothing listens on the discard port.
+    let config = Config { accounts_addr: "127.0.0.1:9".to_string(), ..Config::for_test(&dir.0, dir.0.join("home"), 3100) };
+    let server = Server::new(config).unwrap();
+    let (status, body) = call(&server, post_json("/api/auth/login", None, json!({ "username": "ann", "password": "pw" }))).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    let error = serde_json::from_str::<Value>(&body).unwrap()["error"].clone();
+    assert_eq!(error["code"], "accounts_unavailable");
+    assert_eq!(error["reason"], "unreachable");
+}
+
+#[tokio::test]
 async fn the_page_signs_in_with_the_password_grant() {
     let (server, _dir) = server_for("login").await;
     let (status, body) = call(&server, post_json("/api/auth/login", None, json!({ "username": "ann", "password": "pw" }))).await;

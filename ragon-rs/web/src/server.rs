@@ -1813,7 +1813,11 @@ async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes)
 fn forwarded(answer: Result<(u16, serde_json::Value), String>) -> Response {
     match answer {
         Ok((status, body)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
-        Err(reason) => json_response(StatusCode::BAD_GATEWAY, json!({ "error": "server_error", "error_description": reason })),
+        // The relay's refusal shape (account.rs), so the page says it in the reader's language.
+        Err(reason) => json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason } }),
+        ),
     }
 }
 
