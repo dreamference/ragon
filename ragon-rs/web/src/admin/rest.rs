@@ -2,7 +2,7 @@
 
 use axum::body::Body;
 use axum::extract::Query;
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -335,7 +335,7 @@ pub(super) async fn command(
             server.admin.clock.now(),
             cancellable,
         );
-        return answer(StatusCode::ACCEPTED, projected);
+        return accepted(node, projected);
     }
     if let Some(rep) = operation
         .success
@@ -445,4 +445,32 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
             .insert(axum::http::header::RETRY_AFTER, delay.into());
     }
     reply
+}
+
+/// A started command: the Operation, and in `Location` the resource the published reference
+/// says it names.
+fn accepted(node: &str, operation: Value) -> Response {
+    let location = operation["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .and_then(|id| HeaderValue::from_str(&format!("/api/admin/v1/nodes/{node}/operations/{id}")).ok());
+    let mut response = answer(StatusCode::ACCEPTED, operation);
+    if let Some(location) = location {
+        response.headers_mut().insert(header::LOCATION, location);
+    }
+    response
+}
+
+#[cfg(test)]
+mod accepted_tests {
+    use super::*;
+
+    #[test]
+    fn a_started_command_names_its_operation_in_location() {
+        let response = accepted("node-1", json!({ "id": "job-1", "state": "queued" }));
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(response.headers()[header::LOCATION], "/api/admin/v1/nodes/node-1/operations/job-1");
+        // Nothing to name: no header is better than one that leads nowhere.
+        assert!(!accepted("node-1", json!({ "state": "queued" })).headers().contains_key(header::LOCATION));
+    }
 }
