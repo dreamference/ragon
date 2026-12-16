@@ -9,6 +9,14 @@
     Object.keys(values || {}).forEach(function (name) { out = out.split("{" + name + "}").join(values[name]); });
     return out;
   };
+  // A refusal in the page's language. A code the page knows reads as that text alone; any other keeps the
+  // server's own code or words after it, so an unexpected failure can still be diagnosed.
+  function refusal(body, known, text) {
+    var code = body && typeof body.error === "string" ? body.error : "";
+    if (code && known.indexOf(code) >= 0) return text;
+    var detail = (body && typeof body.error_description === "string" && body.error_description) || code;
+    return detail ? text + " (" + detail + ")" : text;
+  }
   var TOKEN = "ragon.account.token";
   var REFRESH = "ragon.account.refresh";
   var $ = function (id) { return document.getElementById(id); };
@@ -28,12 +36,15 @@
       init.body = JSON.stringify(body);
     }
     return fetch(path, init).then(function (r) {
-      return r.text().then(function (t) {
+      return r.text().then(function (raw) {
         var data = null;
-        try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
+        try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
         if (!r.ok) {
-          var msg = data && data.error && (data.error.message || data.error);
-          var err = new Error(typeof msg === "string" ? msg : t("access.js.requestFailed", "Request failed ({status}).", { status: r.status }));
+          // The service's own words stay as diagnostics after the page's sentence, never instead of it.
+          var error = data && data.error;
+          var detail = error && typeof error === "object" ? (error.message || error.code) : error;
+          var text = t("access.js.requestFailed", "Request failed ({status}).", { status: r.status });
+          var err = new Error(typeof detail === "string" && detail ? text + " (" + detail + ")" : text);
           err.status = r.status;
           throw err;
         }
@@ -54,8 +65,11 @@
     return td;
   }
 
+  // In the page's language (the server chose it and set <html lang>), in this browser's time zone.
   function when(seconds) {
-    return seconds ? new Date(seconds * 1000).toLocaleString() : "";
+    if (!seconds) return "";
+    var date = new Date(seconds * 1000);
+    try { return date.toLocaleString(document.documentElement.lang || undefined); } catch (e) { return date.toLocaleString(); }
   }
 
   function button(label, action, className) {
@@ -232,7 +246,7 @@
     }).then(function (r) {
       $("password").value = "";
       if (!r.ok || !r.data.access_token) {
-        say(r.data.error_description || t("access.js.signInFailed", "Sign in failed."), true);
+        say(refusal(r.data, ["invalid_grant", "invalid_request"], t("access.js.signInFailed", "Sign in failed.")), true);
         return null;
       }
       localStorage.setItem(TOKEN, r.data.access_token);

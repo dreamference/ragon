@@ -10,6 +10,14 @@
     Object.keys(values || {}).forEach(function (name) { out = out.split("{" + name + "}").join(values[name]); });
     return out;
   };
+  // A refusal in the page's language. A code the page knows reads as that text alone; any other keeps the
+  // server's own code or words after it, so an unexpected failure can still be diagnosed.
+  function refusal(body, known, text) {
+    var code = body && typeof body.error === "string" ? body.error : "";
+    if (code && known.indexOf(code) >= 0) return text;
+    var detail = (body && typeof body.error_description === "string" && body.error_description) || code;
+    return detail ? text + " (" + detail + ")" : text;
+  }
   var KEY = "ragon.session";
   var path = location.pathname;
   var query = new URLSearchParams(location.search);
@@ -52,7 +60,7 @@
   }
   function signIn(create) {
     post("/api/auth/login", { username: $("username").value, password: $("password").value, create: !!create }).then(function (r) {
-      if (!r.ok) { say(r.body.error_description || t("access.js.failed", "That did not work."), true); return; }
+      if (!r.ok) { say(refusal(r.body, ["invalid_grant", "invalid_request"], t("access.js.signInFailed", "Sign in failed.")), true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
   }
@@ -70,7 +78,8 @@
     var s = saved();
     if (!s) { show("signin"); return; }
     post("/api/auth/device", { user_code: $("user-code").value.replace(/[\s-]/g, "").toUpperCase() }, s.access_token).then(function (r) {
-      say(r.ok ? t("access.js.approved", "Approved. You can go back to the other device.") : (r.body.error_description || t("access.js.codeRejected", "That code was not accepted.")), !r.ok);
+      say(r.ok ? t("access.js.approved", "Approved. You can go back to the other device.")
+        : refusal(r.body, ["invalid_request", "invalid_grant", "expired_token", "access_denied"], t("access.js.codeRejected", "That code was not accepted.")), !r.ok);
     });
   });
   $("do-allow").addEventListener("click", function () {
@@ -80,7 +89,7 @@
     query.forEach(function (value, name) { body[name] = value; });
     post("/api/auth/authorize", body, s.access_token).then(function (r) {
       if (r.ok && r.body.redirect_to) { location.href = r.body.redirect_to; return; }
-      say(r.body.error_description || t("access.js.notAllowed", "That was not allowed."), true);
+      say(refusal(r.body, ["access_denied", "invalid_request", "invalid_client", "invalid_grant"], t("access.js.notAllowed", "That was not allowed.")), true);
     });
   });
   if (query.get("user_code")) $("user-code").value = query.get("user_code");
