@@ -33,6 +33,7 @@ mod wire_json;
 pub mod runtime;
 mod seams;
 mod text;
+pub mod warm_worker;
 
 use std::net::IpAddr;
 use std::net::SocketAddr;

@@ -196,6 +196,7 @@
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
+/ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
 /sidecars/voice/ARCHIVE.md                      @dreamference/web
 /sidecars/voice/checks/Cargo.toml               @dreamference/web
 /sidecars/voice/checks/admission.rs             @dreamference/web
@@ -433,6 +434,7 @@
 /ragon-rs/vectors/logging/                      @dreamference/security @dreamference/agent
 /ragon-rs/airgapped/                             @dreamference/security
 /ragon-web-rs/src/airgapped.rs                   @dreamference/security
+/ragon-rs/src/remote_node_peer.rs                @dreamference/nodes @dreamference/security
 /ragon-rs/src/airgapped.rs                       @dreamference/security
 /ragon-rs/src/audit.rs                           @dreamference/security
 /ragon-rs/src/auth/                              @dreamference/security
@@ -462,6 +464,8 @@
 /dreamference/admin/admin_actions.json           @dreamference/security @dreamference/web @dreamference/desktop
 /dreamference/admin/catalogue.py                 @dreamference/security @dreamference/web
 /dreamference/admin/runner.py                      @dreamference/security @dreamference/web
+/dreamference/admin/availability.py              @dreamference/security @dreamference/web
+/dreamference/admin/result_adapters.py           @dreamference/security @dreamference/web
 /dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
 /dreamference/admin/fleet.py                      @dreamference/security @dreamference/web
 /dreamference/admin/fleet_busy_error.py            @dreamference/security @dreamference/web
@@ -469,6 +473,7 @@
 /tests/test_admin_fleet.py                       @dreamference/security @dreamference/web
 /tests/test_admin_catalogue.py                   @dreamference/security @dreamference/web
 /tests/test_admin_exec.py                         @dreamference/security @dreamference/web
+/tests/test_admin_availability.py                @dreamference/security @dreamference/web
 /codex-patches/0013-*                           @dreamference/security @dreamference/agent
 /codex-patches/0015-*                           @dreamference/security @dreamference/agent
 /codex-patches/0016-*                           @dreamference/security @dreamference/agent
