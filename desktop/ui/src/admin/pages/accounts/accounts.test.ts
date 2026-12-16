@@ -5,7 +5,7 @@ import { AdminPage } from "../../AdminShell";
 import { submit } from "../../ActionForm";
 import { connectAdmin } from "../../production";
 import type { Session } from "../../transport";
-import { AccountsOnceDialog, AccountsPage, AccountsPeopleSection } from "./AccountsPage";
+import { AccountsOnceDialog, AccountsPage, AccountsPeopleSection, runAccountsMutation } from "./AccountsPage";
 import {
   formatEpochUtc,
   groupSetRequest,
@@ -342,6 +342,178 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     expect(pagedPeopleHtml).toContain("Showing 1–25 of 30 people");
     expect(pagedPeopleHtml).toContain("Page 1 of 2");
     expect(pagedPeopleHtml).not.toContain('type="checkbox"');
+
+    // Duplicate key names on one person render unique data-admin-control ids without leaking selectors.
+    const secondSel = `${"c".repeat(32)}:${"d".repeat(32)}`;
+    const dupKeySnapshot = {
+      ...richSnapshot,
+      keys: [
+        { selector: KEY_SEL, username: "ana", name: "workstation", lastUse: 1_700_003_600 },
+        { selector: secondSel, username: "ana", name: "workstation", lastUse: null },
+      ],
+    };
+    const dupKeysHtml = render(
+      h(AccountsPage, {
+        node: transport.nodes[0],
+        session: adminSession,
+        transport,
+        openJob: () => {},
+        initialSnapshot: dupKeySnapshot,
+        initialSelectedUser: "ana",
+      }),
+    );
+    expect(dupKeysHtml).toContain('data-admin-control="accounts.person-revoke-key.0"');
+    expect(dupKeysHtml).toContain('data-admin-control="accounts.person-revoke-key.1"');
+    expect(dupKeysHtml).not.toContain(KEY_SEL);
+    expect(dupKeysHtml).not.toContain(secondSel);
+  });
+
+  it("preserves one-time invite and hand-over values when post-action refresh throws or fails, and clears removed user selection", async () => {
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return { status: 200, body: { primary: PRIMARY, nodes: [{ id: PRIMARY, name: "Primary", state: "online" }] } };
+      }
+      if (message.type === "admin/catalogue") {
+        return { status: 200, body: { actions: fullCatalogue } };
+      }
+      return { status: 200, body: { ok: true, result: { ok: true, fields: {} } } };
+    }, true);
+
+    const inviteAction = transport.catalogue(PRIMARY).find(entry => entry.id === "node.user.invite")!;
+    const removeAction = transport.catalogue(PRIMARY).find(entry => entry.id === "node.user.remove")!;
+
+    // 1. Refresh throws after minting a one-time invite: once payload, summary and job are preserved!
+    const events: string[] = [];
+    let capturedOnce: { values: Record<string, string>; handOverUser?: string } | undefined;
+    let capturedSummary = "";
+    let refreshFailedCount = 0;
+
+    await runAccountsMutation(
+      transport,
+      PRIMARY,
+      {
+        action: inviteAction,
+        request: inviteRequest(PRIMARY, "admin", "24h", []),
+      },
+      "proof-token",
+      {
+        wasRequired: false,
+        selectedUser: "ana",
+        submitAction: async () => ({
+          summary: "Invite created (admin).",
+          once: {
+            link: "https://primary.local/invite?token=once-keep-on-refresh-error",
+            code: "KEEP-9999",
+          },
+          job: "job-invite-1",
+        }),
+        reloadAccounts: async () => {
+          events.push("reload");
+          throw new Error("primary read failed");
+        },
+        onStepUp() { events.push("stepUp"); },
+        onStepUpRefused() { events.push("stepUpRefused"); },
+        onCommitted(result) {
+          events.push("committed");
+          capturedSummary = result.summary;
+          capturedOnce = result.once;
+        },
+        onRefreshed() { events.push("refreshed"); },
+        onRefreshFailed() {
+          events.push("refreshFailed");
+          refreshFailedCount += 1;
+        },
+        onActionFailed() { events.push("actionFailed"); },
+      },
+    );
+
+    expect(events).toEqual(["committed", "reload", "refreshFailed"]);
+    expect(capturedSummary).toBe("Invite created (admin).");
+    expect(refreshFailedCount).toBe(1);
+    expect(capturedOnce).toEqual({
+      values: {
+        link: "https://primary.local/invite?token=once-keep-on-refresh-error",
+        code: "KEEP-9999",
+      },
+      handOverUser: undefined,
+    });
+    const onceDialogHtml = render(
+      h(AccountsOnceDialog, {
+        values: capturedOnce!.values,
+        handOverUser: capturedOnce!.handOverUser,
+        close: () => {},
+      }),
+    );
+    expect(onceDialogHtml).toContain("https://primary.local/invite?token=once-keep-on-refresh-error");
+    expect(onceDialogHtml).toContain("KEEP-9999");
+
+    // 2. Refresh resolves to undefined on hand-over reset: once link is still preserved and actionFailed is never called.
+    let resetOnce: { values: Record<string, string>; handOverUser?: string } | undefined;
+    await runAccountsMutation(
+      transport,
+      PRIMARY,
+      {
+        action: inviteAction,
+        request: { node: PRIMARY, action: "node.user.reset", inputs: { name: "solo", handOver: true } },
+        handOverUser: "solo",
+      },
+      "proof-token",
+      {
+        wasRequired: false,
+        selectedUser: "solo",
+        submitAction: async () => ({
+          summary: "Reset link created.",
+          once: { link: "https://primary.local/invite?token=once-handover" },
+        }),
+        reloadAccounts: async () => undefined,
+        onStepUp() {},
+        onStepUpRefused() {},
+        onCommitted(result) { resetOnce = result.once; },
+        onRefreshed() {},
+        onRefreshFailed() { refreshFailedCount += 1; },
+        onActionFailed() { throw new Error("must not mark action failed after commit"); },
+      },
+    );
+    expect(refreshFailedCount).toBe(2);
+    expect(resetOnce).toEqual({
+      values: { link: "https://primary.local/invite?token=once-handover" },
+      handOverUser: "solo",
+    });
+
+    // 3. Removing the selected user clears selectedUser immediately.
+    let cleared = false;
+    let refreshedActiveSelection: string | null = "ana";
+    await runAccountsMutation(
+      transport,
+      PRIMARY,
+      {
+        action: removeAction,
+        request: { node: PRIMARY, action: "node.user.remove", inputs: { name: "ana" } },
+      },
+      "proof-token",
+      {
+        wasRequired: true,
+        selectedUser: "ana",
+        submitAction: async () => ({ summary: "Removed ana." }),
+        reloadAccounts: async () => ({
+          users: [],
+          removed: [],
+          keys: [],
+          keysUnavailable: false,
+          fleetLimits: { sessions: null, tokensPerDay: null },
+          invites: [],
+          groups: [],
+        }),
+        onStepUp() {},
+        onStepUpRefused() {},
+        onCommitted(result) { cleared = result.clearSelectedUser; },
+        onRefreshed(_snap, activeSelected) { refreshedActiveSelection = activeSelected; },
+        onRefreshFailed() {},
+        onActionFailed() {},
+      },
+    );
+    expect(cleared).toBe(true);
+    expect(refreshedActiveSelection).toBeNull();
   });
 });
 
