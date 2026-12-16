@@ -6,6 +6,9 @@ import { storageText } from "./pages/storage/english";
 import { powerText } from "./pages/power/text";
 import { usageText } from "./pages/usage/text";
 import { settingsEn } from "./pages/settings/strings";
+import { placementText } from "./pages/placement/text";
+import { moveText } from "./pages/nodes/move/text";
+import { readMoveJob } from "./pages/nodes/move/moveFlow";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
 import { restRequest } from "./restRequest";
@@ -480,6 +483,18 @@ const settingsActions: Action[] = [
   { id: "settings.set", area: "settings", label: settingsEn.save, risk: "change", inputs: {}, effect: () => settingsEn.save, command: () => "" },
 ];
 
+const nodePages: Action[] = [
+  { id: "node.primary", area: "nodes", label: moveText.title, risk: "danger", inputs: {}, cuts: true, effect: () => moveText.title, command: () => "" },
+  { id: "placement.show", area: "nodes", label: placementText["admin.placement.nodes"], risk: "read", inputs: {},
+    effect: node => placementText["admin.placement.title"](node), command: () => "" },
+  { id: "placement.set", area: "nodes", label: placementText["admin.placement.save"], risk: "change", inputs: {},
+    effect: node => placementText["admin.placement.title"](node), command: () => "" },
+  { id: "node.drain", area: "nodes", label: placementText["admin.placement.drain"], risk: "risky", inputs: { name: { label: en.node, kind: "pick:node.list" } },
+    effect: (node, inputs) => placementText["admin.placement.drainConfirm"](String(inputs.name ?? node)), command: () => "" },
+  { id: "node.undrain", area: "nodes", label: placementText["admin.placement.undrain"], risk: "risky", inputs: { name: { label: en.node, kind: "pick:node.list" } },
+    effect: (node, inputs) => placementText["admin.placement.undrainConfirm"](String(inputs.name ?? node)), command: () => "" },
+];
+
 const summary: Action = {
   id: "dashboard.summary", area: "dashboard", label: en.summary, risk: "read", inputs: {},
   effect: node => en.page(en.summary, node), command: () => "ragon-admin status",
@@ -621,7 +636,7 @@ function allowsOnce(request: Request): boolean {
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, usage, ...settingsActions];
+  [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, usage, ...settingsActions, ...nodePages];
 // The API chooses what is offered. Input types and conditional risk come from the same
 // release catalogue as the transport validators, never from a generated command line.
 const families: Readonly<Record<string, Area>> = {
@@ -1033,7 +1048,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
+    catalogue: node => available.filter(action => (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     picks: (node, list) => picks.get(JSON.stringify([node, list])) ?? [],
     async fetchPicks(node, list) {
       known(node);
@@ -1290,6 +1305,11 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     },
     reopenIdleLock() {
       setIdle({ locked: true, busy: false, error: "", ...(bootstrapPending ? { bootstrap: true } : {}) });
+    },
+    async moveJob(node, id) {
+      if (node !== primary || !JOB_ID_RE.test(id)) throw Error(en.failed);
+      const body = successful(await send({ type: "admin/job", job: id }));
+      return readMoveJob(body.job, node, id);
     },
     async jobStatus(id: string): Promise<BundleJobStatus | null> {
       if (!JOB_ID_RE.test(id)) throw new Error(en.failed);
