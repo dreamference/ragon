@@ -329,7 +329,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
   };
   // Accounts and groups live on the primary, and v1 takes them only there.
-  const home = (name: string, node: string) => /^node\.(user|group)\./.test(name) ? inventory.primary ?? node : node;
+  const home = (name: string, node: string) => /^node\.(user|group)\./.test(name) ? primary : node;
   const submit = async ({ action, node, inputs }: Request, stepUp?: string) => {
     known(node);
     if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);

@@ -190,7 +190,13 @@ export class AdminForwarder {
     // without v1 is not tried again on the old route: it has to be updated.
     const onV1 = sendOnV1(type, fields, async (request) => {
       const answer = await this.exchange(target, ca, request.method, request.url, request.headers, request.body ?? null);
-      if (answer.status === 404) throw new Error(ADMIN_TEXT["admin.updatePrimary"]);
+      // A primary also answers 404 to a caller it does not admit: it is an old one only if it has
+      // no v1 session either and still serves the old route.
+      const get = (path: string) => this.exchange(target, ca, "GET", path, {}, null);
+      if (answer.status === 404 && (await get("/api/admin/v1/session")).status === 404
+        && (await get("/api/admin/catalogue")).status === 200) {
+        throw new Error(ADMIN_TEXT["admin.updatePrimary"]);
+      }
       return answer;
     });
     let answer: AdminAnswer;
