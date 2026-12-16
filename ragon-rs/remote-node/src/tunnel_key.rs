@@ -7,8 +7,9 @@
 //!
 //! On Windows the tunnel runs as the engine's account (`NT SERVICE\ragon-node`, Q28), and Windows'
 //! OpenSSH refuses a private key that anyone but its owner, SYSTEM and Administrators may read. So
-//! the key and the known-hosts file get an ACL of their own ([`acl_commands`]): inheritance cut,
-//! owned by the engine's account, which with SYSTEM and Administrators alone has access.
+//! the key and the known-hosts file get an ACL of their own ([`acl_commands`]): every explicit
+//! entry dropped (`ssh-keygen.exe` grants the user who ran setup one), inheritance cut, owned by
+//! the engine's account, which with SYSTEM and Administrators alone has access.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,11 +84,14 @@ pub fn icacls_program(system_root: Option<&Path>) -> PathBuf {
 }
 
 /// The `icacls` arguments that close a tunnel file (the key, its `.pub`, the known-hosts file) to
-/// everyone but `account` (the engine's, which owns it), SYSTEM and Administrators: first the
-/// owner, then inheritance cut with only those three granted.
-pub fn acl_commands(file: &Path, account: &str) -> [Vec<String>; 2] {
+/// everyone but `account` (the engine's, which owns it), SYSTEM and Administrators: first `/reset`,
+/// which drops every explicit entry (`ssh-keygen.exe` leaves one for the user who ran setup, and
+/// `/grant:r` replaces only the named accounts' entries), then the owner, then inheritance cut
+/// with only those three granted. As install.ps1's Close-NodeDir does.
+pub fn acl_commands(file: &Path, account: &str) -> [Vec<String>; 3] {
     let file = file.to_string_lossy().into_owned();
     [
+        vec![file.clone(), "/reset".into()],
         vec![file.clone(), "/setowner".into(), account.into()],
         vec![
             file,
@@ -185,7 +189,8 @@ mod tests {
 
     #[test]
     fn the_acl_leaves_the_engine_account_system_and_administrators() {
-        let [owner, grant] = acl_commands(Path::new(r"C:\ProgramData\Ragon\netbird\tunnel_ed25519"), r"NT SERVICE\ragon-node");
+        let [reset, owner, grant] = acl_commands(Path::new(r"C:\ProgramData\Ragon\netbird\tunnel_ed25519"), r"NT SERVICE\ragon-node");
+        assert_eq!(reset, [r"C:\ProgramData\Ragon\netbird\tunnel_ed25519", "/reset"], "explicit entries dropped first");
         assert_eq!(owner, [r"C:\ProgramData\Ragon\netbird\tunnel_ed25519", "/setowner", r"NT SERVICE\ragon-node"]);
         assert_eq!(
             grant,
@@ -205,5 +210,48 @@ mod tests {
         assert_eq!(files[2], dirs.tunnel_key());
         assert_eq!(files[1], dirs.tunnel_known_hosts());
         assert!(files[0].to_string_lossy().ends_with("tunnel_ed25519.pub"));
+    }
+
+    /// Box proof (rel11-win3-proofs.md, row "remote tunnel key and ssh.exe"): run elevated on the
+    /// installed node. A key made by System32\OpenSSH\ssh-keygen.exe, with an explicit entry for the
+    /// signed-in user and one for Users added on top, keeps after [`acl_commands`] only SYSTEM,
+    /// Administrators and service SIDs (NT SERVICE\ragon-node), owned by the engine's account.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "box proof: elevated, on puffin-win3 after install.ps1"]
+    fn box_proof_the_key_acl_drops_ssh_keygens_user_entry() {
+        use std::process::Command;
+        let (root, dirs) = scratch();
+        let keygen = ssh_keygen_program(true, std::env::var_os("SystemRoot").as_deref().map(Path::new));
+        let key = dirs.tunnel_key();
+        let made = Command::new(&keygen).args(&keygen_argv(&keygen, &key)[1..]).status().unwrap();
+        assert!(made.success(), "ssh-keygen.exe made the key");
+        let icacls = icacls_program(std::env::var_os("SystemRoot").as_deref().map(Path::new));
+        let user = std::env::var("USERNAME").unwrap();
+        for extra in [format!("{user}:R"), "*S-1-5-32-545:R".to_string()] {
+            assert!(Command::new(&icacls).args([key.to_str().unwrap(), "/grant", &extra]).status().unwrap().success());
+        }
+        for command in acl_commands(&key, r"NT SERVICE\ragon-node") {
+            assert!(Command::new(&icacls).args(&command).status().unwrap().success(), "{command:?}");
+        }
+        let script = format!("$a = Get-Acl -LiteralPath '{}'; $a.Owner; $a.Sddl", key.display());
+        let out = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let mut lines = text.lines();
+        assert_eq!(lines.next().unwrap_or_default().trim(), r"NT SERVICE\ragon-node");
+        let sddl = lines.next().unwrap_or_default();
+        let dacl = sddl.split("D:").nth(1).unwrap_or_default().split("S:").next().unwrap_or_default();
+        let sids: Vec<String> = dacl
+            .split('(')
+            .map(|ace| ace.trim_end_matches(')').split(';').map(str::to_string).collect::<Vec<_>>())
+            .filter(|f| f.len() == 6 && f[0] == "A" && !f[1].contains("IO"))
+            .map(|f| f[5].clone())
+            .collect();
+        assert!(dacl.starts_with('P'), "protected DACL: {sddl}");
+        assert!(!sids.is_empty());
+        for sid in &sids {
+            assert!(sid == "SY" || sid == "BA" || sid.starts_with("S-1-5-80-"), "{sid} left on the key: {sddl}");
+        }
+        let _ = fs::remove_dir_all(root);
     }
 }

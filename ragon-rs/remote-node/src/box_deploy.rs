@@ -176,6 +176,8 @@ pub trait Ssh {
 }
 
 /// The `ssh` command line to the box: the user's own client and configuration, never a prompt.
+/// `--` ends ssh's options, so a destination can never be read as one (callers also refuse such a
+/// destination first, [`ssh_destination_problem`]).
 pub fn ssh_argv(ssh: &Path, destination: &str, command: &str) -> Vec<String> {
     vec![
         ssh.to_string_lossy().into_owned(),
@@ -183,9 +185,39 @@ pub fn ssh_argv(ssh: &Path, destination: &str, command: &str) -> Vec<String> {
         "BatchMode=yes".into(),
         "-o".into(),
         "ConnectTimeout=20".into(),
+        "--".into(),
         destination.into(),
         command.into(),
     ]
+}
+
+/// Why a destination cannot name the box, if it cannot (`RemoteAccess.ssh_destination_problem`):
+/// empty, holding white space or starting with `-` it is no destination, and an address is refused
+/// because remote access writes no address down (the user names the box by a `Host` alias).
+pub fn ssh_destination_problem(destination: &str) -> Option<String> {
+    if destination.is_empty() || destination.chars().any(char::is_whitespace) || destination.starts_with('-') {
+        return Some(format!("{destination:?} is not an SSH destination."));
+    }
+    let host = destination.rsplit('@').next().unwrap_or_default().trim_matches(|c| c == '[' || c == ']');
+    let host = host.split('%').next().unwrap_or_default();
+    host.parse::<std::net::IpAddr>().is_ok().then(|| {
+        format!(
+            "{destination:?} is an address, and remote access writes no address down. Give the box a Host alias in ~/.ssh/config and name that."
+        )
+    })
+}
+
+/// A DNS host name of at most 253 characters whose labels are letters, digits and inner hyphens
+/// (`DNS_LABEL` and `MAX_NAME` of remote_relay_certificate.py).
+pub fn valid_dns_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            let bytes = label.as_bytes();
+            (1..=63).contains(&bytes.len())
+                && bytes[0].is_ascii_alphanumeric()
+                && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+                && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        })
 }
 
 /// What `probe` reads from the box over the user's SSH.
@@ -200,6 +232,9 @@ pub const PROBE: &str = concat!(
 /// The box's facts: `arch` (amd64, arm64 or empty), `root` (yes/no), `packages` (apt, dnf or
 /// empty), `host_key` (its ed25519 public key line), or `error`.
 pub fn probe(ssh: &Path, destination: &str, runner: &mut dyn Ssh) -> Vec<(String, String)> {
+    if let Some(problem) = ssh_destination_problem(destination) {
+        return vec![("error".into(), problem)];
+    }
     let output = runner.run(&ssh_argv(ssh, destination, PROBE), None, Duration::from_secs(60));
     if output.code != 0 {
         let text = if output.stderr.trim().is_empty() { output.stdout.trim() } else { output.stderr.trim() };
@@ -269,6 +304,9 @@ fn copy_then_run(
     mark: &str,
     runner: &mut dyn Ssh,
 ) -> Result<(), String> {
+    if let Some(problem) = ssh_destination_problem(destination) {
+        return Err(problem);
+    }
     let folder = stage_folder()?;
     let copied = runner.run(&ssh_argv(ssh, destination, &upload_command(&folder)), Some(archive), Duration::from_secs(600));
     if copied.code != 0 {
@@ -312,6 +350,9 @@ pub fn update_relay(
 
 /// Removes everything the install made, by its manifest.
 pub fn remove(ssh: &Path, destination: &str, runner: &mut dyn Ssh) -> Result<(), String> {
+    if let Some(problem) = ssh_destination_problem(destination) {
+        return Err(problem);
+    }
     let done = runner.run(&ssh_argv(ssh, destination, AS_ROOT), Some(remove_script().as_bytes()), Duration::from_secs(600));
     if done.code != 0 || !done.stdout.contains(REMOVED_MARK) {
         return Err(format!("Removing from {destination} did not finish:\n{}", tail_of(&done, 600)));
@@ -321,6 +362,7 @@ pub fn remove(ssh: &Path, destination: &str, runner: &mut dyn Ssh) -> Result<(),
 
 /// `systemctl is-active` of haproxy and the relay on the box, or None.
 pub fn unit_states(ssh: &Path, destination: &str, runner: &mut dyn Ssh) -> Option<Vec<(&'static str, String)>> {
+    ssh_destination_problem(destination).is_none().then_some(())?;
     let output = runner.run(
         &ssh_argv(ssh, destination, &format!("systemctl is-active haproxy {RELAY_UNIT}")),
         None,
