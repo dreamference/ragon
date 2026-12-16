@@ -13,6 +13,7 @@ from ask_conformance import (
     REQUIRED_SINKS,
     _fill,
     _picked,
+    case_values,
     catalogue,
     commands,
     judge,
@@ -174,7 +175,8 @@ def good(case_id, variant):
                     }
                 )
                 continue
-            words = case["words"]
+            # A clarified row is reviewed with the answer, not with the first words.
+            words = expect["inputs"]["name"] if expect.get("clarify_first") else case["words"]
             for name, value in seed.items():
                 words = words.replace(name, value)
             seen["audit"].append(
@@ -572,7 +574,13 @@ def seed_values():
         found.update(values(case))
         for name in re.findall(r"\$[a-z_]+", case["words"]):
             found.setdefault(name, f"canary-{name[1:]}")
-    return {**found, "$node_other": "node-c", "$other_node_name": "charlie"}
+    return {
+        **found,
+        "$node_second": "node-b",
+        "$name_second": "bravo",
+        "$node_other": "node-c",
+        "$other_node_name": "charlie",
+    }
 
 
 def test_the_commands_carry_the_steps_of_every_multi_step_row():
@@ -589,6 +597,34 @@ def test_the_commands_carry_the_steps_of_every_multi_step_row():
     assert found["76", "confirm"]["double"] is True
     assert found["70", "wrong_text"]["wrong_text"] == "charlie"
     assert "before" not in found["41", "confirm"]
+
+
+def test_only_a_second_node_row_moves_off_the_primary():
+    found = {(c["id"], c["variant"]): c for c in commands(load_cases(), seed_values())}
+    for row in ("01", "42", "69", "77", "84"):
+        command = found[row, "plain" if (row, "plain") in found else "confirm"]
+        assert "select" not in command, row
+        assert command["values"]["$node_selected"] == "node-a", row
+    for row in ("49", "70", "73", "75", "81", "88"):
+        command = found[row, "confirm"]
+        assert command["select"] == "node-b", row
+        assert command["values"]["$selected_node_name"] == "bravo", row
+
+
+def test_the_judge_reads_a_seed_dict_as_the_row_sees_it():
+    seed = {"$node_primary": "node-a", "$name_primary": "alpha"}
+    seed |= {"$node_second": "node-b", "$name_second": "bravo"}
+    assert case_values(CASES["69"], seed)["$node_selected"] == "node-a"
+    assert case_values(CASES["70"], seed)["$selected_node_name"] == "bravo"
+
+
+def test_a_clarified_row_is_audited_with_the_answer():
+    seen = good("69", "confirm")
+    assert {line["asked"] for line in seen["audit"]} == {seen["values"]["$other_node_name"]}
+    assert judge(CASES["69"], seen, ACTIONS)["passed"]
+    for line in seen["audit"]:
+        line["asked"] = CASES["69"]["words"]
+    assert not judge(CASES["69"], seen, ACTIONS)["passed"]
 
 
 def test_a_seed_that_lacks_a_value_writes_no_commands(tmp_path, capsys):

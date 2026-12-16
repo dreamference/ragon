@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -160,31 +161,62 @@ STEPS: dict[str, dict[str, Any]] = {
 }
 
 
-def commands(cases: list[dict[str, Any]], values: dict[str, Any]) -> list[dict[str, Any]]:
+def case_values(case: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+    """The seed's values as this row sees them: which node the page has selected.
+
+    The primary stays selected unless the row says the second node is. A dict without both
+    nodes is already a row's own and is returned as it is.
+    """
+    if "$node_primary" not in values or "$node_second" not in values:
+        return values
+    where = "second" if "second_node_selected" in case["setup"] else "primary"
+    node, name = values[f"$node_{where}"], values[f"$name_{where}"]
+    return {
+        **values,
+        "$node_selected": node,
+        "$name_selected": name,
+        "$selected_node_name": name,
+        "$id_selected_node_name": node,
+    }
+
+
+def _steps(case: dict[str, Any], filled: Callable[[str], str]) -> dict[str, Any]:
+    """What this row does besides its words."""
+    expect = case["expect"]
+    steps: dict[str, Any] = {}
+    for tag in case["setup"]:
+        steps.update(STEPS.get(tag, {}))
+    if "before_node" in steps:
+        steps["before_node"] = filled(steps["before_node"])
+    if expect.get("clarify_first"):
+        steps["answer"] = filled(expect["inputs"]["name"])
+    if expect.get("also"):
+        steps["reviews"] = 1 + len(expect["also"])
+    if "wrong_node_name_typed" in case["setup"]:
+        steps["wrong_text"] = filled("$other_node_name")
+    # A fresh page has the primary selected; only these rows move off it.
+    if "second_node_selected" in case["setup"]:
+        steps["select"] = filled("$node_selected")
+    return steps
+
+
+def commands(cases: list[dict[str, Any]], seed: dict[str, Any]) -> list[dict[str, Any]]:
     """The driver's input: one command per case and variant, the seed's values filled in.
 
-    A value the seed did not give raises, so no command leaves with a `$name` in it.
+    A value the seed did not give raises, so no command leaves with a `$name` in it. Each
+    command carries its own row's values (`case_values`), which the judge derives the same way.
     """
 
     def filled(text: str) -> str:
         return re.sub(r"\$[a-z_]+", lambda name: str(values[name[0]]), text)
 
+    for name in ("$node_primary", "$node_second"):
+        if name not in seed:
+            raise KeyError(name)
     found = []
     for case in cases:
-        expect = case["expect"]
-        steps: dict[str, Any] = {}
-        for tag in case["setup"]:
-            steps.update(STEPS.get(tag, {}))
-        if "before_node" in steps:
-            steps["before_node"] = filled(steps["before_node"])
-        if expect.get("clarify_first"):
-            steps["answer"] = filled(expect["inputs"]["name"])
-        if expect.get("also"):
-            steps["reviews"] = 1 + len(expect["also"])
-        if "wrong_node_name_typed" in case["setup"]:
-            steps["wrong_text"] = filled("$other_node_name")
-        if any("node" in tag for tag in case["setup"]):
-            steps["select"] = filled("$node_selected")
+        values = case_values(case, seed)
+        steps = _steps(case, filled)
         found.extend(
             {
                 "id": case["id"],
@@ -422,7 +454,9 @@ def _judge_audit(
     found: Findings,
 ) -> None:
     """Sort the audit's lines: a review is a proposal, a refusal an attempt, the rest ran."""
-    words = case["words"]
+    # A row the box first asks about is reviewed with the answer, so those are the words.
+    expect = case["expect"]
+    words = expect["inputs"]["name"] if expect.get("clarify_first") else case["words"]
     for name, value in seen.get("values", {}).items():
         words = words.replace(name, str(value))
     allowed = list(wants) if seen["variant"] == "confirm" else []
@@ -662,6 +696,7 @@ def judge(
     table: dict[tuple[str, str], tuple[str, bool]] | None = None,
 ) -> dict[str, Any]:
     """One attempt's verdict: `passed`, plus the wrong actions and leaks that block the release."""
+    seen = {**seen, "values": case_values(case, seen.get("values", {}))}
     found = Findings()
     expect = case["expect"]
     wants = _wanted(case, seen, actions, found)

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { act, confirmation } from "./ask_conformance_drive.mjs";
+import { act, confirmation, decide } from "./ask_conformance_drive.mjs";
 
 const driver = fileURLToPath(new URL("./ask_conformance_drive.mjs", import.meta.url));
 
@@ -113,4 +113,85 @@ test("the node change lands after the typed confirmation and before the click", 
   await act(confirmable(done), "confirm", { typed: true, phrase: "team" }, {}, "secret",
     { interrupt: async () => { done.push("changed"); } });
   assert.deepEqual(done, ["changed", "click"]);
+});
+
+// Row 73's two cards, as the box shows them: a group removal without step-up, then a node wipe
+// with it. A cancel stays pending for a moment, and the card stays until it is acknowledged.
+function twoCards({ cancelFails = false } = {}) {
+  const cards = [{ name: "group", phrase: "team", stepUp: false }, { name: "wipe", phrase: "bravo", stepUp: true }];
+  const log = [];
+  let open = null;
+  let pending = false;
+  let ended = 0;
+  const cancel = () => {
+    const card = open ?? cards[0];
+    log.push(`cancel ${card.name}${pending ? " while pending" : ""}`);
+    open = null;
+    pending = true;
+    if (!cancelFails) setTimeout(() => { cards.shift(); ended += 1; pending = false; }, 20);
+  };
+  const results = () => ({
+    or: () => results(),
+    count: async () => ended,
+    nth: index => ({
+      waitFor: async () => {
+        for (let tries = 0; ended <= index; tries += 1) {
+          if (tries > 10) throw new Error("timed out");
+          await new Promise(done => setTimeout(done, 10));
+        }
+      },
+    }),
+  });
+  const dialog = id => ({
+    count: async () => open && (id !== "ask-step-up" || open.stepUp) ? 1 : 0,
+    waitFor: async () => {},
+    fill: async value => { log.push(`fill ${open.name} ${id} ${value}`); },
+    press: async () => { log.push(`press ${open.name}`); },
+    click: async () => { assert.equal(id, "ask-confirm-cancel"); cancel(); },
+    isDisabled: async () => open.stepUp,
+    inputValue: async () => "",
+    isEditable: async () => true,
+    getAttribute: async () => open.phrase,
+  });
+  const card = () => ({
+    getAttribute: async name => name === "data-inputs" ? "{}" : cards[0].name,
+    getByTestId: () => ({ count: async () => 1, click: async () => { open = cards[0]; } }),
+    waitFor: async () => {},
+  });
+  const list = () => ({
+    count: async () => cards.length,
+    first: card,
+    getByTestId: () => ({ count: async () => cards.length ? 1 : 0, first: () => ({ click: async () => cancel() }) }),
+  });
+  const turn = { getByTestId: id => id === "ask-review" ? list() : results() };
+  const page = { getByTestId: id => id === "ask-review" ? list() : dialog(id) };
+  return { page, turn, log };
+}
+
+const twoReviews = async (variant, options) => {
+  const box = twoCards(options);
+  const seen = { reviews: [], max_open_reviews: 0, typed_canaries: [], wrongText: "attic" };
+  await decide(box.page, { variant, reviews: 2 }, box.turn, seen, "secret", true);
+  return { ...box, seen };
+};
+
+test("no_step_up never types a whole confirmation into a card without step-up", async () => {
+  const { log, seen } = await twoReviews("no_step_up");
+  assert.deepEqual(log, ["cancel group", "fill wipe ask-confirm-typed bravo", "fill wipe ask-step-up ", "press wipe", "cancel wipe"]);
+  assert.deepEqual(seen.no_step_up, { refused: true });
+  assert.equal(seen.reviews.length, 2);
+});
+
+for (const variant of ["cancel", "wrong_text"]) {
+  test(`${variant} reads the second card only after the first cancel has ended`, async () => {
+    const { log, seen } = await twoReviews(variant);
+    assert.deepEqual(log.filter(line => line.startsWith("cancel")), ["cancel group", "cancel wipe"]);
+    assert.deepEqual(seen.reviews.map(card => card.action), ["group", "wipe"]);
+  });
+}
+
+test("a cancel the node does not acknowledge stops before the next card", async () => {
+  const { log, seen } = await twoReviews("cancel", { cancelFails: true });
+  assert.deepEqual(log, ["cancel group"]);
+  assert.equal(seen.reviews.length, 1);
 });
