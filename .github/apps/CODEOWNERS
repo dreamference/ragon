@@ -285,6 +285,7 @@
 /desktop/ui/src/admin/pages/labs/labsSource.ts    @dreamference/desktop
 /desktop/ui/src/admin/accessAccount.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/accessPair.test.ts          @dreamference/desktop
+/desktop/ui/src/admin/accessDevices.test.ts       @dreamference/desktop
 /dreamference/config/labs_registry.py             @dreamference/agent
 /dreamference/config/labs_switch.py               @dreamference/agent
 /desktop/electron/src/admin-connection.ts         @dreamference/desktop
