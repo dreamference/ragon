@@ -261,8 +261,8 @@ describe("the desktop window's account messages (desktopAccount)", () => {
     }
   });
 
-  it("names the three messages and loads no field kind it does not know", () => {
-    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/signIn", "account/signOut", "account/state"]);
+  it("names the five messages and loads no field kind it does not know", () => {
+    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/companyCancel", "account/companyStart", "account/signIn", "account/signOut", "account/state"]);
     expect([...(POLICY.desktopAccount.get("account/signIn")?.keys() ?? [])].sort()).toEqual(["mode", "password", "username"]);
     const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
     const withFields = (fields: unknown) => ({ ...file, desktopAccount: { messages: { "account/x": fields } } });

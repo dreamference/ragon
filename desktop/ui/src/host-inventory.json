@@ -1,6 +1,12 @@
 {
  "comment": "Spec 3.3 counted 37 host()===electron sites; this list is every place that tests the host, including web tests and theme, phone, resume (57 at the 12-03 base). Checked by host-inventory.test.ts: messages and sites must match the code exactly.",
  "messages": {
+  "account/companyCancel": {
+   "ide": "none"
+  },
+  "account/companyStart": {
+   "ide": "none"
+  },
   "account/signIn": {
    "ide": "real"
   },

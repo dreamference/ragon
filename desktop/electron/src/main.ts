@@ -41,6 +41,7 @@ import { monitorChip } from "./monitor";
 import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, readReport, readReports, readTasks, runNow, taskDetails } from "./night";
 import { applyTask, taskNote } from "./night";
 import { accountState, signOut } from "./account";
+import { CompanyLogin } from "./company-login";
 import { POLICY, vetDesktopAccount } from "../../shared/policy";
 import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
@@ -586,6 +587,8 @@ export async function main(options: MainOptions): Promise<void> {
   const pickedBundles = new Map<string, { file: string; name: string }>();
 
   const adminSession = new AdminSession(codexHome, app.getPath("home"));
+  // The company-account sign-in (company-login.ts): the server's device-code login, its page in the system browser.
+  const companyLogin = new CompanyLogin((url) => shell.openExternal(url));
   const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
   async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
@@ -793,8 +796,14 @@ export async function main(options: MainOptions): Promise<void> {
       }
       case "account/signIn":
         return adminSession.signIn(server, message.mode, message.username, message.password);
+      case "account/companyStart":
+        return companyLogin.start(server);
+      case "account/companyCancel":
+        await companyLogin.cancel(server);
+        return { ok: true };
       case "account/signOut":
         adminSession.clear();
+        await companyLogin.cancel(server);
         return signOut(server, findRagon(resourcesPath()));
       case "work/stop":
         server.stop();

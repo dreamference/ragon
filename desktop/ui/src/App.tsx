@@ -285,6 +285,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return () => { active = false; };
   }, [adminOpen, principal, adminAccounts, adminPreview]);
   useEffect(() => setAdminOpen(false), [principal]);
+  const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
   /** A web address clicked in an answer, waiting for the user's yes (LinkDialog.tsx). */
@@ -684,6 +685,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (notification.method === "thread/queue/changed") refreshQueue(notification.params.threadId);
       if (notification.method === "project/changed") void loadProjectsRef.current();
       if (notification.method === "account/updated") void readAccountRef.current();
+      if (notification.method === "account/login/completed") setCompanyEnded((last) => ({ seq: (last?.seq ?? 0) + 1, success: notification.params.success === true }));
       if (notification.method === "serverRequest/resolved") setApprovalRequested(false);
       // A turn that ends while its thread is not in front leaves the thread unread.
       if (notification.method === "turn/completed") {
@@ -3898,6 +3900,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ) : null}
       {accountGate ? (
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
+          company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
           onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
       ) : null}
       {welcome && !accountGate ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} onChoose={chooseWelcome} /> : null}
