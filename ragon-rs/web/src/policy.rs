@@ -162,6 +162,8 @@ pub struct Policy {
     pub desktop_account: BTreeMap<String, BTreeMap<String, AccountField>>,
     /// The HTTP feed for a bound admin's fleet-monitor notices.
     pub monitor_notices: MonitorNotices,
+    /// The owner-only HTTP `/devices` routes and referrer policy under PW-33 (`ownerDevices`).
+    pub owner_devices: OwnerDevices,
     /// Admin mode's action catalogue (`adminActions`), checked at parse time.
     pub admin_actions: AdminCatalogue,
 }
@@ -176,6 +178,14 @@ impl MonitorNotices {
     pub fn permits(&self, path: &str, binding: &crate::web_login::LiveBridgeBinding) -> bool {
         path == self.path && binding.role == self.role
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerDevices {
+    pub path: String,
+    pub script_path: String,
+    pub post_paths: Vec<String>,
+    pub referrer_policy: String,
 }
 
 /// What one field of an account message may hold (policy.json `desktopAccount`).
@@ -296,6 +306,24 @@ impl Policy {
         if !notice_path.starts_with('/') {
             return Err("policy.json: `monitorNotices.path` must start with /".to_string());
         }
+        let owner_devices = value
+            .get("ownerDevices")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| "policy.json: `ownerDevices` must be an object".to_string())?;
+        let devices_path = string(owner_devices, "path")?;
+        let devices_script_path = string(owner_devices, "scriptPath")?;
+        let devices_post_paths = strings(owner_devices, "postPaths")?;
+        let devices_referrer_policy = string(owner_devices, "referrerPolicy")?;
+        if !devices_path.starts_with('/')
+            || !devices_script_path.starts_with('/')
+            || devices_post_paths.is_empty()
+            || devices_post_paths.iter().any(|path| !path.starts_with("/devices/"))
+        {
+            return Err("policy.json: `ownerDevices` paths must start with / and list `/devices/*` postPaths".to_string());
+        }
+        if devices_referrer_policy != "no-referrer" {
+            return Err("policy.json: `ownerDevices.referrerPolicy` must be `no-referrer` (PW-33)".to_string());
+        }
         let policy = Policy {
             allowed_requests: strings(&value, "allowedRequests")?.into_iter().collect(),
             bridge_allowed_requests: strings(&value, "bridgeAllowedRequests")?.into_iter().collect(),
@@ -368,6 +396,12 @@ impl Policy {
             monitor_notices: MonitorNotices {
                 path: notice_path,
                 role: string(monitor_notices, "role")?,
+            },
+            owner_devices: OwnerDevices {
+                path: devices_path,
+                script_path: devices_script_path,
+                post_paths: devices_post_paths,
+                referrer_policy: devices_referrer_policy,
             },
             admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
         };
@@ -1934,6 +1968,18 @@ mod tests {
         ] {
             let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
             file["monitorNotices"] = entry;
+            assert!(Policy::parse(&file.to_string()).is_err());
+        }
+        for entry in [
+            Value::Null,
+            serde_json::json!({"path": "/devices", "scriptPath": "/devices.js", "postPaths": ["/devices/pair"], "referrerPolicy": "origin"}),
+            serde_json::json!({"path": "devices", "scriptPath": "/devices.js", "postPaths": ["/devices/pair"], "referrerPolicy": "no-referrer"}),
+            serde_json::json!({"path": "/devices", "scriptPath": "devices.js", "postPaths": ["/devices/pair"], "referrerPolicy": "no-referrer"}),
+            serde_json::json!({"path": "/devices", "scriptPath": "/devices.js", "postPaths": [], "referrerPolicy": "no-referrer"}),
+            serde_json::json!({"path": "/devices", "scriptPath": "/devices.js", "postPaths": ["/other"], "referrerPolicy": "no-referrer"}),
+        ] {
+            let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+            file["ownerDevices"] = entry;
             assert!(Policy::parse(&file.to_string()).is_err());
         }
     }
