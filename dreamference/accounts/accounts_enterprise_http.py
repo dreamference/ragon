@@ -45,8 +45,8 @@ class EnterpriseHttp:
             context.load_verify_locations(cadata=ca_pem)
         return context
 
-    def resolve(self, host: str, port: int) -> str:
-        """The address to connect to, refused when air-gap mode forbids a public one."""
+    def resolve(self, host: str, port: int) -> list[str]:
+        """The addresses to try, all refused when air-gap mode forbids any of them."""
         try:
             found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError as error:
@@ -58,7 +58,7 @@ class EnterpriseHttp:
             raise EnterpriseError(
                 "airgapped", "Air-gap mode is on and the provider resolves to a public address."
             )
-        return addresses[0]
+        return addresses
 
     def __call__(
         self,
