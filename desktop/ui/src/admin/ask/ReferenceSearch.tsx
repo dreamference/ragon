@@ -24,16 +24,30 @@ export function searchReference(entries: readonly AskReferenceEntry[], query: st
   return scored.sort((a, b) => b[0] - a[0]).map(([, entry]) => entry);
 }
 
-export function ReferenceSearch({ entries, area, t, resolve, go }: {
-  entries: readonly AskReferenceEntry[] | undefined; area: Area; t: AskT;
+/**
+ * The label of a control the installed reference places on `page`, else undefined. An entry without a page
+ * (an action no page presents) is never a control of any page.
+ */
+export function knownControl(entries: readonly AskReferenceEntry[] | undefined) {
+  return (page: Area, control: string): string | undefined => entries?.find(entry => entry.id === control
+    && entry.page !== undefined && (entry.page === page || (entry.pages ?? []).includes(page)))?.label;
+}
+
+/** Where each search hit goes: its own page (the page itself for a page entry); page-less entries go nowhere. */
+export function hitTargets(entries: readonly AskReferenceEntry[], query: string): AskTarget[] {
+  return searchReference(entries, query).flatMap(entry => !entry.page ? []
+    : [entry.id === entry.page ? { area: entry.page } : { area: entry.page, control: entry.id }]);
+}
+
+export function ReferenceSearch({ entries, t, resolve, go }: {
+  entries: readonly AskReferenceEntry[] | undefined; t: AskT;
   resolve(target: AskTarget): (ResolvedTarget & { label?: string }) | null;
   go(target: ResolvedTarget & { label?: string }): void;
 }) {
   const [query, setQuery] = useState("");
   const id = useId();
-  const hits = searchReference(entries ?? [], query).flatMap(entry => {
-    const page = entry.page ?? area;
-    const resolved = resolve(entry.id === page ? { area: page } : { area: page, control: entry.id });
+  const hits = hitTargets(entries ?? [], query).flatMap(target => {
+    const resolved = resolve(target);
     return resolved ? [resolved] : [];
   }).slice(0, maxHits);
   const pages = usualPages.flatMap(page => {

@@ -60,10 +60,24 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   // A newer question, page or node ended this proposal: give its open ticket back to the primary.
   const open = useRef<AskTicket>(undefined);
   open.current = ticket;
+  // The cancel is awaited: a ticket already spent or running is reported as submitted, any other refusal
+  // stays visible as "not confirmed"; it is never taken as cancelled.
+  const [released, setReleased] = useState<"failed">();
+  const release = useRef<(held: AskTicket) => Promise<void>>(undefined);
+  release.current = async (held: AskTicket) => {
+    if (!actions?.cancel) return;
+    try {
+      await actions.cancel(held);
+    } catch (error) {
+      if (submittedAlready(error)) onState("done", t("admin.ask.review.alreadySubmitted"));
+      else setReleased("failed");
+    }
+  };
   useEffect(() => {
     if ((state === "discarded" || state === "stale") && open.current && !running.current) {
-      void actions?.cancel?.(open.current).catch(() => {});
+      const held = open.current;
       setTicket(undefined);
+      void release.current?.(held);
     }
   }, [state, actions]);
 
@@ -82,8 +96,11 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     </div>;
   }
   if (state === "done") return <p className="ask-result" data-testid="ask-result">{outcome}</p>;
-  if (state === "stale") return <p className="ask-note" data-testid="ask-review-stale">{t("admin.ask.review.stale")}</p>;
-  if (state === "discarded") return <p className="ask-note" data-testid="ask-review-discarded">{t("admin.ask.review.discarded")}</p>;
+  const unconfirmed = released && <p className="ask-note" role="status" data-testid="ask-review-cancelling">
+    {t("admin.ask.review.cancelFailed")}</p>;
+  if (state === "stale") return <><p className="ask-note" data-testid="ask-review-stale">{t("admin.ask.review.stale")}</p>{unconfirmed}</>;
+  if (state === "discarded") return <><p className="ask-note" data-testid="ask-review-discarded">{t("admin.ask.review.discarded")}</p>
+    {unconfirmed}</>;
   if (!resolved.ok || refused) {
     const area = resolved.action?.area;
     const nodeId = resolved.node?.id;
@@ -153,9 +170,9 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       if (!again.ok || again.action.id !== action.id || again.node.id !== node.id) {
         running.current = false;
         setSubmitting(false);
-        void actions.cancel?.(current).catch(() => {});
         setTicket(undefined);
         onState("discarded");
+        void release.current?.(current);
         return;
       }
       // Page-collected secrets and files join the reviewed inputs; the request goes to the reviewed target.
