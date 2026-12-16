@@ -1864,6 +1864,21 @@ pub(super) async fn node_resource(
     }
     let primary = super::authoritative_primary(parts.fleet.as_ref());
     let refuse = |status, code| rest::refusal(server, caller, &op.id, node, status, code);
+    let refuse_msg = |status: StatusCode, code: &str, msg: &str| {
+        server.admin.write(
+            caller,
+            Record {
+                node,
+                action: &op.id,
+                inputs: json!({}),
+                risk: "read",
+                step_up: false,
+                result: format!("refused: {code}"),
+                job: None,
+            },
+        );
+        answer(status, json!({ "error": { "code": code, "message": msg } }))
+    };
     let now = server.admin.clock.now();
     let identity =
         web_login::bearer(header_str(headers, header::AUTHORIZATION)).unwrap_or("owner");
@@ -1905,11 +1920,16 @@ pub(super) async fn node_resource(
                         return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
                     }
                     let clean = scrub("backup.status", &json!({}), &result);
+                    let wrapped = json!({ "ok": true, "result": clean });
+                    if let Err((code, msg)) = rest_adapters::check_projectable("Backups", &wrapped)
+                    {
+                        return refuse_msg(StatusCode::SERVICE_UNAVAILABLE, code, &msg);
+                    }
                     let projected = rest_adapters::project_success_body(
                         "Backups",
                         "backup.status",
                         node,
-                        &json!({ "ok": true, "result": clean }),
+                        &wrapped,
                     );
                     let items = projected["items"].as_array().cloned().unwrap_or_default();
                     let Some(paged) = discovery::paginate(uri, &actor, uri.path(), items, now)
@@ -1954,19 +1974,30 @@ pub(super) async fn node_resource(
                         return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
                     }
                     let clean = scrub("node.user.list", &json!({}), &result);
+                    let wrapped = json!({ "ok": true, "result": clean });
+                    let target_schema = if op.id == "fleetLimits" {
+                        "Limits"
+                    } else {
+                        "RemovedAccounts"
+                    };
+                    if let Err((code, msg)) =
+                        rest_adapters::check_projectable(target_schema, &wrapped)
+                    {
+                        return refuse_msg(StatusCode::SERVICE_UNAVAILABLE, code, &msg);
+                    }
                     let payload = if op.id == "fleetLimits" {
                         rest_adapters::project_success_body(
                             "Limits",
                             "node.user.list",
                             node,
-                            &json!({ "ok": true, "result": clean }),
+                            &wrapped,
                         )
                     } else {
                         let projected = rest_adapters::project_success_body(
                             "RemovedAccounts",
                             "node.user.list",
                             node,
-                            &json!({ "ok": true, "result": clean }),
+                            &wrapped,
                         );
                         let items = projected["items"].as_array().cloned().unwrap_or_default();
                         let Some(paged) = discovery::paginate(uri, &actor, uri.path(), items, now)
@@ -2015,11 +2046,15 @@ pub(super) async fn node_resource(
                         return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
                     }
                     let clean = scrub("cert.list", &json!({}), &result);
+                    let wrapped = json!({ "ok": true, "result": clean });
+                    if let Err((code, msg)) = rest_adapters::check_projectable("Keys", &wrapped) {
+                        return refuse_msg(StatusCode::SERVICE_UNAVAILABLE, code, &msg);
+                    }
                     let projected = rest_adapters::project_success_body(
                         "Keys",
                         "cert.list",
                         node,
-                        &json!({ "ok": true, "result": clean }),
+                        &wrapped,
                     );
                     let items = projected["items"].as_array().cloned().unwrap_or_default();
                     let Some(paged) = discovery::paginate(uri, &actor, uri.path(), items, now)

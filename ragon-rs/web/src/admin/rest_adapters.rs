@@ -134,13 +134,14 @@ pub(super) fn check_projectable(
         return Err(("certificates_unavailable", msg));
     }
     if schema == "Keys"
-        && fields
+        && (fields
             .get("regularKeysUnavailable")
             .and_then(Value::as_bool)
             == Some(true)
-        && !fields.contains_key("keys")
-        && !fields.contains_key("regularKeys")
-        && !fields.contains_key("items")
+            || fields
+                .get("keysUnavailable")
+                .and_then(Value::as_bool)
+                == Some(true))
     {
         let msg = summary
             .unwrap_or("API key inventory is unavailable for this node.")

@@ -2593,6 +2593,59 @@ async fn rest_typed_projections_split_node_resources_and_ndjson_audit_export() {
     assert_eq!(st_certs, StatusCode::SERVICE_UNAVAILABLE, "{body_certs}");
     assert_eq!(json_of(&body_certs)["error"]["code"], json!("certificates_unavailable"));
 
+    // Split node resources fail closed with 503 when unwired or when regularKeysUnavailable is true.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Done.",
+            "fields": {},
+            "log": ["printed text"]
+        }),
+    };
+    for split_path in ["backups", "removed-accounts", "fleet-limits"] {
+        let (st_sp, body_sp) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/{split_path}"))).await;
+        assert_eq!(st_sp, StatusCode::SERVICE_UNAVAILABLE, "{split_path}: {body_sp}");
+        assert_eq!(json_of(&body_sp)["error"]["code"], json!("not_wired"), "{split_path}");
+    }
+
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "API key inventory is unavailable for this node.",
+            "fields": {
+                "regularKeysUnavailable": true,
+                "regularKeys": [],
+                "certificates": []
+            }
+        }),
+    };
+    let (st_rk_unavail, body_rk_unavail) =
+        send(&env, &Spec::get(&format!("v1/nodes/{N1}/regular-keys"))).await;
+    assert_eq!(st_rk_unavail, StatusCode::SERVICE_UNAVAILABLE, "{body_rk_unavail}");
+    assert_eq!(json_of(&body_rk_unavail)["error"]["code"], json!("keys_unavailable"));
+
+    let sel = "00000000000000000000000000000001:00000000000000000000000000000002";
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "1 key",
+            "fields": {
+                "regularKeysUnavailable": false,
+                "regularKeys": [{
+                    "selector": sel,
+                    "username": "ana",
+                    "name": "ci",
+                    "status": "active"
+                }],
+                "certificates": []
+            }
+        }),
+    };
+    let (st_rk_ok, body_rk_ok) =
+        send(&env, &Spec::get(&format!("v1/nodes/{N1}/regular-keys"))).await;
+    assert_eq!(st_rk_ok, StatusCode::OK, "{body_rk_ok}");
+    assert_eq!(json_of(&body_rk_ok)["items"][0]["name"], json!("ci"));
+
     *env.answer.lock().unwrap() = RunAnswer::Done {
         result: json!({
             "ok": true,
