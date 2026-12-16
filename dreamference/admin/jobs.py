@@ -52,6 +52,8 @@ _LF: Final[str] = "\n"
 _CRLF: Final[str] = "\r\n"
 # The result envelope's field that is shown once and never stored (§4.3).
 ONCE_FIELD: Final[str] = "once"
+LOG_FIELD: Final[str] = "log"
+PRESENT_LOG_TAIL: Final[int] = 200
 RECEIPT_LIFE: Final = timedelta(minutes=10)
 # A destination reserved before a member start outlives the member's own receipt, which the
 # member writes up to an envelope's life (two minutes) and a hop's timeout after the reservation.
@@ -1771,6 +1773,12 @@ class AdminJobs:
             shown["result"] = cleaned_result
         if shown.get("state") == STATE_CANCELLED and AdminJobs.holds_node(record):
             shown["state"] = STATE_RUNNING
+        job_id = shown.get("id")
+        if LOG_FIELD not in shown and isinstance(job_id, str) and JOB_ID.fullmatch(job_id):
+            with suppress(OSError, ValueError):
+                text, _ = AdminJobs.read_log(job_id, 0)
+                if text:
+                    shown[LOG_FIELD] = text.splitlines()[-PRESENT_LOG_TAIL:]
         return shown
 
     @classmethod

@@ -1618,3 +1618,31 @@ def test_bundle_present_verification_and_prune(manager, monkeypatch):
     pruned = AdminJobs.prune()
     assert job_id in pruned
     assert not bundle_path.exists()
+
+
+def test_f7_present_attaches_scrubbed_log_lines_for_reloaded_job_drawer(manager):
+    record = start(
+        action="diag.bundle",
+        inputs={"node": "node-a", "token": "keep-secret"},
+        secret_fields=("token",),
+    )
+    job_id = record["id"]
+
+    def work(_inputs, progress, log):
+        progress(50, "Collecting diagnostics")
+        log("First diagnostic line")
+        log("Auth keep-secret value")
+        log("Second diagnostic line")
+        return {"ok": True, "summary": "Support bundle ready."}
+
+    assert AdminJobs.execute(job_id, work) == 0
+    manager.active.discard(AdminJobs.unit_name(job_id))
+
+    raw = AdminJobs.read(job_id)
+    assert "log" not in raw
+    shown = AdminJobs.present(raw)
+    assert shown["log"] == [
+        "First diagnostic line",
+        "Auth <secret> value",
+        "Second diagnostic line",
+    ]
