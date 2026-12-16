@@ -1,3 +1,4 @@
+import { askAnchor } from "../../ask/anchors";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import { labsEn as t, type LabsSource, type LabsSwitch } from "./labsSource";
@@ -44,7 +45,7 @@ export function LabsPage({ source, initial }: { source: LabsSource; initial?: La
     <CheckStatus id="labs" check={check} retry={refresh} failure={t.listFailed} stale />
     {switches?.length === 0 && <p data-admin-state="empty">{t.none}</p>}
     {switches?.map(item => <div key={item.name} className="admin-field">
-      <label><input className="switch" type="checkbox" checked={changes[item.name] ?? item.on} disabled={pending || check.phase === "pending" || check.phase === "failed"} onChange={event => void toggle(item, event.target.checked)} /> {item.name} · {(changes[item.name] ?? item.on) ? t.on : t.off}</label>
+      <label><input className="switch" data-ask-part="labs.set" type="checkbox" checked={changes[item.name] ?? item.on} disabled={pending || check.phase === "pending" || check.phase === "failed"} onChange={event => void toggle(item, event.target.checked)} /> {item.name} · {(changes[item.name] ?? item.on) ? t.on : t.off}</label>
       <p className="admin-help"><strong>{t.effect}:</strong> {item.effect}</p>
       <p className="admin-help"><strong>{t.rollback}:</strong> {item.rollback}</p>
     </div>)}

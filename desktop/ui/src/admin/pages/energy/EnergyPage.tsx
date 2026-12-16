@@ -1,3 +1,4 @@
+import { askAnchor } from "../../ask/anchors";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import { unavailableArea } from "../../english";

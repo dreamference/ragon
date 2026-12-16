@@ -1,3 +1,4 @@
+import { askAnchor } from "../../ask/anchors";
 import { useRef, useState } from "react";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import { validRange } from "./auditSource";
@@ -29,9 +30,9 @@ export function AuditPage({ source, save, initial }: {
   return <section className="admin-audit">
     <h2>{t.title}</h2>
     <form onSubmit={event => { event.preventDefault(); if (validRange(query.from, query.to)) void search(query); else setNote(t.badRange); }}>
-      <label>{t.who}<input value={query.who ?? ""} autoComplete="off" onChange={e => set({ who: e.target.value || undefined })} /></label>
-      <label>{t.what}<input value={query.action ?? ""} autoComplete="off" onChange={e => set({ action: e.target.value || undefined })} /></label>
-      <label>{t.node}<select aria-label={t.node} value={query.node ?? ""} onChange={e => set({ node: e.target.value || undefined })}>
+      <label>{t.who}<input {...askAnchor("audit", "audit.search.who")} value={query.who ?? ""} autoComplete="off" onChange={e => set({ who: e.target.value || undefined })} /></label>
+      <label>{t.what}<input {...askAnchor("audit", "audit.search.action")} value={query.action ?? ""} autoComplete="off" onChange={e => set({ action: e.target.value || undefined })} /></label>
+      <label>{t.node}<select {...askAnchor("audit", "audit.search.node")} aria-label={t.node} value={query.node ?? ""} onChange={e => set({ node: e.target.value || undefined })}>
         <option value="">{t.anyNode}</option>{source.nodes.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</select></label>
       <label>{t.from}<input {...askAnchor("audit", "audit.search.from")} required value={query.from} onChange={e => set({ from: e.target.value })} /></label>
       <label>{t.to}<input {...askAnchor("audit", "audit.search.to")} required value={query.to} onChange={e => set({ to: e.target.value })} /></label>
@@ -40,7 +41,7 @@ export function AuditPage({ source, save, initial }: {
       <button>{t.search}</button>
       <button type="button" onClick={() => void exportPeriod()}>{t.exportPeriod}</button>
     </form>
-    <p>{t.retention}</p>
+    <p {...askAnchor("audit", "fact.audit.retention")}>{t.retention}</p>
     <CheckStatus id="audit-search" check={check} failure={t.failed} retry={() => void search(attempted.current)} stale />
     {note && <p role="status">{note}</p>}
     {lines && (lines.length ? <><p>{t.count(lines.length)}</p><table><thead><tr>
