@@ -24,6 +24,9 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../AdminShell.tsx", "value={node.id}"],
   ["../ActionForm.tsx", "value={proof}"],
   ["../ActionForm.tsx", "value={typed}"],
+  // The menu's area filter and the command palette find pages; neither is a control of a page.
+  ["../AdminShell.tsx", 'data-admin-control="areas-filter"'],
+  ["../palette/Palette.tsx", 'data-admin-control="palette-query"'],
 ];
 
 describe("the Ask reference's page side", () => {
