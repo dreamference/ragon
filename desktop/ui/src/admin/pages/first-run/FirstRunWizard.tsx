@@ -94,6 +94,18 @@ function StepBody({ step, node, session, transport, openJob, role, setRole, late
   return <>{forms}{unavailable}{!missing && <p>{t.doLater(areas[step.area])}</p>}</>;
 }
 
+/** The Dashboard's offer: Start opens the wizard; Not now stops the offer (Settings still has the wizard). */
+export function FirstRunOffer({ node, store, primary, start, later }: {
+  node: NodeInfo; store: Store | null; primary: string; start(): void; later(): void;
+}) {
+  return <section className="admin-first-run-offer" aria-label={t.title}>
+    <p>{t.offer(node.name)} {t.intro(node.name)}</p>
+    <button type="button" className="primary" data-admin-control="first-run.start" onClick={start}>{t.start}</button>
+    <button type="button" data-admin-control="first-run.later"
+      onClick={() => { saveState(store, primary, dismiss(loadState(store, primary) ?? freshState())); later(); }}>{t.later}</button>
+  </section>;
+}
+
 /** The Settings entry that brings the wizard back at the first step not done. */
 export function FirstRunReopen({ store, primary, open }: { store: Store | null; primary: string; open(): void }) {
   return <button type="button" data-admin-control="first-run.reopen"

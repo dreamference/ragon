@@ -71,11 +71,17 @@ export function saveState(store: Store | null, primary: string, state: FirstRunS
   }
 }
 
-/** Opens by itself on a primary whose setup was never finished or skipped; never in the sample preview. */
-export function shouldOpen(store: Store | null, primary: string, preview: boolean): boolean {
+/**
+ * Offered on the Dashboard of a primary whose setup was never finished or skipped; never in the
+ * sample preview or without storage. The offer never replaces a page by itself.
+ */
+export function shouldOffer(store: Store | null, primary: string, preview: boolean): boolean {
   if (preview || !store) return false;
   return !(loadState(store, primary)?.finished ?? false);
 }
+
+/** The wizard shows in the area it was opened from; choosing another area in the menu closes it (progress stays). */
+export const wizardShown = (openedAt: string | null, area: string): boolean => openedAt !== null && openedAt === area;
 
 /** Marks the current step and moves to the next; the last step stays where it is. */
 export function advance(state: FirstRunState, mark: StepMark): FirstRunState {
