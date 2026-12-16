@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { copyText } from "../../../clipboard";
-import { Confirmation, Dialog, StepUpRefused, submit } from "../../ActionForm";
+import { Confirmation, Dialog, StepUpRefused, submit, type Refusal } from "../../ActionForm";
 import { en } from "../../english";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
 import {
@@ -88,7 +88,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
   const [snapshot, setSnapshot] = useState<AccountsSnapshot | undefined | null>(null);
   const [pending, setPending] = useState<Pending>();
   const [required, setRequired] = useState(false);
-  const [refused, setRefused] = useState(false);
+  const [refused, setRefused] = useState<Refusal>();
   const [once, setOnce] = useState<{ values: Record<string, string>; handOverUser?: string }>();
   const [message, setMessage] = useState("");
   const [problem, setProblem] = useState("");
@@ -129,14 +129,14 @@ export function AccountsPage({ node, session, transport, openJob }: {
     const asked = required;
     setPending(undefined);
     setRequired(false);
-    setRefused(false);
+    setRefused(undefined);
     setBusy(true);
     try {
       const answer = await submit(transport, item.request, proof);
       if (needsStepUp(answer)) {
         // Nothing ran: ask in the same dialog; after a proof, say it was not accepted.
         setRequired(true);
-        setRefused(proof !== undefined);
+        setRefused(proof === undefined ? undefined : "proof");
         setPending(item);
         return;
       }
@@ -151,7 +151,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
       if (error instanceof StepUpRefused) {
         // Nothing ran: the same dialog opens again, empty, with the reason.
         setRequired(asked);
-        setRefused(true);
+        setRefused(error.reason);
         setPending(item);
         return;
       }
@@ -473,7 +473,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
 
     {pending && <Confirmation action={pending.action} inputs={pending.request.inputs} node={node}
       accounts={session.accounts} stepUp={required} refused={refused} verb={pending.verb} details={pending.details}
-      close={() => { setPending(undefined); setRequired(false); setRefused(false); }}
+      close={() => { setPending(undefined); setRequired(false); setRefused(undefined); }}
       confirm={proof => void execute(pending, proof === "" ? undefined : proof)} />}
     {once && <AccountsOnceDialog values={once.values} handOverUser={once.handOverUser} close={() => setOnce(undefined)} />}
   </div>;

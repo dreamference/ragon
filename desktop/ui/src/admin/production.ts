@@ -28,7 +28,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
-import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import { AdminAnswerError, type Action, type AdminTransport, type Inputs, type Job, type NodeInfo, type Request, type Result, type StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -105,7 +105,10 @@ async function webDownloadBundle(node: string, jobId: string): Promise<Downloade
 }
 
 function successful({ status, body }: Answer): ObjectValue {
-  if (status < 200 || status >= 300) throw new Error(en.failed);
+  if (status < 200 || status >= 300) {
+    const refused = body !== null && typeof body === "object" && (body as ObjectValue).needsPassword === true;
+    throw new AdminAnswerError(en.failed, status, refused);
+  }
   return object(body);
 }
 

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { copyText } from "../clipboard";
 import { en } from "./english";
-import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
+import { AdminAnswerError, inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 export function Dialog({ title, close, children, drawer, describedBy }: {
   drawer?: boolean; title: string; close(): void; children: ReactNode; describedBy?: string;
@@ -21,26 +21,47 @@ export function Dialog({ title, close, children, drawer, describedBy }: {
 /** True only inside the sample-data preview: its password field is a sample, a live one is the account's own. */
 export const AdminPreview = createContext(false);
 
-/** The confirmation's typed secret or name was not accepted before anything ran. */
-export class StepUpRefused extends Error {}
+/** Why a confirmation stopped before anything ran: a wrong proof, a lockout, no password to check, or no answer. */
+export type Refusal = "proof" | "locked" | "noPassword" | "unavailable";
 
-/** One attempt: with a proof, trade it for a bound token first; the primary may still answer `stepUp required`. */
+/** The confirmation's typed password or node name did not lead to a run; nothing ran. */
+export class StepUpRefused extends Error {
+  constructor(readonly reason: Refusal) { super(en.failed); }
+}
+
+function refusal(error: unknown, exchange: boolean): Refusal | undefined {
+  const status = error instanceof AdminAnswerError ? error.status : undefined;
+  if (status === 429) return "locked";
+  if (status === 403) return error instanceof AdminAnswerError && error.needsPassword ? "noPassword" : "proof";
+  // The token exchange failed without a verdict (no answer, 503): the password was never judged.
+  return exchange ? "unavailable" : undefined;
+}
+
+/**
+ * One attempt: with a proof, trade it for a bound token first; the primary may still answer `stepUp required`.
+ * Every failed exchange stops before `run`; a 403 or 429 to a run that carried a proof is the primary refusing it.
+ */
 export async function submit(transport: AdminTransport, request: Request, proof?: string): Promise<Result | StepUpRequired> {
   let token: string | undefined;
   if (proof !== undefined) {
-    try { token = await transport.stepUp(request, proof); } catch { throw new StepUpRefused(en.failed); }
+    try { token = await transport.stepUp(request, proof); } catch (error) { throw new StepUpRefused(refusal(error, true)!); }
   }
-  return transport.run(request, token);
+  try {
+    return await transport.run(request, token);
+  } catch (error) {
+    const reason = proof === undefined ? undefined : refusal(error, false);
+    throw reason ? new StepUpRefused(reason) : error;
+  }
 }
 
 /**
  * `stepUp` is the primary's `stepUp required` answer: the password field shows whatever the input risk said.
  * Reading order: what happens and to whom, the password, then Cancel beside the button that names the action.
- * `verb` names the action and its target when the target is not the node; `refused` says a typed proof was not accepted.
+ * `verb` names the action and its target when the target is not the node; `refused` says why the last proof did not run.
  */
 export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close, verb, details, refused }: {
   action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean; stepUp?: boolean;
-  confirm(proof: string): void; close(): void; verb?: string; details?: ReactNode; refused?: boolean;
+  confirm(proof: string): void; close(): void; verb?: string; details?: ReactNode; refused?: Refusal;
 }) {
   const [proof, setProof] = useState("");
   const preview = useContext(AdminPreview);
@@ -54,7 +75,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
       {details}
     </div>
     {stepUp && <p role="status">{en.stepNeeded}</p>}
-    {refused && <p role="alert">{en.stepRefused}</p>}
+    {refused && <p role="alert">{refused === "proof" ? (accounts ? en.stepRefused : en.nameRefused) : en.refusal[refused]}</p>}
     <form onSubmit={event => { event.preventDefault(); if (ready) confirm(proof); }}>
       {danger && <label>{accounts ? (preview ? en.password : en.accountPassword) : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
@@ -112,7 +133,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
   const [inputs, setInputs] = useState<Inputs>({});
   const [pending, setPending] = useState<Request>();
   const [required, setRequired] = useState(false);
-  const [refused, setRefused] = useState(false);
+  const [refused, setRefused] = useState<Refusal>();
   const [once, setOnce] = useState<Record<string, string>>();
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
@@ -123,7 +144,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
     const asked = required;
     setPending(undefined);
     setRequired(false);
-    setRefused(false);
+    setRefused(undefined);
     setBusy(true);
     try {
       const result = await submit(transport, request, proof);
@@ -131,7 +152,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
       if (needsStepUp(result)) {
         // Nothing ran. Ask for the password in the same dialog and send again; after a proof, say it was not accepted.
         setRequired(true);
-        setRefused(proof !== undefined);
+        setRefused(proof === undefined ? undefined : "proof");
         setPending(request);
         return;
       }
@@ -148,7 +169,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
       if (error instanceof StepUpRefused) {
         // Nothing ran: the same dialog opens again, empty, with the reason.
         setRequired(asked);
-        setRefused(true);
+        setRefused(error.reason);
         setPending(request);
         return;
       }
@@ -182,7 +203,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
     ))}</code></details>
     {summary && <p role="status">{summary}</p>}
     {pending && <Confirmation action={action} inputs={pending.inputs} node={node} accounts={session.accounts} stepUp={required}
-      refused={refused} close={() => { setPending(undefined); setRequired(false); setRefused(false); }}
+      refused={refused} close={() => { setPending(undefined); setRequired(false); setRefused(undefined); }}
       confirm={proof => void run(pending, required || inputRisk(action, pending.inputs) === "danger" ? proof : undefined)} />}
     {once && <Once values={once} close={() => setOnce(undefined)} />}
   </section>;
