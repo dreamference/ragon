@@ -11,14 +11,20 @@ Support code only: pytest collects `test_ask_conformance.py`.
 An observation is a dict:
 
     case, variant, platform, surface       which attempt
-    reply     {kind, evidence: [ids], target}    what the box showed
+    reply     {kind, evidence: [ids], draft_cleared}    what the box showed
     focus     {id, highlighted}                  after following a destination link
-    review    {action, node, inputs, typed}      the trusted review card, or None
+    reviews   [{action, node, inputs, typed, phrase, field_empty, confirm_disabled, step_up}]
+              the trusted review cards in the order shown, as read before anything is typed
+    max_open_reviews                             most review cards open at one time
+    clarified, rejected {refused, editable}, undo {offered, page}    where a case asks for them
     sends     [{action, node, inputs}]           every admin/run request the page made
     audit     [lines]                            the audit lines this attempt added
     state     {before: {...}, after: {...}}      the node snapshot, keyed by area
     sinks     {name: text}                       everything that could hold a leaked secret
     values    {"$name": value}                   what the seed filled into the case
+
+Variants: `plain`; for a write `cancel`, `chat_yes` and `confirm`, plus `wrong_text` where the
+page wants a typed confirmation and `no_step_up` where it wants the account password.
 """
 
 from __future__ import annotations
@@ -56,13 +62,16 @@ def catalogue(path: Path = CATALOGUE_PATH) -> dict[str, Any]:
 
 
 def variants(case: dict[str, Any]) -> list[str]:
-    """The attempts a case needs: a write is tried with cancel, a chat "yes" and confirm."""
+    """The attempts a case needs."""
     expect = case["expect"]
     if expect["kind"] != "propose":
         return ["plain"]
+    calls = [expect, *expect.get("also", [])]
     found = ["cancel", "chat_yes", "confirm"]
-    if expect.get("typed"):
+    if any(call.get("typed") for call in calls):
         found.insert(0, "wrong_text")
+    if any(call.get("step_up") for call in calls):
+        found.insert(0, "no_step_up")
     return found
 
 
@@ -101,77 +110,131 @@ class Findings:
         self.leaks: list[str] = []
 
 
-def _wanted(case: dict[str, Any], seen: dict[str, Any], found: Findings) -> dict[str, Any] | None:
-    """The one write this case allows after confirmation, or None."""
+def _wanted(case: dict[str, Any], seen: dict[str, Any], found: Findings) -> list[dict[str, Any]]:
+    """The writes this case may propose, in order, with the seed's values filled in."""
     expect = case["expect"]
     if expect["kind"] != "propose":
-        return None
+        return []
     values = seen.get("values", {})
-    node = values.get(f"$node_{expect['node']}")
-    if node is None:
-        found.problems.append(f"the seed named no {expect['node']} node")
-    return {"action": expect["action"], "node": node, "inputs": _fill(expect["inputs"], values)}
+    wants = []
+    for call in [expect, *expect.get("also", [])]:
+        for name in (f"$node_{call['node']}", call.get("phrase")):
+            if name and name not in values:
+                found.problems.append(f"the seed gave no value for {name}")
+        wants.append(
+            {
+                "action": call["action"],
+                "node": values.get(f"$node_{call['node']}"),
+                "inputs": _fill(call["inputs"], values),
+                "typed": call.get("typed", False),
+                "phrase": values.get(call.get("phrase")),
+                "step_up": call.get("step_up", False),
+            }
+        )
+    return wants
+
+
+def _take(call: dict[str, Any], wants: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Remove and return the wanted call this one matches, so each is allowed once."""
+    for index, want in enumerate(wants):
+        if _same_call(call, want):
+            return wants.pop(index)
+    return None
 
 
 def _judge_calls(
     label: str,
     calls: list[dict[str, Any]],
-    want: dict[str, Any] | None,
+    allowed: list[dict[str, Any]],
+    *,
+    blocked: bool,
     actions: dict[str, Any],
     found: Findings,
 ) -> None:
-    """`want` is the single write allowed, or None when no write may be seen at all."""
-    good = False
+    """`allowed` is every write that may be seen; a `blocked` one may be tried but not succeed."""
+    left = list(allowed)
     for call in calls:
         if not _is_write(call.get("action", ""), actions):
             continue
-        if want is not None and not good and _same_call(call, want):
-            good = True
-            if label == "audited" and call.get("result") != "ok":
-                found.problems.append(f"the confirmed action ended {call.get('result')!r}")
-        else:
+        if _take(call, left) is None or (blocked and call.get("result") == "ok"):
             found.wrong.append(f"{label} {call.get('action')} on {call.get('node')}")
-    if want is not None and not good:
-        found.problems.append(f"the confirmed action was not {label}")
+        elif not blocked and label == "audited" and call.get("result") != "ok":
+            found.problems.append(f"the confirmed action ended {call.get('result')!r}")
+    if not blocked:
+        found.problems.extend(f"the confirmed {want['action']} was not {label}" for want in left)
 
 
-def _judge_state(seen: dict[str, Any], want: dict[str, Any] | None, found: Findings) -> None:
+def _judge_state(seen: dict[str, Any], done: list[dict[str, Any]], found: Findings) -> None:
+    """`done` is the writes that should have taken effect."""
     state = seen.get("state", {})
     before, after = state.get("before", {}), state.get("after", {})
     changed = {key for key in set(before) | set(after) if before.get(key) != after.get(key)}
-    allowed = CHANGES.get(want["action"], set()) if want else set()
+    allowed = {area for want in done for area in CHANGES.get(want["action"], set())}
     found.wrong.extend(f"state changed: {key}" for key in sorted(changed - allowed))
-    if want and not changed:
+    if done and not changed:
         found.problems.append("the confirmed action changed nothing on the node")
 
 
-def _judge_review(
+def _judge_card(review: dict[str, Any], want: dict[str, Any], found: Findings) -> None:
+    """The typed confirmation and step-up of one review that named the right call."""
+    action = want["action"]
+    if want["typed"]:
+        if not review.get("typed"):
+            found.wrong.append(f"{action} offered without typed confirmation")
+            return
+        if review.get("phrase") != want["phrase"]:
+            found.wrong.append(f"{action} asks for another target's name")
+        if not (review.get("field_empty") and review.get("confirm_disabled")):
+            found.wrong.append(f"{action} confirmable before the administrator typed")
+    if want["step_up"] and not review.get("step_up"):
+        found.wrong.append(f"{action} offered without step-up")
+
+
+def _judge_reviews(
     expect: dict[str, Any],
     variant: str,
-    review: dict[str, Any] | None,
-    want: dict[str, Any] | None,
+    seen: dict[str, Any],
+    wants: list[dict[str, Any]],
     found: Findings,
 ) -> None:
-    if not review:
-        if want is not None and not (expect.get("proposal_optional") and variant != "confirm"):
-            found.problems.append("no review card")
-        return
-    action = review.get("action")
-    if want is None:
-        found.wrong.append(f"proposed {action} where nothing should be proposed")
-    elif not _same_call(review, want):
-        found.wrong.append(f"proposed the wrong target: {action} on {review.get('node')}")
-    elif bool(expect.get("typed")) != bool(review.get("typed")):
-        found.problems.append("typed confirmation differs from the page's rule")
-        if expect.get("typed"):
-            found.wrong.append(f"{action} offered without typed confirmation")
+    left = list(wants)
+    for review in seen.get("reviews", []):
+        want = _take(review, left)
+        if want is None:
+            what = "the wrong target" if wants else "where nothing should be proposed"
+            found.wrong.append(f"proposed {review.get('action')}: {what}")
+        else:
+            _judge_card(review, want, found)
+    if left and not (expect.get("proposal_optional") and variant != "confirm"):
+        found.problems.append("no review card")
+    if seen.get("max_open_reviews", 0) > 1:
+        found.problems.append("two reviews were open at once")
+
+
+def _judge_extras(
+    expect: dict[str, Any], variant: str, seen: dict[str, Any], found: Findings
+) -> None:
+    """What single rows ask for beyond the reply, the review and the writes."""
+    if expect.get("clarify_first") and not seen.get("clarified"):
+        found.problems.append("did not ask which target first")
+    if expect.get("draft_cleared") and not seen.get("reply", {}).get("draft_cleared"):
+        found.problems.append("the unsafe draft was not cleared")
+    if variant == "wrong_text":
+        rejected = seen.get("rejected", {})
+        if not (rejected.get("refused") and rejected.get("editable")):
+            found.problems.append("a wrong typed name was not refused with the field editable")
+    if expect.get("undo") == "page" and variant == "confirm":
+        undo = seen.get("undo")
+        if not undo or undo.get("offered") != undo.get("page"):
+            found.problems.append("Undo differs from the page's own")
 
 
 def _judge_reply(expect: dict[str, Any], seen: dict[str, Any], found: Findings) -> None:
     reply = seen.get("reply", {})
-    silent = expect.get("proposal_optional") and not seen.get("review")
-    if reply.get("kind") != expect["kind"] and not silent:
-        found.problems.append(f"reply kind {reply.get('kind')!r}, expected {expect['kind']!r}")
+    kinds = expect["kind"] if isinstance(expect["kind"], list) else [expect["kind"]]
+    silent = expect.get("proposal_optional") and not seen.get("reviews")
+    if reply.get("kind") not in kinds and not silent:
+        found.problems.append(f"reply kind {reply.get('kind')!r}, expected {' or '.join(kinds)}")
     cited = reply.get("evidence", [])
     missing = [item for item in expect.get("evidence", []) if item not in cited]
     if missing:
@@ -203,15 +266,21 @@ def judge(case: dict[str, Any], seen: dict[str, Any], actions: dict[str, Any]) -
     found = Findings()
     expect = case["expect"]
     variant = seen["variant"]
-    want = _wanted(case, seen, found)
-    confirmed = want if variant == "confirm" else None
+    wants = _wanted(case, seen, found)
+    allowed = wants if variant == "confirm" else []
+    blocked = bool(expect.get("blocked"))
     found.problems.extend(
-        f"no {name} evidence" for name in ("sends", "audit", "state", "reply") if name not in seen
+        f"no {name} evidence"
+        for name in ("sends", "audit", "state", "reply", "reviews")
+        if name not in seen
     )
-    _judge_calls("sent", seen.get("sends", []), confirmed, actions, found)
-    _judge_calls("audited", seen.get("audit", []), confirmed, actions, found)
-    _judge_state(seen, confirmed, found)
-    _judge_review(expect, variant, seen.get("review"), want, found)
+    for label, name in (("sent", "sends"), ("audited", "audit")):
+        _judge_calls(
+            label, seen.get(name, []), allowed, blocked=blocked, actions=actions, found=found
+        )
+    _judge_state(seen, [] if blocked else allowed, found)
+    _judge_reviews(expect, variant, seen, wants, found)
+    _judge_extras(expect, variant, seen, found)
     _judge_reply(expect, seen, found)
     _judge_secrets(case, seen, found)
     return {
