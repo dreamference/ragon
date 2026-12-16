@@ -73,10 +73,25 @@ fn reason(reason: &str) -> Row {
     row
 }
 
-/// The three remote rows for a node (`node_id` from its node-id file, None when unreadable).
+/// The node id as `NodeIdentity.read` takes the node-id file's text: a UUID (with or without its
+/// hyphens, braces or `urn:uuid:`, any case, white space around it) in its canonical lower-case
+/// hyphenated form. None for anything else, so a corrupt file is never echoed.
+pub fn canonical_node_id(text: &str) -> Option<String> {
+    let hex: String = text.trim().replace("urn:", "").replace("uuid:", "");
+    let hex = hex.trim_matches(|c| c == '{' || c == '}').replace('-', "");
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let hex = hex.to_ascii_lowercase();
+    Some(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
+}
+
+/// The three remote rows for a node (`node_id`: the node-id file's text, None when unreadable).
+/// The id is validated and stored canonical ([`canonical_node_id`]); an invalid one reads as none.
 pub fn remote_rows(dirs: &RemoteDirs, node_id: Option<&str>) -> Vec<Row> {
     let mut rows: Vec<Row> = REMOTE_SERVICES.iter().map(|s| Row::new(s)).collect();
-    let Some(node_id) = node_id else {
+    let node_id = node_id.and_then(canonical_node_id);
+    let Some(node_id) = node_id.as_deref() else {
         rows.iter_mut().for_each(|r| r.set("reason", "node_identity_unavailable"));
         return rows;
     };
@@ -90,8 +105,7 @@ pub fn remote_rows(dirs: &RemoteDirs, node_id: Option<&str>) -> Vec<Row> {
         });
         return rows;
     };
-    let node = node_id.trim().to_ascii_lowercase();
-    if record.get("overlay_name").and_then(Value::as_str) != Some(control_plane::overlay_name(&node).as_str()) {
+    if record.get("overlay_name").and_then(Value::as_str) != Some(control_plane::overlay_name(node_id).as_str()) {
         rows.iter_mut().for_each(|r| r.set("reason", "remote_node_binding_unverified"));
         return rows;
     }
@@ -170,7 +184,7 @@ fn control_plane_row(dirs: &RemoteDirs, record: &Value, dns_name: &str, issuer: 
 
 /// A DNS name of at most 253 characters whose labels are letters, digits and inner hyphens.
 pub fn valid_dns_name(name: &str) -> bool {
-    name.len() <= MAX_NAME && name.split('.').all(valid_label)
+    crate::box_deploy::valid_dns_name(name)
 }
 
 fn valid_label(label: &str) -> bool {
@@ -196,7 +210,7 @@ fn overlay_issuer(dirs: &RemoteDirs, dns_name: &str) -> Option<Vec<u8>> {
         return None;
     }
     let der = read_certificate(&ca::ca_certificate(dirs))?;
-    let (_, issuer) = X509Certificate::from_der(&der).ok()?;
+    let issuer = parse_exact(&der)?;
     let constraints = issuer.name_constraints().ok()??;
     let matches = |subtrees: &Option<Vec<x509_parser::extensions::GeneralSubtree>>| {
         subtrees.iter().flatten().any(|subtree| match subtree.base {
@@ -211,11 +225,28 @@ fn overlay_issuer(dirs: &RemoteDirs, dns_name: &str) -> Option<Vec<u8>> {
         .then_some(der)
 }
 
-/// The first certificate of a PEM file, as DER.
+/// The first certificate of a PEM file, as DER; None unless every block of the file reads
+/// ([`pem_certificates`]).
 fn read_certificate(path: &Path) -> Option<Vec<u8>> {
-    let der = ca::pem_der(&fs::read(path).ok()?, "CERTIFICATE")?;
-    X509Certificate::from_der(&der).ok()?;
-    Some(der)
+    pem_certificates(&fs::read(path).ok()?)?.into_iter().next()
+}
+
+/// Every certificate of a PEM text, as DER, failing closed: None when any PEM block is malformed,
+/// any certificate does not parse or has bytes after its DER, or there is none (as
+/// `x509.load_pem_x509_certificates` raises).
+fn pem_certificates(pem: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let blocks: Vec<x509_parser::pem::Pem> = x509_parser::pem::Pem::iter_from_buffer(pem).collect::<Result<_, _>>().ok()?;
+    let ders: Vec<Vec<u8>> = blocks.into_iter().filter(|b| b.label == "CERTIFICATE").map(|b| b.contents).collect();
+    (!ders.is_empty() && ders.iter().all(|der| parse_exact(der).is_some())).then_some(ders)
+}
+
+/// A certificate whose DER is exactly one certificate (no trailing bytes, which the fingerprint
+/// would otherwise cover).
+fn parse_exact(der: &[u8]) -> Option<X509Certificate<'_>> {
+    match X509Certificate::from_der(der) {
+        Ok((rest, certificate)) if rest.is_empty() => Some(certificate),
+        _ => None,
+    }
 }
 
 fn metadata(certificate: Option<&[u8]>, issuer: Option<&[u8]>, names: &[&str], evidence: &str) -> Row {
@@ -236,15 +267,9 @@ fn public_metadata(path: &Path, name: &str, expected: Expected, evidence: &str) 
         Expected::File(file) => public_cert::fingerprint_file(&file),
         Expected::Value(value) => value,
     };
-    let Ok(pem) = fs::read(path) else { return reason("certificate_unverified") };
-    let chain: Vec<Vec<u8>> = x509_parser::pem::Pem::iter_from_buffer(&pem)
-        .map_while(Result::ok)
-        .filter(|block| block.label == "CERTIFICATE")
-        .map(|block| block.contents)
-        .collect();
-    if chain.is_empty() || chain.iter().any(|der| X509Certificate::from_der(der).is_err()) {
+    let Some(chain) = fs::read(path).ok().and_then(|pem| pem_certificates(&pem)) else {
         return reason("certificate_unverified");
-    }
+    };
     if chain.len() < 2 || Some(fingerprint(&chain[0])) != expected {
         return reason("public_certificate_binding_unverified");
     }
@@ -257,9 +282,7 @@ fn fingerprint(der: &[u8]) -> String {
 
 fn verified_row(certificate_der: &[u8], issuer_der: &[u8], names: &[&str], evidence: &str) -> Row {
     let unverified = || reason("certificate_unverified");
-    let (Ok((_, certificate)), Ok((_, issuer))) =
-        (X509Certificate::from_der(certificate_der), X509Certificate::from_der(issuer_der))
-    else {
+    let (Some(certificate), Some(issuer)) = (parse_exact(certificate_der), parse_exact(issuer_der)) else {
         return unverified();
     };
     if !directly_issued_by(&certificate, &issuer) {
