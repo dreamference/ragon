@@ -229,6 +229,8 @@ export const en = {
   sortDescending: (column: string) => `Sort by ${column} descending`,
   sortedAscMark: " ▲", sortedDescMark: " ▼",
   once: "Shown once", onceHint: "Copy this value before closing.", password: "Enter a sample password",
+  accountPassword: "Your account password",
+  stepRefused: "Nothing was changed: what you typed was not accepted. Check it and try again.",
   nameCheck: (node: string) => `Type ${node} to confirm.`,
   disconnect: (node: string) => `Your connection to ${node} will drop. The page reconnects when it is back.`,
   failed: "The action could not be completed.", noJobs: "No jobs for this node.", job: "Job details",
