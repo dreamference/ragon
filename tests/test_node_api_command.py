@@ -1,10 +1,12 @@
-"""`ragon-admin node status|start|stop|set-model` choosing the Admin API or SSH."""
+"""Which of `ragon-admin node`'s remote commands go over the Admin API, and which over SSH."""
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from dreamference.node.node_api_command import NodeApiCommand
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_remote import NodeRemote
@@ -27,10 +29,10 @@ def wire(monkeypatch):
     monkeypatch.setattr(NodeApiRoute, "credential", classmethod(lambda cls, node: held))
 
     def answer(*commands):
-        def send(cls, held, method, path, body, extra):
+        def send(cls, held, method, path, body, extra, **_wait):
             seen["api"].append((method, path, body, extra))
             if method == "GET" and "/capabilities" in path:
-                items = [{"id": name} for name in ("status", "server.start", "main-model.set")]
+                items = [{"id": "status"}]
                 return 200, json.dumps({"items": items}).encode()
             result = commands[0]
             if isinstance(result, Exception):
@@ -45,27 +47,19 @@ def wire(monkeypatch):
 def test_without_a_node_key_nothing_changes(wire, monkeypatch, capsys):
     seen, _answer = wire
     monkeypatch.setattr(NodeApiRoute, "credential", classmethod(lambda cls, node: None))
+    assert NodeRemote.status("member") == 0
     assert NodeRemote.start("member") == 0
-    assert seen == {"ssh": ["start"], "api": []}
+    assert seen == {"ssh": ["status", "start"], "api": []}
     assert capsys.readouterr() == ("", "")
 
 
-def test_a_command_goes_over_the_api_once(wire, capsys):
+def test_status_goes_over_the_api(wire, capsys):
     seen, answer = wire
-    answer((202, b'{"id": "0123456789abcdef"}'))
-    assert NodeRemote.start("member") == 0
-    method, path, _body, headers = seen["api"][-1]
-    assert (method, path) == ("POST", f"/api/admin/v1/nodes/{NODE}/server:start")
-    assert headers["Idempotency-Key"]
+    answer((200, b'{"health": "ok", "port": 8000, "holders": []}'))
+    assert NodeRemote.status("member") == 0
+    assert seen["api"][-1][:2] == ("GET", f"/api/admin/v1/nodes/{NODE}/server")
     assert seen["ssh"] == []
-    assert "operation 0123456789abcdef" in capsys.readouterr().out
-
-
-def test_set_model_sends_the_key(wire):
-    seen, answer = wire
-    answer((200, b'{"summary": "set", "changed": true}'))
-    assert NodeRemote.set_model("member", "sample-model") == 0
-    assert json.loads(seen["api"][-1][2]) == {"model": "sample-model"}
+    assert capsys.readouterr().out == "health: ok\nport: 8000\nholders: []\n"
 
 
 @pytest.mark.parametrize(
@@ -74,25 +68,37 @@ def test_set_model_sends_the_key(wire):
 def test_a_refusal_or_a_broken_connection_never_goes_to_ssh(wire, result, capsys):
     seen, answer = wire
     answer(result)
-    assert NodeRemote.start("member") == 1
+    assert NodeRemote.status("member") == 1
     assert seen["ssh"] == []
     assert capsys.readouterr().out.startswith("❌ member:")
 
 
-def test_an_operation_the_key_may_not_do_stops(wire):
-    seen, answer = wire
-    answer((200, b"{}"))
-    assert NodeRemote.stop("member") == 1
-    assert seen["ssh"] == []
+@pytest.mark.parametrize("word", ["start", "stop", "set-model sample", "logs", "index", "info"])
+def test_other_words_stay_on_ssh_and_say_so(wire, word, capsys):
+    """A word that is also a catalogue id (`logs`, `index`) is still not sent."""
+    seen, _answer = wire
+    assert NodeRemote.request("member", word) == 0
+    assert seen == {"ssh": [word], "api": []}
+    assert "not sent over the API yet" in capsys.readouterr().err
 
 
 def test_an_unreachable_api_says_it_used_ssh(wire, monkeypatch, capsys):
     seen, _answer = wire
 
-    def refused(cls, held, method, path, body, extra):
+    def refused(cls, held, *_request, **_wait):
         raise ConnectionRefusedError
 
     monkeypatch.setattr(NodeApiRoute, "send", classmethod(refused))
     assert NodeRemote.status("member") == 0
     assert seen["ssh"] == ["status"]
     assert "used SSH" in capsys.readouterr().err
+
+
+def test_every_sent_command_is_the_registrys_get_without_inputs():
+    root = Path(__file__).resolve().parents[1] / "ragon-rs/web"
+    registry = {o["id"]: o for o in json.loads((root / "admin-rest.json").read_text("utf-8"))}
+    policy = json.loads((root / "policy.json").read_text("utf-8"))["adminActions"]["actions"]
+    for action, path in NodeApiCommand.COMMANDS.values():
+        assert registry[action]["method"] == "GET"
+        assert registry[action]["path"] == f"/nodes/{{nodeId}}/{path}"
+        assert policy[action]["inputs"] == {}
