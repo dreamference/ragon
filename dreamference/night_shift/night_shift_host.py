@@ -88,6 +88,8 @@ NON_INTERACTIVE: Final[frozenset] = frozenset(
         "refine",
         "compat",
         "loop-guard",
+        "ide-bridge",
+        "sidecars",
         "guard",
         "worktree",
         # The sync agent's unit runs `ragon sync agent` (specs/DREAMFERENCE_RAGON_SYNC.md).
