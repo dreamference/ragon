@@ -148,6 +148,13 @@ if (-not $configured) {
                 --windowslogonpassword $password --unattended --replace | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "config.cmd failed with exit $LASTEXITCODE" }
         } finally { Pop-Location }
+        # A new password for the account breaks every other runner service that logs on as it
+        # (a second instance on the box): give them the new one too, through CIM, not a command line.
+        Get-CimInstance Win32_Service | Where-Object { $_.StartName -eq ".\$Account" -and $_.Name -ne $service } | ForEach-Object {
+            Step "give $($_.Name) the account's new password"
+            $r = Invoke-CimMethod -InputObject $_ -MethodName Change -Arguments @{ StartPassword = $password }
+            if ($r.ReturnValue -ne 0) { throw "could not update $($_.Name): $($r.ReturnValue)" }
+        }
     }
 }
 $password = $null

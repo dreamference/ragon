@@ -109,3 +109,12 @@ def test_the_setup_keeps_the_runner_unprivileged_and_the_token_off_the_command_l
     assert "$env:RAGON_RUNNER_TOKEN" in text
     assert "param(" in text and "Token" not in text.split("param(", 1)[1].split(")", 1)[0]
     assert '[string]$Labels = "rel11-win"' in text
+
+
+def test_a_second_instance_keeps_the_first_able_to_log_on() -> None:
+    # Registering another instance sets a new password for the shared account; every other
+    # service that logs on as it gets the new one too, through CIM rather than a command line.
+    text = (RUNNER_DIR / "setup.ps1").read_text()
+    assert '$_.StartName -eq ".\\$Account" -and $_.Name -ne $service' in text
+    assert "Invoke-CimMethod -InputObject $_ -MethodName Change -Arguments @{ StartPassword = $password }" in text
+    assert "sc.exe" not in text
