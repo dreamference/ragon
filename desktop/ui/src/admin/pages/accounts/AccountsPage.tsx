@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { copyText } from "../../../clipboard";
-import { Confirmation, Dialog, StepUpRefused, submit, type Refusal } from "../../ActionForm";
+import { Confirmation, Dialog, OnceValueRow, StepUpRefused, submit, type CopyOutcome, type Refusal } from "../../ActionForm";
 import { en } from "../../english";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
 import {
@@ -32,12 +31,19 @@ function safeQrSrc(svg: string | undefined): string | undefined {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
-export function AccountsOnceDialog({ values, handOverUser, close }: {
+export function AccountsOnceDialog({
+  values,
+  handOverUser,
+  close,
+  initialCopyStates,
+  copy,
+}: {
   values: Record<string, string>;
   handOverUser?: string;
   close(): void;
+  initialCopyStates?: Record<string, CopyOutcome>;
+  copy?: (text: string) => Promise<boolean>;
 }) {
-  const [copied, setCopied] = useState<string>();
   const qrSrc = safeQrSrc(values.qr);
   const entries: Array<[string, string]> = [];
   if (values.link) entries.push([handOverUser ? text.onceResetLink : text.onceLink, values.link]);
@@ -46,12 +52,13 @@ export function AccountsOnceDialog({ values, handOverUser, close }: {
     <p>{en.onceHint}</p>
     {handOverUser && <p role="alert">{text.resetHandOverWarning(handOverUser)}</p>}
     {qrSrc && <img src={qrSrc} alt={text.onceQr} width={180} height={180} />}
-    {entries.map(([label, value]) => <section key={label}>
-      <b>{label}</b> <output>{value}</output>
-      <button type="button" onClick={() => void copyText(value).then(ok => setCopied(ok ? label : undefined))}>
-        {copied === label ? en.copied : en.copy}
-      </button>
-    </section>)}
+    {entries.map(([label, value]) => <OnceValueRow
+      key={label}
+      label={label}
+      value={value}
+      initialState={initialCopyStates?.[label]}
+      copy={copy}
+    />)}
     <button type="button" onClick={close}>{en.close}</button>
   </Dialog>;
 }
