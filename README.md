@@ -54,7 +54,7 @@ step. Then point Ragon at a project:
 cd ~/your-project && ragon    # that's it
 ```
 
-> **Release status:** 0.9.10 was released in December 2026 and the release installer installs it.
+> **Release status:** 0.9.10.1 was released in December 2026 and the release installer installs it; it adds the Apple silicon Mac and Windows 11 nodes to 0.9.10.
 
 Works today on the **NVIDIA DGX Spark** and compatible machines from Acer, ASUS, Dell, Gigabyte, HP, Lenovo
 and MSI. The script verifies every download against the release's signed `SHA256SUMS` and prints each `sudo`
