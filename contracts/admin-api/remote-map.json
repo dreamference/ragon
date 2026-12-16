@@ -261,6 +261,7 @@
   "comment": "Code that runs ssh for something other than a paired node's operation: out of scope.",
   "files": {
       "dreamference/node/node_api_route.py": "names SSH as the fallback transport; runs no ssh",
+      "dreamference/node/node_api_fallback.py": "writes the audit line of an SSH fallback; runs no ssh",
    "dreamference/hardware/support_bundle.py": "names the .ssh folder; runs no ssh",
    "dreamference/node/fleet_askpass.py": "bootstrap: the password prompt of node provision",
    "dreamference/node/fleet_session.py": "bootstrap: node add and node provision, before the target has an API",
