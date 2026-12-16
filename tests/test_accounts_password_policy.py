@@ -1,5 +1,6 @@
 """The local password policy (specs/DREAMFERENCE_ENTERPRISE_AUTH.md §6.3); passwords made per run."""
 
+import json
 import secrets
 
 import pytest
@@ -8,6 +9,7 @@ from test_accounts_enterprise_links import Primary, run
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_password_policy import common_passwords
+from dreamference.accounts.accounts_step_up import MUST_CHANGE, AccountsStepUp
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.invites import AccountsInvites
 
@@ -170,3 +172,90 @@ def test_the_report_names_empty_and_below_policy_accounts_and_never_a_password(t
     out = capsys.readouterr().out
     assert "1 empty password" in out and "eve" in out and "ann" in out
     assert "tiny" not in out and GOOD not in out
+
+
+def token_grant(primary: Primary, name: str, password: str, **extra: str) -> tuple[int, dict]:
+    status, _headers, body = primary.oauth.token(
+        {"content-type": "application/json"},
+        json.dumps(
+            {
+                "grant_type": "password",
+                "username": name,
+                "password": password,
+                "client_id": "ragon",
+                **extra,
+            }
+        ).encode(),
+    )
+    return status, body
+
+
+def test_a_below_policy_admin_changes_the_password_inside_the_sign_in(tmp_path):
+    primary = Primary(tmp_path / "accounts.db")
+    primary.state.set_state("mode", "off")
+    primary.store.create_user("boss", "weak")
+    primary.store.set_role("boss", "admin")
+    primary.state.set_state("mode", "optional")
+
+    status, body = token_grant(primary, "boss", "weak")
+    assert (status, body["error"]) == (400, "password_change_required")
+    status, body = token_grant(primary, "boss", "weak", new_password="weak-again")
+    assert status == 400
+    status, body = token_grant(primary, "boss", "weak", new_password=GOOD)
+    assert status == 200, body
+    assert token_grant(primary, "boss", GOOD)[0] == 200
+
+
+def test_a_company_linked_admin_owing_a_change_gets_no_session(tmp_path):
+    primary = Primary(tmp_path / "accounts.db")
+    tokens = primary.session("root")
+    status, started = primary.start_link(tokens)
+    assert status == 200, started
+    assert primary.linking(started)["ok"]
+    primary.store.require_new_password("root")
+
+    again, _answer = primary.sign_in()
+    status, body = primary.post("handoff", handle=again["handle"])
+    assert (status, body["error"]) == (400, "password_change_required")
+
+
+def test_the_second_step_refuses_an_admins_below_policy_password_and_flags_it(tmp_path):
+    store, state = make(tmp_path)
+    store.create_user("boss", "weak")
+    state.set_state("mode", "optional")
+    assert store.verify_password("boss", "weak", keep_empty=True) is not None
+    store.db.execute("DELETE FROM password_checks")
+    store.db.execute("UPDATE users SET must_change = 0")
+    store.db.commit()
+
+    step_up = AccountsStepUp(store)
+    assert step_up.check("boss", "weak") == MUST_CHANGE
+    assert store.user_by_name("boss")["must_change"]
+    assert store.policy.report()["below_policy_admins"]["usernames"] == ["boss"]
+
+
+def test_promotion_to_admin_needs_a_password_that_meets_the_policy(tmp_path):
+    store, state = make(tmp_path)
+    store.create_user("root", GOOD)
+    store.create_user("eve", "")
+    store.create_user("ann", "tiny")
+    store.create_user("bob", GOOD)
+    state.set_state("mode", "optional")
+    store.verify_password("ann", "tiny")
+    for name in ("eve", "ann"):
+        with pytest.raises(AccountsError, match="before becoming an admin"):
+            store.set_role(name, "admin")
+    store.set_role("bob", "admin")
+    state.set_state("mode", "off")
+    store.set_role("eve", "admin")
+
+
+def test_a_password_set_while_off_drops_the_earlier_verdict(tmp_path):
+    store, state = make(tmp_path, "optional")
+    store.create_user("root", GOOD)
+    store.create_user("ann", GOOD)
+    assert store.policy.report()["unchecked"] == 0
+    state.set_state("mode", "off")
+    store.set_password("ann", "short")
+    state.set_state("mode", "optional")
+    assert store.policy.report()["unchecked"] == 1

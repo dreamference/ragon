@@ -213,6 +213,7 @@
    "node.sso.endpoints": "local",
    "node.sso.links": "local",
    "node.sso.mode": "local",
+  "node.sso.password-policy": "local",
    "node.sso.secret": "local",
    "node.sso.set": "local",
    "node.sso.show": "local",
