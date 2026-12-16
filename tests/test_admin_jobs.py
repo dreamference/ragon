@@ -1618,3 +1618,66 @@ def test_bundle_present_verification_and_prune(manager, monkeypatch):
     pruned = AdminJobs.prune()
     assert job_id in pruned
     assert not bundle_path.exists()
+
+
+def test_job_store_and_index_work_without_posix_dir_fd_or_getuid(monkeypatch, tmp_path):
+    for attr in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "getuid"):
+        monkeypatch.delattr(os, attr, raising=False)
+    real_listdir = os.listdir
+
+    def windows_listdir(path):
+        if isinstance(path, int):
+            raise TypeError("Windows listdir requires a path")
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", windows_listdir)
+    assert AdminJobs._has_dir_fd() is False
+    assert isinstance(AdminJobs.user_bus_environment(), dict)
+    assert AdminJobs.records() == []
+
+    record = AdminJobs.create(
+        "node-win", "backup.now", {"token": "s3cr3t"}, ADMIN, ("token",), True
+    )
+    job_id = record["id"]
+    assert AdminJobs.read(job_id)["inputs"] == {"token": "<secret>"}
+    assert [r["id"] for r in AdminJobs.records()] == [job_id]
+    AdminJobs.index_record(record)
+    assert [r["id"] for r in AdminJobs.index_entries()] == [job_id]
+
+    AdminJobs.finish(job_id, "done", {"ok": True, "summary": "ok"})
+    assert AdminJobs.read(job_id)["state"] == "done"
+
+    # Symlinked record files are refused on the Path fallback too.
+    sym_id = "abcdef0123456789"
+    sym_dir = AdminJobs.job_dir(sym_id)
+    sym_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"id": sym_id, "state": "done"}), encoding="utf-8")
+    (sym_dir / "record.json").symlink_to(outside)
+    assert AdminJobs.read(sym_id) is None
+    (sym_dir / "record.json").unlink()
+    sym_dir.rmdir()
+
+    future = AdminJobs.now() + timedelta(days=95)
+    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda cls: future))
+    assert job_id in AdminJobs.prune()
+    assert AdminJobs.records() == []
+
+
+def test_job_store_tolerates_macos_directory_fsync_enotsup(monkeypatch):
+    import errno
+    import stat as stat_mod
+
+    real_fsync = os.fsync
+
+    def darwin_fsync(fd: int) -> None:
+        if stat_mod.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.ENOTSUP, "Operation not supported on directory")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", darwin_fsync)
+    record = AdminJobs.create("node-mac", "backup.now", {}, ADMIN, (), True)
+    AdminJobs.index_record(record)
+    AdminJobs.finish(record["id"], "done", {"ok": True, "summary": "ok"})
+    assert AdminJobs.read(record["id"])["state"] == "done"
+    assert [r["id"] for r in AdminJobs.index_entries()] == [record["id"]]

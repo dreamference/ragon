@@ -263,9 +263,11 @@ class AdminJobs:
     def user_bus_environment(cls) -> dict[str, str]:
         """Returns: Dict[str, str]: The environment in which `systemctl --user` finds the user's manager."""
         environment = dict(os.environ)
-        runtime = f"/run/user/{os.getuid()}"
-        if not environment.get("XDG_RUNTIME_DIR") and Path(runtime).is_dir():
-            environment["XDG_RUNTIME_DIR"] = runtime
+        getuid = getattr(os, "getuid", None)
+        if callable(getuid):
+            runtime = f"/run/user/{getuid()}"
+            if not environment.get("XDG_RUNTIME_DIR") and Path(runtime).is_dir():
+                environment["XDG_RUNTIME_DIR"] = runtime
         return environment
 
     @classmethod
@@ -400,8 +402,8 @@ class AdminJobs:
             return None
 
     @classmethod
-    def _pending_record(cls, store_fd: int, job_id: str) -> dict[str, Any] | None:
-        for name in os.listdir(store_fd):
+    def _pending_record(cls, store_fd: int | Path, job_id: str) -> dict[str, Any] | None:
+        for name in cls._list_dir_at(store_fd):
             match = PRUNE_RECORD.fullmatch(name)
             if match and match[1] == job_id:
                 record = cls._read_record_at(store_fd, name, job_id)
@@ -410,26 +412,103 @@ class AdminJobs:
         return None
 
     @staticmethod
+    def _has_dir_fd() -> bool:
+        return (
+            hasattr(os, "O_DIRECTORY")
+            and hasattr(os, "O_NOFOLLOW")
+            and os.open in os.supports_dir_fd
+            and os.listdir in os.supports_fd
+        )
+
+    @staticmethod
+    def _list_dir_at(directory: int | Path) -> list[str]:
+        return (
+            os.listdir(directory)  # noqa: PTH208
+            if isinstance(directory, int)
+            else os.listdir(str(directory))  # noqa: PTH208
+        )
+
+    @staticmethod
+    def _stat_dir_at(directory: int | Path) -> os.stat_result:
+        return os.fstat(directory) if isinstance(directory, int) else directory.lstat()
+
+    @staticmethod
+    def _stat_child_at(directory: int | Path, name: str) -> os.stat_result:
+        if isinstance(directory, int):
+            return os.stat(name, dir_fd=directory, follow_symlinks=False)
+        return (directory / name).lstat()
+
+    @staticmethod
+    def _unlink_at(directory: int | Path, name: str) -> None:
+        if isinstance(directory, int):
+            os.unlink(name, dir_fd=directory)
+        else:
+            (directory / name).unlink()
+
+    @staticmethod
+    def _rmdir_at(directory: int | Path, name: str) -> None:
+        if isinstance(directory, int):
+            os.rmdir(name, dir_fd=directory)
+        else:
+            (directory / name).rmdir()
+
+    @staticmethod
+    def _rename_at(src_dir: int | Path, src_name: str, dst_dir: int | Path, dst_name: str) -> None:
+        if isinstance(src_dir, int) and isinstance(dst_dir, int):
+            os.rename(src_name, dst_name, src_dir_fd=src_dir, dst_dir_fd=dst_dir)
+        elif isinstance(src_dir, Path) and isinstance(dst_dir, Path):
+            (src_dir / src_name).replace(dst_dir / dst_name)
+
+    @classmethod
+    def _fsync_dir(cls, directory: Path) -> None:
+        if cls._has_dir_fd():
+            with suppress(OSError), cls._directory_fd(directory) as dir_fd:
+                if isinstance(dir_fd, int):
+                    os.fsync(dir_fd)
+
+    @classmethod
     @contextmanager
-    def _directory_fd(path: Path | str, *, dir_fd: int | None = None) -> Iterator[int]:
-        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    def _directory_fd(
+        cls, path: Path | str, *, dir_fd: int | Path | None = None
+    ) -> Iterator[int | Path]:
+        if cls._has_dir_fd() and not isinstance(dir_fd, Path):
+            descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            try:
+                yield descriptor
+            finally:
+                os.close(descriptor)
+            return
+        target = (dir_fd / path) if isinstance(dir_fd, Path) else Path(path)
+        if target.is_symlink():
+            raise OSError("refusing symlinked job store path")
+        if not stat.S_ISDIR(target.lstat().st_mode):
+            raise NotADirectoryError(str(target))
+        yield target
+
+    @staticmethod
+    def _read_json_fd(directory: int, name: str) -> object:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(name, flags, dir_fd=directory)
         try:
-            yield descriptor
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return None
+            with os.fdopen(descriptor, closefd=False) as handle:
+                return json.load(handle)
         finally:
             os.close(descriptor)
 
-    @staticmethod
-    def _read_record_at(directory: int, name: str, job_id: str) -> dict[str, Any] | None:
+    @classmethod
+    def _read_record_at(
+        cls, directory: int | Path, name: str, job_id: str
+    ) -> dict[str, Any] | None:
         try:
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            descriptor = os.open(name, flags, dir_fd=directory)
-            try:
-                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            if isinstance(directory, int):
+                record = cls._read_json_fd(directory, name)
+            else:
+                target = directory / name
+                if target.is_symlink() or not stat.S_ISREG(target.lstat().st_mode):
                     return None
-                with os.fdopen(descriptor, closefd=False) as handle:
-                    record = json.load(handle)
-            finally:
-                os.close(descriptor)
+                record = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return record if isinstance(record, dict) and record.get("id") == job_id else None
@@ -450,9 +529,7 @@ class AdminJobs:
             os.fsync(handle.fileno())
         staging.chmod(PRIVATE_MODE)
         staging.replace(directory / RECORD_FILE)
-        if hasattr(os, "O_DIRECTORY"):
-            with cls._directory_fd(directory) as dir_fd:
-                os.fsync(dir_fd)
+        cls._fsync_dir(directory)
 
     @classmethod
     def update(
@@ -501,22 +578,22 @@ class AdminJobs:
         return f".prune-{job_id}-{identity.st_dev}-{identity.st_ino}"
 
     @classmethod
-    def _job_at(cls, store_fd: int, job_id: str) -> tuple[dict[str, Any], str] | None:
+    def _job_at(cls, store_fd: int | Path, job_id: str) -> tuple[dict[str, Any], str] | None:
         try:
             with cls._directory_fd(job_id, dir_fd=store_fd) as job_fd:
                 record = cls._read_record_at(job_fd, RECORD_FILE, job_id)
                 if record:
-                    return record, cls._prune_name(job_id, os.fstat(job_fd))
+                    return record, cls._prune_name(job_id, cls._stat_dir_at(job_fd))
         except OSError:
             return None
         return None
 
     @classmethod
-    def _history_at(cls, store_fd: int) -> tuple[list[tuple[dict[str, Any], str]], set[str]]:
+    def _history_at(cls, store_fd: int | Path) -> tuple[list[tuple[dict[str, Any], str]], set[str]]:
         """Return the sorted history and each job's inode-bound prune record name."""
         records: dict[str, tuple[dict[str, Any], str]] = {}
         pending: dict[str, tuple[dict[str, Any], str]] = {}
-        for name in os.listdir(store_fd):
+        for name in cls._list_dir_at(store_fd):
             match = PRUNE_RECORD.fullmatch(name)
             if match:
                 record = cls._read_record_at(store_fd, name, match[1])
@@ -793,7 +870,7 @@ class AdminJobs:
             cls._directory_fd(cls.jobs_dir()) as store_fd,
             cls._directory_fd(job_id, dir_fd=store_fd) as job_fd,
         ):
-            os.unlink(SECRETS_FILE, dir_fd=job_fd)
+            cls._unlink_at(job_fd, SECRETS_FILE)
 
     @classmethod
     def forget_secrets(cls, job_id: str) -> dict[str, Any]:
@@ -1810,8 +1887,7 @@ class AdminJobs:
         try:
             with cls._directory_fd(cls.jobs_dir()) as store_fd:
                 history, _ = cls._history_at(store_fd)
-                # A directory descriptor (no path race with pruning): Path cannot list one.
-                names = os.listdir(store_fd)  # noqa: PTH208
+                names = cls._list_dir_at(store_fd)
                 folders = [name for name in names if JOB_ID.fullmatch(name)]
         except FileNotFoundError:
             return None
@@ -2094,27 +2170,27 @@ class AdminJobs:
             return []
 
     @classmethod
-    def _prune_job(cls, store_fd: int, pending: str, record: Mapping[str, Any]) -> bool:
+    def _prune_job(cls, store_fd: int | Path, pending: str, record: Mapping[str, Any]) -> bool:
         job_id = record["id"]
         try:
             try:
-                os.stat(job_id, dir_fd=store_fd, follow_symlinks=False)
+                cls._stat_child_at(store_fd, job_id)
             except FileNotFoundError:
                 # A previous prune may have removed the directory before dropping its record.
                 with suppress(FileNotFoundError):
-                    os.unlink(pending, dir_fd=store_fd)
+                    cls._unlink_at(store_fd, pending)
                 return False
             with cls._directory_fd(job_id, dir_fd=store_fd) as job_fd:
-                if cls._prune_name(job_id, os.fstat(job_fd)) != pending:
+                if cls._prune_name(job_id, cls._stat_dir_at(job_fd)) != pending:
                     return False
                 if not cls._stage_prune_at(store_fd, job_fd, pending, record):
                     return False
-                current = os.stat(job_id, dir_fd=store_fd, follow_symlinks=False)
+                current = cls._stat_child_at(store_fd, job_id)
                 if cls._prune_name(job_id, current) != pending:
                     return False
-                os.rmdir(job_id, dir_fd=store_fd)
+                cls._rmdir_at(store_fd, job_id)
             with suppress(FileNotFoundError):
-                os.unlink(pending, dir_fd=store_fd)
+                cls._unlink_at(store_fd, pending)
         except OSError:
             # A stray directory, replacement or concurrent cleanup can prevent removal.
             return False
@@ -2122,9 +2198,13 @@ class AdminJobs:
 
     @classmethod
     def _stage_prune_at(
-        cls, store_fd: int, job_fd: int, pending: str, record: Mapping[str, Any]
+        cls,
+        store_fd: int | Path,
+        job_fd: int | Path,
+        pending: str,
+        record: Mapping[str, Any],
     ) -> bool:
-        children = os.listdir(job_fd)
+        children = cls._list_dir_at(job_fd)
         recorded = RECORD_FILE in children
         directory, name = (job_fd, RECORD_FILE) if recorded else (store_fd, pending)
         if cls._read_record_at(directory, name, record["id"]) != record:
@@ -2132,11 +2212,11 @@ class AdminJobs:
         for child in children:
             if child != RECORD_FILE:
                 with suppress(FileNotFoundError):
-                    os.unlink(child, dir_fd=job_fd)
+                    cls._unlink_at(job_fd, child)
         # Move the existing record before rmdir. A failure leaves it readable through
         # the store without rewriting through the job's name.
         if recorded:
-            os.rename(RECORD_FILE, pending, src_dir_fd=job_fd, dst_dir_fd=store_fd)
+            cls._rename_at(job_fd, RECORD_FILE, store_fd, pending)
         return True
 
     # -- the primary's index ---------------------------------------------------------------------
@@ -2186,8 +2266,7 @@ class AdminJobs:
             os.fsync(out.fileno())
         staging.chmod(PRIVATE_MODE)
         staging.replace(path)
-        with cls._directory_fd(path.parent) as directory:
-            os.fsync(directory)
+        cls._fsync_dir(path.parent)
 
     @classmethod
     def check_index(cls, entries: Sequence[Mapping[str, Any]]) -> None:
