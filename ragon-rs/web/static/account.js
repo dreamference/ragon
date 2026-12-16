@@ -303,10 +303,11 @@
         password: $("password").value
       })
     }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; });
+      // No JSON (or a JSON null) reads as a refusal in the page's language, never as a parser's message.
+      return r.json().catch(function () { return null; }).then(function (d) { return { ok: r.ok, data: d }; });
     }).then(function (r) {
       $("password").value = "";
-      if (!r.ok || !r.data.access_token) {
+      if (!r.ok || !r.data || !r.data.access_token) {
         say(refusal(r.data, t("access.js.signInFailed", "Sign in failed.")), true);
         return null;
       }
