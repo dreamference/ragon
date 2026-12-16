@@ -206,7 +206,7 @@ class AccountsOauth:
             "/api/accounts/deviceauth/usercode": ((POST,), self.codex_usercode),
             "/api/accounts/deviceauth/token": ((POST,), self.codex_poll),
             "/oauth/device/code": ((POST,), self.standard_code),
-            USERS_PATH: ((POST,), self.create),
+            USERS_PATH: ((GET, POST), self.users_root),
             ADMIN_IDENTITY_PATH: ((GET,), lambda headers, _body: self.admin_identity(headers)),
             ADMIN_KEYS_PATH: ((GET, POST, DELETE), self.admin_keys),
             LOCKS_PATH: ((GET, DELETE), self.limits.locks),
@@ -809,6 +809,18 @@ class AccountsOauth:
 
     # ----- /ragon/v1/users ----------------------------------------------------------------
 
+    def users_root(self, headers: dict[str, str], body: bytes) -> Answer:
+        """`GET /ragon/v1/users` lists users for admins; `POST` creates an account (§5.4, §5.6)."""
+        if headers.get(":method") == GET:
+            found = self.caller(headers)
+            if found is None:
+                return self.unauthorized()
+            user = found[0]
+            if user["service"] or user["role"] != ROLE_ADMIN:
+                return self.api_error(403, "forbidden", "Only an admin may list users.")
+            return 200, {}, {"users": self.store.list_users()}
+        return self.create(headers, body)
+
     def create(self, headers: dict[str, str], body: bytes) -> Answer:
         """Creates an account and answers the token set of a password grant (§5.4)."""
         fields = self.parse_body(headers, body)
@@ -911,6 +923,13 @@ class AccountsOauth:
             ME_PATH + "/keys": {
                 GET: lambda: (200, {}, {"keys": self.store.keys(user["user_id"])}),
                 POST: lambda: self.mint_own_key(user, headers, body),
+            },
+            ME_PATH + "/usage": {
+                GET: lambda: (
+                    200,
+                    {},
+                    {"usage": self.usage.for_user(user["username"], self.days_param(headers))},
+                ),
             },
         }
         methods = actions.get(route)
