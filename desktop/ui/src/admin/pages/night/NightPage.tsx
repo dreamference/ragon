@@ -19,17 +19,16 @@ export function NightView({ status, order, node, message, report, confirm, handl
 }) {
   const queue = order.map(id => status.queue.find(task => task.id === id)).filter(task => task !== undefined);
   return <section aria-label={en.title}>
-    <h2>{en.title} · {node}</h2>
     {message && <p role="status">{message}</p>}
     <p>{status.enabled ? en.enabled : en.disabled}{status.pausedUntil && ` ${en.pausedUntil(status.pausedUntil)}`}</p>
-    <h3>{en.queue}</h3>
+    <h2>{en.queue}</h2>
     {queue.length === 0 ? <p>{en.queueEmpty}</p> : <ol>{queue.map((task, index) => <li key={task.id}>
       {task.text} ({task.status})
       {(!controls || controls.order) && <><button disabled={index === 0} onClick={() => handlers.moveTask(index, -1)}>{en.up}</button>
       <button disabled={index === queue.length - 1} onClick={() => handlers.moveTask(index, 1)}>{en.down}</button></>}
     </li>)}</ol>}
     {(!controls || controls.order) && <button disabled={queue.length === 0} onClick={handlers.saveOrder}>{en.save}</button>}
-    <h3>{en.hours}</h3>
+    <h2>{en.hours}</h2>
     {(!controls || controls.hours) ? <form onSubmit={event => {
       event.preventDefault();
       handlers.setWindow(String(new FormData(event.currentTarget).get("window") ?? ""));
@@ -38,11 +37,11 @@ export function NightView({ status, order, node, message, report, confirm, handl
       <button data-admin-control="night.hours" type="submit">{status.enabled ? en.setHours : en.enableHours}</button>
     </form> : <p>{status.window}</p>}
     {(!controls || (status.pausedUntil ? controls.resume : controls.pause)) && <button data-admin-control="night.pause" onClick={handlers.togglePause}>{status.pausedUntil ? en.resume : en.pause}</button>}
-    <h3>{en.reports}</h3>
+    <h2>{en.reports}</h2>
     {status.reports.length === 0 ? <p>{en.reportsEmpty}</p> : <ul>{status.reports.map(name => <li key={name}>
       {name} {(!controls || controls.report) && <button onClick={() => handlers.readReport(name)}>{en.open}</button>}</li>)}</ul>}
     {report !== undefined && <pre>{report}</pre>}
-    <h3>{en.results}</h3>
+    <h2>{en.results}</h2>
     {status.finished.length === 0 ? <p>{en.resultsEmpty}</p> : <ul>{status.finished.map(task => <li key={task.id}>
       {task.text} ({task.status}){task.decision ? ` · ${en[task.decision]}` : (!controls || controls.decide) && <>
         <button onClick={() => handlers.decide(task.id, "taken")}>{en.take}</button>

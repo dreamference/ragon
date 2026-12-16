@@ -2,7 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { PowerBody } from "./PowerPage";
-import { mockPower, requestPower, restartService } from "./powerFlow";
+import { mockPower, powerRefusal, requestPower, restartService } from "./powerFlow";
 
 const running = [{ id: "j1", node: "n1", label: "x", state: "running" as const, log: [] }];
 const cancelled = [{ id: "j0", node: "n1", label: "x", state: "cancelled" as const, log: [] }];
@@ -49,4 +49,11 @@ describe("A45 power", () => {
     expect(html).toContain("Forcing ends the running jobs");
     expect(html).toContain("Shut down");
   });
+});
+
+it("checks for running work before opening the power confirmation", async () => {
+  const transport = mockPower({ jobs: running });
+  expect(await powerRefusal(transport.jobs, "n1", false)).toMatchObject({ phase: "refused", running: ["j1"] });
+  expect(transport.calls).toEqual([]);
+  expect(await powerRefusal(transport.jobs, "n1", true)).toBeNull();
 });

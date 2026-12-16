@@ -1,7 +1,7 @@
 /** Every user-facing string of the Power page (spec 7.3, RQ-30.1, RQ-30.2). English source; keys ready for the translation table. */
 export const powerText = {
   title: "Power",
-  restart: "Restart service",
+  restart: "Restart service", chooseService: "Choose a service",
   service: "Service", restartEffect: (service: string, node: string) => `Restart ${service} on ${node}.`,
   restartDone: (service: string, node: string) => `Restarted ${service} on ${node}.`,
   reboot: "Reboot",
