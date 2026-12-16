@@ -1,0 +1,68 @@
+{
+ "comment": "Every legacy Admin call left in the Admin pages and the desktop app, and the v1 operation that replaces it. `live`: the node serves the v1 route on next/0.9.11; `waiting`: it does not yet. tests/test_admin_ui_calls.py lets the counts only fall.",
+ "calls": [
+  {
+   "message": "admin/run",
+   "v1": "the action's own route (catalogue)",
+   "state": "live",
+   "note": "needs: v1 step-up hash, 428 and error mapping in the page transport"
+  },
+  {
+   "message": "admin/pick",
+   "v1": "choices",
+   "state": "live",
+   "note": ""
+  },
+  {
+   "message": "admin/stepUp",
+   "v1": "stepUp",
+   "state": "live",
+   "note": "v1 hashes canonical inputs; the page sorts top-level keys only today"
+  },
+  {
+   "message": "admin/nodes",
+   "v1": "nodes + session",
+   "state": "waiting",
+   "note": "v1 nodes reports state unknown and no source capability"
+  },
+  {
+   "message": "admin/catalogue",
+   "v1": "capabilities",
+   "state": "waiting",
+   "note": "needs runner availability (#609)"
+  },
+  {
+   "message": "admin/jobs",
+   "v1": "operations",
+   "state": "waiting",
+   "note": "no v1 route served (rel11-api-ops operations)"
+  },
+  {
+   "message": "admin/job",
+   "v1": "getOperation",
+   "state": "waiting",
+   "note": "no v1 route served"
+  },
+  {
+   "message": "admin/cancel",
+   "v1": "cancelOperation",
+   "state": "waiting",
+   "note": "no v1 route served"
+  },
+  {
+   "message": "admin/bundleDownload",
+   "v1": "operationArtifact",
+   "state": "waiting",
+   "note": "no v1 route served"
+  }
+ ],
+ "other": {
+  "/ragon/v1/info, /ragon/v1/setup, /ragon/v1/users/me": "the page's sign-in check before Admin: access surfaces of #637"
+ },
+ "legacy_references": {
+  "desktop/ui/src/admin/help/helpText.ts": 1,
+  "desktop/ui/src/admin/production.ts": 10,
+  "desktop/ui/src/admin/transport.ts": 3,
+  "desktop/electron/src/admin-forward.ts": 17
+ }
+}
