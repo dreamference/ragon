@@ -204,7 +204,7 @@ export function RunOutcome({ summary, job, openJob, alert = false }: { summary: 
 /** One tool family: a heading with a short explanation, folded until opened so the page stays short. */
 export function DeveloperFamily({ title, note, children }: { title: string; note: string; children: ReactNode }) {
   return <details className="admin-developer-group" aria-label={title}>
-    <summary><h3>{title}</h3></summary>
+    <summary><h3 aria-level={2}>{title}</h3></summary>
     <p className="admin-help">{note}</p>
     {children}
   </details>;
@@ -213,8 +213,8 @@ export function DeveloperFamily({ title, note, children }: { title: string; note
 /** A card on its own, or folded under its label inside a long family. */
 function Fold({ folded, label, untitled, children }: { folded?: boolean; label: string; untitled?: boolean; children: ReactNode }) {
   return folded
-    ? <details className="admin-action" aria-label={label}><summary><h4>{label}</h4></summary>{children}</details>
-    : <section className="admin-action" aria-label={label}>{!untitled && <h4>{label}</h4>}{children}</section>;
+    ? <details className="admin-action" aria-label={label}><summary><h4 aria-level={3}>{label}</h4></summary>{children}</details>
+    : <section className="admin-action" aria-label={label}>{!untitled && <h4 aria-level={3}>{label}</h4>}{children}</section>;
 }
 
 export function TypedActionConfirmation(props: Parameters<typeof Confirmation>[0]) {
@@ -568,7 +568,7 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
       {sweActions.length > 0 && (
         <DeveloperFamily title={text.sectionSweBench} note={text.sectionSweBenchNote}>
           <section className="admin-swe-status" aria-label={text.sweBenchStatusHeading}>
-            <h4>{text.sweBenchStatusHeading}</h4>
+            <h4 aria-level={3}>{text.sweBenchStatusHeading}</h4>
             {sweStatus?.greyedReason ? (
               <p role="status">{sweStatus.greyedReason}</p>
             ) : sweStatus ? (
