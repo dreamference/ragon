@@ -1,30 +1,85 @@
-import { settingsEn } from "./strings";
-import { rangeOf, type SettingsAnswer } from "./model";
+import { useEffect, useState } from "react";
+import type { AdminTransport } from "../../transport";
+import { settingsEn as t } from "./strings";
+import { changes, rangeOf, type SettingsAnswer } from "./model";
 
-/** One section's form: help, range and restart note per field; the raw file sits in a read-only box. */
-export function SettingsForm({ section, answer }: { section: string; answer: SettingsAnswer }) {
-  if (answer.fields.length === 0) return <p className="admin-help">{answer.note || settingsEn.empty}</p>;
-  return (
-    <form className="admin-settings" aria-label={`${settingsEn.title}: ${section}`}>
-      {answer.fields.map((field) => {
+type Values = Record<string, number | boolean>;
+
+export function SettingsForm({ section, answer, apply, filter = "" }: {
+  section: string; answer: SettingsAnswer; filter?: string; apply?(values: Values): Promise<string>;
+}) {
+  const [draft, setDraft] = useState<Values>({});
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const values = changes(answer.fields, draft);
+  const changed = values && Object.keys(values).length > 0;
+  const fields = answer.fields.filter(field => (field.name + " " + field.help).toLowerCase().includes(filter.trim().toLowerCase()));
+  return <form className="admin-settings" aria-label={t.title} onSubmit={async event => {
+    event.preventDefault();
+    if (!apply || !changed || busy) return;
+    setBusy(true);
+    try { setNote(await apply(values)); setDraft({}); }
+    catch { setNote(t.failed); } finally { setBusy(false); }
+  }}>
+    <fieldset disabled={busy || !apply}>
+      {fields.map(field => {
         const range = rangeOf(field.kind);
         const id = `setting-${section}-${field.name}`;
-        return (
-          <div key={field.name} className="admin-field">
-            <label htmlFor={id}>{field.name}</label>
-            {range
-              ? <input id={id} type="number" min={range[0]} max={range[1]} step={1} defaultValue={Number(field.value)} />
-              : <input id={id} type="checkbox" defaultChecked={Boolean(field.value)} />}
-            <p className="admin-help">{field.help}{range ? ` ${settingsEn.range(range[0], range[1])}.` : ""}</p>
-            <p className="admin-restart">{field.restart ? settingsEn.restartNeeded : settingsEn.noRestart}</p>
-          </div>
-        );
+        const value = draft[field.name] ?? field.value;
+        const update = (next: number | boolean) => { setDraft({ ...draft, [field.name]: next }); setNote(""); };
+        return <div key={id} className="admin-field">
+          <label htmlFor={id}>{field.name}</label>
+          {range ? <input id={id} data-admin-control={id} type="number" min={range[0]} max={range[1]} step={1}
+            value={Number.isNaN(value) ? "" : Number(value)} onChange={e => update(e.target.valueAsNumber)} />
+            : <input id={id} data-admin-control={id} type="checkbox" checked={Boolean(value)} onChange={e => update(e.target.checked)} />}
+          <p className="admin-help">{field.help} {range && t.range(...range)}</p>
+          {field.restart && <p className="admin-restart">{t.restartNeeded}</p>}
+        </div>;
       })}
-      <button type="submit">{settingsEn.save}</button>
-      <details>
-        <summary>{settingsEn.advanced}</summary>
-        <textarea readOnly aria-readonly="true" value={answer.raw} rows={10} />
-      </details>
-    </form>
-  );
+      {!fields.length && <p>{answer.fields.length ? t.none : answer.note || t.empty}</p>}
+      {apply && <><button data-admin-control="settings.save" disabled={!changed}>{t.save}</button>
+        <button data-admin-control="settings.cancel" type="button" disabled={!Object.keys(draft).length}
+          onClick={() => { setDraft({}); setNote(""); }}>{t.cancel}</button></>}
+    </fieldset>
+    {note && <p role="status">{note}</p>}
+    <details><summary>{t.advanced}</summary><textarea readOnly aria-readonly="true" value={answer.raw} rows={10} /></details>
+  </form>;
+}
+
+export function SettingsPage({ node, transport, editable }: { node: string; transport: AdminTransport; editable: boolean }) {
+  const [section, setSection] = useState<keyof typeof t.groups>("server");
+  const [filter, setFilter] = useState("");
+  return <section><label>{t.group} <select value={section} data-admin-control="settings.group"
+    onChange={e => setSection(e.target.value as keyof typeof t.groups)}>
+    {Object.entries(t.groups).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+    <label>{t.search} <input data-admin-control="settings.search" type="search" value={filter} onChange={e => setFilter(e.target.value)} /></label>
+    <SettingsGroup key={section} {...{ section, node, transport, editable, filter }} />
+  </section>;
+}
+
+function SettingsGroup({ section, node, transport, editable, filter }: {
+  section: string; node: string; transport: AdminTransport; editable: boolean; filter: string;
+}) {
+  const [answer, setAnswer] = useState<SettingsAnswer>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void transport.read(node, "settings.get", { section }).then(raw => {
+      const data = raw as SettingsAnswer;
+      if (!data || !Array.isArray(data.fields) || typeof data.raw !== "string" ||
+        !data.fields.every(f => f && typeof f.name === "string" && typeof f.help === "string" &&
+          (f.kind === "bool" ? typeof f.value === "boolean" : rangeOf(f.kind) !== null && typeof f.value === "number"))) throw Error();
+      if (active) setAnswer(data);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [node, transport, section]);
+  if (!answer) return <p role="status">{failed ? t.failed : t.loading}</p>;
+  const apply = async (values: Values) => {
+    const reply = await transport.run({ node, action: "settings.set", inputs: { section, values } });
+    if ("stepUp" in reply || reply.ok === false || reply.greyed) throw Error();
+    const updated = await transport.read(node, "settings.get", { section }) as SettingsAnswer;
+    setAnswer(updated);
+    return reply.summary;
+  };
+  return <SettingsForm {...{ section, answer, filter }} apply={editable ? apply : undefined} />;
 }
