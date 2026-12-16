@@ -245,7 +245,8 @@ export class AdminForwarder {
       try {
         parsed = JSON.parse(reply.body);
       } catch {
-        throw new Error(ADMIN_TEXT["admin.notJson"]);
+        // The node's 404 is plain text ("Not found."), and it says nothing a body would add.
+        if (reply.status !== 404) throw new Error(ADMIN_TEXT["admin.notJson"]);
       }
     }
     return { status: reply.status, body: parsed };

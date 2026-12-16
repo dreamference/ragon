@@ -223,7 +223,9 @@ describe("what the forwarder sends on v1", () => {
     const forwarder = new AdminForwarder(async () => TARGET, async request => {
       const path = new URL(request.url).pathname;
       seen.push(path);
-      return { status: statuses[path] ?? 404, body: "" };
+      const status = statuses[path] ?? 404;
+      // What `ragon web` answers for a path it hides or does not have.
+      return { status, body: status === 404 ? "Not found.\n" : "{}" };
     }, async () => CA);
     return { seen, forwarder };
   };
