@@ -3,6 +3,14 @@
 // code and Forgejo's authorization step.
 (function () {
   "use strict";
+  var I18N = {};
+  try { I18N = JSON.parse(document.getElementById("ragon-i18n").textContent || "{}"); } catch (e) { I18N = {}; }
+  // The text for a key in the page's language (the server's data block), else the English given.
+  var t = function (key, english, values) {
+    var out = I18N[key] || english;
+    Object.keys(values || {}).forEach(function (name) { out = out.split("{" + name + "}").join(values[name]); });
+    return out;
+  };
   var KEY = "ragon.session";
   var BASE = "/api/admin/v1/access";
   var path = location.pathname;
@@ -40,7 +48,7 @@
     }
     return "en";
   })();
-  var t = function (key) { return TEXT[LANG][key]; };
+  var tc = function (key) { return TEXT[LANG][key]; };
   document.documentElement.lang = LANG;
 
   function saved() {
@@ -89,7 +97,7 @@
         say("Choose a new password to sign in.", true);
         return;
       }
-      if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || "That did not work.", true); return; }
+      if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || t("access.js.failed", "That did not work."), true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
   }
@@ -100,7 +108,7 @@
     var s = saved();
     localStorage.removeItem(KEY);
     if (s) post(BASE + "/session", null, s.access_token, "DELETE");
-    say("Signed out.", false);
+    say(t("access.js.signedOut", "Signed out."), false);
     show("signin");
   });
   // Approve checks the request first: who asks, from where and since when. A second press allows it.
@@ -112,11 +120,11 @@
     var code = codeValue();
     if (checked !== code) {
       post(BASE + "/device-approvals", { user_code: code, decision: "check" }, s.access_token).then(function (r) {
-        if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || t("refused"), true); return; }
+        if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || tc("refused"), true); return; }
         var ago = new Date(r.body.requested_at * 1000).toLocaleTimeString();
-        var who = r.body.client || t("unknownClient");
+        var who = r.body.client || tc("unknownClient");
         if (r.body.machine) who += ", " + r.body.machine;
-        $("request-info").textContent = t("check").replace("{0}", who).replace("{1}", ago);
+        $("request-info").textContent = tc("check").replace("{0}", who).replace("{1}", ago);
         checked = code;
         say("", false);
       });
@@ -124,7 +132,7 @@
     }
     post(BASE + "/device-approvals", { user_code: code }, s.access_token).then(function (r) {
       if (r.ok) remember("");
-      say(r.ok ? "Approved. You can go back to the other device." : (r.body.error_description || (r.body.error && r.body.error.message) || "That code was not accepted."), !r.ok);
+      say(r.ok ? t("access.js.approved", "Approved. You can go back to the other device.") : (r.body.error_description || (r.body.error && r.body.error.message) || t("access.js.codeRejected", "That code was not accepted.")), !r.ok);
     });
   });
   $("do-allow").addEventListener("click", function () {
@@ -135,7 +143,7 @@
     post(BASE + "/authorizations", body, s.access_token).then(function (r) {
       var target = r.body && (r.body.redirect || r.body.redirect_to);
       if (r.ok && target) { location.href = target; return; }
-      say(r.body.error_description || (r.body.error && r.body.error.message) || "That was not allowed.", true);
+      say(r.body.error_description || (r.body.error && r.body.error.message) || t("access.js.notAllowed", "That was not allowed."), true);
     });
   });
   // The company round trip leaves the page, so the code being approved waits in this tab only.
@@ -155,16 +163,16 @@
     if (!s) { show("signin"); return; }
     post(BASE + "/device-approvals", { user_code: codeValue(), decision: "deny" }, s.access_token).then(function (r) {
       if (r.ok) remember("");
-      say(r.ok ? t("denied") : (r.body.error_description || (r.body.error && r.body.error.message) || t("refused")), !r.ok);
+      say(r.ok ? tc("denied") : (r.body.error_description || (r.body.error && r.body.error.message) || tc("refused")), !r.ok);
     });
   });
 
   // Company sign-in: the button shows only when the node says it is on.
-  $("do-company").textContent = t("company");
-  $("do-deny").textContent = t("deny");
-  $("do-first").textContent = t("next");
-  $("first-intro").textContent = t("first");
-  $("first-name").previousSibling.textContent = t("name") + " ";
+  $("do-company").textContent = tc("company");
+  $("do-deny").textContent = tc("deny");
+  $("do-first").textContent = tc("next");
+  $("first-intro").textContent = tc("first");
+  $("first-name").previousSibling.textContent = tc("name") + " ";
   // A home at another origin cannot take the provider's redirect: it shows a code to approve at the
   // main server and fetches its session once, with a cookie only this browser holds.
   var isHome = false, homeTimer = null;
@@ -179,18 +187,18 @@
         if (r.ok && r.body.access_token) { stopHome(); store(r.body).then(function (s) { return s; }).then(function () { say("", false); afterSignIn(); }); return; }
         var err = r.body && r.body.error;
         if (err === "authorization_pending" || err === "slow_down") {
-          if (Date.now() < deadline) pollHome(deadline, 5000); else { stopHome(); say(t("codeExpired"), true); }
+          if (Date.now() < deadline) pollHome(deadline, 5000); else { stopHome(); say(tc("codeExpired"), true); }
           return;
         }
         stopHome();
-        say(err === "wrong-account" ? t("wrongAccount") : err === "access_denied" ? t("denied") : err === "expired_token" ? t("codeExpired") : t("refused"), true);
+        say(err === "wrong-account" ? tc("wrongAccount") : err === "access_denied" ? tc("denied") : err === "expired_token" ? tc("codeExpired") : tc("refused"), true);
       });
     }, wait);
   }
   function startHome() {
     post("/auth/enterprise/home/start").then(function (r) {
-      if (!r.ok) { say(r.body.error === "rate-limited" ? t("wait") : t("refused"), true); return; }
-      $("home-code").textContent = t("homeCode") + r.body.user_code;
+      if (!r.ok) { say(r.body.error === "rate-limited" ? tc("wait") : tc("refused"), true); return; }
+      $("home-code").textContent = tc("homeCode") + r.body.user_code;
       // Only a web address is followed; anything else leaves the link unset.
       if (/^https?:\/\//i.test(r.body.verification_uri || "")) $("home-open").href = r.body.verification_uri + "?user_code=" + encodeURIComponent(r.body.user_code);
       $("home-box").hidden = false;
@@ -204,13 +212,13 @@
     remember(path === "/device" ? codeValue() : "");
     post("/auth/enterprise/start", { purpose: "signin", return_to: path === "/device" ? "/device?company=1" : "/signin?company=1" }).then(function (r) {
       if (r.ok && r.body.authorization_url) { location.href = r.body.authorization_url; return; }
-      say(r.body.error === "rate-limited" ? t("wait") : t("refused"), true);
+      say(r.body.error === "rate-limited" ? tc("wait") : tc("refused"), true);
     });
   }
   $("do-company").addEventListener("click", startCompany);
-  $("home-open").textContent = t("homeOpen");
-  $("home-cancel").textContent = t("homeCancel");
-  $("home-wait").textContent = t("homeWait");
+  $("home-open").textContent = tc("homeOpen");
+  $("home-cancel").textContent = tc("homeCancel");
+  $("home-wait").textContent = tc("homeWait");
   $("home-cancel").addEventListener("click", function () { stopHome(); $("do-company").focus(); });
   post("/auth/enterprise/mode", null, null, "GET").then(function (r) {
     $("company-box").hidden = !(r.ok && r.body.enabled === true);
@@ -234,10 +242,10 @@
         return;
       }
       var err = r.body && r.body.error;
-      if (err === "name-taken") say(t("taken"), true);
-      else if (err === "bad-name") say(t("badname"), true);
-      else if (err === "rate-limited") say(t("wait"), true);
-      else { say(t(err === "expired" ? "expired" : "refused"), true); show("signin"); }
+      if (err === "name-taken") say(tc("taken"), true);
+      else if (err === "bad-name") say(tc("badname"), true);
+      else if (err === "rate-limited") say(tc("wait"), true);
+      else { say(tc(err === "expired" ? "expired" : "refused"), true); show("signin"); }
     });
   }
   $("do-first").addEventListener("click", finishFirst);
@@ -245,10 +253,10 @@
   function askFirst() {
     history.replaceState(null, "", path);
     return firstStep("").then(function (r) {
-      if (!r.ok) { say(t(r.body && r.body.error === "expired" ? "expired" : "refused"), true); return null; }
+      if (!r.ok) { say(tc(r.body && r.body.error === "expired" ? "expired" : "refused"), true); return null; }
       firstReturn = r.body.return_to || "";
       $("first-name").value = r.body.suggested || "";
-      if (r.body.label) $("first-intro").textContent = t("provider") + r.body.label + ". " + t("first");
+      if (r.body.label) $("first-intro").textContent = tc("provider") + r.body.label + ". " + tc("first");
       show("first");
       $("first-name").focus();
       return "pending";
@@ -263,7 +271,7 @@
     return post("/auth/enterprise/session").then(function (r) {
       // A failed handoff never falls back to a session an earlier person left in this browser.
       if (r.ok) return store(r.body);
-      say(t(r.body && r.body.error === "expired" ? "expired" : "refused"), true);
+      say(tc(r.body && r.body.error === "expired" ? "expired" : "refused"), true);
       return null;
     });
   }

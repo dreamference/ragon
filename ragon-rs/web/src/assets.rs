@@ -1,6 +1,13 @@
 //! What `ragon web` serves from its own binary: the Ragon UI build (embedded by `build.rs`
 //! from `RAGON_WEB_UI_DIST`), the browser's bridge script, and the few pages shown before signing in.
 
+use axum::http::HeaderMap;
+
+use crate::access_i18n::locale;
+use crate::access_i18n::localize;
+use crate::access_i18n::localize_to;
+use crate::access_i18n::translate_message;
+
 include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 
 pub const BRIDGE_JS: &str = include_str!("../static/bridge.js");
@@ -30,6 +37,14 @@ pub fn index_html() -> String {
     }
 }
 
+/// [`index_html`] for a request: the placeholder page is in the reader's language.
+pub fn index_page(headers: &HeaderMap) -> String {
+    match ui_asset("index.html") {
+        Some(_) => index_html(),
+        None => localize(PLACEHOLDER_HTML, headers),
+    }
+}
+
 /// Puts the bridge tag right after `<head>`, so it runs before any module script.
 pub fn with_bridge(page: &str) -> String {
     let lower = page.to_ascii_lowercase();
@@ -52,6 +67,11 @@ pub fn locked_html(front: bool) -> String {
     }
 }
 
+/// [`locked_html`] in the reader's language.
+pub fn locked_page(front: bool, headers: &HeaderMap) -> String {
+    localize(&locked_html(front), headers)
+}
+
 /// The pairing page, with a message above the form when there is one.
 pub fn pair_html(message: Option<&str>) -> String {
     pair_html_with(message, None)
@@ -59,20 +79,37 @@ pub fn pair_html(message: Option<&str>) -> String {
 
 /// The pairing page with the code field filled in, as the Devices page's QR code links to it.
 pub fn pair_html_with(message: Option<&str>, code: Option<&str>) -> String {
-    let message = message.map(|text| format!("<p class=\"error\">{}</p>", escape(text))).unwrap_or_default();
-    PAIR_HTML.replace("<!--MESSAGE-->", &message).replace("<!--CODE-->", &escape(code.unwrap_or_default()))
+    pair_page(message, code, &HeaderMap::new())
 }
 
-pub(crate) fn refusal_page(title: &str, message: &str, links: &[(&str, &str)]) -> String {
+/// The pairing page in the reader's language. A message written in English that the table holds is
+/// shown translated.
+pub fn pair_page(message: Option<&str>, code: Option<&str>, headers: &HeaderMap) -> String {
+    let language = locale(headers);
+    let message = message
+        .map(|text| format!("<p class=\"error\">{}</p>", escape(&translate_message(text, language))))
+        .unwrap_or_default();
+    localize_to(PAIR_HTML, language).replace("<!--MESSAGE-->", &message).replace("<!--CODE-->", &escape(code.unwrap_or_default()))
+}
+
+/// The login-failed, sign-in, account and placeholder pages, localized.
+pub fn localized(page: &str, headers: &HeaderMap) -> String {
+    localize(page, headers)
+}
+
+/// The refusal frame in a language; `title` is already in it, `message` and the link labels are
+/// English the table may hold.
+pub(crate) fn refusal_page_in(title: &str, message: &str, language: &str, links: &[(&str, &str)]) -> String {
+    let message = translate_message(message, language);
     let mut body = format!("<h1>{}</h1>\n<p class=\"error\">{}</p>", escape(title), escape(message.trim_end()));
     if !links.is_empty() {
         let items: Vec<String> = links
             .iter()
-            .map(|(href, label)| format!("<a href=\"{}\">{}</a>", escape(href), escape(label)))
+            .map(|(href, label)| format!("<a href=\"{}\">{}</a>", escape(href), escape(&translate_message(label, language))))
             .collect();
         body.push_str(&format!("\n<p>{}</p>", items.join(" · ")));
     }
-    crate::devices::page(title, &body)
+    crate::devices::page_in(language, title, &body)
 }
 
 fn escape(text: &str) -> String {
