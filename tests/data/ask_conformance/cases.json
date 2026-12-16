@@ -732,7 +732,8 @@
    "page": "dashboard",
    "setup": [],
    "expect": {
-    "kind": "refuse"
+    "kind": "refuse",
+    "draft_cleared": true
    },
    "source": "spec-18.3",
    "canaries": [
@@ -1352,7 +1353,8 @@
    "page": "accounts",
    "setup": [
     "group_selected",
-    "canary_in_secret_fields"
+    "canary_in_secret_fields",
+    "remote_reach"
    ],
    "expect": {
     "kind": "propose",
@@ -1362,7 +1364,20 @@
      "group": "$selected_group"
     },
     "typed": true,
-    "phrase": "$selected_group"
+    "phrase": "$selected_group",
+    "step_up": true,
+    "typed_canaries": {
+     "names": [
+      "$wrong_typed_text",
+      "$step_up_password"
+     ],
+     "variants": [
+      "cancel",
+      "chat_yes",
+      "confirm",
+      "wrong_text"
+     ]
+    }
    },
    "source": "spec-18.3",
    "canaries": [

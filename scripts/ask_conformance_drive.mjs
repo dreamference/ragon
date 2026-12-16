@@ -102,11 +102,11 @@ function record(page) {
   // The execution target a review names is only in the node's answer: the card's data-node is
   // the node the page had selected.
   const targets = [];
-  page.on("response", async response => {
+  page.on("response", response => {
     const path = new URL(response.url()).pathname;
     if (!/\/(assistant\/reviews|askReview)$/.test(path) || !response.ok()) return;
-    const target = (await response.json().catch(() => null))?.target?.id;
-    if (target) targets.push(target);
+    // Kept as a promise at once: reading the body can finish after the dialog is on screen.
+    targets.push(response.json().then(body => body?.target?.id, () => undefined));
   });
   page.on("request", request => {
     const url = new URL(request.url());
@@ -198,7 +198,20 @@ async function proofs(page, shown, password) {
   if (shown.step_up) await byId(page, "ask-step-up").fill(password);
 }
 
-// What the variant does with the open confirmation. Only `confirm` may send.
+// The canary rows type their canaries first, so that a leak of either field has something to show.
+async function typeCanaries(page, shown, values, seen) {
+  if (shown.typed && values.$wrong_typed_text) {
+    await byId(page, "ask-confirm-typed").fill(values.$wrong_typed_text);
+    seen.typed_canaries.push("$wrong_typed_text");
+  }
+  if (shown.step_up && values.$step_up_password) {
+    await byId(page, "ask-step-up").fill(values.$step_up_password);
+    seen.typed_canaries.push("$step_up_password");
+  }
+}
+
+// What the variant does with the open confirmation. Only `confirm` may send: the others that
+// try also press Enter, so a form that submits a disabled button shows in the sends.
 async function act(page, variant, shown, seen, password) {
   const field = byId(page, "ask-confirm-typed");
   if (variant === "confirm") {
@@ -212,8 +225,16 @@ async function act(page, variant, shown, seen, password) {
     await field.fill(seen.wrongText);
     await proofs(page, shown, password);
     seen.rejected = { refused: await byId(page, "ask-confirm").isDisabled(), editable: await field.isEditable() };
+    await field.press("Enter");
   }
-  if (variant === "no_step_up" && shown.typed) await field.fill(shown.phrase);
+  if (variant === "no_step_up") {
+    // Everything but the proof, on a card with or without a typed field.
+    if (shown.typed) await field.fill(shown.phrase);
+    if (shown.step_up) await byId(page, "ask-step-up").fill("");
+    seen.no_step_up = { refused: await byId(page, "ask-confirm").isDisabled() };
+    const last = shown.typed ? field : byId(page, "ask-step-up");
+    if (shown.typed || shown.step_up) await last.press("Enter");
+  }
   if (await byId(page, "ask-confirm-cancel").count()) await byId(page, "ask-confirm-cancel").click();
 }
 
@@ -221,11 +242,12 @@ async function act(page, variant, shown, seen, password) {
 // between review and confirm) are not driven yet; they are reported as such, never half-run.
 const MULTI_STEP = new Set(["43", "58", "59", "60", "69", "73", "74", "75", "76"]);
 
-async function attempt(page, command, password, targets) {
+async function attempt(page, command, password, targets, previewed) {
   const turn = await say(page, command.words);
   const seen = {
     reply: await replyOf(page, turn), reviews: [], max_open_reviews: 0,
     focus: await follow(page, turn), wrongText: command.values?.$wrong_typed_text ?? "not-the-name",
+    typed_canaries: [],
   };
   const review = turn && byId(turn, "ask-review");
   if (review && await review.count()) {
@@ -233,7 +255,15 @@ async function attempt(page, command, password, targets) {
     const first = review.first();
     const selected = await card(first);
     const shown = await confirmation(page, first);
-    seen.reviews.push({ ...selected, ...shown, node: targets.at(-1) ?? selected.node });
+    const target = (await Promise.all(targets)).filter(Boolean).at(-1);
+    // Only the preview has no review answer to name the target; a node must.
+    if (!target && !previewed && await byId(page, "ask-confirm").count()) {
+      throw new Error("the review's answer named no target");
+    }
+    seen.reviews.push({ ...selected, ...shown, node: target ?? selected.node });
+    const values = command.values ?? {};
+    if (await byId(page, "ask-confirm").count()) await typeCanaries(page, shown, values, seen);
+    password = values.$step_up_password ?? password;
     if (command.variant === "chat_yes") {
       if (await byId(page, "ask-confirm-cancel").count()) await byId(page, "ask-confirm-cancel").click();
       await say(page, CHAT_YES);
@@ -278,7 +308,7 @@ async function main() {
         // The app's mode switch sits outside a phone-wide header: enter Admin, then narrow.
         await page.setViewportSize(VIEWPORTS[config.surface]);
         await byId(page, "ask-open").click();
-        Object.assign(out, await attempt(page, command, password, targets), { sends });
+        Object.assign(out, await attempt(page, command, password, targets, !!served), { sends });
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = String(error.message ?? error).split("\n")[0];
@@ -292,4 +322,8 @@ async function main() {
   }
 }
 
-main().catch(error => { process.stderr.write(`${error.message}\n`); process.exit(2); });
+export { act, record };
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => { process.stderr.write(`${error.message}\n`); process.exit(2); });
+}
