@@ -151,8 +151,8 @@ export function pluralCases(source: string): Map<string, string[]> {
   return found;
 }
 
-const FIRST_STRONG_ISOLATE = "⁨";
-const POP_DIRECTIONAL_ISOLATE = "⁩";
+const FIRST_STRONG_ISOLATE = "\u2068";
+const POP_DIRECTIONAL_ISOLATE = "\u2069";
 const numberFormats = new Map<string, Intl.NumberFormat>();
 const pluralRules = new Map<string, Intl.PluralRules>();
 

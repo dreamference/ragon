@@ -10,6 +10,8 @@ import { AdminLayout, AdminPage } from "./AdminShell";
 import { LanguageSettings } from "./LanguageSettings";
 import { areas, en, type Area } from "./english";
 import { dashboardText } from "./pages/dashboard/dashboardText";
+import { usageText } from "./pages/usage/text";
+import { toCsv } from "./pages/usage/usage";
 import { mockPrimary, type Session } from "./transport";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
@@ -85,7 +87,7 @@ describe("Admin in the reader's language", () => {
   it("isolates names inside right-to-left sentences, never in English", () => {
     expect(msg("Type {node} to confirm.", { node: "node-02" })).toBe("Type node-02 to confirm.");
     const arabic = msg("Type {node} to confirm.", { node: "node-02" }, "ar");
-    expect(arabic).toContain("⁨node-02⁩");
+    expect(arabic).toContain("\u2068node-02\u2069");
     expect(arabic).not.toContain("Type");
   });
 
@@ -144,5 +146,13 @@ describe("Admin in the reader's language", () => {
     expect(en.cancel).toBe(row("ja")["admin.cancel"]);
     expect(translate("Not an Admin text")).toBe("Not an Admin text");
     expect(en.page(areas.server, "node-02")).toBe(msg("{area} on {node}", { area: areas.server, node: "node-02" }));
+  });
+
+  it("keeps isolate marks out of exported CSV in Arabic", () => {
+    setAdminLocale("ar");
+    const t = usageText;
+    const csv = toCsv([], { key: t.key, devices: t.devices, sessions: t.sessions, tokens: t.tokens, keys: t.keys });
+    expect(csv).toContain(row("ar")["admin.usage.usageText.key"]);
+    expect(csv).not.toMatch(/[\u2066-\u2069]/u);
   });
 });
