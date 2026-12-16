@@ -194,7 +194,11 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>, requests: Arc<Mutex
                 let head = String::from_utf8_lossy(&buffer);
                 let token = head
                     .lines()
-                    .find_map(|line| line.strip_prefix("Authorization: Bearer ").map(|token| token.trim().to_string()))
+                    .find_map(|line| {
+                        // Header names in any case: the account forwarder sends them lower-case.
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("authorization").then(|| value.trim().strip_prefix("Bearer ").map(|token| token.trim().to_string()))?
+                    })
                     .unwrap_or_default();
                 requests.lock().unwrap().push(head.lines().next().unwrap_or_default().to_string());
                 let fields = || head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or_default();
@@ -241,6 +245,9 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>, requests: Arc<Mutex
                                 ("200 OK", profile.to_string())
                             }
                         }
+                        Some(profile) if head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
+                        Some(_) if head.starts_with("DELETE /ragon/v1/users/me/sessions ") => ("200 OK", json!({ "cleared": true }).to_string()),
+                        Some(_) if head.starts_with("DELETE /ragon/v1/users/me ") => ("200 OK", json!({ "deleted": true }).to_string()),
                         _ => ("401 Unauthorized", "{}".to_string()),
                     }
                 };
@@ -3245,3 +3252,43 @@ async fn with_accounts_off_the_owner_at_the_node_asks_with_no_bearer() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// A second Admin session of ana (u1), on another device.
+const ANA_PHONE: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.ana-phone";
+
+/// One answered question in each of three Admin sessions: ana's two and bo's one.
+async fn three_conversations(tag: &str) -> Env {
+    let (model, _) = local_model(r#"{"answer": "Use the Accounts page."}"#).await;
+    let env = env_with_model(tag, true, &[], Some(model)).await;
+    env.users.lock().unwrap().insert(ANA_PHONE.into(), profile("u1", "ana", "admin"));
+    for token in [ANA, ANA_PHONE, BO] {
+        assert_eq!(send(&env, &ask(ask_body("How do I add a user?")).as_token(token)).await.0, StatusCode::OK);
+    }
+    assert_eq!(held(&env), [1, 1, 1]);
+    env
+}
+
+/// The questions each of the three sessions still holds: ana's, ana's phone's, bo's.
+fn held(env: &Env) -> [usize; 3] {
+    [ANA, ANA_PHONE, BO].map(|token| env.server.admin.conversations.history(&session_key(token)).len())
+}
+
+#[tokio::test]
+async fn the_v1_sign_out_ends_this_session_s_ask_conversation() {
+    let env = three_conversations("ask-v1-sign-out").await;
+    let sign_out = Spec { method: "DELETE", ..Spec::get("v1/access/session") };
+    let (status, body) = send(&env, &sign_out).await;
+    assert_eq!(held(&env), [0, 1, 1], "only the session that signed out ({status} {body})");
+}
+
+#[tokio::test]
+async fn clearing_every_session_or_deleting_the_account_ends_all_of_the_admin_s_ask_conversations() {
+    for (tag, path, confirm) in [("ask-v1-sessions", "v1/account/sessions", "sessions"), ("ask-v1-self", "v1/account", "ana")] {
+        let env = three_conversations(tag).await;
+        let wrong = Spec { method: "DELETE", headers: vec![("Admin-Confirm-Target", "bo")], ..Spec::get(path) };
+        let (status, body) = send(&env, &wrong).await;
+        assert_eq!((status, held(&env)), (StatusCode::BAD_REQUEST, [1, 1, 1]), "{path}: a refused confirmation ends nothing ({body})");
+        let request = Spec { method: "DELETE", headers: vec![("Admin-Confirm-Target", confirm)], ..Spec::get(path) };
+        let (status, body) = send(&env, &request).await;
+        assert_eq!((status, held(&env)), (StatusCode::OK, [0, 0, 1]), "{path}: both of ana's sessions, never bo's ({body})");
+    }
+}
