@@ -62,6 +62,7 @@ HOP_TEXT: Final[dict[str, str]] = {
     "hop.nonce_unavailable": "This node could not record the action envelope. Try again.",
     "hop.receipt_unavailable": "This node could not record the job request. Try again.",
     "hop.changed": "The request does not match the signed action envelope.",
+    "hop.intent_changed": "This request id was already used for different inputs.",
     "hop.pair_again": "Pair this node again from its current primary.",
     "hop.no_primary_key": "This node holds no key of its primary; pair it from the primary first.",
     "hop.update_node": "This node runs {version}; update it to use this page.",
@@ -399,15 +400,21 @@ class NodeAdminHop:
         refusal = cls.hop_start_vet(envelope["action"])
         if refusal is not None:
             return refusal
-        key = envelope["requestKey"]
+        key, action = envelope["requestKey"], envelope["action"]
         try:
             with AdminJobs.request_receipts() as db:
-                found = cls.hop_receipt_hit(AdminJobs.receipt(db, key))
+                intent = AdminJobs.intent(action, envelope.get("inputs", {}))
+                receipt = AdminJobs.receipt(db, key)
+                if receipt is not None and (
+                    receipt["action"] != action or not AdminJobs.same_intent(db, key, intent)
+                ):
+                    return cls.hop_refused("intent_changed")
+                found = cls.hop_receipt_hit(receipt)
                 if found is not None:
                     return found
 
                 def bind(record: Mapping[str, Any]) -> None:
-                    AdminJobs.bind_receipt(db, key, record)
+                    AdminJobs.bind_receipt(db, key, record, intent)
 
                 return cls.hop_exclusive(
                     envelope, lambda checked: cls.hop_job_start(checked, before_unit=bind)
