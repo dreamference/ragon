@@ -10,6 +10,8 @@ import https from "node:https";
 import tls from "node:tls";
 
 import { AdminRefusal, vetAdminMessage } from "../../shared/policy";
+import type { RestRequest } from "../../ui/src/admin/restRequest";
+import { sendOnV1 } from "../../ui/src/admin/v1Send";
 import { ADMIN_TEXT } from "./admin-text";
 
 /** Where the primary is and what to present to it: its node id names the pinned CA that its certificate must chain to. */
@@ -20,7 +22,7 @@ export interface AdminTarget {
 }
 
 export interface AdminRequest {
-  method: "GET" | "POST";
+  method: RestRequest["method"];
   url: string;
   /** The pinned CA (PEM) of the primary node: the trust root of this one request. */
   ca: string;
@@ -184,25 +186,50 @@ export class AdminForwarder {
     const ca = await this.caOf(target.nodeId);
     if (!ca) throw new Error(ADMIN_TEXT["admin.badPin"]);
     const { type: _type, ...fields } = vetted;
-    const base = new URL(target.url);
-    base.pathname = `/api/admin/${route.path}`;
-    base.search = "";
-    base.hash = "";
-    let body: string | null = null;
-    if (route.method === "GET") {
-      for (const [name, value] of Object.entries(fields)) {
-        if (value !== undefined && value !== null) base.searchParams.set(name, typeof value === "string" ? value : JSON.stringify(value));
-      }
+    // What v1 serves for the page goes there, with the same rules as the web page. A primary
+    // without v1 is not tried again on the old route: it has to be updated.
+    const onV1 = sendOnV1(type, fields, async (request) => {
+      const answer = await this.exchange(target, ca, request.method, request.url, request.headers, request.body ?? null);
+      if (answer.status === 404) throw new Error(ADMIN_TEXT["admin.updatePrimary"]);
+      return answer;
+    });
+    let answer: AdminAnswer;
+    if (onV1) {
+      answer = await onV1;
     } else {
-      body = JSON.stringify(fields);
+      const query = new URLSearchParams();
+      let body: string | null = null;
+      if (route.method === "GET") {
+        for (const [name, value] of Object.entries(fields)) {
+          if (value !== undefined && value !== null) query.set(name, typeof value === "string" ? value : JSON.stringify(value));
+        }
+      } else {
+        body = JSON.stringify(fields);
+      }
+      const path = `/api/admin/${route.path}${query.size ? `?${query}` : ""}`;
+      answer = await this.exchange(target, ca, route.method, path, body === null ? {} : { "Content-Type": "application/json" }, body);
     }
-    const headers: Record<string, string> = { Authorization: `Bearer ${target.token}`, Origin: ADMIN_ORIGIN, Accept: "application/json" };
-    if (body !== null) {
-      headers["Content-Type"] = "application/json";
-      headers["Content-Length"] = String(Buffer.byteLength(body));
+    if (type === "admin/pick" && answer.status === 200 && this.sameSession(target)) {
+      this.remember(String(fields.node), String(fields.list), answer.body);
     }
+    return answer;
+  }
+
+  /** One request to the primary, dropped if the signed-in session changes around it. */
+  private async exchange(
+    target: AdminTarget,
+    ca: string,
+    method: AdminRequest["method"],
+    path: string,
+    extra: Record<string, string>,
+    body: string | null,
+  ): Promise<AdminAnswer> {
+    const headers: Record<string, string> = {
+      ...extra, Authorization: `Bearer ${target.token}`, Origin: ADMIN_ORIGIN, Accept: "application/json",
+    };
+    if (body !== null) headers["Content-Length"] = String(Buffer.byteLength(body));
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
-    const reply = await this.transport({ method: route.method, url: base.toString(), ca, headers, body });
+    const reply = await this.transport({ method, url: new URL(path, target.url).toString(), ca, headers, body });
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     let parsed: unknown = null;
     if (reply.body.length > 0) {
@@ -211,9 +238,6 @@ export class AdminForwarder {
       } catch {
         throw new Error(ADMIN_TEXT["admin.notJson"]);
       }
-    }
-    if (type === "admin/pick" && reply.status === 200 && this.sameSession(target)) {
-      this.remember(String(fields.node), String(fields.list), parsed);
     }
     return { status: reply.status, body: parsed };
   }

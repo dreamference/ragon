@@ -541,9 +541,8 @@ const ANA_KEY_SELECTOR = `${"a".repeat(32)}:${"b".repeat(32)}`;
 const PLANTED_RAW_KEY = `sk-ragon-${"z".repeat(43)}`;
 const PLANTED_KEY_HASH = "e".repeat(64);
 
-// Account messages name the selected node, which the old route redirects; over v1 the web page
-// names the primary itself.
-function syntheticAccountsAdmin(authority) {
+// Account messages name the primary, the only node v1 takes them on.
+function syntheticAccountsAdmin() {
   let keys = [{ selector: ANA_KEY_SELECTOR, username: "ana", name: `workstation-${PLANTED_RAW_KEY}`, lastUse: 1_764_583_200 }];
   let keysUnavailable = false;
   let removed = [{ selector: "kept-person", name: "kept-person", removed: 1_764_500_000, keptUntil: 1_767_092_000, hasChat: false }];
@@ -590,7 +589,7 @@ function syntheticAccountsAdmin(authority) {
         throw new Error(`Unexpected picker ${message.list}`);
       }
       case "admin/stepUp":
-        assert.equal(message.node, authority);
+        assert.equal(message.node, PRIMARY);
         assert.equal(message.password, "sample-accounts-proof");
         assert.ok(["node.user.invite", "node.user.reset", "node.user.stop", "node.user.purge"].includes(message.action));
         return ok({ token: `accounts-step-up:${message.node}:${message.action}:${message.inputsHash}` });
@@ -633,7 +632,7 @@ function syntheticAccountsAdmin(authority) {
         const hash = createHash("sha256").update(JSON.stringify(message.inputs)).digest("hex");
         const expectedStep = `accounts-step-up:${message.node}:${message.action}:${hash}`;
         if (message.action === "node.user.invite") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           assert.equal(message.stepUp, expectedStep);
           return ok({ ok: true, risk: "danger", result: {
             ok: true, summary: "Invite created (admin). Copy it before closing.",
@@ -645,7 +644,7 @@ function syntheticAccountsAdmin(authority) {
           } });
         }
         if (message.action === "node.user.reset") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           assert.equal(message.stepUp, expectedStep);
           if (message.inputs.channel) {
             return ok({ ok: true, risk: "danger", result: {
@@ -659,7 +658,7 @@ function syntheticAccountsAdmin(authority) {
           } });
         }
         if (message.action === "node.group.set") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           groups.set(message.inputs.group, {
             name: message.inputs.group,
             members: message.inputs.members ?? [],
@@ -669,11 +668,11 @@ function syntheticAccountsAdmin(authority) {
           return ok({ ok: true, risk: "change", result: { ok: true, summary: `Group ${message.inputs.group} saved.` } });
         }
         if (message.action === "node.user.limits") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           return ok({ ok: true, risk: "change", result: { ok: true, summary: "Limits updated for ana." } });
         }
         if (message.action === "node.user.stop") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           assert.deepEqual(message.inputs, { key: ANA_KEY_SELECTOR, name: "ana" });
           if (message.stepUp !== expectedStep) {
             return { status: 428, body: { stepUp: "required", risk: "risky" } };
@@ -686,7 +685,7 @@ function syntheticAccountsAdmin(authority) {
           } });
         }
         if (message.action === "node.user.purge") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           assert.equal(message.stepUp, expectedStep);
           assert.deepEqual(message.inputs, { name: "kept-person" });
           removed = [];
@@ -705,7 +704,7 @@ for (const host of ["web", "electron"]) {
   test(`T15 primary-authoritative Accounts and A53 keys in the ${host} renderer`, async () => {
     const page = await browser.newPage({ bypassCSP: true });
     const origin = new URL(server.resolvedUrls.local[0]).origin;
-    const fixture = syntheticAccountsAdmin(host === "web" ? PRIMARY : MEMBER);
+    const fixture = syntheticAccountsAdmin();
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerAccountsAdmin", fixture.answer);
