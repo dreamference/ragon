@@ -109,6 +109,8 @@ pub fn reply(line: &str) -> Option<Reply> {
     let summary = value["summary"].as_str().unwrap_or("").to_string();
     match value["refused"].as_str() {
         Some("update_node") => Some(Reply::Update { summary }),
+        // A conflict with the member's receipt: the caller's to hear as such, not a failed node.
+        Some("intent_changed") => Some(Reply::Result(value)),
         Some(_) => Some(Reply::Refused { summary }),
         None => Some(Reply::Result(value)),
     }
@@ -204,6 +206,7 @@ impl Hop {
             {
                 RunAnswer::Done { result: value }
             }
+            Some(Reply::Result(value)) if value["refused"] == "intent_changed" => RunAnswer::Done { result: value },
             Some(Reply::Result(value)) if request.job => {
                 match super::jobs::started_job(&value, &request.node, &request.action) {
                     Some(job) => RunAnswer::Started { job, member: true },
