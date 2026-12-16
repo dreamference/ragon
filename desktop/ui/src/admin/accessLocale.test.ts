@@ -7,6 +7,8 @@ import frenchTable from "../../../../ragon-rs/web/static/i18n/fr.json";
 import loginJs from "../../../../ragon-rs/web/static/login.js?raw";
 
 type Answer = [status: number, body: unknown];
+// A response whose body is not JSON at all (a proxy's HTML page, an empty 502).
+const NOT_JSON = Symbol("not JSON");
 type Fake = {
   id: string; textContent: string; value: string; hidden: boolean; className: string;
   children: Fake[]; firstChild: Fake | null; on: Record<string, (event?: unknown) => void>;
@@ -53,7 +55,8 @@ function page(script: string, path: string, answer: (url: string, body: string |
     fetch: async (url: string, init?: { body?: string }) => {
       requests.push(url);
       const [status, body] = answer(url, init?.body);
-      return { ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) };
+      return { ok: status < 300, status, json: async () => { if (body === NOT_JSON) throw new SyntaxError("Unexpected token < in JSON"); return body; },
+        text: async () => JSON.stringify(body) };
     },
   };
   // The page's globals are the script's parameters: nothing of this test's own environment reaches it.
@@ -134,6 +137,26 @@ describe("public sign-in in French (finding 3)", () => {
     expect(message.textContent).not.toContain("fixture");
   });
 
+  it("says a refused sign-in with a null or non-JSON body generically, without an error", async () => {
+    for (const body of [null, NOT_JSON]) {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { byId } = page(loginJs, "/login", url => url === "/api/auth/login" ? [500, body] : [404, {}]);
+      await settle();
+      byId("do-signin").on.click();
+      await settle();
+      expect(byId("message").textContent).toBe(fr("access.js.signInFailed"));
+      expect(byId("message").className).toBe("bad");
+    }
+  });
+
+  it("says a refused Create with a null or non-JSON body generically, without an error", async () => {
+    for (const body of [null, NOT_JSON]) {
+      const message = await create(500, body);
+      expect(message.textContent).toBe(fr("access.js.createFailed"));
+      expect(message.className).toBe("bad");
+    }
+  });
+
   it("asks for a new password in French when the account must change it", async () => {
     const message = await create(400, { error: "password_change_required", error_description: "Choose a new password to sign in." });
     expect(message.textContent).toBe(fr("access.js.newPasswordNeeded"));
@@ -185,6 +208,16 @@ describe("public Account page in French (findings 1 and 3)", () => {
     byId("signin").on.submit({ preventDefault() {} });
     await settle();
     expect(byId("status").textContent).toBe(fr("access.js.signInFailed"));
+  });
+
+  it("says a refused sign-in with a null or non-JSON body in French, never a parser's message", async () => {
+    for (const body of [null, NOT_JSON]) {
+      const { byId } = page(accountJs, "/account", url => url === "/oauth/token" ? [500, body] : [401, {}]);
+      await settle();
+      byId("signin").on.submit({ preventDefault() {} });
+      await settle();
+      expect(byId("status").textContent).toBe(fr("access.js.signInFailed"));
+    }
   });
 
   it("puts the French sentence first for an API failure and keeps the service's words after it", async () => {
