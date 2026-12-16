@@ -72,6 +72,8 @@ async fn accounts() -> String {
                         (200, json!({ "access_token": "at1", "refresh_token": "rt1" }))
                     } else if body.contains("grant_type=refresh_token") && body.contains("refresh_token=rt1") {
                         (200, json!({ "access_token": "at2", "refresh_token": "rt2" }))
+                    } else if body.contains("grant_type=refresh_token") && body.contains("refresh_token=rt2") {
+                        (200, json!({ "access_token": "at3", "refresh_token": "rt3" }))
                     } else {
                         (400, json!({ "error": "invalid_grant", "error_description": "Wrong name or password." }))
                     }
@@ -231,8 +233,11 @@ async fn the_session_is_handed_to_the_app_server_and_refreshed_for_it() {
     let answer = server.login.refresh_answer(json!(41)).await;
     assert_eq!(answer["id"], 41);
     assert_eq!(answer["result"]["accessToken"], "at2");
-    // A second request uses the rotated refresh token, which the stand-in no longer knows.
+    // A second request uses the rotated refresh token the first answer brought.
     let answer = server.login.refresh_answer(json!(42)).await;
+    assert_eq!(answer["result"]["accessToken"], "at3", "{answer}");
+    // The successor of that one is rt3, which the stand-in does not know.
+    let answer = server.login.refresh_answer(json!(43)).await;
     assert!(answer["error"].is_object(), "{answer}");
     // Logout forgets the session; a later refresh has nothing to refresh.
     let (status, _) = call(&server, req("DELETE", "/api/auth/session").header(header::AUTHORIZATION, "Bearer at1").body(Body::empty()).unwrap()).await;
@@ -711,4 +716,16 @@ async fn signin_script_and_v1_access_routes_sign_in_refresh_attach_and_approve_d
     let (st_out, body_out) = call(&server, del_req).await;
     assert_eq!(st_out, StatusCode::OK, "{body_out}");
     assert_eq!(serde_json::from_str::<Value>(&body_out).unwrap()["state"], "signed_out");
+}
+
+#[tokio::test]
+async fn a_browser_refresh_with_a_token_the_app_server_replaced_gets_the_successor() {
+    let (server, _dir) = server_for("browser-after-app-server").await;
+    let (status, _) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    // The app-server's refresh rotates rt1 to rt2; the browser still holds rt1.
+    assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at2");
+    let (status, body) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("rt3"), "the browser is brought to the current token: {body}");
 }

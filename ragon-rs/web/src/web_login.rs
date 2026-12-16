@@ -97,6 +97,8 @@ pub struct LiveBridgeBinding {
 struct Handoff {
     access_token: String,
     refresh_token: String,
+    /// The refresh token the app-server's own refresh replaced: the browser may still hold it.
+    superseded: Option<String>,
     identity: Identity,
 }
 
@@ -243,7 +245,7 @@ impl Login {
     /// Returns how many connections were told.
     pub fn set_session(&self, access_token: &str, refresh_token: &str, identity: Identity) -> usize {
         *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { access_token: access_token.to_string(), refresh_token: refresh_token.to_string(), identity: identity.clone() });
+            Some(Handoff { access_token: access_token.to_string(), refresh_token: refresh_token.to_string(), superseded: None, identity: identity.clone() });
         let mut told = 0;
         for tx in self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values() {
             if tx.send(UpstreamMessage::text(self.login_request(access_token, &identity).to_string())).is_ok() {
@@ -251,6 +253,17 @@ impl Login {
             }
         }
         told
+    }
+
+    /// The refresh token to send for a browser's refresh. Refresh tokens rotate on use: when the
+    /// app-server's refresh already replaced the one the browser presents, the successor goes
+    /// instead, and the answer brings the browser to the current token.
+    pub fn current_refresh(&self, presented: &str) -> String {
+        let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match held.as_ref() {
+            Some(held) if held.superseded.as_deref() == Some(presented) => held.refresh_token.clone(),
+            _ => presented.to_string(),
+        }
     }
 
     /// Forgets the session at logout.
@@ -299,7 +312,12 @@ impl Login {
         };
         let refresh = set.get("refresh_token").and_then(Value::as_str).unwrap_or(&held.refresh_token);
         *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { access_token: access.to_string(), refresh_token: refresh.to_string(), identity: held.identity.clone() });
+            Some(Handoff {
+                access_token: access.to_string(),
+                refresh_token: refresh.to_string(),
+                superseded: (refresh != held.refresh_token).then(|| held.refresh_token.clone()),
+                identity: held.identity.clone(),
+            });
         json!({
             "jsonrpc": "2.0",
             "id": id,
