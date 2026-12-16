@@ -195,6 +195,50 @@ async function probeByName(context, nameUrl) {
   }
 }
 
+async function launchOwnerBrowser(engine) {
+  const browserType = engine === "webkit" ? webkit : chromium;
+  const browser = await browserType.launch({ headless: true });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(60_000);
+  return {
+    browser,
+    context,
+    page,
+    cleanup: async () => {
+      await context.close().catch(() => {});
+      await browser.close().catch(() => {});
+    },
+  };
+}
+
+async function submitDevicesForm(ownerPage, actionPath) {
+  const [postResp] = await Promise.all([
+    ownerPage.waitForResponse(
+      (resp) => new URL(resp.url()).pathname === actionPath && resp.request().method() === "POST",
+      { timeout: 20_000 },
+    ),
+    ownerPage.locator(`form[action="${actionPath}"] button[type="submit"]`).first().click(),
+  ]);
+  const postHeaders = await postResp
+    .request()
+    .allHeaders()
+    .catch(() => postResp.request().headers());
+  const postOrigin = postHeaders["origin"] || "";
+  if (postResp.status() !== 200 && postResp.status() !== 303) {
+    const bodyTxt = (await postResp.text().catch(() => "")).slice(0, 240);
+    throw new Error(
+      `Real form POST ${actionPath} failed with status=${postResp.status()} origin=${JSON.stringify(postOrigin)}: ${bodyTxt}`,
+    );
+  }
+  if (!postOrigin || postOrigin === "null") {
+    throw new Error(
+      `Expected concrete same-origin Origin on POST ${actionPath}, got origin=${JSON.stringify(postOrigin)}`,
+    );
+  }
+  return postResp;
+}
+
 async function runFlow(req, nextLine) {
   const engine = req.engine;
   const cdpPort = req.cdpPort || 9222;
@@ -207,6 +251,7 @@ async function runFlow(req, nextLine) {
       : await launchWebkitPhone(deviceProfile);
 
   const { context, page, browserVersion, cleanup } = session;
+  let ownerSession = null;
   try {
     page.setDefaultTimeout(60_000);
 
@@ -224,75 +269,107 @@ async function runFlow(req, nextLine) {
       throw new Error(`Expected unpaired 401 on /, got status=${rootStatus} data-unpaired=${unpairedAttr}`);
     }
 
-    // 3. Pair by handing over the pairing link (no camera).
-    const pairResp = await page.goto(req.pairLink, {
+    // 2b. If an owner login URL was staged (`ragon web open --print-url`), sign an isolated owner
+    // browser into /devices, verify Referrer-Policy: no-referrer, and submit the real
+    // /devices/phone and /devices/pair forms via /devices.js (no native Origin:null 403).
+    let effectivePairLink = req.pairLink;
+    let devicesMethod = "cli";
+    if (req.ownerLoginUrl) {
+      ownerSession = await launchOwnerBrowser(engine);
+      const loginResp = await ownerSession.page.goto(req.ownerLoginUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: 30_000,
+      });
+      if (!loginResp || loginResp.status() !== 200) {
+        throw new Error(`Owner /login returned status=${loginResp ? loginResp.status() : 0}`);
+      }
+      const devicesResp = await ownerSession.page.goto(`${req.baseUrl}/devices`, {
+        waitUntil: "domcontentloaded",
+        timeout: 30_000,
+      });
+      if (!devicesResp || devicesResp.status() !== 200) {
+        throw new Error(`GET /devices returned status=${devicesResp ? devicesResp.status() : 0}`);
+      }
+      const devicesHeaders = await devicesResp.allHeaders();
+      if (devicesHeaders["referrer-policy"] !== "no-referrer") {
+        throw new Error(
+          `Expected Referrer-Policy: no-referrer on GET /devices, got ${devicesHeaders["referrer-policy"] || "(absent)"}`,
+        );
+      }
+      if ((await ownerSession.page.locator('form[action="/devices/phone"] button[type="submit"]').count()) > 0) {
+        await submitDevicesForm(ownerSession.page, "/devices/phone");
+        await ownerSession.page.locator(".qr svg").first().waitFor({ state: "visible", timeout: 20_000 });
+      }
+      await submitDevicesForm(ownerSession.page, "/devices/pair");
+      await ownerSession.page.locator("p.code").waitFor({ state: "visible", timeout: 20_000 });
+      const mintedDigits = ((await ownerSession.page.locator("p.code").textContent()) || "").replace(/\D/g, "");
+      if (!/^\d{8}$/.test(mintedDigits)) {
+        throw new Error(`/devices/pair did not render an 8-digit pairing code (got length=${mintedDigits.length})`);
+      }
+      effectivePairLink = `${req.baseUrl}/pair?code=${mintedDigits}`;
+      devicesMethod = "real-form-submit(/devices.js)";
+    }
+
+    // 3. Pair through the real /pair form (no injected fetch fallback): verify Referrer-Policy:
+    // no-referrer stays enforced on GET /pair, verify typing and submitting the real form sends a
+    // concrete same-origin Origin header via /pair.js, pairs the device, and unlocks /.
+    const pairResp = await page.goto(effectivePairLink, {
       waitUntil: "domcontentloaded",
       timeout: 30_000,
     });
     if (!pairResp || pairResp.status() !== 200) {
       throw new Error(`Pairing link returned status=${pairResp ? pairResp.status() : 0}`);
     }
+    const pairHeaders = await pairResp.allHeaders();
+    if (pairHeaders["referrer-policy"] !== "no-referrer") {
+      throw new Error(
+        `Expected Referrer-Policy: no-referrer on GET /pair, got ${pairHeaders["referrer-policy"] || "(absent)"}`,
+      );
+    }
     const prefilled = await page.locator("#code").inputValue();
     if (!/^\d{8}$/.test(prefilled)) {
       throw new Error(`Pairing code input was not prefilled with 8 digits (length=${prefilled.length})`);
     }
+    // Also exercise opening bare /pair without ?code= and typing the 8-digit code into the real form.
+    const barePairResp = await page.goto(`${req.baseUrl}/pair`, {
+      waitUntil: "domcontentloaded",
+      timeout: 30_000,
+    });
+    if (!barePairResp || barePairResp.status() !== 200) {
+      throw new Error(`GET /pair returned status=${barePairResp ? barePairResp.status() : 0}`);
+    }
+    await page.locator("#code").fill(prefilled);
     await page.locator("#name").fill(req.deviceName || `qa-${engine}`);
-    let pairMethod = "html-form";
-    let formOriginNull403 = false;
-    let formSubmitFailed = false;
-    try {
-      const [postPairResp] = await Promise.all([
-        page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 20_000 }),
-        page.locator('form[action="/pair"] button[type="submit"]').click(),
-      ]);
-      if (new URL(page.url()).pathname !== "/") {
-        if (postPairResp && postPairResp.status() === 403) {
-          formOriginNull403 = true;
-          formSubmitFailed = true;
-        } else {
-          const bodyTxt = (await page.locator("body").innerText().catch(() => "")).slice(0, 240);
-          throw new Error(
-            `POST /pair stayed at ${page.url()} status=${postPairResp ? postPairResp.status() : 0}: ${bodyTxt}`,
-          );
-        }
-      }
-    } catch (navErr) {
-      // WebKit WPE surfaces the server's immediate 403 close on Origin:null form POST as connection reset.
-      const msg = String(navErr && navErr.message ? navErr.message : navErr);
-      if (msg.includes("Connection reset") || msg.includes("frame was detached")) {
-        formOriginNull403 = true;
-        formSubmitFailed = true;
-      } else {
-        throw navErr;
-      }
-    }
 
-    if (formSubmitFailed) {
-      if (req.strictForm) {
-        throw new Error("HTML form POST /pair rejected with 403 due to Referrer-Policy: no-referrer (Origin: null)");
-      }
-      await page.goto(req.pairLink, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      const codeVal = await page.locator("#code").inputValue();
-      const nameVal = req.deviceName || `qa-${engine}`;
-      const fetchStatus = await page.evaluate(
-        async ({ code, name }) => {
-          const body = new URLSearchParams({ code, name }).toString();
-          const r = await fetch("/pair", {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body,
-            credentials: "same-origin",
-          });
-          return r.status;
-        },
-        { code: codeVal, name: nameVal },
+    const navToRoot = page.waitForURL((url) => url.pathname === "/", { timeout: 20_000 });
+    navToRoot.catch(() => {});
+    const [postPairResp] = await Promise.all([
+      page.waitForResponse(
+        (resp) => new URL(resp.url()).pathname === "/pair" && resp.request().method() === "POST",
+        { timeout: 20_000 },
+      ),
+      page.locator('form[action="/pair"] button[type="submit"]').click(),
+    ]);
+    const postHeaders = await postPairResp
+      .request()
+      .allHeaders()
+      .catch(() => postPairResp.request().headers());
+    const postOrigin = postHeaders["origin"] || "";
+    const formOriginNull403 = postPairResp.status() === 403 && postOrigin === "null";
+    if (postPairResp.status() !== 303 && postPairResp.status() !== 200) {
+      const bodyTxt = (await postPairResp.text().catch(() => "")).slice(0, 240);
+      throw new Error(
+        `Real form POST /pair failed with status=${postPairResp.status()} origin=${JSON.stringify(postOrigin)}: ${bodyTxt}`,
       );
-      if (fetchStatus !== 200 && fetchStatus !== 303) {
-        throw new Error(`Same-origin fetch POST /pair failed with status=${fetchStatus}`);
-      }
-      pairMethod = "same-origin-fetch-fallback(form-origin-null-403)";
-      await page.goto(`${req.baseUrl}/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
     }
+    if (!postOrigin || postOrigin === "null") {
+      throw new Error(
+        `Expected concrete same-origin Origin on POST /pair, got origin=${JSON.stringify(postOrigin)}`,
+      );
+    }
+    await navToRoot;
+    await page.waitForLoadState("domcontentloaded");
+    const pairMethod = "real-form-submit(/pair.js)";
 
     const afterPairAttr = await page.locator("html").getAttribute("data-unpaired");
     if (afterPairAttr === "1") {
@@ -364,12 +441,38 @@ async function runFlow(req, nextLine) {
       throw new Error(`Ask answer containing '${req.expectWord}' did not arrive within 180s (tail=${currentBody})`);
     }
 
-    // 6. Signal orchestrator to revoke device on the node, then verify unpair in this browser.
+    // 6. Exercise /devices/scope and /devices/revoke in the real owner browser when staged,
+    // then signal the orchestrator and verify unpair in the phone browser.
+    let devicesRevokedInBrowser = 0;
+    if (ownerSession) {
+      const manageResp = await ownerSession.page.goto(`${req.baseUrl}/devices`, {
+        waitUntil: "domcontentloaded",
+        timeout: 30_000,
+      });
+      if (!manageResp || manageResp.status() !== 200) {
+        throw new Error(`Reload GET /devices returned status=${manageResp ? manageResp.status() : 0}`);
+      }
+      await submitDevicesForm(ownerSession.page, "/devices/scope");
+      await ownerSession.page
+        .locator('form[action="/devices/scope"] input[name="scope"][value="control"]')
+        .waitFor({ state: "attached", timeout: 20_000 });
+      await submitDevicesForm(ownerSession.page, "/devices/revoke");
+      await ownerSession.page
+        .locator("main")
+        .filter({ hasText: "None yet." })
+        .waitFor({ state: "visible", timeout: 20_000 });
+      devicesRevokedInBrowser = 1;
+      await ownerSession.cleanup();
+      ownerSession = null;
+    }
+
     emit({
       phase: "ready_for_unpair",
       browserVersion,
       byName,
       pairMethod,
+      devicesMethod,
+      devicesRevokedInBrowser,
       formOriginNull403,
       answerPreview: agentReply.replace(/\s+/g, " ").slice(0, 120),
     });
@@ -398,10 +501,15 @@ async function runFlow(req, nextLine) {
       byAddress: { ok: true, status: 200 },
       byName,
       pairMethod,
+      devicesMethod,
+      devicesRevokedInBrowser,
       formOriginNull403,
       unpairedVerified: true,
     });
   } finally {
+    if (ownerSession) {
+      await ownerSession.cleanup();
+    }
     await cleanup();
   }
 }
