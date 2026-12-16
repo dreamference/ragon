@@ -27,7 +27,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     });
     // Before async answers resolve, AdminShell starts on Dashboard in cards view (< 9 nodes).
     const initialHtml = render(h(AdminShell, { session: admin, transport, modes: null }));
-    expect(initialHtml).toContain("<h1>Dashboard on Primary</h1>");
+    expect(initialHtml).toContain("<h1>Fleet overview</h1>");
     const labels = initialHtml.replace(/<svg [^>]*aria-hidden="true"[^>]*>.*?<\/svg>/g, "");
     expect(labels).toContain('aria-current="page">Dashboard</button>');
     expect(initialHtml).toContain('aria-pressed="true">Cards</button>');
@@ -455,7 +455,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
 
     expect(controller.snapshot().message).toBe("");
     const node02Html = render(h(AdminPage, { area: "dashboard", node: node02, session: admin, transport, openJob: noop }));
-    expect(node02Html).toContain("<h1>Dashboard on Node 02</h1>");
+    expect(node02Html).toContain("<h1>Fleet overview</h1>");
     expect(node02Html).not.toContain("The action could not be completed.");
 
     // Next primary mount and another node-01 remount must not display the stale failure either.

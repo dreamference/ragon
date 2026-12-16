@@ -73,7 +73,7 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
   const backup = storage?.backup ?? status?.backup ?? null;
   const link = status?.link ?? { url: null, refusal: "unavailable" as const };
   return <section className="admin-forge" aria-label={text.title}>
-    <h2>{text.title} · {node}</h2>
+    <h2>{text.status}</h2>
     <dl>
       <dt>{text.status}</dt><dd {...askAnchor("forge", "fact.forge.service-state")}>{statusLine(status)}</dd>
       <dt>{text.role}</dt><dd {...askAnchor("forge", "fact.forge.role")}>{roleLine(status)}</dd>
@@ -172,7 +172,7 @@ export function ForgePage({ node, session, transport, openJob }: {
   if (snapshot?.greyedReason) {
     return <>
       <section className="admin-forge" aria-label={text.title}>
-        <h2>{text.title} · {node.name}</h2>
+        <h2>{text.status}</h2>
         <p role="status">{snapshot.greyedReason}</p>
         <h3>{text.adminPages}</h3>
         <p role="status">{text.linkUnavailable}</p>
