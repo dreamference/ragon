@@ -13654,8 +13654,7 @@
    "undo": null,
    "proposable": false,
    "helpKey": "settings.set",
-   "planned": "ADMIN_UI",
-   "notProposable": "planned: ADMIN_UI"
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
   },
   {
    "id": "cert.list",
