@@ -21,7 +21,7 @@ FIT_TABLE='
 "rules": {"nominal_sizes_gb": [16, 24, 32, 36, 48, 64, 96, 128, 192, 256], "below_fraction": 0.85, "tiers": [{"min_gb": 128, "tier": "full"}, {"min_gb": 64, "tier": "entry"}, {"min_gb": 0, "tier": "client"}], "disk_needed_gb": 0},
 "families": [
 {"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
-{"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M5"}, "engine": true, "min_os": "26.0"},
+{"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M5"}, "engine": true, "min_os": "27.2"},
 {"id": "apple-m2", "match": {"os": "macos", "cpu_brand_re": "^Apple M2"}, "engine": false, "reason": "chip_generation"},
 {"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
 ],
@@ -335,7 +335,7 @@ sentence() {
             after="After an update it can use Ragon as a client of a node."
             if [ "$MEM_TIER" = full ]; then after="After an update it runs Ragon as a full node."; fi
             if [ "$MEM_TIER" = entry ]; then after="After an update it runs Ragon as an entry node."; fi
-            echo "The Mac engine needs macOS ${MIN_OS%%.*} or later; $have. $after" ;;
+            echo "The Mac engine needs macOS ${MIN_OS} or later; $have. $after" ;;
         fc.client_chip_generation) echo "Ragon has not yet been checked on this chip generation ($CHIP); for now it can use Ragon as a client of a node." ;;
         *) echo "Ragon's model server does not run on this chip yet; $noun_l can use Ragon as a client of a node." ;;
     esac

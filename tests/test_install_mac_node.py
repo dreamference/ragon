@@ -254,7 +254,10 @@ def test_a_dry_run_needs_no_preview_flag_and_a_real_install_does(tmp_path, relea
         ({"FAKE_CHIP": "Apple M1"}, "needs an Apple M5 or later"),
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
         ({"FAKE_ARM": "0"}, "not Apple silicon"),
-        ({"FAKE_MACOS": "15.4"}, "the engine needs macOS 26 or later"),
+        ({"FAKE_MACOS": "15.4"}, "the engine needs macOS 27.2 or later"),
+        ({"FAKE_MACOS": "26.4"}, "macOS 26.4: the engine needs macOS 27.2 or later"),
+        ({"FAKE_MACOS": "27.1"}, "macOS 27.1: the engine needs macOS 27.2 or later"),
+        ({"FAKE_MACOS": "27"}, "macOS 27: the engine needs macOS 27.2 or later"),
         ({"FAKE_MEM_GB": "0"}, "memory: the size is unknown"),
         ({"FAKE_NO_CLT": "1"}, "the Command Line Tools are missing"),
     ],
@@ -488,7 +491,7 @@ def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
         == recipes["small_memory_warning"]
     )
     fit = (REPO_ROOT / "scripts/fit/fit.sh").read_text()
-    min_os = re.search(r'"id": "apple-m5".*?"min_os": "(\d+)\.', fit).group(1)
+    min_os = re.search(r'"id": "apple-m5".*?"min_os": "(\d+\.\d+)"', fit).group(1)
     assert value("MAC_MIN_MACOS") == min_os
 
     from dreamference.hardware import model_matrix_registry as registry
