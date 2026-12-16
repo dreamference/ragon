@@ -29,6 +29,8 @@ impl Scratch {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let dirs = RemoteDirs::unix(&root);
+        // The installer's private state folder: on Windows the CA refuses to make it itself.
+        fs::create_dir_all(&dirs.state).unwrap();
         Scratch { root, dirs }
     }
 }
