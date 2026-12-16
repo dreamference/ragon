@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "كلمات المحادثة لا تؤكد أي تغيير أبدًا. استخدم مراجعة وتأكيد.",
   "admin.ask.review.result": "النتيجة على {node}: {summary}",
   "admin.ask.review.undo": "تراجع",
-  "admin.ask.review.openJob": "فتح المهمة"
+  "admin.ask.review.openJob": "فتح المهمة",
+  "admin.ask.search.label": "ابحث في مرجع Admin",
+  "admin.ask.search.none": "لا شيء في المرجع يطابق.",
+  "admin.ask.search.usual": "الصفحات المعتادة",
+  "admin.ask.review.fleet": "الهدف: {count} عقد",
+  "admin.ask.review.primary": "تُنفَّذ تغييرات الحسابات على العقدة الرئيسية {node}.",
+  "admin.ask.review.cancelling": "جارٍ الإلغاء…",
+  "admin.ask.review.alreadySubmitted": "أُرسل هذا التغيير بالفعل. راجع نتيجته في المهام.",
+  "admin.ask.review.cancelFailed": "لم تؤكد العقدة الإلغاء بعد. حاول مرة أخرى."
 }

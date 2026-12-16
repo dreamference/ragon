@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Lời trong cuộc trò chuyện không bao giờ xác nhận thay đổi. Hãy dùng Xem lại và xác nhận.",
   "admin.ask.review.result": "Kết quả trên {node}: {summary}",
   "admin.ask.review.undo": "Hoàn tác",
-  "admin.ask.review.openJob": "Mở tác vụ"
+  "admin.ask.review.openJob": "Mở tác vụ",
+  "admin.ask.search.label": "Tìm trong tài liệu tham khảo Admin",
+  "admin.ask.search.none": "Không có mục nào khớp trong tài liệu tham khảo.",
+  "admin.ask.search.usual": "Các trang thường dùng",
+  "admin.ask.review.fleet": "Đích: {count} nút",
+  "admin.ask.review.primary": "Thay đổi tài khoản chạy trên nút chính, {node}.",
+  "admin.ask.review.cancelling": "Đang hủy…",
+  "admin.ask.review.alreadySubmitted": "Thay đổi này đã được gửi. Xem kết quả trong Công việc.",
+  "admin.ask.review.cancelFailed": "Nút chưa xác nhận việc hủy. Hãy thử lại."
 }

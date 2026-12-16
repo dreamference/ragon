@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "チャットの言葉で変更が確定することはありません。「確認して実行」を使ってください。",
   "admin.ask.review.result": "{node} での結果: {summary}",
   "admin.ask.review.undo": "元に戻す",
-  "admin.ask.review.openJob": "ジョブを開く"
+  "admin.ask.review.openJob": "ジョブを開く",
+  "admin.ask.search.label": "Admin リファレンスを検索",
+  "admin.ask.search.none": "リファレンスに一致する項目はありません。",
+  "admin.ask.search.usual": "よく使うページ",
+  "admin.ask.review.fleet": "対象: {count} 台のノード",
+  "admin.ask.review.primary": "アカウントの変更はプライマリ {node} で実行されます。",
+  "admin.ask.review.cancelling": "キャンセルしています…",
+  "admin.ask.review.alreadySubmitted": "この変更はすでに送信されています。結果はジョブで確認してください。",
+  "admin.ask.review.cancelFailed": "ノードはまだキャンセルを確認していません。もう一度お試しください。"
 }

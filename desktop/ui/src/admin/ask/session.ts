@@ -35,7 +35,6 @@ const secretShapes: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*(PRIVATE KEY|CERTIFICATE)-----/,
   /\bey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
   /\b(gh[pousr]_|github_pat_|xox[abprs]-|AKIA|AIza)[A-Za-z0-9_-]{10,}/,
-  /\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key)\s*(is|[:=])\s*\S{4,}/i,
   /\b(code|otp|pin|one[ -]time)\D{0,16}\b\d{6,8}\b/i,
   /\bssh-(rsa|ed25519|dss) [A-Za-z0-9+/]{40,}/,
 ];
@@ -46,9 +45,31 @@ function highEntropyWord(word: string): boolean {
   return classes >= 3 || (classes >= 2 && word.length >= 32 && /\d/.test(word));
 }
 
+// "password is required", "the passphrase is entered on Backups", "an API key is shown only once":
+// prose about credentials is not a credential. Only a value-shaped word after the name counts.
+const credentialName = /\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key)\s*(is|was|[:=])\s*["'`]?([^\s"'`]+)/gi;
+const proseWords = new Set(["required", "needed", "missing", "wrong", "incorrect", "invalid", "expired", "set", "unset",
+  "chosen", "entered", "shown", "stored", "kept", "saved", "changed", "reset", "hidden", "masked", "empty", "blank", "used",
+  "only", "never", "not", "always", "the", "a", "an", "your", "my", "their", "this", "that", "what", "where", "how", "same",
+  "different", "optional", "case", "sensitive", "too", "short", "long", "weak", "strong", "correct", "accepted", "rejected"]);
+
+function valueShaped(raw: string, assigned: boolean): boolean {
+  const value = raw.replace(/[.,;:!?)\]}]+$/, "");
+  if (value.length < 6 || proseWords.has(value.toLowerCase())) return false;
+  // Digits, symbols or inner capitals look like a credential; a plain word only after ":" or "=".
+  return /[\d\W_]/.test(value) || /[a-z][A-Z]/.test(value) || (assigned && /^[a-z]+$/i.test(value));
+}
+
+function namedCredential(text: string): boolean {
+  for (const match of text.matchAll(credentialName)) {
+    if (valueShaped(match[3], match[2] === ":" || match[2] === "=")) return true;
+  }
+  return false;
+}
+
 /** True when the text looks like it carries a credential, key or one-time code. */
 export function looksSecret(text: string): boolean {
-  return secretShapes.some(shape => shape.test(text)) || text.split(/\s+/).some(highEntropyWord);
+  return secretShapes.some(shape => shape.test(text)) || namedCredential(text) || text.split(/\s+/).some(highEntropyWord);
 }
 
 /** Model output, made safe for display: plain text, no credential shapes, at most the answer limit. */

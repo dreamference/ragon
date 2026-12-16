@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Kalmomin tattaunawa ba sa tabbatar da canji. Yi amfani da Duba ka tabbatar.",
   "admin.ask.review.result": "Sakamako a kan {node}: {summary}",
   "admin.ask.review.undo": "Soke",
-  "admin.ask.review.openJob": "Buɗe aikin"
+  "admin.ask.review.openJob": "Buɗe aikin",
+  "admin.ask.search.label": "Nemi a cikin bayanin Admin",
+  "admin.ask.search.none": "Babu abin da ya dace a cikin bayanin.",
+  "admin.ask.search.usual": "Shafukan da aka saba",
+  "admin.ask.review.fleet": "Manufa: nodes {count}",
+  "admin.ask.review.primary": "Canje-canjen asusu suna gudana a kan babban node, {node}.",
+  "admin.ask.review.cancelling": "Ana sokewa…",
+  "admin.ask.review.alreadySubmitted": "An riga an aika wannan canjin. Duba sakamakonsa a Ayyuka.",
+  "admin.ask.review.cancelFailed": "Node bai tabbatar da sokewar ba tukuna. Sake gwadawa."
 }

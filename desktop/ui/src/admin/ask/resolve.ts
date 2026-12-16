@@ -28,15 +28,24 @@ function controlLabel(transport: AdminTransport, node: NodeInfo, area: Area, con
   return undefined;
 }
 
-export function resolveTarget(transport: AdminTransport, target: AskTarget, current: NodeInfo): ResolvedTarget | null {
+/** A control the installed Admin reference knows on a page, with its label; undefined when it does not. */
+export type KnownControl = (area: Area, control: string) => string | undefined;
+
+/**
+ * Fail closed: a destination naming a control resolves only when that control exists on that page for that
+ * node (its catalogue action or field, or an installed reference entry). A fabricated, absent or malformed
+ * control is unavailable, never "the page instead". Without a control the destination is the page itself.
+ */
+export function resolveTarget(transport: AdminTransport, target: AskTarget, current: NodeInfo, known?: KnownControl): ResolvedTarget | null {
   if (!isArea(target.area)) return null;
   const node = target.node === undefined ? current : transport.nodes.find(item => item.id === target.node);
   if (!node) return null;
-  const control = typeof target.control === "string" && /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(target.control)
-    ? target.control : undefined;
-  const label = control ? controlLabel(transport, node, target.area, control) : undefined;
-  const place = label ? `${areas[target.area]} → ${label}` : areas[target.area];
-  return { area: target.area, node, control, place };
+  if (target.control === undefined) return { area: target.area, node, place: areas[target.area] };
+  const control = target.control;
+  if (typeof control !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(control)) return null;
+  const label = controlLabel(transport, node, target.area, control) ?? known?.(target.area, control);
+  if (!label) return null;
+  return { area: target.area, node, control, place: `${areas[target.area]} → ${label}` };
 }
 
 export type ResolvedProposal =
@@ -65,12 +74,20 @@ function validInput(transport: AdminTransport, node: NodeInfo, kind: string | st
 
 /**
  * Resolve a proposal against the live catalogue of its node. Secret and upload fields never come from
- * the chat: such an action is handed to the page. Read actions are answers, never proposals.
+ * the chat: a proposal carrying one is refused; when the action needs one, the page's confirmation
+ * collects it with its own masked control (`pageFields`). Read actions are answers, never proposals.
  */
 export function resolveProposal(transport: AdminTransport, proposal: AskProposal): ResolvedProposal {
-  const node = transport.nodes.find(item => item.id === proposal.node);
-  if (!node || node.state === "offline") return { ok: false, reason: "node" };
-  const action = transport.catalogue(node.id).find(item => item.id === proposal.action);
+  const selected = transport.nodes.find(item => item.id === proposal.node);
+  if (!selected || selected.state === "offline") return { ok: false, reason: "node" };
+  let node = selected;
+  let action = transport.catalogue(node.id).find(item => item.id === proposal.action);
+  // Account changes live on the primary: proposed from another node, they resolve (and run) there.
+  const primary = transport.nodes.find(item => item.id === transport.primary);
+  if (!action && primary && primary.id !== node.id && primary.state !== "offline") {
+    const owned = transport.catalogue(primary.id).find(item => item.id === proposal.action && item.area === "accounts");
+    if (owned) { node = primary; action = owned; }
+  }
   if (!action) return { ok: false, reason: "action", node };
   if (action.risk === "read") return { ok: false, reason: "read", node, action };
   const given = proposal.inputs && typeof proposal.inputs === "object" && !Array.isArray(proposal.inputs) ? proposal.inputs : {};
@@ -85,15 +102,18 @@ export function resolveProposal(transport: AdminTransport, proposal: AskProposal
   }
   for (const [key, field] of Object.entries(action.inputs)) {
     const kind = Array.isArray(field.kind) ? "" : field.kind;
-    if (kind.startsWith("secret") || kind.startsWith("upload:")) {
-      if (!kind.endsWith("?")) return { ok: false, reason: "secret", node, action };
-      continue;
-    }
+    if (kind.startsWith("secret") || kind.startsWith("upload:")) continue;
     if (kind === "bool" && inputs[key] === undefined) inputs[key] = false;
     const required = !(typeof field.kind === "string" && field.kind.endsWith("?"));
     if (required && inputs[key] === undefined) return { ok: false, reason: "inputs", node, action };
   }
   return { ok: true, action, node, inputs, risk: inputRisk(action, inputs) };
+}
+
+/** The secret and file inputs of an action: the page's confirmation collects them, never the chat. */
+export function pageFields(action: Action): string[] {
+  return Object.entries(action.inputs).filter(([, field]) => typeof field.kind === "string"
+    && /^(secret|upload:)/.test(field.kind)).map(([name]) => name);
 }
 
 /** The values a review card lists, with the catalogue's own field labels. */

@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "Les mots du chat ne confirment jamais une modification. Utilisez Vérifier et confirmer.",
   "admin.ask.review.result": "Résultat sur {node} : {summary}",
   "admin.ask.review.undo": "Annuler la modification",
-  "admin.ask.review.openJob": "Ouvrir la tâche"
+  "admin.ask.review.openJob": "Ouvrir la tâche",
+  "admin.ask.search.label": "Rechercher dans la référence Admin",
+  "admin.ask.search.none": "Rien dans la référence ne correspond.",
+  "admin.ask.search.usual": "Pages habituelles",
+  "admin.ask.review.fleet": "Cible : {count} nœuds",
+  "admin.ask.review.primary": "Les modifications de comptes s’exécutent sur le principal, {node}.",
+  "admin.ask.review.cancelling": "Annulation…",
+  "admin.ask.review.alreadySubmitted": "Cette modification a déjà été envoyée. Consultez son résultat dans Tâches.",
+  "admin.ask.review.cancelFailed": "Le nœud n’a pas confirmé l’annulation. Réessayez."
 }

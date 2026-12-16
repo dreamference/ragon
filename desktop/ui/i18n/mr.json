@@ -89,5 +89,13 @@
   "admin.ask.review.noChatConfirm": "चॅटमधील शब्द कधीही बदलाची पुष्टी करत नाहीत. तपासा आणि पुष्टी करा वापरा.",
   "admin.ask.review.result": "{node} वरील निकाल: {summary}",
   "admin.ask.review.undo": "पूर्ववत करा",
-  "admin.ask.review.openJob": "काम उघडा"
+  "admin.ask.review.openJob": "काम उघडा",
+  "admin.ask.search.label": "Admin संदर्भात शोधा",
+  "admin.ask.search.none": "संदर्भात काहीही जुळत नाही.",
+  "admin.ask.search.usual": "नेहमीची पाने",
+  "admin.ask.review.fleet": "लक्ष्य: {count} नोड",
+  "admin.ask.review.primary": "खात्यातील बदल प्राथमिक नोड {node} वर चालतात.",
+  "admin.ask.review.cancelling": "रद्द करत आहे…",
+  "admin.ask.review.alreadySubmitted": "हा बदल आधीच पाठवला आहे. त्याचा निकाल Jobs मध्ये पाहा.",
+  "admin.ask.review.cancelFailed": "नोडने रद्द केल्याची पुष्टी अजून केलेली नाही. पुन्हा प्रयत्न करा."
 }
