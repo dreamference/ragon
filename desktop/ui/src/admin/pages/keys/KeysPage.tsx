@@ -1,4 +1,4 @@
-import { askRow } from "../../ask/anchors";
+import { askAnchor, askRow } from "../../ask/anchors";
 import { useEffect, useRef, useState } from "react";
 import { ActionForm, Confirmation, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
@@ -221,14 +221,14 @@ export function KeysInventoryTable({
         onSearch={value => { setSearch(value); setPage(1); }}
         filters={<>
           <label>{text.filterScope}
-            <select aria-label={text.filterScope} data-admin-control="keys.filter-scope" value={scopeFilter}
+            <select aria-label={text.filterScope} {...askAnchor("keys", "keys.filter-scope")} data-admin-control="keys.filter-scope" value={scopeFilter}
               onChange={event => { setScopeFilter(event.target.value as "all" | "user" | "admin"); setPage(1); }}>
               <option value="all">{text.allScopes}</option>
               <option value="user">{text.scopeUserApi}</option>
               <option value="admin">{text.scopeAdminApi}</option>
             </select></label>
           <label>{text.filterStatus}
-            <select aria-label={text.filterStatus} data-admin-control="keys.filter-status" value={statusFilter}
+            <select aria-label={text.filterStatus} {...askAnchor("keys", "keys.filter-status")} data-admin-control="keys.filter-status" value={statusFilter}
               onChange={event => { setStatusFilter(event.target.value as "all" | "active" | "revoked" | "expired"); setPage(1); }}>
               <option value="all">{text.allStatuses}</option>
               <option value="active">{text.statusActive}</option>
