@@ -780,11 +780,11 @@ fn run_steps(purpose: &str, steps: &[Vec<String>]) -> Result<(), String> {
 /// What `ragon node remote …` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    Primary(primary::Command),
     Join { code: String, node: Option<String> },
     BundleFile(PathBuf),
     TrustCa { remove: bool },
     Usage,
+    Primary(primary::Command),
 }
 
 impl Request {
@@ -857,7 +857,6 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
 pub async fn run_cli(args: &[String]) -> i32 {
     let request = Request::from_args(args);
     match &request {
-        Request::Primary(command) => return primary::run(command.clone()).await,
         Request::Join { .. } | Request::BundleFile(_) => (),
         Request::TrustCa { remove } => {
             return match trust_ca(*remove) {
@@ -871,6 +870,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
                 }
             };
         }
+        Request::Primary(command) => return primary::run(command.clone()).await,
         Request::Usage => {
             println!("{USAGE}");
             return 2;
