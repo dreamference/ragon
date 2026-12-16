@@ -106,6 +106,18 @@
  "controls": [
   {
    "page": "accounts",
+   "id": "accounts.filter-group",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "accounts.filter-role",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
    "id": "accounts.keys",
    "kind": "control",
    "perNode": false
@@ -253,14 +265,6 @@
   },
   {
    "page": "accounts",
-   "id": "node.user.limits.name",
-   "kind": "field",
-   "action": "node.user.limits",
-   "field": "name",
-   "perNode": false
-  },
-  {
-   "page": "accounts",
    "id": "node.user.limits.sessions",
    "kind": "field",
    "action": "node.user.limits",
@@ -323,14 +327,6 @@
   },
   {
    "page": "accounts",
-   "id": "node.user.reset.name",
-   "kind": "field",
-   "action": "node.user.reset",
-   "field": "name",
-   "perNode": false
-  },
-  {
-   "page": "accounts",
    "id": "node.user.restore",
    "kind": "action",
    "action": "node.user.restore",
@@ -342,14 +338,6 @@
    "id": "node.user.stop",
    "kind": "action",
    "action": "node.user.stop",
-   "perNode": false
-  },
-  {
-   "page": "accounts",
-   "id": "node.user.stop.name",
-   "kind": "field",
-   "action": "node.user.stop",
-   "field": "name",
    "perNode": false
   },
   {
@@ -4522,8 +4510,7 @@
    ],
    "controls": [
     "accounts/node.user.reset",
-    "accounts/node.user.reset.channel",
-    "accounts/node.user.reset.name"
+    "accounts/node.user.reset.channel"
    ],
    "confirm": {
     "kind": "typed",
@@ -4796,7 +4783,6 @@
    ],
    "controls": [
     "accounts/node.user.stop",
-    "accounts/node.user.stop.name",
     "keys/node.user.stop"
    ],
    "confirm": {
@@ -4868,7 +4854,6 @@
    ],
    "controls": [
     "accounts/node.user.limits",
-    "accounts/node.user.limits.name",
     "accounts/node.user.limits.sessions",
     "accounts/node.user.limits.tokensPerDay"
    ],
