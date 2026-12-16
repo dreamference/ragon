@@ -120,10 +120,11 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
         })} />)}
       {danger && <label>{accounts ? (preview ? en.password : en.accountPassword) : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} autoComplete="off"
-          data-testid={box && !accounts && !askPhrase ? "ask-confirm-typed" : undefined}
+          data-testid={box ? !accounts && !askPhrase ? "ask-confirm-typed" : "ask-step-up" : undefined}
+          data-phrase={box && !accounts && !askPhrase ? node.name : undefined}
           onChange={event => setProof(event.target.value)} /></label>}
       {askPhrase && <label>{phrase.label}
-        <input required type="text" value={typed} autoComplete="off" spellCheck={false} data-testid="ask-confirm-typed"
+        <input required type="text" value={typed} autoComplete="off" spellCheck={false} data-testid="ask-confirm-typed" data-phrase={phrase.phrase}
           onChange={event => setTyped(event.target.value)} /></label>}
       <div className="dialog-buttons">
         <button type="button" onClick={dismiss} disabled={busy} data-testid={box ? "ask-confirm-cancel" : undefined}>{en.cancel}</button>
