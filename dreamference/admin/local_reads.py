@@ -2,8 +2,8 @@
 
 Completes the local runner handlers for Admin REST v1 resource families and reads that previously
 lacked structured local adapters (`audit.search`, `audit.export`, `logs`, `node.user.usage`,
-`node.list`, `model.list`, `storage.usage`, `storage.clean`, `alerts.list`, `alerts.set`,
-`placement.show`, `placement.set`) plus live picker choice resolution (`op: "choices"`).
+`node.list`, `model.list`, `storage.usage`, `storage.clean`, `alerts.list`, `placement.show`) plus
+live picker choice resolution (`op: "choices"`).
 """
 
 from __future__ import annotations
@@ -70,25 +70,32 @@ ALERT_FIELD_TO_KIND: Final[dict[str, str]] = {
     "backupFailed": "backup-failed",
     "updateFailed": "update-failed",
 }
-ALERT_CHANNELS: Final[frozenset[str]] = frozenset({"dashboard", "dashboardAndPhone"})
 PROBLEM_FIX_ACTIONS: Final[dict[str, str]] = {
     "disk-full": STORAGE_CLEAN,
     "backup-failed": "backup.now",
     "update-failed": "update.run",
 }
-TIME_RE: Final[re.Pattern[str]] = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 ROTATED_LOG_RE: Final[re.Pattern[str]] = re.compile(r".*\.log(?:\.\d+|\.gz)$")
+MCP_SCAN_LIMIT: Final[int] = 8000
+MCP_SERVER_MARKER: Final[str] = "server_name="
+MCP_LIFECYCLE_MARKERS: Final[tuple[str, ...]] = (
+    "Service initialized as client",
+    "task cancelled",
+    "serve finished",
+    "error",
+)
+MCP_SERVER_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^([A-Za-z0-9_.-]{1,64})")
+CREDENTIAL_REDACT_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?i)\b(?:authorization\s*:\s*\S+(?:\s+\S+)?|bearer\s+[A-Za-z0-9._~+/=-]+|sk-[A-Za-z0-9_-]{8,}|ragon_[A-Za-z0-9_-]{8,})"
+)
 
-ALERTS_STATE_FILE: Final[str] = "admin-alerts.json"
-PLACEMENT_STATE_FILE: Final[str] = "admin-placement.json"
+PLACEMENT_RUNTIME_FILE: Final[str] = "placement.json"
 ADVERTISE_FILE: Final[str] = "node-advertise.json"
 AUTH_PRIMARY: Final[str] = "primary"
 ROLE_PRIMARY: Final[str] = "primary"
 ROLE_MEMBER: Final[str] = "member"
 STATE_ONLINE: Final[str] = "online"
 STATE_UNKNOWN: Final[str] = "unknown"
-RESERVATION_KIND_GROUP: Final[str] = "group"
-RESERVATION_KIND_USER: Final[str] = "user"
 LOGS_TABLE: Final[str] = "logs"
 LIST_LABS_SWITCHES: Final[str] = "labs.switches"
 LIST_CERT: Final[str] = "cert.list"
@@ -105,16 +112,6 @@ def _config_dir() -> Path:
 def _codex_home() -> Path:
     raw = os.environ.get("CODEX_HOME")
     return Path(raw) if raw else (Path.home() / ".ragon")
-
-
-def _atomic_write_json(path: Path, data: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".tmp.{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
-    Path(tmp).replace(path)
 
 
 def _read_json_dict(path: Path) -> dict[str, Any]:
@@ -175,9 +172,7 @@ class AdminLocalReads:
             STORAGE_USAGE: cls.storage_usage,
             STORAGE_CLEAN: cls.storage_clean,
             ALERTS_LIST: cls.alerts_list,
-            ALERTS_SET: cls.alerts_set,
             PLACEMENT_SHOW: cls.placement_show,
-            PLACEMENT_SET: cls.placement_set,
         }
 
     @staticmethod
@@ -288,13 +283,17 @@ class AdminLocalReads:
         }
 
     @staticmethod
-    def _read_mcp_log_lines(limit: int, secrets: list[str]) -> list[dict[str, Any]]:
+    def _scrub_log_text(text: str, secrets: list[str]) -> str:
         from dreamference.admin.runner import AdminRunner
 
+        scrubbed = AdminRunner._scrub(text, secrets)
+        return CREDENTIAL_REDACT_RE.sub("<redacted>", scrubbed)
+
+    @classmethod
+    def _read_mcp_log_lines(cls, limit: int, secrets: list[str]) -> list[dict[str, Any]]:
         db_path = _codex_home() / "logs_2.sqlite"
         if not db_path.is_file():
             return []
-        out: list[dict[str, Any]] = []
         try:
             uri = f"file:{db_path}?mode=ro"
             with sqlite3.connect(uri, uri=True, timeout=2.0) as conn:
@@ -304,30 +303,45 @@ class AdminLocalReads:
                         "SELECT name FROM sqlite_master WHERE type='table'"
                     ).fetchall()
                 }
-                table = LOGS_TABLE if LOGS_TABLE in tables else next(iter(sorted(tables)), "")
-                if not table:
+                if LOGS_TABLE not in tables:
                     return []
                 rows = conn.execute(
-                    f"SELECT * FROM {table} ORDER BY rowid DESC LIMIT ?",
-                    (limit,),
+                    f"SELECT * FROM {LOGS_TABLE} ORDER BY rowid DESC LIMIT ?",
+                    (MCP_SCAN_LIMIT,),
                 ).fetchall()
         except sqlite3.Error:
             return []
-        for idx, row in enumerate(reversed(rows)):
+        lifecycle: list[tuple[str, str]] = []
+        for row in rows:
             joined = " ".join(str(col) for col in row if col is not None)
-            out.append(
-                {
-                    "sequence": idx,
-                    "time": "",
-                    "text": AdminRunner._scrub(joined, secrets),
-                }
-            )
-        return out
+            pos = joined.find(MCP_SERVER_MARKER)
+            if pos < 0:
+                continue
+            marker = next((m for m in MCP_LIFECYCLE_MARKERS if m in joined), None)
+            if marker is None:
+                continue
+            tail = joined[pos + len(MCP_SERVER_MARKER) :].split("}", maxsplit=1)[0]
+            match = MCP_SERVER_NAME_RE.match(tail)
+            if match is None:
+                continue
+            entry = (match.group(1), marker)
+            if entry not in lifecycle:
+                lifecycle.append(entry)
+                if len(lifecycle) >= limit:
+                    break
+        return [
+            {
+                "sequence": idx,
+                "time": "",
+                "text": cls._scrub_log_text(f"{name}: {marker}", secrets),
+            }
+            for idx, (name, marker) in enumerate(reversed(lifecycle))
+        ]
 
-    @staticmethod
-    def _read_server_log_lines(port: int, limit: int, secrets: list[str]) -> list[dict[str, Any]]:
-        from dreamference.admin.runner import AdminRunner
-
+    @classmethod
+    def _read_server_log_lines(
+        cls, port: int, limit: int, secrets: list[str]
+    ) -> list[dict[str, Any]]:
         candidates = (
             _state_dir() / f"vllm-{port}.log",
             _state_dir() / f"server-{port}.log",
@@ -352,7 +366,7 @@ class AdminLocalReads:
                 combined = (proc.stdout or "") + (proc.stderr or "")
                 raw_lines = combined.splitlines()[-limit:]
         return [
-            {"sequence": idx, "time": "", "text": AdminRunner._scrub(line, secrets)}
+            {"sequence": idx, "time": "", "text": cls._scrub_log_text(line, secrets)}
             for idx, line in enumerate(raw_lines)
         ]
 
@@ -634,13 +648,28 @@ class AdminLocalReads:
         elif kind == CLEAN_ROTATED_LOGS:
             freed = cls._clean_rotated_logs(_state_dir() / "logs")
         elif kind == CLEAN_UNUSED_IMAGES:
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(
+            try:
+                proc = subprocess.run(
                     ["docker", "image", "prune", "-f"],
                     capture_output=True,
                     text=True,
                     check=False,
                     timeout=60,
+                )
+            except OSError:
+                return cls._refused(
+                    "Container runtime is unavailable on this node.",
+                    code="unavailable",
+                )
+            except subprocess.SubprocessError:
+                return cls._refused(
+                    "Could not prune unused container images.",
+                    code="command_failed",
+                )
+            if proc.returncode != 0:
+                return cls._refused(
+                    "Could not prune unused container images.",
+                    code="command_failed",
                 )
         else:
             return cls._refused("Unsupported clean-up kind.")
@@ -656,16 +685,13 @@ class AdminLocalReads:
 
     @classmethod
     def alerts_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
-        """`alerts.list`: active alerts projected from node health plus stored alert settings."""
+        """`alerts.list`: active alerts projected from live node health problems."""
         del inputs
         from dreamference.admin.runner import AdminRunner
         from dreamference.node.node_identity import NodeIdentity
 
         node_id = NodeIdentity.read() or ""
-        settings = _read_json_dict(_state_dir() / ALERTS_STATE_FILE)
-        channels = {
-            kind: str(settings.get(kind) or "dashboard") for kind in ALERT_FIELD_TO_KIND.values()
-        }
+        channels = dict.fromkeys(ALERT_FIELD_TO_KIND.values(), "dashboard")
         problems: list[dict[str, Any]] = []
         with contextlib.suppress(OSError, ValueError):
             summary = AdminRunner.dashboard_summary({})
@@ -689,134 +715,55 @@ class AdminLocalReads:
                 "alerts": alerts,
                 "items": alerts,
                 "channels": channels,
-                "quietFrom": settings.get("quietFrom"),
-                "quietTo": settings.get("quietTo"),
+                "quietFrom": None,
+                "quietTo": None,
             },
         }
 
-    @classmethod
-    def alerts_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
-        """`alerts.set`: updates stored alert routing channels and quiet-hours window."""
-        q_from = inputs.get("quietFrom")
-        q_to = inputs.get("quietTo")
-        if (q_from is None) != (q_to is None):
-            return cls._refused("quietFrom and quietTo must be provided together.")
-        if q_from is not None and (
-            not isinstance(q_from, str)
-            or not isinstance(q_to, str)
-            or not TIME_RE.fullmatch(q_from)
-            or not TIME_RE.fullmatch(q_to)
-        ):
-            return cls._refused("Quiet hours must use HH:MM 24-hour time.")
-        path = _state_dir() / ALERTS_STATE_FILE
-        stored = _read_json_dict(path)
-        for field, kind in ALERT_FIELD_TO_KIND.items():
-            if field in inputs and inputs[field] is not None:
-                val = str(inputs[field])
-                if val not in ALERT_CHANNELS:
-                    return cls._refused(f"Unsupported channel for {field}.")
-                stored[kind] = val
-        if q_from is not None and q_to is not None:
-            stored["quietFrom"] = q_from
-            stored["quietTo"] = q_to
-        _atomic_write_json(path, stored)
-        return {
-            "summary": "Alert settings updated.",
-            "fields": {"changed": True, **stored},
-        }
+    @staticmethod
+    def _placement_capacities(stored: Mapping[str, Any]) -> dict[str, int | None]:
+        capacities: dict[str, int | None] = {}
+        entries: list[Mapping[str, Any]] = [stored]
+        raw_peers = stored.get("peers")
+        if isinstance(raw_peers, list):
+            entries.extend(p for p in raw_peers if isinstance(p, Mapping))
+        for entry in entries:
+            nid = entry.get("node_id")
+            if isinstance(nid, str) and nid:
+                cap = entry.get("capacity")
+                capacities[nid] = (
+                    cap if isinstance(cap, int) and not isinstance(cap, bool) else None
+                )
+        return capacities
 
     @classmethod
     def placement_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
-        """`placement.show`: per-node session acceptance and reservation rules."""
+        """`placement.show`: live gate placement configuration (`placement.json`) on primary."""
         del inputs
         if not AdminAccounts().owns_primary():
             return cls._refused("Placement rules live on the primary node only.", code="ownership")
-        stored = _read_json_dict(_state_dir() / PLACEMENT_STATE_FILE)
-        rules_map = stored.get("nodes") if isinstance(stored.get("nodes"), Mapping) else {}
-        nodes_out: list[dict[str, Any]] = []
-        for nid in cls.known_node_ids():
-            raw = rules_map.get(nid) if isinstance(rules_map, Mapping) else None
-            rule = raw if isinstance(raw, Mapping) else {}
-            r_for = rule.get("reservedFor")
-            r_user = (
-                str(r_for["name"])
-                if isinstance(r_for, Mapping)
-                and r_for.get("kind") == RESERVATION_KIND_USER
-                and r_for.get("name")
-                else None
-            )
-            r_group = (
-                str(r_for["name"])
-                if isinstance(r_for, Mapping)
-                and r_for.get("kind") == RESERVATION_KIND_GROUP
-                and r_for.get("name")
-                else None
-            )
-            nodes_out.append(
-                {
-                    "id": nid,
-                    "node": nid,
-                    "accepts": bool(rule.get("accepts", True)),
-                    "reservedFor": r_for,
-                    "reservedUser": r_user,
-                    "reservedGroup": r_group,
-                    "drained": bool(rule.get("drained", False)),
-                }
-            )
+        capacities = cls._placement_capacities(
+            _read_json_dict(_state_dir() / PLACEMENT_RUNTIME_FILE)
+        )
+        node_ids = list(cls.known_node_ids())
+        for pid in capacities:
+            if pid not in node_ids:
+                node_ids.append(pid)
+        nodes_out = [
+            {
+                "id": nid,
+                "node": nid,
+                "accepts": capacities.get(nid) != 0,
+                "reservedFor": None,
+                "reservedUser": None,
+                "reservedGroup": None,
+                "drained": False,
+            }
+            for nid in node_ids
+        ]
         return {
             "summary": f"{len(nodes_out)} placement rule(s)",
             "fields": {"nodes": nodes_out, "recent": [], "items": nodes_out},
-        }
-
-    @classmethod
-    def placement_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
-        """`placement.set`: updates one node's session acceptance and user/group reservation."""
-        if not AdminAccounts().owns_primary():
-            return cls._refused("Placement rules live on the primary node only.", code="ownership")
-        node_id = str(inputs.get("node") or "")
-        accepts = inputs.get("accepts")
-        if not node_id or not isinstance(accepts, bool):
-            return cls._refused("node and boolean accepts are required.")
-        if node_id not in cls.known_node_ids():
-            return cls._refused(f"Unknown fleet node: {node_id}.", code="inputs")
-        r_group = inputs.get("reservedGroup")
-        r_user = inputs.get("reservedUser")
-        if r_group and r_user:
-            return cls._refused("Specify at most one of reservedGroup or reservedUser.")
-        reserved: dict[str, str] | None = None
-        clean_group: str | None = None
-        clean_user: str | None = None
-        if isinstance(r_group, str) and r_group:
-            clean_group = r_group
-            reserved = {"kind": RESERVATION_KIND_GROUP, "name": r_group}
-        elif isinstance(r_user, str) and r_user:
-            clean_user = r_user
-            reserved = {"kind": RESERVATION_KIND_USER, "name": r_user}
-        path = _state_dir() / PLACEMENT_STATE_FILE
-        stored = _read_json_dict(path)
-        raw_nodes = stored.get("nodes")
-        nodes_map = dict(raw_nodes) if isinstance(raw_nodes, Mapping) else {}
-        prev = nodes_map.get(node_id)
-        drained = bool(prev.get("drained", False)) if isinstance(prev, Mapping) else False
-        nodes_map[node_id] = {
-            "accepts": accepts,
-            "reservedFor": reserved,
-            "reservedUser": clean_user,
-            "reservedGroup": clean_group,
-            "drained": drained,
-        }
-        stored["nodes"] = nodes_map
-        _atomic_write_json(path, stored)
-        return {
-            "summary": f"Updated placement rule for {node_id}.",
-            "fields": {
-                "changed": True,
-                "node": node_id,
-                "accepts": accepts,
-                "reservedFor": reserved,
-                "reservedUser": clean_user,
-                "reservedGroup": clean_group,
-            },
         }
 
     @classmethod

@@ -435,6 +435,23 @@ def test_adapters_reject_failed_refused_unwired_and_unavailable_envelopes(
     assert cert_exc.value.code == "certificates_unavailable"
     assert cert_exc.value.status == 503
 
+    with pytest.raises(AdminAdapterError) as keys_exc:
+        AdminResultAdapters.adapt(
+            "Keys",
+            {
+                "ok": True,
+                "summary": "API key inventory is unavailable for this node.",
+                "fields": {
+                    "regularKeysUnavailable": True,
+                    "regularKeys": [],
+                    "certificates": [],
+                },
+            },
+            ctx,
+        )
+    assert keys_exc.value.code == "keys_unavailable"
+    assert keys_exc.value.status == 503
+
     # 6. Conditional danger rules keep base min_scope="operate" matching admin-rest.json.
     cat_actions = catalogue.load_catalogue()["actions"]
     for act in ("node.power-cycle", "swe-bench.clean", "fleet.export"):
