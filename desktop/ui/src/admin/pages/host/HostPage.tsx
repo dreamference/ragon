@@ -92,7 +92,7 @@ export function HostView({
       {statusMessage && <p role="status">{statusMessage}</p>}
 
       <section className="admin-host-checks" aria-label={text.checksHeading}>
-        <h2>{text.checksHeading} · {node.name}</h2>
+        <h2>{text.checksHeading}</h2>
         <div className="admin-host-toolbar">
           <button {...askAnchor("host", "host.check")} type="button" disabled={busy || Boolean(greyedReason)} onClick={onCheck}>
             {text.checkNode}
