@@ -80,8 +80,8 @@ export function AdminPage({
       ? (session.accounts ? <AccountsPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
     : area === "keys" ? (actions.some(action => action.id === "cert.list")
       ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
-    : area === "usage" && session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
-      ? <UsagePage transport={transport} node={transport.primary} download={save} />
+    : area === "usage" ? (session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
+      ? <UsagePage transport={transport} node={transport.primary} download={save} /> : <p>{en.unavailable}</p>)
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
     : area === "backups" ? actions.some(action => action.id === "backup.status")
