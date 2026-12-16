@@ -37,6 +37,114 @@ NODE_STATES: Final[frozenset[str]] = frozenset({STATE_ONLINE, STATE_OFFLINE, STA
 KEY_REVOKED: Final[str] = "revoked"
 ATTR_KEY_FIELD: Final[str] = "key"
 TIMEZONE_UTC: Final[str] = "UTC"
+STATE_FAILED: Final[str] = "failed"
+SCHEMA_CERTIFICATES: Final[str] = "Certificates"
+SCHEMA_KEYS: Final[str] = "Keys"
+FIELD_VERIFIED: Final[str] = "verified"
+FIELD_WORKS: Final[str] = "works"
+HTTP_BAD_REQUEST: Final[int] = 400
+HTTP_FORBIDDEN: Final[int] = 403
+HTTP_NOT_FOUND: Final[int] = 404
+HTTP_CONFLICT: Final[int] = 409
+HTTP_UNAVAILABLE: Final[int] = 503
+
+STATUS_503_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "unavailable",
+        "cert_lifecycle_unavailable",
+        "certificates_unavailable",
+        "keys_unavailable",
+        "not_ready",
+        "planned",
+        "not_wired",
+        "no_runner",
+    }
+)
+STATUS_403_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "airgap",
+        "airgapped",
+        "no_source",
+        "ownership",
+        "read_only_worker",
+        "secret_output",
+        "manual",
+        "ticket",
+        "lifecycle",
+        "platform",
+        "unowned_job",
+    }
+)
+STATUS_409_CODES: Final[frozenset[str]] = frozenset({"busy", "busy_now", "conflict"})
+STATUS_404_CODES: Final[frozenset[str]] = frozenset({"no_job"})
+
+REQUIRED_SCHEMA_FIELDS: Final[dict[str, tuple[str, ...]]] = {
+    "Server": ("health", "port", "sessions"),
+    "Log": ("items", "events", "lines"),
+    "Nodes": ("nodes", "items"),
+    "Accounts": ("users", "items"),
+    "RemovedAccounts": ("removed", "items"),
+    "Limits": ("fleetLimits", "fleet", "sessions", "tokensPerDay"),
+    "Invites": ("invites", "items"),
+    "Groups": ("groups", "items"),
+    "Keys": ("keys", "regularKeys", "items"),
+    "Certificates": ("certificates", "items"),
+    "BackupStatus": ("destination", "schedule", "backups", "archives", "last"),
+    "Backups": ("backups", "archives", "items"),
+    "Choices": ("items", "choices"),
+    "HostCheck": ("checks", "items"),
+    "RootHelper": ("installed", "works", "working", "verbs"),
+    "ManualStep": ("command", "reason"),
+    "Forge": ("role", "enabled", "running"),
+    "Storage": ("usage", "items", "budgetGb", "budgetBytes", "usedBytes"),
+    "AirGap": ("level", "configured"),
+    "Sidecar": ("state", "enabled", "id"),
+    "Card": ("nodeId", "up", "version", "platform"),
+    "Metrics": ("series", "items"),
+    "Alerts": ("alerts", "items"),
+    "AuditEvents": ("events", "items", "lines"),
+    "Switches": ("switches", "items"),
+    "Energy": ("series", "samples", "energy_per_day", "dailyWh", "quiet_hours", "quietFrom"),
+    "Capabilities": ("actions",),
+}
+
+
+class AdminAdapterError(ValueError):
+    """Raised when a runner envelope is failed, refused, greyed, unavailable or unwired."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status: int = HTTP_BAD_REQUEST,
+        greyed: bool = False,
+    ) -> None:
+        """Initializes an adapter error with its wire code, message and HTTP status."""
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+        self.greyed = greyed
+
+
+def _status_for_code(code: str, *, greyed: bool = False) -> int:
+    if greyed or code in STATUS_503_CODES:
+        return HTTP_UNAVAILABLE
+    if code in STATUS_403_CODES:
+        return HTTP_FORBIDDEN
+    if code in STATUS_409_CODES:
+        return HTTP_CONFLICT
+    if code in STATUS_404_CODES:
+        return HTTP_NOT_FOUND
+    return HTTP_BAD_REQUEST
+
+
+def _first_present(mapping: Mapping[str, object], *keys: str, default: object = None) -> object:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return default
 
 
 @dataclass(frozen=True)
@@ -151,6 +259,7 @@ class AdminResultAdapters:
             JSON-serializable dictionary conforming to `schema`.
         """
         ctx = context or AdaptContext()
+        cls._check_envelope(schema, envelope)
         adapters: dict[str, Callable[[Mapping[str, Any], AdaptContext], dict[str, Any]]] = {
             "Outcome": cls._outcome,
             "Report": cls._report,
@@ -189,6 +298,49 @@ class AdminResultAdapters:
     def _fields(envelope: Mapping[str, Any]) -> Mapping[str, Any]:
         raw = envelope.get("fields")
         return raw if isinstance(raw, Mapping) else {}
+
+    @classmethod
+    def _check_envelope(cls, schema: str, envelope: Mapping[str, Any]) -> None:
+        greyed = bool(envelope.get("greyed"))
+        refused = _str_or_none(envelope.get("refused"))
+        if envelope.get("ok") is False or greyed or refused is not None:
+            code = refused or ("unavailable" if greyed else "command_failed")
+            msg = str(
+                envelope.get("summary")
+                or envelope.get("reason")
+                or envelope.get("error")
+                or "Command refused."
+            )
+            raise AdminAdapterError(
+                code,
+                msg,
+                status=_status_for_code(code, greyed=greyed),
+                greyed=greyed,
+            )
+        fields = cls._fields(envelope)
+        if schema == SCHEMA_CERTIFICATES and fields.get("certificatesUnavailable") is True:
+            msg = str(
+                fields.get("certificatesReason")
+                or envelope.get("summary")
+                or "Certificate inventory is unavailable for this node."
+            )
+            raise AdminAdapterError("certificates_unavailable", msg, status=HTTP_UNAVAILABLE)
+        if (
+            schema == SCHEMA_KEYS
+            and fields.get("regularKeysUnavailable") is True
+            and not any(
+                k in fields and fields[k] is not None for k in ("keys", "regularKeys", "items")
+            )
+        ):
+            msg = str(envelope.get("summary") or "API key inventory is unavailable for this node.")
+            raise AdminAdapterError("keys_unavailable", msg, status=HTTP_UNAVAILABLE)
+        required = REQUIRED_SCHEMA_FIELDS.get(schema)
+        if required is not None and not any(k in fields for k in required):
+            msg = str(
+                envelope.get("summary")
+                or f"This node's runner did not return structured {schema} fields."
+            )
+            raise AdminAdapterError("not_wired", msg, status=HTTP_UNAVAILABLE)
 
     @classmethod
     def _outcome(cls, envelope: Mapping[str, Any], ctx: AdaptContext) -> dict[str, Any]:
@@ -262,7 +414,7 @@ class AdminResultAdapters:
     @classmethod
     def _log(cls, envelope: Mapping[str, Any], ctx: AdaptContext) -> dict[str, Any]:
         fields = cls._fields(envelope)
-        raw = fields.get("items") or fields.get("events") or envelope.get("log") or []
+        raw = _first_present(fields, "items", "events", "lines", default=[])
         lines: list[dict[str, Any]] = []
         if isinstance(raw, list):
             for idx, item in enumerate(raw):
@@ -479,12 +631,29 @@ class AdminResultAdapters:
 
     @staticmethod
     def _project_backup(row: Mapping[str, Any]) -> dict[str, Any]:
+        raw_ok = row.get("ok")
+        explicit_state = _str_or_none(row.get("state") or row.get("status"))
+        if explicit_state is not None:
+            state = explicit_state
+        elif raw_ok is False:
+            state = STATE_FAILED
+        else:
+            state = HEALTH_OK
+        raw_verified = row.get("verified")
+        if raw_ok is False or state == STATE_FAILED:
+            verified = False
+        elif isinstance(raw_verified, bool):
+            verified = raw_verified
+        else:
+            verified = False
+        raw_needs = row.get("needsPassphrase")
+        needs_passphrase = raw_needs if isinstance(raw_needs, bool) else (not verified)
         return {
             "id": str(row.get("id") or row.get("file") or row.get("name") or ""),
             "createdAt": str(row.get("createdAt") or row.get("at") or ""),
-            "state": str(row.get("state") or row.get("status") or HEALTH_OK),
-            "verified": bool(row.get("verified", True)),
-            "needsPassphrase": bool(row.get("needsPassphrase", True)),
+            "state": state,
+            "verified": verified,
+            "needsPassphrase": needs_passphrase,
         }
 
     @classmethod
@@ -493,13 +662,25 @@ class AdminResultAdapters:
         fields = cls._fields(envelope)
         raw_sched = fields.get("schedule")
         sched: Mapping[str, Any] = raw_sched if isinstance(raw_sched, Mapping) else {}
+        raw_archives = _first_present(fields, "backups", "archives", default=[])
         archives = [
             cls._project_backup(b)
-            for b in (fields.get("backups") or fields.get("archives") or [])
+            for b in (raw_archives if isinstance(raw_archives, list) else [])
             if isinstance(b, Mapping)
         ]
         raw_last = fields.get("last")
-        last_backup = cls._project_backup(raw_last) if isinstance(raw_last, Mapping) else None
+        last_backup: dict[str, Any] | None = None
+        if isinstance(raw_last, Mapping):
+            last_backup = cls._project_backup(raw_last)
+            if (
+                raw_last.get("ok") is not False
+                and FIELD_VERIFIED not in raw_last
+                and last_backup["id"]
+            ):
+                matched = next((a for a in archives if a["id"] == last_backup["id"]), None)
+                if matched is not None:
+                    last_backup["verified"] = matched["verified"]
+                    last_backup["needsPassphrase"] = matched["needsPassphrase"]
         last_outcome = (
             {
                 "summary": str(raw_last.get("message") or envelope.get("summary") or ""),
@@ -566,9 +747,10 @@ class AdminResultAdapters:
             if isinstance(raw.get("manualStep"), Mapping)
             else (cls._manual_obj({"command": cmd}, "Manual root command") if cmd else None)
         )
+        working_raw = raw[FIELD_WORKS] if FIELD_WORKS in raw else raw.get("working", False)
         return {
             "installed": bool(raw.get("installed", False)),
-            "working": bool(raw.get("working", raw.get("ok", False))),
+            "working": bool(working_raw),
             "verbs": [str(v) for v in verbs] if isinstance(verbs, list) else [],
             "manualStep": manual,
         }
