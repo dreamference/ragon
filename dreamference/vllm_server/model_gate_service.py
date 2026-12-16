@@ -150,6 +150,8 @@ LOCAL_HEADER: Final[bytes] = b"x-ragon-local"
 # The browser's address, which `ragon web` adds when it passes an account request on from the node:
 # such a request is on the node only when that browser is (ragon-rs/web/src/account.rs).
 RELAY_HEADER: Final[bytes] = b"x-ragon-peer"
+# Set by the gate for a caller off this node (it drops any copy a client sends).
+SOURCE_HEADER: Final[bytes] = b"x-ragon-source"
 ACCOUNT_PREFIXES: Final[tuple[str, ...]] = (
     "/ragon/v1/users",
     "/ragon/v1/bindings",
@@ -1869,6 +1871,7 @@ class ModelGateService:
         state, framing, expects_continue = decision
         method, path, peer_address, head = request
         if self.is_account_route(path):
+            on_machine = self.on_this_machine(writer, peer_address)
             await self.forward_account(
                 reader,
                 writer,
@@ -1876,8 +1879,9 @@ class ModelGateService:
                     method,
                     self.mark_local(
                         head,
-                        self.on_this_machine(writer, peer_address) and self.relayed_local(head),
+                        on_machine and self.relayed_local(head),
                         peer_address if path.split("?", 1)[0] == NODES_PATH else None,
+                        self.source_of(head, on_machine, peer_address),
                     ),
                 ),
                 framing,
@@ -1988,19 +1992,40 @@ class ModelGateService:
         return all(cls.is_loopback(address) for address in named)
 
     @classmethod
-    def mark_local(cls, head: bytes, local: bool, site_peer: str | None = None) -> bytes:
-        """Drops any `X-Ragon-Local` the client sent and adds the gate's own for a loopback peer."""
+    def source_of(cls, head: bytes, on_machine: bool, peer: str) -> str:
+        """The address to count a request against: a relay on the node names its browser.
+
+        A relay that names no address, or text that is not one, stays that text (`unknown`).
+        """
+        if on_machine:
+            for line in head.split(b"\r\n")[1:]:
+                name, _, value = line.partition(b":")
+                if name.strip().lower() == RELAY_HEADER:
+                    peer = value.strip().decode("latin-1")
+        return peer if peer.isascii() else "unknown"
+
+    @classmethod
+    def mark_local(
+        cls, head: bytes, local: bool, site_peer: str | None = None, source: str | None = None
+    ) -> bytes:
+        """Replaces the gate's own headers: any copy the client sent goes.
+
+        `X-Ragon-Local` for a loopback peer, else `X-Ragon-Source` with the caller's address.
+        """
         lines = head.split(b"\r\n")
         kept = [lines[0]] + [
             line
             for line in lines[1:]
             if line
-            and line.partition(b":")[0].strip().lower() not in (LOCAL_HEADER, b"x-ragon-site-peer")
+            and line.partition(b":")[0].strip().lower()
+            not in (LOCAL_HEADER, SOURCE_HEADER, b"x-ragon-site-peer")
         ]
         if site_peer:
             kept.append(b"X-Ragon-Site-Peer: " + site_peer.encode("ascii"))
         if local:
             kept.append(b"X-Ragon-Local: 1")
+        elif source:
+            kept.append(b"X-Ragon-Source: " + source.encode("ascii", "replace"))
         return b"\r\n".join([*kept, b"", b""])
 
     async def forward_account(
