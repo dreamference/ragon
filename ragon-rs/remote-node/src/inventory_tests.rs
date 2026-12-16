@@ -4,7 +4,7 @@ use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, 
 
 use super::*;
 
-const NODE: &str = "abc123";
+const NODE: &str = "0f8fd7a2-3c51-4e0b-9a7d-2b1c6e5f4a10";
 const DNS: &str = "remote.example.org";
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -127,10 +127,11 @@ fn rows_without_a_record_or_a_binding() {
     fs::write(s.dirs.record(), format!(r#"{{"dns_name":"{DNS}","overlay_name":"ragon-other.netbird.selfhosted"}}"#)).unwrap();
     let rows = remote_rows(&s.dirs, Some(NODE));
     assert!(rows.iter().all(|r| r.get("reason") == Some("remote_node_binding_unverified")));
-    // The node id is taken trimmed and lower-case, as the Python's peer name.
+    // The node id is read as NodeIdentity.read does: canonical in every row.
     record(&s, "");
-    let rows = remote_rows(&s.dirs, Some(" ABC123\n"));
+    let rows = remote_rows(&s.dirs, Some(" 0F8FD7A2-3C51-4E0B-9A7D-2B1C6E5F4A10\n"));
     assert_ne!(row(&rows, OVERLAY_CA).get("reason"), Some("remote_node_binding_unverified"));
+    assert!(rows.iter().all(|r| r.get("node_id") == Some(NODE)));
     fs::write(s.dirs.record(), format!(r#"{{"dns_name":"bad_name.org","overlay_name":"ragon-{NODE}.netbird.selfhosted"}}"#)).unwrap();
     let rows = remote_rows(&s.dirs, Some(NODE));
     assert!(rows.iter().all(|r| r.get("reason") == Some("remote_settings_unavailable")));
@@ -222,3 +223,138 @@ fn names_and_times() {
     let value = Row(vec![("service".into(), "overlay_ca".into())]).to_value();
     assert_eq!(value.get("service").and_then(Value::as_str), Some("overlay_ca"));
 }
+
+#[test]
+fn the_node_id_is_canonical_or_absent() {
+    for text in [NODE, " 0F8FD7A2-3C51-4E0B-9A7D-2B1C6E5F4A10\n", "0f8fd7a23c514e0b9a7d2b1c6e5f4a10", "{0f8fd7a2-3c51-4e0b-9a7d-2b1c6e5f4a10}", "urn:uuid:0f8fd7a2-3c51-4e0b-9a7d-2b1c6e5f4a10"] {
+        assert_eq!(canonical_node_id(text).as_deref(), Some(NODE), "{text:?}");
+    }
+    let s = scratch();
+    set_up(&s);
+    record(&s, "");
+    for corrupt in ["", "\n", "abc123", "0f8fd7a2-3c51-4e0b-9a7d-2b1c6e5f4a1", "0f8fd7a2-3c51-4e0b-9a7d-2b1c6e5f4a1g", "secret token text"] {
+        let rows = remote_rows(&s.dirs, Some(corrupt));
+        for r in &rows {
+            assert_eq!(r.get("reason"), Some("node_identity_unavailable"), "{corrupt:?}");
+            assert_eq!(r.get("node_id"), None, "{corrupt:?} is never echoed");
+        }
+    }
+    let rows = remote_rows(&s.dirs, Some(&format!("{}\n", NODE.to_uppercase())));
+    assert!(rows.iter().all(|r| r.get("node_id") == Some(NODE)));
+    assert_eq!(row(&rows, OVERLAY_CA).get("state"), Some("available"));
+}
+
+#[test]
+fn malformed_pem_or_trailing_der_fails_closed() {
+    let s = scratch();
+    set_up(&s);
+    let (served, _) = public_cert::served_files(&s.dirs);
+    let leaf = fs::read_to_string(&served).unwrap();
+    record(&s, "");
+    // A corrupt block after the served certificate: unverified, not the first block alone.
+    write(&served, &format!("{leaf}-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"));
+    assert_eq!(row(&remote_rows(&s.dirs, Some(NODE)), CONTROL_PLANE).get("reason"), Some("certificate_unverified"));
+    // A header that is not a header.
+    write(&served, &format!("{leaf}-----BEGIN broken\n"));
+    assert_eq!(row(&remote_rows(&s.dirs, Some(NODE)), CONTROL_PLANE).get("reason"), Some("certificate_unverified"));
+    // Bytes after the certificate's DER.
+    let der = ca::pem_der(leaf.as_bytes(), "CERTIFICATE").unwrap();
+    let mut padded = der.clone();
+    padded.extend_from_slice(&[0, 0, 0]);
+    assert_eq!(ca::pem_der(pem_of(&der).as_bytes(), "CERTIFICATE").as_deref(), Some(der.as_slice()), "pem_of round-trips");
+    write(&served, &pem_of(&padded));
+    assert_eq!(row(&remote_rows(&s.dirs, Some(NODE)), CONTROL_PLANE).get("reason"), Some("certificate_unverified"));
+    write(&served, &leaf);
+    assert_eq!(row(&remote_rows(&s.dirs, Some(NODE)), CONTROL_PLANE).get("state"), Some("available"));
+
+    // A public chain [leaf, intermediate] followed by a corrupt block: unverified, never available.
+    let relay = "relay.example.net";
+    let (relay_leaf, intermediate) = public_chain(relay, &rcgen::PKCS_ECDSA_P256_SHA256);
+    let path = public_cert::files(&s.dirs, relay, false).0;
+    let pushed = public_cert::fingerprint(relay_leaf.as_bytes()).unwrap();
+    record(&s, &format!(r#","relay_name":"{relay}","relay_pushed":"{pushed}""#));
+    write(&path, &format!("{relay_leaf}{intermediate}"));
+    assert_eq!(row(&remote_rows(&s.dirs, Some(NODE)), RELAY).get("state"), Some("available"));
+    write(&path, &format!("{relay_leaf}{intermediate}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"));
+    assert_eq!(row(&remote_rows(&s.dirs, Some(NODE)), RELAY).get("reason"), Some("certificate_unverified"));
+    // A leaf followed by a corrupt block: unverified, not a binding question.
+    write(&path, &format!("{relay_leaf}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"));
+    assert_eq!(row(&remote_rows(&s.dirs, Some(NODE)), RELAY).get("reason"), Some("certificate_unverified"));
+}
+
+/// Writes a CA of our own making as the node's CA (key and certificate), with `extension` as its
+/// only name-constraints source.
+fn own_ca(s: &Scratch, constraints: Option<rcgen::NameConstraints>, custom: Option<rcgen::CustomExtension>) {
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.distinguished_name.push(DnType::OrganizationName, "Ragon");
+    params.distinguished_name.push(DnType::CommonName, "Ragon node CA");
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.name_constraints = constraints;
+    params.custom_extensions = custom.into_iter().collect();
+    let made = params.self_signed(&key).unwrap();
+    write(&ca::ca_certificate(&s.dirs), &made.pem());
+    write(&ca::ca_key(&s.dirs), &key.serialize_pem());
+    let (certificate, _) = ca::issue(&s.dirs, "control-plane", &[DNS]).unwrap();
+    write(&public_cert::served_files(&s.dirs).0, &fs::read_to_string(certificate).unwrap());
+    ca::issue(&s.dirs, "relay", &[DNS]).unwrap();
+}
+
+#[test]
+fn constraints_must_be_critical_and_exclusions_win() {
+    // Non-critical nameConstraints permitting example.org: the CA does not count as constrained.
+    let s = scratch();
+    // NameConstraints { permittedSubtrees [0] { GeneralSubtree { dNSName "example.org" } } }
+    let mut content = vec![0x30, 0x11, 0xa0, 0x0f, 0x30, 0x0d, 0x82, 0x0b];
+    content.extend_from_slice(b"example.org");
+    let mut extension = rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 30], content);
+    extension.set_criticality(false);
+    own_ca(&s, None, Some(extension));
+    assert!(ca::permits(&s.dirs, DNS), "the names are there");
+    record(&s, "");
+    let rows = remote_rows(&s.dirs, Some(NODE));
+    for service in REMOTE_SERVICES {
+        assert_eq!(row(&rows, service).get("reason"), Some("certificate_unverified"), "{service}");
+    }
+
+    // Critical, permitting example.org but excluding the box: the exclusion wins.
+    let s = scratch();
+    own_ca(
+        &s,
+        Some(rcgen::NameConstraints {
+            permitted_subtrees: vec![rcgen::GeneralSubtree::DnsName("example.org".into())],
+            excluded_subtrees: vec![rcgen::GeneralSubtree::DnsName(DNS.into())],
+        }),
+        None,
+    );
+    record(&s, "");
+    let rows = remote_rows(&s.dirs, Some(NODE));
+    assert_eq!(row(&rows, OVERLAY_CA).get("reason"), Some("certificate_unverified"));
+    // The same CA without the exclusion is accepted (the control).
+    let s = scratch();
+    own_ca(
+        &s,
+        Some(rcgen::NameConstraints {
+            permitted_subtrees: vec![rcgen::GeneralSubtree::DnsName("example.org".into())],
+            excluded_subtrees: Vec::new(),
+        }),
+        None,
+    );
+    record(&s, "");
+    assert_eq!(row(&remote_rows(&s.dirs, Some(NODE)), OVERLAY_CA).get("state"), Some("available"));
+}
+
+/// A CERTIFICATE PEM block of any bytes (standard base64, 64 characters a line).
+fn pem_of(der: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for chunk in der.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            text.push(if i <= chunk.len() { ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    let lines: Vec<&str> = text.as_bytes().chunks(64).map(|l| std::str::from_utf8(l).unwrap()).collect();
+    format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"))
+}
+
