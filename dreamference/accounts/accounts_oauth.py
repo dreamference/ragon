@@ -187,6 +187,7 @@ class AccountsOauth:
             ),
             "/oauth/token": ((POST,), self.token),
             AUTHORIZE_PATH: ((GET,), lambda headers, _b: self.authorize_redirect(headers)),
+            AUTHORIZE_PATH + "/info": ((GET,), lambda headers, _b: self.authorize_info(headers)),
             AUTHORIZE_PATH + "/approve": ((POST,), self.authorize_approve),
             "/oauth/device/approve": ((POST,), self.device_approve),
             "/oauth/revoke": ((POST,), self.revoke),
@@ -693,6 +694,17 @@ class AccountsOauth:
         query = headers.get(":query", "")
         target = f"{self.web_root}{AUTHORIZE_PATH}" + (f"?{query}" if query else "")
         return 302, {"Location": target}, {}
+
+    def authorize_info(self, headers: dict[str, str]) -> Answer:
+        """`GET /oauth/authorize/info`: identifies a registered client only when verified."""
+        params = dict(urllib.parse.parse_qsl(headers.get(":query", ""), keep_blank_values=True))
+        client_id = params.get("client_id", "")
+        redirect_uri = params.get("redirect_uri", "")
+        forgejo = self.device.forgejo_client(client_id) if client_id else None
+        if forgejo is None or not redirect_uri or not forgejo.allows(redirect_uri):
+            return 200, {}, {"verified": False}
+        host = urllib.parse.urlsplit(redirect_uri).hostname or ""
+        return 200, {}, {"verified": True, "application": "Forgejo", "host": host}
 
     def signed_in_person(self, headers: dict[str, str]) -> dict[str, Any] | None:
         """The signed-in person (a session, not an API key or a node's service account)."""
