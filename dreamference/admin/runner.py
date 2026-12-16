@@ -60,6 +60,10 @@ from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 TEXT: Final[dict[str, str]] = {
     "bad_request": "The request is not one JSON object with an action.",
     "intent_changed": "This request id was already used for different inputs.",
+    "outcome_unknown": (
+        "This request was already sent and has no answer yet. Retry with the same request id; if "
+        "it keeps saying this, check the current state before sending it under a new one."
+    ),
     "too_large": "The request is too large.",
     "airgapped": "This node is air-gapped.",
     "planned": "Comes with the {spec} work; not in this build yet.",
@@ -129,6 +133,8 @@ OUTCOME_DONE: Final[str] = "done"
 REFUSED_NO_JOB: Final[str] = "no_job"
 _ENERGY_DAYS: Final[dict[str, str]] = {"24h": "1", "7d": "7", "30d": "30"}
 LINUX: Final[str] = "linux"
+# Refusals given before an action starts: its request key stays free for the retry.
+BEFORE_THE_ACTION: Final = ("busy", "busy_now", "busy_unreadable")
 WINDOWS: Final[str] = "win32"
 NO_ROOT: Final[str] = "none"
 READ_RISK: Final[str] = "read"
@@ -1016,7 +1022,8 @@ class AdminRunner:
                 or cls._unsafe_inputs(action, inputs, picker_lists, section)
                 or cls._inline_request_checked(request.get("requestKey"))
             )
-            return blocked or cls._execute_checked(action, inputs, section, effective_platform)
+            key = request.get("requestKey")
+            return blocked or cls._execute_once(action, inputs, section, effective_platform, key)
         finally:
             cls._platform.reset(platform_token)
             cls._step_up.reset(step_token)
@@ -1117,6 +1124,45 @@ class AdminRunner:
                 return {"ok": True, "claimed": AdminJobs.has_job_claim(db, request_key)}
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+
+    @classmethod
+    def _execute_once(
+        cls,
+        action: str,
+        inputs: Mapping[str, Any],
+        section: Mapping[str, Any],
+        platform: str | None,
+        request_key: object,
+    ) -> dict[str, Any]:
+        """Runs a changing inline action once per request key, for as long as receipts last.
+
+        A retry gets the first answer without its once-only values, also after a restart. A
+        retry of a request whose answer was never kept is not run again: what it did is unknown.
+        """
+        changing = catalogue.effective(action, inputs, section)["risk"] != READ_RISK
+        if request_key is None or not changing:
+            return cls._execute_checked(action, inputs, section, platform)
+        key = str(request_key)
+        try:
+            intent = AdminJobs.intent(action, inputs)
+            with AdminJobs.request_receipts() as db:
+                if not AdminJobs.same_intent(db, key, intent):
+                    return cls._refused(cls._text("intent_changed"), refused="intent_changed")
+                first, kept = AdminJobs.claim_inline(db, key, intent)
+        except (OSError, ValueError, sqlite3.Error):
+            return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+        if not first:
+            return kept or cls._refused(cls._text("outcome_unknown"), refused="conflict")
+        # An action that raises leaves the claim without an answer: it may have changed something.
+        answer = cls._execute_checked(action, inputs, section, platform)
+        nothing_ran = answer.get("refused") in BEFORE_THE_ACTION
+        # The receipt is a promise about a retry, not a condition of this answer.
+        with (
+            contextlib.suppress(OSError, ValueError, sqlite3.Error),
+            AdminJobs.request_receipts() as db,
+        ):
+            AdminJobs.settle_inline(db, key, None if nothing_ran else answer)
+        return answer
 
     @classmethod
     def _execute_checked(

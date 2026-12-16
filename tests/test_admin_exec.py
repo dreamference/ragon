@@ -8,6 +8,7 @@ import sqlite3
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -3762,3 +3763,50 @@ def test_read_worker_and_oneshot_runner_support_windows_and_macos_contracts(
     # 3. Job list and inline receipt reads work cleanly on Windows and macOS too.
     jobs_reply = AdminRunner.run({"op": "job.list", "node": node_id}, platform=platform)
     assert jobs_reply["ok"] is True and jobs_reply["jobs"] == []
+
+
+def _inline_change(key: str, **inputs: object) -> dict[str, Any]:
+    return {"action": "server.start", "inputs": {"noGate": True, **inputs}, "requestKey": key}
+
+
+def test_an_inline_change_runs_once_and_a_retry_gets_the_first_answer(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    ran = []
+
+    def command(namespace):
+        ran.append(namespace)
+        print(f"token {namespace.hf_token} accepted")
+        AdminRunner.emit_once("code", "ONCE-VALUE-88")
+
+    monkeypatch.setattr(AdminRunner, "_call_command", command)
+    options = {"platform": "linux", "airgapped": False}
+    change = _inline_change("b" * 64, hfToken="hf_FIRST_1")
+    first = AdminRunner.run(change, **options)
+    retry = AdminRunner.run(change, **options)
+    assert len(ran) == 1
+    assert first["once"] and not retry["once"]
+    assert (retry["ok"], retry["summary"]) == (first["ok"], first["summary"])
+    other = AdminRunner.run(_inline_change("b" * 64, hfToken="hf_OTHER_1"), **options)
+    assert other["refused"] == "intent_changed"
+    assert len(ran) == 1
+    with AdminJobs.request_receipts() as db:
+        kept = db.execute("SELECT intent, answer FROM inline_receipts").fetchone()
+    for value in ("ONCE-VALUE-88", "hf_FIRST_1", "hf_OTHER_1"):
+        assert value not in "".join(kept)
+
+
+def test_an_inline_change_without_an_answer_is_not_run_again(monkeypatch):
+    class Died(BaseException):
+        pass
+
+    def command(namespace):
+        raise Died
+
+    monkeypatch.setattr(AdminRunner, "_call_command", command)
+    options = {"platform": "linux", "airgapped": False}
+    with pytest.raises(Died):
+        AdminRunner.run(_inline_change("c" * 64), **options)
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda namespace: pytest.fail("ran again"))
+    retry = AdminRunner.run(_inline_change("c" * 64), **options)
+    assert (retry["ok"], retry["refused"]) == (False, "conflict")
