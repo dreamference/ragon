@@ -233,7 +233,7 @@
   "admin.dashboard.dashboardText.problemText.backup-failed": "The last backup wey we do on {node} fail.",
   "admin.dashboard.dashboardText.problemText.update-failed": "The last update for {node} fail.",
   "admin.dashboard.dashboardText.problemText.older-version": "{node} dey use {version}; the one wey new na {newest}.",
-  "admin.dashboard.dashboardText.problemText.cert-expiring": "Certificate for {node} go expire after {days, plural, one {1 dei} other {# dei}}.",
+  "admin.dashboard.dashboardText.problemText.cert-expiring": "Certificate for {node} go expire after {days, plural, one {# dei} other {# dei}}.",
   "admin.dashboard.dashboardText.problemText.small-memory": "{node} memory na {gb} GB, e below the 36 GB wey the model dey need. E go start, but you only go do one chat at a time, and if the other apps take the memory, request go refuse.",
   "admin.dashboard.dashboardText.problemText.unpaired": "First of all, pair {node} from the primary.",
   "admin.dashboard.dashboardText.fixLabels.disk-full": "Clean caches for am",
