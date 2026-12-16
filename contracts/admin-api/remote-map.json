@@ -18,7 +18,9 @@
   "dreamference/node/node_remote.py",
   "dreamference/node/node_remove.py",
   "ragon-rs/src/node_model_transfer.rs",
-  "ragon-rs/src/node_pairing.rs"
+  "ragon-rs/src/node_pairing.rs",
+  "ragon-rs/web/src/admin/hop.rs",
+  "ragon-rs/web/src/admin/runtime.rs"
  ],
  "bootstrap": {
   "comment": "The target has no Admin API or no node key yet: these stay on SSH.",
@@ -29,6 +31,113 @@
    "node authorize",
    "node askpass"
   ]
+ },
+ "commands": {
+  "comment": "Every catalogue action that names another node, and how it reaches it today: the operations above, `local` (this node only records it), or `no-cli` (no such command in this release, so nothing to route).",
+  "actions": {
+   "node.status": [
+    "status",
+    "info"
+   ],
+   "node.remove": [
+    "wipe",
+    "unpair"
+   ],
+   "node.set": [
+    "set-model"
+   ],
+   "node.start": [
+    "start"
+   ],
+   "node.stop": [
+    "stop"
+   ],
+   "node.jobs": [
+    "job-list"
+   ],
+   "node.sync-model": [
+    "model-sync-version",
+    "model-sync-v2",
+    "model-have",
+    "model-receive",
+    "adapter-receive"
+   ],
+   "node.power-cycle": [
+    "power-plug",
+    "info"
+   ],
+   "node.power-config.node": "local",
+   "node.provision": [
+    "info",
+    "start",
+    "model-sync-v2",
+    "model-receive"
+   ],
+   "node.primary": [
+    "admin-action"
+   ],
+   "node.migrate": [
+    "admin-action"
+   ],
+   "forge.move": [
+    "forge-backup-receive",
+    "forge-restore",
+    "forge-become-mirror",
+    "forge-hand-over",
+    "forge-unfreeze",
+    "forge-mirror-plan",
+    "forge-mirror-apply"
+   ],
+   "forge.promote": [
+    "forge-promote",
+    "forge-mirror-plan",
+    "forge-mirror-apply"
+   ],
+   "node.reboot": "no-cli",
+   "node.shutdown": "no-cli",
+   "node.balancer.add": "no-cli",
+   "node.balancer.remove": "no-cli",
+   "node.drain": "no-cli",
+   "node.undrain": "no-cli",
+   "node.promote": "no-cli",
+   "update.roll": "no-cli",
+   "update.rollback": "no-cli",
+   "update.full": "no-cli",
+   "metrics.history": "no-cli",
+   "fleet.tag.set": "no-cli",
+   "fleet.tag.remove": "no-cli",
+   "fleet.run": "no-cli",
+   "placement.set": "no-cli",
+   "audit.search": "no-cli",
+   "backup.destinations": [
+    "admin-action"
+   ],
+   "backup.now": [
+    "admin-action"
+   ],
+   "storage.usage": "no-cli",
+   "storage.clean": "no-cli",
+   "energy.show": "no-cli",
+   "quiet-hours.set": "no-cli",
+   "services.restart": "no-cli",
+   "diag.bundle": "no-cli"
+  }
+ },
+ "other_ssh": {
+  "comment": "Code that runs ssh for something other than a paired node's operation: out of scope.",
+  "files": {
+   "dreamference/hardware/support_bundle.py": "names the .ssh folder; runs no ssh",
+   "dreamference/node/fleet_askpass.py": "bootstrap: the password prompt of node provision",
+   "dreamference/node/fleet_session.py": "bootstrap: node add and node provision, before the target has an API",
+   "dreamference/node/node_model_probe.py": "reads the pairing's ssh settings and pins to trust the info answer; follows the info row",
+   "dreamference/remote/remote_access.py": "the remote-access relay server, not a Ragon node",
+   "dreamference/remote/remote_box.py": "the remote-access relay server, not a Ragon node",
+   "dreamference/remote/remote_hooks.py": "the remote-access relay server, not a Ragon node",
+   "dreamference/remote/remote_relay_certificate.py": "the remote-access relay server, not a Ragon node",
+   "dreamference/remote/remote_tunnel.py": "the tunnel to the remote-access relay",
+   "dreamference/remote/remote_windows_service.py": "the tunnel to the remote-access relay",
+   "dreamference/runner/safe_git.py": "refuses a repository's own ssh settings; runs no ssh to a node"
+  }
  },
  "operations": [
   {
@@ -461,12 +570,14 @@
   },
   {
    "verb": "set-model",
-   "class": "peer",
+   "class": "action",
    "scope": "operate",
    "cli": [
     "node set NAME --model"
    ],
-   "actions": [],
+   "actions": [
+    "main-model.set"
+   ],
    "note": "Target-side step of node.set.",
    "served_by": [
     "python"
@@ -491,13 +602,15 @@
   },
   {
    "verb": "status",
-   "class": "peer",
+   "class": "action",
    "scope": "read",
    "cli": [
     "node status NAME"
    ],
-   "actions": [],
-   "note": "Text of `ragon-admin status`; no catalogue action.",
+   "actions": [
+    "status"
+   ],
+   "note": "",
    "served_by": [
     "python",
     "native"
