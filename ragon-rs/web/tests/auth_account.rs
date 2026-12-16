@@ -116,12 +116,16 @@ async fn the_account_page_and_its_script_need_the_device_sign_in_and_carry_every
     for needed in ["id=\"identity-rows\"", "id=\"sessions\"", "id=\"revoke-all\"", "id=\"keys\"", "id=\"bindings\"", "id=\"pair-phone\"", "id=\"usage\"", "id=\"users\"", "id=\"snippet-config\""] {
         assert!(body.contains(needed), "missing {needed}");
     }
+    assert!(body.contains(r#"<a href="/" data-admin-control="account-admin-accounts">"#), "people management links to the app home");
     assert!(!body.contains("<script>"), "scripts are external: the page's policy allows 'self' only");
     let (status, headers, script) = call(&server, get("/account.js", &cookie)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
-    for path in ["/ragon/v1/users/me/sessions", "/ragon/v1/users/me/keys", "/ragon/v1/bindings", "/ragon/v1/usage", "/ragon/v1/users", "/reset", "/promote", "/demote"] {
+    for path in ["/ragon/v1/users/me/sessions", "/ragon/v1/users/me/keys", "/ragon/v1/bindings", "/ragon/v1/usage", "/ragon/v1/users"] {
         assert!(script.contains(path), "the script never calls {path}");
+    }
+    for action in ["/reset", "/promote", "/demote"] {
+        assert!(!script.contains(action), "the Account script still offers {action}");
     }
     assert!(!script.contains("optional(\"/ragon/v1/users/me/keys\""), "a 404 on the keys must show");
     assert!(!script.contains("innerHTML"));
