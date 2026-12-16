@@ -127,7 +127,7 @@ def test_the_password_grant_takes_json_and_an_empty_password(oauth, users):
     assert (status, body["error"]) == (400, "invalid_grant")
 
 
-def test_refresh_with_codex_json_body_keeps_the_refresh_token(oauth, users):
+def test_refresh_with_codex_json_body_offers_a_successor_and_keeps_the_first_valid(oauth, users):
     first = sign_in(oauth, "t-alice", ALICE_PW)
     status, _, body = post_json(
         oauth,
@@ -139,7 +139,7 @@ def test_refresh_with_codex_json_body_keeps_the_refresh_token(oauth, users):
         },
     )
     assert status == 200
-    assert body["refresh_token"] == first["refresh_token"]
+    assert body["refresh_token"] and body["refresh_token"] != first["refresh_token"]
     assert codex_claims(body["id_token"])[CODEX_AUTH_CLAIM]["chatgpt_plan_type"] == "admin"
     assert codex_claims(body["access_token"])["aud"] == CODEX_CLIENT
     # Codex treats a 400 invalid_grant as permanent: a revoked token answers exactly that.
