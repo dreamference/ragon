@@ -3308,3 +3308,15 @@ async fn rest_a_started_command_and_its_retry_name_the_operation_in_location() {
         );
     }
 }
+
+#[tokio::test]
+async fn rest_a_request_id_the_receipt_holds_for_other_input_is_a_conflict() {
+    let env = env("rest-intent-changed", true, &[]).await;
+    // What the node's command says once the web's own memory of the first send is gone.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": false, "refused": "intent_changed", "summary": "This request id was already used for different inputs." }),
+    };
+    let (status, body) = send(&env, &rest_post(N1, "server:stop", json!({}), 912)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], json!("intent_changed"));
+}
