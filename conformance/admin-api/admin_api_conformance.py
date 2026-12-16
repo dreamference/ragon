@@ -4,7 +4,8 @@
         --node NODE_ID --suite read-only --report report.json
 
 The read-only suite sends GET requests only. Each operation ends as `pass`, `fail` or
-`unavailable` (the node or this key cannot answer it here: not a fault, and not a pass). No key,
+`unavailable` (not an Admin key route, or the node or this key cannot answer it here: not a fault,
+and not a pass). A 404 to the key is a fault: a route the description names is not there. No key,
 response body or node data goes into the report.
 """
 
@@ -22,8 +23,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 PREFIX = "/api/admin/v1"
-# (path with query, with the key?) -> (status, lower-cased headers, body)
-Send = Callable[[str, bool], tuple[int, dict, bytes]]
+# (path with query, with the key?, Accept) -> (status, lower-cased headers, body)
+Send = Callable[[str, bool, str], tuple[int, dict, bytes]]
 TYPES = {
     "object": dict,
     "array": list,
@@ -98,10 +99,15 @@ def reads(description: dict, node: str) -> list[dict]:
         ]
         path = template.removeprefix(PREFIX).replace("{nodeId}", urllib.parse.quote(node, safe=""))
         needs_more = "{" in path or any(p["in"] == "query" and p.get("required") for p in params)
+        security = operation.get("security", description.get("security", []))
+        answer = resolve(description, operation["responses"].get("200", {}))
         out.append(
             {
                 "id": operation.get("operationId", template),
                 "path": None if needs_more else PREFIX + path,
+                # a public route, or one for an account or owner session, is not the key's to check
+                "admin": any("adminBearer" in choice for choice in security),
+                "media": next(iter(answer.get("content", {})), "application/json"),
                 "paged": any(p["in"] == "query" and p["name"] == "pageToken" for p in params),
                 "responses": operation["responses"],
             }
@@ -109,52 +115,64 @@ def reads(description: dict, node: str) -> list[dict]:
     return out
 
 
-def _body_fault(description: dict, operation: dict, status: int, body: bytes) -> str | None:
+def _body_fault(
+    description: dict, operation: dict, status: int, headers: dict, body: bytes
+) -> str | None:
     declared = operation["responses"].get(str(status)) or operation["responses"].get("default")
     if declared is None:
         return f"status {status} is not declared"
-    schema = (
-        resolve(description, declared).get("content", {}).get("application/json", {}).get("schema")
-    )
-    if schema is None:
+    content = resolve(description, declared).get("content", {})
+    if not content:
+        return None
+    media = headers.get("content-type", "").split(";")[0].strip()
+    if media not in content:
+        return f"not one of the declared content types: {' or '.join(content)}"
+    schema = content[media].get("schema")
+    if schema is None or media not in ("application/json", "application/x-ndjson"):
         return None
     try:
-        value = json.loads(body)
+        if media == "application/json":
+            return mismatch(description, schema, json.loads(body))
+        for line in body.decode("utf-8").splitlines():
+            json.loads(line)  # the schema of a line stream describes the whole text
     except ValueError:
         return "not JSON"
-    return mismatch(description, schema, value)
+    return None
 
 
 def check_read(description: dict, operation: dict, send: Send) -> tuple[str, str]:
     """One operation's verdict and why."""
+    if not operation["admin"]:
+        return "unavailable", "not an Admin key route"
     if operation["path"] is None:
         return "unavailable", "needs an identifier this suite has not got"
-    status, _, _ = send(operation["path"], False)
+    media = operation["media"]
+    status, _, _ = send(operation["path"], False, media)
     if status != 404:
         return "fail", f"without a credential: status {status}, expected 404"
-    status, headers, body = send(operation["path"], True)
-    if status in (403, 404, 428, 501, 502, 503):
+    status, headers, body = send(operation["path"], True, media)
+    if status in (403, 428, 501, 502, 503):
         return "unavailable", f"status {status}"
     if status != 200:
         return "fail", f"status {status}"
     if "no-store" not in headers.get("cache-control", ""):
         return "fail", "no Cache-Control: no-store"
-    if why := _body_fault(description, operation, status, body):
+    if why := _body_fault(description, operation, status, headers, body):
         return "fail", why
     refusals = ["notAField=1"] + (
         ["pageSize=0", "pageToken=not-a-token"] if operation["paged"] else []
     )
     for query in refusals:
-        status, _, body = send(f"{operation['path']}?{query}", True)
+        status, headers, body = send(f"{operation['path']}?{query}", True, media)
         if status != 400:
             return "fail", f"{query.split('=')[0]}: status {status}, expected 400"
-        if why := _body_fault(description, operation, status, body):
+        if why := _body_fault(description, operation, status, headers, body):
             return "fail", f"{query.split('=')[0]}: error body {why}"
     return "pass", ""
 
 
 def run_read_only(node: str, send: Send) -> dict:
-    status, _, body = send(f"{PREFIX}/openapi.json", True)
+    status, _, body = send(f"{PREFIX}/openapi.json", True, "application/json")
     if status != 200:
         return {"results": [{"id": "getDescription", "verdict": "fail", "why": f"status {status}"}]}
     description = json.loads(body)
@@ -184,8 +202,8 @@ def https_send(origin: str, key: str, cafile: str | None) -> Send:
         urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), _NoRedirect()
     )
 
-    def send(path: str, authenticated: bool) -> tuple[int, dict, bytes]:
-        headers = {"Accept": "application/json"}
+    def send(path: str, authenticated: bool, accept: str) -> tuple[int, dict, bytes]:
+        headers = {"Accept": accept}
         if authenticated:
             headers["Authorization"] = "Bearer " + key
         request = urllib.request.Request(origin.rstrip("/") + path, headers=headers)

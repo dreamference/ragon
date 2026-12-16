@@ -29,12 +29,17 @@ DESCRIPTION = {
         "/nodes/{nodeId}/jobs": {
             "get": {
                 "operationId": "jobs",
+                "security": [{"adminBearer": []}],
                 "parameters": [{"name": "pageToken", "in": "query"}],
                 "responses": {"200": _ref("Jobs"), "default": _ref("Error")},
             }
         },
         "/nodes/{nodeId}/jobs/{id}": {
-            "get": {"operationId": "job", "responses": {"200": _ref("Jobs")}}
+            "get": {
+                "operationId": "job",
+                "security": [{"adminBearer": []}],
+                "responses": {"200": _ref("Jobs")},
+            }
         },
         "/nodes/{nodeId}/server:stop": {"post": {"operationId": "server.stop", "responses": {}}},
     },
@@ -50,15 +55,18 @@ DESCRIPTION = {
 def _node(**fault):
     sent = []
 
-    def send(path: str, authenticated: bool):
+    def send(path: str, authenticated: bool, accept: str):
         sent.append(path)
         if not authenticated:
             return fault.get("anonymous", 404), {}, b""
         if path.endswith("/openapi.json"):
             return 200, {}, json.dumps(DESCRIPTION).encode()
         if "?" in path:
-            return fault.get("bad", 400), {}, b'{"error": {}}'
-        headers = {"cache-control": fault.get("cache", "no-store")}
+            return fault.get("bad", 400), {"content-type": "application/json"}, b'{"error": {}}'
+        headers = {
+            "cache-control": fault.get("cache", "no-store"),
+            "content-type": fault.get("media", "application/json"),
+        }
         return fault.get("status", 200), headers, fault.get("body", b'{"items": [{"id": "a"}]}')
 
     return send, sent
@@ -83,6 +91,8 @@ def test_a_conforming_node_passes_and_only_reads_are_sent(tmp_path):
         {"anonymous": 200},
         {"anonymous": 403},
         {"status": 500},
+        {"status": 404},
+        {"media": "text/html"},
         {"cache": "private"},
         {"body": b"not json"},
         {"body": b"{}"},
@@ -110,3 +120,52 @@ def test_the_key_goes_to_a_bare_https_origin_only(origin, monkeypatch):
     monkeypatch.setenv("RAGON_ADMIN_KEY", "k")
     with pytest.raises(SystemExit):
         runner.main(["--node", "n1", "--origin", origin])
+
+
+def test_public_and_session_routes_are_not_held_to_the_key_rules():
+    description = {
+        "paths": {
+            "/openapi.json": {
+                "get": {"operationId": "getDescription", "security": [], "responses": {}}
+            },
+            "/account": {
+                "get": {
+                    "operationId": "account",
+                    "security": [{"accountBearer": []}],
+                    "responses": {},
+                }
+            },
+        }
+    }
+    for operation in runner.reads(description, "n1"):
+        assert runner.check_read(description, operation, None) == (
+            "unavailable",
+            "not an Admin key route",
+        )
+
+
+def test_a_line_stream_is_asked_for_and_checked_by_line():
+    lines = {"content": {"application/x-ndjson": {"schema": {"type": "string"}}}}
+    description = {
+        "paths": {
+            "/audit": {
+                "get": {
+                    "operationId": "audit",
+                    "security": [{"adminBearer": []}],
+                    "responses": {"200": lines},
+                }
+            }
+        }
+    }
+    (operation,) = runner.reads(description, "n1")
+    asked = []
+
+    def send(path, authenticated, accept):
+        asked.append(accept)
+        if not authenticated:
+            return 404, {}, b""
+        headers = {"cache-control": "no-store", "content-type": "application/x-ndjson"}
+        return 200, headers, b'{"a": 1}\nnot json\n'
+
+    assert runner.check_read(description, operation, send) == ("fail", "not JSON")
+    assert set(asked) == {"application/x-ndjson"}
