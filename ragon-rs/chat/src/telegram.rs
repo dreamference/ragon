@@ -358,6 +358,12 @@ impl SupervisedTelegram {
     }
 }
 
+impl Drop for SupervisedTelegram {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+    }
+}
+
 async fn wait_for_stop(stop: &mut Option<watch::Receiver<bool>>) {
     match stop {
         Some(rx) => {
