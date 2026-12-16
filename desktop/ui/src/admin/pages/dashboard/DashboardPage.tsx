@@ -2,11 +2,36 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { ActionForm, Confirmation, Once } from "../../ActionForm";
 import { askAnchor, askRow } from "../../ask/anchors";
 import type { Area } from "../../english";
-import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
-import { dashboardFor, type DashboardSnapshot } from "./dashboardController";
 import {
-  chartPeriods, fleetChartPoints, formatBridges, metricKinds, nodeChartPoints,
-  type ChartPeriod, type FleetFilter, type MetricKind, type MetricSample, type NodeCardData,
+  compareNullableNumber,
+  compareText,
+  nextSort,
+  paginateRows,
+  SortHeader,
+  sortRows,
+  TablePager,
+  TableToolbar,
+  type SortDirection,
+  type SortState,
+} from "../../TableToolbar";
+import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
+import {
+  DASHBOARD_PAGE_SIZE,
+  dashboardFor,
+  type DashboardSnapshot,
+  type DashboardSortColumn,
+} from "./dashboardController";
+import {
+  chartPeriods,
+  fleetChartPoints,
+  formatBridges,
+  metricKinds,
+  nodeChartPoints,
+  type ChartPeriod,
+  type FleetFilter,
+  type MetricKind,
+  type MetricSample,
+  type NodeCardData,
 } from "./dashboardModel";
 import { dashboardText as t } from "./dashboardText";
 import { Sparkline } from "./Sparkline";
@@ -16,12 +41,18 @@ export interface DashboardHandlers {
   onSearch(search: string): void;
   onStateFilter(state: FleetFilter["state"]): void;
   onTagFilter(tag: string): void;
+  onClearFilters?(): void;
+  onSort?(column: DashboardSortColumn): void;
+  onPage?(page: number): void;
   onMetric(metric: MetricKind): void;
   onPeriod(period: ChartPeriod): void;
   onToggleSelect(nodeId: string): void;
+  onSelectVisible?(nodeIds: string[], selected: boolean): void;
+  onClearSelection?(): void;
   onFleetAction(actionId: string): void;
   onFleetRun(scope: { tag?: string; nodes?: string[] }): void;
   onFix(problemId: string): void;
+  onRetryNode?(nodeId: string): void;
   onTagSet(nodeId: string, tag: string): void;
   onTagRemove(nodeId: string, tag: string): void;
   onConfirmPending(proof: string): void;
@@ -37,6 +68,24 @@ function fixAnchor(actionId: string, nodeId: string) {
     : actionId === "backup.now" ? askAnchor("dashboard", "backup.now", nodeId)
     : actionId === "update.run" ? askAnchor("dashboard", "update.run", nodeId)
     : {};
+function nodeFieldStrings(card: NodeCardData) {
+  const offline = card.status === "offline" || !card.up;
+  const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
+  const hasAnyBridge = card.bridges.signal || card.bridges.telegram || card.bridges.discord || card.bridges.matrix;
+  return {
+    offline,
+    statusText,
+    model: offline && card.model === null ? t.unavailableValue : (card.model ?? t.noModel),
+    sessions: offline ? t.unavailableValue : String(card.sessions),
+    memory: offline && card.memory.totalGb === 0 ? t.unavailableValue : t.memoryValue(card.memory.usedGb, card.memory.totalGb),
+    gpu: offline && card.gpu.name === null ? t.unavailableValue : t.gpuValue(card.gpu.name, card.gpu.inUse),
+    temperature: offline && card.temperatureC === null ? t.unavailableValue : t.temperatureValue(card.temperatureC),
+    version: offline && card.version === "—" ? t.unavailableValue : card.version,
+    backup: offline && card.lastBackup.state === "none" && card.lastBackup.when === null
+      ? t.unavailableValue
+      : t.backupValue(card.lastBackup.state, card.lastBackup.when),
+    bridges: offline && !hasAnyBridge ? t.unavailableValue : formatBridges(card.bridges),
+  };
 }
 
 function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
@@ -62,18 +111,29 @@ function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
   </div>;
 }
 
+function OfflineRecoveryActions({ card, busy, handlers }: {
+  card: NodeCardData; busy: boolean; handlers: DashboardHandlers;
+}) {
+  return <div className="admin-fleet-actions">
+    <button type="button" data-admin-control={`dashboard.retry-node.${card.id}`} disabled={busy}
+      onClick={() => handlers.onRetryNode?.(card.id)}>{t.retryNodeCheck}</button>
+    <button type="button" data-admin-control={`dashboard.open-node.${card.id}`}
+      onClick={() => handlers.openArea("nodes", card.id)}>{t.openArea(t.tileNames.nodes)}</button>
+  </div>;
+}
+
 function NodeDetailsList({ card }: { card: NodeCardData }) {
-  const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
+  const fields = nodeFieldStrings(card);
   return <dl className="admin-node-fields">
-    <dt>State</dt><dd {...askAnchor("dashboard", "fact.dashboard.state", card.id)}>{statusText}</dd>
-    <dt>{t.servedModel}</dt><dd {...askAnchor("dashboard", "fact.dashboard.served-model", card.id)}>{card.model ?? t.noModel}</dd>
-    <dt>{t.sessionsInUse}</dt><dd {...askAnchor("dashboard", "fact.dashboard.sessions", card.id)}>{card.sessions}</dd>
-    <dt>{t.memory}</dt><dd {...askAnchor("dashboard", "fact.dashboard.memory", card.id)}>{t.memoryValue(card.memory.usedGb, card.memory.totalGb)}</dd>
-    <dt>{t.gpu}</dt><dd {...askAnchor("dashboard", "fact.dashboard.gpu", card.id)}>{t.gpuValue(card.gpu.name, card.gpu.inUse)}</dd>
-    <dt>{t.temperature}</dt><dd {...askAnchor("dashboard", "fact.dashboard.temperature", card.id)}>{t.temperatureValue(card.temperatureC)}</dd>
-    <dt>{t.version}</dt><dd {...askAnchor("dashboard", "fact.dashboard.version", card.id)}>{card.version}</dd>
-    <dt>{t.lastBackup}</dt><dd {...askAnchor("dashboard", "fact.dashboard.last-backup", card.id)}>{t.backupValue(card.lastBackup.state, card.lastBackup.when)}</dd>
-    <dt>{t.bridges}</dt><dd {...askAnchor("dashboard", "fact.dashboard.bridges", card.id)}>{formatBridges(card.bridges)}</dd>
+    <dt>{t.stateColumn}</dt><dd {...askAnchor("dashboard", "fact.dashboard.state", card.id)}>{fields.statusText}</dd>
+    <dt>{t.servedModel}</dt><dd {...askAnchor("dashboard", "fact.dashboard.served-model", card.id)}>{fields.model}</dd>
+    <dt>{t.sessionsInUse}</dt><dd {...askAnchor("dashboard", "fact.dashboard.sessions", card.id)}>{fields.sessions}</dd>
+    <dt>{t.memory}</dt><dd {...askAnchor("dashboard", "fact.dashboard.memory", card.id)}>{fields.memory}</dd>
+    <dt>{t.gpu}</dt><dd {...askAnchor("dashboard", "fact.dashboard.gpu", card.id)}>{fields.gpu}</dd>
+    <dt>{t.temperature}</dt><dd {...askAnchor("dashboard", "fact.dashboard.temperature", card.id)}>{fields.temperature}</dd>
+    <dt>{t.version}</dt><dd {...askAnchor("dashboard", "fact.dashboard.version", card.id)}>{fields.version}</dd>
+    <dt>{t.lastBackup}</dt><dd {...askAnchor("dashboard", "fact.dashboard.last-backup", card.id)}>{fields.backup}</dd>
+    <dt>{t.bridges}</dt><dd {...askAnchor("dashboard", "fact.dashboard.bridges", card.id)}>{fields.bridges}</dd>
   </dl>;
 }
 
@@ -81,13 +141,15 @@ function NodeCard({ card, points, metricLabel, compact, canTag, busy, handlers }
   card: NodeCardData; points: number[]; metricLabel: string; compact: boolean;
   canTag: boolean; busy: boolean; handlers: DashboardHandlers;
 }) {
-  const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
+  const fields = nodeFieldStrings(card);
   const roleLabel = card.role === "primary" ? t.primaryRole : t.memberRole;
   if (compact) {
     return <article className="admin-node-card" data-node={card.id} data-status={card.status}>
-      <header><h3>{card.name}</h3> <span>{roleLabel} · {statusText}</span></header>
-      <button type="button" onClick={() => handlers.openArea("nodes", card.id)}>{t.openArea(t.tileNames.nodes)}</button>
+      <header><h3>{card.name}</h3> <span>{roleLabel} · {fields.statusText}</span></header>
+      {fields.offline ? <OfflineRecoveryActions card={card} busy={busy} handlers={handlers} />
+        : <button type="button" onClick={() => handlers.openArea("nodes", card.id)}>{t.openArea(t.tileNames.nodes)}</button>}
       <details><summary>{t.more}</summary>
+        {fields.offline && <p>{t.offlineTelemetryNotice}</p>}
         {!card.paired && <p>{t.unpairedNotice}: <code>{t.unpairedCommand(card.name)}</code></p>}
         <NodeDetailsList card={card} />
         <TagControls card={card} canTag={canTag} busy={busy} onTagSet={handlers.onTagSet} onTagRemove={handlers.onTagRemove} />
@@ -96,7 +158,9 @@ function NodeCard({ card, points, metricLabel, compact, canTag, busy, handlers }
     </article>;
   }
   return <article className="admin-node-card" data-node={card.id} data-status={card.status}>
-    <header><h3>{card.name}</h3> <span>{roleLabel} · {statusText}</span></header>
+    <header><h3>{card.name}</h3> <span>{roleLabel} · {fields.statusText}</span></header>
+    {fields.offline && <p>{t.offlineTelemetryNotice}</p>}
+    {fields.offline && <OfflineRecoveryActions card={card} busy={busy} handlers={handlers} />}
     {!card.paired && <p>{t.unpairedNotice}: <code>{t.unpairedCommand(card.name)}</code></p>}
     <NodeDetailsList card={card} />
     <TagControls card={card} canTag={canTag} busy={busy} onTagSet={handlers.onTagSet} onTagRemove={handlers.onTagRemove} />
@@ -117,20 +181,48 @@ function seriesForSelectedPeriod(state: DashboardSnapshot): Record<string, Metri
   return state.series;
 }
 
+const dashboardComparators: Record<
+  DashboardSortColumn,
+  (a: NodeCardData, b: NodeCardData, dir: SortDirection) => number
+> = {
+  name: (a, b, dir) => compareText(a.name, b.name, dir),
+  state: (a, b, dir) => compareText(nodeFieldStrings(a).statusText, nodeFieldStrings(b).statusText, dir),
+  model: (a, b, dir) => compareText(a.model ?? "", b.model ?? "", dir),
+  sessions: (a, b, dir) =>
+    compareNullableNumber(
+      a.status === "offline" || !a.up ? null : a.sessions,
+      b.status === "offline" || !b.up ? null : b.sessions,
+      dir,
+    ),
+  memory: (a, b, dir) =>
+    compareNullableNumber(
+      (a.status === "offline" || !a.up) && a.memory.totalGb === 0 ? null : a.memory.usedGb,
+      (b.status === "offline" || !b.up) && b.memory.totalGb === 0 ? null : b.memory.usedGb,
+      dir,
+    ),
+  temperature: (a, b, dir) => compareNullableNumber(a.temperatureC, b.temperatureC, dir),
+  version: (a, b, dir) => compareText(a.version === "—" ? "" : a.version, b.version === "—" ? "" : b.version, dir),
+  backup: (a, b, dir) => compareText(a.lastBackup.when ?? "", b.lastBackup.when ?? "", dir),
+};
+
 export function DashboardView({ state, node, session, phone, primaryCatalogue, jobsCount, dashboardActions, transport, openJob, handlers }: {
   state: DashboardSnapshot; node: NodeInfo; session: Session; phone: boolean;
   primaryCatalogue: Action[]; jobsCount: number; dashboardActions: Action[];
   transport: AdminTransport; openJob(id: string): void; handlers: DashboardHandlers;
 }) {
+  const [localSort, setLocalSort] = useState<SortState<DashboardSortColumn>>();
+  const [localPage, setLocalPage] = useState(1);
+
   const canTag = primaryCatalogue.some(action => action.id === "fleet.tag.set");
   const fleetRunEntry = primaryCatalogue.find(action => action.id === "fleet.run");
+  const canBulkRun = Boolean(fleetRunEntry);
   const fleetChoices = Array.isArray(fleetRunEntry?.inputs.action?.kind)
     ? fleetRunEntry.inputs.action.kind : ["status", "host.check", "update.run"];
   const metricLabel = t.metrics[state.metric];
   const periodSeries = seriesForSelectedPeriod(state);
   const fleetPoints = fleetChartPoints(periodSeries, state.metric);
   const onlineCount = state.cards.filter(card => card.up).length;
-  const totalSessions = state.cards.reduce((sum, card) => sum + card.sessions, 0);
+  const totalSessions = state.cards.filter(card => card.up).reduce((sum, card) => sum + card.sessions, 0);
   const serversUp = state.cards.filter(card => card.serverUp).length;
   const activeBridges = Array.from(new Set(state.cards.flatMap(card => [
     card.bridges.signal ? "Signal" : "",
@@ -154,6 +246,58 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
     ? (state.status.viewNodeId === node.id ? state.status.text : "")
     : state.message;
 
+  const activeSort = state.sort ?? localSort;
+  const activePage = state.page ?? localPage;
+  const activePageSize = state.pageSize ?? DASHBOARD_PAGE_SIZE;
+  const sortedCards = sortRows(state.filtered, activeSort, dashboardComparators);
+  const { pageRows, currentPage, totalPages, startIndex, endIndex } = paginateRows(
+    sortedCards,
+    activePage,
+    activePageSize,
+  );
+
+  const isFiltered =
+    state.filter.search.trim() !== ""
+    || state.filter.state !== "all"
+    || state.filter.tag !== "";
+
+  const clearFilters = () => {
+    if (handlers.onClearFilters) {
+      handlers.onClearFilters();
+    } else {
+      handlers.onSearch("");
+      handlers.onStateFilter("all");
+      handlers.onTagFilter("");
+    }
+    setLocalPage(1);
+  };
+
+  const handleSort = (column: DashboardSortColumn) => {
+    if (handlers.onSort) {
+      handlers.onSort(column);
+    } else {
+      setLocalSort(prev => nextSort(prev, column));
+      setLocalPage(1);
+    }
+  };
+
+  const handlePage = (nextPage: number) => {
+    if (handlers.onPage) {
+      handlers.onPage(nextPage);
+    } else {
+      setLocalPage(nextPage);
+    }
+  };
+
+  const visibleSelectedIds = state.filtered
+    .filter(card => state.selectedNodes.includes(card.id))
+    .map(card => card.id);
+  const excludedSelectedCount = state.selectedNodes.length - visibleSelectedIds.length;
+  const selectionSummary = canBulkRun
+    ? t.selectedScoped(visibleSelectedIds.length, state.filtered.length, isFiltered, excludedSelectedCount)
+    : "";
+  const allPageSelected = pageRows.length > 0 && pageRows.every(card => state.selectedNodes.includes(card.id));
+
   return <div className="admin-dashboard">
     <section {...askAnchor("dashboard", "fact.dashboard.problems")} className="admin-dashboard-problems" aria-label={t.problemsTitle}>
       <h2>{t.problemsTitle}</h2>
@@ -169,85 +313,123 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
 
     {statusMessage && <p role="status">{statusMessage}</p>}
 
-    <section className="admin-dashboard-controls" aria-label={t.fleetToolbar}>
-      <div role="group" aria-label="Layout">
+    <TableToolbar
+      controlPrefix="dashboard"
+      ariaLabel={t.fleetToolbar}
+      leading={<div role="group" aria-label={t.layoutGroup}>
         <button type="button" aria-pressed={state.view === "cards"}
           onClick={() => handlers.onViewMode("cards")}>{t.cardsView}</button>
         <button type="button" aria-pressed={state.view === "table"}
           onClick={() => handlers.onViewMode("table")}>{t.tableView}</button>
-      </div>
-      <label>{t.searchNodes}
-        <input {...askAnchor("dashboard", "dashboard.search")} aria-label={t.searchNodes} value={state.filter.search} placeholder={t.searchPlaceholder}
-          autoComplete="off" onChange={event => handlers.onSearch(event.target.value)} /></label>
-      <label>{t.filterState}
-        <select {...askAnchor("dashboard", "dashboard.filter-state")} aria-label={t.filterState} value={state.filter.state}
-          onChange={event => handlers.onStateFilter(event.target.value as FleetFilter["state"])}>
-          <option value="all">{t.allStates}</option>
-          <option value="online">{t.onlineOnly}</option>
-          <option value="offline">{t.offlineOnly}</option>
-          <option value="problems">{t.withProblems}</option>
-        </select></label>
-      <label>{t.filterTag}
-        <select {...askAnchor("dashboard", "dashboard.filter-tag")} aria-label={t.filterTag} value={state.filter.tag}
-          onChange={event => handlers.onTagFilter(event.target.value)}>
-          <option value="">{t.allTags}</option>
-          {state.tags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
-        </select></label>
-      <p>{t.showingNodes(state.filtered.length, state.cards.length)}</p>
-      {fleetRunEntry && <div className="admin-fleet-actions">
-        <label>{t.fleetAction}
-          <select {...askAnchor("dashboard", "fleet.run.action")} aria-label={t.fleetAction} value={state.fleetAction}
-            onChange={event => handlers.onFleetAction(event.target.value)}>
-            {fleetChoices.map(choice => <option key={choice} value={choice}>{choice}</option>)}
-          </select></label>
-        {state.filter.tag && <button type="button" disabled={state.busy}
-          onClick={() => handlers.onFleetRun({ tag: state.filter.tag })}>{t.runOnTag(state.filter.tag)}</button>}
-        {state.selectedNodes.length > 0 && <button type="button" disabled={state.busy}
-          onClick={() => handlers.onFleetRun({ nodes: state.selectedNodes })}>{t.runOnSelected(state.selectedNodes.length)}</button>}
       </div>}
-    </section>
+      filterLabel={t.searchNodes}
+      filterPlaceholder={t.searchPlaceholder}
+      search={state.filter.search}
+      onSearch={value => { handlers.onSearch(value); setLocalPage(1); }}
+      filters={<>
+        <label>{t.filterState}
+          <select aria-label={t.filterState} value={state.filter.state}
+            onChange={event => { handlers.onStateFilter(event.target.value as FleetFilter["state"]); setLocalPage(1); }}>
+            <option value="all">{t.allStates}</option>
+            <option value="online">{t.onlineOnly}</option>
+            <option value="offline">{t.offlineOnly}</option>
+            <option value="problems">{t.withProblems}</option>
+          </select></label>
+        <label>{t.filterTag}
+          <select aria-label={t.filterTag} value={state.filter.tag}
+            onChange={event => { handlers.onTagFilter(event.target.value); setLocalPage(1); }}>
+            <option value="">{t.allTags}</option>
+            {state.tags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+          </select></label>
+      </>}
+      isFiltered={isFiltered}
+      onClearFilters={clearFilters}
+      clearFiltersLabel={t.clearFilters}
+      countText={t.showingNodesPaged(startIndex, endIndex, state.filtered.length, state.cards.length)}
+      currentPage={currentPage}
+      totalPages={totalPages}
+      onPage={handlePage}
+      selection={canBulkRun ? {
+        summary: selectionSummary || undefined,
+        hasSelection: state.selectedNodes.length > 0,
+        onClearSelection: handlers.onClearSelection,
+        actions: <>
+          <label>{t.fleetAction}
+            <select aria-label={t.fleetAction} value={state.fleetAction}
+              onChange={event => handlers.onFleetAction(event.target.value)}>
+              {fleetChoices.map(choice => <option key={choice} value={choice}>{choice}</option>)}
+            </select></label>
+          {state.filter.tag && <button type="button" disabled={state.busy}
+            onClick={() => handlers.onFleetRun({ tag: state.filter.tag })}>{t.runOnTag(state.filter.tag)}</button>}
+          {visibleSelectedIds.length > 0 && <button type="button" data-admin-control="dashboard.run-selected" disabled={state.busy}
+            onClick={() => handlers.onFleetRun({ nodes: visibleSelectedIds })}>
+            {t.runOnSelectedScoped(visibleSelectedIds.length, isFiltered)}
+          </button>}
+        </>,
+      } : undefined}
+    />
 
-    {state.filtered.length === 0 ? <p>{t.noMatchingNodes}</p>
-      : state.view === "cards" || phone ? <section className="admin-node-cards" aria-label="Fleet cards">
-        {state.filtered.map(card => <NodeCard key={card.id} card={card}
+    {state.filtered.length === 0 ? <div role="status">
+      <p>{t.noMatchingNodes}</p>
+      {isFiltered && <button type="button" data-admin-control="dashboard.empty-clear-filters"
+        onClick={clearFilters}>{t.clearFilters}</button>}
+    </div>
+      : state.view === "cards" || phone ? <section className="admin-node-cards" aria-label={t.fleetCardsLabel}>
+        {pageRows.map(card => <NodeCard key={card.id} card={card}
           points={nodeChartPoints(periodSeries[card.id] ?? [], state.metric)}
           metricLabel={metricLabel} compact={phone && state.view === "table"}
           canTag={canTag} busy={state.busy} handlers={handlers} />)}
       </section>
       : <table className="admin-fleet-table">
         <thead><tr>
-          <th>Select</th>
-          <th>Node</th>
-          <th>State</th>
-          <th>{t.servedModel}</th>
-          <th>{t.sessionsInUse}</th>
-          <th>{t.memory}</th>
-          <th>{t.gpu}</th>
-          <th>{t.temperature}</th>
-          <th>{t.version}</th>
-          <th>{t.lastBackup}</th>
-          <th>{t.bridges}</th>
-          <th>{t.tags}</th>
-          <th>{metricLabel}</th>
+          {canBulkRun && <th scope="col">
+            <input type="checkbox" data-admin-control="dashboard.select-visible"
+              aria-label={t.selectVisibleNodes(pageRows.length)}
+              checked={allPageSelected}
+              onChange={event => {
+                if (handlers.onSelectVisible) {
+                  handlers.onSelectVisible(pageRows.map(card => card.id), event.target.checked);
+                } else {
+                  for (const card of pageRows) {
+                    if (state.selectedNodes.includes(card.id) !== event.target.checked) {
+                      handlers.onToggleSelect(card.id);
+                    }
+                  }
+                }
+              }} />
+          </th>}
+          <SortHeader column="name" label={t.nodeColumn} sort={activeSort} onSort={handleSort} controlPrefix="dashboard" />
+          <SortHeader column="state" label={t.stateColumn} sort={activeSort} onSort={handleSort} controlPrefix="dashboard" />
+          <SortHeader column="model" label={t.servedModel} sort={activeSort} onSort={handleSort} controlPrefix="dashboard" />
+          <SortHeader column="sessions" label={t.sessionsInUse} sort={activeSort} onSort={handleSort} controlPrefix="dashboard" />
+          <SortHeader column="memory" label={t.memory} sort={activeSort} onSort={handleSort} controlPrefix="dashboard" />
+          <th scope="col">{t.gpu}</th>
+          <SortHeader column="temperature" label={t.temperature} sort={activeSort} onSort={handleSort} controlPrefix="dashboard" />
+          <SortHeader column="version" label={t.version} sort={activeSort} onSort={handleSort} controlPrefix="dashboard" />
+          <SortHeader column="backup" label={t.lastBackup} sort={activeSort} onSort={handleSort} controlPrefix="dashboard" />
+          <th scope="col">{t.bridges}</th>
+          <th scope="col">{t.tags}</th>
+          <th scope="col">{metricLabel}</th>
         </tr></thead>
-        <tbody>{state.filtered.map(card => {
-          const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
+        <tbody>{pageRows.map(card => {
+          const fields = nodeFieldStrings(card);
           const points = nodeChartPoints(periodSeries[card.id] ?? [], state.metric);
           return <tr key={card.id} data-node={card.id} data-status={card.status}>
-            <td><input {...askAnchor("dashboard", "dashboard.select-node", card.id)} type="checkbox" aria-label={t.selectNode(card.name)}
+            {canBulkRun && <td><input {...askAnchor("dashboard", "dashboard.select-node", card.id)} type="checkbox" aria-label={t.selectNode(card.name)}
               checked={state.selectedNodes.includes(card.id)}
-              onChange={() => handlers.onToggleSelect(card.id)} /></td>
+              onChange={() => handlers.onToggleSelect(card.id)} /></td>}
             <th scope="row">{card.name} ({card.role === "primary" ? t.primaryRole : t.memberRole})
-              {!card.paired && <div>{t.unpairedNotice}: <code>{t.unpairedCommand(card.name)}</code></div>}</th>
-            <td {...askAnchor("dashboard", "fact.dashboard.state", card.id)}>{statusText}</td>
-            <td {...askAnchor("dashboard", "fact.dashboard.served-model", card.id)}>{card.model ?? t.noModel}</td>
-            <td {...askAnchor("dashboard", "fact.dashboard.sessions", card.id)}>{card.sessions}</td>
-            <td {...askAnchor("dashboard", "fact.dashboard.memory", card.id)}>{t.memoryValue(card.memory.usedGb, card.memory.totalGb)}</td>
-            <td {...askAnchor("dashboard", "fact.dashboard.gpu", card.id)}>{t.gpuValue(card.gpu.name, card.gpu.inUse)}</td>
-            <td {...askAnchor("dashboard", "fact.dashboard.temperature", card.id)}>{t.temperatureValue(card.temperatureC)}</td>
-            <td {...askAnchor("dashboard", "fact.dashboard.version", card.id)}>{card.version}</td>
-            <td {...askAnchor("dashboard", "fact.dashboard.last-backup", card.id)}>{t.backupValue(card.lastBackup.state, card.lastBackup.when)}</td>
-            <td {...askAnchor("dashboard", "fact.dashboard.bridges", card.id)}>{formatBridges(card.bridges)}</td>
+              {!card.paired && <div>{t.unpairedNotice}: <code>{t.unpairedCommand(card.name)}</code></div>}
+              {fields.offline && <OfflineRecoveryActions card={card} busy={state.busy} handlers={handlers} />}</th>
+            <td {...askAnchor("dashboard", "fact.dashboard.state", card.id)}>{fields.statusText}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.served-model", card.id)}>{fields.model}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.sessions", card.id)}>{fields.sessions}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.memory", card.id)}>{fields.memory}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.gpu", card.id)}>{fields.gpu}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.temperature", card.id)}>{fields.temperature}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.version", card.id)}>{fields.version}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.last-backup", card.id)}>{fields.backup}</td>
+            <td {...askAnchor("dashboard", "fact.dashboard.bridges", card.id)}>{fields.bridges}</td>
             <td><TagControls card={card} canTag={canTag} busy={state.busy}
               onTagSet={handlers.onTagSet} onTagRemove={handlers.onTagRemove} /></td>
             <td><Sparkline width={84} height={24} points={points}
@@ -255,6 +437,8 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
           </tr>;
         })}</tbody>
       </table>}
+
+    {totalPages > 1 && <TablePager currentPage={currentPage} totalPages={totalPages} onPage={handlePage} controlPrefix="dashboard-bottom" />}
 
     <section className="admin-fleet-charts" aria-label={t.chartsTitle}>
       <h2>{t.chartsTitle}</h2>
@@ -312,12 +496,18 @@ export function DashboardPage({ node, session, transport, openJob, openArea, pho
     onSearch: search => controller.setSearch(search),
     onStateFilter: filterState => controller.setStateFilter(filterState),
     onTagFilter: tag => controller.setTagFilter(tag),
+    onClearFilters: () => controller.clearFilters(),
+    onSort: column => controller.setSort(column),
+    onPage: page => controller.setPage(page),
     onMetric: metric => controller.setMetric(metric),
     onPeriod: period => { void controller.setPeriod(period); },
     onToggleSelect: nodeId => controller.toggleSelectNode(nodeId),
+    onSelectVisible: (nodeIds, selected) => controller.selectNodes(nodeIds, selected),
+    onClearSelection: () => controller.clearSelection(),
     onFleetAction: actionId => controller.setFleetAction(actionId),
     onFleetRun: scope => { controller.requestFleetRun(scope, node.id); },
     onFix: problemId => { controller.requestFix(problemId, node.id); },
+    onRetryNode: nodeId => { void controller.retryNode(nodeId); },
     onTagSet: (nodeId, tag) => { controller.requestTagSet(nodeId, tag, node.id); },
     onTagRemove: (nodeId, tag) => { controller.requestTagRemove(nodeId, tag, node.id); },
     onConfirmPending: proof => { void controller.confirmPending(proof, openJob); },
