@@ -306,8 +306,10 @@ def test_a_subject_linked_elsewhere_and_a_second_link_are_refused(primary):
 def test_an_empty_password_cannot_link_until_an_admin_sets_a_temporary_one(
     primary, monkeypatch, capsys
 ):
+    primary.state.set_state("mode", "off")
     primary.store.create_user("eve", "")
     tokens = primary.session("eve", "")
+    primary.state.set_state("mode", "optional")
     status, refusal = primary.start_link(tokens, "")
     assert (status, refusal["error"]) == (403, "no-password")
 

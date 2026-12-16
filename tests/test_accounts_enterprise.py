@@ -96,7 +96,7 @@ class Node:
         self.state.set_state("mode", "optional")
 
     def link(self, name="alice") -> dict:
-        user = self.store.create_user(name, "a password")
+        user = self.store.create_user(name, "a long enough password")
         self.identity.users[(ISSUER, self.provider.subject)] = user
         return user
 
@@ -261,7 +261,7 @@ def test_the_waiting_session_expires(node):
 
 def test_a_person_removed_before_the_browser_asks_gets_no_session(node):
     node.pass_test()
-    node.store.create_user("root", "a password")
+    node.store.create_user("root", "a long enough password")
     node.link()
     started = node.start("signin")
     node.finish(started)
