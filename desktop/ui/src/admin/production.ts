@@ -1,4 +1,5 @@
 import policyFile from "../../../../ragon-rs/web/policy.json";
+import { usageText } from "./pages/usage/text";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
 import { restRequest } from "./restRequest";
@@ -385,6 +386,10 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
 
 // The shared shell renders forms only for actions with their own presentation. The
 // catalogue remains authoritative for which action ids are available on this primary.
+const usage: Action = {
+  id: "node.user.usage", area: "usage", label: usageText.title, risk: "read", inputs: {},
+  effect: () => usageText.scope, command: () => "",
+};
 const summary: Action = {
   id: "dashboard.summary", area: "dashboard", label: en.summary, risk: "read", inputs: {},
   effect: node => en.page(en.summary, node), command: () => "ragon-admin status",
@@ -526,7 +531,7 @@ function allowsOnce(request: Request): boolean {
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions];
+  [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, usage];
 
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
   const [inventory, catalogue] = await Promise.all([
