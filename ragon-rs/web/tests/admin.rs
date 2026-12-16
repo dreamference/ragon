@@ -337,6 +337,14 @@ impl Spec {
 }
 
 async fn send(env: &Env, spec: &Spec) -> (StatusCode, String) {
+    let response = respond(env, spec).await;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The whole answer, for a test that reads its headers.
+async fn respond(env: &Env, spec: &Spec) -> axum::response::Response {
     let mut builder = Request::builder().method(spec.method).uri(&spec.path).header(header::HOST, spec.host);
     if let Some(token) = spec.token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
@@ -359,10 +367,7 @@ async fn send(env: &Env, spec: &Spec) -> (StatusCode, String) {
     if let Some(interface) = spec.interface {
         request.extensions_mut().insert(Interface(interface.parse().unwrap()));
     }
-    let response = server::router(env.server.clone()).oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+    server::router(env.server.clone()).oneshot(request).await.unwrap()
 }
 
 fn json_of(text: &str) -> Value {
@@ -2807,4 +2812,20 @@ async fn rest_access_open_link_and_owner_device_surfaces_enforce_single_use_and_
         StatusCode::OK
     );
     assert!(auth::load_devices(state_dir).is_empty());
+}
+
+#[tokio::test]
+async fn rest_a_started_command_and_its_retry_name_the_operation_in_location() {
+    let env = env("rest-location", true, &[]).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "job-stop-1".into(), member: false };
+    let request = rest_post(N1, "server:stop", json!({}), 913);
+    for send in ["first send", "retry"] {
+        let response = respond(&env, &request).await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED, "{send}");
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            format!("/api/admin/v1/nodes/{N1}/operations/job-stop-1").as_str(),
+            "{send}"
+        );
+    }
 }
