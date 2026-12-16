@@ -58,6 +58,8 @@ async fn accounts(seen: Seen) -> String {
                     Some("test") => (200, json!({ "ok": true, "purpose": "test", "message": "The test passed.", "identity": { "issuer": "https://idp.test", "subject": "ab\u{2026}yz" } })),
                     _ => (200, json!({ "ok": false, "purpose": "signin", "message": "<b>No</b> such sign-in." })),
                 }
+            } else if first.contains("/internal/enterprise/mode") {
+                (200, json!({ "enabled": true, "label": "must not pass through" }))
             } else if first.contains("/internal/enterprise/first") {
                 match body["username"].as_str() {
                     Some("") => (200, json!({ "label": "Example", "suggested": "dana" })),
@@ -206,5 +208,16 @@ async fn the_test_page_reads_its_ticket_from_the_fragment() {
     assert_eq!(page.status(), StatusCode::OK);
     let script = send(&server, get("/auth/enterprise/test.js", "")).await;
     assert!(text(script).await.contains("location.hash"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_login_page_learns_only_whether_to_show_the_button() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let answer = send(&server, get("/auth/enterprise/mode", "")).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(text(answer).await, json!({ "enabled": true }).to_string());
     let _ = std::fs::remove_dir_all(dir);
 }
