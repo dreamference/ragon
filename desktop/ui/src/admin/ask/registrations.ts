@@ -71,7 +71,8 @@ export const CUSTOM_FORMS: Readonly<Partial<Record<Area, readonly string[]>>> = 
 /** Actions of a form page that the page drives with its own controls instead: literal anchors, no form fields. */
 export const OWN_CONTROLS: ReadonlySet<string> = new Set([
   "services.restart", "night.status", "night.enable", "night.pause", "night.resume", "node.reboot", "node.shutdown",
-  "storage.usage", "storage.clean"]);
+  "storage.usage", "storage.clean",
+  "settings.get", "settings.set"]);
 
 /**
  * Whether the action reaches its page as a form whose button and inputs carry computed anchors: every action of a
