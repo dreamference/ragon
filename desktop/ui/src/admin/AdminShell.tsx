@@ -1,3 +1,7 @@
+import { PowerPage } from "./pages/power/PowerPage";
+import { NightPage } from "./pages/night/NightPage";
+import { transportNight } from "./pages/night/api";
+import { StoragePage } from "./pages/storage/StoragePage";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
@@ -67,6 +71,7 @@ export function AdminPage({
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
   const jobs = transport.jobs(node.id);
+  const night = useMemo(() => transportNight(transport, node.id), [transport, node.id]);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
@@ -90,6 +95,17 @@ export function AdminPage({
     : area === "host" ? actions.some(action => action.id === "host.check" || action.id === "diag.bundle")
       ? <HostPage key={node.id} {...{ node, session, transport, openJob, openArea }} saveBundle={saveBundle} />
       : <p>{en.unavailable}</p>
+    : area === "night" && actions.some(action => action.id === "night.status") ? <>
+        <NightPage key={node.id} api={night} node={node.name} nodeId={node.id} offers={id => actions.some(a => a.id === id)} />
+        {actions.filter(action => !["night.status", "night.enable", "night.pause", "night.resume"].includes(action.id)).map(action =>
+          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+      </>
+    : area === "services" && actions.some(action => ["node.reboot", "node.shutdown", "services.restart"].includes(action.id)) ? <>
+        <PowerPage key={node.id} {...{ node, session, transport, openJob }} />
+        {actions.filter(action => !["node.reboot", "node.shutdown", "services.restart"].includes(action.id)).map(action =>
+          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+      </>
+    : area === "storage" && actions.some(action => action.id === "storage.usage") ? <StoragePage {...{ node, session, transport }} />
     : area === "sidecars" ? actions.some(action =>
         action.id === "airgap.status" || action.id === "searxng.status" || action.id === "images.status" || action.id === "voice.status")
       ? <SidecarsPage key={node.id} {...{ node, session, transport, openJob, openArea }} />

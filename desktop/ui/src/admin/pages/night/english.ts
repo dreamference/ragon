@@ -7,6 +7,7 @@ export const night = {
   down: "Move down",
   save: "Save order",
   saved: "The order is saved.",
+  loading: "Reading the Night Shift schedule…", enableHours: "Enable with these hours",
   hours: "Hours",
   window: "Window (HH:MM-HH:MM)",
   windowBad: "Use the form 22:00-06:00.",
