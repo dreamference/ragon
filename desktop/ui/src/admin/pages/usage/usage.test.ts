@@ -77,5 +77,10 @@ it("renders Usage through the primary catalogue and reads a typed count response
     local: false, reachable: true, user: "sample", apiKey: false }, transport, openJob() {} }));
   expect(page).toContain("<h1>Fleet usage</h1>");
   expect(page).toContain("Show usage");
+  const accountsOff = render(h(AdminPage, { area: "usage", node: transport.nodes[0],
+    session: { signedIn: false, role: null, accounts: false, local: true, reachable: true, user: null, apiKey: false },
+    transport, openJob() {} }));
+  expect(accountsOff).not.toContain("<button");
+  expect(accountsOff).not.toContain("Show command");
   expect(await loadUsage(transport, transport.primary, { from: "2026-12-01", to: "2026-12-02", by: "group" })).toEqual(parseReport(report));
 });
