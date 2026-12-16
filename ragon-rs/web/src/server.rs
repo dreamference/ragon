@@ -578,7 +578,7 @@ pub fn router(server: Arc<Server>) -> Router {
 async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     if !server.addresses.host_ok(header_str(headers, header::HOST)) {
-        return secured(text(StatusCode::MISDIRECTED_REQUEST, "This server does not answer to that name.\n"));
+        return secured(page_refusal(StatusCode::MISDIRECTED_REQUEST, headers, request.uri().path(), "This server does not answer to that name.\n"));
     }
     let path = request.uri().path();
     // The notices route checks its Bearer binding before the method. Cookies carry no authority here.
@@ -724,17 +724,46 @@ fn secured(mut response: Response) -> Response {
     response
 }
 
-/// Keep plain-text responses for API clients. A browser navigation uses the public page frame.
-fn page_refusal(status: StatusCode, headers: &HeaderMap, path: &str, message: &str) -> Response {
-    let title = match path {
-        "/pair" => "Pair device",
-        "/devices" | "/devices/pair" | "/devices/phone" | "/devices/revoke" | "/devices/scope" => "Devices",
-        _ => return text(status, message),
-    };
+/// Keep plain-text responses for API clients. A browser navigation (`Accept: text/html`) uses the public page frame.
+pub(crate) fn page_refusal(status: StatusCode, headers: &HeaderMap, path: &str, message: &str) -> Response {
     let wants_html = header_str(headers, header::ACCEPT).is_some_and(|accept| {
-        accept.split(',').any(|item| item.split(';').next().is_some_and(|mime| mime.trim() == "text/html"))
+        accept.split(',').any(|item| item.split(';').next().is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html")))
     });
-    let mut response = if wants_html { html(status, &assets::refusal_page(title, message)) } else { text(status, message) };
+    if !wants_html {
+        let mut response = text(status, message);
+        response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
+        return response;
+    }
+    let sign_in_links: &[(&str, &str)] = &[("/signin", "Sign in"), ("/pair", "Pair this device")];
+    let pair_links: &[(&str, &str)] = &[("/pair", "Back to pairing"), ("/signin", "Sign in")];
+    let home_links: &[(&str, &str)] = &[("/", "Back to Ragon")];
+    let status_links: &[(&str, &str)] = &[("/status", "Retry"), ("/", "Back to Ragon")];
+    let account_links: &[(&str, &str)] = &[("/account", "Back to Account"), ("/", "Back to Ragon")];
+    let devices_links: &[(&str, &str)] = &[("/devices", "Back to Devices"), ("/", "Back to Ragon")];
+    let empty_links: &[(&str, &str)] = &[];
+
+    let (title, links): (&str, &[(&str, &str)]) = if status == StatusCode::MISDIRECTED_REQUEST {
+        ("Wrong server address", empty_links)
+    } else if path == "/pair" {
+        ("Pair this device", pair_links)
+    } else if path == "/devices" || path.starts_with("/devices/") {
+        ("Devices", if status == StatusCode::UNAUTHORIZED { sign_in_links } else { devices_links })
+    } else if path == "/account" {
+        ("Account", if status == StatusCode::UNAUTHORIZED { sign_in_links } else { account_links })
+    } else if path == "/status" {
+        ("Node status", if status == StatusCode::UNAUTHORIZED { sign_in_links } else { status_links })
+    } else if status == StatusCode::UNAUTHORIZED {
+        ("Sign in required", sign_in_links)
+    } else if status == StatusCode::FORBIDDEN {
+        ("Access refused", sign_in_links)
+    } else if status == StatusCode::NOT_FOUND {
+        ("Not found", home_links)
+    } else if status == StatusCode::PAYLOAD_TOO_LARGE {
+        ("Request too large", home_links)
+    } else {
+        ("Request refused", home_links)
+    };
+    let mut response = html(status, &assets::refusal_page(title, message, links));
     response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
     response
 }
@@ -755,7 +784,7 @@ async fn index() -> Response {
     html(StatusCode::OK, &assets::index_html())
 }
 
-async fn asset(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
+async fn asset(headers: HeaderMap, axum::extract::Path(path): axum::extract::Path<String>) -> Response {
     match assets::ui_asset(&format!("assets/{path}")) {
         Some(bytes) => {
             let mut response = (StatusCode::OK, [(header::CONTENT_TYPE, assets::content_type(&path))], bytes).into_response();
@@ -763,7 +792,7 @@ async fn asset(axum::extract::Path(path): axum::extract::Path<String>) -> Respon
             response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
             response
         }
-        None => not_found().await,
+        None => not_found(headers).await,
     }
 }
 
@@ -845,14 +874,52 @@ async fn read_monitor_notices(_server: &Server, _after: i64, _recipient: String)
     json_response(StatusCode::NOT_FOUND, json!({ "error": "no node monitor store" }))
 }
 
+fn server_node_name(server: &Server, headers: &HeaderMap) -> Option<String> {
+    if let Some(config_path) = server.config.user_config.as_deref()
+        && let Some(dir) = config_path.parent()
+        && let Ok(raw) = std::fs::read_to_string(dir.join("node-advertise.json"))
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(name) = val.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        return Some(name.to_string());
+    }
+    if let Some(label) = server
+        .config
+        .lan_names
+        .iter()
+        .find(|n| n.bytes().any(|b| b.is_ascii_alphabetic()) && !n.ends_with(".local"))
+    {
+        return Some(label.clone());
+    }
+    if let Some(local) = server.config.lan_names.iter().find_map(|n| n.strip_suffix(".local")).filter(|s| !s.is_empty()) {
+        return Some(local.to_string());
+    }
+    if let Some(first) = server.config.lan_names.first().filter(|s| !s.is_empty()) {
+        return Some(first.clone());
+    }
+    header_str(headers, header::HOST).and_then(|host| {
+        let host = host.trim();
+        let name = if let Some(rest) = host.strip_prefix('[') {
+            rest.split(']').next().unwrap_or_default()
+        } else {
+            host.split(':').next().unwrap_or_default()
+        };
+        (!name.is_empty()).then(|| name.trim_end_matches(".local").to_string())
+    })
+}
+
 /// The same, as a page.
-async fn monitor_page(State(server): State<Arc<Server>>) -> Response {
+async fn monitor_page(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let node_name = server_node_name(&server, &headers);
     let Some(program) = server.config.monitor.as_deref() else {
-        return html(StatusCode::NOT_FOUND, &crate::monitor_status::page(&Err("this node has no monitor".to_string())));
+        return html(
+            StatusCode::NOT_FOUND,
+            &crate::monitor_status::page_for(node_name.as_deref(), &Err("this node has no monitor".to_string())),
+        );
     };
     let status = server.monitor.status(program).await;
     let code = if status.is_ok() { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
-    html(code, &crate::monitor_status::page(&status))
+    html(code, &crate::monitor_status::page_for(node_name.as_deref(), &status))
 }
 
 /// Whether the page offers its Code view: the node has a forge, and this device may see it.
@@ -871,8 +938,8 @@ async fn forge_proxy(State(server): State<Arc<Server>>, request: Request) -> Res
     server.forge.handle(server.forge_url().as_deref(), server.forge_password_file().as_deref(), request).await
 }
 
-async fn not_found() -> Response {
-    text(StatusCode::NOT_FOUND, "Not found.\n")
+async fn not_found(headers: HeaderMap) -> Response {
+    page_refusal(StatusCode::NOT_FOUND, &headers, "", "Not found.\n")
 }
 
 /// Routes the spec names whose services are not built yet in this release.
@@ -882,7 +949,7 @@ async fn not_built() -> Response {
 
 /// A picture the image search service kept (specs/DREAMFERENCE_RAGON_ASK.md §6): read-only,
 /// from its store, by the only names it writes.
-async fn image(State(server): State<Arc<Server>>, axum::extract::Path(path): axum::extract::Path<String>) -> Response {
+async fn image(State(server): State<Arc<Server>>, headers: HeaderMap, axum::extract::Path(path): axum::extract::Path<String>) -> Response {
     match sidecars::read_image(&server.config.images_dir, &path).await {
         Some(bytes) => {
             let mut response = (StatusCode::OK, [(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response();
@@ -890,26 +957,26 @@ async fn image(State(server): State<Arc<Server>>, axum::extract::Path(path): axu
             response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=604800, immutable"));
             response
         }
-        None => not_found().await,
+        None => not_found(headers).await,
     }
 }
 
 /// A document a citation names (specs/DREAMFERENCE_RAGON_LOCAL_INDEX.md §8.3), found by the
 /// local file index inside its collection, never by a path from the request (documents.rs).
-async fn document(State(server): State<Arc<Server>>, axum::extract::Path((collection, id)): axum::extract::Path<(String, String)>) -> Response {
+async fn document(State(server): State<Arc<Server>>, headers: HeaderMap, axum::extract::Path((collection, id)): axum::extract::Path<(String, String)>) -> Response {
     if !documents::valid(&collection, &id) {
-        return not_found().await;
+        return not_found(headers).await;
     }
     let located = match documents::locate(&server.config.launch, &collection, &id).await {
         Ok(located) => located,
-        Err(reason) => return text(StatusCode::NOT_FOUND, &format!("{reason}\n")),
+        Err(reason) => return page_refusal(StatusCode::NOT_FOUND, &headers, "/docs", &format!("{reason}\n")),
     };
     if located.size > documents::DOCUMENT_CAP {
-        return text(StatusCode::PAYLOAD_TOO_LARGE, "This document is too large to open here.\n");
+        return page_refusal(StatusCode::PAYLOAD_TOO_LARGE, &headers, "/docs", "This document is too large to open here.\n");
     }
     let bytes = match tokio::fs::read(&located.path).await {
         Ok(bytes) => bytes,
-        Err(_) => return not_found().await,
+        Err(_) => return not_found(headers).await,
     };
     let (content_type, inline, policy) = documents::presentation(&located.kind);
     let mut response = (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], bytes).into_response();
@@ -961,7 +1028,7 @@ async fn docs_change(
             }
             (if action == "remove" { "remove" } else { "reindex" }, name)
         }
-        _ => return not_found().await,
+        _ => return not_found(headers).await,
     };
     match documents::docs_cli(&server.config.launch, &[args, &value]).await {
         Ok(said) => json_response(StatusCode::OK, json!({ "said": said })),
@@ -1045,8 +1112,10 @@ async fn telegram_launch_pair_post(
     body: axum::body::Bytes,
 ) -> Response {
     if !server.front_host_ok(&headers) {
-        return text(
+        return page_refusal(
             StatusCode::MISDIRECTED_REQUEST,
+            &headers,
+            "/api/telegram/launch-pair",
             "Telegram launch pairing is only served on the configured HTTPS front.\n",
         );
     }
@@ -1056,7 +1125,7 @@ async fn telegram_launch_pair_post(
     let host = header_str(&headers, header::HOST).unwrap_or_default().trim().to_ascii_lowercase();
     let expected_origin = format!("https://{host}");
     if header_str(&headers, header::ORIGIN).is_none_or(|origin| !origin.trim().eq_ignore_ascii_case(&expected_origin)) {
-        return text(StatusCode::FORBIDDEN, "Requests from other sites are refused.\n");
+        return page_refusal(StatusCode::FORBIDDEN, &headers, "/api/telegram/launch-pair", "Requests from other sites are refused.\n");
     }
     let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
     let init_data = request.get("initData").and_then(|value| value.as_str()).unwrap_or_default();
@@ -1110,8 +1179,10 @@ async fn telegram_launch_pair_get(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     if !server.front_host_ok(&headers) {
-        return text(
+        return page_refusal(
             StatusCode::MISDIRECTED_REQUEST,
+            &headers,
+            "/api/telegram/launch-pair",
             "Telegram launch pairing is only served on the configured HTTPS front.\n",
         );
     }
@@ -1228,10 +1299,10 @@ async fn telegram_pending_pairs_decline(
 
 /// The node's CA certificate, which a client pins at its first contact (AUTH §6): public, like the
 /// gate's on port 8000; 404 while the server serves no TLS of the node's own.
-async fn node_ca(State(server): State<Arc<Server>>) -> Response {
+async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
         Some(pem) => ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response(),
-        None => text(StatusCode::NOT_FOUND, "This server has no node certificate.\n"),
+        None => page_refusal(StatusCode::NOT_FOUND, &headers, "/ragon/v1/ca.pem", "This server has no node certificate.\n"),
     }
 }
 
@@ -1831,7 +1902,7 @@ async fn devices_scope(State(server): State<Arc<Server>>, headers: HeaderMap, Fo
 }
 
 /// The pairing form: a code from `ragon web pair` and a name for this device.
-async fn pair(State(server): State<Arc<Server>>, Form(form): Form<HashMap<String, String>>) -> Response {
+async fn pair(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
     let code = form.get("code").map(|code| code.trim().to_string()).unwrap_or_default();
     let name = form.get("name").map(String::as_str).unwrap_or_default();
     let state = &server.config.state_dir;
@@ -1839,22 +1910,27 @@ async fn pair(State(server): State<Arc<Server>>, Form(form): Form<HashMap<String
     // key, AUTH §14.1), never as a device: no cookie it could keep without one. Devices paired
     // before stay until their migration revokes them.
     if ask::is_bridge_device(name) && server.served_account().is_some() {
-        return text(StatusCode::FORBIDDEN, BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
+        return page_refusal(StatusCode::FORBIDDEN, &headers, "/pair", BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
     }
-    if auth::take_pairing_code(state, &code) {
+    let outcome = auth::take_pairing_code_outcome(state, &code);
+    if outcome == auth::CodeOutcome::Valid {
         server.pairing_failures.store(0, Ordering::Relaxed);
         return match auth::add_device(state, name) {
             Ok((_, token)) => redirect_with_cookie(format!(
                 "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}",
                 auth::DEVICE_COOKIE
             )),
-            Err(err) => text(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not record the device: {err}\n")),
+            Err(err) => page_refusal(StatusCode::INTERNAL_SERVER_ERROR, &headers, "/pair", &format!("Could not record the device: {err}\n")),
         };
     }
     // Ten wrong codes withdraw every pending one: guessing eight digits takes far more.
     server.pairing_failed();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    html(StatusCode::UNAUTHORIZED, &assets::pair_html(Some("That code is wrong or has expired. Run `ragon web pair` for a new one.")))
+    let message = match outcome {
+        auth::CodeOutcome::Expired => "That pairing code has expired. Run `ragon web pair` for a new one.",
+        _ => "That pairing code was not accepted. Check the eight digits, or run `ragon web pair` for a new one.",
+    };
+    html(StatusCode::UNAUTHORIZED, &assets::pair_html(Some(message)))
 }
 
 /// A file name a browser sent, made safe to write: its last component, printable, not hidden.
@@ -1885,18 +1961,19 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
     if let Some(refused) = refuse_watch(&server, request.headers()) {
         return refused;
     }
+    let req_headers = request.headers().clone();
     let cap = match query.get("kind").map(String::as_str) {
         Some("image") => IMAGE_CAP,
         Some("file") | None => FILE_CAP,
-        Some(_) => return text(StatusCode::BAD_REQUEST, "kind is image or file\n"),
+        Some(_) => return page_refusal(StatusCode::BAD_REQUEST, &req_headers, "/api/upload", "kind is image or file\n"),
     };
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
-        return text(StatusCode::NOT_FOUND, "Attachments go to an Ask thread, and that is not one.\n");
+        return page_refusal(StatusCode::NOT_FOUND, &req_headers, "/api/upload", "Attachments go to an Ask thread, and that is not one.\n");
     };
-    let declared = header_str(request.headers(), header::CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok());
+    let declared = header_str(&req_headers, header::CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok());
     if declared.is_some_and(|length| length > cap) {
-        return text(StatusCode::PAYLOAD_TOO_LARGE, &format!("The limit is {} MB.\n", cap >> 20));
+        return page_refusal(StatusCode::PAYLOAD_TOO_LARGE, &req_headers, "/api/upload", &format!("The limit is {} MB.\n", cap >> 20));
     }
     // The first name nothing holds: a check before the create would race another upload of the name.
     let name = clean_file_name(query.get("name").map(String::as_str).unwrap_or_default());
@@ -1912,8 +1989,10 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
             Ok(file) => break (path, file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
-                return text(
+                return page_refusal(
                     StatusCode::INTERNAL_SERVER_ERROR,
+                    &req_headers,
+                    "/api/upload",
                     &format!("Could not write the attachment: {err}\n"),
                 );
             }
@@ -1926,25 +2005,25 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
             Ok(chunk) => chunk,
             Err(_) => {
                 let _ = tokio::fs::remove_file(&path).await;
-                return text(StatusCode::BAD_REQUEST, "The upload broke off.\n");
+                return page_refusal(StatusCode::BAD_REQUEST, &req_headers, "/api/upload", "The upload broke off.\n");
             }
         };
         written += chunk.len() as u64;
         if written > cap {
             drop(file);
             let _ = tokio::fs::remove_file(&path).await;
-            return text(StatusCode::PAYLOAD_TOO_LARGE, &format!("The limit is {} MB.\n", cap >> 20));
+            return page_refusal(StatusCode::PAYLOAD_TOO_LARGE, &req_headers, "/api/upload", &format!("The limit is {} MB.\n", cap >> 20));
         }
         if let Err(err) = file.write_all(&chunk).await {
             let _ = tokio::fs::remove_file(&path).await;
-            return text(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not write the attachment: {err}\n"));
+            return page_refusal(StatusCode::INTERNAL_SERVER_ERROR, &req_headers, "/api/upload", &format!("Could not write the attachment: {err}\n"));
         }
     }
     // A write's error (a full disk) comes back from the next call on the file, here the flush.
     if let Err(err) = file.flush().await {
         drop(file);
         let _ = tokio::fs::remove_file(&path).await;
-        return text(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not write the attachment: {err}\n"));
+        return page_refusal(StatusCode::INTERNAL_SERVER_ERROR, &req_headers, "/api/upload", &format!("Could not write the attachment: {err}\n"));
     }
     drop(file);
     let mut answer = json!({ "path": path.to_string_lossy(), "bytes": written });
