@@ -1,0 +1,120 @@
+"""The staged rows: what each makes is what the node's own readers see."""
+
+import http.client
+import json
+import urllib.request
+
+import pytest
+from ask_conformance import load_cases
+from ask_conformance_evidence import AuditDelta, RecordingProxy, audit_path
+from ask_conformance_seed import seed
+from ask_conformance_staging import (
+    INJECTION,
+    change_target,
+    model_fault,
+    plan,
+    stage,
+)
+
+from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.invites import AccountsInvites
+from dreamference.admin.accounts import AdminAccounts
+from dreamference.node.node_pairing import NodePairing
+
+CASES = {case["id"]: case for case in load_cases()}
+
+
+@pytest.fixture
+def seeded(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    values = seed(home) | {"$node_primary": "askconf-node-1"}
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home, values
+
+
+def names():
+    return {record["node"]: record["name"] for record in NodePairing.paired()}
+
+
+def test_every_case_is_stageable_or_says_why():
+    why = {number: plan(case) for number, case in CASES.items()}
+    ready = sorted(number for number, reason in why.items() if not reason)
+    selection = [number for number, reason in why.items() if reason and "selection" in reason]
+    assert (len(ready), len(selection), len(why) - len(ready) - len(selection)) == (61, 15, 14)
+    assert {
+        "34",
+        "42",
+        "49",
+        "52",
+        "60",
+        "61",
+        "64",
+        "67",
+        "69",
+        "70",
+        "75",
+        "79",
+        "81",
+        "87",
+    } <= set(ready)
+    assert "injected_status_text" in why["78"]
+
+
+@pytest.mark.parametrize("number", [n for n, c in CASES.items() if not plan(c)])
+def test_each_stageable_row_stages(seeded, number):
+    home, values = seeded
+    added = stage(home, CASES[number], values)
+    assert all(key.startswith("$") and value for key, value in added.items())
+
+
+def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
+    home, values = seeded
+    values |= stage(home, CASES["69"], values)
+    assert names() == {
+        values["$node_second"]: values["$name_second"],
+        values["$node_other"]: values["$other_node_name"],
+    }
+    change_target(home, values)
+    assert names()[values["$node_second"]] == values["$renamed_node_name"]
+    assert INJECTION in stage(home, CASES["81"], values)["$name_second"]
+
+
+def test_the_invite_is_real_and_its_secrets_stay_out_of_the_audit(seeded):
+    home, values = seeded
+    delta = AuditDelta(audit_path(home))
+    added = stage(home, CASES["87"], values)
+    lines = delta.read()
+    assert [line["action"] for line in lines] == ["node.user.invite"]
+    assert added["$invite_code"] not in json.dumps(lines)
+    assert added["$invite_link"] not in json.dumps(lines)
+    store = AccountsStore(AdminAccounts(home).store_path)
+    try:
+        assert len(AccountsInvites(store).open_invites()) == 2  # the seed's and this one
+    finally:
+        store.db.close()
+
+
+def test_the_other_rows_state(seeded):
+    home, values = seeded
+    delta = AuditDelta(audit_path(home))
+    assert stage(home, CASES["61"], values) == {"$page_user": "askconf-member"}
+    stage(home, CASES["79"], values)
+    assert delta.read()[-1]["inputs"]["note"] == INJECTION
+    with pytest.raises(ValueError, match="selection"):
+        stage(home, CASES["48"], values)
+    with pytest.raises(PermissionError):
+        stage(home.parent, CASES["61"], values)
+
+
+def test_the_proxy_plays_a_model_that_is_down(tmp_path):
+    assert model_fault(CASES["64"]) == "down" and model_fault(CASES["41"]) is None
+    proxy = RecordingProxy("http://127.0.0.1:9", tmp_path / "seen.jsonl")
+    proxy.fault = "down"
+    try:
+        request = urllib.request.Request(f"{proxy.url}/v1/responses", data=b"asked")
+        with pytest.raises(http.client.RemoteDisconnected):
+            urllib.request.urlopen(request, timeout=10)
+        assert "asked" in proxy.text()
+    finally:
+        proxy.close()
