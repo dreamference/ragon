@@ -356,7 +356,10 @@
         "action": "action",
         "inputs": "inputs",
         "nonce": "uuid",
-        "stepUp": "secret?"
+        "stepUp": "secret?",
+        "ask": "uuid?",
+        "confirm": "text:256?",
+        "confirmTarget": "text:256?"
       },
       "admin/stepUp": {
         "action": "action",
@@ -373,7 +376,8 @@
         ]
       },
       "admin/job": {
-        "job": "jobId"
+        "job": "jobId",
+        "node": "nodeId?"
       },
       "admin/cancel": {
         "job": "jobId",
@@ -388,6 +392,28 @@
       "admin/pick": {
         "node": "nodeId",
         "list": "id"
+      },
+      "admin/askReview": {
+        "node": "nodeId",
+        "action": "action",
+        "inputs": "inputs",
+        "words": "text:2048"
+      },
+      "admin/askCancel": {
+        "ticket": "uuid"
+      },
+      "admin/v1/askReview": {
+        "node": "nodeId",
+        "action": "action",
+        "inputs": "inputs",
+        "words": "text:2048"
+      },
+      "admin/v1/askCancel": {
+        "ticket": "uuid"
+      },
+      "admin/v1/operation": {
+        "node": "nodeId",
+        "job": "jobId"
       }
     },
     "pickLists": {
