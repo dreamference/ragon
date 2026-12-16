@@ -269,3 +269,27 @@ def test_node_user_log_admin_prints_the_admin_audit(capsys):
     assert AccountsAdmin.run(parser.parse_args(["user", "log", "--admin", "--days", "3"])) == 0
     out = capsys.readouterr().out
     assert "server.stop" in out and "node=node-a" in out
+
+
+@pytest.mark.parametrize("action", ["audit.search", "audit.export"])
+def test_runner_returns_public_audit_rows(action, audit, monkeypatch):
+    from dreamference.admin.runner import AdminRunner
+
+    monkeypatch.setattr(AdminAudit, "default_path", staticmethod(lambda: audit.path))
+    _action(audit, result="refused", reason="restricted", via="apiKey", key="work-key")
+    _action(audit, result="cancelled")
+    query = {"from": "2026-11-29", "to": "2026-11-29"}
+    if action == "audit.search":
+        query["result"] = "refused"
+    answer = AdminRunner.run({"action": action, "inputs": query})
+    assert answer["ok"]
+    rows = answer["fields"]["rows"]
+    assert rows[0] == {
+        "when": "2026-11-29T10:00:00Z",
+        "what": "server.start",
+        "who": "work-key",
+        "node": "node-a",
+        "result": "refused",
+        "via": "key",
+    }
+    assert len(rows) == (1 if action == "audit.search" else 2)
