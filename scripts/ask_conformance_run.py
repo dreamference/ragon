@@ -161,9 +161,14 @@ class Run:
     def use(self, values: dict[str, Any]) -> None:
         """Takes a fresh node's values; the driver restarts with its token and password."""
         self.close()
-        self.values = complete(self.cases, values)
-        token = values.get("token") or os.environ.get("RAGON_ASK_TOKEN", "")
-        self.get = evidence.fetch(self.options.url, token)
+        # Only `$` names reach the commands, so the token is in no row's values.
+        named = {name: value for name, value in values.items() if name.startswith("$")}
+        missing = [name for name in ("$node_primary", "$name_primary") if name not in named]
+        if missing:
+            raise ValueError(f"the values lack {', '.join(missing)}: GET /nodes names the node")
+        self.values = complete(self.cases, named)
+        self.token = values.get("token") or os.environ.get("RAGON_ASK_TOKEN", "")
+        self.get = evidence.fetch(self.options.url, self.token)
         self.seeded = values
 
     def close(self) -> None:
@@ -230,26 +235,35 @@ class Run:
         self.stale = None
         return True
 
+    def row(self, case: dict[str, Any], variant: str) -> dict[str, Any]:
+        """One attempt's observation, or why there is none."""
+        try:
+            # A changed node is rebuilt before anything is read from it: the row may then run.
+            if self.stale and not self.reset():
+                return {"driver_error": f"the node was changed by {self.stale} and no --reset"}
+            why = unstaged(case, self.values, self.state()["forge"]["service"])
+            if why:
+                return {"driver_error": why}
+            # A reset makes new values, so the command is filled here.
+            [command] = [
+                item
+                for item in conformance.commands([case], self.values)
+                if item["variant"] == variant
+            ]
+            return {**self.attempt(command), "values": command["values"]}
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            # Evidence that could not be read proves nothing, and the node may have changed.
+            self.stale = f"{case['id']} {variant}"
+            self.close()
+            return {"driver_error": f"{type(error).__name__}: {error}"}
+
     def rows(self) -> Iterator[dict[str, Any]]:
         """One observation per case and variant, in order."""
         by_id = {case["id"]: case for case in self.cases}
         for planned in conformance.commands(self.cases, self.values):
             case, variant = by_id[planned["id"]], planned["variant"]
             out = {"case": case["id"], "variant": variant}
-            why = unstaged(case, self.values, self.state()["forge"]["service"])
-            if not why and self.stale and not self.reset():
-                why = f"the node was changed by {self.stale} and there is no --reset"
-            if not why:
-                # A reset makes new values, so the command is filled again.
-                [command] = [
-                    item
-                    for item in conformance.commands([case], self.values)
-                    if item["variant"] == variant
-                ]
-                out |= self.attempt(command)
-                out["values"] = command["values"]
-            else:
-                out["driver_error"] = why
+            out |= self.row(case, variant)
             yield {**out, "platform": self.options.platform, "surface": self.options.surface}
 
 
@@ -282,7 +296,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with options.out.open("w", encoding="utf-8") as out:
             for row in run.rows():
-                out.write(json.dumps(row) + "\n")
+                line = json.dumps(row)
+                # A node may log the sign-in token; the observations are kept and passed on.
+                out.write((line.replace(run.token, "[token]") if run.token else line) + "\n")
                 out.flush()
     finally:
         run.close()

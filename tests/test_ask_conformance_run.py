@@ -5,6 +5,7 @@ import runpy
 import sys
 from pathlib import Path
 
+import pytest
 from ask_conformance import judge, load_cases
 from ask_conformance_evidence import audit_path
 from ask_conformance_seed import seed
@@ -137,11 +138,48 @@ def test_after_a_row_changes_the_node_nothing_more_runs_without_a_reset(tmp_path
     assert all("changed by 40 confirm" in row["driver_error"] for row in rows)
 
 
-def test_a_reset_takes_the_new_nodes_values(tmp_path, monkeypatch):
+def test_a_changed_node_is_reset_before_the_next_row_reads_it(tmp_path, monkeypatch):
     fresh = tmp_path / "fresh.json"
-    fresh.write_text(json.dumps({"$node_primary": "n2", "$name_primary": "askconf-b"}))
+    fresh.write_text(
+        json.dumps({"$node_primary": "n2", "$name_primary": "askconf-b", "token": "tok-secret"})
+    )
     command = f"{sys.executable} -c \"print(open('{fresh}').read())\""
     run = make_run(tmp_path, monkeypatch, "--reset", command)[0]
+    run.cases = [CASES["41"]]
+    # A row left the forge on; only a reset puts it back, which the row needs.
     run.stale = "40 confirm"
-    assert run.reset()
-    assert run.values["$node_primary"] == "n2" and run.stale is None
+    stale_read = run.get
+
+    def forge_on(path):
+        return {"enabled": True, "role": "primary"} if path.endswith("/forge") else stale_read(path)
+
+    run.get = forge_on
+    real_use = RUN["Run"].use
+
+    def use(self, values):
+        real_use(self, values)
+        self.get = stale_read
+
+    monkeypatch.setattr(RUN["Run"], "use", use)
+    try:
+        rows = list(run.rows())
+    finally:
+        run.close()
+    assert not any("driver_error" in row for row in rows)
+    assert {row["values"]["$node_selected"] for row in rows} == {"n2"}
+    assert run.token == "tok-secret" and "tok-secret" not in json.dumps(rows)
+
+
+def test_evidence_that_cannot_be_read_fails_that_row_and_not_the_run(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.cases = [CASES["41"]]
+    run.get = lambda path: {"error": "denied"}
+    rows = list(run.rows())
+    assert len(rows) > 1
+    assert "KeyError" in rows[0]["driver_error"] and "no --reset" in rows[1]["driver_error"]
+
+
+def test_values_without_the_node_are_refused_at_the_start(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    with pytest.raises(ValueError, match="node_primary"):
+        run.use({})
