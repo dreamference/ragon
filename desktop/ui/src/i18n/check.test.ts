@@ -150,8 +150,6 @@ describe("Admin browser language and layout (T18)", () => {
     expect(() => t("admin.pageTitle", { area: "Server" })).toThrow(
       "Missing placeholder node for admin.pageTitle",
     );
-
-    const missingLocale = adminLocales.find((code) => !Object.hasOwn(rows, `../../i18n/${code}.json`));
-    if (missingLocale) expect(createAdminI18n(missingLocale).t("mode.admin")).toBe("Admin");
+    // An absent row (English text, English plural rules) is fallback.test.ts, with a table that lacks it.
   });
 });
