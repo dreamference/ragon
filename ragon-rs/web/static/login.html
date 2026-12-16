@@ -17,6 +17,12 @@
 <button class="primary" id="do-signin" type="button">Sign in</button>
 <button id="do-create" type="button">Create an account</button>
 <p id="company-box" hidden><button id="do-company" type="button">Sign in with company account</button></p>
+<div id="home-box" hidden>
+<p id="home-code" role="status" aria-live="polite"></p>
+<p id="home-wait"></p>
+<p><a id="home-open" href="#" target="_blank" rel="noopener noreferrer">Open page</a></p>
+<button id="home-cancel" type="button">Cancel</button>
+</div>
 </section>
 <section id="first" hidden>
 <p id="first-intro">Your company account is new here. Choose a name for your account on this node.</p>
@@ -26,6 +32,7 @@
 <section id="device" hidden>
 <p>Enter the code shown on the other device.</p>
 <label>Code <input id="user-code" autocomplete="off" maxlength="9"></label>
+<p id="request-info" role="status"></p>
 <button class="primary" id="do-approve" type="button">Approve</button>
 <button id="do-deny" type="button">Deny</button>
 </section>

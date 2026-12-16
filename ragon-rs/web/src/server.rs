@@ -583,6 +583,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/auth/refresh", post(auth_refresh))
         .route("/api/auth/session", post(auth_session).delete(auth_logout))
         .route("/api/auth/device", post(auth_device))
+        .route("/api/auth/device-lookup", post(auth_device_lookup))
         .route("/api/auth/authorize", post(auth_authorize))
         .route("/pair", get(pair_page).post(pair))
         .route("/pair.css", get(pair_css))
@@ -666,7 +667,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
     let public = matches!(
         path,
-        "/login" | "/pair" | "/pair.css" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
+        "/login" | "/pair" | "/pair.css" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/device-lookup" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
     ) || crate::enterprise::PUBLIC_PATHS.contains(&path)
         || (path == "/bridge.js" && server.front_host_ok(headers));
     if !public && !server.authenticated(path, headers) {
@@ -1727,6 +1728,19 @@ async fn auth_device(State(server): State<Arc<Server>>, headers: HeaderMap, exte
         asked["decision"] = json!("deny");
     }
     limited(server.login.as_user_from(&peer, "POST", "/oauth/device/approve", token, Some(&asked)).await)
+}
+
+/// What the approver may check before deciding (enterprise sign-in §3): who asks, from where and
+/// since when. Only a signed-in person; the accounts service rate limits it.
+async fn auth_device_lookup(State(server): State<Arc<Server>>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
+    let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
+    let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) else {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
+    };
+    let Some(code) = field(&body, "user_code") else {
+        return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_request", "error_description": "user_code is required." }));
+    };
+    forwarded(server.login.as_user("POST", "/oauth/device/lookup", token, Some(&json!({ "user_code": code }))).await)
 }
 
 /// Forgejo's authorization step (AUTH §14.2, §14.4): the signed-in user allows the client; the
