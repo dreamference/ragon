@@ -106,8 +106,9 @@ export function AuditPage({ source, save, initial }: {
   source: AuditSource; save(name: string, text: string): void; initial?: Partial<AuditQuery> & { lines?: AuditLine[] };
 }) {
   const [query, setQuery] = useState<AuditQuery>({ from: "", to: "", result: "any", ...initial });
+  const [initialResult] = useState<AuditSnapshot | undefined>(() => initial?.lines && { lines: initial.lines, query });
   const { check, run: runCheck } = useCheck<AuditSnapshot>();
-  const result = check.value ?? (initial?.lines && { lines: initial.lines, query });
+  const result = check.value ?? initialResult;
   const lines = result?.lines;
   const attempted = useRef<AuditQuery>(query);
   const [note, setNote] = useState("");

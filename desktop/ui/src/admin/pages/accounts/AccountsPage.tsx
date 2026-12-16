@@ -54,7 +54,7 @@ export interface AccountsMutationCallbacks {
     clearSelectedUser: boolean;
   }): void;
   onRefreshed(snapshot: AccountsSnapshot, activeSelectedUser: string | null): void;
-  onRefreshFailed(): void;
+  onRefreshFailed?(): void;
   onActionFailed(): void;
 }
 
@@ -106,12 +106,12 @@ export async function runAccountsMutation(
   try {
     const next = await runReload(transport, nodeId);
     if (!next) {
-      callbacks.onRefreshFailed();
+      callbacks.onRefreshFailed?.();
       return;
     }
     callbacks.onRefreshed(next, activeSelectedUser);
   } catch {
-    callbacks.onRefreshFailed();
+    callbacks.onRefreshFailed?.();
   }
 }
 
@@ -343,7 +343,7 @@ export function AccountsPage({
   initialSnapshot?: AccountsSnapshot | null;
   initialSelectedUser?: string | null;
 }) {
-  const { check, run } = useCheck<AccountsSnapshot>(initialSnapshot ? "idle" : "pending");
+  const { check, run } = useCheck<AccountsSnapshot>("pending");
   const snapshot = check.value ?? initialSnapshot;
   const [selectedUser, setSelectedUser] = useState<string | null>(initialSelectedUser);
   const [pending, setPending] = useState<Pending>();
@@ -379,6 +379,12 @@ export function AccountsPage({
   const find = (id: string) => catalogue.find(entry => entry.id === id);
   const primaryNode = transport.nodes.find(item => item.id === transport.primary);
 
+  const refresh = useCallback(() => run(async () => {
+    const next = await loadAccounts(transport, node.id);
+    if (!next) throw new Error(text.unreadable);
+    return next;
+  }), [run, transport, node.id]);
+
   function syncPersonLimits(entry: AccountEntry | undefined) {
     setLimitsSessions(
       entry?.limits.sessions !== null && entry?.limits.sessions !== undefined
@@ -401,14 +407,9 @@ export function AccountsPage({
     syncPersonLimits(entry);
   }
 
-  const refresh = useCallback(() => run(async () => {
-    const next = await loadAccounts(transport, node.id);
-    if (!next) throw new Error(text.unreadable);
-    return next;
-  }), [run, transport, node.id]);
-
   useEffect(() => { void refresh(); }, [refresh]);
-  const checkStatus = <CheckStatus id="accounts" check={check} retry={refresh} failure={text.unreadable} pending={text.loading} stale />;
+  const checkStatus = <CheckStatus id="accounts" check={check} retry={refresh}
+    failure={snapshot ? text.refreshFailed : text.unreadable} pending={text.loading} stale />;
 
   async function execute(item: Pending, proof?: string) {
     const asked = required;
@@ -421,6 +422,7 @@ export function AccountsPage({
       await runAccountsMutation(transport, node.id, item, proof, {
         wasRequired: asked,
         selectedUser: currentSelected,
+        reloadAccounts: refresh,
         onStepUp(nextItem, reason) {
           // Nothing ran: ask in the same dialog; after a proof, say it was not accepted.
           setRequired(true);
@@ -447,7 +449,6 @@ export function AccountsPage({
           }
         },
         onRefreshed(next, activeSelectedUser) {
-          void run(async () => next);
           if (activeSelectedUser) {
             const updated = next.users.find(u => u.username === activeSelectedUser);
             if (!updated) {
@@ -456,9 +457,6 @@ export function AccountsPage({
               syncPersonLimits(updated);
             }
           }
-        },
-        onRefreshFailed() {
-          setProblem(text.refreshFailed);
         },
         onActionFailed() {
           setProblem(text.failed);

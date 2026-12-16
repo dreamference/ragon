@@ -57,6 +57,7 @@ export function useCheck<T>(initialPhase: CheckState["phase"] = "idle") {
       if (attempt === revision.current) {
         const at = Date.now();
         setCheck(previous => updateCheck(previous, { kind: "accepted", value, at }));
+        return value;
       }
     } catch {
       if (attempt === revision.current) setCheck(previous => updateCheck(previous, { kind: "failed" }));
