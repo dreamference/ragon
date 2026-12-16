@@ -93,13 +93,20 @@ impl Engine for ChildEngine {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // A process group of its own, so a stop's Ctrl-Break goes to it alone (never to group 0,
-            // which holds the sender). A supervisor with a console gives the program that console
-            // (a Ctrl-Break needs a shared one); without one, the program gets its own, hidden.
+            // A sidecar (`reap_tree`) gets a process group of its own, so a stop's Ctrl-Break goes
+            // to it alone (never to group 0, which holds the sender), and a supervisor with a
+            // console gives it that console (a Ctrl-Break needs a shared one); without one, it gets
+            // its own, hidden. The engine keeps its flags: its own hidden console, no group.
             use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
-            self.shares_console = has_console();
-            let own_console = if self.shares_console { 0 } else { CREATE_NO_WINDOW };
-            command.creation_flags((crate::windows_job::ENGINE_CREATION_FLAGS & !CREATE_NO_WINDOW) | CREATE_NEW_PROCESS_GROUP | own_console);
+            self.shares_console = self.reap_tree && has_console();
+            let flags = if !self.reap_tree {
+                crate::windows_job::ENGINE_CREATION_FLAGS
+            } else if self.shares_console {
+                (crate::windows_job::ENGINE_CREATION_FLAGS & !CREATE_NO_WINDOW) | CREATE_NEW_PROCESS_GROUP
+            } else {
+                crate::windows_job::ENGINE_CREATION_FLAGS | CREATE_NEW_PROCESS_GROUP
+            };
+            command.creation_flags(flags);
         }
         #[cfg(target_os = "macos")]
         {
@@ -191,7 +198,8 @@ impl ChildEngine {
         }
         #[cfg(windows)]
         {
-            ctrl_break(pid, self.shares_console)
+            // Only a sidecar has a process group of its own to send it to.
+            self.reap_tree && ctrl_break(pid, self.shares_console)
         }
     }
 
