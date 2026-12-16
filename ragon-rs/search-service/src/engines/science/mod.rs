@@ -8,6 +8,8 @@
 pub mod arxiv;
 pub mod crossref;
 pub mod openalex;
+pub mod pubmed;
+pub mod semantic_scholar;
 mod xml;
 
 use crate::{Engine, EngineCtx, EngineError};
@@ -36,12 +38,14 @@ static NEXT_SLOT_ID: AtomicU64 = AtomicU64::new(1);
 pub(super) enum ExpectedEnvelope {
     Json,
     AtomFeed,
+    PubmedArticleSet,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EnvelopeKind {
     Json,
     AtomFeed,
+    PubmedArticleSet,
     Html,
     Other,
 }
@@ -50,9 +54,15 @@ enum EnvelopeKind {
 pub fn engines() -> Vec<Box<dyn Engine>> {
     vec![
         Box::new(arxiv::Arxiv),
+        Box::new(semantic_scholar::SemanticScholar),
+        Box::new(pubmed::PubMed::new()),
         Box::new(crossref::Crossref),
         Box::new(openalex::OpenAlex),
     ]
+}
+
+pub(super) fn global_pacer() -> &'static ProviderPacer {
+    &GLOBAL_PACER
 }
 
 pub(super) fn page_offset(pageno: u32) -> u64 {
@@ -86,6 +96,11 @@ impl ProviderPacer {
             interval,
             next_allowed: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn interval(&self) -> Duration {
+        self.interval
     }
 
     pub(super) fn acquire(&self, provider_id: &'static str) -> PacedSlot<'_> {
@@ -249,7 +264,8 @@ pub(super) fn check_refusal_body(
     let kind = classify_envelope(bytes);
     match (expected, kind) {
         (ExpectedEnvelope::Json, EnvelopeKind::Json)
-        | (ExpectedEnvelope::AtomFeed, EnvelopeKind::AtomFeed) => Ok(()),
+        | (ExpectedEnvelope::AtomFeed, EnvelopeKind::AtomFeed)
+        | (ExpectedEnvelope::PubmedArticleSet, EnvelopeKind::PubmedArticleSet) => Ok(()),
         (_, EnvelopeKind::Html) => {
             let prefix = &bytes[..bytes.len().min(32 * 1024)];
             let lower = String::from_utf8_lossy(prefix).to_ascii_lowercase();
@@ -349,6 +365,9 @@ fn classify_envelope(bytes: &[u8]) -> EnvelopeKind {
         }
         if local_name == b"feed" {
             return EnvelopeKind::AtomFeed;
+        }
+        if local_name == b"PubmedArticleSet" {
+            return EnvelopeKind::PubmedArticleSet;
         }
         return EnvelopeKind::Other;
     }
@@ -535,10 +554,19 @@ mod tests {
     use crate::Category;
 
     #[test]
-    fn registers_batch_one_science_engines() {
+    fn registers_all_five_science_engines() {
         let list = engines();
         let ids: Vec<&str> = list.iter().map(|e| e.id()).collect();
-        assert_eq!(ids, vec!["arxiv", "crossref", "openalex"]);
+        assert_eq!(
+            ids,
+            vec![
+                "arxiv",
+                "semantic scholar",
+                "pubmed",
+                "crossref",
+                "openalex"
+            ]
+        );
         for engine in &list {
             assert_eq!(engine.categories(), &[Category::Science]);
         }
@@ -556,13 +584,20 @@ mod tests {
             Err(EngineError::Refused { retry_after: None })
         );
         assert_eq!(
-            check_refusal_body(b"Rate exceeded. Automated queries throttled.", ExpectedEnvelope::AtomFeed),
+            check_refusal_body(captcha_html, ExpectedEnvelope::PubmedArticleSet),
+            Err(EngineError::Refused { retry_after: None })
+        );
+        assert_eq!(
+            check_refusal_body(
+                b"Rate exceeded. Automated queries throttled.",
+                ExpectedEnvelope::AtomFeed
+            ),
             Err(EngineError::Refused { retry_after: None })
         );
     }
 
     #[test]
-    fn allows_challenge_keywords_inside_valid_atom_and_json_envelopes() {
+    fn allows_challenge_keywords_inside_valid_atom_pubmed_and_json_envelopes() {
         let atom_with_captcha_paper = br#"<?xml version="1.0" encoding="UTF-8"?>
             <!-- Atom feed comment -->
             <feed xmlns="http://www.w3.org/2005/Atom">
@@ -574,6 +609,26 @@ mod tests {
             </feed>"#;
         assert_eq!(
             check_refusal_body(atom_with_captcha_paper, ExpectedEnvelope::AtomFeed),
+            Ok(())
+        );
+
+        let pubmed_with_doctype_and_captcha = br#"<?xml version="1.0" ?>
+            <!DOCTYPE PubmedArticleSet PUBLIC "-//NLM//DTD PubMedArticle, 1st January 2025//EN" "https://dtd.nlm.nih.gov/ncbi/pubmed/out/pubmed_250101.dtd">
+            <PubmedArticleSet>
+              <PubmedArticle>
+                <MedlineCitation Status="MEDLINE">
+                  <PMID Version="1">39000001</PMID>
+                  <Article>
+                    <ArticleTitle>CAPTCHA accessibility under automated queries</ArticleTitle>
+                  </Article>
+                </MedlineCitation>
+              </PubmedArticle>
+            </PubmedArticleSet>"#;
+        assert_eq!(
+            check_refusal_body(
+                pubmed_with_doctype_and_captcha,
+                ExpectedEnvelope::PubmedArticleSet
+            ),
             Ok(())
         );
 
@@ -595,29 +650,29 @@ mod tests {
 
     #[test]
     fn pacer_enforces_ten_second_interval_per_provider_and_rolls_back_cancelled_slot() {
+        assert_eq!(global_pacer().interval(), Duration::from_secs(10));
         let pacer = ProviderPacer::new(MIN_PROVIDER_INTERVAL);
         let t0 = Instant::now();
 
-        let mut first = pacer.acquire_at("arxiv", t0);
+        let mut first = pacer.acquire_at("pubmed", t0);
         assert_eq!(first.wait_from(t0), Duration::ZERO);
         first.dispatched = true;
         drop(first);
 
         let t1 = t0 + Duration::from_millis(250);
-        let second = pacer.acquire_at("arxiv", t1);
+        let second = pacer.acquire_at("pubmed", t1);
         assert_eq!(
             second.wait_from(t1),
             Duration::from_secs(10) - Duration::from_millis(250)
         );
 
-        let mut other = pacer.acquire_at("openalex", t1);
+        let mut other = pacer.acquire_at("arxiv", t1);
         assert_eq!(other.wait_from(t1), Duration::ZERO);
         other.dispatched = true;
         drop(other);
 
-        // Dropping an un-dispatched tail reservation restores the provider schedule.
         drop(second);
-        let mut retry_after_cancel = pacer.acquire_at("arxiv", t1);
+        let mut retry_after_cancel = pacer.acquire_at("pubmed", t1);
         assert_eq!(
             retry_after_cancel.wait_from(t1),
             Duration::from_secs(10) - Duration::from_millis(250)
@@ -638,7 +693,6 @@ mod tests {
             Some("https://arxiv.org/abs/1311.2485v2".into())
         );
 
-        // 2026-12-15T00:00:00Z = 20802 days * 86400 = 1_797_292_800
         let dec_15_2026 = SystemTime::UNIX_EPOCH + Duration::from_secs(20_802 * 86_400);
         assert_eq!(
             since_date_utc(dec_15_2026, "day"),
