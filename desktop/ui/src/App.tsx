@@ -129,7 +129,7 @@ import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminConnection, AdminShell, ModeSwitch } from "./admin/AdminShell";
-import { adminLocation, navigateAdmin, readAdminRoute, watchAdminRoute } from "./admin/navigation";
+import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAdminRoute } from "./admin/navigation";
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { connectAsk } from "./admin/ask/connect";
 import type { AskPorts } from "./admin/ask/port";
@@ -289,7 +289,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const adminAccounts = adminSession?.accounts;
   const previousPrincipal = useRef<string | null>(null);
   useLayoutEffect(() => {
-    const changed = previousPrincipal.current !== null && previousPrincipal.current !== principal;
+    const changed = principalChanged(previousPrincipal.current, principal);
     previousPrincipal.current = principal;
     if (changed) setConnectedAdmin(undefined);
     if ((changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
