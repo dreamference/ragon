@@ -183,6 +183,12 @@ impl Login {
         call(&self.addr, "POST", "/oauth/token", &[], Some(("application/x-www-form-urlencoded", &form_encode(fields)))).await
     }
 
+    /// A company sign-in step (`enterprise.rs`), naming the browser's address for the rate limits.
+    pub async fn enterprise(&self, step: &str, body: &Value, peer: &str) -> Result<(u16, Value), String> {
+        let path = format!("/internal/enterprise/{step}");
+        call(&self.addr, "POST", &path, &[("X-Ragon-Peer", peer)], Some(("application/json", &body.to_string()))).await
+    }
+
     /// A call to the service on behalf of the signed-in user.
     pub async fn as_user(&self, method: &str, path: &str, token: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let bearer = format!("Bearer {token}");

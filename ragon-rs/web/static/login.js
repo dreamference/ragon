@@ -81,5 +81,14 @@
   });
   if (query.get("user_code")) $("user-code").value = query.get("user_code");
 
-  fresh().then(function (s) { if (s) afterSignIn(); else show("signin"); });
+  // Back from the company provider: fetch the session that waits for this browser, once.
+  function company() {
+    if (query.get("company") !== "1") return fresh();
+    history.replaceState(null, "", path);
+    return post("/auth/enterprise/session").then(function (r) {
+      return r.ok ? store(r.body) : fresh();
+    });
+  }
+
+  company().then(function (s) { if (s) afterSignIn(); else show("signin"); });
 })();

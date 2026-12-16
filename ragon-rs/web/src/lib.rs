@@ -30,6 +30,7 @@ pub mod chat_settings;
 pub mod cli;
 pub mod devices;
 pub mod documents;
+pub mod enterprise;
 pub mod forge;
 pub mod ide_bridge;
 pub mod monitor_status;

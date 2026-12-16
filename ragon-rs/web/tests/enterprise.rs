@@ -1,0 +1,183 @@
+//! Company sign-in's browser addresses against a stand-in accounts service: the cookie, the
+//! `Origin` check, the callback's query passed on as a body, and the one-time session.
+
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use axum::body::Body;
+use axum::http::Request;
+use axum::http::StatusCode;
+use axum::http::header;
+use axum::response::Response;
+use ragon_web_server::server;
+use ragon_web_server::server::Config;
+use ragon_web_server::server::Server;
+use serde_json::Value;
+use serde_json::json;
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
+use tower::ServiceExt;
+
+const HOST: &str = "127.0.0.1:3100";
+
+/// Request line, peer header and body of every call the stand-in got.
+type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
+
+async fn accounts(seen: Seen) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let (head, body) = loop {
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                    if body.len() >= length || n == 0 {
+                        break (head.to_string(), body.to_string());
+                    }
+                }
+                if n == 0 {
+                    break (text, String::new());
+                }
+            };
+            let first = head.lines().next().unwrap_or_default().to_string();
+            let peer = head.lines().find_map(|l| l.strip_prefix("X-Ragon-Peer: ")).unwrap_or_default().to_string();
+            let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            seen.lock().unwrap().push((first.clone(), peer, body.clone()));
+            let (status, answer) = if first.contains("/internal/enterprise/start") {
+                (200, json!({ "authorization_url": "https://idp.test/auth?state=s1", "handle": "handle-1", "max_age": 300 }))
+            } else if first.contains("/internal/enterprise/callback") {
+                match body["code"].as_str() {
+                    Some("signin") => (200, json!({ "ok": true, "purpose": "signin", "return_to": "/signin?company=1" })),
+                    Some("test") => (200, json!({ "ok": true, "purpose": "test", "message": "The test passed.", "identity": { "issuer": "https://idp.test", "subject": "ab\u{2026}yz" } })),
+                    _ => (200, json!({ "ok": false, "purpose": "signin", "message": "<b>No</b> such sign-in." })),
+                }
+            } else if body["handle"] == "handle-1" {
+                (200, json!({ "access_token": "at1", "refresh_token": "rt1" }))
+            } else {
+                (400, json!({ "error": "invalid_grant" }))
+            };
+            let text = answer.to_string();
+            let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+    });
+    addr
+}
+
+async fn web(seen: Seen) -> (Arc<Server>, std::path::PathBuf) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("ragon-web-enterprise-{}-{next}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config { accounts_addr: accounts(seen).await, ..Config::for_test(&dir, dir.join("home"), 3100) };
+    (Server::new(config).unwrap(), dir)
+}
+
+async fn send(server: &Arc<Server>, request: Request<Body>) -> Response {
+    server::router(server.clone()).oneshot(request).await.unwrap()
+}
+
+fn post(path: &str, origin: &str, cookie: &str, body: Value) -> Request<Body> {
+    Request::post(path)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, origin)
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn get(path: &str, cookie: &str) -> Request<Body> {
+    Request::get(path).header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap()
+}
+
+async fn text(response: Response) -> String {
+    String::from_utf8(axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap()
+}
+
+fn cookie_of(response: &Response) -> String {
+    response.headers().get(header::SET_COOKIE).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn start_is_same_origin_and_keeps_the_handle_in_a_cookie_only() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+
+    let foreign = send(&server, post("/auth/enterprise/start", "https://evil.test", "", json!({}))).await;
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    assert!(seen.lock().unwrap().is_empty());
+
+    let started = send(&server, post("/auth/enterprise/start", "http://127.0.0.1:3100", "", json!({ "purpose": "test", "ticket": "t1", "other": 1 }))).await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let cookie = cookie_of(&started);
+    for part in ["ragon_enterprise=handle-1", "Secure", "HttpOnly", "SameSite=Lax", "Path=/auth/enterprise", "Max-Age=300"] {
+        assert!(cookie.contains(part), "{cookie}");
+    }
+    let body = text(started).await;
+    assert!(body.contains("https://idp.test/auth") && !body.contains("handle-1"), "{body}");
+    assert_eq!(seen.lock().unwrap()[0].2, json!({ "purpose": "test", "ticket": "t1" }));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_callback_passes_the_query_as_a_body_and_answers_uncached_without_referrer() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+
+    let signed = send(&server, get("/auth/enterprise/callback?state=s1&code=signin&extra=x", "ragon_enterprise=handle-1")).await;
+    assert_eq!(signed.status(), StatusCode::SEE_OTHER);
+    assert_eq!(signed.headers()[header::LOCATION], "/signin?company=1");
+    assert_eq!(signed.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(signed.headers()[header::REFERRER_POLICY], "no-referrer");
+    assert!(cookie_of(&signed).contains("ragon_enterprise=handle-1;"));
+    let (line, _, body) = seen.lock().unwrap()[0].clone();
+    assert!(!line.contains("code=") && !line.contains("s1"), "{line}");
+    assert_eq!(body, json!({ "state": "s1", "code": "signin", "handle": "handle-1" }));
+
+    let tested = send(&server, get("/auth/enterprise/callback?state=s1&code=test", "ragon_enterprise=handle-1")).await;
+    assert_eq!(tested.status(), StatusCode::OK);
+    assert!(cookie_of(&tested).contains("Max-Age=0"));
+    assert!(text(tested).await.contains("Issuer https://idp.test"));
+
+    let refused = send(&server, get("/auth/enterprise/callback?state=zz&code=bad", "")).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let shown = text(refused).await;
+    assert!(shown.contains("&lt;b&gt;No&lt;/b&gt;") && !shown.contains("zz"), "{shown}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_session_is_fetched_with_the_cookie_and_the_cookie_is_cleared() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+
+    let none = send(&server, post("/auth/enterprise/session", origin, "", json!({}))).await;
+    assert_eq!(none.status(), StatusCode::BAD_REQUEST);
+    let foreign = send(&server, post("/auth/enterprise/session", "https://evil.test", "ragon_enterprise=handle-1", json!({}))).await;
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    let got = send(&server, post("/auth/enterprise/session", origin, "ragon_enterprise=handle-1", json!({}))).await;
+    assert_eq!(got.status(), StatusCode::OK);
+    assert!(cookie_of(&got).contains("Max-Age=0"));
+    assert!(text(got).await.contains("at1"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_test_page_reads_its_ticket_from_the_fragment() {
+    let (server, dir) = web(Seen::default()).await;
+
+    let page = send(&server, get("/auth/enterprise/test", "")).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let script = send(&server, get("/auth/enterprise/test.js", "")).await;
+    assert!(text(script).await.contains("location.hash"));
+    let _ = std::fs::remove_dir_all(dir);
+}

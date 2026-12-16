@@ -547,6 +547,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/device", get(signin_page))
         .route("/oauth/authorize", get(signin_page))
         .route("/codex/device", get(codex_device))
+        .merge(crate::enterprise::routes())
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/refresh", post(auth_refresh))
         .route("/api/auth/session", post(auth_session).delete(auth_logout))
@@ -631,7 +632,8 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     let public = matches!(
         path,
         "/login" | "/pair" | "/pair.css" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
-    ) || (path == "/bridge.js" && server.front_host_ok(headers));
+    ) || crate::enterprise::PUBLIC_PATHS.contains(&path)
+        || (path == "/bridge.js" && server.front_host_ok(headers));
     if !public && !server.authenticated(path, headers) {
         let response = if path == "/" || path == "/index.html" {
             html(StatusCode::UNAUTHORIZED, &assets::locked_html(server.front_host_ok(headers)))
