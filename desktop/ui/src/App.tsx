@@ -3034,7 +3034,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
       return <main className="admin-shell"><aside>{modes}</aside><section>
-        <p role="status">{adminTransport === null ? "Admin could not connect to the primary." : "Connecting to Admin…"}</p>
+        <h1>Admin</h1><p role="status">{adminTransport === null ? "Admin could not connect to the primary." : "Connecting to Admin…"}</p>
       </section></main>;
     }
     return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} />;

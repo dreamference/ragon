@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { CANVAS, SYMBOLS, themeArgument, themeChoice, themeFromArgv, windowColours } from "./theme";
 
 const UI = path.join(__dirname, "..", "..", "ui", "src");
-const css = fs.readFileSync(path.join(UI, "styles.css"), "utf-8");
+const css = fs.readFileSync(path.resolve(UI, "../../../ragon-rs/web/static/design.css"), "utf-8");
 
 /** `--canvas` in the first rule whose selector is exactly `selector`. */
 function canvasOf(selector: string): string | undefined {
