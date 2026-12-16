@@ -1,6 +1,7 @@
-// The public sign-in and Account scripts in a non-English page: known refusals read in the page's
-// language, unknown ones keep the server's words as diagnostics, dates follow the page's language.
-import { describe, expect, it } from "vitest";
+// The public sign-in and Account scripts in a non-English page: refusals read in the page's language (Create's
+// expected ones say what to change), the service's own words go to the console only, dates follow the page's
+// language.
+import { afterEach, describe, expect, it, vi } from "vitest";
 import accountJs from "../../../../ragon-rs/web/static/account.js?raw";
 import frenchTable from "../../../../ragon-rs/web/static/i18n/fr.json";
 import loginJs from "../../../../ragon-rs/web/static/login.js?raw";
@@ -74,13 +75,17 @@ describe("public sign-in in French (finding 3)", () => {
     expect(byId("message").className).toBe("bad");
   });
 
-  it("keeps an unknown failure's own words after the French sentence", async () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("says an unknown sign-in failure generically, its code and words only in the console", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { byId } = page(loginJs, "/login", url => url === "/api/auth/login"
-      ? [502, { error: "server_error", error_description: "accounts service unreachable" }] : [404, {}]);
+      ? [502, { error: "server_error", error_description: "fixture backend diagnostic" }] : [404, {}]);
     await settle();
     byId("do-signin").on.click();
     await settle();
-    expect(byId("message").textContent).toBe(`${fr("access.js.signInFailed")} (accounts service unreachable)`);
+    expect(byId("message").textContent).toBe(fr("access.js.signInFailed"));
+    expect(warn).toHaveBeenCalledWith("refused:", "server_error", "fixture backend diagnostic");
   });
 
   it("shows the node's own first-account sentence as it is: it names the node and the command", async () => {
@@ -93,16 +98,49 @@ describe("public sign-in in French (finding 3)", () => {
     expect(byId("message").textContent).toBe(sentence);
   });
 
-  it("keeps the service's reason when creating an account is refused for a cause the page cannot name", async () => {
-    const { byId } = page(loginJs, "/login", url => url === "/api/auth/login"
-      ? [400, { error: "invalid_request", error_description: "sample-account already exists." }] : [404, {}]);
+  const create = async (status: number, body: unknown, username = "sample-account") => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { byId, requests } = page(loginJs, "/login", url => url === "/api/auth/login" ? [status, body] : [404, {}]);
     await settle();
+    byId("username").value = username;
     byId("do-create").on.click();
     await settle();
-    expect(byId("message").textContent).toBe(`${fr("access.js.signInFailed")} (sample-account already exists.)`);
+    expect(requests).toContain("/api/auth/login");
+    return byId("message");
+  };
+
+  it("tells Create a taken name in French and asks for another, naming the name typed", async () => {
+    // The accounts service's answer for a name in use (accounts_oauth.py password grant, accounts_store.py create_user).
+    const message = await create(400, { error: "invalid_request", error_description: "sample-account already exists." });
+    expect(message.textContent).toBe(fr("access.js.nameTaken").replace("{name}", "sample-account"));
+    expect(message.textContent).not.toBe(fr("access.js.signInFailed"));
+    expect(message.className).toBe("bad");
   });
 
-  it("reads a device refusal in the service's API shape: a known code in French, an unknown one with its words", async () => {
+  it("tells Create what a valid name and password are when the service rejects them", async () => {
+    for (const reason of [
+      "A password is at most 256 characters.",
+      "A username is 1 to 32 characters of letters, digits, '.', '_' and '-'.",
+      "username, password and a valid client_id are required.",
+    ]) {
+      const message = await create(400, { error: "invalid_request", error_description: reason }, "bad name!");
+      expect(message.textContent).toBe(fr("access.js.createInvalid"));
+    }
+  });
+
+  it("says an unknown Create failure generically, without the service's words", async () => {
+    const message = await create(502, { error: "server_error", error_description: "fixture backend diagnostic" });
+    expect(message.textContent).toBe(fr("access.js.createFailed"));
+    expect(message.textContent).not.toContain("fixture");
+  });
+
+  it("asks for a new password in French when the account must change it", async () => {
+    const message = await create(400, { error: "password_change_required", error_description: "Choose a new password to sign in." });
+    expect(message.textContent).toBe(fr("access.js.newPasswordNeeded"));
+  });
+
+  it("reads a device refusal in the service's API shape in French, an unknown one without its words", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const session = JSON.stringify({ access_token: "sample-access", refresh_token: "sample-refresh" });
     let answer: [number, unknown] = [400, { error: { code: "invalid_grant", message: "The code is unknown or has expired." } }];
     const { byId } = page(loginJs, "/device", url => {
@@ -119,7 +157,7 @@ describe("public sign-in in French (finding 3)", () => {
     answer = [503, { error: { code: "store_unavailable", message: "Store down." } }];
     byId("do-approve").on.click();
     await settle();
-    expect(byId("message").textContent).toBe(`${fr("access.js.codeRejected")} (Store down.)`);
+    expect(byId("message").textContent).toBe(fr("access.js.codeRejected"));
   });
 
   it("says an empty device approval was refused in French", async () => {
