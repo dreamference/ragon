@@ -628,10 +628,24 @@ pub(super) async fn pre_admit(
                 );
             };
             let fields =
-                match parse_json_only(&head.headers, &head.uri, body, &["user_code"]).await {
+                match parse_json_only(&head.headers, &head.uri, body, &["user_code", "decision"])
+                    .await
+                {
                     Ok(f) => f,
                     Err(r) => return r,
                 };
+            let deny = match fields.get("decision") {
+                None => false,
+                Some(Value::String(d)) if d == "approve" => false,
+                Some(Value::String(d)) if d == "deny" => true,
+                Some(_) => {
+                    return err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "decision must be approve or deny.",
+                    );
+                }
+            };
             let Some(code) = fields
                 .get("user_code")
                 .and_then(Value::as_str)
@@ -644,7 +658,11 @@ pub(super) async fn pre_admit(
                 );
             };
             let named = server.sign_in_peer(peer.map(|peer| peer.ip()), &head.headers);
-            let body = json!({ "user_code": code });
+            let body = if deny {
+                json!({ "user_code": code, "decision": "deny" })
+            } else {
+                json!({ "user_code": code })
+            };
             match server
                 .login
                 .as_user_from(&named, "POST", "/oauth/device/approve", token, Some(&body))
@@ -659,13 +677,14 @@ pub(super) async fn pre_admit(
                         }
                         return refused;
                     }
+                    let state = if deny { "denied" } else { "approved" };
                     if let Some(m) = upstream.as_object_mut() {
-                        m.entry("state").or_insert_with(|| json!("approved"));
+                        m.entry("state").or_insert_with(|| json!(state));
                         no_store(answer(StatusCode::OK, Value::Object(m.clone())))
                     } else {
                         no_store(answer(
                             StatusCode::OK,
-                            json!({ "state": "approved", "approved": true }),
+                            json!({ "state": state, "approved": !deny }),
                         ))
                     }
                 }

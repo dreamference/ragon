@@ -221,3 +221,15 @@ async fn the_login_page_learns_only_whether_to_show_the_button() {
     assert_eq!(text(answer).await, json!({ "enabled": true }).to_string());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The page's calls must match the routes: the mode answer is read with GET (the route has no POST),
+/// a first sign-in from /device returns there, and a failed handoff never reuses an old session.
+#[test]
+fn the_login_script_calls_the_mode_route_with_get_and_keeps_its_return_and_no_stale_session() {
+    let script = include_str!("../static/login.js");
+    assert!(script.contains(r#"post("/auth/enterprise/mode", null, null, "GET")"#));
+    assert!(!script.contains(r#"post("/auth/enterprise/mode")"#));
+    assert!(script.contains(r#"firstReturn === "/device?company=1""#));
+    assert!(script.contains("firstReturn = r.body.return_to"));
+    assert!(!script.contains("r.ok ? store(r.body) : fresh()"));
+}
