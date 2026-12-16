@@ -2887,9 +2887,9 @@ class DreamferenceCLIController:
         # Command: ragon-admin admin-exec (hidden): the Admin mode runner, one request on standard
         # input and one result on standard output (specs/DREAMFERENCE_RAGON_ADMIN_UI.md section 4),
         # or `--job <id>` inside `ragon-admin-job@<id>.service` (section 5.2).
-        subparsers.add_parser(_ARG_ADMIN_EXEC, help=argparse.SUPPRESS).add_argument(
-            "--job", default=None, help=argparse.SUPPRESS
-        )
+        admin_exec_parser = subparsers.add_parser(_ARG_ADMIN_EXEC, help=argparse.SUPPRESS)
+        admin_exec_parser.add_argument("--job", default=None, help=argparse.SUPPRESS)
+        admin_exec_parser.add_argument("--read-worker", action="store_true", help=argparse.SUPPRESS)
 
         # Command: ragon-admin profile: forwards everything to the ragon-profile binary, which
         # owns the options (and rejects unknown ones). `benchmark_server` is not here any more;
@@ -4788,7 +4788,12 @@ class DreamferenceCLIController:
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner
 
-            sys.exit(AdminRunner.main(job_id=getattr(args, "job", None)))
+            sys.exit(
+                AdminRunner.main(
+                    job_id=getattr(args, "job", None),
+                    read_worker=bool(getattr(args, "read_worker", False)),
+                )
+            )
         if args.command == _ARG_NODE and args.node_command == _ARG_ADMIN_HOP:
             from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
