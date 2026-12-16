@@ -11,18 +11,21 @@
     Object.keys(values || {}).forEach(function (name) { out = out.split("{" + name + "}").join(values[name]); });
     return out;
   };
-  // A refusal in the page's language. A code the page knows reads as that text alone; any other keeps the
-  // server's own code or words after it, so an unexpected failure can still be diagnosed.
-  function refusal(body, known, text) {
+  // A refusal in the page's language. Only the page's own text reaches the reader: the service's code and
+  // words go to the console, where an unexpected failure can still be diagnosed.
+  function refused(body) {
     // Two shapes arrive: the OAuth one ({error: code, error_description}) and the API one
     // ({error: {code, message}}) that the accounts service answers device approvals with.
     var error = body ? body.error : undefined;
     var nested = error && typeof error === "object";
-    var code = nested ? (typeof error.code === "string" ? error.code : "") : (typeof error === "string" ? error : "");
-    if (code && known.indexOf(code) >= 0) return text;
+    var code = nested ? error.code : error;
     var words = nested ? error.message : body && body.error_description;
-    var detail = (typeof words === "string" && words) || code;
-    return detail ? text + " (" + detail + ")" : text;
+    return { code: typeof code === "string" ? code : "", words: typeof words === "string" ? words : "" };
+  }
+  function refusal(body, text) {
+    var why = refused(body);
+    if (why.code || why.words) console.warn("refused:", why.code, why.words);
+    return text;
   }
   var KEY = "ragon.session";
   var BASE = "/api/admin/v1/access";
@@ -179,6 +182,19 @@
     show("signin");
     return false;
   }
+  // What a refused sign-in or Create tells the reader. Create's expected refusals say what to change: the
+  // accounts service answers them as invalid_request with its (English) reason, a taken name ending in
+  // "already exists."; the name in the text is the one typed here, never the service's words.
+  function signInRefusal(body, create) {
+    var why = refused(body);
+    if (why.code === "password_change_required") return t("access.js.newPasswordNeeded", "Choose a new password to sign in.");
+    if (!create || why.code === "invalid_grant") return t("access.js.signInFailed", "Sign in failed.");
+    if (why.code !== "invalid_request") return t("access.js.createFailed", "The account could not be created.");
+    if (/ already exists\.$/.test(why.words)) {
+      return t("access.js.nameTaken", "{name} is already taken. Choose a different username.", { name: $("username").value });
+    }
+    return t("access.js.createInvalid", "Choose a username of 1 to 32 letters, digits, '.', '_' or '-', and a password of at most 256 characters.");
+  }
   function signIn(create) {
     var request = { username: $("username").value, password: $("password").value, create: !!create };
     if (!$("new-password-row").hidden) request.new_password = $("new-password").value;
@@ -186,14 +202,14 @@
       var code = r.body.error && (r.body.error.code || r.body.error);
       if (!r.ok && code === "password_change_required") {
         $("new-password-row").hidden = false;
-        say("Choose a new password to sign in.", true);
+        say(t("access.js.newPasswordNeeded", "Choose a new password to sign in."), true);
         return;
       }
       // The node's own sentence when the first account must be made on the node itself: it names the node
       // and the command to run there, which no table can say for it.
       var own = r.body.error_description || (r.body.error && r.body.error.message);
       if (!r.ok && code === "first_account_on_node" && own) { say(own, true); return; }
-      if (!r.ok) { say(refusal(r.body, ["invalid_grant"], t("access.js.signInFailed", "Sign in failed.")), true); return; }
+      if (!r.ok) { say(refusal(r.body, signInRefusal(r.body, create)), true); return; }
       store(r.body).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } });
     });
   }
@@ -233,7 +249,7 @@
     }
     post(BASE + "/device-approvals", { user_code: code }, s.access_token).then(function (r) {
       if (r.ok) remember("");
-      say(r.ok ? t("access.js.approved", "Approved. You can go back to the other device.") : refusal(r.body, ["invalid_request", "invalid_grant", "expired_token", "access_denied"], t("access.js.codeRejected", "That code was not accepted.")), !r.ok);
+      say(r.ok ? t("access.js.approved", "Approved. You can go back to the other device.") : refusal(r.body, t("access.js.codeRejected", "That code was not accepted.")), !r.ok);
     });
   }
   if ($("device-form")) {
@@ -261,7 +277,7 @@
     post(BASE + "/authorizations", body, s.access_token).then(function (r) {
       var target = r.body && (r.body.redirect || r.body.redirect_to);
       if (r.ok && target) { location.href = target; return; }
-      say(refusal(r.body, ["access_denied"], t("access.js.notAllowed", "That was not allowed.")), true);
+      say(refusal(r.body, t("access.js.notAllowed", "That was not allowed.")), true);
     });
   });
   // The company round trip leaves the page, so the code being approved waits in this tab only.

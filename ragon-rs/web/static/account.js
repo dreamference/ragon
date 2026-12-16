@@ -10,18 +10,21 @@
     Object.keys(values || {}).forEach(function (name) { out = out.split("{" + name + "}").join(values[name]); });
     return out;
   };
-  // A refusal in the page's language. A code the page knows reads as that text alone; any other keeps the
-  // server's own code or words after it, so an unexpected failure can still be diagnosed.
-  function refusal(body, known, text) {
+  // A refusal in the page's language. Only the page's own text reaches the reader: the service's code and
+  // words go to the console, where an unexpected failure can still be diagnosed.
+  function refused(body) {
     // Two shapes arrive: the OAuth one ({error: code, error_description}) and the API one
     // ({error: {code, message}}) that the accounts service answers device approvals with.
     var error = body ? body.error : undefined;
     var nested = error && typeof error === "object";
-    var code = nested ? (typeof error.code === "string" ? error.code : "") : (typeof error === "string" ? error : "");
-    if (code && known.indexOf(code) >= 0) return text;
+    var code = nested ? error.code : error;
     var words = nested ? error.message : body && body.error_description;
-    var detail = (typeof words === "string" && words) || code;
-    return detail ? text + " (" + detail + ")" : text;
+    return { code: typeof code === "string" ? code : "", words: typeof words === "string" ? words : "" };
+  }
+  function refusal(body, text) {
+    var why = refused(body);
+    if (why.code || why.words) console.warn("refused:", why.code, why.words);
+    return text;
   }
   var TOKEN = "ragon.account.token";
   var REFRESH = "ragon.account.refresh";
@@ -371,7 +374,7 @@
     }).then(function (r) {
       $("password").value = "";
       if (!r.ok || !r.data.access_token) {
-        say(refusal(r.data, ["invalid_grant"], t("access.js.signInFailed", "Sign in failed.")), true);
+        say(refusal(r.data, t("access.js.signInFailed", "Sign in failed.")), true);
         return null;
       }
       localStorage.setItem(TOKEN, r.data.access_token);
