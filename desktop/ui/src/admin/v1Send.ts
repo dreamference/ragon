@@ -36,7 +36,7 @@ export function withBools<T>(action: string, inputs: Record<string, T>): Record<
 
 export function destructive(found: AdminRoute, inputs: Fields): boolean {
   return !!found.destructive || !!found.danger || !!found.dangerWhen?.some(rule =>
-    rule.present ? inputs[rule.field] !== undefined : inputs[rule.field] === rule.equals);
+    rule.present ? inputs[rule.field] !== undefined && inputs[rule.field] !== false : inputs[rule.field] === rule.equals);
 }
 
 function known(fields: Fields, keys: Set<string>): boolean {
@@ -66,17 +66,19 @@ async function run(fields: Fields, found: AdminRoute, exchange: Exchange): Promi
     return { status: 200, body: { ok: false, result: { greyed: true, reason } } };
   }
   return answer.status === 200 || answer.status === 202
-    ? { status: 200, body: legacyBody(found, answer.body) }
+    ? { status: 200, body: legacyBody(found, answer.status, answer.body) }
     : answer;
 }
 
 /** A v1 success body in the shape of the old route's. */
-function legacyBody(found: AdminRoute, body: unknown): unknown {
-  const answered = (body ?? {}) as { job?: unknown; summary?: unknown; result?: unknown };
-  if (typeof answered.job === "string") return { ok: true, job: answered.job };
-  // A job's route that answered at once carries only its summary.
-  const result = found.answers === "outcome" ? answered.result : { summary: answered.summary };
-  return { ok: true, result };
+function legacyBody(found: AdminRoute, status: number, body: unknown): unknown {
+  const answered = (body ?? {}) as { id?: unknown; job?: unknown; summary?: unknown; result?: unknown; once?: unknown };
+  // A 202 is an Operation, whose id is the job's.
+  const job = status === 202 ? answered.id ?? answered.job : answered.job;
+  if (typeof job === "string") return { ok: true, job };
+  // An Outcome may carry only its own fields, and a job's route that answered at once only a summary.
+  const own = { summary: answered.summary, ...(answered.once !== undefined && { once: answered.once }) };
+  return { ok: true, result: found.answers === "outcome" ? answered.result ?? own : own };
 }
 
 async function choices(node: string, list: string, exchange: Exchange): Promise<AdminAnswer> {

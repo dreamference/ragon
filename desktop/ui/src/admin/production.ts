@@ -330,7 +330,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   };
   // Accounts and groups live on the primary, and v1 (the web page's route) takes them only there.
   const home = (name: string, node: string) =>
-    send === webAdminMessage && /^node\.(user|group)\./.test(name) ? inventory.primary ?? node : node;
+    send === webAdminMessage && /^node\.(user|group)\./.test(name) ? primary : node;
   const submit = async ({ action, node, inputs }: Request, stepUp?: string) => {
     known(node);
     if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
