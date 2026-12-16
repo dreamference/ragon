@@ -26,13 +26,17 @@ if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
 GRACE_S: Final[float] = 30.0
+OFFERED_KEPT: Final[int] = 16  # successors offered to a legacy session and still redeemable
 AUDIT_REUSE: Final[str] = "refresh-reuse"
 
 SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS token_rotation (
-    session_id INTEGER PRIMARY KEY, strict INTEGER NOT NULL DEFAULT 0, next_hash TEXT
+    session_id INTEGER PRIMARY KEY, strict INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS token_rotation_next ON token_rotation(next_hash);
+CREATE TABLE IF NOT EXISTS token_offered (
+    token_hash TEXT PRIMARY KEY, session_id INTEGER NOT NULL, offered REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS token_offered_session ON token_offered(session_id);
 CREATE TABLE IF NOT EXISTS token_retired (
     token_hash TEXT PRIMARY KEY, session_id INTEGER NOT NULL, retired REAL NOT NULL
 );
@@ -80,10 +84,10 @@ class RefreshRotation:
         if row is not None:
             return self._current(row, token, digest, now)
         row = self._live(
-            digest, "t.rowid IN (SELECT session_id FROM token_rotation WHERE next_hash = ?)"
+            digest, "t.rowid IN (SELECT session_id FROM token_offered WHERE token_hash = ?)"
         )
         if row is not None:
-            self._make_strict(row, now)
+            self._make_strict(row, digest, now)
             return self._rotate(row, digest, now, token)
         return self._retired(digest, now)
 
@@ -101,28 +105,44 @@ class RefreshRotation:
             self.recent[digest] = (successor, now + GRACE_S)
         with self.store.db:
             self.store.db.execute(
-                "INSERT INTO token_rotation (session_id, strict, next_hash) VALUES (?, 0, ?)"
-                " ON CONFLICT(session_id) DO UPDATE SET next_hash = excluded.next_hash",
-                (row["session_id"], _hash(successor)),
+                "INSERT OR IGNORE INTO token_offered (token_hash, session_id, offered) VALUES (?, ?, ?)",
+                (_hash(successor), row["session_id"], now),
+            )
+            self.store.db.execute(
+                "DELETE FROM token_offered WHERE session_id = ? AND token_hash NOT IN"
+                " (SELECT token_hash FROM token_offered WHERE session_id = ?"
+                " ORDER BY offered DESC, rowid DESC LIMIT ?)",
+                (row["session_id"], row["session_id"], OFFERED_KEPT),
             )
         self._touch(row, now)
         return self._answer(row, successor)
 
-    def _make_strict(self, row: sqlite3.Row, now: float) -> None:
-        """The client sent back a successor: retire the token it replaced."""
+    def _make_strict(self, row: sqlite3.Row, digest: str, now: float) -> None:
+        """Turns the session strict: the client sent back an offered successor.
+
+        The token it replaced and the other offers are retired, so a replayed first token cannot
+        take the session over from here on.
+        """
+        session_id = row["session_id"]
         with self.store.db:
             self.store.db.execute(
+                "INSERT OR REPLACE INTO token_retired (token_hash, session_id, retired)"
+                " SELECT token_hash, session_id, ? FROM token_offered WHERE session_id = ?"
+                " AND token_hash <> ?",
+                (now, session_id, digest),
+            )
+            self.store.db.execute(
                 "INSERT OR REPLACE INTO token_retired (token_hash, session_id, retired) VALUES (?, ?, ?)",
-                (row["token_hash"], row["session_id"], now),
+                (row["token_hash"], session_id, now),
             )
             self.store.db.execute(
-                "UPDATE tokens SET token_hash = (SELECT next_hash FROM token_rotation WHERE session_id = ?)"
-                " WHERE rowid = ?",
-                (row["session_id"], row["session_id"]),
+                "UPDATE tokens SET token_hash = ? WHERE rowid = ?", (digest, session_id)
             )
+            self.store.db.execute("DELETE FROM token_offered WHERE session_id = ?", (session_id,))
             self.store.db.execute(
-                "UPDATE token_rotation SET strict = 1, next_hash = NULL WHERE session_id = ?",
-                (row["session_id"],),
+                "INSERT INTO token_rotation (session_id, strict) VALUES (?, 1)"
+                " ON CONFLICT(session_id) DO UPDATE SET strict = 1",
+                (session_id,),
             )
 
     def _rotate(self, row: sqlite3.Row, digest: str, now: float, token: str) -> dict[str, Any]:
@@ -139,7 +159,7 @@ class RefreshRotation:
             )
             self.store.db.execute(
                 "INSERT INTO token_rotation (session_id, strict) VALUES (?, 1)"
-                " ON CONFLICT(session_id) DO UPDATE SET strict = 1, next_hash = NULL",
+                " ON CONFLICT(session_id) DO UPDATE SET strict = 1",
                 (row["session_id"],),
             )
         self.recent[digest] = (successor, now + GRACE_S)
@@ -196,6 +216,22 @@ class RefreshRotation:
     @staticmethod
     def _mint() -> str:
         return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+
+    def revoke(self, token: str) -> bool:
+        """Ends the session a refresh token belongs to: its current, offered or retired token.
+
+        Returns:
+            bool: True when a live session was revoked; an unknown token is not an error.
+        """
+        digest = _hash(token)
+        cursor = self.store.db.execute(
+            "UPDATE tokens SET revoked = ? WHERE revoked IS NULL AND (token_hash = ?"
+            " OR rowid IN (SELECT session_id FROM token_offered WHERE token_hash = ?)"
+            " OR rowid IN (SELECT session_id FROM token_retired WHERE token_hash = ?))",
+            (self.clock(), digest, digest, digest),
+        )
+        self.store.db.commit()
+        return cursor.rowcount > 0
 
     # ----- legacy sessions (Admin) --------------------------------------------------------
 
