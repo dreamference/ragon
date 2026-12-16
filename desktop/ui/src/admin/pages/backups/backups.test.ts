@@ -251,9 +251,9 @@ describe("T15 backups", () => {
 describe("F19 backup sections", () => {
   it("makes this node's backup primary and the fleet backup a separate secondary action naming the node count", () => {
     const html = render(h(BackupNow, { node: "Member", count: 3, busy: false, ready: true, onNode: () => {}, onAll: () => {} }));
-    expect(html).toContain('<button class="primary" data-admin-control="backup-node">Back up this node</button>');
+    expect(html).toContain('<button data-ask-id="backup.now" data-ask-page="backups" class="primary" data-admin-control="backup-node">Back up this node</button>');
     expect(html).toContain("Copies the accounts and settings of Member to its destination now.");
-    expect(html).toMatch(/<div class="admin-backup-fleet"><h4>Whole fleet<\/h4><p class="admin-help">Starts a backup on each of the 3 nodes[^<]*<\/p><button type="button" data-admin-control="backup-fleet">Back up all 3 nodes<\/button>/);
+    expect(html).toMatch(/<div class="admin-backup-fleet"><h4>Whole fleet<\/h4><p class="admin-help">Starts a backup on each of the 3 nodes[^<]*<\/p><button data-ask-id="backup.now.nodes" data-ask-page="backups" type="button" data-admin-control="backup-fleet">Back up all 3 nodes<\/button>/);
     expect(html.indexOf("Back up this node")).toBeLessThan(html.indexOf("Back up all 3 nodes"));
     const single = render(h(BackupNow, { node: "Primary", count: 1, busy: false, ready: true, onNode: () => {}, onAll: () => {} }));
     expect(single).not.toContain("Whole fleet");
