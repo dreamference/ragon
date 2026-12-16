@@ -53,10 +53,20 @@ pub fn locked_html(front: bool) -> String {
 }
 
 /// The sign-in, device-approval and application-consent page with task-specific title and heading.
-pub fn login_html(title: &str, heading: &str, app_session: bool) -> String {
-    let html_tag = if app_session { "<html lang=\"en\" data-app-session=\"1\">" } else { "<html lang=\"en\">" };
+pub fn login_html(title: &str, heading: &str, app_session: bool, verified_client: Option<(&str, &str)>) -> String {
+    let mut attrs = String::from("<html lang=\"en\"");
+    if app_session {
+        attrs.push_str(" data-app-session=\"1\"");
+    }
+    if let Some((app, host)) = verified_client {
+        attrs.push_str(&format!(" data-authorize-app=\"{}\"", escape(app)));
+        if !host.is_empty() {
+            attrs.push_str(&format!(" data-authorize-host=\"{}\"", escape(host)));
+        }
+    }
+    attrs.push('>');
     LOGIN_HTML
-        .replacen("<html lang=\"en\">", html_tag, 1)
+        .replacen("<html lang=\"en\">", &attrs, 1)
         .replacen("<title>Sign in - Ragon</title>", &format!("<title>{} - Ragon</title>", escape(title)), 1)
         .replacen("<h1 id=\"page-title\">Sign in</h1>", &format!("<h1 id=\"page-title\">{}</h1>", escape(heading)), 1)
 }
