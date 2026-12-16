@@ -22,11 +22,11 @@ pub const RESTART_DELAY: Duration = Duration::from_secs(10);
 pub const HOLD_NAP: Duration = Duration::from_secs(3600);
 
 /// The box's DNS name from `remote.json`, as `RemoteSettings.read` takes it (a record without one
-/// is no record).
+/// is no record). A name that is not a DNS host name (it becomes ssh's destination) is no name.
 pub fn dns_name(record: &str) -> Option<String> {
     let value = json::parse(record).ok()?;
     let name = value.get("dns_name").and_then(Value::as_str)?.trim();
-    (!name.is_empty()).then(|| name.to_string())
+    crate::box_deploy::valid_dns_name(name).then(|| name.to_string())
 }
 
 /// Why the tunnel did not run at all.
@@ -39,13 +39,19 @@ pub enum NotRun {
 }
 
 /// The tunnel's start for this node from its files: the record's box, the key and known hosts.
+/// It dials only on an explicit `RAGON_AIRGAPPED=0` (API.md, AGENTS.md's fail-closed air gap):
+/// `1`, a missing value or anything else holds, whatever [`tunnel_start`] would say.
 pub fn start_here(dirs: &RemoteDirs, airgapped: Option<&str>, windows: bool) -> Result<TunnelStart, NotRun> {
     let record = std::fs::read_to_string(dirs.record()).map_err(|_| NotRun::NotSetUp)?;
     let dns = dns_name(&record).ok_or(NotRun::NotSetUp)?;
     if !dirs.tunnel_key().is_file() || !dirs.tunnel_known_hosts().is_file() {
         return Err(NotRun::NoKey);
     }
-    Ok(tunnel_start(airgapped, dirs, &dns, windows))
+    Ok(match airgapped.map(str::trim) {
+        Some("0") => tunnel_start(Some("0"), dirs, &dns, windows),
+        Some("1") => TunnelStart::Hold("air-gapped: the tunnel to the box waits until the node may reach the internet"),
+        _ => TunnelStart::Hold("the air-gap level is not known (RAGON_AIRGAPPED): the tunnel to the box does not dial"),
+    })
 }
 
 /// Runs the tunnel until `pause` says to stop. `launch` runs `ssh` with the arguments to its exit
@@ -92,6 +98,10 @@ mod tests {
         assert_eq!(dns_name(r#"{"dns_name":""}"#), None);
         assert_eq!(dns_name(r#"{"ca_scope":"x"}"#), None);
         assert_eq!(dns_name("not json"), None);
+        for bad in ["-oProxyCommand=calc", "remote example.org", "remote.example.org\n", "a..b", "-x.example.org", "x_y.example.org"] {
+            assert_eq!(dns_name(&format!(r#"{{"dns_name":"{bad}"}}"#)), None, "{bad}");
+        }
+        assert_eq!(dns_name(r#"{"dns_name":" Remote.Example.org "}"#).as_deref(), Some("Remote.Example.org"));
     }
 
     #[test]
@@ -105,11 +115,21 @@ mod tests {
         assert_eq!(start_here(&dirs, None, false).unwrap_err(), NotRun::NoKey);
         fs::write(dirs.tunnel_key(), "k").unwrap();
         fs::write(dirs.tunnel_known_hosts(), "remote.example.org ssh-ed25519 AAAA\n").unwrap();
-        match start_here(&dirs, None, false).unwrap() {
+        match start_here(&dirs, Some("0"), false).unwrap() {
             TunnelStart::Dial(args) => assert_eq!(args.last().unwrap(), "ragon-tunnel@remote.example.org"),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(start_here(&dirs, Some("1"), false).unwrap(), TunnelStart::Hold(_)));
+        assert_eq!(start_here(&dirs, Some(" 0 "), false).unwrap(), start_here(&dirs, Some("0"), false).unwrap());
+        // Fail-closed: only an explicit 0 dials.
+        for level in [None, Some("1"), Some(""), Some("no"), Some("00")] {
+            assert!(matches!(start_here(&dirs, level, false).unwrap(), TunnelStart::Hold(_)), "{level:?}");
+        }
+        assert_eq!(
+            start_here(&dirs, None, false).unwrap(),
+            TunnelStart::Hold("the air-gap level is not known (RAGON_AIRGAPPED): the tunnel to the box does not dial")
+        );
+        fs::write(dirs.record(), r#"{"dns_name":"-oProxyCommand=x"}"#).unwrap();
+        assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::NotSetUp);
         let _ = fs::remove_dir_all(root);
     }
 
