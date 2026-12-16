@@ -460,10 +460,10 @@ fn own_origin(server: &Server, headers: &HeaderMap) -> bool {
 /// Browsers can omit Origin on same-origin GETs, including on HTTP nodes where
 /// Fetch Metadata is unavailable. Admission and the listener's Host check still apply.
 fn rest_origin_ok(server: &Server, headers: &HeaderMap, method: &Method, caller: &Caller, scoped_key: bool) -> bool {
-    if !matches!(rest::one_header(headers, "sec-fetch-site"), Ok(None | Some("same-origin"))) {
-        return false;
-    }
     if !headers.contains_key(header::ORIGIN) {
+        if !matches!(rest::one_header(headers, "sec-fetch-site"), Ok(None | Some("same-origin"))) {
+            return false;
+        }
         return (caller.key.is_none() && method == Method::GET)
             || (scoped_key && headers.contains_key(header::AUTHORIZATION));
     }

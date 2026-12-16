@@ -2201,6 +2201,15 @@ async fn rest_browser_session_reads_without_origin() {
             assert_eq!(send(&env, &read).await.0, StatusCode::FORBIDDEN, "{path} {site}");
         }
     }
+    // The desktop page and the node have different schemes. Check its explicit Origin.
+    let mut desktop = Spec::get("v1/session");
+    desktop.headers.push(("sec-fetch-site", "cross-site"));
+    for origin in ["app://-", "app://ragon"] {
+        desktop.origin = Some(origin);
+        assert_eq!(send(&env, &desktop).await.0, StatusCode::OK);
+    }
+    desktop.origin = Some("app://other");
+    assert_eq!(send(&env, &desktop).await.0, StatusCode::FORBIDDEN);
     let mut write = Spec::post("v1/session:unlock", json!({}));
     write.origin = None;
     write.headers.push(("sec-fetch-site", "same-origin"));
