@@ -19,12 +19,14 @@ import { LabsPage } from "./pages/labs/LabsPage";
 import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
 import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
+import { UsagePage } from "./pages/usage/UsagePage";
+import { usageText } from "./pages/usage/text";
 import { KeysPage } from "./pages/keys/KeysPage";
 import "./admin.css";
 
 const areaIcons: Record<Area, IconName> = {
   dashboard: "panelLeft", jobs: "clock", server: "terminal", models: "archive", nodes: "monitor",
-  accounts: "shield", remote: "globe", messengers: "messageSquare", updates: "refresh", host: "monitor",
+  accounts: "shield", usage: "activity", remote: "globe", messengers: "messageSquare", updates: "refresh", host: "monitor",
   night: "moon", forge: "gitFork", monitor: "activity", services: "plug", adapters: "plug",
   mail: "messageSquare", storage: "folder", backups: "archive", sidecars: "plug", keys: "shield",
   settings: "settings", energy: "activity", labs: "code", audit: "file", developer: "terminal",
@@ -67,7 +69,7 @@ export function AdminPage({
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
-  return <><h1>{en.page(areas[area], node.name)}</h1>
+  return <><h1>{area === "usage" ? usageText.heading : en.page(areas[area], node.name)}</h1>
     {area === "dashboard" ? <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
     : area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
@@ -75,6 +77,8 @@ export function AdminPage({
       ? (session.accounts ? <AccountsPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
     : area === "keys" ? (actions.some(action => action.id === "cert.list")
       ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
+    : area === "usage" && session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
+      ? <UsagePage transport={transport} node={transport.primary} download={save} />
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
     : area === "backups" ? actions.some(action => action.id === "backup.status")
