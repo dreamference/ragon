@@ -498,7 +498,7 @@ pub fn status_facts(node: &str, action: &str, read: &Read, observed_at: &str) ->
     let fact = |id: &str, value: String| Fact {
         id: id.to_string(),
         node: Some(node.to_string()),
-        value: cut(&one_line(&value), FACT_MAX),
+        value: one_line(&value),
         source: action.to_string(),
         observed_at: observed_at.to_string(),
     };
@@ -509,15 +509,23 @@ pub fn status_facts(node: &str, action: &str, read: &Read, observed_at: &str) ->
         "airgap.status" => "fact.sidecars.mode",
         _ => return Vec::new(),
     };
-    let result = match read {
-        Read::Answer(result) if result.get("ok").and_then(Value::as_bool) != Some(false) => result,
-        Read::Answer(result) => {
-            let why = result.get("summary").and_then(Value::as_str).unwrap_or("no reason given");
-            return keep(vec![fact(first, format!("the status read was refused: {why}"))]);
+    let failed = match read {
+        Read::Answer(result) if result.get("ok").and_then(Value::as_bool) == Some(false) => {
+            Some(format!("the status read was refused: {}", result.get("summary").and_then(Value::as_str).unwrap_or("no reason given")))
         }
-        Read::Refused(why) => return keep(vec![fact(first, format!("the status read failed: {why}"))]),
-        Read::Unanswered => return vec![fact(first, "the node gave no answer to the status read in time; the cause is unknown".to_string())],
+        Read::Answer(_) => None,
+        Read::Refused(why) => Some(format!("the status read failed: {why}")),
+        Read::Unanswered => Some("the node gave no answer to the status read in time; the cause is unknown".to_string()),
     };
+    if let Some(said) = failed {
+        let mut out = vec![fact(first, said.clone())];
+        if action == FLEET_READ {
+            // As the Dashboard shows a node it cannot read: a node-down problem.
+            out.push(fact("fact.dashboard.problems", format!("problems: node-down ({said})")));
+        }
+        return keep(out);
+    }
+    let Read::Answer(result) = read else { return Vec::new() };
     let fields = result.get("fields").filter(|fields| fields.is_object()).unwrap_or(result);
     let text = |key: &str| fields.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
     let number = |value: Option<&Value>| value.and_then(Value::as_f64).filter(|number| number.is_finite());
@@ -536,7 +544,9 @@ pub fn status_facts(node: &str, action: &str, read: &Read, observed_at: &str) ->
                     if served { "running" } else { "not running" }
                 ),
             ));
-            let problems: Vec<String> = fields
+            // As the Dashboard lists them: a node that is not up is a node-down problem first.
+            let down = (!up).then(|| "node-down".to_string());
+            let problems: Vec<String> = down.into_iter().chain(fields
                 .get("problems")
                 .and_then(Value::as_array)
                 .into_iter()
@@ -554,7 +564,7 @@ pub fn status_facts(node: &str, action: &str, read: &Read, observed_at: &str) ->
                         line.push_str(&format!(" ({days} days left)"));
                     }
                     Some(line)
-                })
+                }))
                 .collect();
             out.push(fact("fact.dashboard.problems", if problems.is_empty() { "no problems reported".to_string() } else { format!("problems: {}", problems.join("; ")) }));
             out.push(fact("fact.dashboard.served-model", text("model").map_or_else(|| "no model is served".to_string(), |model| format!("serves {model}"))));
@@ -669,9 +679,14 @@ fn one_line(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
-/// Drops every fact whose value is shaped like a secret.
+/// Drops every fact whose whole value is shaped like a secret, then cuts the rest to `FACT_MAX`
+/// (screening first, so a secret across the cut cannot leave a prefix behind).
 fn keep(facts: Vec<Fact>) -> Vec<Fact> {
-    facts.into_iter().filter(|fact| !secret_shaped(&fact.value)).collect()
+    facts
+        .into_iter()
+        .filter(|fact| !secret_shaped(&fact.value))
+        .map(|fact| Fact { value: cut(&fact.value, FACT_MAX), ..fact })
+        .collect()
 }
 
 /// What the page asked (the `askAdmin` body): the node and page in view, the focused control and the
@@ -1417,12 +1432,17 @@ mod tests {
     #[test]
     fn an_unanswered_or_failed_read_says_so_and_the_cause_stays_unknown() {
         for (action, id) in [("dashboard.summary", "fact.dashboard.state"), ("backup.status", "fact.backups.last-result"), ("forge.status", "fact.forge.service-state"), ("airgap.status", "fact.sidecars.mode")] {
-            let facts = status_facts("n2", action, &Read::Unanswered, "2026-12-16T09:00:00Z");
-            assert_eq!(facts, vec![fact(id, "n2", "the node gave no answer to the status read in time; the cause is unknown", action)]);
-            let refused = status_facts("n2", action, &Read::Answer(json!({ "ok": false, "summary": "not allowed here" })), "2026-12-16T09:00:00Z");
-            assert_eq!(refused, vec![fact(id, "n2", "the status read was refused: not allowed here", action)]);
-            let failed = status_facts("n2", action, &Read::Refused("unreachable".into()), "2026-12-16T09:00:00Z");
-            assert_eq!(failed, vec![fact(id, "n2", "the status read failed: unreachable", action)]);
+            for (read, said) in [
+                (Read::Unanswered, "the node gave no answer to the status read in time; the cause is unknown"),
+                (Read::Answer(json!({ "ok": false, "summary": "not allowed here" })), "the status read was refused: not allowed here"),
+                (Read::Refused("unreachable".into()), "the status read failed: unreachable"),
+            ] {
+                let mut want = vec![fact(id, "n2", said, action)];
+                if action == "dashboard.summary" {
+                    want.push(fact("fact.dashboard.problems", "n2", &format!("problems: node-down ({said})"), action));
+                }
+                assert_eq!(status_facts("n2", action, &read, "2026-12-16T09:00:00Z"), want, "the Dashboard shows a node it cannot read as down");
+            }
         }
         assert!(status_facts("n2", "node.user.remove", &Read::Unanswered, "2026-12-16T09:00:00Z").is_empty(), "only the status reads map to facts");
     }
@@ -1451,6 +1471,25 @@ mod tests {
         ], "as the page: anything but off is air-gapped");
         let retention = standing_facts("2026-12-16T09:00:00Z");
         assert_eq!((retention[0].id.as_str(), retention[0].node.as_deref(), retention[0].value.as_str()), ("fact.audit.retention", None, "audit lines older than 90 days are removed"));
+    }
+
+    #[test]
+    fn a_node_that_is_not_up_is_a_node_down_problem_as_on_the_dashboard() {
+        let summary = json!({ "fields": { "up": false, "problems": [{ "kind": "disk-full", "freeGb": 2 }] } });
+        let facts = status_facts("n2", FLEET_READ, &Read::Answer(summary), "2026-12-16T09:00:00Z");
+        let problems = facts.iter().find(|fact| fact.id == "fact.dashboard.problems").unwrap();
+        assert_eq!(problems.value, "problems: node-down; disk-full (2 GB free)");
+    }
+
+    #[test]
+    fn a_secret_across_the_cut_is_screened_whole() {
+        let detail = format!("{} password is hunter22!", "x".repeat(FACT_MAX - 40));
+        let backup = json!({ "fields": { "last": { "ok": false, "message": detail } } });
+        let facts = status_facts("n1", "backup.status", &Read::Answer(backup), "2026-12-16T09:00:00Z");
+        assert!(facts.iter().all(|fact| fact.id != "fact.backups.last-result"), "{facts:?}");
+        let long = json!({ "fields": { "destination": "y".repeat(FACT_MAX * 2) } });
+        let facts = status_facts("n1", "backup.status", &Read::Answer(long), "2026-12-16T09:00:00Z");
+        assert!(facts.iter().all(|fact| fact.value.len() <= FACT_MAX), "values are still cut");
     }
 
     #[test]
