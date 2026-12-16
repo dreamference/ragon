@@ -259,22 +259,36 @@ test("fail closed: fabricated controls, per-node anchors, reference search, revi
     // Anchors: a per-node row for the destination's node wins; other nodes' rows, hidden or duplicate anchors fail closed;
     // a control that is absent never lands on the page heading.
     const located = await page.evaluate(async () => {
-      const { locateControl } = await import("/src/admin/ask/AskBox.tsx");
+      const { locateControl, reveal } = await import("/src/admin/ask/AskBox.tsx");
       const root = document.createElement("div");
       document.body.append(root);
       root.innerHTML = `<h1>Dashboard</h1>
         <button data-ask-id="dashboard.restart" data-ask-node="node-a">A</button>
         <button data-ask-id="dashboard.restart" data-ask-node="node-b">B</button>
         <button data-ask-id="dashboard.hidden" hidden>H</button>
-        <button data-ask-id="dashboard.twice">1</button><button data-ask-id="dashboard.twice">2</button>`;
-      const at = (control, node) => locateControl(root, { area: "dashboard", control, node: { id: node }, place: "" })?.textContent ?? null;
+        <button data-ask-id="dashboard.twice">1</button><button data-ask-id="dashboard.twice">2</button>
+        <ul id="rows"><li><button data-ask-id="node.user.purge" data-ask-row="u1">P1</button></li>
+          <li><button data-ask-id="node.user.purge" data-ask-row="u2">P2</button></li></ul>
+        <details id="fold"><summary>More</summary><button data-ask-id="dashboard.folded">F</button></details>
+        <div hidden><details><summary>x</summary><button data-ask-id="dashboard.gone">G</button></details></div>`;
+      const at = (control, node) => {
+        const found = locateControl(root, { area: "dashboard", control, node: { id: node }, place: "" });
+        return found ? found.id || found.textContent : null;
+      };
       const result = { b: at("dashboard.restart", "node-b"), c: at("dashboard.restart", "node-c"), hidden: at("dashboard.hidden", "node-a"),
         twice: at("dashboard.twice", "node-a"), absent: at("dashboard.absent", "node-a"),
-        page: locateControl(root, { area: "dashboard", node: { id: "node-a" }, place: "" })?.tagName ?? null };
+        page: locateControl(root, { area: "dashboard", node: { id: "node-a" }, place: "" })?.tagName ?? null,
+        // A control on every row of one list reaches the list; a folded control is found and its fold opened.
+        rows: at("node.user.purge", "node-a"), folded: at("dashboard.folded", "node-a"), gone: at("dashboard.gone", "node-a") };
+      const folded = locateControl(root, { area: "dashboard", control: "dashboard.folded", node: { id: "node-a" }, place: "" });
+      if (folded) reveal(folded);
+      result.opened = root.querySelector("#fold").open;
+      result.focused = document.activeElement?.textContent ?? null;
       root.remove();
       return result;
     });
-    assert.deepEqual(located, { b: "B", c: null, hidden: null, twice: null, absent: null, page: "H1" });
+    assert.deepEqual(located, { b: "B", c: null, hidden: null, twice: null, absent: null, page: "H1",
+      rows: "rows", folded: "F", gone: null, opened: true, focused: "F" });
 
     // An account change asked from another node is reviewed and submitted on the primary.
     const primaryId = await page.getByLabel("Target node").inputValue();
@@ -309,6 +323,22 @@ test("fail closed: fabricated controls, per-node anchors, reference search, revi
     await dialog.getByTestId("ask-confirm-cancel").click();
     await raced.getByText("This change was already submitted. Check Jobs for its result.").waitFor();
     assert.equal(await raced.getByTestId("ask-review-discarded").count(), 0);
+
+    // A newer question supersedes an open review: its cancel is awaited, and one the node does not
+    // confirm stays visible instead of passing for cancelled.
+    await page.evaluate(() => sessionStorage.setItem("sample-ask-cancel", "unknown"));
+    const left = await ask(page, "Turn the forge on");
+    await left.getByTestId("ask-review-open").click();
+    await dialog.getByTestId("ask-confirm-typed").waitFor();
+    await page.evaluate(() => {
+      // The review dialog is modal, so the next question is typed in through the form itself.
+      const input = document.querySelector('[data-testid="ask-input"]');
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, "What is on the dashboard?");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.form.requestSubmit();
+    });
+    await left.getByTestId("ask-review-discarded").waitFor();
+    await left.getByTestId("ask-review-cancelling").getByText("The node has not confirmed the cancellation. Try again.").waitFor();
     await page.evaluate(() => sessionStorage.removeItem("sample-ask-cancel"));
     assert.deepEqual(errors, []);
   } finally { await context.close(); }

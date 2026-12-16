@@ -6,8 +6,8 @@ import { Confirmation } from "../ActionForm";
 import { AdminLayout } from "../AdminShell";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
 import { AskReview, TargetLine } from "./AskReview";
-import { searchReference } from "./ReferenceSearch";
-import type { AskAnswerPort, AskContext, AskReply } from "./port";
+import { hitTargets, knownControl, searchReference } from "./ReferenceSearch";
+import type { AskAnswerPort, AskContext, AskReferenceEntry, AskReply } from "./port";
 import { previewActions, previewAnswer, previewReference, type PreviewAudit } from "./preview";
 import { pageFields, resolveProposal, resolveTarget } from "./resolve";
 import { AskSession, byteLength, cutToBytes, limits, looksSecret, screenText } from "./session";
@@ -340,6 +340,26 @@ describe("The sample action path mirrors the primary's ticket rules", () => {
 });
 
 describe("review target and reference search", () => {
+  it("a page-less reference entry is never a destination; a control is known only on its own pages", () => {
+    const transport = mockPrimary();
+    const entries: AskReferenceEntry[] = [
+      { id: "sample.cli-only", label: "Only from the command line" },
+      { id: "sample.shared", page: "backups", pages: ["backups", "dashboard"], label: "Shared control" },
+      { id: "dashboard", page: "dashboard", label: "Dashboard" },
+    ];
+    const known = knownControl(entries);
+    expect(known("accounts", "sample.cli-only")).toBeUndefined();
+    expect(known("dashboard", "sample.cli-only")).toBeUndefined();
+    expect(known("backups", "sample.shared")).toBe("Shared control");
+    expect(known("dashboard", "sample.shared")).toBe("Shared control");
+    expect(known("jobs", "sample.shared")).toBeUndefined();
+    for (const area of ["accounts", "dashboard", "jobs"] as const) {
+      expect(resolveTarget(transport, { area, control: "sample.cli-only" }, transport.nodes[0], known)).toBeNull();
+    }
+    expect(hitTargets(entries, "command line")).toEqual([]);
+    expect(hitTargets(entries, "shared")).toEqual([{ area: "backups", control: "sample.shared" }]);
+    expect(hitTargets(entries, "dashboard")).toEqual([{ area: "dashboard" }]);
+  });
   const transport = mockPrimary();
   const [primary, member] = transport.nodes;
   it("shows the reviewed target: fleet members frozen at review, the primary for account changes", () => {

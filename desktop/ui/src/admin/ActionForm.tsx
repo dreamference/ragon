@@ -23,6 +23,10 @@ export async function submit(transport: AdminTransport, request: Request, proof?
 }
 
 /** `stepUp` is the primary's `stepUp required` answer: the password field shows whatever the input risk said. */
+// The confirmation's own fields are not page controls, so they carry no Ask anchor. A spread, so it fits a
+// Field with or without the `anchor` prop the page anchors give it.
+const unanchored: { anchor: Record<string, never> } = { anchor: {} };
+
 export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close, typed: phrase, box = phrase !== undefined, busy = false, fields = [] }: {
   action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean; stepUp?: boolean;
   confirm(proof: string, typed?: string, collected?: Inputs): void; close(): void;
@@ -56,7 +60,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
       event.preventDefault();
       if (ready) confirm(proof, askPhrase ? typed : danger && !accounts ? proof : undefined, own.length ? collected : undefined);
     }}>
-      {own.map(name => <Field key={name} kind={action.inputs[name].kind} label={action.inputs[name].label} value={collected[name]}
+      {own.map(name => <Field {...unanchored} key={name} kind={action.inputs[name].kind} label={action.inputs[name].label} value={collected[name]}
         picks={() => []} update={value => setCollected(current => {
           const next = { ...current };
           if (value === undefined) delete next[name]; else next[name] = value;
