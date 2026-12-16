@@ -2298,6 +2298,48 @@ async fn rest_scoped_keys_check_credential_origin_target_and_resolved_risk() {
 }
 
 #[tokio::test]
+async fn rest_operate_scopes_require_admin_and_confirmation_for_conditional_danger() {
+    let env = env("rest-conditional-scopes", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let actions = ["node.power-cycle", "swe-bench.clean", "fleet.export"];
+    let operate = rest_key(&env, "operate", &actions, 1).await;
+    let admin = rest_key(&env, "admin", &actions, 2).await;
+    let doc = json_of(ragon_web_server::admin::openapi::description());
+
+    let cases = [
+        ("node.power-cycle", "membership:power-cycle", json!({"name":N2,"offSeconds":5,"waitMinutes":1}), "force", N2),
+        ("swe-bench.clean", "developer/swe-bench:clean", json!({"run":"run-a"}), "images", "run-a"),
+        ("fleet.export", "fleet:export", json!({"passphrase":"test-fixture"}), "accounts", N1),
+    ];
+    for (index, (action, path, mut inputs, flag, target)) in cases.into_iter().enumerate() {
+        let wire = &doc["paths"][format!("/nodes/{{nodeId}}/{path}")]["post"];
+        assert_eq!(wire["operationId"], action);
+        assert_eq!(wire["x-ragon-key-scope"], "operate", "{action}");
+
+        let nonce = 10 + index as u32 * 4;
+        let before = runs(&env);
+        inputs[flag] = json!(false);
+        let ordinary = rest_post(N1, path, inputs.clone(), nonce).as_token(operate);
+        assert!(send(&env, &ordinary).await.0.is_success(), "{action} ordinary");
+        assert_eq!(runs(&env), before + 1);
+
+        inputs[flag] = json!(true);
+        let unconfirmed = rest_post(N1, path, inputs.clone(), nonce + 1).as_token(admin);
+        assert_eq!(send(&env, &unconfirmed).await.0, StatusCode::PRECONDITION_REQUIRED, "{action}");
+        inputs["confirm"] = json!({"action":action,"nodeId":N1,"target":"other-target"});
+        let wrong_target = rest_post(N1, path, inputs.clone(), nonce + 2).as_token(admin);
+        assert_eq!(send(&env, &wrong_target).await.0, StatusCode::BAD_REQUEST, "{action}");
+        inputs["confirm"]["target"] = json!(target);
+        let confirmed = rest_post(N1, path, inputs, nonce + 3);
+        assert_eq!(send(&env, &confirmed.clone().as_token(operate)).await.0, StatusCode::FORBIDDEN, "{action}");
+        assert_eq!(runs(&env), before + 1);
+        assert!(send(&env, &confirmed.as_token(admin)).await.0.is_success(), "{action} confirmed");
+        assert_eq!(runs(&env), before + 2);
+    }
+}
+
+#[tokio::test]
 async fn rest_reads_bind_typed_query_and_review_proof_fails_closed() {
     let env = env("rest-policy", true, &[]).await;
     let logs = |query: &str| Spec::get(&format!("v1/nodes/{N1}/server/logs?{query}"));
