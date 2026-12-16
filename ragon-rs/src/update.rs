@@ -194,11 +194,14 @@ fn node_due(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
     node_older(node, tag) || crate::node_update::lacks_release_sidecars(node, tag, true)
 }
 
-/// After the signed sums: a node on the release without sidecars is updated to its own tag only
-/// when the release has a sidecar archive, carried or listed in the signed sums (listed and not
-/// carried, the node update refuses and says so); an older node always is.
-fn node_still_due(node: &crate::node_update::NodeInstall, tag: &str, carried: bool, listed: bool) -> bool {
-    node_older(node, tag) || crate::node_update::lacks_release_sidecars(node, tag, carried || listed)
+/// After the signed sums (`all_sums`, the verified SHA256SUMS): a node on the release without
+/// sidecars is updated to its own tag only when the release has a sidecar archive, among its
+/// `assets` or listed in the signed sums (listed and not carried, the node update refuses and says
+/// so); an older node always is.
+fn node_still_due(node: &crate::node_update::NodeInstall, tag: &str, assets: &HashMap<&str, &str>, all_sums: &[u8]) -> bool {
+    let archive = crate::node_update::sidecar_asset(tag);
+    let has = || assets.contains_key(archive.as_str()) || parse_sums(&String::from_utf8_lossy(all_sums)).contains_key(&archive);
+    node_older(node, tag) || crate::node_update::lacks_release_sidecars(node, tag, has())
 }
 
 fn say_current(decision: &Decision, latest: &str) {
@@ -696,7 +699,12 @@ async fn update_release() -> anyhow::Result<()> {
     let mut binaries_due = match version_decision {
         Decision::UpToDate if sibling_missing => false,
         Decision::UpToDate | Decision::NewerThanRelease => {
-            println!("⬆️  ragon is current; updating {} to {latest}", if node.is_some() { "the node" } else { "the desktop app" });
+            // A node on the release without its sidecars is announced after the signed sums,
+            // which decide whether it is updated at all.
+            let older = node.as_ref().is_some_and(|node| node_older(node, tag));
+            if older || app.is_some() {
+                println!("⬆️  ragon is current; updating {} to {latest}", if older { "the node" } else { "the desktop app" });
+            }
             false
         }
         Decision::Install => {
@@ -743,12 +751,13 @@ async fn update_release() -> anyhow::Result<()> {
 
     // The node kept for the signed sums: on the release without sidecars, it is updated only when
     // the release has them.
-    let sidecar_asset = crate::node_update::sidecar_asset(tag);
-    let listed = parse_sums(&String::from_utf8_lossy(&all_sums)).contains_key(&sidecar_asset);
-    let node = node.filter(|node| node_still_due(node, tag, assets.contains_key(sidecar_asset.as_str()), listed));
+    let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums));
     if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), node.is_some()) {
         say_current(&version_decision, latest);
         return Ok(());
+    }
+    if node.as_ref().is_some_and(|node| !node_older(node, tag)) {
+        println!("⬆️  the node is on {latest} without its sidecars; adding the release's sidecar archive");
     }
 
     if version_decision == Decision::UpToDate && sibling_missing {
@@ -3281,21 +3290,28 @@ mod tests {
         // Before the sums: due, so the run does not return early (the asset list is not asked).
         assert!(node_due(&node, "v0.9.11"));
         assert!(!should_short_circuit_before_manifest(&Decision::UpToDate, false, false, true));
-        // After the sums: carried, or listed though not carried (the node update then refuses with
-        // "SHA256SUMS lists ..., but release v0.9.11 does not carry it"), keeps it due.
-        assert!(node_still_due(&node, "v0.9.11", true, true));
-        assert!(node_still_due(&node, "v0.9.11", false, true), "listed in the signed sums, missing from the assets");
-        assert!(node_still_due(&node, "v0.9.11", true, false));
-        // Neither: a release without sidecars; the node is current and the run ends there.
-        assert!(!node_still_due(&node, "v0.9.11", false, false));
+        // After the signed sums, read from SHA256SUMS text: carried, or listed though not carried
+        // (the node update then refuses, node_update.rs test
+        // a_sidecar_archive_the_signed_sums_list_but_the_release_lacks_stops_the_update_before_anything),
+        // keeps it due; neither lets the run end as current.
+        let archive = crate::node_update::sidecar_asset("v0.9.11");
+        let sums_asset = "ragon-0.9.11-windows-x86_64.sha256";
+        let listing = format!("{}  {sums_asset}\n{}  {archive}\n", "a".repeat(64), "b".repeat(64));
+        let without = format!("{}  {sums_asset}\n", "a".repeat(64));
+        let assets_with: HashMap<&str, &str> = [(sums_asset, "u1"), (archive.as_str(), "u2")].into();
+        let assets_without: HashMap<&str, &str> = [(sums_asset, "u1")].into();
+        assert!(node_still_due(&node, "v0.9.11", &assets_with, listing.as_bytes()));
+        assert!(node_still_due(&node, "v0.9.11", &assets_without, listing.as_bytes()), "listed in the signed sums, missing from the assets");
+        assert!(node_still_due(&node, "v0.9.11", &assets_with, without.as_bytes()));
+        assert!(!node_still_due(&node, "v0.9.11", &assets_without, without.as_bytes()));
         assert!(should_short_circuit_before_manifest(&Decision::UpToDate, false, false, false));
         // An older node is due either way.
-        assert!(node_due(&node, "v0.9.12") && node_still_due(&node, "v0.9.12", false, false));
+        assert!(node_due(&node, "v0.9.12") && node_still_due(&node, "v0.9.12", &assets_without, without.as_bytes()));
         // A node with sidecars on the release is current before and after.
         std::fs::create_dir_all(root.join("current/bin/sidecars")).unwrap();
         std::fs::write(root.join("current/bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
         assert!(!node_due(&node, "v0.9.11"));
-        assert!(!node_still_due(&node, "v0.9.11", true, true));
+        assert!(!node_still_due(&node, "v0.9.11", &assets_with, listing.as_bytes()));
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 }
