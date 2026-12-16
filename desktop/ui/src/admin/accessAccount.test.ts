@@ -256,7 +256,8 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     expect(buttons(rows[0])).toBe(0);
     expect(page.calls.some((c) => c.path.startsWith("/ragon/v1/users/ana"))).toBe(false);
     expect(ACCOUNT_JS).not.toContain("window.confirm(");
-    expect(ACCOUNT_HTML).toMatch(/<a href="\/" data-admin-control="account-admin-accounts">Admin &gt; Accounts<\/a>/);
+    // The home page opens in chat, not Admin: the link names where it goes and the steps from there.
+    expect(ACCOUNT_HTML).toMatch(/open the <a href="\/" data-admin-control="account-admin-accounts">Ragon home page<\/a>, choose Admin, then Accounts\./);
   });
 
   it("confirms Revoke all sessions first, listing affected sessions and whether this browser is included (F1b)", async () => {
