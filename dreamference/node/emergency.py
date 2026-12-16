@@ -22,7 +22,6 @@ The code and the passphrase arrive on standard input as JSON, never as arguments
 
 import argparse
 import contextlib
-import functools
 import hashlib
 import io
 import json
@@ -31,6 +30,7 @@ import platform
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import time
 from collections.abc import Callable
@@ -204,27 +204,46 @@ def backup_candidates(backups: "AdminBackups") -> list[tuple[str | None, str]]:
     return [(found[name], name) for name in newest]
 
 
+def _read_backup(path: Path, limit: int) -> bytes:
+    """A backup file's bytes: a regular file (no link followed) of at most `limit` bytes.
+
+    Raises:
+        OSError: Not a regular file, too large, or unreadable.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise OSError(f"not a backup file: {path.name}")
+        return handle.read(limit + 1)[:limit]
+
+
 def _restore_newest(passphrase: str, backups: "AdminBackups | None" = None) -> str:
     """Restore the newest backup that holds an account store; return its name ("" when none).
 
     A share may also hold members' backups, which carry no account store (a member keeps none);
     those are skipped, so a member's newer backup never replaces the primary's accounts. Each
-    candidate is opened (authenticated and decrypted) before anything is written.
+    candidate is opened read-only (authenticated and decrypted, `AdminBackups.open`); only the
+    chosen one goes through `restore`, so a skipped one leaves no key or destination behind.
 
     Raises:
         ValueError: No candidate opened with this passphrase (the first refusal's reason).
     """
-    from dreamference.admin.backups import SECTIONS, AdminBackups
+    from dreamference.admin.backups import MAX_BYTES, AdminBackups
 
     if backups is None:
         backups = AdminBackups()
     refusals: list[str] = []
     for place, name in backup_candidates(backups):
-        opened: dict[str, bytes] = {}
-        keep = {section: functools.partial(opened.__setitem__, section) for section in SECTIONS}
         try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                backups.restore(name, passphrase, keep, destination=place)
+            folder = (
+                backups.check_stored_destination()
+                if place is None
+                else backups.check_destination(place)
+            )
+            opened = backups.open(
+                _read_backup(folder / name, MAX_BYTES), passphrase, expected_name=name
+            )
         except Exception as error:  # noqa: BLE001 - the backup layer's refusal, said on the page
             refusals.append(str(error) or type(error).__name__)
             continue
