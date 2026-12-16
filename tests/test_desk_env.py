@@ -1,6 +1,7 @@
 """Exercise the desk commands in a temporary bundle with a fake host PATH."""
 
 import contextlib
+
 try:  # POSIX only; the tests that lock a file are skipped on Windows (tests/conftest.py)
     import fcntl
 except ImportError:

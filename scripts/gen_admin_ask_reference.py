@@ -5,7 +5,9 @@ It joins three sources, none typed by hand for the box:
 - the real `ragon-admin` argument parser (every command path, its help and options);
 - the Admin action catalogue, `adminActions` in ragon-rs/web/policy.json (risk, `when` rules, inputs, flags);
 - the page registrations, desktop/ui/src/admin/ask/pages.generated.json, which the UI test
-  `src/admin/ask/registrations.test.ts` writes from the pages' own `askAnchor` calls and presented actions.
+  `src/admin/ask/registrations.test.ts` writes from the pages' own `askAnchor` calls and presented actions;
+- the official Admin REST API registry, ragon-rs/web/admin-rest.json: each action's named operation (the only
+  route a confirmed action runs through), its scope and the object a destructive call confirms.
 
 The web crate includes the file (the node's answer path) and the UI imports it (links and review cards).
 Rerun after a CLI, catalogue or page change and commit the result; tests/test_admin_ask_reference.py fails when
@@ -34,12 +36,39 @@ PAGES: Final[pathlib.Path] = (
     ROOT / "desktop" / "ui" / "src" / "admin" / "ask" / "pages.generated.json"
 )
 AREAS: Final[pathlib.Path] = ROOT / "desktop" / "ui" / "src" / "admin" / "english.ts"
+REGISTRY: Final[pathlib.Path] = ROOT / "ragon-rs" / "web" / "admin-rest.json"
 
-VERSION: Final[int] = 1
-RUN_MESSAGE: Final[str] = "admin/run"
-RUN_PATH: Final[str] = "/api/admin/run"
+VERSION: Final[int] = 2
+API_PREFIX: Final[str] = "/api/admin/v1"
 READ: Final[str] = "read"
 DANGER: Final[str] = "danger"
+# The registry's destructive flag and confirmation target (registry.rs `destructive`, `target_field`) for the
+# operations whose catalogue risk does not say it, as the registry boundary change records them. Used only while
+# admin-rest.json lacks the two keys; tests/test_admin_ask_reference.py fails if the registry, once it carries
+# them, disagrees.
+REGISTRY_PENDING: Final[dict[str, dict[str, Any]]] = {
+    "server.remove": {"destructive": True},
+    "clear.tensorize-cache": {"destructive": True},
+    "node.balancer.remove": {"destructive": True, "targetField": "name"},
+    "node.user.invite-revoke": {"destructive": True, "targetField": "invite"},
+    "node.group.remove": {"destructive": True, "targetField": "group"},
+    "chat.group.member-remove": {"destructive": True, "targetField": "group"},
+    "adapter.remove": {"destructive": True, "targetField": "name"},
+    "admin.key.revoke": {"destructive": True, "targetField": "key"},
+    "storage.clean": {"destructive": True, "targetField": "node"},
+    "cert.revoke": {"destructive": True, "targetField": "cert"},
+    "node.primary": {"targetField": "primaryId"},
+    "node.migrate": {"targetField": "secondary"},
+    "signal.remove": {"targetField": "name"},
+    "swe-bench.clean": {"targetField": "run"},
+}
+# Page-supported undo (spec section 18.2): an action, and the verb of the action on the same object that changes
+# it back. An undo exists only where the catalogue has that action and a page presents it; none is invented.
+UNDO_VERBS: Final[tuple[tuple[str, str], ...]] = (
+    ("on", "off"), ("off", "on"), ("start", "stop"), ("stop", "start"), ("enable", "disable"),
+    ("disable", "enable"), ("drain", "undrain"), ("undrain", "drain"), ("add", "remove"), ("remove", "add"),
+    ("promote", "demote"), ("demote", "promote"), ("remove", "restore"),
+)
 # The kinds whose value the box never carries: the page's masked control or file picker collects them.
 PAGE_ONLY_KINDS: Final[tuple[str, ...]] = ("secret", "upload:")
 # The input kinds that name the object a typed confirmation must repeat, in order of preference.
@@ -137,26 +166,64 @@ def _danger_reachable(entry: dict[str, Any]) -> bool:
     )
 
 
-def _confirm(entry: dict[str, Any]) -> dict[str, Any]:
-    """The page's own confirmation for an action, as ActionForm's `Confirmation` draws it."""
+def _registry_fact(operation: dict[str, Any], key: str) -> Any:
+    if key in operation:
+        return operation[key]
+    return REGISTRY_PENDING.get(operation["id"], {}).get(key)
+
+
+def _destructive(entry: dict[str, Any], operation: dict[str, Any] | None) -> bool:
+    """Destructive: danger, or flagged by the registry although the catalogue classifies it below danger."""
+    return entry["risk"] == DANGER or bool(operation and _registry_fact(operation, "destructive"))
+
+
+def _confirm(entry: dict[str, Any], operation: dict[str, Any] | None) -> dict[str, Any]:
+    """The page's own confirmation for an action: ActionForm's `Confirmation`, and for every destructive action
+    the typed confirmation of the affected object (the node's name for a whole-node action), which the
+    administrator types in the trusted page and the API checks as `confirm: {action, nodeId, target}`."""
     if entry["risk"] == READ and not entry.get("when"):
         return {"kind": "none"}
+    destructive = _destructive(entry, operation)
     confirm: dict[str, Any] = {
-        "kind": "typed" if entry["risk"] == DANGER else "click",
+        "kind": "typed" if destructive else "click",
         "effect": "page",
         "cancel": True,
+        "destructive": destructive,
     }
-    if _danger_reachable(entry):
+    if destructive or _danger_reachable(entry):
+        target = (operation and _registry_fact(operation, "targetField")) or _typed_object(entry["inputs"])
         confirm["typed"] = {
             "accountsOn": "stepUpPassword",
             "accountsOff": "nodeName",
-            "object": _typed_object(entry["inputs"]),
+            "object": target,
         }
-        if entry["risk"] != DANGER:
+        if not destructive:
             confirm["typedWhen"] = [
                 rule for rule in entry.get("when", []) if rule.get("risk") == DANGER
             ]
     return confirm
+
+
+def _route(operation: dict[str, Any]) -> dict[str, Any]:
+    """The named operation of the official Admin REST API that runs the action."""
+    return {
+        "operationId": operation["id"],
+        "method": operation["method"],
+        "path": API_PREFIX + operation["path"],
+        "scope": operation.get("scope"),
+        "authority": operation["authority"],
+    }
+
+
+def _undo(action: str, entry: dict[str, Any], policy: dict[str, Any], controls_of: dict[str, list[str]]) -> dict[str, Any] | None:
+    """The page's own way back, carrying the object over: the inverse action when a page presents it."""
+    stem, _, verb = action.rpartition(".")
+    for done, back in UNDO_VERBS:
+        inverse = f"{stem}.{back}"
+        if verb == done and inverse in policy and controls_of.get(inverse):
+            carried = sorted(set(entry["inputs"]) & set(policy[inverse]["inputs"]))
+            return {"action": inverse, "carries": carried, "controls": sorted(controls_of[inverse])}
+    return None
 
 
 def _scope(action: str) -> str:
@@ -187,7 +254,7 @@ def _not_proposable(entry: dict[str, Any], controls: list[str]) -> str | None:
     if entry.get("root") == "manual":
         return "needs a manual root step on the host"
     if not controls:
-        return "no page presents this action: explain the command, no link and no proposal"
+        return "no mounted page presents this action: explain the command, no link and no proposal"
     return None
 
 
@@ -203,6 +270,11 @@ def generate() -> str:
         )
     )
     commands = command_paths()
+    operations = {
+        operation["id"]: operation
+        for operation in json.loads(REGISTRY.read_text(encoding="utf-8"))
+        if operation["binding"] == "catalogue"
+    }
     by_path = {entry["path"]: entry for entry in commands}
 
     controls_of: dict[str, list[str]] = {}
@@ -215,12 +287,15 @@ def generate() -> str:
         cli_path = action.replace(".", " ")
         helps = _cli_help(by_path.get(cli_path))
         controls = sorted(controls_of.get(action, []))
+        operation = operations.get(action)
         reason = _not_proposable(entry, controls)
+        if operation is None and reason is None:
+            reason = "no named operation in the Admin REST API"
         row: dict[str, Any] = {
             "id": action,
             "cli": f"ragon-admin {cli_path}" if cli_path in by_path else None,
             "help": by_path[cli_path]["help"] if cli_path in by_path else "",
-            "route": {"message": RUN_MESSAGE, "path": RUN_PATH},
+            "route": _route(operation) if operation else None,
             "risk": entry["risk"],
             "when": entry.get("when", []),
             "inputs": {
@@ -239,7 +314,8 @@ def generate() -> str:
             },
             "pages": sorted({control.split("/", 1)[0] for control in controls}),
             "controls": controls,
-            "confirm": _confirm(entry),
+            "confirm": _confirm(entry, operation),
+            "undo": _undo(action, entry, policy["actions"], controls_of),
             "proposable": reason is None,
             "helpKey": action,
         }

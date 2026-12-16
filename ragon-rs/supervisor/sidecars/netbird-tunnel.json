@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "netbird-tunnel",
+  "label": "Remote access tunnel",
+  "program": "ragon.exe",
+  "args": ["node", "remote", "tunnel"],
+  "env": {},
+  "ports": [],
+  "health": {"kind": "process"},
+  "start_timeout_s": 30,
+  "stop_grace_s": 5,
+  "network": "outbound",
+  "gpu": null
+}

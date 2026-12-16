@@ -137,6 +137,7 @@ nav:
       - Troubleshooting: nodes/troubleshooting.md
   - Reference:
       - Overview: reference/overview.md
+      - Admin REST API: reference/admin-rest.md
       - Architecture:
           - Architecture: reference/architecture.md
           - Privacy & security: reference/privacy.md

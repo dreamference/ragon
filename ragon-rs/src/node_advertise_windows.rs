@@ -117,6 +117,63 @@ pub fn forge_service(ad: &Advertisement, host_name: &str, addresses: &str) -> Op
     )
 }
 
+/// How long a browse for another node's service listens: the whole window, never cut short by an
+/// answer (a second forge may answer later), as the Linux node's `avahi-browse -rt` under its 6 s
+/// limit. The queries go out at 0, 1 and 3 s.
+pub const BROWSE_WINDOW: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// One browse answer as the Linux `NodeBrowser.browse_service` gives it: `name` (the instance
+/// name, before the service type) first, then the TXT entries as they came; a TXT `name` does not
+/// replace the instance's.
+pub fn browse_entry(fullname: &str, service_type: &str, txt: &[(String, String)]) -> Vec<(String, String)> {
+    let name = fullname.strip_suffix(service_type).and_then(|n| n.strip_suffix('.')).unwrap_or(fullname);
+    let mut entry = vec![("name".to_string(), name.to_string())];
+    entry.extend(txt.iter().filter(|(k, _)| k != "name").cloned());
+    entry
+}
+
+/// Browses `service_type` (fully qualified, `_ragon-forge._tcp.local.`) for `window` and returns
+/// every record still there at its end ([`browse_entry`]). An error is never an empty answer: no
+/// responder, a refused browse or a responder that went away mid-window fail, so a caller cannot
+/// read "no forge on the LAN" from a browse that did not run.
+pub fn browse(service_type: &str, window: std::time::Duration) -> Result<Vec<Vec<(String, String)>>, String> {
+    use std::time::Instant;
+    let daemon = ServiceDaemon::new().map_err(|e| format!("no mDNS responder: {e}"))?;
+    let events = match daemon.browse(service_type) {
+        Ok(events) => events,
+        Err(e) => {
+            let _ = daemon.shutdown();
+            return Err(format!("the browse for {service_type} was refused: {e}"));
+        }
+    };
+    let deadline = Instant::now() + window;
+    let mut seen: std::collections::BTreeMap<String, Vec<(String, String)>> = Default::default();
+    let mut lost = None;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
+        match events.recv_timeout(left) {
+            Ok(mdns_sd::ServiceEvent::ServiceResolved(service)) => {
+                let txt: Vec<(String, String)> =
+                    service.txt_properties.iter().map(|p| (p.key().to_string(), p.val_str().to_string())).collect();
+                seen.insert(service.fullname.clone(), browse_entry(&service.fullname, service_type, &txt));
+            }
+            Ok(mdns_sd::ServiceEvent::ServiceRemoved(_, fullname)) => {
+                seen.remove(&fullname);
+            }
+            Ok(_) | Err(mdns_sd::RecvTimeoutError::Timeout) => {}
+            Err(mdns_sd::RecvTimeoutError::Disconnected) => {
+                lost = Some(format!("the mDNS responder stopped during the browse for {service_type}"));
+                break;
+            }
+        }
+    }
+    let _ = daemon.stop_browse(service_type);
+    let _ = daemon.shutdown();
+    match lost {
+        Some(why) => Err(why),
+        None => Ok(seen.into_values().collect()),
+    }
+}
+
 /// A live registration; `stop` (or drop) sends the goodbye.
 pub struct Registration {
     daemon: ServiceDaemon,
@@ -231,6 +288,36 @@ mod tests {
         assert_eq!(info.get_property_val_str("node"), Some("old1"));
         assert_eq!(info.get_property_val_str("proto"), None);
         assert_eq!(info.get_property_val_str("state"), None);
+    }
+
+    #[test]
+    fn a_browse_answer_is_the_instance_name_then_the_txt_as_it_came() {
+        let txt = vec![("node".to_string(), "n1".to_string()), ("name".to_string(), "spoof".to_string()), ("role".to_string(), "recrod".to_string())];
+        assert_eq!(
+            browse_entry("box-1._ragon-forge._tcp.local.", FORGE_TYPE, &txt),
+            [("name", "box-1"), ("node", "n1"), ("role", "recrod")].map(|(k, v)| (k.to_string(), v.to_string())).to_vec()
+        );
+    }
+
+    /// The real path: a forge registered on this machine is in the browse's answer with its TXT,
+    /// and the browse listens for the whole window. Skipped where the machine has no multicast
+    /// interface (no answer at all).
+    #[test]
+    fn a_browse_finds_a_registered_forge_with_its_txt_after_the_whole_window() {
+        let forge = Advertisement { node_id: "forgenode9".into(), forge: Some(("record".into(), 3200)), ..ad() };
+        let Ok(reg) = Registration::start(&forge, "forge-browse-test", "") else { return };
+        let window = Duration::from_secs(4);
+        let began = Instant::now();
+        let answer = browse(FORGE_TYPE, window);
+        let took = began.elapsed();
+        reg.stop();
+        let answer = answer.expect("a browse that ran is an answer");
+        assert!(took >= window, "cut short at {took:?}");
+        let Some(mine) = answer.iter().find(|e| e.contains(&("node".to_string(), "forgenode9".to_string()))) else {
+            return; // no multicast loopback here; the Windows runner decides
+        };
+        assert_eq!(mine[0], ("name".to_string(), "forge-browse-test".to_string()));
+        assert!(mine.contains(&("role".to_string(), "record".to_string())), "{mine:?}");
     }
 
     /// The choice, by test: a second responder on this machine sees the record with its TXT, and

@@ -132,7 +132,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
         <option value="">{text.choose}</option>{places.map(name => <option key={name}>{name}</option>)}</select></label>
       <label>{text.passphrase} <input {...askAnchor("backups", "backup.destination.passphrase")} name="first" type="password" autoComplete="off" required /></label>
       <label>{text.again} <input data-ask-part="backup.destination.passphrase" name="again" type="password" autoComplete="off" required /></label>
-      <button disabled={busy}>{text.setDestination}</button>
+      <button {...askAnchor("backups", "backup.destination")} disabled={busy}>{text.setDestination}</button>
     </form>}
     {form("backup.set") && <form onSubmit={event => {
       event.preventDefault();
@@ -144,12 +144,12 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       <label><select {...askAnchor("backups", "backup.set.every")} name="every" defaultValue={status.schedule?.every ?? "day"}>
         {everyChoices.map(choice => <option key={choice} value={choice}>{text.every[choice]}</option>)}</select></label>
       <label>{text.at} <input {...askAnchor("backups", "backup.set.at")} name="at" type="time" required defaultValue={status.schedule?.at ?? "02:30"} /></label>
-      <button disabled={busy}>{text.setSchedule}</button>
+      <button {...askAnchor("backups", "backup.set")} disabled={busy}>{text.setSchedule}</button>
     </form>}
     {form("backup.now") && <>
       <button {...askAnchor("backups", "backup.now")} disabled={busy || !status.destination} onClick={() => start("backup.now", nowRequest(node.id))}>
         {busy ? text.running : text.backUpNow}</button>
-      {transport.nodes.length > 1 && <button disabled={busy || !status.destination}
+      {transport.nodes.length > 1 && <button {...askAnchor("backups", "backup.now.nodes")} disabled={busy || !status.destination}
         onClick={() => start("backup.now", nowRequest(transport.primary, []))}>{text.backUpAll}</button>}
     </>}
     {form("backup.restore") && <form onSubmit={event => {
@@ -171,7 +171,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
         {entries.some(entry => !entry.verified) && <p>{text.unverifiedNote}</p>}
         <label><RestoreSelect entries={entries} /></label>
         <label>{text.restorePassphrase} <input {...askAnchor("backups", "backup.restore.passphrase")} name="passphrase" type="password" autoComplete="off" /></label>
-        <button disabled={busy}>{text.restoreButton}</button></>}
+        <button {...askAnchor("backups", "backup.restore")} disabled={busy}>{text.restoreButton}</button></>}
     </form>}
     {pending && <Confirmation action={pending.action} node={node} accounts={session.accounts} stepUp={required}
       inputs={pending.request.inputs} close={() => { setPending(undefined); setRequired(false); }}

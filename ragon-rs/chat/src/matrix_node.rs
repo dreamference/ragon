@@ -664,6 +664,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        // Distinguish the issuer from the leaf so OpenSSL can build the private CA chain.
+        ca_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Matrix test CA");
         let ca =
             rcgen::CertifiedIssuer::self_signed(ca_params, rcgen::KeyPair::generate().unwrap())
                 .unwrap();

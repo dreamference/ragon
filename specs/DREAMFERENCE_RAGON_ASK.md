@@ -1,5 +1,7 @@
 # Ragon Ask and the Ragon web server
 
+For 0.9.11, every Admin function uses the [official Admin REST API](DREAMFERENCE_RAGON_ADMIN_REST_API.md), including the Admin Ask box.
+
 **Status:** built (§16 to §19). The decision: **one web UI, `ragon web`, with Ragon's own pieces behind it.** This spec describes what the browser UI offers, Ask threads, and search over the user's own files.
 **Builds on:**
 - [RAGON_DESKTOP](./DREAMFERENCE_RAGON_DESKTOP.md): the Work window on `ragon app-server`, the bridge's allow-list (§4.3), the air-gap rule in the server (§8.2, patch `0023`), Night Shift's busy marker (§8.3); and its Electron rebuild (branch `desktop/electron`), which copies the upstream vendor's desktop app;

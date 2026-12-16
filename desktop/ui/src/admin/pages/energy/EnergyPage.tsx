@@ -98,8 +98,8 @@ function NodeEnergy({ transport, node }: Props) {
       <legend>{t.quietUtc}</legend>
       <label>{t.quietFrom} <input {...askAnchor("energy", "quiet-hours.set.from")} type="time" value={span.from} onChange={e => setDraft({ ...span, from: e.target.value })} /></label>
       <label>{t.quietTo} <input {...askAnchor("energy", "quiet-hours.set.to")} type="time" value={span.to} onChange={e => setDraft({ ...span, to: e.target.value })} /></label>
-      <button disabled={!valid} onClick={() => void save(span)}>{t.save}</button>
-      <button disabled={!savedSpan} onClick={() => void save(null)}>{t.clear}</button>
+      <button {...askAnchor("energy", "quiet-hours.set")} disabled={!valid} onClick={() => void save(span)}>{t.save}</button>
+      <button data-ask-part="quiet-hours.set" disabled={!savedSpan} onClick={() => void save(null)}>{t.clear}</button>
       {draft && !valid && <p role="alert">{t.badTime}</p>}
     </fieldset>
     {note && <p role="status">{note}</p>}</section>;

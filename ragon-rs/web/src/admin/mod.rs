@@ -26,6 +26,7 @@ pub mod key_actions;
 pub mod keys;
 mod lock;
 pub mod placement;
+pub mod registry;
 pub mod runtime;
 mod seams;
 mod text;
