@@ -1,6 +1,6 @@
 # Calling the Admin REST API as a signed-in person
 
-This page is for an Admin interface of your own that acts for a signed-in administrator, the way the shipped web page does. For scoped Admin keys and scripts, see [admin-rest.md](admin-rest.md). The API is unstable until after 1.0.
+This page is for an Admin interface of your own that acts for a signed-in administrator, the way the shipped web page does. For scoped Admin keys and scripts, see [admin-rest.md](admin-rest.md) and its example client, [admin-client.py](admin-client.py). The API is unstable until after 1.0.
 
 Every path below starts with `/api/admin/v1`. The exact method, path, inputs and success schema of each operation are in [admin-rest-v1.openapi.json](admin-rest-v1.openapi.json).
 
@@ -8,7 +8,7 @@ Every path below starts with `/api/admin/v1`. The exact method, path, inputs and
 
 Send the accounts session token as `Authorization: Bearer <token>`. A browser page is served by the node and calls its own origin. A request from another origin is refused.
 
-After 30 minutes without admin activity the node answers 423. Unlock by sending `{"password": "..."}` to `POST /session/unlock`.
+After 30 minutes without admin activity the node answers 423. Unlock by sending `{"password": "..."}` to `POST /session:unlock`.
 
 A caller the node does not admit gets a 404, the same as for a path that does not exist.
 
@@ -35,9 +35,9 @@ Without a confirmation the node answers 428 `confirmation_required`. Add to the 
 
 ## Typing the password again
 
-A command that needs it answers 428 `step_up_required`. Then:
+A destructive command from a signed-in session needs both the confirmation and the password. A command that needs the password answers 428 `step_up_required`. Then:
 
-1. Build the inputs as one JSON object: keys sorted, no spaces, non-ASCII characters not escaped, and every boolean input of the operation present (`false` when you did not set it).
+1. Build the inputs as one JSON object: keys sorted, no spaces, non-ASCII characters not escaped, holding the inputs you send, plus `false` for every required boolean input you left out (an optional one stays out).
 2. `POST /session/step-ups` with `{"node": "...", "action": "<operation id>", "inputsHash": "<SHA-256 of that JSON, hex>", "password": "..."}`. The answer is `{"token": "...", "expiresIn": 120}`.
 3. Send the command again with the header `Admin-Step-Up: <token>`. The token is good for that node, operation and inputs only.
 
