@@ -66,7 +66,14 @@ const RESPONSE_CAP: u64 = 64 * 1024;
 /// Whether a path is one of the emergency page's: `ragon web`'s guard lets them through without a
 /// device credential, because they judge the request themselves.
 pub fn is_emergency_path(path: &str) -> bool {
-    matches!(path, "/emergency" | "/emergency.js" | "/api/emergency" | "/api/emergency/restart" | "/api/emergency/promote")
+    matches!(
+        path,
+        "/emergency"
+            | "/emergency.js"
+            | "/api/emergency"
+            | "/api/emergency/restart"
+            | "/api/emergency/promote"
+    )
 }
 
 /// Runs the page's actions: `ragon-admin node emergency <verb> --json` with `body` on standard
@@ -106,14 +113,24 @@ impl Emergency for AdminCommand {
                 .ok()?;
             let mut stdin = child.stdin.take()?;
             let mut stdout = child.stdout.take()?;
-            let limit = if verb == "status" { STATUS_TIMEOUT } else { CHANGE_TIMEOUT };
+            let limit = if verb == "status" {
+                STATUS_TIMEOUT
+            } else {
+                CHANGE_TIMEOUT
+            };
             let run = async move {
                 stdin.write_all(body.to_string().as_bytes()).await.ok()?;
                 drop(stdin);
                 let mut text = Vec::new();
-                (&mut stdout).take(RESPONSE_CAP).read_to_end(&mut text).await.ok()?;
+                (&mut stdout)
+                    .take(RESPONSE_CAP)
+                    .read_to_end(&mut text)
+                    .await
+                    .ok()?;
                 child.wait().await.ok()?;
-                serde_json::from_slice::<Value>(&text).ok().filter(Value::is_object)
+                serde_json::from_slice::<Value>(&text)
+                    .ok()
+                    .filter(Value::is_object)
             };
             tokio::time::timeout(limit, run).await.ok().flatten()
         })
@@ -132,8 +149,14 @@ pub fn routes() -> Router<Arc<Server>> {
 /// The node itself, a secondary, and not a tool, a forwarder or a bridge.
 fn admitted(server: &Server, request: &Request) -> bool {
     let headers = request.headers();
-    let peer: Option<IpAddr> = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
-    let interface = request.extensions().get::<Interface>().map(|interface| interface.0);
+    let peer: Option<IpAddr> = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
+    let interface = request
+        .extensions()
+        .get::<Interface>()
+        .map(|interface| interface.0);
     if classify(peer, interface, server.through_proxy(headers)) != Reach::Node {
         return false;
     }
@@ -146,12 +169,17 @@ fn admitted(server: &Server, request: &Request) -> bool {
 /// A secondary pins a primary that is not in its own node list (a primary lists itself).
 fn secondary(server: &Server) -> bool {
     let fleet = server.admin.parts().fleet;
-    fleet.primary().is_some_and(|primary| !fleet.nodes().iter().any(|node| node.id == primary))
+    fleet
+        .primary()
+        .is_some_and(|primary| !fleet.nodes().iter().any(|node| node.id == primary))
 }
 
 fn no_store(response: Response) -> Response {
     let mut response = response;
-    response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
     response
 }
 
@@ -159,14 +187,28 @@ async fn page(State(server): State<Arc<Server>>, request: Request) -> Response {
     if !admitted(&server, &request) {
         return not_found();
     }
-    no_store((StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], PAGE_HTML).into_response())
+    no_store(
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            PAGE_HTML,
+        )
+            .into_response(),
+    )
 }
 
 async fn script(State(server): State<Arc<Server>>, request: Request) -> Response {
     if !admitted(&server, &request) {
         return not_found();
     }
-    no_store((StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], PAGE_JS).into_response())
+    no_store(
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+            PAGE_JS,
+        )
+            .into_response(),
+    )
 }
 
 async fn status(State(server): State<Arc<Server>>, request: Request) -> Response {
@@ -192,8 +234,14 @@ async fn promote(State(server): State<Arc<Server>>, request: Request) -> Respons
 fn body_of(bytes: &[u8], verb: &str) -> Option<Value> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let object = value.as_object()?;
-    let allowed: &[&str] = if verb == "promote" { &["code", "passphrase"] } else { &["code"] };
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) || object.values().any(|value| !value.is_string()) {
+    let allowed: &[&str] = if verb == "promote" {
+        &["code", "passphrase"]
+    } else {
+        &["code"]
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str()))
+        || object.values().any(|value| !value.is_string())
+    {
         return None;
     }
     Some(value)
@@ -205,19 +253,35 @@ async fn change(server: Arc<Server>, request: Request, verb: &'static str) -> Re
     }
     let headers: HeaderMap = request.headers().clone();
     if !own_origin(&server, &headers) || !is_json(&headers) {
-        return answer(StatusCode::FORBIDDEN, json!({ "ok": false, "error": "This page's own form only." }));
+        return answer(
+            StatusCode::FORBIDDEN,
+            json!({ "ok": false, "error": "This page's own form only." }),
+        );
     }
     let Ok(bytes) = axum::body::to_bytes(request.into_body(), BODY_CAP).await else {
-        return answer(StatusCode::PAYLOAD_TOO_LARGE, json!({ "ok": false, "error": "The request is too large." }));
+        return answer(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({ "ok": false, "error": "The request is too large." }),
+        );
     };
     let Some(body) = body_of(&bytes, verb) else {
-        return answer(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": "The request could not be read." }));
+        return answer(
+            StatusCode::BAD_REQUEST,
+            json!({ "ok": false, "error": "The request could not be read." }),
+        );
     };
     let backend = server.admin.parts().emergency;
     match backend.call(verb, body).await {
         Some(value) => {
             let ok = value.get("ok").and_then(Value::as_bool) == Some(true);
-            answer(if ok { StatusCode::OK } else { StatusCode::FORBIDDEN }, value)
+            answer(
+                if ok {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                },
+                value,
+            )
         }
         None => not_found(),
     }
@@ -240,10 +304,22 @@ mod tests {
 
     #[test]
     fn only_its_own_paths_pass_the_guard() {
-        for path in ["/emergency", "/emergency.js", "/api/emergency", "/api/emergency/restart", "/api/emergency/promote"] {
+        for path in [
+            "/emergency",
+            "/emergency.js",
+            "/api/emergency",
+            "/api/emergency/restart",
+            "/api/emergency/promote",
+        ] {
             assert!(is_emergency_path(path), "{path}");
         }
-        for path in ["/emergency/", "/api/emergency/other", "/api/emergencyx", "/api/admin/run", "/"] {
+        for path in [
+            "/emergency/",
+            "/api/emergency/other",
+            "/api/emergencyx",
+            "/api/admin/run",
+            "/",
+        ] {
             assert!(!is_emergency_path(path), "{path}");
         }
     }
