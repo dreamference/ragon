@@ -977,11 +977,12 @@ mod mac {
     use std::process::Command;
 
     use super::{Options, run_args, supervisor_running, wait_for};
-    use crate::macos_launchd::{self as launchd, Kind};
+    use crate::macos_launchd::{self as launchd, Kind, Step};
     use crate::macos_power as power;
 
     unsafe extern "C" {
         fn geteuid() -> u32;
+        fn kill(pid: i32, sig: i32) -> i32;
     }
 
     pub fn is_root() -> bool {
@@ -997,13 +998,28 @@ mod mac {
         Some(text)
     }
 
-    fn run(program: &str, args: &[String]) -> Result<(), String> {
-        let out = Command::new(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
-        if out.status.success() {
-            return Ok(());
+    /// A command's exit status (`None` when a signal ended it) and its stdout and stderr together.
+    fn status_output(program: &str, args: &[String]) -> Option<(Option<i32>, String)> {
+        let out = Command::new(program).args(args).output().ok()?;
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        Some((out.status.code(), text))
+    }
+
+    /// Runs a command; on failure its exit status and what it said.
+    fn run_status(program: &str, args: &[String]) -> Result<(), launchd::Failed> {
+        match Command::new(program).args(args).output() {
+            Ok(out) if out.status.success() => Ok(()),
+            Ok(out) => Err(launchd::Failed {
+                status: out.status.code(),
+                said: format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+            }),
+            Err(e) => Err(launchd::Failed { status: None, said: format!("{program}: {e}") }),
         }
-        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        Err(format!("{program} {} failed: {}", args.join(" "), said.trim()))
+    }
+
+    fn run(program: &str, args: &[String]) -> Result<(), String> {
+        run_status(program, args).map_err(|f| format!("{program} {} failed: {}", args.join(" "), f.said.trim()))
     }
 
     /// The uid of the account logged in at the console (an agent's session), if any.
@@ -1021,8 +1037,77 @@ mod mac {
     }
 
     fn loaded(kind: Kind, opts: &Options) -> bool {
-        output("launchctl", &launchd::print_args(kind, &opts.name))
-            .is_some_and(|t| launchd::parse_print_state(&t) != "not loaded")
+        status_output("launchctl", &launchd::print_args(kind, &opts.name))
+            .is_some_and(|(status, text)| launchd::print_says_loaded(status, &text))
+    }
+
+    fn disabled(kind: Kind, opts: &Options) -> bool {
+        output("launchctl", &launchd::print_disabled_args(kind))
+            .is_some_and(|t| launchd::parse_disabled(&t, &opts.name))
+    }
+
+    fn state_of(kind: Kind, opts: &Options) -> launchd::ServiceState {
+        let loaded = loaded(kind, opts);
+        launchd::ServiceState::from_launchctl(loaded, !loaded && disabled(kind, opts))
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists. EPERM (another user's) is alive too.
+        let rc = unsafe { kill(pid as i32, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1)
+    }
+
+    /// `launchctl bootout`, then wait (bounded) until launchd no longer has the service and the
+    /// old supervisor, which stops its engine first, has exited: a `bootstrap` before that fails
+    /// with error 5 (rel10-drill-prep 09:38Z, the old supervisor was alive 20 s after the bootout).
+    fn bootout_and_wait(kind: Kind, opts: &Options) -> Result<(), String> {
+        let pid = bootout(kind, opts)?;
+        wait_unloaded(kind, opts, pid);
+        Ok(())
+    }
+
+    /// `launchctl bootout`; the pid the service ran with, if it was running.
+    fn bootout(kind: Kind, opts: &Options) -> Result<Option<u32>, String> {
+        let pid =
+            output("launchctl", &launchd::print_args(kind, &opts.name)).and_then(|t| launchd::parse_print_pid(&t));
+        let args = launchd::bootout_args(kind, &opts.name);
+        if let Err(f) = run_status("launchctl", &args) {
+            // 36, "Operation now in progress": launchd is still stopping it; the wait covers it.
+            if f.status != Some(36) {
+                return Err(format!("launchctl {} failed: {}", args.join(" "), f.said.trim()));
+            }
+        }
+        Ok(pid)
+    }
+
+    /// Waits up to [`launchd::UNLOAD_WAIT_S`] until launchd no longer has the service and `pid` exited.
+    fn wait_unloaded(kind: Kind, opts: &Options, pid: Option<u32>) {
+        let gone = wait_for(launchd::UNLOAD_WAIT_S, || !loaded(kind, opts) && !pid.is_some_and(pid_alive));
+        if !gone {
+            eprintln!(
+                "{} is still {} {} s after the bootout; going on",
+                launchd::label_for(&opts.name),
+                pid.filter(|&p| pid_alive(p)).map_or("loaded".to_string(), |p| format!("running (pid {p})")),
+                launchd::UNLOAD_WAIT_S
+            );
+        }
+    }
+
+    /// `launchctl enable`: a disabled service refuses `bootstrap`. A failure here is only reported;
+    /// the bootstrap that follows says what is wrong.
+    fn enable(kind: Kind, opts: &Options) {
+        if let Err(e) = run("launchctl", &launchd::enable_args(kind, &opts.name)) {
+            eprintln!("{e}");
+        }
+    }
+
+    /// `launchctl bootstrap`, retried once after 5 s on error 5, with a message naming the state.
+    fn bootstrap(kind: Kind, opts: &Options, state: launchd::ServiceState) -> Result<(), String> {
+        launchd::bootstrap_retrying(
+            || run_status("launchctl", &launchd::bootstrap_args(kind, &opts.name)),
+            || std::thread::sleep(std::time::Duration::from_secs(launchd::BOOTSTRAP_RETRY_S)),
+        )
+        .map_err(|f| launchd::bootstrap_failure(kind, &opts.name, state, &f))
     }
 
     fn need_root(kind: Kind, opts: &Options, what: &str) -> Result<(), String> {
@@ -1041,12 +1126,16 @@ mod mac {
     pub fn start_daemon(opts: &Options) -> Result<(), i32> {
         let kind = installed(opts).unwrap_or(Kind::Daemon);
         let started = need_root(kind, opts, "start").and_then(|()| {
-            let args = if loaded(kind, opts) {
-                launchd::kickstart_args(kind, &opts.name)
-            } else {
-                launchd::bootstrap_args(kind, &opts.name)
-            };
-            run("launchctl", &args)
+            let state = state_of(kind, opts);
+            for step in launchd::start_plan(state == launchd::ServiceState::Loaded) {
+                match step {
+                    Step::Enable => enable(kind, opts),
+                    Step::Kickstart => run("launchctl", &launchd::kickstart_args(kind, &opts.name))?,
+                    Step::Bootstrap => bootstrap(kind, opts, state)?,
+                    _ => {}
+                }
+            }
+            Ok(())
         });
         started.map_err(|e| {
             eprintln!("server start: {e}");
@@ -1059,7 +1148,7 @@ mod mac {
     pub fn stop_daemon(opts: &Options) -> Result<(), i32> {
         let kind = installed(opts).unwrap_or(Kind::Daemon);
         let stopped = need_root(kind, opts, "stop").and_then(|()| {
-            if loaded(kind, opts) { run("launchctl", &launchd::bootout_args(kind, &opts.name)) } else { Ok(()) }
+            if loaded(kind, opts) { bootout_and_wait(kind, opts) } else { Ok(()) }
         });
         if let Err(e) = stopped {
             eprintln!("server stop: {e}");
@@ -1118,22 +1207,32 @@ mod mac {
             Kind::Daemon => launchd::Daemon { user_name: account.clone(), ..launchd::Daemon::new(&opts.name, words, &state_text) },
             Kind::Agent(_) => launchd::Daemon::agent(&opts.name, words, &state_text),
         };
-        // A reinstall, also from the other kind: unload and remove what is there first.
-        if let Some(old) = installed(opts) {
-            if loaded(old, opts) {
-                run("launchctl", &launchd::bootout_args(old, &opts.name))?;
-            }
-            if old != kind {
-                let _ = std::fs::remove_file(launchd::plist_path(old, &opts.name));
+        // A reinstall, also from the other kind: unload what is there (and wait until it is gone),
+        // enable (a disabled service refuses bootstrap), then load (absent / loaded / disabled).
+        let old = installed(opts).unwrap_or(kind);
+        let state = state_of(old, opts);
+        let load_now = kind != Kind::Agent(uid) || console_uid() == Some(uid);
+        let path = launchd::plist_path(kind, &opts.name);
+        let mut old_pid = None;
+        for step in launchd::install_plan(state, load_now) {
+            match step {
+                Step::Bootout => old_pid = bootout(old, opts)?,
+                Step::WaitUnloaded => wait_unloaded(old, opts, old_pid),
+                Step::WritePlist => {
+                    if old != kind {
+                        let _ = std::fs::remove_file(launchd::plist_path(old, &opts.name));
+                    }
+                    std::fs::write(&path, launchd::plist(&daemon))
+                        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+                        .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
+                }
+                Step::Enable => enable(kind, opts),
+                Step::Bootstrap => bootstrap(kind, opts, state)?,
+                Step::Kickstart => {}
             }
         }
-        let path = launchd::plist_path(kind, &opts.name);
-        std::fs::write(&path, launchd::plist(&daemon)).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
-            .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
-        if kind != Kind::Agent(uid) || console_uid() == Some(uid) {
-            run("launchctl", &launchd::bootstrap_args(kind, &opts.name))?;
-        } else {
+        if !load_now {
             println!("{account} is not logged in: the agent starts at its next (automatic) login");
         }
         println!("installed {} as {account}: {}", daemon.label, path.display());
@@ -1158,7 +1257,7 @@ mod mac {
         // Whichever kind is installed (MN4 a or b); the saved power settings are restored either way.
         if let Some(kind) = installed(opts) {
             if loaded(kind, opts) {
-                run("launchctl", &launchd::bootout_args(kind, &opts.name))?;
+                bootout_and_wait(kind, opts)?;
             }
             let path = launchd::plist_path(kind, &opts.name);
             std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
