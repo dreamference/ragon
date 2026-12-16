@@ -104,7 +104,8 @@ impl Block {
 impl SidecarRule {
     /// The install's line for the rule.
     pub fn describe(&self, service: &str) -> String {
-        let name = sidecar_rule_name(service, &self.id, &self.port_name);
+        // Each run names its rules with a suffix of its own (`sidecar_script`): `<name>.<run>`.
+        let name = format!("{}.*", sidecar_rule_name(service, &self.id, &self.port_name));
         match self.block {
             Some(Block::Inbound) => format!("firewall: {name} (every inbound connection to {} blocked, all profiles; loopback is not filtered)", self.program),
             Some(Block::Outbound) => format!("firewall: {name} (every outbound connection of {} blocked, all profiles)", self.program),
@@ -277,6 +278,8 @@ mod tests {
                 assert!(!rule.contains(narrowing), "{narrowing} in {rule}");
             }
         }
+        // The install line names the rules as each run makes them: `<name>.<run suffix>`.
+        assert!(rules[0].describe("ragon-node").starts_with("firewall: Ragon-Node-ragon-node-SC-netbird-server-block-inbound.* ("));
         assert!(rules[0].describe("ragon-node").contains("every inbound connection to C:\\R\\netbird-server.exe blocked"));
         assert!(rules[1].describe("ragon-node").contains("every outbound connection of C:\\R\\netbird-server.exe blocked"));
     }
