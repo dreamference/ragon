@@ -85,7 +85,7 @@ export interface Action {
 }
 export interface Request { node: string; action: string; inputs: Inputs }
 export type JobState = "queued" | "running" | "cancelling" | "done" | "failed" | "cancelled" | "interrupted" | "unknown";
-export interface IdleLockState { locked: boolean; busy: boolean; error: string }
+export interface IdleLockState { locked: boolean; busy: boolean; error: string; bootstrap?: boolean }
 export interface Job {
   id: string;
   node: string;
@@ -128,6 +128,7 @@ export interface AdminTransport {
   watchIdleLock?(listener: () => void): () => void;
   unlock?(password: string): Promise<boolean>;
   dismissIdleLock?(): void;
+  reopenIdleLock?(): void;
   /** Reads the selected node's structured catalogue fields. */
   read(node: string, action: string, args: Record<string, string | number | boolean>): Promise<unknown>;
   sourceCapability?(node: string): SourceCapability | null;
