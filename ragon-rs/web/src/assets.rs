@@ -5,6 +5,7 @@ include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 
 pub const BRIDGE_JS: &str = include_str!("../static/bridge.js");
 pub const PAIR_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/pair.css"));
+pub const PAIR_JS: &str = include_str!("../static/pair.js");
 pub const LOCKED_HTML: &str = include_str!("../static/locked.html");
 pub const ACCOUNT_HTML: &str = include_str!("../static/account.html");
 pub const ACCOUNT_JS: &str = include_str!("../static/account.js");
@@ -59,8 +60,31 @@ pub fn pair_html(message: Option<&str>) -> String {
 
 /// The pairing page with the code field filled in, as the Devices page's QR code links to it.
 pub fn pair_html_with(message: Option<&str>, code: Option<&str>) -> String {
-    let message = message.map(|text| format!("<p class=\"error\">{}</p>", escape(text))).unwrap_or_default();
-    PAIR_HTML.replace("<!--MESSAGE-->", &message).replace("<!--CODE-->", &escape(code.unwrap_or_default()))
+    let (heading, message_html) = match message {
+        Some(text) => {
+            let title = if text.starts_with("That pairing code has expired") {
+                "Pairing code expired"
+            } else {
+                "Pairing code not accepted"
+            };
+            (
+                Some(title),
+                format!("<p id=\"message\" class=\"error\" role=\"status\">{}</p>", escape(text)),
+            )
+        }
+        None => (None, "<p id=\"message\" class=\"error\" role=\"status\" hidden></p>".to_string()),
+    };
+    let mut page = PAIR_HTML
+        .replace("<!--MESSAGE-->", &message_html)
+        .replace("<!--CODE-->", &escape(code.unwrap_or_default()));
+    if let Some(title) = heading {
+        page = page
+            .replacen("<title>Pair this device - Ragon</title>", &format!("<title>{title} - Ragon</title>"), 1)
+            .replacen("<title>Pair device</title>", &format!("<title>{title} - Ragon</title>"), 1)
+            .replacen("<h1>Pair this device</h1>", &format!("<h1>{title}</h1>"), 1)
+            .replacen("<h1>Pair this device with Ragon</h1>", &format!("<h1>{title}</h1>"), 1);
+    }
+    page
 }
 
 pub(crate) fn refusal_page(title: &str, message: &str, links: &[(&str, &str)]) -> String {

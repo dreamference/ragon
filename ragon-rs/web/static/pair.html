@@ -3,21 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pair device</title>
+<title>Pair this device - Ragon</title>
 <link rel="stylesheet" href="/pair.css">
 </head>
 <body>
 <main>
-<h1>Pair this device with Ragon</h1>
+<h1>Pair this device</h1>
 <p>On the Ragon machine, open Devices in Ragon and scan its QR code, or run <code>ragon web pair</code> and type the eight-digit code it shows. A code works once, for ten minutes.</p>
 <!--MESSAGE-->
 <form method="post" action="/pair">
 <label for="code">Pairing code</label>
 <input id="code" name="code" value="<!--CODE-->" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required autofocus>
-<label for="name">Name for this device</label>
+<label for="name">Name for this device (optional)</label>
 <input id="name" name="name" maxlength="64" placeholder="My phone">
-<button class="primary" type="submit">Pair</button>
+<button class="primary" type="submit" data-admin-control="access-pair-submit">Pair device</button>
 </form>
+<p><a href="/">Back to sign-in instructions</a> · <a href="/signin">Sign in</a></p>
 </main>
+<script src="/pair.js"></script>
 </body>
 </html>
