@@ -45,7 +45,7 @@ pub fn keygen_argv(ssh_keygen: &Path, key: &Path) -> Vec<String> {
 pub fn public_key(dirs: &RemoteDirs, ssh_keygen: &Path, run: &mut dyn FnMut(&[String]) -> RunOutput) -> Result<String, String> {
     let key = dirs.tunnel_key();
     if !key.is_file() {
-        crate::ca::private_folder(&dirs.state).map_err(|e| e.to_string())?;
+        crate::ca::private_folder(&dirs.state, &dirs.state).map_err(|e| e.to_string())?;
         let made = run(&keygen_argv(ssh_keygen, &key));
         if made.code != 0 {
             return Err(format!("ssh-keygen could not make the tunnel's key: {}", made.stderr.trim()));
@@ -69,7 +69,7 @@ pub fn known_hosts_line(dns_name: &str, host_key: &str) -> Option<String> {
 /// Writes the tunnel's known-hosts file (private).
 pub fn write_known_host(dirs: &RemoteDirs, dns_name: &str, host_key: &str) -> Result<PathBuf, String> {
     let line = known_hosts_line(dns_name, host_key).ok_or_else(|| "The box gave no ed25519 host key.".to_string())?;
-    crate::ca::private_folder(&dirs.state).map_err(|e| e.to_string())?;
+    crate::ca::private_folder(&dirs.state, &dirs.state).map_err(|e| e.to_string())?;
     let path = dirs.tunnel_known_hosts();
     let partial = path.with_extension("new");
     crate::ca::write_private(&partial, line.as_bytes()).map_err(|e| e.to_string())?;
@@ -122,6 +122,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let dirs = RemoteDirs::unix(&root);
+        // The installer's private state folder (on Windows the code refuses to make it).
+        fs::create_dir_all(&dirs.state).unwrap();
         (root, dirs)
     }
 
