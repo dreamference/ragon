@@ -1,5 +1,7 @@
 # Ragon Admin mode: every `ragon-admin` function in the desktop app and in `ragon web`
 
+For 0.9.11, every Admin function uses the [official Admin REST API](DREAMFERENCE_RAGON_ADMIN_REST_API.md), including the Admin Ask box.
+
 **Status:** Proposed, spec only, nothing built. Target release **0.9.10** (the owner's answer: all of it in 0.9.10). Written 2026-11-29 from the owner's 63 answers on the Admin UI (rounds one to eight), under the owner's rule: always the option that benefits users most, even when it is more work. Every answer is a numbered requirement (§12); the map from answer to requirement to row is §13. Where an answer changed the first draft (answers 1-10 only), the text below has been changed to match it.
 
 **Spec owner:** docs. Rows go to the web, desktop, nodes, security, messengers and quality teams (§15).
