@@ -754,9 +754,7 @@ LINUX_ONLY_TESTS = {
     ),
     "test_admin_exec.py": (
         "the job runs the Linux root helper",
-        (
-            "test_a44_host_setup_runs_only_verified_helper_verbs",
-        ),
+        ("test_a44_host_setup_runs_only_verified_helper_verbs",),
     ),
     "test_admin_root.py": (
         "the root helper needs GNU flock/sha256sum and /proc",
@@ -793,9 +791,7 @@ LINUX_ONLY_TESTS = {
     ),
     "test_amd_linux_ci.py": (
         "the workflow step uses GNU sed escapes (Linux runner)",
-        (
-            "test_wrong_ids_fail_non_zero_and_the_reference_passes",
-        ),
+        ("test_wrong_ids_fail_non_zero_and_the_reference_passes",),
     ),
     "test_amd_linux_release_check.py": (
         "the AMD Linux release check is a Linux CI script (bash 4, GNU tools)",
@@ -840,9 +836,7 @@ LINUX_ONLY_TESTS = {
     ),
     "test_desktop.py": (
         "the sandbox profile is AppArmor (Linux only)",
-        (
-            "test_the_script_changes_nothing_when_nothing_is_needed",
-        ),
+        ("test_the_script_changes_nothing_when_nothing_is_needed",),
     ),
     "test_desktop_qa_release_tag.py": (
         "the QA script needs xvfb-run and GNU tools (Linux runner)",
@@ -853,15 +847,11 @@ LINUX_ONLY_TESTS = {
     ),
     "test_egress_audit_forge_and_host.py": (
         "the host probe needs systemctl",
-        (
-            "test_the_audit_asks_the_configured_model_server_when_none_is_given",
-        ),
+        ("test_the_audit_asks_the_configured_model_server_when_none_is_given",),
     ),
     "test_night_local_arm.py": (
         "the night script uses GNU date -I s",
-        (
-            "test_an_arms_engine_flags_and_environment_reach_its_container_and_nothing_else",
-        ),
+        ("test_an_arms_engine_flags_and_environment_reach_its_container_and_nothing_else",),
     ),
     "test_night_shift.py": (
         "Night Shift runs on Linux boxes (systemd, /proc)",
@@ -939,9 +929,7 @@ LINUX_ONLY_TESTS = {
     ),
     "test_package_version.py": (
         "the workflow stamp step uses GNU sed -i (Linux runner)",
-        (
-            "test_the_stamped_wheel_reads_back_as_the_release",
-        ),
+        ("test_the_stamped_wheel_reads_back_as_the_release",),
     ),
     "test_release_signing_workflow.py": (
         "the workflow step uses bash 4 (mapfile) on a Linux runner",
@@ -955,9 +943,7 @@ LINUX_ONLY_TESTS = {
     ),
     "test_server_start_refusals.py": (
         "os.posix_fadvise exists on Linux only",
-        (
-            "test_the_eviction_counts_the_models_files_and_skips_its_directories",
-        ),
+        ("test_the_eviction_counts_the_models_files_and_skips_its_directories",),
     ),
     "test_support_bundle.py": (
         "the support bundle runs the Linux root helper",
@@ -968,9 +954,7 @@ LINUX_ONLY_TESTS = {
     ),
     "test_swe_bench_coverage_scratch.py": (
         "reads /proc/self/fd",
-        (
-            "test_a_listing_that_fails_midway_returns_what_it_has_and_closes_the_directory",
-        ),
+        ("test_a_listing_that_fails_midway_returns_what_it_has_and_closes_the_directory",),
     ),
     "test_swe_bench_night_script.py": (
         "the night script is a Linux box script (GNU date/df/sed, bash 4)",
@@ -1003,9 +987,7 @@ LINUX_ONLY_TESTS = {
     ),
     "test_typing.py": (
         "mypy on darwin flags os.posix_fadvise (Linux-only attribute) in a ratchet locked on Linux",
-        (
-            "test_no_mypy_error_count_rises_above_the_baseline",
-        ),
+        ("test_no_mypy_error_count_rises_above_the_baseline",),
     ),
     "test_vllm_server_probes.py": (
         "os.posix_fadvise exists on Linux only",
@@ -1024,6 +1006,32 @@ LINUX_ONLY_TESTS = {
             "test_the_lan_copy_key_only_reads_the_folder_and_only_from_the_lan",
             "test_the_lan_copy_leaves_the_donors_own_key_when_its_file_has_no_final_newline",
         ),
+    ),
+    "test_accounts_thread_move.py": (
+        "the open-database check scans /proc/*/fd (accounts_thread_move.py _refuse_open)",
+        ("test_dry_run_changes_nothing_and_an_open_database_refuses_the_move",),
+    ),
+    "test_node_pairing.py": (
+        "the paired model-probe trust is Linux-only (node_model_probe.py PairedModelTrust.current)",
+        (
+            "test_existing_paired_info_binds_the_gate_leaf_and_refuses_unattested_replies",
+            "test_model_probe_carries_validated_enrolled_port_across_topologies",
+        ),
+    ),
+    "test_model_gate_tls.py": (
+        "the paired model-probe trust is Linux-only (node_model_probe.py PairedModelTrust.current)",
+        ("test_enrolled_non_default_gate_resolves_and_authenticates_each_topology",),
+    ),
+    "test_swe_bench_chooser_v2.py": (
+        "the test runs the container's script on the host, which needs GNU `timeout` (absent on macOS)",
+        (
+            "test_the_four_stages_in_containers_scored_beside_v1_and_resumed",
+            "test_the_fake_model_needs_no_server",
+        ),
+    ),
+    "test_codex_branded_builder.py": (
+        "build_docs_index builds only on Linux (codex_branded_builder.py)",
+        ("test_ragon_docs_builds_from_its_own_crate_installs_its_runtime_and_is_linked",),
     ),
 }
 
