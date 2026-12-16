@@ -493,6 +493,16 @@ fn is_json(headers: &HeaderMap) -> bool {
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
 }
 
+fn client_kind(headers: &HeaderMap, key: bool) -> &'static str {
+    if key {
+        return "api";
+    }
+    if header_str(headers, header::ORIGIN).is_some_and(|origin| origin.to_ascii_lowercase().starts_with("app://")) {
+        return "desktop";
+    }
+    if header_str(headers, header::USER_AGENT).is_some_and(|agent| agent.contains("Mobile")) { "phone" } else { "web" }
+}
+
 const INTENT_CHANGED_REASON: &str = "This request id was already used for different inputs.";
 
 /// The 409 for a request ID that already names something else; the page reads `error`.
@@ -502,16 +512,6 @@ fn intent_changed(reason: Value, page: bool) -> Response {
         body["error"] = reason;
     }
     answer(StatusCode::CONFLICT, body)
-}
-
-fn client_kind(headers: &HeaderMap, key: bool) -> &'static str {
-    if key {
-        return "api";
-    }
-    if header_str(headers, header::ORIGIN).is_some_and(|origin| origin.to_ascii_lowercase().starts_with("app://")) {
-        return "desktop";
-    }
-    if header_str(headers, header::USER_AGENT).is_some_and(|agent| agent.contains("Mobile")) { "phone" } else { "web" }
 }
 
 /// One audit line.
