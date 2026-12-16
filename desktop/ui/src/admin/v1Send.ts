@@ -58,7 +58,18 @@ async function run(fields: Fields, found: AdminRoute, exchange: Exchange): Promi
   if (answer.status === 428 && code === "step_up_required") {
     return { status: 428, body: { stepUp: "required", risk: dangerous ? "danger" : "risky" } };
   }
-  return answer;
+  return answer.status === 200 || answer.status === 202
+    ? { status: 200, body: legacyBody(found, answer.body) }
+    : answer;
+}
+
+/** A v1 success body in the shape of the old route's. */
+function legacyBody(found: AdminRoute, body: unknown): unknown {
+  const answered = (body ?? {}) as { job?: unknown; summary?: unknown; result?: unknown };
+  if (typeof answered.job === "string") return { ok: true, job: answered.job };
+  // A job's route that answered at once carries only its summary.
+  const result = found.answers === "outcome" ? answered.result : { summary: answered.summary };
+  return { ok: true, result };
 }
 
 async function choices(node: string, list: string, exchange: Exchange): Promise<AdminAnswer> {
@@ -81,8 +92,11 @@ async function choices(node: string, list: string, exchange: Exchange): Promise<
 function servedByV1(fields: Fields, found: AdminRoute): boolean {
   const action = fields.action as string;
   const inputs = (fields.inputs ?? {}) as Fields;
-  // A v1 error keeps only a code; the sidecar pages show the reason from the old body.
-  if (NOT_ON_V1.has(action) || isSidecarsActionId(action)) return false;
+  // v1 reshapes every other success body and drops fields the pages read.
+  if (!found.answers || NOT_ON_V1.has(action)) return false;
+  // A v1 refusal keeps only a code and a message; these pages read more of the old body (the
+  // sidecars' reason, a backup's greyed note).
+  if (isSidecarsActionId(action) || action.startsWith("backup.")) return false;
   if (OWN_NODE.has(action) && inputs.node !== fields.node) return false;
   // v1 confirms one named target, and these name a list.
   return !(found.listTarget && destructive(found, inputs));

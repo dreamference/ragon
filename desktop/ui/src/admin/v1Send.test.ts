@@ -28,14 +28,6 @@ describe("sendOnV1", () => {
     expect(wire.sent[0].headers["Admin-Step-Up"]).toBe("s1");
   });
 
-  it("sends a read without a request id", async () => {
-    const wire = exchange();
-    await sendOnV1("admin/run", run("node.status"), wire.send);
-    expect(wire.sent[0]).toEqual({
-      method: "GET", url: "/api/admin/v1/nodes/node-a/membership/status", headers: {},
-    });
-  });
-
   it("confirms only what is destructive for these inputs", async () => {
     const confirmed = async (action: string, inputs: Record<string, unknown>) => {
       const wire = exchange();
@@ -112,9 +104,30 @@ describe("what stays on the old route", () => {
   });
 
   it("sends a node-addressed action only when its node input is the path node", () => {
-    expect(refused("storage.usage", { node })).not.toBeNull();
-    expect(refused("storage.usage", { node: "other" })).toBeNull();
-    expect(refused("storage.usage")).toBeNull();
+    expect(refused("services.restart", { node })).not.toBeNull();
+    expect(refused("services.restart", { node: "other" })).toBeNull();
+    expect(refused("services.restart")).toBeNull();
+  });
+});
+
+describe("v1 success bodies", () => {
+  const answered = async (action: string, body: unknown, status = 200) =>
+    sendOnV1("admin/run", run(action), exchange({ status, body }).send);
+
+  it("gives the page the old route's shape", async () => {
+    const result = { summary: "done", once: { key: "sample" } };
+    expect(await answered("node.enable", { id: "j1", job: "j1", ok: true }, 202))
+      .toEqual({ status: 200, body: { ok: true, job: "j1" } });
+    expect(await answered("node.user.invite", { summary: "done", changed: true, result }))
+      .toEqual({ status: 200, body: { ok: true, result } });
+    expect(await answered("server.start", { summary: "done", items: [] }))
+      .toEqual({ status: 200, body: { ok: true, result: { summary: "done" } } });
+  });
+
+  it("leaves reshaped reads and backups on the old route", () => {
+    for (const action of ["node.status", "node.user.list", "backup.now"]) {
+      expect(sendOnV1("admin/run", run(action), exchange().send), action).toBeNull();
+    }
   });
 });
 
