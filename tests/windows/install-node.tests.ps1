@@ -46,7 +46,7 @@ try {
     $env:RAGON_FAKE_LOG = $Log
     function New-Fake([string]$Name, [string]$ExitVar) {
         $Path = Join-Path $Temp "$Name.cmd"
-        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
+        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%~3`"==`"--remove-timer`" rmdir `"%~5\..\night\scheduled-task`"", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
         return $Path
     }
     $Tools = @{ Sc = (New-Fake "sc" "FAKE_SC_EXIT"); Icacls = (New-Fake "icacls" "FAKE_ICACLS_EXIT"); Ragon = (New-Fake "ragon" "FAKE_RAGON_EXIT"); Sshd = (New-Fake "sshd" "FAKE_SSHD_EXIT") }
@@ -64,6 +64,7 @@ try {
         RemovePath = { param($Dir) [void]$Calls.Add("removepath $Dir") }.GetNewClosure()
         RestartSshd = { [void]$Calls.Add("restartsshd") }.GetNewClosure()
         RevokeCounters = { param($Service) [void]$Calls.Add("revokecounters $Service") }.GetNewClosure()
+        RemoveNightTask = { [void]$Calls.Add("removenighttask") }.GetNewClosure()
         # Everything is owned by Administrators, except paths matching a pattern in $Foreign.
         # Every folder has the node's closed access list, except paths matching a pattern in $Loose
         # (inherited, Authenticated Users modify: what a folder made by hand under C:\ gets).
@@ -225,6 +226,9 @@ try {
     Check "and its ACL is reset, then closed" ((@($Lines | Where-Object { $_ -like "icacls*" })[1..2]) -join "|") "icacls $($P.State) /reset /T /Q |icacls $($P.State) /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F) "
     Check "the service was started" (@($Lines | Where-Object { $_ -eq "sc start ragon-node " }).Count -ge 1) $true
     Check "the service's start comes after its ACLs" ([array]::IndexOf($Lines, ($Lines | Where-Object { $_ -like "sc start*" } | Select-Object -First 1)) -gt [array]::IndexOf($Lines, ($Lines | Where-Object { $_ -like "icacls*" } | Select-Object -Last 1))) $true
+    $TimerAt = [array]::FindIndex([string[]]$Lines, [Predicate[string]]{ param($l) $l -like "ragon night node --install-timer --jobs-dir $($P.Jobs)*" })
+    Check "the Night Shift task is registered after the night folders are closed" ($TimerAt -gt [array]::FindLastIndex([string[]]$Lines, [Predicate[string]]{ param($l) $l -like "icacls *\night\*" })) $true
+    Check "and before the service starts" ($TimerAt -lt [array]::FindIndex([string[]]$Lines, [Predicate[string]]{ param($l) $l -like "sc start*" })) $true
     Check "the record names what was created" ((Get-Content $P.Record) -join ";") "tag=v0.9.10;service=ragon-node;created=path:$($P.LinkBin),user:RagonJob,service:ragon-node;port=8000;state=$($P.NodeState);link=$($P.LinkBin);sshd=$Sshd;jobs=$($P.Jobs)"
     Check "the sshd block is in the config" ([IO.File]::ReadAllText($Sshd).Contains("BEGIN ragon-node")) $true
     Throws "a second install is refused" { Install-RagonNode $P "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "already installed"
@@ -244,6 +248,10 @@ try {
     Check "uninstall removed the service, the files and the user" ($Gone -join ",") "service,distribution,user"
     Check "the program folder is gone" (Test-Path $P.Root) $false
     Check "the node state is gone" (Test-Path $P.NodeState) $false
+    $Removal = @(Read-Log | Where-Object { $_ -like "ragon night node --remove-timer*" -or $_ -like "ragon server uninstall*" })
+    Check "the Night Shift task is removed before the service" (($Removal.Count -eq 2) -and ($Removal[0] -like "ragon night node --remove-timer --jobs-dir $($P.Jobs)*")) $true
+    Check "and its mark is gone from the kept queue" (Test-Path (Get-NodeNightMarker $P)) $false
+    Check "without the fallback" ($Calls -contains "removenighttask") $false
     Check "weights are kept without -RemoveData" (Test-Path (Join-Path $P.Models "weights.bin")) $true
     Check "the sshd block is gone" ([IO.File]::ReadAllText($Sshd)) $SshdOriginal
     Check "the supervisor's uninstall ran" (@(Read-Log | Where-Object { $_ -like "ragon server uninstall --name ragon-node*" }).Count) 1
@@ -269,6 +277,7 @@ try {
     Install-RagonNode $PJ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
     Check "no --jobs-dir for one without node jobs" ((Read-Log | Where-Object { $_ -like "ragon server install*" }) -match "--jobs-dir") $false
     Check "and the record has no jobs= line" ((Get-Content $PJ.Record) -match "^jobs=").Count 0
+    Check "and no Night Shift task" (@(Read-Log | Where-Object { $_ -like "ragon night*" }).Count) 0
     Uninstall-RagonNode $PJ $Tools $Hooks "" $true | Out-Null
     Remove-Item Env:\FAKE_NO_JOBS
     Reset-Log
@@ -455,6 +464,20 @@ try {
     Check "before the clean-up" (($Clean -lt 0) -or ($Back -lt $Clean)) $true
     Check "and none are dropped" (@($After | Where-Object { $_ -like "ragon sidecars commit-models*" }).Count) 0
     Check "and the program folder is gone" (Test-Path $PS6.Root) $false
+    Reset-Log
+
+    # --- a Night Shift task that cannot be registered or removed ---
+    $TimerFails = Join-Path $Temp "ragon-timer-fails.cmd"
+    Set-Content -Path $TimerFails -Encoding ASCII -Value @("@echo off", "echo ragon %* >> `"%RAGON_FAKE_LOG%`"", "if `"%1`"==`"server`" if `"%2`"==`"--help`" echo usage server [--jobs-dir D]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%1`"==`"night`" exit /b 6", "exit /b 0")
+    $ToolsTimerFails = $Tools.Clone(); $ToolsTimerFails.Ragon = $TimerFails
+    $PT = New-Prefix "timer"
+    Reset-Log
+    Check "a registration that fails leaves the node installed" (Install-RagonNode $PT "v0.9.11" $Binaries $Zip $ToolsTimerFails $Hooks @() @() "" 8000 5 (Expect $Zip)) $true
+    Check "without the mark, so the service keeps its own timer" (Test-Path (Get-NodeNightMarker $PT)) $false
+    New-Item -ItemType Directory -Path (Get-NodeNightMarker $PT) | Out-Null
+    Uninstall-RagonNode $PT $ToolsTimerFails $Hooks "" $false | Out-Null
+    Check "a task ragon cannot remove is removed by the fallback" ($Calls -contains "removenighttask") $true
+    Check "and the mark with it" (Test-Path (Get-NodeNightMarker $PT)) $false
     Reset-Log
 
     # --- removing a tree does not follow a junction out of it ---
