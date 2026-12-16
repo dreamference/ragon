@@ -210,7 +210,7 @@ export function AccountsPeopleSection({
   const [page, setPage] = useState(initialPage);
 
   if (users.length === 0) {
-    return <section aria-label={text.usersHeading} data-admin-control="accounts.people">
+    return <section {...askAnchor("accounts", "node.user.list")} aria-label={text.usersHeading} data-admin-control="accounts.people">
       <h2>{text.usersHeading}</h2>
       <p>{text.noUsers}</p>
     </section>;
@@ -251,7 +251,7 @@ export function AccountsPeopleSection({
     ...users.map(u => u.group).filter((g): g is string => Boolean(g)),
   ]));
 
-  return <section aria-label={text.usersHeading} data-admin-control="accounts.people">
+  return <section {...askAnchor("accounts", "node.user.list")} aria-label={text.usersHeading} data-admin-control="accounts.people">
     <h2>{text.usersHeading}</h2>
     <TableToolbar
       controlPrefix="accounts-people"
@@ -527,7 +527,7 @@ export function AccountsPage({
     {message && <p role="status">{message}</p>}
     {problem && <p role="alert">{problem}</p>}
 
-    {find("node.user.invite") && <section aria-label={text.inviteHeading} data-admin-control="accounts.invite">
+    {find("node.user.invite") && <section {...askAnchor("accounts", "node.user.invite")} aria-label={text.inviteHeading} data-admin-control="accounts.invite">
       <h2>{text.inviteHeading}</h2>
       <form onSubmit={event => {
         event.preventDefault();
@@ -546,19 +546,19 @@ export function AccountsPage({
           setProblem(text.failed);
         }
       }}>
-        <label>{text.inviteRole} <select name="role" defaultValue="user"
+        <label>{text.inviteRole} <select {...askAnchor("accounts", "node.user.invite.role")} name="role" defaultValue="user"
           aria-describedby="accounts-invite-role-help" data-admin-control="accounts.invite-role">
           {inviteRoles.map(role => <option key={role} value={role}>{role}</option>)}
         </select></label>
         <p id="accounts-invite-role-help" data-admin-control="accounts.role-help">{text.rolesExplanation}</p>
-        <label>{text.inviteExpires} <select name="expires" defaultValue="24h" data-admin-control="accounts.invite-expires">
+        <label>{text.inviteExpires} <select {...askAnchor("accounts", "node.user.invite.expires")} name="expires" defaultValue="24h" data-admin-control="accounts.invite-expires">
           {inviteDurations.map(dur => <option key={dur} value={dur}>{dur}</option>)}
         </select></label>
-        <label>{text.inviteGroup} <select name="group" defaultValue="" data-admin-control="accounts.invite-group">
+        <label>{text.inviteGroup} <select {...askAnchor("accounts", "node.user.invite.group")} name="group" defaultValue="" data-admin-control="accounts.invite-group">
           <option value="">{text.inviteNoGroup}</option>
           {groupNames.map(g => <option key={g} value={g}>{g}</option>)}
         </select></label>
-        <label>{text.inviteNote} <input name="note" type="text" maxLength={200} autoComplete="off"
+        <label>{text.inviteNote} <input {...askAnchor("accounts", "node.user.invite.note")} name="note" type="text" maxLength={200} autoComplete="off"
           data-admin-control="accounts.invite-note" /></label>
         <button disabled={busy} data-admin-control="accounts.create-invite">{text.createInvite}</button>
       </form>
@@ -625,7 +625,7 @@ export function AccountsPage({
           unlock={() => dispatch(find("node.user.unlock"), personRequest(node.id, "node.user.unlock", selectedAccount.username, usernames))}
         />
 
-        {find("node.user.limits") && <section aria-label={text.limitsHeading} data-admin-control="accounts.person-limits">
+        {find("node.user.limits") && <section {...askAnchor("accounts", "node.user.limits")} aria-label={text.limitsHeading} data-admin-control="accounts.person-limits">
           <h4>{text.limitsHeading}</h4>
           <form onSubmit={event => {
             event.preventDefault();
@@ -636,17 +636,17 @@ export function AccountsPage({
               setProblem(text.failed);
             }
           }}>
-            <label>{text.maxSessions} <input type="number" min={0} max={64} value={limitsSessions}
+            <label>{text.maxSessions} <input {...askAnchor("accounts", "node.user.limits.sessions")} type="number" min={0} max={64} value={limitsSessions}
               data-admin-control="accounts.person-max-sessions"
               onChange={e => setLimitsSessions(e.target.value)} /></label>
-            <label>{text.maxTokens} <input type="number" min={0} max={100_000_000} value={limitsTokens}
+            <label>{text.maxTokens} <input {...askAnchor("accounts", "node.user.limits.tokensPerDay")} type="number" min={0} max={100_000_000} value={limitsTokens}
               data-admin-control="accounts.person-max-tokens"
               onChange={e => setLimitsTokens(e.target.value)} /></label>
             <button disabled={busy} data-admin-control="accounts.person-save-limits">{text.saveLimits}</button>
           </form>
         </section>}
 
-        {find("node.user.stop") && <section aria-label={text.stopHeading} data-admin-control="accounts.person-devices">
+        {find("node.user.stop") && <section {...askAnchor("accounts", "node.user.stop")} aria-label={text.stopHeading} data-admin-control="accounts.person-devices">
           <h4>{text.stopHeading}</h4>
           {!hasDevicesOrSessions ? <p>{text.noDevicesOrSessions}</p> : <>
             {selectedAccount.devices.length > 0 && <p>{text.devicesSummary(selectedAccount.devices.join(", "))}</p>}
@@ -663,13 +663,13 @@ export function AccountsPage({
                 setProblem(text.failed);
               }
             }}>
-              <label>{text.stopKind} <select value={stopKind}
+              <label>{text.stopKind} <select {...askAnchor("accounts", "accounts.stop-kind")} value={stopKind}
                 data-admin-control="accounts.person-stop-kind"
                 onChange={e => { setStopKind(e.target.value as "device" | "session"); setStopTarget(""); }}>
                 <option value="device">{text.stopDevice}</option>
                 <option value="session">{text.stopSession}</option>
               </select></label>
-              <label>{text.stopTarget} <select value={stopTarget} required
+              <label>{text.stopTarget} <select {...askAnchor("accounts", "accounts.stop-target")} value={stopTarget} required
                 data-admin-control="accounts.person-stop-target"
                 onChange={e => setStopTarget(e.target.value)}>
                 <option value="">{text.choose}</option>
@@ -680,7 +680,7 @@ export function AccountsPage({
           </>}
         </section>}
 
-        <section aria-label={text.keysHeading} data-admin-control="accounts.person-keys">
+        <section {...askAnchor("accounts", "accounts.keys")} aria-label={text.keysHeading} data-admin-control="accounts.person-keys">
           <h4>{text.keysHeading}</h4>
           <p>{text.keysNote}</p>
           {snapshot.keysUnavailable ? <p role="alert">{text.keysUnavailable}</p>
@@ -708,7 +708,7 @@ export function AccountsPage({
             </table>}
         </section>
 
-        {find("node.user.reset") && <section aria-label={text.resetHeading} data-admin-control="accounts.person-reset">
+        {find("node.user.reset") && <section {...askAnchor("accounts", "node.user.reset")} aria-label={text.resetHeading} data-admin-control="accounts.person-reset">
           <h4>{text.resetHeading}</h4>
           <form onSubmit={event => {
             event.preventDefault();
@@ -722,7 +722,7 @@ export function AccountsPage({
               setProblem(text.failed);
             }
           }}>
-            {selectedAccount.channels.length > 0 ? <label>{text.resetChannel} <select
+            {selectedAccount.channels.length > 0 ? <label>{text.resetChannel} <select {...askAnchor("accounts", "node.user.reset.channel")}
               value={resetChannel} required data-admin-control="accounts.person-reset-channel"
               onChange={e => setResetChannel(e.target.value)}>
               <option value="">{text.choose}</option>
@@ -740,12 +740,12 @@ export function AccountsPage({
             <h4>{text.roleSectionHeading}</h4>
             <p>{text.rolesExplanation}</p>
             <div className="admin-fleet-actions">
-              {selectedAccount.role === "user" && find("node.user.promote") && <button type="button" disabled={busy}
+              {selectedAccount.role === "user" && find("node.user.promote") && <button {...askRow("accounts", "node.user.promote", selectedAccount.username)} type="button" disabled={busy}
                 data-admin-control="accounts.person-promote"
                 onClick={() => dispatch(find("node.user.promote"), roleRequest(node.id, "node.user.promote", selectedAccount.username, usernames))}>
                 {text.promote}
               </button>}
-              {selectedAccount.role === "admin" && find("node.user.demote") && <button type="button" disabled={busy}
+              {selectedAccount.role === "admin" && find("node.user.demote") && <button {...askRow("accounts", "node.user.demote", selectedAccount.username)} type="button" disabled={busy}
                 data-admin-control="accounts.person-demote"
                 onClick={() => {
                   const selfDemote = selectedAccount.username === session.user;
@@ -760,7 +760,7 @@ export function AccountsPage({
                 }}>
                 {text.demote}
               </button>}
-              {selectedAccount.username !== session.user && find("node.user.remove") && <button className="danger-button" type="button" disabled={busy}
+              {selectedAccount.username !== session.user && find("node.user.remove") && <button {...askRow("accounts", "node.user.remove", selectedAccount.username)} className="danger-button" type="button" disabled={busy}
                 aria-label={text.deleteNamed(selectedAccount.username)} data-admin-control="accounts-delete-user"
                 onClick={() => dispatch(find("node.user.remove"), removeUserRequest(node.id, selectedAccount.username, usernames),
                   undefined, undefined, { verb: text.deleteNamed(selectedAccount.username) })}>
@@ -773,7 +773,7 @@ export function AccountsPage({
     })()}
 
     <section aria-label={text.openInvites} data-admin-control="accounts.invitations">
-      <h2>{text.openInvites}</h2>
+      <h2 {...askAnchor("accounts", "node.user.invites")}>{text.openInvites}</h2>
       {snapshot.invites.length === 0 ? <p>{text.noInvites}</p> : <table className="admin-invites-table">
         <thead><tr>
           <th scope="col">{text.colInvite}</th>
@@ -789,7 +789,7 @@ export function AccountsPage({
             <td>{inv.group ?? text.noGroupCell}</td>
             <td>{formatEpochUtc(inv.expires)}</td>
             <td>
-              {find("node.user.invite-revoke") && <button className="danger-button" type="button" disabled={busy}
+              {find("node.user.invite-revoke") && <button {...askRow("accounts", "node.user.invite-revoke", inv.id)} className="danger-button" type="button" disabled={busy}
                 aria-label={text.revokeInviteAria(inv.id)}
                 data-admin-control={`accounts.revoke-invite.${inv.id}`}
                 onClick={() => dispatch(find("node.user.invite-revoke"), inviteRevokeRequest(node.id, inv.id, openInviteIds))}>
@@ -801,7 +801,7 @@ export function AccountsPage({
       </table>}
     </section>
 
-    <section aria-label={text.groupsHeading} data-admin-control="accounts.groups">
+    <section {...askAnchor("accounts", "node.group.list")} aria-label={text.groupsHeading} data-admin-control="accounts.groups">
       <h2>{text.groupsHeading}</h2>
       <p>{text.groupsNote}</p>
       {snapshot.groups.length === 0 ? <p>{text.noGroups}</p> : <table className="admin-groups-table">
@@ -820,7 +820,7 @@ export function AccountsPage({
               String(grp.tokensPerDay ?? text.unlimited),
             )}</td>
             <td>
-              {find("node.group.remove") && <button className="danger-button" type="button" disabled={busy}
+              {find("node.group.remove") && <button {...askRow("accounts", "node.group.remove", grp.name)} className="danger-button" type="button" disabled={busy}
                 aria-label={text.removeGroupAria(grp.name)}
                 data-admin-control={`accounts.remove-group.${grp.name}`}
                 onClick={() => dispatch(find("node.group.remove"), groupRemoveRequest(node.id, grp.name, groupNames))}>
@@ -856,7 +856,7 @@ export function AccountsPage({
       </form>}
     </section>
 
-    <section aria-label={text.removedHeading} data-admin-control="accounts-removed">
+    <section {...askAnchor("accounts", "accounts.removed")} aria-label={text.removedHeading} data-admin-control="accounts-removed">
       <h2>{text.removedHeading}</h2>
       {snapshot.removed.length === 0 ? <p>{text.noRemoved}</p> : <>
         <ul>
