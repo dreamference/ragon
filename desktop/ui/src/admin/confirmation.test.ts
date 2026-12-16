@@ -2,7 +2,8 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AdminPreview, Confirmation, StepUpRefused, submit } from "./ActionForm";
-import type { Action, AdminTransport, NodeInfo } from "./transport";
+import { connectAdmin } from "./production";
+import { AdminAnswerError, type Action, type AdminTransport, type NodeInfo } from "./transport";
 
 const node: NodeInfo = { id: "primary", name: "Primary", state: "online" };
 const purge: Action = {
@@ -55,18 +56,77 @@ describe("destructive confirmation", () => {
     expect(html).toContain(">Delete permanently on Primary</button>");
   });
 
-  it("says nothing changed when the typed proof was refused", () => {
+  it("says why nothing changed, for each kind of refusal", () => {
     expect(render(h(Confirmation, props))).not.toContain('role="alert"');
-    expect(render(h(Confirmation, { ...props, refused: true })))
-      .toContain('<p role="alert">Nothing was changed: what you typed was not accepted. Check it and try again.</p>');
+    const alert = (extra: object) => /<p role="alert">([^<]*)<\/p>/.exec(render(h(Confirmation, { ...props, ...extra })))?.[1];
+    expect(alert({ refused: "proof" })).toBe("Nothing was changed: the password was not accepted. Check it and try again.");
+    expect(alert({ refused: "proof", accounts: false }))
+      .toBe("Nothing was changed: the node&#x27;s name did not match. If the node was renamed, reload this page and try again.");
+    expect(alert({ refused: "locked" })).toBe("Nothing was changed: too many wrong passwords. Try again in ten minutes.");
+    expect(alert({ refused: "unavailable" })).toBe("Nothing was changed: your password could not be checked right now. Try again shortly.");
+    expect(alert({ refused: "noPassword" })).toContain("has no password to check");
   });
 
-  it("never runs the action when the step-up is refused", async () => {
+  it.each([
+    [new AdminAnswerError("x", 403), "proof"],
+    [new AdminAnswerError("x", 403, true), "noPassword"],
+    [new AdminAnswerError("x", 429), "locked"],
+    [new AdminAnswerError("x", 503), "unavailable"],
+    [new TypeError("Failed to fetch"), "unavailable"],
+  ])("never runs the action when the token exchange fails (%s -> %s)", async (failure, reason) => {
     const run = vi.fn();
-    const transport = { stepUp: vi.fn().mockRejectedValue(new Error("403")), run } as unknown as AdminTransport;
+    const transport = { stepUp: vi.fn().mockRejectedValue(failure), run } as unknown as AdminTransport;
     const request = { node: "primary", action: "node.user.purge", inputs: { name: "kept-person" } };
-    await expect(submit(transport, request, "wrong")).rejects.toBeInstanceOf(StepUpRefused);
+    const refused = await submit(transport, request, "typed").catch(error => error);
+    expect(refused).toBeInstanceOf(StepUpRefused);
+    expect(refused.reason).toBe(reason);
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it("reads the primary's 403 to a run with a proof as a refused proof, and leaves other failures alone", async () => {
+    const request = { node: "primary", action: "node.user.purge", inputs: { name: "kept-person" } };
+    const refusing = { stepUp: vi.fn().mockResolvedValue("t"), run: vi.fn().mockRejectedValue(new AdminAnswerError("x", 403)) };
+    expect((await submit(refusing as unknown as AdminTransport, request, "typed").catch(error => error)).reason).toBe("proof");
+    const plain = await submit(refusing as unknown as AdminTransport, request).catch(error => error);
+    expect(plain).not.toBeInstanceOf(StepUpRefused);
+    const broken = { stepUp: vi.fn().mockResolvedValue("t"), run: vi.fn().mockRejectedValue(new AdminAnswerError("x", 500)) };
+    expect(await submit(broken as unknown as AdminTransport, request, "typed").catch(error => error)).not.toBeInstanceOf(StepUpRefused);
+  });
+
+  const primaryAnswering = (stepUp: { status: number; body: unknown }, run: { status: number; body: unknown }) => {
+    const calls: string[] = [];
+    const send = async ({ type }: { type: string }) => {
+      calls.push(type);
+      if (type === "admin/nodes") return { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary" }] } };
+      if (type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.purge": { risk: "danger" } } } };
+      if (type === "admin/stepUp") return stepUp;
+      return run;
+    };
+    return { calls, send };
+  };
+  const purgeRequest = { node: "primary", action: "node.user.purge", inputs: { name: "kept-person" } };
+
+  it.each([
+    [403, { error: "The password is wrong." }, "proof"],
+    [403, { error: "Set a password.", needsPassword: true }, "noPassword"],
+    [429, { error: "Too many wrong passwords." }, "locked"],
+    [503, { error: "Not ready." }, "unavailable"],
+  ])("production transport: a %s step-up answer is a %s refusal and nothing is sent to run", async (status, body, reason) => {
+    const primary = primaryAnswering({ status, body }, { status: 200, body: { ok: true, result: { ok: true, summary: "ran" } } });
+    const transport = await connectAdmin(primary.send as never, true);
+    const refused = await submit(transport, purgeRequest, "typed").catch(error => error);
+    expect(refused).toBeInstanceOf(StepUpRefused);
+    expect(refused.reason).toBe(reason);
+    expect(primary.calls).not.toContain("admin/run");
+  });
+
+  it("production transport, accounts off: the primary refusing a stale node name reopens as a refused proof", async () => {
+    const primary = primaryAnswering({ status: 404, body: {} }, { status: 403, body: { error: "Type the node's name to confirm." } });
+    const transport = await connectAdmin(primary.send as never, false);
+    const refused = await submit(transport, purgeRequest, "Old name").catch(error => error);
+    expect(refused).toBeInstanceOf(StepUpRefused);
+    expect(refused.reason).toBe("proof");
+    expect(primary.calls).not.toContain("admin/stepUp");
   });
 
   it("runs with the bound token after an accepted step-up", async () => {
