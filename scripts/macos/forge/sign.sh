@@ -31,6 +31,11 @@ else
     scratch="$(mktemp -d "$out/.forge-sign.XXXXXXXX")"
     trap 'rm -rf -- "$scratch"' EXIT
     # Sign a private copy so a verification failure leaves the previous binary and sum together.
+    # macOS's `ln -P` follows a symbolic link, so the binary is checked before and after the link.
+    if [[ -L "$out/forgejo" || ! -f "$out/forgejo" ]]; then
+        echo "forge binary must be a regular file" >&2
+        exit 1
+    fi
     ln -P "$out/forgejo" "$scratch/input"
     [[ -f "$scratch/input" && ! -L "$scratch/input" ]]
     cp -p "$scratch/input" "$scratch/forgejo"

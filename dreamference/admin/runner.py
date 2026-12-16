@@ -52,6 +52,7 @@ from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 # English source of every sentence the page shows; the keys are what A3's table will take over.
 TEXT: Final[dict[str, str]] = {
     "bad_request": "The request is not one JSON object with an action.",
+    "intent_changed": "This request id was already used for different inputs.",
     "too_large": "The request is too large.",
     "airgapped": "This node is air-gapped.",
     "planned": "Comes with the {spec} work; not in this build yet.",
@@ -1380,7 +1381,11 @@ class AdminRunner:
         with AdminJobs.request_receipts() as db:
             # A request reserved for (or bound to) a member, or to another action, starts nothing.
             previous = cls._read_receipt(db, request_key, node, job_request["action"])
+            intent = AdminJobs.intent(job_request["action"], job_request["inputs"])
             if previous is not None:
+                if not AdminJobs.same_intent(db, request_key, intent):
+                    why = cls._text("intent_changed")
+                    return cls._refused(why, refused="intent_changed")
                 return previous
 
             guard = cls._node_exclusive() if changing else contextlib.nullcontext(None)
@@ -1390,15 +1395,17 @@ class AdminRunner:
                 record = AdminJobs.start(
                     job_request,
                     NodeServe.admin_executable(),
-                    before_unit=lambda record: cls._bind_start(db, request_key, record),
+                    before_unit=lambda record: cls._bind_start(db, request_key, record, intent),
                 )
         # A new start carries its record; a receipt hit (above) carries only the node and the id.
         return {"ok": True, "job": record["id"], "node": node, "record": AdminJobs.present(record)}
 
     @staticmethod
-    def _bind_start(db: sqlite3.Connection, key: str, record: Mapping[str, Any]) -> None:
+    def _bind_start(
+        db: sqlite3.Connection, key: str, record: Mapping[str, Any], intent: str
+    ) -> None:
         AdminJobs.index_record(record)
-        AdminJobs.bind_receipt(db, key, record)
+        AdminJobs.bind_receipt(db, key, record, intent)
 
     @staticmethod
     def _valid_request_key(key: object) -> TypeGuard[str]:
@@ -1406,7 +1413,14 @@ class AdminRunner:
 
     @classmethod
     def _read_receipt(
-        cls, db: sqlite3.Connection, key: str, node: str, action: str, *, reserve: bool = False
+        cls,
+        db: sqlite3.Connection,
+        key: str,
+        node: str,
+        action: str,
+        *,
+        reserve: bool = False,
+        intent: str | None = None,
     ) -> dict[str, Any] | None:
         """The receipt hit for `node` and `action`: `ok`, `job`, `node` and `action`, never a record.
 
@@ -1416,13 +1430,17 @@ class AdminRunner:
             node: The node the request goes to.
             action: The action it runs.
             reserve: Commit the request's destination when it has none (before a member hop).
+            intent: The digest of the inputs, kept with a new reservation.
 
         Raises:
             ValueError: When the request is bound or reserved to another node or action, or the
                 index names another owner for the job.
         """
-        claim = AdminJobs.reserve if reserve else AdminJobs.check_request
-        found = claim(db, key, node, action)
+        found = (
+            AdminJobs.reserve(db, key, node, action, intent)
+            if reserve
+            else AdminJobs.check_request(db, key, node, action)
+        )
         if found is None:
             return None
         owner = AdminJobs.job_owner(found["job"], AdminJobs.index_entries(strict=True))
@@ -1439,7 +1457,7 @@ class AdminRunner:
         committed first, so a retry of it can never go anywhere else.
         """
         key, node, action = request.get("requestKey"), request.get("node"), request.get("action")
-        inline = request.get("inline")
+        inline, inputs = request.get("inline"), request.get("inputs")
         if (
             not cls._valid_request_key(key)
             or not isinstance(node, str)
@@ -1448,16 +1466,21 @@ class AdminRunner:
             or not action
             or (inline is not None and not isinstance(inline, bool))
             or (reserve and inline is True)
+            or (inputs is not None and not isinstance(inputs, dict))
         ):
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
             with AdminJobs.request_receipts() as db:
                 if inline is True and AdminJobs.has_job_claim(db, key):
                     raise ValueError("request belongs to a job")
+                intent = None if inputs is None else AdminJobs.intent(action, inputs)
+                if intent is not None and not AdminJobs.same_intent(db, key, intent):
+                    why = cls._text("intent_changed")
+                    return cls._refused(why, refused="intent_changed")
                 found = (
                     None
                     if inline is True
-                    else cls._read_receipt(db, key, node, action, reserve=reserve)
+                    else cls._read_receipt(db, key, node, action, reserve=reserve, intent=intent)
                 )
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")

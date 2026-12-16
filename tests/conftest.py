@@ -8,6 +8,8 @@ Below: no real `docker` command that changes something, no sudo and no systemd u
 
 import os
 import re
+import shutil
+import socketserver
 import sys
 import threading
 from pathlib import Path
@@ -1044,6 +1046,36 @@ LINUX_ONLY_TESTS = {
         "build_docs_index builds only on Linux (codex_branded_builder.py)",
         ("test_ragon_docs_builds_from_its_own_crate_installs_its_runtime_and_is_linked",),
     ),
+    "test_weekly_prerelease.py": (
+        "the release script uses bash 4 (mapfile), which a Linux runner has",
+        (
+            "test_a_full_release_still_needs_every_windows_asset",
+            "test_a_linux_and_mac_pre_release_is_signed_without_any_windows_file",
+            "test_a_pre_release_without_a_linux_or_mac_asset_is_stopped",
+            "test_a_release_with_windows_keeps_and_signs_its_powershell_scripts",
+            "test_any_other_windows_file_stops_the_pre_release_before_it_is_published",
+        ),
+    ),
+    "test_remote_access.py": (
+        "remote access needs OpenSSL 3 (x509 -ext, req -addext); the system openssl of macOS is LibreSSL 3.3",
+        (
+            "test_a_certificate_for_the_overlay_name_is_kept_until_it_is_due",
+            "test_a_handshake_tells_the_node_from_a_stranger_and_from_nothing",
+            "test_the_ca_is_name_constrained_and_signs_only_what_it_may",
+            "test_the_cas_folders_are_private_and_names_compare_as_dns_names_do",
+            "test_with_the_public_certificate_443_must_serve_exactly_the_installed_leaf",
+        ),
+    ),
+    "test_remote_certificate_inventory.py": (
+        "remote access needs OpenSSL 3 (x509 -ext, req -addext); the system openssl of macOS is LibreSSL 3.3",
+        (
+            "test_box_only_setup_does_not_report_old_control_plane_files",
+            "test_inventory_checks_model_and_overlay_certificates_without_reading_keys",
+            "test_inventory_reports_expiry_of_scoped_private_leaf",
+            "test_overlay_anchor_excluded_subtree_takes_precedence_over_permitted_scope",
+            "test_overlay_anchor_requires_critical_dns_scope",
+        ),
+    ),
 }
 
 
@@ -1136,3 +1168,28 @@ def _docker_stand_in_where_docker_is_absent(request, monkeypatch):
         return
     if sys.platform != "linux":
         monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+
+
+def _bind_without_reverse_lookup(self):
+    """`HTTPServer.server_bind` without `socket.getfqdn`, which takes 35 s on a Mac for 127.0.0.1."""
+    socketserver.TCPServer.server_bind(self)
+    self.server_name, self.server_port = self.server_address[:2]
+
+
+def pytest_configure(config):
+    """macOS: a short temp folder for a Unix socket, and no reverse lookup when a test server binds.
+
+    The per-user temp folder of a Mac is ~100 characters, which with a test's folder passes the 104
+    bytes of a Unix socket's path; a loopback bind that asks DNS for its own name stalls for 35 s.
+    Linux runs are untouched.
+    """
+    if sys.platform != "darwin":
+        return
+    import http.server
+
+    http.server.HTTPServer.server_bind = _bind_without_reverse_lookup
+    if config.option.basetemp or hasattr(config, "workerinput"):
+        return
+    base = Path("/tmp") / f"pt-{os.getpid()}"
+    config.option.basetemp = base
+    config.add_cleanup(lambda: shutil.rmtree(base, ignore_errors=True))

@@ -20,6 +20,7 @@ import codecs
 import copy
 import hashlib
 import heapq
+import hmac
 import json
 import os
 import re
@@ -52,10 +53,13 @@ _LF: Final[str] = "\n"
 _CRLF: Final[str] = "\r\n"
 # The result envelope's field that is shown once and never stored (§4.3).
 ONCE_FIELD: Final[str] = "once"
-RECEIPT_LIFE: Final = timedelta(minutes=10)
+# A submitted command answers its retry with the same job for a day (Admin REST API contract).
+RECEIPT_LIFE: Final = timedelta(hours=24)
+INTENT_KEY_BYTES: Final = 32
+INTENT_COLUMN: Final = "intent"
 # A destination reserved before a member start outlives the member's own receipt, which the
 # member writes up to an envelope's life (two minutes) and a hop's timeout after the reservation.
-RESERVATION_LIFE: Final = timedelta(minutes=15)
+RESERVATION_LIFE: Final = RECEIPT_LIFE + timedelta(minutes=5)
 
 NO_CANCEL_ACTIONS: Final[frozenset[str]] = frozenset(
     {"forge.restore", "node.user.import", "node.migrate", "fleet.import", "backup.restore"}
@@ -817,10 +821,11 @@ class AdminJobs:
         """Serializes start claims and retains durable receipts across history pruning.
 
         One row binds a caller's request (the digest of the user and the run nonce) to the job
-        it started, for ten minutes: the primary's own jobs and member bindings on the primary,
+        it started, for a day: the primary's own jobs and member bindings on the primary,
         and the jobs a member started for a signed request on the member. On the primary a
         second table reserves a request's destination (node and action) before a member hop,
         so a retry whose first outcome is unknown can only go where the first attempt went.
+        A receipt of a job started here also keeps a keyed digest of its inputs (`intent`).
         """
         directory = cls.private_dir(cls.jobs_dir())
         path = directory / ".requests.sqlite"
@@ -835,11 +840,62 @@ class AdminJobs:
                 "(request TEXT PRIMARY KEY, node TEXT, action TEXT, expires INTEGER)"
             )
             db.execute("BEGIN IMMEDIATE")
+            columns = [row[1] for row in db.execute("PRAGMA table_info(start_receipts)")]
+            if INTENT_COLUMN not in columns:
+                db.execute("ALTER TABLE start_receipts ADD COLUMN intent TEXT")
+            columns = [row[1] for row in db.execute("PRAGMA table_info(start_reservations)")]
+            if INTENT_COLUMN not in columns:
+                db.execute("ALTER TABLE start_reservations ADD COLUMN intent TEXT")
             now = int(cls.now().timestamp())
             db.execute("DELETE FROM start_receipts WHERE expires <= ?", (now,))
             db.execute("DELETE FROM start_reservations WHERE expires <= ?", (now,))
             yield db
             db.commit()
+
+    @classmethod
+    def _intent_key(cls) -> bytes:
+        """The node's receipt key, created once: a whole file is linked into place or nothing."""
+        directory = cls.private_dir(cls.jobs_dir())
+        path = directory / ".intent.key"
+        if not path.exists():
+            fresh = directory / f".intent.key.{secrets.token_hex(8)}"
+            with os.fdopen(
+                cls.private_open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "wb"
+            ) as out:
+                out.write(secrets.token_bytes(INTENT_KEY_BYTES))
+            with suppress(FileExistsError):
+                os.link(fresh, path)
+            fresh.unlink()
+        with os.fdopen(cls.private_open(path, os.O_RDONLY), "rb") as stream:
+            key = stream.read()
+        if len(key) != INTENT_KEY_BYTES:
+            raise ValueError("unreadable receipt key")
+        return key
+
+    @classmethod
+    def intent(cls, action: str, inputs: Mapping[str, Any]) -> str:
+        """A digest of what a request asks for, keyed by a node-private key.
+
+        Inputs may hold passwords and tokens, so a plain digest would let a reader of the
+        store guess the short ones.
+        """
+        key = cls._intent_key()
+        text = json.dumps([action, inputs], sort_keys=True, separators=(",", ":"))
+        return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def same_intent(db: sqlite3.Connection, key: str, intent: str) -> bool:
+        """Whether a request's receipt, or its reservation, was for these inputs.
+
+        One without a digest (from an earlier version, or a repair that knew no inputs) passes.
+        """
+        row = (
+            db.execute("SELECT intent FROM start_receipts WHERE request = ?", (key,)).fetchone()
+            or db.execute(
+                "SELECT intent FROM start_reservations WHERE request = ?", (key,)
+            ).fetchone()
+        )
+        return row is None or row[0] is None or hmac.compare_digest(row[0], intent)
 
     @staticmethod
     def receipt(db: sqlite3.Connection, key: str) -> dict[str, str] | None:
@@ -895,7 +951,12 @@ class AdminJobs:
 
     @classmethod
     def reserve(
-        cls, db: sqlite3.Connection, key: str, node: str, action: str
+        cls,
+        db: sqlite3.Connection,
+        key: str,
+        node: str,
+        action: str,
+        intent: str | None = None,
     ) -> dict[str, str] | None:
         """Commits a request's destination before it is sent anywhere, unless it has one.
 
@@ -908,15 +969,22 @@ class AdminJobs:
         found = cls.check_request(db, key, node, action)
         if found is None and cls.reservation(db, key) is None:
             db.execute(
-                "INSERT INTO start_reservations VALUES (?, ?, ?, ?)",
-                (key, node, action, int((cls.now() + RESERVATION_LIFE).timestamp())),
+                "INSERT INTO start_reservations (request, node, action, expires, intent) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (key, node, action, int((cls.now() + RESERVATION_LIFE).timestamp()), intent),
             )
             db.commit()
         return found
 
     @classmethod
-    def bind_receipt(cls, db: sqlite3.Connection, key: str, record: Mapping[str, Any]) -> None:
-        """Commits a request's receipt for a job (before its unit starts), ten minutes long.
+    def bind_receipt(
+        cls,
+        db: sqlite3.Connection,
+        key: str,
+        record: Mapping[str, Any],
+        intent: str | None = None,
+    ) -> None:
+        """Commits a request's receipt for a job (before its unit starts), a day long.
 
         The receipt replaces the request's reservation in the same commit.
 
@@ -927,9 +995,15 @@ class AdminJobs:
         bound = (str(record["node"]), str(record["id"]), str(record["action"]))
         if cls.check_request(db, key, bound[0], bound[2], bound[1]) is not None:
             return
+        if intent is None:  # a member start: the digest was taken when it was reserved
+            row = db.execute(
+                "SELECT intent FROM start_reservations WHERE request = ?", (key,)
+            ).fetchone()
+            intent = None if row is None else row[0]
         db.execute(
-            "INSERT INTO start_receipts VALUES (?, ?, ?, ?, ?)",
-            (key, *bound, int((cls.now() + RECEIPT_LIFE).timestamp())),
+            "INSERT INTO start_receipts (request, node, job, action, expires, intent) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (key, *bound, int((cls.now() + RECEIPT_LIFE).timestamp()), intent),
         )
         db.execute("DELETE FROM start_reservations WHERE request = ?", (key,))
         db.commit()

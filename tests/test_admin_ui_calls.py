@@ -1,0 +1,44 @@
+"""The Admin UI's legacy calls only ever get fewer (contracts/admin-api/ui-calls.json)."""
+
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LEDGER = json.loads((ROOT / "contracts/admin-api/ui-calls.json").read_text())
+LEGACY = re.compile(r'"admin/[A-Za-z]+"|/api/admin/(?!v1)|"/ragon/v1/')
+FOLDERS = ("desktop/ui/src/admin", "desktop/electron/src")
+
+
+def _references() -> dict[str, int]:
+    found = {}
+    for folder in FOLDERS:
+        for path in (ROOT / folder).rglob("*.ts*"):
+            skipped = ".test." in path.name or "generated" in path.parts
+            if skipped or path.name == "restRequest.ts":
+                continue
+            count = len(LEGACY.findall(path.read_text(encoding="utf-8")))
+            if count:
+                found[path.relative_to(ROOT).as_posix()] = count
+    return found
+
+
+def test_no_legacy_admin_call_is_added_and_the_ledger_follows_removals():
+    # A rise is a new legacy call: use restRequest. A fall: lower the ledger's number.
+    assert _references() == LEDGER["legacy_references"]
+
+
+def test_the_ledger_names_every_message_the_pages_send():
+    source = (ROOT / "desktop/ui/src/admin/production.ts").read_text(encoding="utf-8")
+    sent = set(re.findall(r'type: "(admin/[A-Za-z]+)"', source))
+
+    assert sent <= {call["message"] for call in LEDGER["calls"]}
+
+
+def test_a_live_replacement_is_in_the_registry():
+    operations = json.loads((ROOT / "ragon-rs/web/admin-rest.json").read_text())
+    known = {operation["id"] for operation in operations}
+    for call in LEDGER["calls"]:
+        assert call["state"] in {"live", "waiting"}
+        if call["message"] != "admin/run":
+            assert set(call["v1"].split(" + ")) <= known, call
