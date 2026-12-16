@@ -21,6 +21,7 @@ pub mod ask;
 mod arrival;
 pub mod ask_actions;
 mod audit;
+pub mod emergency;
 pub mod hop;
 pub mod jobs;
 pub mod key_actions;
@@ -116,6 +117,8 @@ pub struct Parts {
     pub audit: Arc<dyn AuditSink>,
     /// Where the Ask Ragon box reaches the node's own model: its gate on loopback (`ask::MODEL_ADDR`).
     pub ask_model: String,
+    /// The emergency page's actions on a secondary (row A31).
+    pub emergency: Arc<dyn emergency::Emergency>,
 }
 
 /// The node list of a primary that knows only itself: its id from the node-id file, read at each
@@ -459,6 +462,7 @@ impl Admin {
                 directory: Arc::new(seams::NoDirectory),
                 audit,
                 ask_model: ask::MODEL_ADDR.to_string(),
+                emergency: Arc::new(emergency::NoEmergency),
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
             conversations: ask::Conversations::default(),
