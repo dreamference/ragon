@@ -96,6 +96,9 @@ fn stub(taken: &'static [&'static str]) -> Stub {
                 ("GET", me) if me.starts_with("/ragon/v1/users/me") && auth.ends_with("dead") => (401, json!({"error": "invalid_token"})),
                 ("GET", "/ragon/v1/users/me") if auth.ends_with("at") => (200, json!({"username": "ann", "role": "user"})),
                 ("GET", "/ragon/v1/users/me") => (200, json!({"username": "bot", "role": "user"})),
+                ("GET", "/ragon/v1/users/me/sign-in-methods") if taken.contains(&"company-only") => {
+                    (200, json!({"password": false, "company": {"issuer": "https://idp.test", "subject": "ab\u{2026}yz"}, "available": true}))
+                }
                 ("GET", "/ragon/v1/users/me/sessions") => (
                     200,
                     json!({"sessions": [{"id": "s1", "machine": "laptop", "client": "ragon-cli", "last_used": "today"}],
@@ -463,6 +466,29 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ") && r.ends_with("Bearer at")));
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));
     assert!(!seen.iter().any(|r| r.contains("sk-wrong")), "no other key is ever sent");
+}
+
+/// A person who signs in only with the company account pairs Signal from the live session: no
+/// password is asked and none is sent, the code is still minted and redeemed as for anyone else.
+#[test]
+async fn pair_signal_from_a_company_only_session_asks_no_password() {
+    let stub = stub(&["company-only"]);
+    let (base, home) = (tempdir("pair-signal-company"), tempdir("pair-signal-company-home"));
+    let user_home = base.join("users/ann");
+    std::fs::create_dir_all(user_home.join(".config/dreamference")).unwrap();
+    std::fs::write(user_home.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let file = base.join("binding.json");
+    let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
+    let (code, out) = pair_in(&args, &stub, &home, &user_home, "").await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no password is asked") && !out.contains("Password for"), "{out}");
+    let binding: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(binding["username"], "ann");
+    let seen = stub.seen.lock().unwrap();
+    let grants = seen.iter().filter(|r| r.starts_with("POST /oauth/token") && r.contains("\"password\"")).count();
+    assert_eq!(grants, 1, "only the earlier login sent a password: {seen:?}");
+    assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ")));
 }
 
 /// The launcher's own entry, `run_pair` (lib.rs), with CODEX_HOME outside the profile: the key is
