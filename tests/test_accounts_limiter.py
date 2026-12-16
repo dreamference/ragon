@@ -471,3 +471,23 @@ def test_a_remote_client_cannot_smuggle_or_hide_the_gate_s_stamp(smuggled):
     headers = {name.lower(): value for name, value in parsed.items()}
     assert AccountsSource.of(headers) == "192.0.2.9"
     assert headers["host"] == "n" and "x-ragon-local" not in headers
+
+
+def test_a_caller_that_is_not_local_always_carries_a_source():
+    head = b"POST /oauth/token HTTP/1.1\r\nX-Ragon-Peer: 127.0.0.1\r\nHost: n\r\n\r\n"
+    for source in (None, ""):
+        marked = ModelGateService.mark_local(head, False, None, source)
+        assert b"X-Ragon-Peer" not in marked
+        parsed = http.client.parse_headers(io.BytesIO(marked.split(b"\r\n", 1)[1]))
+        headers = {name.lower(): value for name, value in parsed.items()}
+        assert AccountsSource.of(headers) == "unknown"
+    assert ModelGateService.source_of(head, False, "") == "unknown"
+    empty = b"POST / HTTP/1.1\r\nX-Ragon-Peer: \r\n\r\n"
+    assert ModelGateService.source_of(empty, True, "127.0.0.1") == "unknown"
+
+
+@pytest.mark.parametrize("break_", [b"\n", b"\r"])
+def test_the_relay_header_is_read_as_the_service_reads_lines(break_):
+    head = b"POST / HTTP/1.1\r\nA: b" + break_ + b"X-Ragon-Peer: 192.0.2.9\r\n\r\n"
+    assert not ModelGateService.relayed_local(head)
+    assert ModelGateService.source_of(head, True, "127.0.0.1") == "192.0.2.9"
