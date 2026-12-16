@@ -23,6 +23,7 @@ const admin: Session = { reachable: true, accounts: true, local: false, signedIn
 const SHELL_CONTROLS: [string, string][] = [
   ["../AdminShell.tsx", "value={node.id}"],
   ["../ActionForm.tsx", "value={proof}"],
+  ["../ActionForm.tsx", "type={accounts ? \"password\" : \"text\"}"], // the proof field, uncontrolled so a password never reaches markup
   ["../ActionForm.tsx", "value={typed}"],
 ];
 
