@@ -40,6 +40,7 @@
 /docs/reference/admin-client.py                         @dreamference/docs
 /docs/reference/admin-rest.md                           @dreamference/docs
 /docs/reference/admin-rest-v1.openapi.json              @dreamference/docs
+/docs/reference/admin-rest-browser.md                   @dreamference/docs
 /specs/DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md  @dreamference/docs
 /website/                                       @dreamference/docs
 /images/                                        @dreamference/docs
