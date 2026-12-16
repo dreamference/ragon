@@ -33,51 +33,36 @@
   ]
  },
  "commands": {
-  "comment": "Every catalogue action that names another node, and how it reaches it today: the operations above, `local` (this node only records it), or `no-cli` (no such command in this release, so nothing to route).",
+  "comment": "Every remote-capable command: all CLI leaves under node, forge, night and swe-bench, every catalogue action of those and of backup, monitor, update and fleet, and every catalogue action that names a node. A list is the operations above it uses; `local` stays on this node; `bootstrap` runs over SSH before the target has an API; `no-cli` has no `ragon-admin` command in this release (an Admin page call of it on a member goes by the hop rows).",
   "actions": {
-   "node.status": [
-    "status",
-    "info"
-   ],
-   "node.remove": [
-    "wipe",
-    "unpair"
-   ],
-   "node.set": [
-    "set-model"
-   ],
-   "node.start": [
-    "start"
-   ],
-   "node.stop": [
-    "stop"
-   ],
-   "node.jobs": [
-    "job-list"
-   ],
-   "node.sync-model": [
-    "model-sync-version",
-    "model-sync-v2",
-    "model-have",
-    "model-receive",
-    "adapter-receive"
-   ],
-   "node.power-cycle": [
-    "power-plug",
-    "info"
-   ],
-   "node.power-config.node": "local",
-   "node.provision": [
-    "info",
-    "start",
-    "model-sync-v2",
-    "model-receive"
-   ],
-   "node.primary": [
+   "audit.search": "no-cli",
+   "backup.destination": "no-cli",
+   "backup.destinations": [
     "admin-action"
    ],
-   "node.migrate": [
-    "admin-action"
+   "backup.now": [
+    "admin-job"
+   ],
+   "backup.restore": "no-cli",
+   "backup.set": "no-cli",
+   "backup.status": "no-cli",
+   "diag.bundle": "no-cli",
+   "energy.show": "no-cli",
+   "fleet.export": "no-cli",
+   "fleet.import": "no-cli",
+   "fleet.run": "no-cli",
+   "fleet.tag.remove": "no-cli",
+   "fleet.tag.set": "no-cli",
+   "forge.archive": "local",
+   "forge.backup": [
+    "forge-backup-receive"
+   ],
+   "forge.github-mirror": "local",
+   "forge.import": "local",
+   "forge.key.add": "local",
+   "forge.mirrors": [
+    "forge-mirror-plan",
+    "forge-mirror-apply"
    ],
    "forge.move": [
     "forge-backup-receive",
@@ -88,39 +73,188 @@
     "forge-mirror-plan",
     "forge-mirror-apply"
    ],
+   "forge.off": "local",
+   "forge.on": "local",
+   "forge.password": "local",
    "forge.promote": [
     "forge-promote",
     "forge-mirror-plan",
     "forge-mirror-apply"
    ],
-   "node.reboot": "no-cli",
-   "node.shutdown": "no-cli",
+   "forge.restore": "local",
+   "forge.run": "local",
+   "forge.status": "local",
+   "forge.storage": "no-cli",
+   "forge.tick": [
+    "forge-mirror-plan",
+    "forge-mirror-apply"
+   ],
+   "metrics.history": "no-cli",
+   "monitor.history": "local",
+   "monitor.status": "local",
+   "night.archive": "local",
+   "night.autofill": "local",
+   "night.disable": "local",
+   "night.enable": "local",
+   "night.every.add": "local",
+   "night.every.drop": "local",
+   "night.every.list": "local",
+   "night.migrate": "local",
+   "night.pause": "local",
+   "night.resume": "local",
+   "night.run": [
+    "info",
+    "night-submit",
+    "night-status",
+    "night-cancel",
+    "night-fetched",
+    "git-receive-pack",
+    "git-upload-pack"
+   ],
+   "night.status": "local",
+   "node.add": [
+    "info"
+   ],
+   "node.admin-hop": "local",
+   "node.askpass": "bootstrap",
+   "node.authorize": "bootstrap",
    "node.balancer.add": "no-cli",
    "node.balancer.remove": "no-cli",
+   "node.balancer.sessions": "no-cli",
+   "node.balancer.status": "no-cli",
+   "node.cancel": [
+    "job-cancel"
+   ],
+   "node.disable": "local",
    "node.drain": "no-cli",
-   "node.undrain": "no-cli",
+   "node.enable": "local",
+   "node.fetch": [
+    "git-upload-pack",
+    "job-out",
+    "job-fetched"
+   ],
+   "node.group.list": "no-cli",
+   "node.group.remove": "no-cli",
+   "node.group.set": "no-cli",
+   "node.id": "local",
+   "node.job-exec": "local",
+   "node.jobs": [
+    "job-list"
+   ],
+   "node.join-code": "no-cli",
+   "node.list": [
+    "info"
+   ],
+   "node.logs": [
+    "job-logs"
+   ],
+   "node.migrate": [
+    "admin-action"
+   ],
+   "node.power-config.node": "local",
+   "node.power-config.plug": "local",
+   "node.power-config.show": "local",
+   "node.power-cycle": [
+    "power-plug",
+    "info"
+   ],
+   "node.prepare": "bootstrap",
+   "node.primary": [
+    "admin-action"
+   ],
    "node.promote": "no-cli",
-   "update.roll": "no-cli",
-   "update.rollback": "no-cli",
-   "update.full": "no-cli",
-   "metrics.history": "no-cli",
-   "fleet.tag.set": "no-cli",
-   "fleet.tag.remove": "no-cli",
-   "fleet.run": "no-cli",
+   "node.provision": [
+    "info",
+    "start",
+    "forge-mirror-plan",
+    "forge-mirror-apply"
+   ],
+   "node.reboot": "no-cli",
+   "node.remove": [
+    "wipe",
+    "unpair"
+   ],
+   "node.run": [
+    "git-receive-pack",
+    "job-submit",
+    "git-upload-pack",
+    "job-out",
+    "job-fetched"
+   ],
+   "node.serve-job": "local",
+   "node.service-key.rotate": "no-cli",
+   "node.set": [
+    "set-model"
+   ],
+   "node.shutdown": "no-cli",
+   "node.start": [
+    "start"
+   ],
+   "node.status": [
+    "status",
+    "info"
+   ],
+   "node.stop": [
+    "stop"
+   ],
+   "node.sync-model": [
+    "model-sync-version",
+    "model-sync-v2",
+    "model-have",
+    "model-receive",
+    "adapter-receive"
+   ],
+   "node.undrain": "no-cli",
+   "node.user.add": "local",
+   "node.user.bind": "local",
+   "node.user.channels": "no-cli",
+   "node.user.demote": "local",
+   "node.user.export": "local",
+   "node.user.home": "local",
+   "node.user.import": "local",
+   "node.user.invite": "no-cli",
+   "node.user.invite-revoke": "no-cli",
+   "node.user.invites": "no-cli",
+   "node.user.key": "local",
+   "node.user.limits": "no-cli",
+   "node.user.list": "local",
+   "node.user.log": "local",
+   "node.user.move-threads": "local",
+   "node.user.promote": "local",
+   "node.user.purge": "no-cli",
+   "node.user.remove": "local",
+   "node.user.reset": "local",
+   "node.user.restore": "no-cli",
+   "node.user.second-step.reset": "no-cli",
+   "node.user.stop": "no-cli",
+   "node.user.unbind": "local",
+   "node.user.usage": "local",
    "placement.set": "no-cli",
-   "audit.search": "no-cli",
-   "backup.destinations": [
-    "admin-action"
-   ],
-   "backup.now": [
-    "admin-action"
-   ],
-   "storage.usage": "no-cli",
-   "storage.clean": "no-cli",
-   "energy.show": "no-cli",
    "quiet-hours.set": "no-cli",
    "services.restart": "no-cli",
-   "diag.bundle": "no-cli"
+   "storage.clean": "no-cli",
+   "storage.usage": "no-cli",
+   "swe-bench.build-images": "local",
+   "swe-bench.clean": "local",
+   "swe-bench.eval": "local",
+   "swe-bench.merge": "local",
+   "swe-bench.pin-images": "local",
+   "swe-bench.report": "local",
+   "swe-bench.run": [
+    "info"
+   ],
+   "swe-bench.setup": "local",
+   "swe-bench.shard": "local",
+   "swe-bench.smoke": [
+    "info"
+   ],
+   "swe-bench.status": "local",
+   "update.check": "no-cli",
+   "update.full": "no-cli",
+   "update.restart": "no-cli",
+   "update.roll": "no-cli",
+   "update.rollback": "no-cli",
+   "update.run": "no-cli"
   }
  },
  "other_ssh": {
@@ -136,7 +270,11 @@
    "dreamference/remote/remote_relay_certificate.py": "the remote-access relay server, not a Ragon node",
    "dreamference/remote/remote_tunnel.py": "the tunnel to the remote-access relay",
    "dreamference/remote/remote_windows_service.py": "the tunnel to the remote-access relay",
-   "dreamference/runner/safe_git.py": "refuses a repository's own ssh settings; runs no ssh to a node"
+   "dreamference/runner/safe_git.py": "refuses a repository's own ssh settings; runs no ssh to a node",
+   "dreamference/node/__init__.py": "re-exports the node classes; runs nothing",
+   "dreamference/node/fleet_hub_fetch.py": "bootstrap: the LAN weight copy of node provision, over its provisioning session",
+   "dreamference/node/node_role_provisioner.py": "bootstrap: node provision --role setup over the provisioning session",
+   "dreamference/node/node_reboot_record.py": "builds a shell line for the provisioning session"
   }
  },
  "operations": [
@@ -161,26 +299,36 @@
     "Admin page on a member",
     "node primary",
     "node migrate",
-    "backup"
+    "backup destinations"
    ],
    "actions": [],
    "note": "Primary-signed envelope; the action's own risk decides the scope.",
    "served_by": [
     "python"
-   ]
+   ],
+   "routes": {
+    "call": "the action's own route"
+   }
   },
   {
    "verb": "admin-job",
    "class": "hop",
    "scope": "per-action",
    "cli": [
-    "Admin job status, log and cancel on a member"
+    "Admin page on a member (long actions)",
+    "backup now"
    ],
    "actions": [],
-   "note": "Maps to the operation resources (get, log, cancel).",
+   "note": "Primary-signed envelope with a job verb.",
    "served_by": [
     "python"
-   ]
+   ],
+   "routes": {
+    "start": "the action's own route, answering 202 Operation",
+    "status": "GET operations/{id}",
+    "log": "GET operations/{id}/log",
+    "cancel": "POST operations/{id}:cancel"
+   }
   },
   {
    "verb": "forge-backup-receive",
@@ -227,9 +375,11 @@
    "class": "peer",
    "scope": "operate",
    "cli": [
-    "forge sync",
+    "forge mirrors",
+    "forge tick",
     "forge move",
-    "forge promote"
+    "forge promote",
+    "node provision --role"
    ],
    "actions": [],
    "note": "Plan on standard input.",
@@ -242,9 +392,11 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "forge sync",
+    "forge mirrors",
+    "forge tick",
     "forge move",
-    "forge promote"
+    "forge promote",
+    "node provision --role"
    ],
    "actions": [],
    "note": "",
@@ -297,7 +449,7 @@
    "scope": "operate",
    "cli": [
     "node run",
-    "night-shift"
+    "night run"
    ],
    "actions": [],
    "note": "Git over the pairing key (GIT_SSH_COMMAND).",
@@ -311,8 +463,9 @@
    "class": "stream",
    "scope": "read",
    "cli": [
+    "node run",
     "node fetch",
-    "night-shift"
+    "night run"
    ],
    "actions": [],
    "note": "Git over the pairing key (GIT_SSH_COMMAND).",
@@ -327,12 +480,12 @@
    "scope": "read",
    "cli": [
     "node add",
-    "node status",
     "node list",
+    "node status",
     "node provision",
     "node power-cycle",
-    "night-shift",
-    "swe-bench"
+    "night run",
+    "swe-bench run"
    ],
    "actions": [],
    "note": "Id, version, memory, model port, certificate, runner.",
@@ -360,8 +513,8 @@
    "class": "peer",
    "scope": "operate",
    "cli": [
-    "node fetch",
-    "node run"
+    "node run",
+    "node fetch"
    ],
    "actions": [],
    "note": "Lets the target drop fetched results.",
@@ -403,8 +556,8 @@
    "class": "stream",
    "scope": "read",
    "cli": [
-    "node fetch",
-    "node run"
+    "node run",
+    "node fetch"
    ],
    "actions": [],
    "note": "Result files of a finished job.",
@@ -432,8 +585,7 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "node sync-model",
-    "node provision"
+    "node sync-model"
    ],
    "actions": [],
    "note": "Which model files the target already holds.",
@@ -446,8 +598,7 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model",
-    "node provision"
+    "node sync-model"
    ],
    "actions": [],
    "note": "",
@@ -461,8 +612,7 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model",
-    "node provision"
+    "node sync-model"
    ],
    "actions": [],
    "note": "",
@@ -476,8 +626,7 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "node sync-model",
-    "node provision"
+    "node sync-model"
    ],
    "actions": [],
    "note": "",
@@ -504,7 +653,7 @@
    "class": "peer",
    "scope": "operate",
    "cli": [
-    "night-shift (a task queued for another node)"
+    "night run"
    ],
    "actions": [],
    "note": "",
@@ -518,7 +667,7 @@
    "class": "peer",
    "scope": "operate",
    "cli": [
-    "night-shift (a task queued for another node)"
+    "night run"
    ],
    "actions": [],
    "note": "",
@@ -532,7 +681,7 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "night-shift (a task queued for another node)"
+    "night run"
    ],
    "actions": [],
    "note": "",
@@ -546,7 +695,7 @@
    "class": "peer",
    "scope": "operate",
    "cli": [
-    "night-shift (a task queued for another node)"
+    "night run"
    ],
    "actions": [],
    "note": "",
@@ -659,5 +808,66 @@
     "python"
    ]
   }
- ]
+ ],
+ "native_commands": {
+  "comment": "`ragon node` words on Windows that reach or serve another node (no ragon-admin there).",
+  "words": {
+   "sync-model": [
+    "model-sync-version",
+    "model-sync-v2"
+   ],
+   "model-sync-version": "serving side",
+   "model-upload": "local",
+   "model-download": "local",
+   "pair": [
+    "info"
+   ],
+   "authorize": "bootstrap",
+   "unauthorize": "local",
+   "id": "local",
+   "serve-job": "serving side"
+  }
+ },
+ "call_sites": {
+  "comment": "Every Python call that sends a pairing request, by function, with its count: a new one fails the test until the map covers it.",
+  "functions": {
+   "dreamference/admin/backups.py::AdminBackups.Wire._try_ssh": 1,
+   "dreamference/forge/forge_backup.py::ForgeBackup.send": 1,
+   "dreamference/forge/forge_mirrors.py::ForgeMirrors.fetch_plan": 1,
+   "dreamference/forge/forge_mirrors.py::ForgeMirrors.sync": 1,
+   "dreamference/forge/forge_move.py::ForgeMove.restore_on": 1,
+   "dreamference/forge/forge_move.py::ForgeMove.pull_here": 3,
+   "dreamference/forge/forge_move.py::ForgeMove.receive_hand_over": 1,
+   "dreamference/forge/forge_move.py::ForgeMove.promote": 1,
+   "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.submit": 3,
+   "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.collect": 2,
+   "dreamference/night_shift/night_shift_remote.py::NightShiftRemote._bring_back": 1,
+   "dreamference/node/move_primary.py::MovePrimary.Wire.carry": 1,
+   "dreamference/node/node_adapter_sync.py::NodeAdapterSync.send": 1,
+   "dreamference/node/node_admin_runtime.py::NodeAdminRuntime.resolve": 1,
+   "dreamference/node/node_job_sender.py::NodeJobSender.run": 2,
+   "dreamference/node/node_job_sender.py::NodeJobSender.jobs": 1,
+   "dreamference/node/node_job_sender.py::NodeJobSender.logs": 1,
+   "dreamference/node/node_job_sender.py::NodeJobSender.cancel": 1,
+   "dreamference/node/node_job_sender.py::NodeJobSender.fetch": 1,
+   "dreamference/node/node_job_sender.py::NodeJobSender._ask": 1,
+   "dreamference/node/node_job_sender.py::NodeJobSender._fetch_out": 1,
+   "dreamference/node/node_lanes.py::NodeLanes.info": 1,
+   "dreamference/node/node_model_sync.py::NodeModelSync._inventory": 1,
+   "dreamference/node/node_model_sync.py::NodeModelSync._legacy_sync": 1,
+   "dreamference/node/node_model_sync.py::NodeModelSync._native_sync": 2,
+   "dreamference/node/node_pairing.py::NodePairing.run": 1,
+   "dreamference/node/node_power_cycle.py::NodePowerCycle._plug": 1,
+   "dreamference/node/node_power_cycle.py::NodePowerCycle._answers": 1,
+   "dreamference/node/node_provisioner.py::NodeProvisioner._step_pair": 1,
+   "dreamference/node/node_provisioner.py::NodeProvisioner._start_and_verify": 1,
+   "dreamference/node/node_provisioner.py::NodeProvisioner._info": 1,
+   "dreamference/node/node_remote.py::NodeRemote.request": 1,
+   "dreamference/node/node_remote.py::NodeRemote.status": 1,
+   "dreamference/node/node_remote.py::NodeRemote.set_model": 1,
+   "dreamference/node/node_remote.py::NodeRemote.start": 1,
+   "dreamference/node/node_remote.py::NodeRemote.stop": 1,
+   "dreamference/node/node_remove.py::NodeRemove.remove": 1
+  }
+ }
 }
