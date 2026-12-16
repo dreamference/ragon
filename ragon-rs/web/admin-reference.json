@@ -15575,6 +15575,34 @@
    "action": "node.migrate"
   },
   {
+   "path": "node emergency-code",
+   "help": "Make a one-time code for this secondary's emergency page (run with sudo at the node)",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node emergency",
+   "help": "The emergency page's actions (run by the node's own web server; secrets on standard input)",
+   "options": [
+    {
+     "name": "emergency_verb",
+     "dest": "emergency_verb",
+     "help": "",
+     "choices": [
+      "status",
+      "restart",
+      "promote"
+     ]
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Answer as JSON"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node enable",
    "help": "Advertise the node and publish the web UI and web search to the local network",
    "options": [
