@@ -48,11 +48,7 @@
         var data = null;
         try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
         if (!r.ok) {
-          // The service's own words stay as diagnostics after the page's sentence, never instead of it.
-          var error = data && data.error;
-          var detail = error && typeof error === "object" ? (error.message || error.code) : error;
-          var text = t("access.js.requestFailed", "Request failed ({status}).", { status: r.status });
-          var err = new Error(typeof detail === "string" && detail ? text + " (" + detail + ")" : text);
+          var err = new Error(t("access.js.requestFailed", "Request failed ({status}).", { status: r.status }));
           err.status = r.status;
           throw err;
         }
