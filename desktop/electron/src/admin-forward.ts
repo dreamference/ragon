@@ -262,7 +262,10 @@ export class AdminForwarder {
     let method: AdminRequest["method"] = route.method;
     let body: string | null = null;
 
-    if (type === "admin/run" && typeof fields.ask === "string") {
+    if (type === "admin/job" && typeof fields.node === "string") {
+      method = "GET";
+      base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}`;
+    } else if (type === "admin/run" && (typeof fields.ask === "string" || fields.action === "audit.search")) {
       const action = String(fields.action);
       const node = String(fields.node);
       const v1Route = CATALOGUE_V1_ROUTES.get(action);
@@ -273,9 +276,12 @@ export class AdminForwarder {
         ? (fields.inputs as Record<string, unknown>)
         : {};
       const inputs = canonicalInputs(action, rawInputs);
-      headers["Admin-Review"] = fields.ask;
+      if (typeof fields.ask === "string") {
+        headers["Admin-Review"] = fields.ask;
+      }
       if (method === "GET") {
-        for (const [name, value] of Object.entries(inputs)) {
+        for (const name of Object.keys(inputs).sort()) {
+          const value = inputs[name];
           if (value === undefined) continue;
           for (const item of Array.isArray(value) ? value : [value]) base.searchParams.append(name, String(item));
         }
@@ -286,7 +292,9 @@ export class AdminForwarder {
         if (typeof fields.confirm === "string") payload.confirmPhrase = fields.confirm;
         const explicitTarget = typeof fields.confirmTarget === "string" && fields.confirmTarget.length > 0
           ? fields.confirmTarget
-          : this.snapshots.get(fields.ask);
+          : typeof fields.ask === "string"
+            ? this.snapshots.get(fields.ask)
+            : undefined;
         if (explicitTarget || isDestructiveAction(v1Route, action, inputs)) {
           const chosen = explicitTarget ?? (v1Route.targetField ? inputs[v1Route.targetField] : undefined);
           const confirmTarget = typeof chosen === "string" && chosen.length > 0 ? chosen : node;

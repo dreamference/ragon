@@ -22,9 +22,11 @@ import { AskConfirm } from "./AskConfirm";
 import {
   askReady,
   askRequest,
+  cancelAsked,
   confirmAsked,
   createAskActionPort,
   createAskConfirmFlow,
+  reconcileAskedReceipt,
   validUploadFile,
   type AskConfirmPhase,
   type AskOutcome,
@@ -181,7 +183,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
     const transport2a = {
       nodes: [{ id: NODE, name: "studio", state: "online" }], primary: NODE,
       catalogue: () => [], picks: () => [], jobs: () => activeJobs, cancel: () => {}, read: async () => ({}),
-      jobStatus: async (id: string) => ({ id, node: NODE, state: "running" }),
+      jobStatus: async (id: string) => ({ id, node: NODE, state: "done" }),
       stepUp: async () => "step-tok", run: async () => ({ summary: "ok" }),
       askCancel: () => cancelGateUsed.promise,
     } as unknown as AdminTransport;
@@ -611,5 +613,316 @@ describe("the production transport and AskActionPort adapter", () => {
       confirm: { action: "fleet.run", nodeId: NODE, target: "snap-0123456789abcdef01234567" },
     });
     expect(calls.some(call => call.url === "/api/admin/run" || call.url === "/api/admin/stepUp")).toBe(false);
+  });
+
+  it("rv4 (production operation parser and job outcomes): decodes failed fleet.run, interrupted diag.bundle, unknown state, and nonterminal operations through production transport", async () => {
+    const jobReply = (record: Record<string, unknown>) => async (message: Record<string, unknown>) => {
+      if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }] } };
+      if (message.type === "admin/catalogue") {
+        return {
+          status: 200,
+          body: {
+            actions: {
+              "fleet.run": { risk: "read", inherit: true, long: true, inputs: { action: "action:fleet", inputs: "inputs", nodes: "list:pick:node.list?" } },
+              "update.run": { risk: "risky", fleet: true, inputs: {} },
+              "diag.bundle": { risk: "read", long: true, inputs: { node: "nodeId" } },
+              "audit.search": { risk: "read", inputs: { action: "action?", from: "date", to: "date", result: ["ok", "failed", "refused", "any"] } },
+            },
+          },
+        };
+      }
+      if (message.type === "admin/askCancel") {
+        const jobId = String(record.id ?? (record.job as Record<string, unknown> | undefined)?.id ?? "");
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            cancelled: false,
+            state: "used",
+            receipt: { idempotencyKey: "00000000-0000-4000-8000-000000000801", state: "job", job: jobId },
+          },
+        };
+      }
+      if (message.type === "admin/job") {
+        return { status: 200, body: record };
+      }
+      if (message.type === "admin/run" && message.action === "audit.search") {
+        return { status: 200, body: { items: [], nextPageToken: null } };
+      }
+      return { status: 404, body: {} };
+    };
+
+    // 1. Failed `fleet.run` operation must NOT be dropped by `host.ts:149` (`parseBundleJobStatus`); it must surface terminal `ok: false`.
+    const failedFleetTransport = await connectAdmin(
+      jobReply({
+        id: "cafebabe00000011",
+        node: NODE,
+        action: "fleet.run",
+        state: "failed",
+        cancellable: false,
+        submittedAt: "2026-12-16T15:00:00Z",
+        startedAt: "2026-12-16T15:00:01Z",
+        endedAt: "2026-12-16T15:00:04Z",
+        result: null,
+        error: { code: "operation_failed", message: "Member attic failed update.", requestId: "req-1" },
+        children: [],
+      }),
+      true,
+    );
+    const failedFleetOutcomes: AskOutcome[] = [];
+    const failedFleetFlow = createAskConfirmFlow({
+      transport: failedFleetTransport,
+      proposal: { node: NODE, action: "fleet.run", inputs: { nodes: [NODE] }, words: "Update fleet." },
+      review: review({ action: "fleet.run", inputs: { action: "update.run", inputs: {}, nodes: [NODE] }, long: true }),
+      actionLabel: "Run across fleet",
+      openJob: () => {},
+      done: outcome => failedFleetOutcomes.push(outcome),
+    });
+    expect(await failedFleetFlow.cancel()).toBe(true);
+    expect(failedFleetOutcomes).toEqual([{ ok: false, job: "cafebabe00000011", summary: "Member attic failed update." }]);
+
+    // 2. Interrupted `diag.bundle` job record must surface terminal `ok: false` (never `ok: true`).
+    const interruptedTransport = await connectAdmin(
+      jobReply({
+        job: {
+          id: "cafebabe00000012",
+          node: NODE,
+          action: "diag.bundle",
+          state: "interrupted",
+          error: "Bundle worker was interrupted.",
+        },
+      }),
+      true,
+    );
+    const interruptedOutcomes: AskOutcome[] = [];
+    const interruptedFlow = createAskConfirmFlow({
+      transport: interruptedTransport,
+      proposal: { node: NODE, action: "diag.bundle", inputs: { node: NODE }, words: "Collect bundle." },
+      review: review({ action: "diag.bundle", inputs: { node: NODE }, long: true, stepUp: false, confirm: null }),
+      actionLabel: "Support bundle",
+      openJob: () => {},
+      done: outcome => interruptedOutcomes.push(outcome),
+    });
+    expect(await interruptedFlow.cancel()).toBe(true);
+    expect(interruptedOutcomes).toEqual([{ ok: false, job: "cafebabe00000012", summary: "Bundle worker was interrupted." }]);
+
+    // 3. `unknown` state `diag.bundle` must remain pending (`cancel()` -> `false`, `outcomes` empty, never `ok: true`).
+    const unknownTransport = await connectAdmin(
+      jobReply({
+        job: {
+          id: "cafebabe00000013",
+          node: NODE,
+          action: "diag.bundle",
+          state: "unknown",
+        },
+      }),
+      true,
+    );
+    const unknownOutcomes: AskOutcome[] = [];
+    const unknownNotes: string[] = [];
+    const unknownFlow = createAskConfirmFlow({
+      transport: unknownTransport,
+      proposal: { node: NODE, action: "diag.bundle", inputs: { node: NODE }, words: "Collect bundle." },
+      review: review({ action: "diag.bundle", inputs: { node: NODE }, long: true, stepUp: false, confirm: null }),
+      actionLabel: "Support bundle",
+      openJob: () => {},
+      done: outcome => unknownOutcomes.push(outcome),
+      onNote: note => unknownNotes.push(note),
+    });
+    expect(await unknownFlow.cancel()).toBe(false);
+    expect(unknownOutcomes).toEqual([]);
+    expect(unknownNotes).toHaveLength(1);
+
+    // 4. Nonterminal (`running`) `fleet.run` stays pending on cancel (`false`), then resolves `ok: true` once `succeeded`.
+    let currentState: "running" | "succeeded" = "running";
+    const activeTransport = await connectAdmin(async message => {
+      if (message.type === "admin/job") {
+        return {
+          status: 200,
+          body: {
+            id: "cafebabe00000014",
+            node: NODE,
+            action: "fleet.run",
+            state: currentState,
+            cancellable: currentState === "running",
+            submittedAt: "2026-12-16T15:00:00Z",
+            startedAt: "2026-12-16T15:00:01Z",
+            endedAt: currentState === "succeeded" ? "2026-12-16T15:00:05Z" : null,
+            result: currentState === "succeeded" ? { summary: "Updated 1 node.", changed: true } : null,
+            error: null,
+            children: [],
+          },
+        };
+      }
+      return jobReply({ id: "cafebabe00000014" })(message);
+    }, true);
+    const activeOutcomes: AskOutcome[] = [];
+    const openedActive: string[] = [];
+    const activeFlow = createAskConfirmFlow({
+      transport: activeTransport,
+      proposal: { node: NODE, action: "fleet.run", inputs: { nodes: [NODE] }, words: "Update fleet." },
+      review: review({ action: "fleet.run", inputs: { action: "update.run", inputs: {}, nodes: [NODE] }, long: true }),
+      actionLabel: "Run across fleet",
+      openJob: id => openedActive.push(id),
+      done: outcome => activeOutcomes.push(outcome),
+    });
+    expect(await activeFlow.cancel()).toBe(false);
+    expect(activeOutcomes).toEqual([]);
+    expect(openedActive).toEqual(["cafebabe00000014"]);
+    currentState = "succeeded";
+    expect(await activeFlow.cancel()).toBe(true);
+    expect(activeOutcomes).toEqual([{ ok: true, job: "cafebabe00000014", summary: "Updated 1 node." }]);
+  });
+
+  it("rv4 (official v1 reconciliation endpoints in web transport): reconciles lost acknowledgements via v1 getOperation and v1 audit-events without calling private routes", async () => {
+    const calls: { url: string; method: string }[] = [];
+    let submittedKey = "";
+    const boundReceiptDigest = async (ticketId: string, key: string) => {
+      const bytes = new TextEncoder().encode(`ask-receipt-v1:${ticketId}:${key}`);
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+    };
+    vi.stubGlobal("localStorage", { getItem: () => "jwt-token" });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      const headers = Object.fromEntries(new Headers(init.headers as HeadersInit | undefined).entries());
+      calls.push({ url, method: init.method ?? "GET" });
+      if (url === "/api/admin/nodes") {
+        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, nodes: [{ id: NODE, name: "studio" }] }) };
+      }
+      if (url === "/api/admin/catalogue") {
+        return {
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            actions: {
+              "fleet.run": { risk: "read", inherit: true, long: true, inputs: { action: "action:fleet", inputs: "inputs", nodes: "list:pick:node.list?" } },
+              "night.pause": { risk: "change", fleet: true, inputs: { for: "duration:7d" } },
+              "audit.search": { risk: "read", inputs: { who: "username?", action: "action?", node: "pick:node.list?", from: "date", to: "date", result: ["ok", "failed", "refused", "any"] } },
+            },
+          }),
+        };
+      }
+      if (url === `/api/admin/v1/nodes/${NODE}/fleet:run`) {
+        submittedKey = headers["idempotency-key"];
+        throw new Error("connection reset after server accepted job");
+      }
+      if (url === "/api/admin/v1/assistant/reviews:cancel") {
+        // Simulate `reviews:cancel` unreachable too on first check so `audit.search` + `getOperation` are both exercised!
+        throw new Error("cancel ack lost");
+      }
+      if (url.startsWith(`/api/admin/v1/nodes/${NODE}/audit-events?`)) {
+        const rid = await boundReceiptDigest(TICKET, submittedKey);
+        return {
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            items: [{
+              id: "audit-1",
+              when: "2026-12-16T15:00:00Z",
+              who: "ana",
+              action: "fleet.run",
+              node: NODE,
+              result: "ok",
+              via: "page",
+              origin: "asked through the box",
+              receiptId: rid,
+              job: "0123456789abcdef",
+            }],
+            nextPageToken: null,
+          }),
+        };
+      }
+      if (url === `/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef`) {
+        return {
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            id: "0123456789abcdef",
+            node: NODE,
+            action: "fleet.run",
+            state: "succeeded",
+            cancellable: false,
+            submittedAt: "2026-12-16T15:00:00Z",
+            startedAt: "2026-12-16T15:00:01Z",
+            endedAt: "2026-12-16T15:00:03Z",
+            result: { summary: "Paused night shift across fleet.", changed: true },
+            error: null,
+            children: [],
+          }),
+        };
+      }
+      throw new Error(`unexpected fetch URL: ${url}`);
+    });
+
+    const transport = await connectAdmin(webAdminMessage, true);
+    const outcomes: AskOutcome[] = [];
+    const flow = createAskConfirmFlow({
+      transport,
+      proposal: { node: NODE, action: "fleet.run", inputs: { nodes: [NODE] }, words: "Pause night shift." },
+      review: review({
+        action: "fleet.run",
+        inputs: { action: "night.pause", inputs: { for: "1h" }, nodes: [NODE] },
+        risk: "change",
+        long: true,
+        stepUp: false,
+        confirm: { kind: "node", phrase: "studio" },
+        undo: null,
+      }),
+      actionLabel: "Run across fleet",
+      openJob: () => {},
+      done: outcome => outcomes.push(outcome),
+    });
+    await flow.confirm("studio", {});
+    expect(outcomes).toEqual([{ ok: true, job: "0123456789abcdef", summary: "Paused night shift across fleet." }]);
+    expect(calls.some(c => c.url.startsWith(`/api/admin/v1/nodes/${NODE}/audit-events?`) && c.method === "GET")).toBe(true);
+    expect(calls.some(c => c.url === `/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef` && c.method === "GET")).toBe(true);
+    expect(calls.some(c => c.url === "/api/admin/run" || c.url === "/api/admin/job")).toBe(false);
+  });
+
+  it("rv4 (review-bound fallback receipt identity): never attributes an earlier review's same-nonce audit row to a different review and leaves unproved outcomes pending", async () => {
+    const sharedKey = "00000000-0000-4000-8000-000000000999";
+    const earlierTicket = "11111111-2222-4333-8444-555555555555";
+    const currentTicket = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const sha256Hex = async (input: string) => {
+      const bytes = new TextEncoder().encode(input);
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+    };
+    const earlierBoundId = await sha256Hex(`ask-receipt-v1:${earlierTicket}:${sharedKey}`);
+    const currentBoundId = await sha256Hex(`ask-receipt-v1:${currentTicket}:${sharedKey}`);
+
+    let auditRows: Record<string, unknown>[] = [
+      // Row 1: raw client nonce alone (legacy/unscoped) — must NOT satisfy review-bound reconciliation.
+      { action: "node.user.remove", origin: "asked through the box", result: "ok", receiptId: sharedKey },
+      // Row 2: earlier review that happened to share the same client `Idempotency-Key`.
+      { action: "node.user.remove", origin: "asked through the box", result: "ok", receiptId: earlierBoundId },
+      // Row 3: summary `AuditEvent` without `receiptId`.
+      { id: "audit-3", when: "2026-12-16T15:00:00Z", who: "ana", action: "node.user.remove", node: NODE, result: "ok", via: "page" },
+    ];
+
+    const transport = {
+      nodes: [{ id: NODE, name: "studio", state: "online" }],
+      primary: NODE,
+      catalogue: () => [],
+      picks: () => [],
+      jobs: () => [],
+      cancel: () => {},
+      read: async () => ({ events: auditRows }),
+      stepUp: async () => "step-tok",
+      run: async () => ({ summary: "ok" }),
+      askCancel: async () => ({ cancelled: false, state: "used" as const }),
+    } as unknown as AdminTransport;
+
+    const currentReview = review({ ticket: currentTicket });
+    expect(await reconcileAskedReceipt(transport, currentReview, "Remove user", sharedKey)).toBeNull();
+    const pendingRes = await cancelAsked(transport, currentReview, "Remove user", sharedKey);
+    expect("pending" in pendingRes && pendingRes.pending).toBe(true);
+
+    // Once an audit row carries the server-bound digest of `(currentTicket, sharedKey)`, reconciliation succeeds.
+    auditRows = [...auditRows, { action: "node.user.remove", origin: "asked through the box", result: "ok", receiptId: currentBoundId }];
+    expect(await reconcileAskedReceipt(transport, currentReview, "Remove user", sharedKey)).toEqual({
+      ok: true,
+      summary: "Remove user already completed on the node and was not cancelled.",
+    });
   });
 });

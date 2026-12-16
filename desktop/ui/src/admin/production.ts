@@ -31,7 +31,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
-import type { Action, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -122,7 +122,26 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     return { status: reply.status, body };
   }
 
-  if (type === "admin/run" && typeof fields.ask === "string") {
+  if (type === "admin/job" && typeof fields.node === "string" && typeof fields.job === "string") {
+    const built = restRequest({
+      operation: "getOperation",
+      node: fields.node,
+      params: { id: fields.job },
+    });
+    const headers: Record<string, string> = { ...built.headers, Accept: "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const reply = await fetch(built.url, {
+      method: built.method,
+      headers,
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+    });
+    const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
+    return { status: reply.status, body };
+  }
+
+  if (type === "admin/run" && (typeof fields.ask === "string" || fields.action === "audit.search")) {
     const action = String(fields.action ?? "");
     const node = String(fields.node ?? "");
     if (!Object.hasOwn(ADMIN_ROUTES, action)) throw new Error(en.failed);
@@ -140,10 +159,14 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
       ...(typeof fields.nonce === "string" ? { nonce: fields.nonce } : {}),
       ...(typeof fields.stepUp === "string" ? { stepUp: fields.stepUp } : {}),
       ...(confirmOption ? { confirm: confirmOption } : {}),
-      review: {
-        ticket: fields.ask,
-        ...(typeof fields.confirm === "string" ? { phrase: fields.confirm } : {}),
-      },
+      ...(typeof fields.ask === "string"
+        ? {
+            review: {
+              ticket: fields.ask,
+              ...(typeof fields.confirm === "string" ? { phrase: fields.confirm } : {}),
+            },
+          }
+        : {}),
     });
     const headers: Record<string, string> = { ...built.headers, Accept: "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -513,7 +536,12 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     if (!Object.hasOwn(actions, action) || object(actions[action]).risk !== "read") throw new Error(en.failed);
     try {
       const body = successful(await submit({ node, action, inputs }));
-      if (body.ok !== true) throw new Error(en.failed);
+      if (body.ok !== true) {
+        if (Array.isArray(body.items)) {
+          return { ...body, events: body.items };
+        }
+        throw new Error(en.failed);
+      }
       const fields = object(body.result).fields;
       if (action === "dashboard.summary") {
         recordSource(node, parseSourceCapability(fields));
@@ -636,7 +664,23 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
           return { ok: false, refused: result.refused, summary: result.summary };
         }
       }
-      if (body.ok !== true) throw new Error(en.failed);
+      if (body.ok !== true) {
+        if (typeof body.id === "string" && JOB_ID_RE.test(body.id) && typeof body.state === "string" && Array.isArray(body.children)) {
+          const label = request.action;
+          jobs.set(body.id, { id: body.id, node: request.node, label, state: "running", log: [] });
+          return { job: body.id, summary: en.started };
+        }
+        if (typeof body.summary === "string" && typeof body.changed === "boolean") {
+          const once = !allowsOnce(request) || body.once == null ? undefined : Object.fromEntries(Object.entries(object(body.once)).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ));
+          return {
+            summary: body.summary,
+            ...(once && Object.keys(once).length ? { once } : {}),
+          };
+        }
+        throw new Error(en.failed);
+      }
       if (typeof body.job === "string") {
         const label = request.action;
         jobs.set(body.job, { id: body.job, node: request.node, label, state: "running", log: [] });
@@ -665,6 +709,16 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       const body = successful(await send({ type: "admin/job", job: id }));
       return parseBundleJobStatus(body.job);
     },
+    async operationStatus(node: string, id: string): Promise<AdminOperationStatus | null> {
+      known(node);
+      if (!JOB_ID_RE.test(id)) throw new Error(en.failed);
+      const reply = await send({ type: "admin/job", node, job: id });
+      if (reply.status === 502 || reply.status === 503) {
+        return { id, node, state: "unknown" };
+      }
+      const body = successful(reply);
+      return parseOperationStatus(body.job ?? body);
+    },
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);
       if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
@@ -689,9 +743,16 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       if (reply.status === 200) return askReviewFrom(object(reply.body));
       const body = object(reply.body);
       if (typeof body.refused !== "string") throw new Error(en.failed);
+      const errDetail = body.error && typeof body.error === "object" && !Array.isArray(body.error)
+        ? (body.error as ObjectValue)
+        : null;
       return {
         refused: body.refused,
-        error: typeof body.error === "string" ? body.error : en.failed,
+        error: typeof body.error === "string"
+          ? body.error
+          : typeof errDetail?.message === "string"
+            ? errDetail.message
+            : en.failed,
         ...(typeof body.retryAfter === "number" && { retryAfter: body.retryAfter }),
         ...(Array.isArray(body.pageInputs) && { pageInputs: pageInputsFrom(body.pageInputs) }),
         ...(body.clearDraft === true && { clearDraft: true }),
@@ -717,6 +778,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         ) {
           receipt = {
             idempotencyKey: raw.idempotencyKey,
+            ...(typeof raw.receiptId === "string" && raw.receiptId.length > 0 ? { receiptId: raw.receiptId } : {}),
             state: rState,
             ...(typeof raw.summary === "string" && raw.summary.length > 0 ? { summary: raw.summary } : {}),
             ...(typeof raw.job === "string" && raw.job.length > 0 ? { job: raw.job } : {}),
@@ -725,6 +787,58 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       }
       return { cancelled, state, ...(receipt ? { receipt } : {}) };
     },
+  };
+}
+
+function parseOperationStatus(raw: unknown): AdminOperationStatus | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as ObjectValue;
+  if (typeof obj.id !== "string" || typeof obj.node !== "string") return null;
+  if (obj.unknown === true) {
+    return { id: obj.id, node: obj.node, state: "unknown" };
+  }
+  const rawState = obj.state;
+  let state: AdminOperationState;
+  switch (rawState) {
+    case "queued":
+    case "running":
+    case "cancelling":
+    case "cancelled":
+    case "failed":
+    case "interrupted":
+      state = rawState;
+      break;
+    case "done":
+    case "succeeded":
+      state = "succeeded";
+      break;
+    default:
+      state = "unknown";
+      break;
+  }
+  const resObj = obj.result && typeof obj.result === "object" && !Array.isArray(obj.result)
+    ? (obj.result as ObjectValue)
+    : null;
+  const errObj = obj.error && typeof obj.error === "object" && !Array.isArray(obj.error)
+    ? (obj.error as ObjectValue)
+    : null;
+  const summary = typeof resObj?.summary === "string" && resObj.summary.trim().length > 0
+    ? resObj.summary
+    : undefined;
+  const error = typeof obj.error === "string" && obj.error.trim().length > 0
+    ? obj.error
+    : typeof errObj?.message === "string" && errObj.message.trim().length > 0
+      ? errObj.message
+      : state === "failed" || state === "interrupted"
+        ? summary
+        : undefined;
+  return {
+    id: obj.id,
+    node: obj.node,
+    ...(typeof obj.action === "string" ? { action: obj.action } : {}),
+    state,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(error !== undefined ? { error } : {}),
   };
 }
 

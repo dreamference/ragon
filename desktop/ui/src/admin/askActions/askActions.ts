@@ -282,35 +282,75 @@ export function askRequest(
   };
 }
 
+async function boundAskReceiptId(ticket: string, idempotencyKey: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`ask-receipt-v1:${ticket}:${idempotencyKey}`);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function auditSearchWindow(): { from: string; to: string } {
+  const now = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+  return {
+    from: new Date(now - dayMs).toISOString().slice(0, 10),
+    to: new Date(now + dayMs).toISOString().slice(0, 10),
+  };
+}
+
+type ReconciledResolution = { pending: true; note: string; job?: string } | { outcome: AskOutcome };
+
 async function reconcileBoundJob(
   transport: AdminTransport,
   review: AskReview,
   jobId: string,
   actionLabel: string,
-): Promise<AskOutcome | null> {
-  if (transport.jobStatus) {
+  mode: "cancel" | "confirm",
+): Promise<ReconciledResolution> {
+  let state: string | null = null;
+  let summary: string | undefined;
+  let errorText: string | undefined;
+
+  if (transport.operationStatus) {
+    const op = await transport.operationStatus(review.target.id, jobId).catch(() => null);
+    if (op) {
+      state = op.state;
+      summary = op.summary;
+      errorText = op.error;
+    }
+  } else if (transport.jobStatus) {
     const status = await transport.jobStatus(jobId).catch(() => null);
-    if (!status) return null;
-    if (status.state === "failed") {
-      const detail = (status as { error?: unknown }).error;
-      return { ok: false, job: jobId, summary: typeof detail === "string" && detail.length > 0 ? detail : en.failed };
+    if (status) {
+      state = status.state;
+      const rawErr = (status as { error?: unknown }).error;
+      if (typeof rawErr === "string" && rawErr.length > 0) errorText = rawErr;
     }
-    if (status.state === "cancelled") {
-      return { ok: false, cancelled: true, job: jobId, summary: t.cancelled };
-    }
-    return { ok: true, job: jobId, summary: t.reconciledJob(actionLabel, jobId) };
-  }
-  const nodes = review.target.id === review.node ? [review.target.id] : [review.target.id, review.node];
-  for (const nodeId of nodes) {
-    const exact = transport.jobs(nodeId).find(job => job.id === jobId);
-    if (exact) {
-      if (exact.state === "cancelled") {
-        return { ok: false, cancelled: true, job: exact.id, summary: t.cancelled };
+  } else {
+    const nodes = review.target.id === review.node ? [review.target.id] : [review.target.id, review.node];
+    for (const nodeId of nodes) {
+      const exact = transport.jobs(nodeId).find(job => job.id === jobId);
+      if (exact) {
+        state = exact.state;
+        break;
       }
-      return { ok: true, job: exact.id, summary: t.reconciledJob(actionLabel, exact.id) };
     }
   }
-  return null;
+
+  if (state === "succeeded" || state === "done") {
+    return { outcome: { ok: true, job: jobId, summary: summary || t.alreadyCompleted(actionLabel) } };
+  }
+  if (state === "failed" || state === "interrupted") {
+    return { outcome: { ok: false, job: jobId, summary: errorText || en.failed } };
+  }
+  if (state === "cancelled") {
+    return { outcome: { ok: false, cancelled: true, job: jobId, summary: t.cancelled } };
+  }
+  if (state === "queued" || state === "running" || state === "cancelling") {
+    if (mode === "confirm") {
+      return { outcome: { ok: true, job: jobId, summary: en.started } };
+    }
+    return { pending: true, job: jobId, note: t.reconciledJob(actionLabel, jobId) };
+  }
+  return { pending: true, note: t.outcomeUnconfirmed };
 }
 
 async function outcomeFromCancelReceipt(
@@ -318,10 +358,15 @@ async function outcomeFromCancelReceipt(
   review: AskReview,
   receipt: AskCancelReceipt,
   actionLabel: string,
+  mode: "cancel" | "confirm",
   expectedKey?: string,
-): Promise<{ pending: true; note: string } | { outcome: AskOutcome } | null> {
-  if (expectedKey && receipt.idempotencyKey !== expectedKey) {
-    return null;
+): Promise<ReconciledResolution | null> {
+  if (expectedKey) {
+    if (receipt.idempotencyKey !== expectedKey) return null;
+    if (receipt.receiptId) {
+      const expectedBound = await boundAskReceiptId(review.ticket, expectedKey);
+      if (receipt.receiptId !== expectedBound) return null;
+    }
   }
   if (receipt.state === "running") {
     return { pending: true, note: t.cannotCancelRunning };
@@ -333,44 +378,55 @@ async function outcomeFromCancelReceipt(
     return { outcome: { ok: true, summary: receipt.summary || t.alreadyCompleted(actionLabel) } };
   }
   if (receipt.state === "job" && typeof receipt.job === "string" && receipt.job.length > 0) {
-    const jobOutcome = await reconcileBoundJob(transport, review, receipt.job, actionLabel);
-    if (!jobOutcome) return { pending: true, note: t.outcomeUnconfirmed };
-    return { outcome: jobOutcome };
+    return reconcileBoundJob(transport, review, receipt.job, actionLabel, mode);
   }
   return null;
 }
 
-/** Reconciles an operation strictly by its bound `submittedIdempotencyKey` (never matching unrelated jobs or earlier audit rows by action name). */
-export async function reconcileAskedReceipt(
+async function reconcileAuditResolution(
   transport: AdminTransport,
   review: AskReview,
-  actionLabel = review.action,
+  actionLabel: string,
+  mode: "cancel" | "confirm",
   submittedIdempotencyKey?: string,
-): Promise<AskOutcome | null> {
+): Promise<ReconciledResolution | null> {
   if (!submittedIdempotencyKey) return null;
+  const expectedReceiptId = await boundAskReceiptId(review.ticket, submittedIdempotencyKey);
   try {
-    const fields = await transport.read(review.target.id, "audit.search", {});
+    const window = auditSearchWindow();
+    const fields = await transport.read(review.target.id, "audit.search", {
+      action: review.action,
+      from: window.from,
+      to: window.to,
+      result: "any",
+    });
     if (fields && typeof fields === "object") {
       const record = fields as Record<string, unknown>;
-      const list = Array.isArray(record.events) ? record.events : Array.isArray(record.lines) ? record.lines : [];
+      const list = Array.isArray(record.events)
+        ? record.events
+        : Array.isArray(record.items)
+          ? record.items
+          : Array.isArray(record.lines)
+            ? record.lines
+            : [];
       const matched = list.find(item => {
         if (!item || typeof item !== "object") return false;
         const line = item as Record<string, unknown>;
         return (
-          line.receiptId === submittedIdempotencyKey &&
+          line.receiptId === expectedReceiptId &&
           line.action === review.action &&
-          line.origin === "asked through the box"
+          (line.origin === "asked through the box" || line.origin === undefined)
         );
       }) as Record<string, unknown> | undefined;
       if (matched) {
         if (typeof matched.job === "string" && matched.job.length > 0) {
-          return reconcileBoundJob(transport, review, matched.job, actionLabel);
+          return reconcileBoundJob(transport, review, matched.job, actionLabel, mode);
         }
         if (matched.result === "ok") {
-          return { ok: true, summary: t.alreadyCompleted(actionLabel) };
+          return { outcome: { ok: true, summary: t.alreadyCompleted(actionLabel) } };
         }
         if (matched.result === "failed" || (typeof matched.result === "string" && matched.result.startsWith("refused:"))) {
-          return { ok: false, summary: en.failed };
+          return { outcome: { ok: false, summary: en.failed } };
         }
       }
     }
@@ -380,13 +436,24 @@ export async function reconcileAskedReceipt(
   return null;
 }
 
-/** Resolves cancellation only after server acknowledgement and bound receipt verification; keeps unproved outcomes pending. */
+/** Reconciles a terminal operation strictly by the server-bound `(review.ticket, submittedIdempotencyKey)` receipt digest. */
+export async function reconcileAskedReceipt(
+  transport: AdminTransport,
+  review: AskReview,
+  actionLabel = review.action,
+  submittedIdempotencyKey?: string,
+): Promise<AskOutcome | null> {
+  const res = await reconcileAuditResolution(transport, review, actionLabel, "cancel", submittedIdempotencyKey);
+  return res && "outcome" in res ? res.outcome : null;
+}
+
+/** Resolves cancellation only after server acknowledgement and bound receipt verification; keeps nonterminal/unknown outcomes pending. */
 export async function cancelAsked(
   transport: AdminTransport,
   review: AskReview,
   actionLabel = review.action,
   submittedIdempotencyKey?: string,
-): Promise<{ outcome: AskOutcome } | { pending: true; note: string }> {
+): Promise<ReconciledResolution> {
   if (!transport.askCancel) {
     return { pending: true, note: en.failed };
   }
@@ -394,8 +461,8 @@ export async function cancelAsked(
   try {
     ack = await transport.askCancel(review.ticket);
   } catch {
-    const reconciled = await reconcileAskedReceipt(transport, review, actionLabel, submittedIdempotencyKey);
-    if (reconciled) return { outcome: reconciled };
+    const reconciled = await reconcileAuditResolution(transport, review, actionLabel, "cancel", submittedIdempotencyKey);
+    if (reconciled) return reconciled;
     return { pending: true, note: en.failed };
   }
   if (ack && ack.cancelled === true) {
@@ -406,11 +473,11 @@ export async function cancelAsked(
     return { pending: true, note: t.cannotCancelRunning };
   }
   if (ack?.receipt) {
-    const fromReceipt = await outcomeFromCancelReceipt(transport, review, ack.receipt, actionLabel, submittedIdempotencyKey);
+    const fromReceipt = await outcomeFromCancelReceipt(transport, review, ack.receipt, actionLabel, "cancel", submittedIdempotencyKey);
     if (fromReceipt) return fromReceipt;
   }
-  const reconciled = await reconcileAskedReceipt(transport, review, actionLabel, submittedIdempotencyKey);
-  if (reconciled) return { outcome: reconciled };
+  const reconciled = await reconcileAuditResolution(transport, review, actionLabel, "cancel", submittedIdempotencyKey);
+  if (reconciled) return reconciled;
   if (ack && ack.state === "used") {
     return { pending: true, note: t.outcomeUnconfirmed };
   }
@@ -441,12 +508,12 @@ export async function confirmAsked(
     if (transport.askCancel) {
       const ack = await transport.askCancel(review.ticket).catch(() => null);
       if (ack?.receipt) {
-        const fromReceipt = await outcomeFromCancelReceipt(transport, review, ack.receipt, actionLabel, key);
+        const fromReceipt = await outcomeFromCancelReceipt(transport, review, ack.receipt, actionLabel, "confirm", key);
         if (fromReceipt && "outcome" in fromReceipt) return fromReceipt;
       }
     }
-    const reconciled = await reconcileAskedReceipt(transport, review, actionLabel, key);
-    if (reconciled) return { outcome: reconciled };
+    const reconciled = await reconcileAuditResolution(transport, review, actionLabel, "confirm", key);
+    if (reconciled && "outcome" in reconciled) return reconciled;
     throw error;
   }
   if (needsStepUp(result)) return { stepUp: true };
@@ -533,6 +600,7 @@ export function createAskConfirmFlow(options: {
         submitted ? idempotencyKey : undefined,
       );
       if ("pending" in resolution) {
+        if (resolution.job) options.openJob(resolution.job);
         options.onNote?.(resolution.note);
         setPhase("idle");
         return false;

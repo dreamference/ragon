@@ -93,9 +93,27 @@ export interface AskFleetMember { id: string; name: string; revision: string }
 export type AskCancelState = "cancelled" | "used" | "running" | "unknown";
 export interface AskCancelReceipt {
   idempotencyKey: string;
+  receiptId?: string;
   state: "running" | "succeeded" | "job" | "failed";
   summary?: string;
   job?: string;
+}
+export type AdminOperationState =
+  | "queued"
+  | "running"
+  | "cancelling"
+  | "cancelled"
+  | "succeeded"
+  | "failed"
+  | "interrupted"
+  | "unknown";
+export interface AdminOperationStatus {
+  id: string;
+  node: string;
+  action?: string;
+  state: AdminOperationState;
+  summary?: string;
+  error?: string;
 }
 export interface AskCancelResult {
   cancelled: boolean;
@@ -146,6 +164,7 @@ export interface AdminTransport {
   watchSourceCapability?(listener: () => void): () => void;
   probeSourceCapability?(node: string): Promise<SourceCapability | null>;
   jobStatus?(id: string): Promise<BundleJobStatus | null>;
+  operationStatus?(node: string, id: string): Promise<AdminOperationStatus | null>;
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
   /** The Ask Ragon box: the primary resolves a proposal into a single-use review (ADMIN_UI §18.2). */
   askReview?(proposal: AskReviewRequest): Promise<AskReview | AskRefusal>;

@@ -629,4 +629,26 @@ describe("the transport (a loopback server with its own certificate)", () => {
       nonce,
     })).status).toBe(200);
   });
+
+  it("rv4: forwards lost-acknowledgement getOperation and audit.search reconciliation reads to official v1 endpoints", async () => {
+    const { seen, forwarder } = recorder(200, '{"items":[],"nextPageToken":null}');
+    await forwarder.forward({
+      type: "admin/run",
+      node: NODE,
+      action: "audit.search",
+      inputs: { action: "node.disable", from: "2026-12-15", to: "2026-12-17", result: "any" },
+      nonce: NONCE,
+    });
+    await forwarder.forward({
+      type: "admin/job",
+      node: NODE,
+      job: "0123456789abcdef",
+    });
+    expect(seen.map(req => [req.method, req.url])).toEqual([
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/audit-events?action=node.disable&from=2026-12-15&result=any&to=2026-12-17`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef`],
+    ]);
+    expect(seen[0].body).toBeNull();
+    expect(seen[1].body).toBeNull();
+  });
 });
