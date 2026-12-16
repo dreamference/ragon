@@ -12,7 +12,11 @@ const text = {
   working: "Working…",
   unreadable: "The status could not be read. Check again.",
   silent: "This node did not answer. Check again.",
+  thisNode: "This node",
 };
+// After a promote this node is the primary: the page's routes no longer answer (they serve only
+// a secondary), so the result stays on screen and the forms stay disabled.
+let promoted = false;
 const byId = id => document.getElementById(id);
 const say = message => { byId("emergency-result").textContent = message; };
 
@@ -30,6 +34,7 @@ function greyed(verb, action) {
 }
 
 async function load() {
+  if (promoted) return;
   let status;
   try {
     const reply = await fetch("/api/emergency", { cache: "no-store" });
@@ -60,6 +65,15 @@ async function send(verb, body) {
     });
     const answer = await reply.json();
     say(answer.ok ? answer.summary : answer.error);
+    if (verb === "promote" && answer.ok) {
+      promoted = true;
+      byId("emergency-primary").textContent = text.thisNode;
+      byId("emergency-reach").textContent = text.no;
+      for (const form of ["restart", "promote"]) {
+        for (const element of byId(`emergency-${form}`).elements) element.disabled = true;
+      }
+      byId("emergency-refresh").disabled = true;
+    }
   } catch {
     say(text.silent);
   }
