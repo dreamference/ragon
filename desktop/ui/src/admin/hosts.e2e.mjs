@@ -396,7 +396,7 @@ for (const host of ["web", "electron"]) {
       await page.getByLabel("At (UTC)").fill("05:45");
       await button("Save schedule").click();
       await page.getByText(/Every week · 05:45 UTC/).waitFor();
-      await button("Back up now").click();
+      await button("Back up this node").click();
       await page.getByText("Job started.", { exact: true }).waitFor();
       const dialog = page.getByRole("dialog");
       const password = dialog.getByLabel("Your account password");

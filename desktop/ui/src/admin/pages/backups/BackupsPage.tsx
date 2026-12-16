@@ -35,30 +35,74 @@ export function BackupsView({ status }: { status: BackupStatus }) {
   </section>;
 }
 
-/** Formats a backup picker label, distinguishing authenticated (`verified`) from unverified header timestamps. */
-export function formatRestoreLabel(entry: BackupEntry): string {
-  if (!entry.createdAt) {
-    return `${entry.file} (${entry.verified ? text.verified : text.unverified})`;
-  }
-  const when = formatUtc(entry.createdAt);
-  if (entry.verified) {
-    return `${when} · ${entry.file} (${text.verified})`;
-  }
-  const state = entry.needsPassphrase ? `${text.unverified}; ${text.passphraseRequired}` : text.unverified;
-  return `${when} (${state}) · ${entry.file}`;
+/** The short state of one backup: verified, unverified, or one whose key this node lacks. */
+export function restoreState(entry: BackupEntry): string {
+  return entry.verified ? text.verified : entry.needsPassphrase ? text.needsPassphrase : text.unverified;
+}
+
+/** The longest picker label a phone shows in full. */
+export const RESTORE_LABEL_MAX = 40;
+
+/**
+ * A backup picker label kept short for a phone: its number in the file list, the UTC time (the picker's label says UTC)
+ * and the state. The number keeps two backups of the same minute apart; a backup without a time shows its shortened file name.
+ */
+export function formatRestoreLabel(entry: BackupEntry, index: number): string {
+  const head = `#${index + 1} `;
+  const tail = ` · ${restoreState(entry)}`;
+  if (entry.createdAt) return `${head}${formatUtc(entry.createdAt).replace(/ UTC$/, "")}${tail}`;
+  const room = RESTORE_LABEL_MAX - head.length - tail.length;
+  const name = entry.file.length <= room ? entry.file : `${entry.file.slice(0, Math.max(room - 1, 1))}…`;
+  return `${head}${name}${tail}`;
 }
 
 /** Pick list of restorable backups, showing `createdAt` in UTC and verified vs unverified status. */
 export function RestoreSelect({ entries }: { entries: readonly BackupEntry[] }) {
-  return <select {...askAnchor("backups", "backup.restore.backup")} name="backup" required defaultValue="">
+  return <select {...askAnchor("backups", "backup.restore.backup")} name="backup" required defaultValue="" aria-label={text.restoreChooseUtc}>
     <option value="">{text.restoreChoose}</option>
-    {entries.map(entry => <option key={entry.file} value={entry.file}>
-      {formatRestoreLabel(entry)}
+    {entries.map((entry, index) => <option key={entry.file} value={entry.file}>
+      {formatRestoreLabel(entry, index)}
     </option>)}
   </select>;
 }
 
-type Pending = { request: Request; action: Action };
+/** Back up: this node first and primary; the whole fleet a separate, secondary action that names the node count. */
+export function BackupNow({ node, count, busy, running, ready, onNode, onAll }: {
+  node: string; count: number; busy: boolean; running?: BackupTarget; ready: boolean; onNode(): void; onAll(): void;
+}) {
+  return <section className="admin-backup-now" aria-label={text.backUpTitle}>
+    <h3>{text.backUpTitle}</h3>
+    <p className="admin-help">{text.backUpNodeNote(node)}</p>
+    <button {...askAnchor("backups", "backup.now")} className="primary" data-admin-control="backup-node" disabled={busy || !ready} onClick={onNode}>
+      {running === "node" ? text.running : text.backUpNode}</button>
+    {count > 1 && <div className="admin-backup-fleet">
+      <h4>{text.fleetTitle}</h4>
+      <p className="admin-help">{text.fleetNote(count)}</p>
+      <button {...askAnchor("backups", "backup.now.nodes")} type="button" data-admin-control="backup-fleet" disabled={busy || !ready} onClick={onAll}>{running === "fleet" ? text.running : text.backUpAll(count)}</button>
+    </div>}
+  </section>;
+}
+
+/** Restore as its own section: where the backup comes from, which node it replaces and what is lost. */
+export function RestoreIntro({ destination, node, entries }: { destination: string; node: string; entries: readonly BackupEntry[] }) {
+  return <>
+    <h3>{text.restore}</h3>
+    <dl>
+      <dt>{text.restoreSource}</dt><dd>{destination || text.noDestination}</dd>
+      <dt>{text.restoreTarget}</dt><dd>{node}</dd>
+    </dl>
+    <p>{text.restoreConsequence(node)}</p>
+    {entries.length > 0 && <details className="admin-restore-files">
+      <summary>{text.restoreFiles(entries.length)}</summary>
+      <ol>{entries.map((entry, index) => <li key={entry.file}>{formatRestoreLabel(entry, index)}<br /><code>{entry.file}</code></li>)}</ol>
+    </details>}
+  </>;
+}
+
+/** Which back-up button started the running backup, so only that button says "Backing up…". */
+export type BackupTarget = "node" | "fleet";
+
+type Pending = { request: Request; action: Action; target?: BackupTarget };
 
 export function BackupsPage({ node, session, transport }: { node: NodeInfo; session: Session; transport: AdminTransport }) {
   const { check, run: runCheck } = useCheck<{ status: BackupStatus; places: string[]; entries: BackupEntry[] }>("pending");
@@ -66,6 +110,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
   const [required, setRequired] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<BackupTarget>();
   const [problem, setProblem] = useState("");
   const catalogue = transport.catalogue(node.id);
   const find = (id: string) => catalogue.find(entry => entry.id === id);
@@ -85,6 +130,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
     setPending(undefined);
     setRequired(false);
     setBusy(true);
+    setRunning(item.target);
     try {
       const answer = await submit(transport, item.request, proof);
       if ("stepUp" in answer) {
@@ -97,14 +143,14 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       setMessage(answer.summary);
       await load();
     } catch { setMessage(text.failed); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setRunning(undefined); }
   }
   /** Danger and risky actions go through the dialog; the rest run at once. */
-  function start(id: string, request: Request) {
+  function start(id: string, request: Request, target?: BackupTarget) {
     const action = find(id);
     if (!action) return;
-    if (action.risk === "danger" || action.risk === "risky") setPending({ request, action });
-    else void run({ request, action });
+    if (action.risk === "danger" || action.risk === "risky") setPending({ request, action, target });
+    else void run({ request, action, target });
   }
   if (!check.value) return checkStatus;
   const { status, places, entries } = check.value;
@@ -115,6 +161,10 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
     <BackupsView status={status} />
     {message && <p role="status">{message}</p>}
     {problem && <p role="alert">{problem}</p>}
+    {form("backup.now") && <BackupNow node={node.name} count={transport.nodes.length} busy={busy} running={running}
+      ready={Boolean(status.destination)}
+      onNode={() => start("backup.now", nowRequest(node.id), "node")}
+      onAll={() => start("backup.now", nowRequest(transport.primary, []), "fleet")} />}
     {form("backup.destination") && <form onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
@@ -143,13 +193,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       <label>{text.at} <input {...askAnchor("backups", "backup.set.at")} name="at" type="time" required defaultValue={status.schedule?.at ?? "02:30"} /></label>
       <button {...askAnchor("backups", "backup.set")} disabled={busy}>{text.setSchedule}</button>
     </form>}
-    {form("backup.now") && <>
-      <button className="primary" {...askAnchor("backups", "backup.now")} disabled={busy || !status.destination} onClick={() => start("backup.now", nowRequest(node.id))}>
-        {busy ? text.running : text.backUpNow}</button>
-      {transport.nodes.length > 1 && <button {...askAnchor("backups", "backup.now.nodes")} disabled={busy || !status.destination}
-        onClick={() => start("backup.now", nowRequest(transport.primary, []))}>{text.backUpAll}</button>}
-    </>}
-    {form("backup.restore") && <form onSubmit={event => {
+    {form("backup.restore") && <form className="admin-restore" aria-label={text.restore} onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
       const chosen = String(data.get("backup") ?? "");
@@ -163,7 +207,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       try { start("backup.restore", restoreRequest(node.id, chosen, files, passphrase)); }
       catch { setProblem(text.failed); }
     }}>
-      <h3>{text.restore}</h3>
+      <RestoreIntro destination={status.destination} node={node.name} entries={entries} />
       {entries.length === 0 ? <p>{text.restoreNone}</p> : <>
         {entries.some(entry => !entry.verified) && <p>{text.unverifiedNote}</p>}
         <label><RestoreSelect entries={entries} /></label>

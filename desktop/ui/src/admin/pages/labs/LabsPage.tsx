@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckStatus, useCheck } from "../../CheckStatus";
+import { askAnchor } from "../../ask/anchors";
 import { labsEn as t, type LabsSource, type LabsSwitch } from "./labsSource";
 
 /** What one row shows while its change is sent and after it returns; rows without a change have no entry. */
@@ -84,7 +85,7 @@ export function LabsPage({ source, initial }: { source: LabsSource; initial?: La
       if (!signal.aborted) setChanges({});
     }
   }
-  return <section className="admin-labs">
+  return <section {...askAnchor("labs", "labs.set")} className="admin-labs">
     <h2>{t.title}</h2>
     <p className="admin-help">{t.intro}</p>
     <CheckStatus id="labs" check={check} retry={refresh} failure={t.listFailed} stale />

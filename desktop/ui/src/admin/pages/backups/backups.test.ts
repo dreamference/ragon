@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { submit } from "../../ActionForm";
 import { mockPrimary, type Action, type AdminTransport, type Request, type Result, type StepUpRequired } from "../../transport";
-import { BackupsView, RestoreSelect, formatRestoreLabel } from "./BackupsPage";
+import { BackupNow, BackupsView, RestoreIntro, RestoreSelect, formatRestoreLabel } from "./BackupsPage";
 import {
   backupNeedsPassphrase,
   destinationRequest,
@@ -194,12 +194,19 @@ describe("T15 backups", () => {
     ]);
     expect(formatUtc(CREATED_AT)).toBe("2026-12-04 10:00 UTC");
     const selectHtml = render(h(RestoreSelect, { entries: parsed!.backups! }));
-    expect(selectHtml).toContain(`value="${FILE}">2026-12-04 10:00 UTC · ${FILE} (verified)</option>`);
-    expect(selectHtml).toContain(`value="${largeFile}">2026-12-04 09:30 UTC (unverified) · ${largeFile}</option>`);
-    expect(selectHtml).toContain(
-      `value="${olderFile}">2026-12-03 09:00 UTC (unverified; passphrase required) · ${olderFile}</option>`,
-    );
-    expect(formatRestoreLabel({ file: FILE, createdAt: "", verified: false })).toBe(`${FILE} (unverified)`);
+    // S10 residue: the option is only the date and a short state (phone width); the file names are listed under the picker.
+    expect(selectHtml).toContain(`value="${FILE}">#1 2026-12-04 10:00 · verified</option>`);
+    expect(selectHtml).toContain(`value="${largeFile}">#2 2026-12-04 09:30 · unverified</option>`);
+    expect(selectHtml).toContain(`value="${olderFile}">#3 2026-12-03 09:00 · needs passphrase</option>`);
+    expect(selectHtml).toContain('aria-label="Choose a backup (times in UTC)"');
+    for (const option of selectHtml.match(/<option value="[^"]+">[^<]*<\/option>/g)!) expect(option.replace(/<[^>]+>/g, "").length).toBeLessThanOrEqual(40);
+    const untimed = formatRestoreLabel({ file: FILE, createdAt: "", verified: false }, 0);
+    expect(untimed.length).toBeLessThanOrEqual(40);
+    expect(untimed).toMatch(/^#1 .+… · unverified$/);
+    expect(FILE.startsWith(untimed.slice(3, untimed.indexOf("…")))).toBe(true);
+    const intro = render(h(RestoreIntro, { destination: "member-share", node: "Member", entries: parsed!.backups! }));
+    for (const file of [FILE, largeFile, olderFile]) expect(intro).toContain(`<code>${file}</code>`);
+    expect(intro).toContain(`<ol><li>#1 2026-12-04 10:00 · verified<br/><code>${FILE}</code></li>`);
     expect(backupNeedsPassphrase(parsed!.backups![0], "abcd")).toBe(false);
     expect(backupNeedsPassphrase(parsed!.backups![1], "abcd")).toBe(false);
     expect(backupNeedsPassphrase(parsed!.backups![2], "abcd")).toBe(true);
@@ -238,5 +245,44 @@ describe("T15 backups", () => {
     const status = (await readStatus(transport, transport.primary))!;
     expect(status.last?.ok).toBe(true);
     expect(status.backups?.[0]).toEqual({ file: FILE, createdAt: CREATED_AT, verified: true });
+  });
+});
+
+describe("F19 backup sections", () => {
+  it("makes this node's backup primary and the fleet backup a separate secondary action naming the node count", () => {
+    const html = render(h(BackupNow, { node: "Member", count: 3, busy: false, ready: true, onNode: () => {}, onAll: () => {} }));
+    expect(html).toContain('<button data-ask-id="backup.now" data-ask-page="backups" class="primary" data-admin-control="backup-node">Back up this node</button>');
+    expect(html).toContain("Copies the accounts and settings of Member to its destination now.");
+    expect(html).toMatch(/<div class="admin-backup-fleet"><h4>Whole fleet<\/h4><p class="admin-help">Starts a backup on each of the 3 nodes[^<]*<\/p><button data-ask-id="backup.now.nodes" data-ask-page="backups" type="button" data-admin-control="backup-fleet">Back up all 3 nodes<\/button>/);
+    expect(html.indexOf("Back up this node")).toBeLessThan(html.indexOf("Back up all 3 nodes"));
+    const single = render(h(BackupNow, { node: "Primary", count: 1, busy: false, ready: true, onNode: () => {}, onAll: () => {} }));
+    expect(single).not.toContain("Whole fleet");
+  });
+
+  it("says Backing up only on the button that started the backup", () => {
+    const fleet = render(h(BackupNow, { node: "Member", count: 3, busy: true, running: "fleet", ready: true, onNode: () => {}, onAll: () => {} }));
+    expect(fleet).toContain('data-admin-control="backup-node" disabled="">Back up this node</button>');
+    expect(fleet).toContain('data-admin-control="backup-fleet" disabled="">Backing up…</button>');
+    const saving = render(h(BackupNow, { node: "Member", count: 3, busy: true, ready: true, onNode: () => {}, onAll: () => {} }));
+    expect(saving).not.toContain("Backing up…");
+  });
+
+  it("keeps same-minute backups apart and every picker label within phone width", () => {
+    const at = "2026-12-04T10:00:05Z";
+    const entries = [
+      { file: "ragon-backup-member-20261204T100005Z-a.tar.age", createdAt: at, verified: true },
+      { file: "ragon-backup-member-20261204T100041Z-b.tar.age", createdAt: "2026-12-04T10:00:41Z", verified: true },
+      { file: `ragon-backup-${"x".repeat(80)}.tar.age`, createdAt: "", verified: false, needsPassphrase: true },
+    ];
+    const labels = entries.map(formatRestoreLabel);
+    expect(new Set(labels).size).toBe(labels.length);
+    for (const label of labels) expect(label.length).toBeLessThanOrEqual(40);
+  });
+
+  it("gives Restore its own section with source, target and consequence", () => {
+    const html = render(h(RestoreIntro, { destination: "member-share", node: "Member", entries: [] }));
+    expect(html).toContain("<h3>Restore</h3><dl><dt>From</dt><dd>member-share</dd><dt>Into</dt><dd>Member</dd></dl>");
+    expect(html).toContain("Replaces the accounts and settings on Member with those in the chosen backup. Changes made on Member since that backup are lost.");
+    expect(render(h(RestoreIntro, { destination: "", node: "Member", entries: [] }))).toContain("<dd>No destination is set yet.</dd>");
   });
 });

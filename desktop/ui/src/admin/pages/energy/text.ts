@@ -14,6 +14,8 @@ export const energyText = {
   quietTitle: "Background quiet hours",
   quietNote: "Indexing, Night Shift and benchmarks do not start inside these hours. They are not the phone quiet hours of the alerts.",
   quietUtc: "Quiet hours (UTC)", off: "Quiet hours are off.", clear: "Clear quiet hours",
+  quietNow: (from: string, to: string) => `Current quiet hours: ${from} to ${to} UTC.`,
+  history: "Readings",
   quietFrom: "From (HH:MM)", quietTo: "To (HH:MM)", save: "Save quiet hours",
   badTime: "Enter both times as HH:MM, and not the same time twice.",
   saveFailed: "The background quiet hours could not be saved.",
