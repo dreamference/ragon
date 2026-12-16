@@ -1,7 +1,8 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ActionForm, Confirmation, Once } from "../../ActionForm";
 import type { Area } from "../../english";
 import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
+import { jobsSnapshotKey } from "../jobs/JobsPage";
 import { dashboardFor, type DashboardSnapshot } from "./dashboardController";
 import {
   chartPeriods, fleetChartPoints, formatBridges, metricKinds, nodeChartPoints,
@@ -293,6 +294,13 @@ export function DashboardPage({ node, session, transport, openJob, openArea, pho
     const epoch = controller.currentViewEpoch();
     return () => controller.leaveView(epoch);
   }, [controller, node.id]);
+  const subscribeJobs = useMemo(() => transport.watchJobs ?? (() => () => {}), [transport]);
+  const jobsSnap = useSyncExternalStore(
+    subscribeJobs,
+    () => jobsSnapshotKey(transport),
+    () => jobsSnapshotKey(transport),
+  );
+  void jobsSnap;
   const primaryCatalogue = transport.catalogue(transport.primary);
   const dashboardActions = transport.catalogue(node.id).filter(action => action.area === "dashboard");
   const jobsCount = transport.nodes.reduce((sum, item) => sum + transport.jobs(item.id).length, 0);

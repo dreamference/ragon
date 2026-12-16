@@ -3,7 +3,8 @@ import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
-import type { AdminTransport, NodeInfo, Session } from "./transport";
+import type { AdminTransport, IdleLockState, NodeInfo, Session } from "./transport";
+import { JobDrawer, JobsPage, jobsSnapshotKey } from "./pages/jobs/JobsPage";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
@@ -54,6 +55,49 @@ function sourceSnapshotKey(transport: AdminTransport, node: NodeInfo): string {
   return `${cap.hasSource ? 1 : 0}:${cap.codex ? 1 : 0}:${cap.desktop ? 1 : 0}`;
 }
 
+function idleLockSnapshotKey(transport: AdminTransport): string {
+  const state = transport.idleLock?.();
+  if (!state) return "0:0:";
+  return `${state.locked ? 1 : 0}:${state.busy ? 1 : 0}:${state.error}`;
+}
+
+function IdleUnlockDialog({ transport, state }: { transport: AdminTransport; state: IdleLockState }) {
+  const [password, setPassword] = useState("");
+  const ready = !state.busy && password.length > 0;
+  const dismiss = () => transport.dismissIdleLock?.();
+  return <Dialog title={en.idleLockTitle} close={dismiss}>
+    <p>{en.idleLockNotice}</p>
+    {state.error && <p role="alert" data-admin-control="idle-unlock-error">{state.error}</p>}
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (!ready || !transport.unlock) return;
+      void transport.unlock(password).then(ok => {
+        if (ok) setPassword("");
+      });
+    }}>
+      <label>{en.accountPassword}
+        <input
+          data-admin-control="idle-unlock-password"
+          required
+          type="password"
+          autoComplete="current-password"
+          disabled={state.busy}
+          value={password}
+          onChange={event => setPassword(event.target.value)}
+        />
+      </label>
+      <div className="admin-dialog-actions">
+        <button type="button" data-admin-control="idle-unlock-cancel" disabled={state.busy} onClick={dismiss}>
+          {en.cancel}
+        </button>
+        <button className="primary" data-admin-control="idle-unlock-submit" disabled={!ready}>
+          {state.busy ? en.idleUnlocking : en.idleUnlockAction}
+        </button>
+      </div>
+    </form>
+  </Dialog>;
+}
+
 export function AdminPage({
   area, node, session, transport, openJob, openArea, phone = false, save = downloadFile,
   saveBundle = saveBundleFile, developerEnabled = false, onDeveloperChange,
@@ -63,14 +107,12 @@ export function AdminPage({
   saveBundle?(name: string, bytes: Uint8Array): void; developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
-  const jobs = transport.jobs(node.id);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
   return <><h1>{en.page(areas[area], node.name)}</h1>
     {area === "dashboard" ? <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
-    : area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
-      {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
+    : area === "jobs" ? <JobsPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "accounts" && actions.some(action => action.id === "node.user.list")
       ? (session.accounts ? <AccountsPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
     : area === "keys" ? (actions.some(action => action.id === "cert.list")
@@ -133,11 +175,33 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     if (node.state === "offline" || nodeSourceCapability(transport, node) !== null) return;
     void transport.probeSourceCapability?.(node.id);
   }, [node, transport]);
+  const subscribeJobs = useMemo(
+    () => transport.watchJobs ?? (() => () => {}),
+    [transport],
+  );
+  const jobsKey = useSyncExternalStore(
+    subscribeJobs,
+    () => jobsSnapshotKey(transport),
+    () => jobsSnapshotKey(transport),
+  );
+  void jobsKey;
+  const subscribeIdleLock = useMemo(
+    () => transport.watchIdleLock ?? (() => () => {}),
+    [transport],
+  );
+  const idleKey = useSyncExternalStore(
+    subscribeIdleLock,
+    () => idleLockSnapshotKey(transport),
+    () => idleLockSnapshotKey(transport),
+  );
+  void idleKey;
+  const idleState = transport.idleLock?.() ?? { locked: false, busy: false, error: "" };
   const nodeHasSource = nodeSourceCapability(transport, node)?.hasSource === true;
   const developerVisible = developerOn && nodeHasSource;
   const visibleAreas = (Object.keys(areas) as Area[]).filter(id => id !== "developer" || developerVisible);
   const activeArea: Area = area === "developer" && !developerVisible ? "dashboard" : area;
-  const job = transport.jobs(node.id).find(item => item.id === jobId);
+  const job = transport.nodes.flatMap(item => transport.jobs(item.id)).find(item => item.id === jobId);
+  const jobNode = job ? (transport.nodes.find(item => item.id === job.node) ?? node) : node;
   return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined}>
     <aside>{modes}
       {phone && <button className="admin-menu" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en.menu}</button>}
@@ -156,11 +220,9 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
           setExpanded(false);
         }} />
     </main>
-    {job && <Dialog drawer title={en.job} close={() => setJobId(undefined)}>
-      <h3>{en.page(job.label, node.name)}</h3><p>{en[job.state]}</p><pre>{job.log.join("\n")}</pre>
-      {job.state === "running" && <button onClick={() => { transport.cancel(job.id); setJobId(undefined); }}>{en.stopJob}</button>}
-      <button onClick={() => setJobId(undefined)}>{en.close}</button>
-    </Dialog>}
+    {job && <JobDrawer job={job} node={jobNode} session={session} transport={transport}
+      close={() => setJobId(undefined)} openJob={setJobId} />}
+    {idleState.locked && <IdleUnlockDialog transport={transport} state={idleState} />}
   </div>;
 }
 export function AdminShell(props: Omit<Parameters<typeof AdminLayout>[0], "phone">) {
