@@ -185,8 +185,8 @@ describe("A21 audit area wiring", () => {
   it("puts the Audit page into the audit area only", () => {
     const audit = render(h(AdminPage, { area: "audit", node, session: admin, transport, openJob: noop }));
     expect(audit).toContain("<h1>Fleet audit log</h1>");
-    expect(audit).toContain("Export period");
-    expect(render(h(AdminPage, { area: "server", node, session: admin, transport, openJob: noop }))).not.toContain("Export period");
+    expect(audit).toContain("Export all events in period");
+    expect(render(h(AdminPage, { area: "server", node, session: admin, transport, openJob: noop }))).not.toContain("Export all events in period");
   });
   it("sends audit.search and audit.export through the transport read call", async () => {
     const calls: unknown[][] = [];
