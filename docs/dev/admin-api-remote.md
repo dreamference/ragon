@@ -57,3 +57,13 @@ The rules are those of the specification's "Node-to-node transport and SSH fallb
 A fallback is taken only where SSH can apply the same target, grant, confirmation, audit and deduplication checks; otherwise the operation is reported unavailable. The line said: `<node>: no Admin API (<reason>); used SSH.`
 
 SSH stays on the receiving side: an older sender keeps working against a new node. Setting up a node (`node add`, `node provision`, `node prepare`, `node authorize`) reaches a machine that has no API or no node key yet and stays on SSH.
+
+## What the sender has today
+
+`dreamference/node/node_api_route.py` settles the transport by the table above. It reads the node key from `<pairing record>.api.json` (owner-only; `node`, `url`, `ca`, `key`), asks the target's `capabilities` list what it offers, and answers `api`, `ssh` or `stop`. It is not wired into any command yet: no node mints a node key and the web server does not verify one, so every command still goes over SSH.
+
+The server side still needs:
+
+1. A node key on the target that is not a person's key: bound to the sender's node id, limited to the actions of the map's `action` rows, refused for accounts, groups, key minting and one-time secrets.
+2. Its mint at `node add` over the SSH bootstrap, and its revocation by `unpair` and `node remove`.
+3. A route that answers a command's own output, or a CLI that prints the typed answer: `status` over v1 returns a `Report`, not the text `serve-job` prints.
