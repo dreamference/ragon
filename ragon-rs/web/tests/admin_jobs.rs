@@ -346,12 +346,15 @@ struct Board {
     /// The state a cancel answers when set (a unit that still stops); `cancelled` otherwise.
     cancel_state: Mutex<Option<String>>,
     down: Mutex<bool>,
+    /// The request ID asked about already names a job start.
+    id_taken: Mutex<bool>,
     bundle: Mutex<Option<ragon_web_server::admin::BundleDownload>>,
 }
 
 impl JobBoard for Board {
     fn allow_cancel(&self, _request_key: &str) -> ragon_web_server::admin::Boxed<Result<(), JobError>> {
-        Box::pin(async { Ok(()) })
+        let taken = *self.id_taken.lock().unwrap();
+        Box::pin(async move { if taken { Err(JobError::Refused("used".into())) } else { Ok(()) } })
     }
 
     fn recovers_group_locks(&self) -> bool { true }
@@ -395,6 +398,8 @@ impl JobBoard for Board {
         let found = self.logs.lock().unwrap().get(id).cloned();
         Box::pin(async move {
             let (lines, ended) = found.ok_or(JobError::Missing)?;
+            // Like the runner and the member read: an offset past the end starts over.
+            let from = if from <= lines.len() { from } else { 0 };
             Ok(LogChunk { lines: lines.into_iter().skip(from).collect(), ended })
         })
     }
@@ -2344,6 +2349,18 @@ async fn an_operation_log_pages_by_sequence_and_a_cancel_is_acknowledged() {
     let (_, body) = send(&env, &Spec::get(&format!("{path}?after=3"))).await;
     assert_eq!(json_of(&body)["items"], json!([]));
     assert_eq!(send(&env, &Spec::get(&format!("{path}?after=x"))).await.0, StatusCode::BAD_REQUEST);
+    for past in ["after=9", "pageToken=9", "after=2147483647"] {
+        let (status, body) = send(&env, &Spec::get(&format!("{path}?{past}"))).await;
+        assert_eq!(status, StatusCode::OK, "{past}: {body}");
+        assert_eq!(json_of(&body), json!({"items": [], "nextPageToken": null}), "{past}");
+    }
+    for huge in ["after=2147483648", "after=18446744073709551615", "pageToken=2147483648"] {
+        assert_eq!(send(&env, &Spec::get(&format!("{path}?{huge}"))).await.0, StatusCode::BAD_REQUEST, "{huge}");
+    }
+    board.logs.lock().unwrap().insert(JOB2.into(), ((0..60).map(|n| n.to_string()).collect(), false));
+    let (_, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(json_of(&body)["items"].as_array().unwrap().len(), 50, "the described default page");
+    board.logs.lock().unwrap().insert(JOB2.into(), (vec!["one".into(), "two".into(), "three".into()], false));
 
     board.cancel_state.lock().unwrap().replace("running".into());
     let mut cancel = Spec::post(&format!("v1/nodes/{N1}/operations/{JOB2}:cancel"), json!({}));
@@ -2381,6 +2398,10 @@ async fn an_ended_or_uncancellable_operation_is_never_told_to_stop_and_a_bundle_
         request.headers.push(("idempotency-key", Box::leak(uuid(nonce).into_boxed_str())));
         request
     };
+    // Also for an ended job: an ID that started a job cannot cancel, and is not used up by trying.
+    *board.id_taken.lock().unwrap() = true;
+    assert_eq!(send(&env, &cancel(JOB1, 81)).await.0, StatusCode::CONFLICT);
+    *board.id_taken.lock().unwrap() = false;
     let (status, body) = send(&env, &cancel(JOB1, 81)).await;
     assert_eq!((status, json_of(&body)["state"].as_str()), (StatusCode::ACCEPTED, Some("succeeded")));
     assert_eq!(send(&env, &cancel(JOB1, 81)).await, (status, body), "a retry gets the first answer");

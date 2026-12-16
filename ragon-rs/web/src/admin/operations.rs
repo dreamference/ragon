@@ -31,7 +31,9 @@ use super::text;
 use crate::server::Server;
 
 /// Log lines in one page, unless the caller asks for fewer.
-const LOG_PAGE: usize = 200;
+const LOG_PAGE: usize = 50;
+/// The largest line offset the description allows.
+const LOG_OFFSET_MAX: usize = i32::MAX as usize;
 
 pub(super) fn handles(operation: &str) -> bool {
     matches!(operation, "operations" | "getOperation" | "cancelOperation" | "operationLog" | "operationArtifact")
@@ -201,31 +203,35 @@ async fn log(request: &Request<'_>, uri: &Uri, id: &str) -> Response {
     let invalid = || request.refuse(StatusCode::BAD_REQUEST, "invalid_request");
     let Some(given) = query(uri, &["after", "pageSize", "pageToken"]) else { return invalid() };
     let Some(size) = page_size(given.get("pageSize"), LOG_PAGE) else { return invalid() };
-    let after = match given.get("after").map(|text| text.parse::<usize>()) {
+    let offset = |text: &String| text.parse::<usize>().ok().filter(|line| *line <= LOG_OFFSET_MAX);
+    let after = match given.get("after").map(offset) {
         None => 0,
-        Some(Ok(after)) => after,
-        Some(Err(_)) => return invalid(),
+        Some(Some(after)) => after,
+        Some(None) => return invalid(),
     };
-    let from = match given.get("pageToken").map(|text| text.parse::<usize>()) {
+    let from = match given.get("pageToken").map(offset) {
         None => after,
-        Some(Ok(from)) if from >= after => from,
+        Some(Some(from)) if from >= after => from,
         _ => return request.refuse(StatusCode::BAD_REQUEST, "invalid_page_token"),
     };
     let job = match request.job(id).await {
         Ok(job) => job,
         Err(response) => return response,
     };
-    let chunk = match request.server.admin.jobs.board().log(request.node, id, from).await {
+    // Read whole and skip here: a board asked past the end of a log starts it over, which the live
+    // view wants after a log was cut and a page must not do.
+    let chunk = match request.server.admin.jobs.board().log(request.node, id, 0).await {
         Ok(chunk) => chunk,
         Err(jobs::JobError::Missing) => return request.missing(),
         Err(_) => return request.refuse(StatusCode::BAD_GATEWAY, "target_unavailable"),
     };
     // The log store keeps no time per line: every line carries the operation's start.
     let time = job["started"].as_str().unwrap_or_default();
-    let more = chunk.lines.len() > size;
+    let more = chunk.lines.len().saturating_sub(from) > size;
     let items: Vec<Value> = chunk
         .lines
         .iter()
+        .skip(from)
         .take(size)
         .enumerate()
         .map(|(index, line)| json!({"sequence": from + index + 1, "time": time, "text": line}))
@@ -277,15 +283,22 @@ async fn cancel(request: &Request<'_>, headers: &HeaderMap, id: &str, body: Body
         admin.state().forget(&actor, nonce);
         response
     };
-    // An ended job answers with its record, and nothing is asked to stop.
+    let request_key = crate::auth::sha256_hex(&json!([actor, nonce]).to_string());
+    // An ended job answers with its record, and nothing is asked to stop. The ID is still held to
+    // the node's receipts: one that started a job cannot also cancel.
     if !matches!(state(&job), "queued" | "running") {
+        if let Err(error) = admin.jobs.board().allow_cancel(&request_key).await {
+            return forget(match error {
+                jobs::JobError::Refused(_) => request.refuse(StatusCode::CONFLICT, "conflict"),
+                _ => request.refuse(StatusCode::BAD_GATEWAY, "target_unavailable"),
+            });
+        }
         admin.write(request.caller, Record { node: request.node, action: "admin/cancel", inputs: json!({}), risk: "change", step_up: false, result: "ended".to_string(), job: Some(id) });
         return keep(project(&job));
     }
     if !jobs::may_cancel(&job) {
         return forget(request.refuse(StatusCode::CONFLICT, "not_cancellable"));
     }
-    let request_key = crate::auth::sha256_hex(&json!([actor, nonce]).to_string());
     if let Err(error) = jobs::stop(request.server, request.caller, request.node, id, &request_key).await {
         return forget(match error {
             jobs::JobError::Missing => request.missing(),

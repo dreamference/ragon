@@ -2321,7 +2321,8 @@ async fn a_cancel_request_id_belongs_to_one_credential_and_one_command() {
     assert_eq!(send(&env, &cancel("eeeeeeeeeeeeeeee", 932)).await.0, StatusCode::ACCEPTED);
     let audit = last_audit(&env);
     assert_eq!((audit["action"].as_str(), audit["result"].as_str()), (Some("admin/cancel"), Some("ended")));
-    assert_eq!(tickets.lock().unwrap().len(), 2);
+    // Its ID was still checked against the node's receipts.
+    assert_eq!(tickets.lock().unwrap().len(), 3);
 
     // An unknown node and a key from before scopes look like a path that is not there.
     let hidden = (StatusCode::NOT_FOUND, "Not found.\n".to_owned());
