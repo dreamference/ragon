@@ -43,7 +43,7 @@ export const sidecarsText = {
   memoryLabel: "Memory",
   settingsLabel: "Settings",
   servicesHeading: "Services",
-  moreLabel: (service: string) => `Settings and restart: ${service}`,
+  moreLabel: (service: string) => `More actions and settings: ${service}`,
   stateRunning: "Running",
   stateStopped: "Stopped",
   stateOnDemand: "On-demand",

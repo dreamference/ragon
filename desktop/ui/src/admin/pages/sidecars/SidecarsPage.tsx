@@ -316,19 +316,21 @@ export function renderSidecarCard({
     (airgapped && NETWORK_SIDECAR_ACTIONS.has(actionId));
 
   type Slot = "start" | "stop" | "restart" | "setup" | "install";
-  const buttons: { slot: Slot; element: ReactNode }[] = [];
+  // `net`: air-gap disables this button, so the air-gap note belongs next to it.
+  const buttons: { slot: Slot; element: ReactNode; net: boolean }[] = [];
   const settings: ReactNode[] = [];
   const notes: ReactNode[] = [];
-  const add = (slot: Slot, element: ReactNode) => buttons.push({ slot, element });
+  const add = (slot: Slot, element: ReactNode, ...actionIds: string[]) =>
+    buttons.push({ slot, element, net: airgapped && actionIds.some(actionId => NETWORK_SIDECAR_ACTIONS.has(actionId)) });
   const commandOf = (action: Action, inputs: Inputs = {}) =>
     settings.push(<details key={`command-${action.id}`}><summary>{en.command}</summary><code>{action.command(inputs)}</code></details>);
   const blocked = (key: string) => notes.push(<p key={key} role="status">{text.airgappedDisabled}</p>);
   const plain = (slot: Slot, action: Action, label: string, inputs: Inputs = {}) => add(slot,
     <button key={slot} type="button" data-admin-control={`sidecar-${id}-${slot}`} disabled={isDisabled(action.id)}
-      onClick={() => triggerAction(action, inputs)}>{label}</button>);
+      onClick={() => triggerAction(action, inputs)}>{label}</button>, action.id);
   const relabelled = (action: Action, label: string, inputs: Inputs = {}, effectOverride?: (node: string, inputs: Inputs) => string) => add("restart",
     <button key="restart" type="button" data-admin-control={`sidecar-${id}-restart`} disabled={isDisabled(action.id)}
-      onClick={() => triggerAction(action, inputs, { labelOverride: label, ...(effectOverride ? { effectOverride } : {}) })}>{label}</button>);
+      onClick={() => triggerAction(action, inputs, { labelOverride: label, ...(effectOverride ? { effectOverride } : {}) })}>{label}</button>, action.id);
   const stopThenStart = (start: Action, stop: Action, c: { restartLabel: string; restartEffect: (node: string, inputs: Inputs) => string }) => add("restart",
     <button key="restart" type="button" data-admin-control={`sidecar-${id}-restart`}
       disabled={isDisabled(stop.id) || isDisabled(start.id)}
@@ -340,7 +342,7 @@ export function renderSidecarCard({
               afterAction: { node: node.id, action: start.id, inputs: {} },
             })
           : triggerAction(start, {}, { labelOverride: c.restartLabel })
-      }>{c.restartLabel}</button>);
+      }>{c.restartLabel}</button>, stop.id, start.id);
 
   switch (id) {
     case "searxng": {
@@ -404,7 +406,7 @@ export function renderSidecarCard({
         <dd>{card ? formatMemoryBytes(card.memoryBytes, id, card.running) : text.unavailable}</dd>
       </dl>
       {primary?.element}
-      {notes}
+      {primary?.net && notes}
       {message && <p role="status">{message}</p>}
       <details className="admin-sidecar-more">
         <summary>{text.moreLabel(meta.title)}</summary>
@@ -415,6 +417,7 @@ export function renderSidecarCard({
           <dd>{card ? describeSettings(card) : text.unavailable}</dd>
         </dl>
         {others.map(entry => entry.element)}
+        {!primary?.net && notes}
         {settings}
       </details>
     </section>
