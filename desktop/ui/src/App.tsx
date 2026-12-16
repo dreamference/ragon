@@ -244,7 +244,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [accountPutAway, setAccountPutAway] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [webAccount, setWebAccount] = useState<Session | null>(null);
-  const adminOpen = readAdminRoute(useSyncExternalStore(watchAdminRoute, adminLocation, () => "")) !== null;
+  const [accountResolved, setAccountResolved] = useState(false);
+  const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
+  const adminOpen = readAdminRoute(adminSearch) !== null;
   const accountRead = useRef(0);
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
@@ -256,8 +258,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (!refresh) setAccountPutAway(false);
       } else {
         const next = await webSession();
-        if (seq === accountRead.current) setWebAccount(next);
+        if (seq !== accountRead.current) return;
+        setWebAccount(next);
       }
+      setAccountResolved(true);
     } catch {
       if (seq === accountRead.current) { setAccount(null); setWebAccount(null); }
     }
@@ -279,8 +283,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; lastSuccess?: number }>();
   const adminTransport = previewTransport ?? (connectedAdmin?.principal === principal && connectedAdmin?.attempt === connectAttempt ? connectedAdmin?.transport : undefined);
   const adminAccounts = adminSession?.accounts;
+  const previousPrincipal = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const changed = previousPrincipal.current !== null && previousPrincipal.current !== principal;
+    previousPrincipal.current = principal;
+    if (changed) setConnectedAdmin(undefined);
+    if ((changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
+      navigateAdmin(null, "replace");
+    }
+  }, [accountResolved, adminSearch, allowed, principal]);
   useEffect(() => {
-    if (!adminOpen || !principal || adminPreview) return;
+    if (!adminOpen || !principal || adminPreview || !readAdminRoute(adminLocation())) return;
     let active = true;
     setConnectedAdmin(previous => previous?.principal === principal
       ? { ...previous, attempt: connectAttempt, transport: undefined } : undefined);
