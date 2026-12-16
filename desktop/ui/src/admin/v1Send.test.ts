@@ -124,6 +124,14 @@ describe("v1 success bodies", () => {
       .toEqual({ status: 200, body: { ok: true, result: { summary: "done" } } });
   });
 
+  it("keeps the reason of a greyed answer", async () => {
+    const body = { error: { code: "command_refused", message: "Not on this platform yet." } };
+    expect(await answered("forge.on", body, 503)).toEqual({
+      status: 200, body: { ok: false, result: { greyed: true, reason: "Not on this platform yet." } },
+    });
+    expect((await answered("forge.on", { error: { code: "unavailable" } }, 503))?.status).toBe(503);
+  });
+
   it("leaves reshaped reads and backups on the old route", () => {
     for (const action of ["node.status", "node.user.list", "backup.now"]) {
       expect(sendOnV1("admin/run", run(action), exchange().send), action).toBeNull();

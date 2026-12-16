@@ -18,6 +18,7 @@ const OWN_NODE = new Set(["diag.bundle", "energy.show", "backup.destinations", "
   "storage.clean", "storage.usage", "quiet-hours.set"]);
 const RUN_KEYS = new Set(["action", "node", "inputs", "nonce", "stepUp"]);
 const STEP_UP_KEYS = new Set(["action", "node", "inputsHash", "password"]);
+const GREYED = new Set(["command_refused", "cert_lifecycle_unavailable"]);
 // The most choices one list is read to: 200 a page.
 const MAX_PAGES = 50;
 
@@ -57,6 +58,12 @@ async function run(fields: Fields, found: AdminRoute, exchange: Exchange): Promi
   const code = (answer.body as { error?: { code?: unknown } } | null)?.error?.code;
   if (answer.status === 428 && code === "step_up_required") {
     return { status: 428, body: { stepUp: "required", risk: dangerous ? "danger" : "risky" } };
+  }
+  // rest.rs turns a greyed answer (this platform or build cannot do it) into a 503 whose message
+  // is the reason; the page shows that reason.
+  if (answer.status === 503 && GREYED.has(code as string)) {
+    const reason = (answer.body as { error: { message?: unknown } }).error.message;
+    return { status: 200, body: { ok: false, result: { greyed: true, reason } } };
   }
   return answer.status === 200 || answer.status === 202
     ? { status: 200, body: legacyBody(found, answer.body) }
