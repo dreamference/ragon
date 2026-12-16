@@ -277,6 +277,19 @@ pub(super) fn tagged(mut line: Value) -> Value {
 
 /// Give admitted failures a stable machine code and the node's audit ID. Preserve the
 /// indistinguishable hidden response for callers that did not pass admission.
+/// A handler's `fields` list kept through `respond`: at most 8 entries of a short id-like field name
+/// and reason, nothing else.
+fn error_fields(fields: &Value) -> Option<Value> {
+    let short = |text: &Value| text.as_str().filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"._- ".contains(&c))).map(str::to_string);
+    let list: Vec<Value> = fields
+        .as_array()?
+        .iter()
+        .take(8)
+        .filter_map(|item| Some(json!({ "field": short(&item["field"])?, "reason": short(&item["reason"])? })))
+        .collect();
+    (!list.is_empty()).then(|| Value::Array(list))
+}
+
 pub(super) async fn respond(future: impl std::future::Future<Output = Response>) -> Response {
     let id = super::hop::fresh_nonce();
     let response = REQUEST_ID.scope(id.clone(), future).await;
@@ -284,6 +297,8 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
     if status.is_success() || status == StatusCode::NOT_FOUND {
         return response;
     }
+    // A handler's own Retry-After (a busy model, a rate window) survives the rewrite.
+    let retry_after = response.headers().get(axum::http::header::RETRY_AFTER).cloned();
     let bytes = axum::body::to_bytes(response.into_body(), 65536)
         .await
         .unwrap_or_default();
@@ -309,9 +324,14 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
     let mut detail = json!({"code":code,"message":status.canonical_reason().unwrap_or("Request failed"),"requestId":id});
     if matches!(code, "confirmation_required" | "invalid_confirmation") {
         detail["fields"] = json!([{"field":"confirm.target","reason":if code=="confirmation_required" {"required"}else{"mismatch"}}]);
+    } else if let Some(fields) = error_fields(&body["error"]["fields"]) {
+        // The fields at fault, as the handler named them (a field name and a short reason, no values).
+        detail["fields"] = fields;
     }
     let mut reply = answer(status, json!({"error":detail}));
-    if status == StatusCode::TOO_MANY_REQUESTS {
+    if let Some(value) = retry_after.filter(|_| matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE)) {
+        reply.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+    } else if status == StatusCode::TOO_MANY_REQUESTS {
         let delay = body["retryAfter"].as_u64().unwrap_or(1);
         reply
             .headers_mut()
