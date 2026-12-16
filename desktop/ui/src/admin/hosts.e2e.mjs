@@ -552,6 +552,7 @@ const PLANTED_KEY_HASH = "e".repeat(64);
 function syntheticAccountsAdmin(authority) {
   let keys = [{ selector: ANA_KEY_SELECTOR, username: "ana", name: `workstation-${PLANTED_RAW_KEY}`, lastUse: 1_764_583_200 }];
   let keysUnavailable = false;
+  let failNextList = false;
   let removed = [{ selector: "kept-person", name: "kept-person", removed: 1_764_500_000, keptUntil: 1_767_092_000, hasChat: false }];
   const groups = new Map([["ops", { name: "ops", members: ["ana"], sessions: 4, tokensPerDay: 50000 }]]);
   const calls = [];
@@ -606,6 +607,10 @@ function syntheticAccountsAdmin(authority) {
         assert.match(message.nonce, /^[a-f0-9-]{36}$/);
         if (message.action === "node.user.list") {
           assert.deepEqual(message.inputs, { sessions: true });
+          if (failNextList) {
+            failNextList = false;
+            return { status: 500, body: { ok: false, error: "Transient primary read failure" } };
+          }
           return ok({ ok: true, risk: "read", result: { ok: true, fields: {
             users: [
               {
@@ -706,7 +711,12 @@ function syntheticAccountsAdmin(authority) {
         throw new Error("Unexpected Admin message");
     }
   };
-  return { answer, calls, setKeysUnavailable: flag => { keysUnavailable = flag; } };
+  return {
+    answer,
+    calls,
+    setKeysUnavailable: flag => { keysUnavailable = flag; },
+    failNextRefresh: () => { failNextList = true; },
+  };
 }
 
 for (const host of ["web", "electron"]) {
@@ -800,13 +810,15 @@ for (const host of ["web", "electron"]) {
       await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
       await page.getByText("No live regular API keys.").waitFor();
 
-      // Selecting solo shows unbound hand-over reset warning + once link.
+      // Selecting solo shows unbound hand-over reset warning + once link, even when post-action refresh fails!
       await page.getByRole("button", { name: "Details for solo" }).click();
       await page.getByText("Give this link to solo only; using it yourself is recorded").waitFor();
+      fixture.failNextRefresh();
       await button("Issue hand-over link").click();
       await password.fill("sample-accounts-proof");
       await dialog.getByRole("button", { name: "Send reset link on Member" }).click();
       await dialog.getByText("https://primary.local/invite?token=once-handover-reset").waitFor();
+      await page.getByText("The change succeeded, but refreshing the accounts list failed.").waitFor();
       await button("Close").click();
       assert.equal(await page.getByText(/once-handover-reset/).count(), 0);
 

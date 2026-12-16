@@ -39,6 +39,81 @@ import { accountsText as text } from "./english";
 
 type Pending = { request: Request; action: Action; handOverUser?: string; verb?: string; details?: ReactNode };
 
+export interface AccountsMutationCallbacks {
+  wasRequired: boolean;
+  selectedUser: string | null;
+  submitAction?: typeof submit;
+  reloadAccounts?: (transport: AdminTransport, nodeId: string) => Promise<AccountsSnapshot | undefined>;
+  onStepUp(item: Pending, refused?: Refusal): void;
+  onStepUpRefused(item: Pending, required: boolean, reason: Refusal): void;
+  onCommitted(result: {
+    summary: string;
+    once?: { values: Record<string, string>; handOverUser?: string };
+    job?: string;
+    clearSelectedUser: boolean;
+  }): void;
+  onRefreshed(snapshot: AccountsSnapshot, activeSelectedUser: string | null): void;
+  onRefreshFailed(): void;
+  onActionFailed(): void;
+}
+
+export async function runAccountsMutation(
+  transport: AdminTransport,
+  nodeId: string,
+  item: Pending,
+  proof: string | undefined,
+  callbacks: AccountsMutationCallbacks,
+): Promise<void> {
+  const runSubmit = callbacks.submitAction ?? submit;
+  const runReload = callbacks.reloadAccounts ?? loadAccounts;
+  let answer: Awaited<ReturnType<typeof submit>>;
+  try {
+    answer = await runSubmit(transport, item.request, proof);
+  } catch (error) {
+    if (error instanceof StepUpRefused) {
+      callbacks.onStepUpRefused(item, callbacks.wasRequired, error.reason);
+      return;
+    }
+    callbacks.onActionFailed();
+    return;
+  }
+
+  if (needsStepUp(answer)) {
+    callbacks.onStepUp(item, proof === undefined ? undefined : "proof");
+    return;
+  }
+
+  const removedTarget =
+    item.request.action === "node.user.remove" ? String(item.request.inputs.name ?? "") : "";
+  const clearSelectedUser =
+    Boolean(removedTarget) && callbacks.selectedUser === removedTarget;
+  const activeSelectedUser = clearSelectedUser ? null : callbacks.selectedUser;
+  const once =
+    answer.once && Object.keys(answer.once).length > 0
+      ? { values: answer.once, handOverUser: item.handOverUser }
+      : undefined;
+
+  // Commit the action's summary, one-time secret and job id before refreshing so a
+  // failing post-action read can never discard an already-minted invite or reset link.
+  callbacks.onCommitted({
+    summary: answer.summary,
+    once,
+    job: answer.job,
+    clearSelectedUser,
+  });
+
+  try {
+    const next = await runReload(transport, nodeId);
+    if (!next) {
+      callbacks.onRefreshFailed();
+      return;
+    }
+    callbacks.onRefreshed(next, activeSelectedUser);
+  } catch {
+    callbacks.onRefreshFailed();
+  }
+}
+
 export type PeopleSortColumn = "name" | "role" | "group" | "lastUse";
 export const ACCOUNTS_PAGE_SIZE = 25;
 const NO_GROUP_FILTER = "__none__";
@@ -302,19 +377,26 @@ export function AccountsPage({
   const find = (id: string) => catalogue.find(entry => entry.id === id);
   const primaryNode = transport.nodes.find(item => item.id === transport.primary);
 
-  function selectPerson(username: string | null) {
+  function syncPersonLimits(entry: AccountEntry | undefined) {
+    setLimitsSessions(
+      entry?.limits.sessions !== null && entry?.limits.sessions !== undefined
+        ? String(entry.limits.sessions)
+        : "",
+    );
+    setLimitsTokens(
+      entry?.limits.tokensPerDay !== null && entry?.limits.tokensPerDay !== undefined
+        ? String(entry.limits.tokensPerDay)
+        : "",
+    );
+  }
+
+  function selectPerson(username: string | null, source: AccountsSnapshot | undefined | null = snapshot) {
     setSelectedUser(username);
     setResetChannel("");
     setStopTarget("");
     setStopKind("device");
-    const entry = username && snapshot ? snapshot.users.find(u => u.username === username) : undefined;
-    setLimitsSessions(entry?.limits.sessions !== null && entry?.limits.sessions !== undefined ? String(entry.limits.sessions) : "");
-    setLimitsTokens(entry?.limits.tokensPerDay !== null && entry?.limits.tokensPerDay !== undefined ? String(entry.limits.tokensPerDay) : "");
-  }
-
-  async function refresh() {
-    const next = await loadAccounts(transport, node.id);
-    setSnapshot(next);
+    const entry = username && source ? source.users.find(u => u.username === username) : undefined;
+    syncPersonLimits(entry);
   }
 
   useEffect(() => {
@@ -328,35 +410,58 @@ export function AccountsPage({
 
   async function execute(item: Pending, proof?: string) {
     const asked = required;
+    const currentSelected = selectedUser;
     setPending(undefined);
     setRequired(false);
     setRefused(undefined);
     setBusy(true);
     try {
-      const answer = await submit(transport, item.request, proof);
-      if (needsStepUp(answer)) {
-        // Nothing ran: ask in the same dialog; after a proof, say it was not accepted.
-        setRequired(true);
-        setRefused(proof === undefined ? undefined : "proof");
-        setPending(item);
-        return;
-      }
-      await refresh();
-      setMessage(answer.summary);
-      setProblem("");
-      if (answer.once && Object.keys(answer.once).length > 0) {
-        setOnce({ values: answer.once, handOverUser: item.handOverUser });
-      }
-      if (answer.job) openJob(answer.job);
-    } catch (error) {
-      if (error instanceof StepUpRefused) {
-        // Nothing ran: the same dialog opens again, empty, with the reason.
-        setRequired(asked);
-        setRefused(error.reason);
-        setPending(item);
-        return;
-      }
-      setProblem(text.failed);
+      await runAccountsMutation(transport, node.id, item, proof, {
+        wasRequired: asked,
+        selectedUser: currentSelected,
+        onStepUp(nextItem, reason) {
+          // Nothing ran: ask in the same dialog; after a proof, say it was not accepted.
+          setRequired(true);
+          setRefused(reason);
+          setPending(nextItem);
+        },
+        onStepUpRefused(nextItem, prevRequired, reason) {
+          // Nothing ran: the same dialog opens again, empty, with the reason.
+          setRequired(prevRequired);
+          setRefused(reason);
+          setPending(nextItem);
+        },
+        onCommitted({ summary, once: oncePayload, job, clearSelectedUser }) {
+          setMessage(summary);
+          setProblem("");
+          if (clearSelectedUser) {
+            selectPerson(null);
+          }
+          if (oncePayload) {
+            setOnce(oncePayload);
+          }
+          if (job) {
+            openJob(job);
+          }
+        },
+        onRefreshed(next, activeSelectedUser) {
+          setSnapshot(next);
+          if (activeSelectedUser) {
+            const updated = next.users.find(u => u.username === activeSelectedUser);
+            if (!updated) {
+              selectPerson(null, next);
+            } else {
+              syncPersonLimits(updated);
+            }
+          }
+        },
+        onRefreshFailed() {
+          setProblem(text.refreshFailed);
+        },
+        onActionFailed() {
+          setProblem(text.failed);
+        },
+      });
     } finally {
       setBusy(false);
     }
@@ -564,13 +669,13 @@ export function AccountsPage({
                 <th scope="col">{text.colActions}</th>
               </tr></thead>
               <tbody>
-                {personKeys.map(entry => <tr key={entry.selector}>
+                {personKeys.map((entry, index) => <tr key={entry.selector}>
                   <th scope="row">{entry.name}</th>
                   <td>{formatEpochUtc(entry.lastUse, text.never)}</td>
                   <td>
                     {find("node.user.stop") && <button className="danger-button" type="button" disabled={busy}
                       aria-label={text.revokeKeyAria(entry.name, entry.username)}
-                      data-admin-control={`accounts.person-revoke-key.${entry.name}`}
+                      data-admin-control={`accounts.person-revoke-key.${index}`}
                       onClick={() => revokeKey(entry)}>
                       {text.revokeKey}
                     </button>}
