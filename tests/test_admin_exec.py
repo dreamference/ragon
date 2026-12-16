@@ -1978,7 +1978,7 @@ def test_a_local_start_binds_its_request_so_no_retry_goes_elsewhere(monkeypatch)
     assert _exec_json({**reserve, "op": "job.receipt"})["refused"] == "ownership"
     adapter = {"repo": "sample-org/sample-adapter", "thirdParty": False}
     other_action = {**request, "action": "adapter.install", "inputs": adapter}
-    assert _exec_json(other_action)["refused"] == "ownership"
+    assert _exec_json(other_action)["refused"] == "intent_changed"
     assert _exec_json({**reserve, "node": node}) == {
         "ok": True,
         "job": job,
@@ -2019,7 +2019,7 @@ def test_inline_action_is_refused_when_request_key_is_reserved_or_bound_to_a_job
     AdminJobs.finish(started["job"], "done")
     for key in (reserved_key, settled_key):
         assert _exec_json({"action": "chat.stop", "inputs": {}, "requestKey": key})["refused"] == (
-            "ownership"
+            "intent_changed"
         )
         assert (
             _exec_json(
@@ -3765,3 +3765,41 @@ def test_read_worker_and_oneshot_runner_support_windows_and_macos_contracts(
     # 3. Job list and inline receipt reads work cleanly on Windows and macOS too.
     jobs_reply = AdminRunner.run({"op": "job.list", "node": node_id}, platform=platform)
     assert jobs_reply["ok"] is True and jobs_reply["jobs"] == []
+
+
+def test_a_job_request_id_reused_for_something_else_is_a_conflict(monkeypatch):
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    start = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": "e" * 64,
+        "action": "server.stop",
+        "inputs": {},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    assert AdminRunner.run(start)["ok"] is True
+    started = len(calls)
+    other = {**start, "action": "storage.clean", "inputs": {"node": node, "kind": "caches"}}
+    assert AdminRunner.run(other)["refused"] == "intent_changed"
+    inline = {
+        "op": "job.receipt",
+        "node": node,
+        "requestKey": "e" * 64,
+        "action": "server.stop",
+        "inline": True,
+    }
+    assert AdminRunner.run(inline)["refused"] == "intent_changed"
+    direct = {"action": "server.start", "inputs": {"noGate": True}, "requestKey": "e" * 64}
+    assert AdminRunner.run(direct, platform="linux", airgapped=False)["refused"] == "intent_changed"
+    assert len(calls) == started
+
+
+def test_an_omitted_boolean_and_false_are_one_intent():
+    from dreamference.admin.jobs import AdminJobs
+
+    assert AdminJobs.intent("server.start", {}) == AdminJobs.intent(
+        "server.start", {"noGate": False}
+    )
+    assert AdminJobs.intent("server.start", {}) != AdminJobs.intent(
+        "server.start", {"noGate": True}
+    )

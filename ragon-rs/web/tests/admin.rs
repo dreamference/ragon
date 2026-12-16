@@ -2201,6 +2201,31 @@ async fn rest_a_request_id_the_receipt_holds_for_other_input_is_a_conflict() {
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 }
 
+/// A primary whose receipts hold the request ID for something else.
+struct ReusedId;
+
+impl Runner for ReusedId {
+    fn local_receipt(&self, _request: &RunRequest) -> ragon_web_server::admin::Boxed<ragon_web_server::admin::Receipt> {
+        Box::pin(async { ragon_web_server::admin::Receipt::IntentChanged })
+    }
+    fn run(&self, _request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+        panic!("a reused request ID runs nothing")
+    }
+}
+
+#[tokio::test]
+async fn rest_a_reused_job_request_id_is_refused_before_the_step_up_is_spent() {
+    let env = env("rest-reused-id", true, &[]).await;
+    env.server.admin.set_parts(|parts| parts.runner = Arc::new(ReusedId));
+    let body = json!({ "node": N1, "kind": "caches", "confirm": { "action": "storage.clean", "nodeId": N1, "target": N1 } });
+    let mut request = rest_post(N1, "storage:clean", body, 940);
+    request.headers.push(("admin-step-up", "good"));
+    let (status, body) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], json!("intent_changed"));
+    assert!(env.tokens.asked.lock().unwrap().is_empty(), "the proof is still good for the next request");
+}
+
 #[tokio::test]
 async fn rest_browser_session_reads_without_origin() {
     let env = env("rest-browser-read", true, &[]).await;

@@ -213,14 +213,7 @@
     "action": "chat.stop",
     "inline": true
    },
-   "reply": {
-    "ok": false,
-    "summary": "Could not read the running job store on this node.",
-    "fields": {},
-    "log": [],
-    "once": {},
-    "refused": "ownership"
-   },
+   "reply": {"ok": false, "summary": "This request id was already used for different inputs.", "fields": {}, "log": [], "once": {}, "refused": "intent_changed"},
    "expect": "refused"
   },
   {
@@ -232,14 +225,7 @@
     "action": "server.stop",
     "inline": true
    },
-   "reply": {
-    "ok": false,
-    "summary": "Could not read the running job store on this node.",
-    "fields": {},
-    "log": [],
-    "once": {},
-    "refused": "ownership"
-   },
+   "reply": {"ok": false, "summary": "This request id was already used for different inputs.", "fields": {}, "log": [], "once": {}, "refused": "intent_changed"},
    "expect": "refused"
   },
   {
@@ -409,14 +395,7 @@
     "action": "chat.stop",
     "inline": true
    },
-   "reply": {
-    "ok": false,
-    "summary": "Could not read the running job store on this node.",
-    "fields": {},
-    "log": [],
-    "once": {},
-    "refused": "ownership"
-   },
+   "reply": {"ok": false, "summary": "This request id was already used for different inputs.", "fields": {}, "log": [], "once": {}, "refused": "intent_changed"},
    "expect": "refused"
   },
     {"name": "reserve-inputs", "expect": "miss", "request": {"op": "job.reserve", "node": "22222222-2222-4222-8222-222222222222", "requestKey": "8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f", "action": "server.stop", "inputs": {"name": "a"}}, "reply": {"ok": true, "node": "22222222-2222-4222-8222-222222222222", "job": null}},
