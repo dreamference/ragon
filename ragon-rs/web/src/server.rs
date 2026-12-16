@@ -907,14 +907,23 @@ async fn read_monitor_notices(_server: &Server, _after: i64, _recipient: String)
     json_response(StatusCode::NOT_FOUND, json!({ "error": "no node monitor store" }))
 }
 
+fn clean_display_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_matches(' ');
+    if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_')) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 fn server_node_name(server: &Server, headers: &HeaderMap) -> Option<String> {
     if let Some(config_path) = server.config.user_config.as_deref()
         && let Some(dir) = config_path.parent()
         && let Ok(raw) = std::fs::read_to_string(dir.join("node-advertise.json"))
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
-        && let Some(name) = val.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        && let Some(name) = val.get("display_name").and_then(serde_json::Value::as_str).and_then(clean_display_name)
     {
-        return Some(name.to_string());
+        return Some(name);
     }
     if let Some(label) = server
         .config

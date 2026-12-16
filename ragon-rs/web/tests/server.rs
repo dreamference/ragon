@@ -2401,18 +2401,31 @@ async fn status_page_names_the_node_offers_retry_and_way_back_without_scripts() 
     let scratch = scratch("status-node-scope");
     let mut cfg = config(&scratch.dir, 3100, vec!["node-alpha".to_string(), "node-alpha.local".to_string()]);
     cfg.monitor = Some(fake_monitor(&scratch.dir));
+    cfg.user_config = Some(scratch.dir.join("dreamference.toml"));
     let server = Server::new(cfg).unwrap();
     let cookie = sign_in(&server).await;
-    let req = Request::builder()
-        .uri("/status")
-        .header(header::HOST, "node-alpha.local:3100")
-        .header(header::COOKIE, &cookie)
-        .body(Body::empty())
-        .unwrap();
-    let (status, _, page) = call(&server, req).await;
+    let get_status = || {
+        Request::builder()
+            .uri("/status")
+            .header(header::HOST, "node-alpha.local:3100")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _, page) = call(&server, get_status()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("node-alpha"), "must name the node: {page}");
     assert!(page.contains("href=\"/status\""), "must offer script-free retry: {page}");
     assert!(page.contains("href=\"/\""), "must offer way back: {page}");
     assert!(!page.contains("<script"), "{page}");
+
+    std::fs::write(scratch.dir.join("node-advertise.json"), r#"{"display_name":"Studio Primary"}"#).unwrap();
+    let (status, _, named_page) = call(&server, get_status()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(named_page.contains("Studio Primary"), "must prefer configured display_name: {named_page}");
+
+    std::fs::write(scratch.dir.join("node-advertise.json"), r#"{"display_name":"bad/name"}"#).unwrap();
+    let (status, _, fallback_page) = call(&server, get_status()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fallback_page.contains("node-alpha") && !fallback_page.contains("bad/name"), "{fallback_page}");
 }
