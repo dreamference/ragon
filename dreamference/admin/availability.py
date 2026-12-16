@@ -231,9 +231,7 @@ class AdminAvailability:
         if entry.get("noKey"):
             return None
         risk = str(entry["risk"])
-        if risk == DANGER_RISK or any(
-            rule.get("risk") == DANGER_RISK for rule in entry.get("when", ())
-        ):
+        if risk == DANGER_RISK:
             return SCOPE_ADMIN
         if risk == READ_RISK and not entry.get("long") and not entry.get("inherit"):
             return SCOPE_READ

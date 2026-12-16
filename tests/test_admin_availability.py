@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from dreamference.admin import catalogue
@@ -20,7 +23,11 @@ from dreamference.admin.availability import (
     AdminAvailability,
     NodeFacts,
 )
-from dreamference.admin.result_adapters import AdaptContext, AdminResultAdapters
+from dreamference.admin.result_adapters import (
+    AdaptContext,
+    AdminAdapterError,
+    AdminResultAdapters,
+)
 from dreamference.admin.runner import AdminRunner
 
 
@@ -262,7 +269,7 @@ def test_result_adapters_cover_typed_resource_schemas() -> None:
     assert card["node"]["id"] == "node-a"
     assert card["health"] == "ok"
 
-    for schema, env in [
+    schema_cases: list[tuple[str, dict[str, Any]]] = [
         ("Log", {"fields": {"events": ["started"]}}),
         ("Nodes", {"fields": {"nodes": [{"id": "n1", "name": "N1", "state": "online"}]}}),
         ("Invites", {"fields": {"invites": [{"id": "inv1", "role": "user", "expires": "1h"}]}}),
@@ -281,7 +288,8 @@ def test_result_adapters_cover_typed_resource_schemas() -> None:
         ("AuditEvents", {"fields": {"events": [{"when": "t0", "who": "a", "action": "status"}]}}),
         ("Switches", {"fields": {"switches": [{"name": "s1", "on": False, "effect": "e"}]}}),
         ("Energy", {"fields": {"quiet_hours": {"from": "22:00", "to": "06:00"}}}),
-    ]:
+    ]
+    for schema, env in schema_cases:
         adapted = AdminResultAdapters.adapt(schema, env, ctx)
         assert isinstance(adapted, dict), schema
     assert NOT_WIRED in STATES
@@ -303,3 +311,131 @@ def test_paginate_rejects_bad_cursor_and_bounds() -> None:
         AdminResultAdapters.paginate(items, page_token="bad")
     with pytest.raises(ValueError):
         AdminResultAdapters.paginate(items, page_token="offset:99")
+
+
+def test_adapters_reject_failed_refused_unwired_and_unavailable_envelopes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime
+
+    from dreamference.admin.backups import AdminBackups
+    from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+
+    ctx = AdaptContext(node_id="node-a", node_name="Primary")
+
+    # 1. Failed / refused / greyed envelopes raise AdminAdapterError instead of empty collections.
+    for schema in ("Nodes", "Keys", "Accounts", "Alerts", "AuditEvents", "Outcome", "Report"):
+        with pytest.raises(AdminAdapterError) as exc_info:
+            AdminResultAdapters.adapt(
+                schema,
+                {"ok": False, "summary": "Refused by policy", "refused": "airgap", "fields": {}},
+                ctx,
+            )
+        assert exc_info.value.code == "airgap"
+        assert exc_info.value.status == 403
+
+    with pytest.raises(AdminAdapterError) as grey_exc:
+        AdminResultAdapters.adapt(
+            "Outcome",
+            {"ok": False, "greyed": True, "reason": "Platform unsupported", "fields": {}},
+            ctx,
+        )
+    assert grey_exc.value.status == 503
+    assert grey_exc.value.greyed is True
+
+    # 2. Unwired reads returning ok=True with empty fields:{} fail closed (503 not_wired).
+    for unwired_schema in ("Nodes", "Log", "Keys", "Alerts", "AuditEvents", "Storage"):
+        with pytest.raises(AdminAdapterError) as unwired_exc:
+            AdminResultAdapters.adapt(
+                unwired_schema,
+                {"ok": True, "summary": "Done.", "fields": {}, "log": ["printed text"]},
+                ctx,
+            )
+        assert unwired_exc.value.code == "not_wired"
+        assert unwired_exc.value.status == 503
+
+    # Real AdminRunner unwired action on this base (node.list has no handler before local_reads).
+    node_list_env = AdminRunner.run({"action": "node.list", "inputs": {}})
+    if not node_list_env.get("fields"):
+        with pytest.raises(AdminAdapterError) as nl_exc:
+            AdminResultAdapters.adapt("Nodes", node_list_env, ctx)
+        assert nl_exc.value.status in (400, 403, 503)
+
+    # 3. Root helper reads `works` from HostSafetySetup.root_helper_summary() via AdminRunner.
+    monkeypatch.setattr(
+        HostSafetySetup,
+        "root_helper_summary",
+        classmethod(
+            lambda _cls: {
+                "installed": True,
+                "works": True,
+                "verbs": ["firewall", "service"],
+            }
+        ),
+    )
+    helper_env = AdminRunner.host_root_helper_status({})
+    helper_adapted = AdminResultAdapters.adapt("RootHelper", helper_env, ctx)
+    assert helper_adapted["installed"] is True
+    assert helper_adapted["working"] is True
+    assert helper_adapted["verbs"] == ["firewall", "service"]
+
+    # 4. Real AdminBackups failed `last` record projects state="failed", verified=False.
+    backups = AdminBackups(home=tmp_path, clock=lambda: datetime(2026, 12, 16, 11, 0, tzinfo=UTC))
+    backups._record(False, "Destination disk full")
+    failed_status_env = {"ok": True, **backups.status()}
+    projected_failed = AdminResultAdapters.adapt("BackupStatus", failed_status_env, ctx)
+    assert projected_failed["last"] is not None
+    assert projected_failed["last"]["state"] == "failed"
+    assert projected_failed["last"]["verified"] is False
+    assert projected_failed["lastOutcome"] == {
+        "summary": "Destination disk full",
+        "changed": False,
+    }
+
+    verified_archive = AdminResultAdapters.adapt(
+        "Backups",
+        {
+            "ok": True,
+            "fields": {
+                "backups": [
+                    {
+                        "file": "ragon-backup-20261216T020000Z.age",
+                        "createdAt": "2026-12-16T02:00:00Z",
+                        "verified": True,
+                    }
+                ]
+            },
+        },
+        ctx,
+    )
+    assert verified_archive["items"][0] == {
+        "id": "ragon-backup-20261216T020000Z.age",
+        "createdAt": "2026-12-16T02:00:00Z",
+        "state": "ok",
+        "verified": True,
+        "needsPassphrase": False,
+    }
+
+    # 5. Certificates with certificatesUnavailable=True fails closed with 503.
+    with pytest.raises(AdminAdapterError) as cert_exc:
+        AdminResultAdapters.adapt(
+            "Certificates",
+            {
+                "ok": True,
+                "summary": "Certificate inventory is unavailable for this node.",
+                "fields": {
+                    "certificatesUnavailable": True,
+                    "certificatesReason": "not_configured",
+                    "certificates": [],
+                },
+            },
+            ctx,
+        )
+    assert cert_exc.value.code == "certificates_unavailable"
+    assert cert_exc.value.status == 503
+
+    # 6. Conditional danger rules keep base min_scope="operate" matching admin-rest.json.
+    cat_actions = catalogue.load_catalogue()["actions"]
+    for act in ("node.power-cycle", "swe-bench.clean", "fleet.export"):
+        assert AdminAvailability.min_scope(cat_actions[act]) == "operate"
