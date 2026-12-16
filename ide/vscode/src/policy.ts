@@ -123,7 +123,7 @@ export class EditorPrompts implements PromptSource {
 
   /** The requirements gate `in_app_local_automation` (AUTOMATIONS §1.1 row 2), read beside the Ask root as the desktop app reads it. */
   automationsEnabled(): boolean {
-    return (this.options.automationsEnabled ?? (() => automationsEnabledByRequirements(path.dirname(this.options.askRoot))))();
+    return (this.options.automationsEnabled ?? (() => automationsEnabledByRequirements(this.options.askRoot ? path.dirname(this.options.askRoot) : "")))();
   }
 
   workFolder(cwd: string): boolean {
