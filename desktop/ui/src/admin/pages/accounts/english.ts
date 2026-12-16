@@ -111,7 +111,7 @@ export const accountsText = {
   purgeEffect: (name: string, node: string) =>
     `Permanently delete ${name} and their kept data now on ${node}'s primary accounts store.`,
   purgeDeadline: (name: string, when: string) => `Without this, ${name} can be restored until ${when}.`,
-  purgeLoss: "Lost for good: the account, its keys, sign-ins, chat bindings, usage history and everything kept for it. It cannot be restored.",
+  purgeLoss: "Lost for good: the account and the data kept for it, including its saved chat bindings and usage history. Its keys and sign-ins were already revoked when it was removed; restoring does not bring them back either.",
   deleteNamed: (name: string) => `Delete user ${name}`,
 
   choose: "Choose a value",
