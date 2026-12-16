@@ -20,6 +20,8 @@ export interface Registration {
   field?: string;
   /** One element per node row (`data-ask-node`), not one per page. */
   perNode: boolean;
+  /** One element per row of a list (`askRow`, `data-ask-row`): a destination names the row's object. */
+  perRow?: boolean;
 }
 
 interface CatalogueEntry { inputs: Record<string, unknown> }
@@ -38,19 +40,44 @@ export function classify(id: string): Pick<Registration, "kind" | "action" | "fi
   return { kind: "control" };
 }
 
-const CALL = /askAnchor\(\s*"([a-zA-Z]+)",\s*"([^"`$]+)"\s*(,)?/g;
+// askAnchor(page, id[, node]) and askRow(page, id, row[, node]): a node argument makes the control per node.
+const CALL = /\bask(?:Anchor\(\s*"([a-zA-Z]+)",\s*"([^"`$]+)"\s*(,)?|Row\(\s*"([a-zA-Z]+)",\s*"([^"`$]+)",\s*[^,()]+(,)?)/g;
 
-/** The literal `askAnchor` calls of one source file. */
+/** The literal `askAnchor` and `askRow` calls of one source file. */
 export function literalAnchors(source: string): Registration[] {
-  return Array.from(source.matchAll(CALL), ([, page, id, comma]) => {
+  return Array.from(source.matchAll(CALL), ([, anchorPage, anchorId, anchorNode, rowPage, rowId, rowNode]) => {
+    const page = anchorPage ?? rowPage;
+    const id = anchorId ?? rowId;
     if (!Object.hasOwn(areas, page)) throw new Error(`askAnchor names an unknown page "${page}"`);
-    return { page: page as Area, id, ...classify(id), perNode: comma !== undefined };
+    return rowPage === undefined
+      ? { page: page as Area, id, ...classify(id), perNode: anchorNode !== undefined }
+      : { page: page as Area, id, ...classify(id), perNode: rowNode !== undefined, perRow: true };
   });
 }
 
-/** The controls of the presented actions: the action itself and each input. */
+/**
+ * The pages the shell builds from their own controls (each registered by a literal askAnchor or askRow call) rather
+ * than from one form per catalogue action.
+ */
+export const CUSTOM_PAGES: ReadonlySet<Area> = new Set<Area>(
+  ["jobs", "accounts", "keys", "audit", "backups", "energy", "forge", "host", "sidecars", "server", "labs"]);
+
+/** The catalogue actions a custom page still shows as a form (ActionForm), by page. */
+export const CUSTOM_FORMS: Readonly<Partial<Record<Area, readonly string[]>>> = {
+  server: ["server.start", "server.stop"],
+  forge: ["forge.on", "forge.off"],
+};
+
+/**
+ * Whether the action reaches its page as a form whose button and inputs carry computed anchors: every action of a
+ * form page (the generic pages, the dashboard's and the Developer page's cards) and the forms a custom page names.
+ */
+export const presentedAsForm = (action: Pick<Action, "id" | "area">): boolean =>
+  !CUSTOM_PAGES.has(action.area) || (CUSTOM_FORMS[action.area] ?? []).includes(action.id);
+
+/** The controls of the actions presented as forms: the action itself (its button) and each input. */
 export function presentedAnchors(actions: Pick<Action, "id" | "area" | "inputs">[]): Registration[] {
-  return actions.flatMap(action => [
+  return actions.filter(presentedAsForm).flatMap(action => [
     { page: action.area, id: action.id, ...classify(action.id), perNode: false },
     ...Object.keys(action.inputs).map(field => ({ page: action.area, id: `${action.id}.${field}`, ...classify(`${action.id}.${field}`), perNode: false })),
   ]);
@@ -66,6 +93,9 @@ export function pageRegistrations(sources: Record<string, string>, actions: Pick
     const seen = byKey.get(key(registration));
     if (seen && seen.perNode !== registration.perNode) {
       throw new Error(`${registration.page}/${registration.id} is registered both per node and page-wide`);
+    }
+    if (seen && Boolean(seen.perRow) !== Boolean(registration.perRow)) {
+      throw new Error(`${registration.page}/${registration.id} is registered both per row and once`);
     }
     if (!seen) byKey.set(key(registration), registration);
   }

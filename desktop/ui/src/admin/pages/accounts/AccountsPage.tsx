@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { copyText } from "../../../clipboard";
 import { Confirmation, Dialog, submit } from "../../ActionForm";
-import { askAnchor } from "../../ask/anchors";
+import { askAnchor, askRow } from "../../ask/anchors";
 import { en } from "../../english";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
 import {
@@ -204,10 +204,12 @@ export function AccountsPage({ node, session, transport, openJob }: {
             {account.group ? ` · group ${account.group}` : ""}
             {` · limits ${effSess} / ${effTok} · chats ${chats} · last use ${formatEpochUtc(account.lastUse, text.never)}`}
             {account.role === "user" && find("node.user.promote") && <button type="button" disabled={busy}
+              {...askRow("accounts", "node.user.promote", account.username)}
               onClick={() => dispatch(find("node.user.promote"), roleRequest(node.id, "node.user.promote", account.username, usernames))}>
               {text.promote}
             </button>}
             {account.role === "admin" && find("node.user.demote") && <button type="button" disabled={busy}
+              {...askRow("accounts", "node.user.demote", account.username)}
               onClick={() => {
                 const selfDemote = account.username === session.user;
                 dispatch(
@@ -222,6 +224,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
               {text.demote}
             </button>}
             {account.username !== session.user && find("node.user.remove") && <button type="button" disabled={busy}
+              {...askRow("accounts", "node.user.remove", account.username)}
               onClick={() => dispatch(find("node.user.remove"), removeUserRequest(node.id, account.username, usernames))}>
               {text.deleteUser}
             </button>}
@@ -267,6 +270,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
         {snapshot.invites.map(inv => <li key={inv.id}>
           {inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · expires {formatEpochUtc(inv.expires)}
           {find("node.user.invite-revoke") && <button type="button" disabled={busy}
+            {...askRow("accounts", "node.user.invite-revoke", inv.id)}
             onClick={() => dispatch(find("node.user.invite-revoke"), inviteRevokeRequest(node.id, inv.id, openInviteIds))}>
             {text.revokeInvite}
           </button>}
@@ -335,6 +339,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
           <strong>{grp.name}</strong> ({grp.members.join(", ") || "no members"})
           {` · sessions ${grp.sessions ?? text.unlimited} · tokens ${grp.tokensPerDay ?? text.unlimited}`}
           {find("node.group.remove") && <button type="button" disabled={busy}
+            {...askRow("accounts", "node.group.remove", grp.name)}
             onClick={() => dispatch(find("node.group.remove"), groupRemoveRequest(node.id, grp.name, groupNames))}>
             {text.removeGroup}
           </button>}
@@ -362,7 +367,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
           onChange={e => setGroupSessions(e.target.value)} /></label>
         <label>{text.groupTokens} <input {...askAnchor("accounts", "node.group.set.tokensPerDay")} type="number" min={0} max={100_000_000} value={groupTokens}
           onChange={e => setGroupTokens(e.target.value)} /></label>
-        <button disabled={busy || !groupName.trim()}>{text.saveGroup}</button>
+        <button {...askAnchor("accounts", "node.group.set")} disabled={busy || !groupName.trim()}>{text.saveGroup}</button>
       </form>}
     </section>
 
@@ -424,6 +429,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
         {snapshot.removed.map(entry => <li key={entry.selector}>
           <strong>{entry.name}</strong> · {text.keptUntil(formatEpochUtc(entry.keptUntil))}
           {find("node.user.restore") && <button type="button" disabled={busy}
+            {...askRow("accounts", "node.user.restore", entry.selector)}
             onClick={() => dispatch(find("node.user.restore"), removedUserRequest(node.id, "node.user.restore", entry.selector, snapshot.removed), {
               label: text.restoreUser,
               effect: targetNode => text.restoreEffect(entry.name, targetNode),
@@ -431,6 +437,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
             {text.restoreUser}
           </button>}
           {find("node.user.purge") && <button type="button" disabled={busy}
+            {...askRow("accounts", "node.user.purge", entry.selector)}
             onClick={() => dispatch(find("node.user.purge"), removedUserRequest(node.id, "node.user.purge", entry.selector, snapshot.removed), {
               label: text.purgeUser,
               effect: targetNode => text.purgeEffect(entry.name, targetNode),

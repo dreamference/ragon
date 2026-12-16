@@ -321,7 +321,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
             {advancedEntries.map(renderEntry)}
           </details>
         )}
-        <button disabled={busy || greyed}>{action.label}</button>
+        <button {...askAnchor("developer", action.id)} disabled={busy || greyed}>{action.label}</button>
       </form>
       <details>
         <summary>{en.command}</summary>

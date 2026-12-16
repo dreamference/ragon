@@ -58,7 +58,7 @@ export function Once({ values, close }: { values: Record<string, string>; close(
 }
 
 function Field({ kind, label, value, picks, update, anchor }: {
-  kind: string | string[]; label: string; value: Inputs[string] | undefined; anchor: AskAnchor;
+  kind: string | string[]; label: string; value: Inputs[string] | undefined; anchor: AskAnchor | Record<string, never>;
   picks(list: string): string[]; update(value?: Inputs[string]): void;
 }) {
   const type = typeof kind === "string" ? kind.replace(/\?$/, "") : "";
@@ -85,9 +85,13 @@ function Field({ kind, label, value, picks, update, anchor }: {
       range ? event.target.valueAsNumber : event.target.value)} /></label>;
 }
 
-export function ActionForm({ action, node, session, transport, openJob }: {
+export function ActionForm({ action, node, session, transport, openJob, unanchored }: {
   action: Action; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
+  /** A second form of an action already anchored on the page (Restart beside Start): no Ask anchors, so the
+   * action's destination stays one control. */
+  unanchored?: boolean;
 }) {
+  const anchorOf = (id: string) => unanchored ? {} : askAnchor(action.area, id);
   const [inputs, setInputs] = useState<Inputs>({});
   const [pending, setPending] = useState<Request>();
   const [required, setRequired] = useState(false);
@@ -135,14 +139,14 @@ export function ActionForm({ action, node, session, transport, openJob }: {
       else void run(request);
     }}>
       {Object.entries(action.inputs).map(([key, field]) => <Field key={key} {...field} value={inputs[key]}
-        anchor={askAnchor(action.area, fieldKey(action.id, key))}
+        anchor={anchorOf(fieldKey(action.id, key))}
         picks={list => transport.picks(node.id, list)} update={value => setInputs(previous => {
           const next = { ...previous };
           if (value === undefined) delete next[key];
           else next[key] = value;
           return next;
         })} />)}
-      <button {...askAnchor(action.area, action.id)} disabled={busy || greyed}>{action.label}</button>
+      <button {...anchorOf(action.id)} disabled={busy || greyed}>{action.label}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])

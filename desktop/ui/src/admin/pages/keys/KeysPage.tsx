@@ -1,3 +1,4 @@
+import { askRow } from "../../ask/anchors";
 import { useEffect, useRef, useState } from "react";
 import { Confirmation, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
@@ -340,6 +341,7 @@ export function KeysPage({
                           type="button"
                           disabled={busy}
                           aria-label={text.revokeRegularAria(entry.name, entry.username)}
+                          {...askRow("keys", "node.user.stop", entry.selector ?? rowKey)}
                           onClick={() => promptRegularKeyRevoke(entry)}
                         >
                           {text.revokeRegularButton}
@@ -376,6 +378,7 @@ export function KeysPage({
                         type="button"
                         disabled={busy}
                         aria-label={text.revokeAdminAria(entry.name, entry.username || primaryDisplayName)}
+                        {...askRow("keys", "admin.key.revoke", entry.id)}
                         onClick={() => promptAdminKeyRevoke(entry)}
                       >
                         {text.revokeAdminButton}
