@@ -54,6 +54,9 @@ const wrapped = answer => answer.status < 300 || answer.status === 404 ? answer
 function projected(route, answer) {
   if (answer.status !== 200) return answer;
   const { ok, job, result } = answer.body;
+  if (ok === false && result?.greyed) {
+    return { status: 503, body: { error: { code: "command_refused", message: result.reason, requestId: "0" } } };
+  }
   if (ok === false) return refused(400, "command_refused");
   if (job) return { status: 202, body: { id: job, job, ok: true } };
   const summary = result?.summary ?? "";
