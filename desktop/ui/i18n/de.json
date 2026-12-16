@@ -1109,6 +1109,8 @@
   "admin.shell.en.languageAutomatic": "Automatisch: Browser-Sprache ({name})",
   "admin.shell.en.languageHelp": "Verwaltungsseiten, Zahlen und Datumsangaben verwenden diese Sprache auf diesem Gerät. Automatisch folgt den Sprachen des Browsers, andernfalls Englisch.",
   "admin.dashboard.dashboardText.fleetCards": "Knotenkarten",
+  "admin.shell.en.connecting": "Verbindung zur Verwaltung wird hergestellt…",
+  "admin.shell.en.connectFailed": "Die Verwaltung konnte keine Verbindung zum primären Knoten herstellen.",
   "admin.ask.title": "Ragon fragen",
   "admin.ask.shortcut": "Tastenkürzel: {keys}",
   "admin.ask.close": "Ragon fragen schließen",

@@ -1109,6 +1109,8 @@
   "admin.shell.en.languageAutomatic": "Automático: idioma do navegador ({name})",
   "admin.shell.en.languageHelp": "As páginas de administração, números e datas usam este idioma neste dispositivo. Automático segue os idiomas do navegador; caso contrário, usa inglês.",
   "admin.dashboard.dashboardText.fleetCards": "Cartões da frota",
+  "admin.shell.en.connecting": "Conectando à Administração…",
+  "admin.shell.en.connectFailed": "A Administração não conseguiu se conectar ao nó principal.",
   "admin.ask.title": "Perguntar ao Ragon",
   "admin.ask.shortcut": "Atalho: {keys}",
   "admin.ask.close": "Fechar Perguntar ao Ragon",
