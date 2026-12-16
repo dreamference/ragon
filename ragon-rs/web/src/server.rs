@@ -426,9 +426,10 @@ impl Server {
             || [header::FORWARDED.as_str(), "x-forwarded-for", "x-forwarded-host", "x-real-ip"].iter().any(|name| headers.contains_key(*name))
     }
 
-    /// The address a browser's password attempts are counted by. A reverse proxy on this node
-    /// names its client in the last entry of `X-Forwarded-For`; a proxied request naming none,
-    /// or one with no known peer, is `unknown`: never the node's own console.
+    /// The address a browser's password and device-code attempts are counted by. A reverse proxy
+    /// on this node names its client in the last entry of the last `X-Forwarded-For` line; a
+    /// proxied request naming none, or naming a loopback address, or one with no known peer, is
+    /// `unknown`: never the node's own console.
     pub fn sign_in_peer(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> String {
         let unknown = || "unknown".to_string();
         let Some(peer) = peer.map(|peer| peer.to_canonical()) else {
@@ -437,10 +438,23 @@ impl Server {
         if !peer.is_loopback() || !self.through_proxy(headers) {
             return peer.to_string();
         }
-        header_str(headers, header::HeaderName::from_static("x-forwarded-for"))
+        headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()
+            .and_then(|value| value.to_str().ok())
             .and_then(|value| value.rsplit(',').next())
             .and_then(|value| value.trim().parse::<std::net::IpAddr>().ok())
+            .map(|client| client.to_canonical())
+            .filter(|client| !client.is_loopback())
             .map_or_else(unknown, |client| client.to_string())
+    }
+
+    /// `sign_in_peer` as the socket address `account::forward` names to the accounts service; the
+    /// port means nothing, and None is sent as `unknown`.
+    pub(crate) fn relay_addr(&self, peer: Option<std::net::SocketAddr>, headers: &HeaderMap) -> Option<std::net::SocketAddr> {
+        let named = self.sign_in_peer(peer.map(|peer| peer.ip()), headers);
+        named.parse().ok().map(|ip| std::net::SocketAddr::new(ip, 0))
     }
 
     pub(crate) fn new_session_with(&self, bridge: bool) -> String {
@@ -1602,13 +1616,18 @@ async fn auth_login(State(server): State<Arc<Server>>, headers: HeaderMap, exten
         fields.push(("create", "true"));
     }
     let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
-    match server.login.token_from(&server.sign_in_peer(peer, &headers), &fields).await {
+    limited(server.login.token_from(&server.sign_in_peer(peer, &headers), &fields).await)
+}
+
+/// `forwarded`, keeping the `Retry-After` of a limited answer.
+fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> Response {
+    match answer {
         Ok((status, body, wait)) => {
-            let mut answer = forwarded(Ok((status, body)));
+            let mut response = forwarded(Ok((status, body)));
             if let Some(value) = wait.and_then(|wait| HeaderValue::from_str(&wait).ok()) {
-                answer.headers_mut().insert(header::RETRY_AFTER, value);
+                response.headers_mut().insert(header::RETRY_AFTER, value);
             }
-            answer
+            response
         }
         Err(reason) => forwarded(Err(reason)),
     }
@@ -1670,7 +1689,7 @@ async fn auth_logout(State(server): State<Arc<Server>>, headers: HeaderMap) -> R
 
 /// Approves a device user code for the signed-in user (AUTH §5.5): the accounts service
 /// marks the code and answers Codex's or the RFC 8628 client's poll.
-async fn auth_device(State(server): State<Arc<Server>>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
+async fn auth_device(State(server): State<Arc<Server>>, headers: HeaderMap, extensions: axum::http::Extensions, raw: axum::body::Bytes) -> Response {
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
     let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
@@ -1678,7 +1697,9 @@ async fn auth_device(State(server): State<Arc<Server>>, headers: HeaderMap, raw:
     let Some(code) = field(&body, "user_code") else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_request", "error_description": "user_code is required." }));
     };
-    forwarded(server.login.as_user("POST", "/oauth/device/approve", token, Some(&json!({ "user_code": code }))).await)
+    let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+    let peer = server.sign_in_peer(peer, &headers);
+    limited(server.login.as_user_from(&peer, "POST", "/oauth/device/approve", token, Some(&json!({ "user_code": code }))).await)
 }
 
 /// Forgejo's authorization step (AUTH §14.2, §14.4): the signed-in user allows the client; the
