@@ -128,7 +128,7 @@ mod tests {
             let out = child.output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            text.lines().find_map(|line| line.strip_prefix("START=").map(str::to_string)).unwrap_or_else(|| panic!("no START line: {text}"))
+            text.lines().find_map(|line| line.split_once("START=").map(|(_, start)| start.to_string())).unwrap_or_else(|| panic!("no START line: {text}"))
         };
         assert!(start(None).starts_with("hold the air-gap level is not known"));
         assert!(start(Some("")).starts_with("hold the air-gap level is not known"));
