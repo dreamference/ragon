@@ -195,16 +195,16 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     }
   });
 
-  it("treats GET /ragon/v1/users/me 401 when signed out as an expected probe without constructing or throwing an Error (S03)", async () => {
+  it("treats GET /api/admin/v1/account 401 when signed out as an expected probe without constructing or throwing an Error (S03)", async () => {
     const { byId, calls, constructedErrors } = bootAccountPage((_method, path) => {
-      if (path === "/ragon/v1/users/me") {
+      if (path === "/api/admin/v1/account") {
         return { status: 401, body: { error: { message: "Incorrect API key provided." } } };
       }
       return { status: 404, body: {} };
     });
     await flushMicrotasks();
 
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /ragon/v1/users/me"]);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/admin/v1/account"]);
     expect(constructedErrors).toEqual([]);
     expect(byId.get("signin")?.hidden).toBe(false);
     expect(byId.get("signed-in")?.hidden).toBe(true);
@@ -212,37 +212,38 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     expect(byId.get("status")?.textContent).toContain("Sign in");
   });
 
-  it("queries /ragon/v1/users only for admins and degrades cleanly if an older primary answers 405 (S04)", async () => {
+  it("queries /api/admin/v1/nodes/sample-primary/accounts only for admins and degrades cleanly if an older primary answers 405 (S04)", async () => {
     const nonAdmin = bootAccountPage((_method, path) => {
-      if (path === "/ragon/v1/users/me") {
+      if (path === "/api/admin/v1/account") {
         return { status: 200, body: { username: "maya", role: "user", email: "maya@node.local", primary_name: "node" } };
       }
-      if (path === "/ragon/v1/users/me/keys") return { status: 200, body: { keys: [] } };
+      if (path === "/api/admin/v1/account/keys") return { status: 200, body: { keys: [] } };
       return { status: 200, body: {} };
     }, "tok-user");
     await flushMicrotasks();
-    expect(nonAdmin.calls.some((c) => c.path === "/ragon/v1/users")).toBe(false);
+    expect(nonAdmin.calls.some((c) => c.path === "/api/admin/v1/nodes/sample-primary/accounts")).toBe(false);
     expect(nonAdmin.byId.get("admin")?.hidden).toBe(true);
 
     const adminOldPrimary = bootAccountPage((_method, path) => {
-      if (path === "/ragon/v1/users/me") {
+      if (path === "/api/admin/v1/account") {
         return { status: 200, body: { username: "alex", role: "admin", email: "alex@node.local", primary_name: "node" } };
       }
-      if (path === "/ragon/v1/users/me/keys") return { status: 200, body: { keys: [] } };
-      if (path === "/ragon/v1/users") return { status: 405, body: { error: { message: "GET is not allowed here." } } };
+      if (path === "/api/admin/v1/account/keys") return { status: 200, body: { keys: [] } };
+      if (path === "/api/admin/v1/session") return { status: 200, body: { primary: "sample-primary" } };
+      if (path === "/api/admin/v1/nodes/sample-primary/accounts") return { status: 405, body: { error: { message: "GET is not allowed here." } } };
       return { status: 200, body: {} };
     }, "tok-admin");
     await flushMicrotasks();
-    expect(adminOldPrimary.calls.some((c) => c.method === "GET" && c.path === "/ragon/v1/users")).toBe(true);
+    expect(adminOldPrimary.calls.some((c) => c.method === "GET" && c.path === "/api/admin/v1/nodes/sample-primary/accounts")).toBe(true);
     expect(adminOldPrimary.byId.get("status")?.className).not.toBe("error");
   });
 
   it("confirms Revoke all sessions first, listing affected sessions and whether this browser is included (F1b)", async () => {
     const { byId, calls } = bootAccountPage((method, path) => {
-      if (path === "/ragon/v1/users/me") {
+      if (path === "/api/admin/v1/account") {
         return { status: 200, body: { username: "alex", role: "user", email: "alex@node.local", primary_name: "node" } };
       }
-      if (path === "/ragon/v1/users/me/sessions" && method === "GET") {
+      if (path === "/api/admin/v1/account/sessions" && method === "GET") {
         return {
           status: 200,
           body: {
@@ -253,10 +254,10 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
           },
         };
       }
-      if (path === "/ragon/v1/users/me/sessions" && method === "DELETE") {
+      if (path === "/api/admin/v1/account/sessions" && method === "DELETE") {
         return { status: 200, body: { revoked: 2 } };
       }
-      if (path === "/ragon/v1/users/me/keys") return { status: 200, body: { keys: [] } };
+      if (path === "/api/admin/v1/account/keys") return { status: 200, body: { keys: [] } };
       return { status: 200, body: {} };
     }, "tok-session");
     await flushMicrotasks();
@@ -268,7 +269,7 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     // Clicking Revoke all sessions opens confirmation without firing DELETE yet.
     byId.get("revoke-all")?.click();
     await flushMicrotasks();
-    expect(calls.some((c) => c.method === "DELETE" && c.path === "/ragon/v1/users/me/sessions")).toBe(false);
+    expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/admin/v1/account/sessions")).toBe(false);
     expect(dialog?.hidden).toBe(false);
     expect(byId.get("revoke-all-summary")?.textContent).toContain("this browser");
     const listText = byId.get("revoke-all-list")?.textContent ?? "";
@@ -280,13 +281,13 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     byId.get("revoke-all-cancel")?.click();
     await flushMicrotasks();
     expect(dialog?.hidden).toBe(true);
-    expect(calls.some((c) => c.method === "DELETE" && c.path === "/ragon/v1/users/me/sessions")).toBe(false);
+    expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/admin/v1/account/sessions")).toBe(false);
 
-    // Confirming sends DELETE /ragon/v1/users/me/sessions.
+    // Confirming sends DELETE /api/admin/v1/account/sessions.
     byId.get("revoke-all")?.click();
     byId.get("revoke-all-confirm")?.click();
     await flushMicrotasks();
     expect(dialog?.hidden).toBe(true);
-    expect(calls.some((c) => c.method === "DELETE" && c.path === "/ragon/v1/users/me/sessions")).toBe(true);
+    expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/admin/v1/account/sessions")).toBe(true);
   });
 });
