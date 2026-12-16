@@ -3488,8 +3488,7 @@
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 2,
-        "planned": "ADMIN_UI"
+        "wave": 2
       },
       "cert.list": {
         "inputs": {},
