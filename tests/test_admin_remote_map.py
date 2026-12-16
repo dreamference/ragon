@@ -4,10 +4,12 @@ A new `serve-job` verb or a new caller of the pairing fails here until it is map
 official Admin API (docs/dev/admin-api-remote.md).
 """
 
+import argparse
 import json
 import re
 from pathlib import Path
 
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.forge import forge_serve
 from dreamference.night_shift import night_shift_remote
 from dreamference.node import node_admin_hop, node_pairing, node_serve
@@ -89,3 +91,36 @@ def test_rows_name_real_catalogue_actions():
         assert row["scope"] in {"read", "operate", "admin", "per-action"}
         assert set(row["actions"]) <= known
         assert bool(row["actions"]) == (row["class"] == "action")
+
+
+def _commands(parser: argparse.ArgumentParser, path: tuple[str, ...] = ()) -> set[str]:
+    found = {".".join(path)} if path else set()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name, child in action.choices.items():
+                found |= _commands(child, (*path, name))
+    return found
+
+
+def test_every_action_naming_a_node_says_how_it_gets_there():
+    catalogue = json.loads((ROOT / "dreamference/admin/admin_actions.json").read_text())["actions"]
+    named = {name for name, spec in catalogue.items() if "node.list" in json.dumps(spec["inputs"])}
+    mapped = MAP["commands"]["actions"]
+    commands = _commands(DreamferenceCLIController.build_parser())
+
+    assert set(mapped) == named
+    for name, how in mapped.items():
+        if how == "no-cli":
+            assert name not in commands, f"{name} has a command now: map its operations"
+        elif how != "local":
+            assert set(how) <= set(ROWS), name
+
+
+def test_every_ssh_user_is_a_sender_or_out_of_scope():
+    users = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "dreamference").rglob("*.py")
+        if re.search(r'"\.?ssh"', path.read_text(encoding="utf-8"))
+    }
+
+    assert users - set(MAP["senders"]) - set(MAP["other_ssh"]["files"]) == set()
