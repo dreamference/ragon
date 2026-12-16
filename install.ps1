@@ -621,8 +621,36 @@ function Invoke-NodeSidecars($Paths, $Tools, $Expect) {
     } finally { Remove-Item -Force -LiteralPath $Zip -ErrorAction SilentlyContinue }
 }
 
+# Night Shift's scheduled task (\Ragon-Night-Shift, ragon-rs/src/night_timer.rs). ragon.exe registers
+# it for the service's account and marks the queue with night\scheduled-task, and from then on the
+# service starts night work only on the task's tick. A registration that fails is not fatal: without
+# the mark the service keeps its own timer. Removing goes by the mark, which an uninstall that keeps
+# the data would otherwise leave behind, with a task that runs a deleted program every minute.
+function Get-NodeNightMarker($Paths) { return (Join-Path $Paths.State "night\scheduled-task") }
+
+function Set-NodeNightTimer($Paths, $Tools) {
+    if ((Invoke-NodeNative $Tools.Ragon @("night", "node", "--install-timer", "--jobs-dir", $Paths.Jobs)) -eq 0) { return }
+    Write-Host "WARNING: the Night Shift task could not be registered; the service keeps its own timer. $($script:NodeNativeOutput -join ' ')"
+    $Marker = Get-NodeNightMarker $Paths
+    if (Test-Path -LiteralPath $Marker) { Remove-NodeTree $Marker }
+}
+
+function Remove-NodeNightTimer($Paths, $Tools, $Hooks) {
+    $Marker = Get-NodeNightMarker $Paths
+    if (-not (Test-Path -LiteralPath $Marker)) { return }
+    if ((Test-Path (Join-Path $Paths.Bin "ragon.exe")) -and
+        ((Invoke-NodeNative $Tools.Ragon @("night", "node", "--remove-timer", "--jobs-dir", $Paths.Jobs)) -eq 0)) { return }
+    try {
+        & $Hooks.RemoveNightTask
+        Remove-NodeTree $Marker
+    } catch {
+        Write-Host "WARNING: the scheduled task \Ragon-Night-Shift was not removed; delete it in Task Scheduler. $($_.Exception.Message)"
+    }
+}
+
 # Installs the node. $Tools: Ragon (the placed ragon.exe), Sc, Icacls, Sshd (paths of executables).
-# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters (scriptblocks).
+# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters,
+# RemoveNightTask (scriptblocks).
 # Called only after every download has been checked. $ClientBinaries are the unpacked executables
 # to place next to ragon.exe; $Expect holds the SHA-256 each was checked with (Binaries, by file
 # name) and the engine zip's (Engine): both are checked again once copied where users cannot write.
@@ -738,6 +766,8 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
+        # After the queue's folders are closed and before the service starts.
+        if ($JobsDir) { Set-NodeNightTimer $Paths $Tools }
         Close-NodeWebHome $Paths $Tools $NodeServiceAccount
         Set-NodeWeb $Paths $Web | Out-Null
         if ($SshdConfig -and (Set-NodeSshdBlock $SshdConfig $NodeJobAccount $Tools.Sshd)) {
@@ -793,6 +823,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     # sc.exe is the fallback when the binary is gone or that fails.
     $Ragon = Join-Path $Paths.Bin "ragon.exe"
     $Done = $false
+    Remove-NodeNightTimer $Paths $Tools $Hooks
     if (Test-Path $Ragon) {
         $Done = ((Invoke-NodeNative $Tools.Ragon @("server", "uninstall", "--name", $NodeServiceName)) -eq 0)
     }
@@ -1203,6 +1234,13 @@ try {
             # so over ssh the script says so instead.
             OwnerSid = { param($Path) (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value }
             RevokeCounters = { param($Service) Remove-NodeCounterGrant $Service }
+            # Only when ragon.exe cannot remove it (night_timer.rs): the same ownership check.
+            RemoveNightTask = {
+                $Task = Get-ScheduledTask -TaskPath "\" -TaskName "Ragon-Night-Shift" -ErrorAction SilentlyContinue
+                if (-not $Task) { return }
+                if ($Task.URI -ne "\Ragon-Night-Shift" -or $Task.Source -ne "Ragon Night Shift") { throw "the task belongs to another installation." }
+                Unregister-ScheduledTask -TaskPath "\" -TaskName "Ragon-Night-Shift" -Confirm:$false -ErrorAction Stop
+            }
             RestartSshd = {
                 if ($env:SSH_CONNECTION) { Say "  sshd: restart it (Restart-Service sshd) from a console for the new block to apply; this session is an ssh login." }
                 elseif (Get-Service sshd -ErrorAction SilentlyContinue) { Restart-Service sshd }
