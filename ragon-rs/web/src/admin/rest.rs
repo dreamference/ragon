@@ -258,14 +258,103 @@ pub(super) async fn command(
         operation,
         confirmation,
     };
-    super::run(
+    let response = super::run(
         server,
         caller,
         headers,
         message.to_string().as_bytes(),
         Some(&submission),
     )
-    .await
+    .await;
+    let status = response.status();
+    if !status.is_success() {
+        return response;
+    }
+    let Ok(raw_body) = axum::body::to_bytes(response.into_body(), super::BODY_CAP * 16).await
+    else {
+        return refuse(StatusCode::BAD_GATEWAY, "invalid_result");
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&raw_body) else {
+        return refuse(StatusCode::BAD_GATEWAY, "invalid_result");
+    };
+    if parsed.get("ok") == Some(&Value::Bool(false)) {
+        let inner = parsed.get("result").unwrap_or(&parsed);
+        let code = inner
+            .get("refused")
+            .or_else(|| parsed.get("refused"))
+            .and_then(Value::as_str)
+            .unwrap_or("command_refused");
+        let greyed = inner
+            .get("greyed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let msg = inner
+            .get("summary")
+            .or_else(|| inner.get("reason"))
+            .or_else(|| parsed.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("Command refused");
+        let err_status = if greyed
+            || matches!(
+                code,
+                "unavailable" | "cert_lifecycle_unavailable" | "not_ready" | "planned"
+            ) {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else if matches!(
+            code,
+            "airgap"
+                | "no_source"
+                | "ownership"
+                | "read_only_worker"
+                | "secret_output"
+                | "manual"
+                | "ticket"
+                | "lifecycle"
+                | "platform"
+        ) {
+            StatusCode::FORBIDDEN
+        } else if matches!(code, "busy" | "conflict") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return answer(
+            err_status,
+            json!({ "error": { "code": code, "message": msg } }),
+        );
+    }
+    if status == StatusCode::ACCEPTED || parsed.get("job").is_some() {
+        let cancellable = entry
+            .get("cancellable")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let projected = super::rest_adapters::project_operation_started(
+            &operation.id,
+            node,
+            &parsed,
+            server.admin.clock.now(),
+            cancellable,
+        );
+        return answer(StatusCode::ACCEPTED, projected);
+    }
+    if let Some(rep) = operation
+        .success
+        .get(&200)
+        .or_else(|| operation.success.values().next())
+    {
+        if rep.media == "application/x-ndjson" || rep.schema == "AuditStream" {
+            let ndjson = super::rest_adapters::audit_ndjson(&parsed);
+            return axum::response::IntoResponse::into_response((
+                StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, "application/x-ndjson")],
+                ndjson,
+            ));
+        }
+        let projected =
+            super::rest_adapters::project_success_body(&rep.schema, &operation.id, node, &parsed);
+        return answer(StatusCode::OK, projected);
+    }
+    answer(StatusCode::OK, parsed)
 }
 
 tokio::task_local! { static REQUEST_ID: String; }
@@ -281,7 +370,7 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
     let id = super::hop::fresh_nonce();
     let response = REQUEST_ID.scope(id.clone(), future).await;
     let status = response.status();
-    if status.is_success() || status == StatusCode::NOT_FOUND {
+    if status.is_success() || status.is_redirection() || status == StatusCode::NOT_FOUND {
         return response;
     }
     let bytes = axum::body::to_bytes(response.into_body(), 65536)
@@ -290,6 +379,7 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let fallback = match status {
         StatusCode::BAD_REQUEST => "invalid_request",
+        StatusCode::UNAUTHORIZED => "unauthorized",
         StatusCode::FORBIDDEN => "policy_refused",
         StatusCode::CONFLICT => "conflict",
         StatusCode::LOCKED => "idle_locked",
@@ -298,19 +388,30 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
         StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
         StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
         StatusCode::BAD_GATEWAY => "target_unavailable",
+        StatusCode::GATEWAY_TIMEOUT => "gateway_timeout",
         _ => "unavailable",
     };
     let code = body["error"]["code"]
         .as_str()
+        .or_else(|| body["error"].as_str())
         .or_else(|| body["code"].as_str())
         .or_else(|| body["refused"].as_str())
         .filter(|s| s.len() <= 64 && s.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
         .unwrap_or(fallback);
-    let mut detail = json!({"code":code,"message":status.canonical_reason().unwrap_or("Request failed"),"requestId":id});
+    let message = body["error"]["message"]
+        .as_str()
+        .or_else(|| body["error_description"].as_str())
+        .or_else(|| body["error"].as_str())
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or("Request failed"));
+    let mut detail = json!({"code":code,"message":message,"requestId":id});
     if matches!(code, "confirmation_required" | "invalid_confirmation") {
         detail["fields"] = json!([{"field":"confirm.target","reason":if code=="confirmation_required" {"required"}else{"mismatch"}}]);
     }
-    let mut reply = answer(status, json!({"error":detail}));
+    let mut envelope = json!({"error":detail});
+    if let Some(desc) = body["error_description"].as_str() {
+        envelope["error_description"] = json!(desc);
+    }
+    let mut reply = answer(status, envelope);
     if status == StatusCode::TOO_MANY_REQUESTS {
         let delay = body["retryAfter"].as_u64().unwrap_or(1);
         reply

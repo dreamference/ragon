@@ -55,7 +55,7 @@ pub const IMAGE_CAP: u64 = 20 * 1024 * 1024;
 /// The largest other file `/api/upload` takes.
 pub const FILE_CAP: u64 = 100 * 1024 * 1024;
 /// How long a device cookie lasts: as long as browsers allow.
-const DEVICE_COOKIE_MAX_AGE: u64 = 400 * 24 * 60 * 60;
+pub(crate) const DEVICE_COOKIE_MAX_AGE: u64 = 400 * 24 * 60 * 60;
 
 /// Sent with every response. The UI build carries its own copy as a `<meta>` tag, whose rules this
 /// header repeats, so the two together allow nothing either refuses.
@@ -113,7 +113,7 @@ pub struct Server {
     owner_token: String,
     sessions: Mutex<HashSet<String>>,
     bridge_sessions: Mutex<HashSet<String>>,
-    pairing_failures: AtomicU32,
+    pub(crate) pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
     next_tab: AtomicU64,
     /// The sync hub's store, opened on the first request after `ragon sync enable` (sync_hub.rs).
@@ -426,7 +426,7 @@ impl Server {
             || [header::FORWARDED.as_str(), "x-forwarded-for", "x-forwarded-host", "x-real-ip"].iter().any(|name| headers.contains_key(*name))
     }
 
-    fn new_session_with(&self, bridge: bool) -> String {
+    pub(crate) fn new_session_with(&self, bridge: bool) -> String {
         let token = auth::random_hex(32);
         let hash = auth::sha256_hex(&token);
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash.clone());
@@ -1720,7 +1720,7 @@ async fn devices_phone(State(server): State<Arc<Server>>, headers: HeaderMap) ->
     )
 }
 
-async fn mint_phone_bundle(admin: &Path, file: &Path) -> Result<devices::PhoneBundle, String> {
+pub(crate) async fn mint_phone_bundle(admin: &Path, file: &Path) -> Result<devices::PhoneBundle, String> {
     let mut command = tokio::process::Command::new(admin);
     command
         .args(["remote", "code", "--bundle-file"])

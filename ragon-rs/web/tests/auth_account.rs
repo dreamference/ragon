@@ -120,10 +120,11 @@ async fn the_account_page_and_its_script_need_the_device_sign_in_and_carry_every
     let (status, headers, script) = call(&server, get("/account.js", &cookie)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
-    for path in ["/ragon/v1/users/me/sessions", "/ragon/v1/users/me/keys", "/ragon/v1/bindings", "/ragon/v1/usage", "/ragon/v1/users", "/reset", "/promote", "/demote"] {
+    for path in ["/account/sessions", "/account/keys", "/account/bindings", "/account/usage", "/accounts", ":reset", ":promote", ":demote"] {
         assert!(script.contains(path), "the script never calls {path}");
     }
-    assert!(!script.contains("optional(\"/ragon/v1/users/me/keys\""), "a 404 on the keys must show");
+    assert!(!script.contains("/ragon/v1/") && !script.contains("/oauth/"), "account.js calls only /api/admin/v1/*");
+    assert!(!script.contains("optional(V1 + \"/account/keys\""), "a 404 on the keys must show");
     assert!(!script.contains("innerHTML"));
 }
 

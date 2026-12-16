@@ -1,10 +1,13 @@
-// The Account page (AUTH §12, §14.4). Every value from the service is put in with textContent.
+// The Account page (AUTH §12, §14.4) on the official Admin REST API (/api/admin/v1).
+// Every value from the service is put in with textContent.
 (function () {
   "use strict";
   var TOKEN = "ragon.account.token";
   var REFRESH = "ragon.account.refresh";
+  var V1 = "/api/admin/v1";
   var $ = function (id) { return document.getElementById(id); };
   var me = null;
+  var primaryNode = null;
 
   function say(text, bad) {
     var s = $("status");
@@ -12,8 +15,21 @@
     s.className = bad ? "error" : "";
   }
 
-  function api(method, path, body) {
+  function uuid4() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    var bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    var hex = Array.from(bytes, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+    return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+  }
+
+  function api(method, path, body, extraHeaders) {
     var headers = { Authorization: "Bearer " + (localStorage.getItem(TOKEN) || "") };
+    if (extraHeaders) {
+      Object.keys(extraHeaders).forEach(function (k) { headers[k] = extraHeaders[k]; });
+    }
     var init = { method: method, headers: headers };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -24,9 +40,10 @@
         var data = null;
         try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
         if (!r.ok) {
-          var msg = data && data.error && (data.error.message || data.error);
+          var msg = data && (data.error_description || (data.error && (data.error.message || data.error)));
           var err = new Error(typeof msg === "string" ? msg : "Request failed (" + r.status + ").");
           err.status = r.status;
+          err.code = data && data.error && data.error.code;
           throw err;
         }
         return data;
@@ -34,9 +51,19 @@
     });
   }
 
+  function unpackEntry(entry) {
+    if (!entry || !Array.isArray(entry.attributes)) return entry || {};
+    var obj = { id: entry.id };
+    entry.attributes.forEach(function (a) { obj[a.key] = a.value; });
+    return obj;
+  }
+
   function list(data, name) {
+    if (!data) return [];
     if (Array.isArray(data)) return data;
-    return (data && data[name]) || [];
+    if (Array.isArray(data[name])) return data[name];
+    if (Array.isArray(data.items)) return data.items.map(unpackEntry);
+    return [];
   }
 
   function cell(row, value) {
@@ -46,8 +73,11 @@
     return td;
   }
 
-  function when(seconds) {
-    return seconds ? new Date(seconds * 1000).toLocaleString() : "";
+  function when(val) {
+    if (!val) return "";
+    if (typeof val === "number") return new Date(val * 1000).toLocaleString();
+    var d = new Date(val);
+    return isNaN(d.getTime()) ? String(val) : d.toLocaleString();
   }
 
   function button(label, action) {
@@ -83,10 +113,12 @@
       var tr = document.createElement("tr");
       cell(tr, s.machine || "");
       cell(tr, (s.client_id || "") + (s.current ? " (this browser)" : ""));
-      cell(tr, when(s.last_use));
+      cell(tr, when(s.last_use || s.lastUse));
       var td = document.createElement("td");
       td.appendChild(button("Revoke", function () {
-        return api("DELETE", "/ragon/v1/users/me/sessions/" + encodeURIComponent(s.id));
+        return api("DELETE", V1 + "/account/sessions/" + encodeURIComponent(s.id), undefined, {
+          "Admin-Confirm-Target": String(s.id)
+        });
       }));
       tr.appendChild(td);
       return tr;
@@ -97,11 +129,13 @@
     fill("keys", list(data, "keys").map(function (k) {
       var tr = document.createElement("tr");
       cell(tr, k.name);
-      cell(tr, when(k.created));
-      cell(tr, when(k.last_use));
+      cell(tr, when(k.created || k.createdAt));
+      cell(tr, when(k.last_use || k.lastUse));
       var td = document.createElement("td");
       td.appendChild(button("Revoke", function () {
-        return api("DELETE", "/ragon/v1/users/me/keys/" + encodeURIComponent(k.name));
+        return api("DELETE", V1 + "/account/keys/" + encodeURIComponent(k.name), undefined, {
+          "Admin-Confirm-Target": String(k.name)
+        });
       }));
       tr.appendChild(td);
       return tr;
@@ -115,7 +149,9 @@
       cell(tr, b.label || b.chat || b.id || "");
       var td = document.createElement("td");
       td.appendChild(button("Remove", function () {
-        return api("DELETE", "/ragon/v1/bindings/" + encodeURIComponent(b.id));
+        return api("DELETE", V1 + "/account/bindings/" + encodeURIComponent(b.id), undefined, {
+          "Admin-Confirm-Target": String(b.id)
+        });
       }));
       tr.appendChild(td);
       return tr;
@@ -125,12 +161,23 @@
   function showUsage(data) {
     fill("usage", list(data, "usage").map(function (u) {
       var tr = document.createElement("tr");
-      cell(tr, u.day);
+      cell(tr, u.day || u.key || "");
       cell(tr, u.username || (me && me.username) || "");
-      cell(tr, u.requests);
+      cell(tr, u.requests === undefined ? (u.sessions || 0) : u.requests);
       cell(tr, (u.input_tokens || 0) + (u.output_tokens || 0) || u.tokens || 0);
       return tr;
     }));
+  }
+
+  function adminAccountCommand(suffix, actionId, username) {
+    if (!primaryNode) return Promise.reject(new Error("Primary node unavailable."));
+    var body = {
+      name: username,
+      confirm: { action: actionId, nodeId: primaryNode, target: username }
+    };
+    return api("POST", V1 + "/nodes/" + encodeURIComponent(primaryNode) + "/accounts" + suffix, body, {
+      "Idempotency-Key": uuid4()
+    });
   }
 
   function showUsers(data) {
@@ -139,19 +186,20 @@
       cell(tr, u.username + (u.service ? " (service)" : ""));
       cell(tr, u.role);
       var td = document.createElement("td");
-      var base = "/ragon/v1/users/" + encodeURIComponent(u.username);
       td.appendChild(button("Reset", function () {
-        return api("POST", base + "/reset").then(function (r) {
-          var pw = r && (r.password || r.one_time_password);
-          $("reset-result").textContent = pw ? "One-time password for " + u.username + ": " + pw : "Password reset for " + u.username + ".";
+        return adminAccountCommand(":reset", "node.user.reset", u.username).then(function (r) {
+          var once = r && r.once;
+          var pw = (once && (once.password || once.link)) || (r && (r.password || r.one_time_password));
+          $("reset-result").textContent = pw ? "One-time reset for " + u.username + ": " + pw : "Password reset for " + u.username + ".";
         });
       }));
       td.appendChild(button(u.role === "admin" ? "Demote" : "Promote", function () {
-        return api("POST", base + (u.role === "admin" ? "/demote" : "/promote"));
+        var isAdmin = u.role === "admin";
+        return adminAccountCommand(isAdmin ? ":demote" : ":promote", isAdmin ? "node.user.demote" : "node.user.promote", u.username);
       }));
       td.appendChild(button("Remove", function () {
         if (!window.confirm("Remove " + u.username + "?")) return null;
-        return api("DELETE", base);
+        return adminAccountCommand(":remove", "node.user.remove", u.username);
       }));
       tr.appendChild(td);
       return tr;
@@ -160,26 +208,33 @@
 
   function optional(path, show) {
     return api("GET", path).then(show, function (e) {
-      if (e.status !== 404 && e.status !== 501) throw e;
+      if (e.status !== 404 && e.status !== 501 && e.status !== 503) throw e;
       show(null);
     });
   }
 
   function refresh() {
-    return api("GET", "/ragon/v1/users/me").then(function (profile) {
-      me = profile;
+    return api("GET", V1 + "/account").then(function (profile) {
+      var entry = profile && Array.isArray(profile.items) && profile.items[0] ? unpackEntry(profile.items[0]) : {};
+      me = Object.assign({}, entry, profile);
       $("signin").hidden = true;
       $("signed-in").hidden = false;
       $("admin").hidden = me.role !== "admin";
       showIdentity();
       say("");
       var jobs = [
-        optional("/ragon/v1/users/me/sessions", showSessions),
-        api("GET", "/ragon/v1/users/me/keys").then(showKeys),
-        optional("/ragon/v1/bindings", showBindings),
-        optional(me.role === "admin" ? "/ragon/v1/usage" : "/ragon/v1/users/me/usage", showUsage)
+        optional(V1 + "/account/sessions", showSessions),
+        api("GET", V1 + "/account/keys").then(showKeys),
+        optional(V1 + "/account/bindings", showBindings),
+        optional(V1 + "/account/usage", showUsage)
       ];
-      if (me.role === "admin") jobs.push(optional("/ragon/v1/users", showUsers));
+      if (me.role === "admin") {
+        jobs.push(optional(V1 + "/session", function (sess) {
+          primaryNode = sess && sess.primary;
+          if (!primaryNode) { showUsers(null); return null; }
+          return optional(V1 + "/nodes/" + encodeURIComponent(primaryNode) + "/accounts", showUsers);
+        }));
+      }
       return Promise.all(jobs);
     }).catch(function (e) {
       if (e.status === 401) {
@@ -194,7 +249,8 @@
   }
 
   function showKeyOnce(result) {
-    var key = result && (result.key || result.api_key || result.secret) || "";
+    var once = result && result.once;
+    var key = (once && once.key) || (result && (result.key || result.api_key || result.secret)) || "";
     var node = (me.primary_name || "node") + ".local";
     $("key-value").textContent = key;
     $("snippet-config").textContent =
@@ -209,21 +265,20 @@
 
   $("signin").addEventListener("submit", function (ev) {
     ev.preventDefault();
-    var form = new URLSearchParams({
-      grant_type: "password",
-      username: $("username").value,
-      password: $("password").value
-    });
-    fetch("/oauth/token", {
+    fetch(V1 + "/account/token", {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: form.toString()
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "password",
+        username: $("username").value,
+        password: $("password").value
+      })
     }).then(function (r) {
-      return r.json().then(function (d) { return { ok: r.ok, data: d }; });
+      return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; });
     }).then(function (r) {
       $("password").value = "";
       if (!r.ok || !r.data.access_token) {
-        say(r.data.error_description || "Sign in failed.", true);
+        say(r.data.error_description || (r.data.error && r.data.error.message) || "Sign in failed.", true);
         return null;
       }
       localStorage.setItem(TOKEN, r.data.access_token);
@@ -240,21 +295,23 @@
       location.reload();
     };
     if (!refresh_token) return done();
-    fetch("/oauth/revoke", {
+    fetch(V1 + "/account:sign-out", {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token: refresh_token }).toString()
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: refresh_token })
     }).then(done, done);
   });
 
   $("revoke-all").addEventListener("click", function () {
-    api("DELETE", "/ragon/v1/users/me/sessions").then(refresh, function (e) { say(e.message, true); });
+    api("DELETE", V1 + "/account/sessions", undefined, {
+      "Admin-Confirm-Target": (me && me.username) || "sessions"
+    }).then(refresh, function (e) { say(e.message, true); });
   });
 
   $("new-key").addEventListener("submit", function (ev) {
     ev.preventDefault();
     var name = $("key-name").value.trim();
-    api("POST", "/ragon/v1/users/me/keys", { name: name }).then(function (result) {
+    api("POST", V1 + "/account/keys", { name: name }).then(function (result) {
       showKeyOnce(result);
       $("key-name").value = "";
       return refresh();
@@ -262,8 +319,8 @@
   });
 
   $("pair-phone").addEventListener("click", function () {
-    api("POST", "/ragon/v1/bindings", {}).then(function (r) {
-      var code = r && (r.code || r.pairing_code);
+    api("POST", V1 + "/account/bindings", {}).then(function (r) {
+      var code = (r && r.once && r.once.code) || (r && (r.code || r.pairing_code));
       $("pairing-code").textContent = code ? "Send this code to the bot from your phone: " + code : "Pairing started.";
       return refresh();
     }).catch(function (e) { say(e.message, true); });
@@ -271,7 +328,7 @@
 
   $("password-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
-    api("POST", "/ragon/v1/users/me/password", { current: $("pw-current").value, "new": $("pw-new").value }).then(function () {
+    api("POST", V1 + "/account/password", { current: $("pw-current").value, "new": $("pw-new").value }).then(function () {
       $("pw-current").value = "";
       $("pw-new").value = "";
       say("Password changed.");
@@ -284,7 +341,9 @@
       say("Type your username to confirm.", true);
       return;
     }
-    api("DELETE", "/ragon/v1/users/me").then(function () {
+    api("DELETE", V1 + "/account", undefined, {
+      "Admin-Confirm-Target": me.username
+    }).then(function () {
       localStorage.removeItem(TOKEN);
       localStorage.removeItem(REFRESH);
       location.reload();

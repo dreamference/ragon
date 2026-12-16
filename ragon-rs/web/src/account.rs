@@ -76,14 +76,69 @@ fn failure(status: StatusCode, message: &str) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
 
+/// Forwards an internal request to the configured plain-HTTP accounts service with `X-Ragon-Peer`,
+/// never forwarding browser cookies.
+pub(crate) async fn forward(
+    server: &Server,
+    method: axum::http::Method,
+    target_path_and_query: &str,
+    authorization: Option<&axum::http::HeaderValue>,
+    content_type: Option<&axum::http::HeaderValue>,
+    accept: Option<&axum::http::HeaderValue>,
+    peer: Option<SocketAddr>,
+    bytes: axum::body::Bytes,
+) -> Result<(StatusCode, Option<axum::http::HeaderValue>, Option<axum::http::HeaderValue>, axum::body::Bytes), Response> {
+    let effective_url = server.config.accounts_url.clone().or_else(|| {
+        if server.config.accounts_addr == crate::web_login::ACCOUNTS_OFF {
+            Some(crate::web_login::ACCOUNTS_OFF.to_string())
+        } else if !server.config.accounts_addr.is_empty() && server.config.accounts_addr != "127.0.0.1:9" {
+            Some(format!("http://{}", server.config.accounts_addr))
+        } else {
+            None
+        }
+    });
+    if effective_url.as_deref() == Some(crate::web_login::ACCOUNTS_OFF) {
+        return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "authentication server unreachable"));
+    }
+    let Some(authority) = upstream(effective_url.as_deref()) else {
+        return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "The accounts service address is not a plain http URL."));
+    };
+    let mut outgoing = axum::http::Request::builder()
+        .method(method)
+        .uri(target_path_and_query)
+        .header(header::HOST, authority.as_str());
+    if let Some(value) = authorization {
+        outgoing = outgoing.header(header::AUTHORIZATION, value);
+    }
+    if let Some(value) = content_type {
+        outgoing = outgoing.header(header::CONTENT_TYPE, value);
+    }
+    if let Some(value) = accept {
+        outgoing = outgoing.header(header::ACCEPT, value);
+    }
+    let peer_str = peer.map_or_else(|| "unknown".to_string(), |addr| addr.ip().to_string());
+    outgoing = outgoing.header(RELAY_HEADER, peer_str);
+    let Ok(outgoing) = outgoing.header(header::CONTENT_LENGTH, bytes.len()).body(Body::from(bytes)) else {
+        return Err(failure(StatusCode::BAD_REQUEST, "The request could not be passed on."));
+    };
+    let sent = tokio::time::timeout(ANSWER_TIMEOUT, send(&authority, outgoing)).await;
+    match sent {
+        Err(_) => Err(failure(StatusCode::GATEWAY_TIMEOUT, "The accounts service did not answer in time.")),
+        Ok(Err(reason)) => Err(failure(StatusCode::BAD_GATEWAY, &reason)),
+        Ok(Ok(response)) => {
+            let status = response.status();
+            let resp_ct = response.headers().get(header::CONTENT_TYPE).cloned();
+            let resp_cd = response.headers().get(header::CONTENT_DISPOSITION).cloned();
+            let Ok(collected) = axum::body::to_bytes(Body::new(response.into_body()), MAX_ANSWER).await else {
+                return Err(failure(StatusCode::BAD_GATEWAY, "The accounts service's answer could not be read."));
+            };
+            Ok((status, resp_ct, resp_cd, collected))
+        }
+    }
+}
+
 /// Passes `/oauth/token`, `/oauth/revoke` and `/ragon/v1/*` to the accounts service.
 pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
-    if server.config.accounts_url.as_deref() == Some(crate::web_login::ACCOUNTS_OFF) {
-        return failure(StatusCode::SERVICE_UNAVAILABLE, "authentication server unreachable");
-    }
-    let Some(authority) = upstream(server.config.accounts_url.as_deref()) else {
-        return failure(StatusCode::SERVICE_UNAVAILABLE, "The accounts service address is not a plain http URL.");
-    };
     let (parts, body) = request.into_parts();
     let uncached = is_uncached_path(parts.uri.path());
     let disposition = is_export_path(parts.uri.path());
@@ -91,29 +146,22 @@ pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Respo
         return failure(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large.");
     };
     let target = parts.uri.path_and_query().map(|value| value.as_str().to_string()).unwrap_or_else(|| parts.uri.path().to_string());
-    let mut outgoing = axum::http::Request::builder().method(parts.method.clone()).uri(target).header(header::HOST, authority.as_str());
-    for name in [header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT] {
-        if let Some(value) = parts.headers.get(&name) {
-            outgoing = outgoing.header(name, value);
-        }
-    }
-    // No address known (a router driven without a listener): a browser that is not on the node.
-    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map_or_else(|| "unknown".to_string(), |info| info.0.ip().to_string());
-    outgoing = outgoing.header(RELAY_HEADER, peer);
-    let Ok(outgoing) = outgoing.header(header::CONTENT_LENGTH, bytes.len()).body(Body::from(bytes)) else {
-        return failure(StatusCode::BAD_REQUEST, "The request could not be passed on.");
-    };
-    let sent = tokio::time::timeout(ANSWER_TIMEOUT, send(&authority, outgoing)).await;
-    match sent {
-        Err(_) => failure(StatusCode::GATEWAY_TIMEOUT, "The accounts service did not answer in time."),
-        Ok(Err(reason)) => failure(StatusCode::BAD_GATEWAY, &reason),
-        Ok(Ok(response)) => {
-            let status = response.status();
-            let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
-            let attachment = response.headers().get(header::CONTENT_DISPOSITION).cloned().filter(|_| disposition);
-            let Ok(collected) = axum::body::to_bytes(Body::new(response.into_body()), MAX_ANSWER).await else {
-                return failure(StatusCode::BAD_GATEWAY, "The accounts service's answer could not be read.");
-            };
+    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0);
+    match forward(
+        &server,
+        parts.method,
+        &target,
+        parts.headers.get(header::AUTHORIZATION),
+        parts.headers.get(header::CONTENT_TYPE),
+        parts.headers.get(header::ACCEPT),
+        peer,
+        bytes,
+    )
+    .await
+    {
+        Err(err) => err,
+        Ok((status, content_type, resp_cd, collected)) => {
+            let attachment = resp_cd.filter(|_| disposition);
             let mut answer = (status, collected).into_response();
             if let Some(value) = content_type {
                 answer.headers_mut().insert(header::CONTENT_TYPE, value);

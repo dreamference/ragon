@@ -15,7 +15,7 @@ struct Page {
     page_token: Option<String>,
 }
 
-fn permitted(
+pub(super) fn permitted(
     server: &Server,
     caller: &Caller,
     record: Option<&KeyRecord>,
@@ -39,6 +39,10 @@ fn permitted(
         return caller.key.is_none();
     };
     record.permits(&server.policy.admin_actions, op)
+}
+
+pub(super) fn paginate(uri: &Uri, actor: &str, path: &str, rows: Vec<Value>, now: u64) -> Option<Value> {
+    page(uri, actor, path, rows, now)
 }
 
 fn page(uri: &Uri, actor: &str, path: &str, mut rows: Vec<Value>, now: u64) -> Option<Value> {

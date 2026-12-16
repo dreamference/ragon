@@ -1,8 +1,10 @@
-// The sign-in page of ragon web (AUTH §5.8, §14.4): the password grant through this server, the
-// JWT kept in local storage until logout, the device code and Forgejo's authorization step.
+// The sign-in page of ragon web (AUTH §5.8, §14.4) on the official Admin REST API (/api/admin/v1):
+// the password grant through this server, the JWT kept in local storage until logout, the device
+// code and Forgejo's authorization step.
 (function () {
   "use strict";
   var KEY = "ragon.session";
+  var BASE = "/api/admin/v1/access";
   var path = location.pathname;
   var query = new URLSearchParams(location.search);
   var $ = function (id) { return document.getElementById(id); };
@@ -16,7 +18,8 @@
     box.className = bad ? "bad" : "ok";
   }
   function post(url, body, token, method) {
-    var headers = { "Content-Type": "application/json" };
+    var headers = {};
+    if (body) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = "Bearer " + token;
     return fetch(url, { method: method || "POST", headers: headers, body: body ? JSON.stringify(body) : undefined })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, body: j }; }); });
@@ -24,12 +27,12 @@
   function store(set) {
     var session = { access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now() };
     localStorage.setItem(KEY, JSON.stringify(session));
-    return post("/api/auth/session", { refresh_token: set.refresh_token }, set.access_token).then(function () { return session; });
+    return post(BASE + "/session", { refresh_token: set.refresh_token }, set.access_token).then(function () { return session; });
   }
   function fresh() {
     var s = saved();
     if (!s || !s.refresh_token) return Promise.resolve(null);
-    return post("/api/auth/refresh", { refresh_token: s.refresh_token }).then(function (r) {
+    return post(BASE + "/refresh", { refresh_token: s.refresh_token }).then(function (r) {
       if (!r.ok) { localStorage.removeItem(KEY); return null; }
       return store(r.body);
     });
@@ -43,8 +46,8 @@
     show("done");
   }
   function signIn(create) {
-    post("/api/auth/login", { username: $("username").value, password: $("password").value, create: !!create }).then(function (r) {
-      if (!r.ok) { say(r.body.error_description || "That did not work.", true); return; }
+    post(BASE + "/logins", { username: $("username").value, password: $("password").value, create: !!create }).then(function (r) {
+      if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || "That did not work.", true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
   }
@@ -54,15 +57,15 @@
   $("do-logout").addEventListener("click", function () {
     var s = saved();
     localStorage.removeItem(KEY);
-    if (s) post("/api/auth/session", null, s.access_token, "DELETE");
+    if (s) post(BASE + "/session", null, s.access_token, "DELETE");
     say("Signed out.", false);
     show("signin");
   });
   $("do-approve").addEventListener("click", function () {
     var s = saved();
     if (!s) { show("signin"); return; }
-    post("/api/auth/device", { user_code: $("user-code").value.replace(/[\s-]/g, "").toUpperCase() }, s.access_token).then(function (r) {
-      say(r.ok ? "Approved. You can go back to the other device." : (r.body.error_description || "That code was not accepted."), !r.ok);
+    post(BASE + "/device-approvals", { user_code: $("user-code").value.replace(/[\s-]/g, "").toUpperCase() }, s.access_token).then(function (r) {
+      say(r.ok ? "Approved. You can go back to the other device." : (r.body.error_description || (r.body.error && r.body.error.message) || "That code was not accepted."), !r.ok);
     });
   });
   $("do-allow").addEventListener("click", function () {
@@ -70,9 +73,10 @@
     if (!s) { show("signin"); return; }
     var body = {};
     query.forEach(function (value, name) { body[name] = value; });
-    post("/api/auth/authorize", body, s.access_token).then(function (r) {
-      if (r.ok && r.body.redirect_to) { location.href = r.body.redirect_to; return; }
-      say(r.body.error_description || "That was not allowed.", true);
+    post(BASE + "/authorizations", body, s.access_token).then(function (r) {
+      var target = r.body && (r.body.redirect || r.body.redirect_to);
+      if (r.ok && target) { location.href = target; return; }
+      say(r.body.error_description || (r.body.error && r.body.error.message) || "That was not allowed.", true);
     });
   });
   if (query.get("user_code")) $("user-code").value = query.get("user_code");

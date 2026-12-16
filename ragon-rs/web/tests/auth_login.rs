@@ -631,3 +631,84 @@ async fn a_bound_bridge_keeps_its_conversation_in_the_account_s_home() {
     let (status, _) = call(&server, post_json("/api/bridge/conversation", Some("sk-ragon-bk1"), json!([1, 2]))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "only an object");
 }
+
+#[tokio::test]
+async fn signin_script_and_v1_access_routes_sign_in_refresh_attach_and_approve_device() {
+    let (server, _dir) = server_for("v1-access").await;
+    let (_, script) = call(&server, req("GET", "/signin.js").body(Body::empty()).unwrap()).await;
+    assert!(script.contains("/api/admin/v1/access"), "signin.js uses /api/admin/v1/access");
+    assert!(!script.contains("/api/auth/"), "signin.js must not call legacy /api/auth/*");
+
+    let (st_create, body_create) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/logins",
+            None,
+            json!({ "username": "ann", "password": "pw", "create": true }),
+        ),
+    )
+    .await;
+    assert_eq!(st_create, StatusCode::FORBIDDEN, "{body_create}");
+    let create_json: Value = serde_json::from_str(&body_create).unwrap();
+    assert_eq!(create_json["error_description"], FIRST_ELSEWHERE);
+    assert_eq!(create_json["error"]["message"], FIRST_ELSEWHERE);
+
+    let (st_login, body_login) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/logins",
+            None,
+            json!({ "username": "ann", "password": "pw" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_login, StatusCode::OK, "{body_login}");
+    let creds: Value = serde_json::from_str(&body_login).unwrap();
+    assert_eq!(creds["access_token"], "at1");
+    assert_eq!(creds["refresh_token"], "rt1");
+    assert_eq!(creds["token_type"], "Bearer");
+
+    let (st_ref, body_ref) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/refresh",
+            None,
+            json!({ "refresh_token": "rt1" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_ref, StatusCode::OK, "{body_ref}");
+    assert_eq!(serde_json::from_str::<Value>(&body_ref).unwrap()["access_token"], "at2");
+
+    let (st_sess, body_sess) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/session",
+            Some("at1"),
+            json!({ "refresh_token": "rt1" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_sess, StatusCode::OK, "{body_sess}");
+    assert_eq!(serde_json::from_str::<Value>(&body_sess).unwrap()["state"], "attached");
+
+    let (st_dev, body_dev) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/device-approvals",
+            Some("at1"),
+            json!({ "user_code": "ABCD1234" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_dev, StatusCode::OK, "{body_dev}");
+    assert_eq!(serde_json::from_str::<Value>(&body_dev).unwrap()["state"], "approved");
+
+    let del_req = req("DELETE", "/api/admin/v1/access/session")
+        .header(header::AUTHORIZATION, "Bearer at1")
+        .body(Body::empty())
+        .unwrap();
+    let (st_out, body_out) = call(&server, del_req).await;
+    assert_eq!(st_out, StatusCode::OK, "{body_out}");
+    assert_eq!(serde_json::from_str::<Value>(&body_out).unwrap()["state"], "signed_out");
+}

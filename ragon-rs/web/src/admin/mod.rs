@@ -28,6 +28,8 @@ pub mod placement;
 pub mod registry;
 pub mod openapi;
 mod rest;
+mod rest_adapters;
+mod surfaces;
 mod discovery;
 mod wire_json;
 pub mod runtime;
@@ -598,7 +600,8 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     let (head, body) = request.into_parts();
     let path = head.uri.path().to_string();
     let rest = path.strip_prefix("/api/admin/").unwrap_or_default().to_string();
-    let peer: Option<IpAddr> = head.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
+    let peer_addr: Option<SocketAddr> = head.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0);
+    let peer: Option<IpAddr> = peer_addr.map(|addr| addr.ip());
     let interface = head.extensions.get::<Interface>().map(|interface| interface.0);
     let reach = classify(peer, interface, server.through_proxy(&head.headers));
     // The live log's WebSocket carries no Authorization header (a browser cannot set one): its
@@ -615,6 +618,11 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     let resource = fixed.as_ref().map(|(op, _)| *op);
     if resource.is_some_and(|op| op.id == "getDescription") {
         return ([(header::CONTENT_TYPE, "application/json")], openapi::description()).into_response();
+    }
+    if let Some((op, params)) = &fixed
+        && surfaces::is_pre_admit(&op.id)
+    {
+        return surfaces::pre_admit(&server, head, op, params, body).await;
     }
     // Never use a caller-supplied REST path (including an unknown path) as an audit label.
     let audit_action = match v1_path {
@@ -678,6 +686,21 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     if let Some((op, params)) = &fixed
         && matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices") {
         return discovery::read(&server, &caller, &headers, &head.uri, op, params, key_record.as_ref()).await;
+    }
+    if let Some((op, params)) = &fixed
+        && surfaces::is_node_resource(&op.id)
+    {
+        return surfaces::node_resource(
+            &server,
+            &caller,
+            &headers,
+            &head.uri,
+            peer_addr,
+            op,
+            params,
+            key_record.as_ref(),
+        )
+        .await;
     }
     let (rest, body) = if v1_path.is_some() {
         // These resources use the same human-only adapters as the page. Other fixed
@@ -939,7 +962,7 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
         let now = admin.clock.now();
         admin.state().active(&caller.user_id, now);
         write("-", name, "ok");
-        return answer(StatusCode::OK, json!({ "ok": true }));
+        return answer(StatusCode::OK, json!({ "ok": true, "state": "unlocked" }));
     }
     match admin.parts().step_up.mint(&caller.user_id, &action, &hash, &node) {
         Some(token) => {
