@@ -29,7 +29,7 @@ function loadedFleet(): AdminTransport {
     "node.user.list": {
       users: [
         { username: "sample-account", role: "admin", created: 1, devices: [], sessions: [], channels: [] },
-        { username: "ana", role: "user", created: 1, group: "eng", devices: [], sessions: [], channels: [{ id: "0123456789abcdef", kind: "signal" }] },
+        { username: "ana", role: "user", created: 1, group: "eng", devices: ["laptop"], sessions: [], channels: [{ id: "0123456789abcdef", kind: "signal" }] },
       ],
       removed: [{ selector: "gone", name: "gone", removed: 10, keptUntil: 1_702_592_000, hasChat: false }],
       keys: [{ selector: KEY, username: "ana", name: "laptop", lastUse: null }],
@@ -74,16 +74,19 @@ function problemFleet(): AdminTransport {
   };
 }
 
-/** What an administrator does on a page before a control appears: pick an account with chats, switch to the table. */
+/** The row controls of the open person's details: one button each, no list to fall back to. */
+const SELECTED_PERSON = new Set(["node.user.promote", "node.user.demote", "node.user.remove"]);
+
+/** A person's controls are on the page only after the administrator opens that person's details. */
+async function openPerson(container: HTMLElement, name: string) {
+  const button = container.querySelector<HTMLButtonElement>(`[data-admin-control="accounts-people.select.${name}"]`);
+  if (!button || button.getAttribute("aria-pressed") === "true") return;
+  await act(async () => { button.click(); });
+  await settle();
+}
+
+/** What an administrator does on a page before a control appears: switch to the table. */
 async function reveal(area: Area, container: HTMLElement) {
-  if (area === "accounts") {
-    const select = container.querySelector<HTMLSelectElement>('[data-ask-id="node.user.reset.name"]');
-    if (!select) return;
-    await act(async () => {
-      select.value = "ana";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-  }
   if (area === "dashboard") {
     const table = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Table");
     if (table) await act(async () => { table.click(); });
@@ -115,19 +118,27 @@ describe("the Ask reference on mounted pages", () => {
         });
         await settle();
         await reveal(area, container);
-        for (const item of registrations.filter(entry => entry.page === area)) {
-          const destination: AskDestination & { control: string } = { node: node.id, page: area, control: item.id };
-          const element = findAnchor(container, destination) as HTMLElement | null;
-          if (!element) continue;
-          expect(anchorLabel(element), `${area}/${item.id}`).not.toBe("");
-          if (item.perRow) {
-            const own = item.perNode ? `[data-ask-node="${node.id}"]` : "";
-            const row = container.querySelector(`[data-ask-id="${item.id}"][data-ask-row]${own}`)!.getAttribute("data-ask-row")!;
-            const reached = findAnchor(container, { ...destination, row }) as HTMLElement | null;
-            expect(reached?.getAttribute("data-ask-row"), `${area}/${item.id} row ${row}`).toBe(row);
-            rowsFollowed.add(`${area}/${item.id}`);
+        for (const person of area === "accounts" ? ["ana", "sample-account"] : [null]) {
+          if (person !== null) await openPerson(container, person);
+          for (const item of registrations.filter(entry => entry.page === area)) {
+            const destination: AskDestination & { control: string } = { node: node.id, page: area, control: item.id };
+            let element = findAnchor(container, destination) as HTMLElement | null;
+            if (!element && SELECTED_PERSON.has(item.id)) {
+              // One button for the person whose details are open: a destination reaches it only by naming them.
+              const own = container.querySelector(`[data-ask-id="${item.id}"][data-ask-row]`)?.getAttribute("data-ask-row");
+              if (own) element = findAnchor(container, { ...destination, row: own }) as HTMLElement | null;
+            }
+            if (!element) continue;
+            expect(anchorLabel(element), `${area}/${item.id}`).not.toBe("");
+            if (item.perRow) {
+              const own = item.perNode ? `[data-ask-node="${node.id}"]` : "";
+              const row = container.querySelector(`[data-ask-id="${item.id}"][data-ask-row]${own}`)!.getAttribute("data-ask-row")!;
+              const reached = findAnchor(container, { ...destination, row }) as HTMLElement | null;
+              expect(reached?.getAttribute("data-ask-row"), `${area}/${item.id} row ${row}`).toBe(row);
+              rowsFollowed.add(`${area}/${item.id}`);
+            }
+            unresolved.delete(`${area}/${item.id}`);
           }
-          unresolved.delete(`${area}/${item.id}`);
         }
         act(() => root.unmount());
         container.remove();
