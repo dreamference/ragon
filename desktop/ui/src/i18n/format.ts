@@ -153,6 +153,46 @@ export function shownArguments(source: string): Set<string> {
   return shown;
 }
 
+/**
+ * Plural arguments with a case that covers more than one count yet prints no number. Arabic
+ * "many {عقدة}" covers 11 to 99, so "Showing 2 of 23" would lose the 23; "one {عقدة واحدة}" names
+ * its single count and passes. Exact cases ("=0") always pass.
+ */
+export function countlessPluralArguments(source: string, locale: string): Set<string> {
+  const found = new Set<string>();
+  const prints = (nodes: MessageNode[], name: string): boolean =>
+    nodes.some((node) => node.kind === "number" || (node.kind === "argument" && node.name === name)
+      || (node.kind === "select" && Object.values(node.cases).some((nested) => prints(nested, name))));
+  const walk = (nodes: MessageNode[]) => {
+    for (const node of nodes) {
+      if (node.kind === "plural") {
+        for (const [label, nested] of Object.entries(node.cases)) {
+          if (!label.startsWith("=") && coversSeveralCounts(locale, label) && !prints(nested, node.name)) found.add(node.name);
+        }
+      }
+      if (node.kind === "plural" || node.kind === "select") Object.values(node.cases).forEach(walk);
+    }
+  };
+  walk(parseMessage(source));
+  return found;
+}
+
+const severalCounts = new Map<string, boolean>();
+
+function coversSeveralCounts(locale: string, category: string): boolean {
+  const key = `${locale}\u0000${category}`;
+  let several = severalCounts.get(key);
+  if (several === undefined) {
+    let counts = 0;
+    for (let value = 0; value <= 1000 && counts < 2; value += 1) {
+      if (pluralCategory(locale, value) === category) counts += 1;
+    }
+    several = counts > 1;
+    severalCounts.set(key, several);
+  }
+  return several;
+}
+
 /** Plural case labels a message uses, per plural argument. */
 export function pluralCases(source: string): Map<string, string[]> {
   const found = new Map<string, string[]>();
