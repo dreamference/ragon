@@ -1825,7 +1825,7 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
         Typed::Right => {}
         Typed::Wrong => {
             write(shown_node, shown_action, "refused: wrong password");
-            return failure(StatusCode::FORBIDDEN, text::WRONG_PASSWORD, json!({}));
+            return failure(StatusCode::FORBIDDEN, text::WRONG_PASSWORD, json!({ "refused": "password" }));
         }
         Typed::NoPassword => {
             write(shown_node, shown_action, "refused: no password");
@@ -1833,7 +1833,7 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
         }
         Typed::Locked => {
             write(shown_node, shown_action, "refused: step-up locked");
-            return failure(StatusCode::TOO_MANY_REQUESTS, text::STEP_UP_LOCKED, json!({}));
+            return failure(StatusCode::TOO_MANY_REQUESTS, text::STEP_UP_LOCKED, json!({ "refused": "step_up_locked" }));
         }
         Typed::Unavailable => {
             write(shown_node, shown_action, "refused: accounts unavailable");
@@ -3235,7 +3235,7 @@ async fn run(
             let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
             match given {
                 None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": asked_risk, "confirm": "nodeName" })),
-                Some(typed) if !crate::auth::same_secret(typed.trim(), &name) => return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({})),
+                Some(typed) if !crate::auth::same_secret(typed.trim(), &name) => return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" })),
                 Some(_) => {}
             }
         } else {
@@ -3249,8 +3249,8 @@ async fn run(
             let hash = crate::auth::sha256_hex(&hash_source.to_string());
             match parts.step_up.consume(&caller.user_id, &action, &hash, &node, token) {
                 Ok(()) => {}
-                Err(StepUpFail::Locked) => return refuse(StatusCode::TOO_MANY_REQUESTS, text::STEP_UP_LOCKED, "step-up locked", json!({})),
-                Err(StepUpFail::Invalid) => return refuse(StatusCode::FORBIDDEN, text::STEP_UP_REFUSED, "step-up", json!({})),
+                Err(StepUpFail::Locked) => return refuse(StatusCode::TOO_MANY_REQUESTS, text::STEP_UP_LOCKED, "step-up locked", json!({ "refused": "step_up_locked" })),
+                Err(StepUpFail::Invalid) => return refuse(StatusCode::FORBIDDEN, text::STEP_UP_REFUSED, "step-up", json!({ "refused": "step_up" })),
             }
         }
         stepped = true;
