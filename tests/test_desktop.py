@@ -614,7 +614,9 @@ def test_window_background_is_painted_rather_than_left_black():
     # A repaint gap shows the window's own background: the page paints its canvas itself, and the
     # window's background is the theme's canvas (theme.ts, DESKTOP_PARITY item 11), never left black
     # or white in the other theme.
-    styles = (ELECTRON.parent / "ui" / "src" / "styles.css").read_text(encoding="utf-8")
+    styles = (ELECTRON.parents[1] / "ragon-rs" / "web" / "static" / "design.css").read_text(
+        encoding="utf-8"
+    )
     assert "body { background: var(--canvas); }" in styles
     assert "--canvas: #ffffff;" in styles
     assert ':root[data-theme="dark"] {' in styles
