@@ -64,9 +64,13 @@ def test_the_hooks_hold_a_shared_lock_that_box_level_proofs_wait_for() -> None:
     assert '$SharedDir = "C:\\ci-lock\\shared"' in lock
     # The exclusive holder takes the box lock first, then waits for the shared holders; a shared
     # holder steps back when an exclusive one arrived between its check and its write.
-    exclusive = lock[lock.index("function Enter-ExclusiveBoxLock"):lock.index("function Exit-ExclusiveBoxLock")]
+    exclusive = lock[
+        lock.index("function Enter-ExclusiveBoxLock") : lock.index("function Exit-ExclusiveBoxLock")
+    ]
     assert exclusive.index("[IO.FileMode]::CreateNew") < exclusive.index("Get-SharedHolders")
-    shared = lock[lock.index("function Enter-SharedBoxLock"):lock.index("function Exit-SharedBoxLock")]
+    shared = lock[
+        lock.index("function Enter-SharedBoxLock") : lock.index("function Exit-SharedBoxLock")
+    ]
     assert shared.count("if (-not (Test-Path $BoxLock))") == 2
     assert "Stop-Process" not in lock
 
@@ -116,5 +120,8 @@ def test_a_second_instance_keeps_the_first_able_to_log_on() -> None:
     # service that logs on as it gets the new one too, through CIM rather than a command line.
     text = (RUNNER_DIR / "setup.ps1").read_text()
     assert '$_.StartName -eq ".\\$Account" -and $_.Name -ne $service' in text
-    assert "Invoke-CimMethod -InputObject $_ -MethodName Change -Arguments @{ StartPassword = $password }" in text
+    assert (
+        "Invoke-CimMethod -InputObject $_ -MethodName Change -Arguments @{ StartPassword = $password }"
+        in text
+    )
     assert "sc.exe" not in text
