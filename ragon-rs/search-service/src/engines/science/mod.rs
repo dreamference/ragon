@@ -55,7 +55,7 @@ pub fn engines() -> Vec<Box<dyn Engine>> {
     vec![
         Box::new(arxiv::Arxiv),
         Box::new(semantic_scholar::SemanticScholar),
-        Box::new(pubmed::PubMed),
+        Box::new(pubmed::PubMed::new()),
         Box::new(crossref::Crossref),
         Box::new(openalex::OpenAlex),
     ]

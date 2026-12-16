@@ -11,12 +11,50 @@ use super::{
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
 use reqwest::{RequestBuilder, Url};
 use serde::Deserialize;
-use std::{collections::BTreeMap, future::Future, time::SystemTime};
+#[cfg(test)]
+use std::sync::Arc;
+use std::{borrow::Cow, collections::BTreeMap, future::Future, time::SystemTime};
 
 const ESEARCH_ENDPOINT: &str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi";
 const EFETCH_ENDPOINT: &str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi";
 
-pub struct PubMed;
+pub struct PubMed {
+    esearch_endpoint: Cow<'static, str>,
+    efetch_endpoint: Cow<'static, str>,
+    #[cfg(test)]
+    test_pacer: Option<Arc<ProviderPacer>>,
+}
+
+impl Default for PubMed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PubMed {
+    pub fn new() -> Self {
+        Self {
+            esearch_endpoint: Cow::Borrowed(ESEARCH_ENDPOINT),
+            efetch_endpoint: Cow::Borrowed(EFETCH_ENDPOINT),
+            #[cfg(test)]
+            test_pacer: None,
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    fn with_endpoints_and_pacer(
+        esearch_endpoint: String,
+        efetch_endpoint: String,
+        pacer: Arc<ProviderPacer>,
+    ) -> Self {
+        Self {
+            esearch_endpoint: Cow::Owned(esearch_endpoint),
+            efetch_endpoint: Cow::Owned(efetch_endpoint),
+            test_pacer: Some(pacer),
+        }
+    }
+}
 
 #[async_trait]
 impl Engine for PubMed {
@@ -33,29 +71,65 @@ impl Engine for PubMed {
     }
 
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
-        execute_paced_search(
+        #[cfg(test)]
+        let pacer: &ProviderPacer = self
+            .test_pacer
+            .as_deref()
+            .unwrap_or_else(|| global_pacer());
+        #[cfg(not(test))]
+        let pacer: &ProviderPacer = global_pacer();
+
+        execute_paced_search_at(
             q,
             ctx,
-            global_pacer(),
+            pacer,
             SystemTime::now(),
+            &self.esearch_endpoint,
+            &self.efetch_endpoint,
             |request| ctx.send(request),
         )
         .await
     }
 }
 
+#[cfg(test)]
 pub(super) async fn execute_paced_search<F, Fut>(
     q: &Query,
     ctx: &EngineCtx,
     pacer: &ProviderPacer,
     now: SystemTime,
+    transport: F,
+) -> Result<Vec<RawResult>, EngineError>
+where
+    F: FnMut(RequestBuilder) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, EngineError>>,
+{
+    execute_paced_search_at(
+        q,
+        ctx,
+        pacer,
+        now,
+        ESEARCH_ENDPOINT,
+        EFETCH_ENDPOINT,
+        transport,
+    )
+    .await
+}
+
+pub(super) async fn execute_paced_search_at<F, Fut>(
+    q: &Query,
+    ctx: &EngineCtx,
+    pacer: &ProviderPacer,
+    now: SystemTime,
+    esearch_endpoint: &str,
+    efetch_endpoint: &str,
     mut transport: F,
 ) -> Result<Vec<RawResult>, EngineError>
 where
     F: FnMut(RequestBuilder) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, EngineError>>,
 {
-    let Some(esearch_req) = build_esearch_request(q, ctx, now)? else {
+    let Some(esearch_req) = build_esearch_request_at(esearch_endpoint, q, ctx, now)? else {
         return Ok(Vec::new());
     };
     if ctx.airgapped() {
@@ -69,7 +143,7 @@ where
         return Ok(Vec::new());
     }
 
-    let efetch_req = build_efetch_request(&ids, ctx)?;
+    let efetch_req = build_efetch_request_at(efetch_endpoint, &ids, ctx)?;
     if ctx.airgapped() {
         return Err(EngineError::Refused { retry_after: None });
     }
@@ -79,7 +153,17 @@ where
     parse_efetch_xml(&efetch_bytes, &ids)
 }
 
+#[cfg(test)]
 pub(super) fn build_esearch_request(
+    q: &Query,
+    ctx: &EngineCtx,
+    now: SystemTime,
+) -> Result<Option<RequestBuilder>, EngineError> {
+    build_esearch_request_at(ESEARCH_ENDPOINT, q, ctx, now)
+}
+
+fn build_esearch_request_at(
+    endpoint: &str,
     q: &Query,
     ctx: &EngineCtx,
     now: SystemTime,
@@ -93,7 +177,7 @@ pub(super) fn build_esearch_request(
         return Ok(None);
     }
 
-    let mut url = Url::parse(ESEARCH_ENDPOINT)
+    let mut url = Url::parse(endpoint)
         .map_err(|_| EngineError::Parse("invalid PubMed esearch endpoint".into()))?;
     {
         let mut params = url.query_pairs_mut();
@@ -121,11 +205,20 @@ pub(super) fn build_esearch_request(
     Ok(Some(ctx.get(url.as_str())))
 }
 
+#[cfg(test)]
 pub(super) fn build_efetch_request(
     ids: &[String],
     ctx: &EngineCtx,
 ) -> Result<RequestBuilder, EngineError> {
-    let mut url = Url::parse(EFETCH_ENDPOINT)
+    build_efetch_request_at(EFETCH_ENDPOINT, ids, ctx)
+}
+
+fn build_efetch_request_at(
+    endpoint: &str,
+    ids: &[String],
+    ctx: &EngineCtx,
+) -> Result<RequestBuilder, EngineError> {
+    let mut url = Url::parse(endpoint)
         .map_err(|_| EngineError::Parse("invalid PubMed efetch endpoint".into()))?;
     {
         let mut params = url.query_pairs_mut();
@@ -405,7 +498,7 @@ mod tests {
 
     #[test]
     fn metadata_matches_science_contract() {
-        let engine = PubMed;
+        let engine = PubMed::new();
         assert_eq!(engine.id(), "pubmed");
         assert_eq!(engine.categories(), &[Category::Science]);
         assert!(!engine.needs_key());
@@ -574,5 +667,222 @@ mod tests {
             fetch_params.get("api_key").map(String::as_str),
             Some("ncbi-key")
         );
+    }
+}
+
+#[allow(unexpected_cfgs)]
+#[cfg(all(test, engine_science))]
+mod integrated_router_tests {
+    use super::super::MIN_PROVIDER_INTERVAL;
+    use super::*;
+    use crate::core::router;
+    use axum::{http::StatusCode, routing::get};
+    use serde_json::{Value, json};
+    use std::{
+        net::Ipv4Addr,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Instant,
+    };
+
+    const ESEARCH_FIXTURE: &[u8] =
+        include_bytes!("../../../tests/fixtures/pubmed/esearch.json");
+    const EFETCH_FIXTURE: &[u8] =
+        include_bytes!("../../../tests/fixtures/pubmed/efetch.xml");
+
+    #[tokio::test]
+    async fn pubmed_completes_ten_second_paced_esearch_and_efetch_through_core_router_gate() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("loopback listener");
+        let addr = listener.local_addr().expect("local addr");
+
+        let dispatches: Arc<Mutex<Vec<(&'static str, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
+        let esearch_log = Arc::clone(&dispatches);
+        let efetch_log = Arc::clone(&dispatches);
+
+        let engine = PubMed::with_endpoints_and_pacer(
+            format!("http://{addr}/entrez/eutils/esearch.fcgi"),
+            format!("http://{addr}/entrez/eutils/efetch.fcgi"),
+            Arc::new(ProviderPacer::new(MIN_PROVIDER_INTERVAL)),
+        );
+
+        let app = router(
+            vec![Box::new(engine)],
+            EngineCtx::new(BTreeMap::new()).expect("ctx"),
+        )
+        .expect("router")
+        .route(
+            "/entrez/eutils/esearch.fcgi",
+            get(move || {
+                let log = Arc::clone(&esearch_log);
+                async move {
+                    log.lock().expect("log").push(("esearch", Instant::now()));
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        ESEARCH_FIXTURE,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/entrez/eutils/efetch.fcgi",
+            get(move || {
+                let log = Arc::clone(&efetch_log);
+                async move {
+                    log.lock().expect("log").push(("efetch", Instant::now()));
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/xml")],
+                        EFETCH_FIXTURE,
+                    )
+                }
+            }),
+        );
+
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .expect("client");
+
+        let reply: Value = client
+            .get(format!("http://{addr}/search"))
+            .query(&[
+                ("q", "quantum error correction"),
+                ("categories", "science"),
+                ("engines", "pubmed"),
+                ("format", "json"),
+            ])
+            .send()
+            .await
+            .expect("search response")
+            .error_for_status()
+            .expect("200 OK")
+            .json()
+            .await
+            .expect("search JSON");
+
+        assert_eq!(
+            reply["unresponsive_engines"],
+            json!([]),
+            "PubMed 10 s paced ESearch+EFetch must succeed within core gate's 25 s budget"
+        );
+        let results = reply["results"].as_array().expect("results array");
+        assert_eq!(results.len(), 2);
+        assert_eq!(
+            results[0]["url"],
+            json!("https://pubmed.ncbi.nlm.nih.gov/36002485/")
+        );
+        assert_eq!(
+            results[0]["title"],
+            json!("Quantum error correction with silicon spin qubits.")
+        );
+        assert_eq!(results[0]["engines"], json!(["pubmed"]));
+        assert_eq!(results[0]["publishedDate"], json!("2022-08"));
+        assert_eq!(
+            results[1]["url"],
+            json!("https://pubmed.ncbi.nlm.nih.gov/36949196/")
+        );
+
+        {
+            let calls = dispatches.lock().expect("log");
+            assert_eq!(
+                calls.len(),
+                2,
+                "core gate must not time out at 8 s or retry ESearch"
+            );
+            assert_eq!(calls[0].0, "esearch");
+            assert_eq!(calls[1].0, "efetch");
+            let gap = calls[1].1.saturating_duration_since(calls[0].1);
+            assert!(
+                gap >= MIN_PROVIDER_INTERVAL,
+                "real-path ESearch->EFetch gap ({gap:?}) must honor 10 s I4 minimum"
+            );
+        }
+
+        let config: Value = client
+            .get(format!("http://{addr}/config"))
+            .send()
+            .await
+            .expect("config response")
+            .error_for_status()
+            .expect("config 200")
+            .json()
+            .await
+            .expect("config JSON");
+        assert_eq!(config["engines"][0]["name"], json!("pubmed"));
+        assert_eq!(config["engines"][0]["state"], json!("ready"));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn pubmed_http_200_rate_limit_suspends_engine_in_core_router_gate() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("loopback listener");
+        let addr = listener.local_addr().expect("local addr");
+        let esearch_calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&esearch_calls);
+
+        let engine = PubMed::with_endpoints_and_pacer(
+            format!("http://{addr}/entrez/eutils/esearch.fcgi"),
+            format!("http://{addr}/entrez/eutils/efetch.fcgi"),
+            Arc::new(ProviderPacer::new(MIN_PROVIDER_INTERVAL)),
+        );
+
+        let app = router(
+            vec![Box::new(engine)],
+            EngineCtx::new(BTreeMap::new()).expect("ctx"),
+        )
+        .expect("router")
+        .route(
+            "/entrez/eutils/esearch.fcgi",
+            get(move || {
+                let count = Arc::clone(&observed);
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        r#"{"error":"API rate limit exceeded","count":"3"}"#,
+                    )
+                }
+            }),
+        );
+
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().expect("client");
+
+        for query in ["quantum error correction", "stabilizer codes"] {
+            let reply: Value = client
+                .get(format!("http://{addr}/search"))
+                .query(&[
+                    ("q", query),
+                    ("categories", "science"),
+                    ("engines", "pubmed"),
+                    ("format", "json"),
+                ])
+                .send()
+                .await
+                .expect("response")
+                .error_for_status()
+                .expect("200")
+                .json()
+                .await
+                .expect("json");
+            assert_eq!(
+                reply["unresponsive_engines"],
+                json!([["pubmed", "Suspended: access denied"]])
+            );
+            assert_eq!(esearch_calls.load(Ordering::SeqCst), 1);
+        }
+
+        server.abort();
     }
 }
