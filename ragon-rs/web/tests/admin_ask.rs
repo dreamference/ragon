@@ -698,3 +698,138 @@ async fn canaries_in_confirm_and_step_up_never_enter_audit_and_api_keys_cannot_u
     assert_eq!(send(&env, &ask_run(N1, "chat.stop", json!({}), 3, &ticket(&card), Some("studio")).as_token("rgn-admin-key")).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(runs(&env), 0);
 }
+
+// X1 server finding (1): fleet target membership and revisions are frozen into the review and rechecked before dispatch.
+
+#[tokio::test]
+async fn fleet_tag_membership_and_revision_changes_are_refused_with_zero_runs() {
+    let env = env("x1-fleet-membership", true).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "0123456789abcdef".into(), member: false };
+    let tags_file = env._dir.0.join("home/.local/state/dreamference/admin-fleet-tags.json");
+    std::fs::create_dir_all(tags_file.parent().unwrap()).unwrap();
+    std::fs::write(&tags_file, json!({ N1: ["gpu"], N2: ["gpu"] }).to_string()).unwrap();
+    let fleet_inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "tag": "gpu" });
+    let card = reviewed(&env, &review("Pause night shift on the gpu fleet.", N1, "fleet.run", fleet_inputs.clone())).await;
+    assert_eq!(card["target"]["scope"], "fleet");
+    let members = card["target"]["members"].as_array().expect("frozen fleet members on the review card");
+    assert_eq!(members.len(), 2);
+    assert_eq!((members[0]["id"].as_str(), members[0]["name"].as_str()), (Some(N1), Some("studio")));
+    assert_eq!((members[1]["id"].as_str(), members[1]["name"].as_str()), (Some(N2), Some("attic")));
+    assert!(members.iter().all(|member| member["revision"].as_str().is_some_and(|rev| !rev.is_empty())));
+    // Membership changes after review (N2 loses tag `gpu`): refused before dispatch, zero runner calls.
+    std::fs::write(&tags_file, json!({ N1: ["gpu"] }).to_string()).unwrap();
+    let (status, body) = send(&env, &ask_run(N1, "fleet.run", fleet_inputs.clone(), 1, &ticket(&card), Some("studio"))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0, "zero runner calls after tag membership changed");
+    // A member revision/name change after review also invalidates a node-list fleet review.
+    let list_inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1, N2] });
+    let list_card = reviewed(&env, &review("Pause night shift on studio and attic.", N1, "fleet.run", list_inputs.clone())).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic-renamed", N1));
+    let (status, body) = send(&env, &ask_run(N1, "fleet.run", list_inputs.clone(), 2, &ticket(&list_card), Some("studio"))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0, "zero runner calls after member revision changed");
+    // Unchanged membership dispatches once with the exact frozen node IDs.
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic", N1));
+    std::fs::write(&tags_file, json!({ N1: ["gpu"], N2: ["gpu"] }).to_string()).unwrap();
+    let valid_card = reviewed(&env, &review("Pause night shift on the gpu fleet.", N1, "fleet.run", fleet_inputs.clone())).await;
+    let (status, _) = send(&env, &ask_run(N1, "fleet.run", fleet_inputs, 3, &ticket(&valid_card), Some("studio"))).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(runs(&env), 1);
+    assert_eq!(env.runs.lock().unwrap()[0].inputs["nodes"], json!([N1, N2]));
+}
+
+// X1 server finding (2): uploads are redacted recursively before every audit write (refused and completed).
+
+#[tokio::test]
+async fn uploads_are_redacted_from_audit_on_both_refused_and_completed_submissions() {
+    let env = env("x1-upload-redact", true).await;
+    // `{"marker":"UploadBodyCanary77"}` (31 bytes) in base64: `eyJtYXJrZXIiOiJVcGxvYWRCb2R5Q2FuYXJ5NzcifQ==`
+    let encoded = "eyJtYXJrZXIiOiJVcGxvYWRCb2R5Q2FuYXJ5NzcifQ==";
+    let upload = json!({ "name": "UploadNameCanary66.json", "type": "json", "size": 31, "data": encoded });
+    let card = reviewed(&env, &review("Import the account archive.", N1, "node.user.import", json!({}))).await;
+    // Refused submission (missing step-up): upload envelope must still be redacted in audit.
+    let refused_run = ask_run(N1, "node.user.import", json!({ "file": upload.clone() }), 1, &ticket(&card), Some("studio"));
+    assert_eq!(send(&env, &refused_run).await.0, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(last_audit(&env)["inputs"]["file"], "<upload>");
+    // Completed submission (with step-up): runner receives upload, audit records only `<upload>`.
+    let mut ok_run = ask_run(N1, "node.user.import", json!({ "file": upload.clone() }), 2, &ticket(&card), Some("studio"));
+    ok_run.body.as_mut().unwrap()["stepUp"] = json!("good");
+    assert_eq!(send(&env, &ok_run).await.0, StatusCode::OK);
+    assert_eq!(last_audit(&env)["inputs"]["file"], "<upload>");
+    // Direct unreviewed `fleet.import` refusal and completion also scrub upload data and passphrase.
+    let mut fleet_import = Spec::post("run", json!({
+        "node": N1, "action": "fleet.import",
+        "inputs": { "file": upload, "passphrase": "FleetPassCanary55" },
+        "nonce": uuid(3), "stepUp": "good"
+    }));
+    assert_eq!(send(&env, &fleet_import).await.0, StatusCode::OK);
+    assert_eq!(last_audit(&env)["inputs"], json!({ "file": "<upload>", "passphrase": "<secret>" }));
+    fleet_import.body.as_mut().unwrap()["stepUp"] = json!("bad");
+    fleet_import.body.as_mut().unwrap()["nonce"] = json!(uuid(4));
+    assert_eq!(send(&env, &fleet_import).await.0, StatusCode::FORBIDDEN);
+    let all_audit = audit_text(&env);
+    for canary in ["UploadBodyCanary77", "UploadNameCanary66", encoded, "FleetPassCanary55"] {
+        assert!(!all_audit.contains(canary), "leaked {canary} into audit");
+    }
+}
+
+// X1 server finding (3): refusal audit records fixed identifiers until catalogue and fleet inventory validate them.
+
+#[tokio::test]
+async fn refusal_audit_records_only_fixed_identifiers_before_catalogue_and_fleet_validation() {
+    let env = env("x1-unchecked-ids", true).await;
+    let bad_node = "UncheckedNodeCanary11";
+    let bad_action = "UncheckedActionCanary22";
+    let bad_meta = "UncheckedMetaCanary33";
+    // Unchecked node/action/extra metadata on credential refusal, bad words, invalid message, unknown action and unknown node.
+    for body in [
+        json!({ "node": bad_node, "action": bad_action, "inputs": {}, "words": "my password is hunter2", "extra": bad_meta }),
+        json!({ "node": bad_node, "action": bad_action, "inputs": {}, "words": "   ", "extra": bad_meta }),
+        json!({ "node": bad_node, "action": bad_action, "inputs": {}, "words": "Stop chat.", "extra": bad_meta }),
+        json!({ "node": N1, "action": bad_action, "inputs": {}, "words": "Stop chat." }),
+        json!({ "node": "33333333-3333-4333-8333-333333333333", "action": "chat.stop", "inputs": {}, "words": "Stop chat." }),
+    ] {
+        assert!(send(&env, &Spec::post("askReview", body)).await.0.is_client_error());
+        let line = last_audit(&env);
+        assert!(matches!(line["node"].as_str(), Some("-" | N1)), "unexpected node in audit: {line}");
+        assert!(matches!(line["action"].as_str(), Some("admin/askReview" | "chat.stop")), "unexpected action in audit: {line}");
+    }
+    // Rate-limit refusal on the 7th review also must not log unchecked node/action strings.
+    let _ = send(&env, &Spec::post("askReview", json!({ "node": N1, "action": "chat.stop", "inputs": {}, "words": "Stop chat." }))).await;
+    let (status, _) = send(&env, &Spec::post("askReview", json!({ "node": bad_node, "action": bad_action, "inputs": {}, "words": "Stop chat." }))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!((last_audit(&env)["node"].as_str(), last_audit(&env)["action"].as_str()), (Some("-"), Some("admin/askReview")));
+    // Unchecked node/action on `admin/run` refusal also records `-` and `admin/run`.
+    assert_eq!(send(&env, &Spec::post("run", json!({ "node": bad_node, "action": bad_action, "inputs": {}, "nonce": uuid(1), "extra": bad_meta }))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!((last_audit(&env)["node"].as_str(), last_audit(&env)["action"].as_str()), (Some("-"), Some("admin/run")));
+    let all_audit = audit_text(&env);
+    for canary in [bad_node, bad_action, bad_meta, "33333333-3333-4333-8333-333333333333", "hunter2"] {
+        assert!(!all_audit.contains(canary), "leaked {canary} into audit");
+    }
+}
+
+// X1 server finding (4): account actions reviewed while a member node is selected record the executing primary separately from UI selection.
+
+#[tokio::test]
+async fn account_actions_reviewed_from_a_member_record_the_primary_as_execution_node() {
+    let env = env("x1-audit-target-node", true).await;
+    let inputs = json!({ "role": "user", "expires": "1d" });
+    let card = reviewed(&env, &review("Make a regular invite good for a day.", N2, "node.user.invite", inputs.clone())).await;
+    assert_eq!(card["target"], json!({ "id": N1, "name": "studio", "scope": "primary" }));
+    let review_audit = last_audit(&env);
+    assert_eq!((review_audit["node"].as_str(), review_audit["selectedNode"].as_str(), review_audit["result"].as_str()), (Some(N1), Some(N2), Some("reviewed")));
+    // Wrong confirmation refusal after target resolution also records primary `N1` as `node` and `N2` as `selectedNode`.
+    assert_eq!(send(&env, &ask_run(N2, "node.user.invite", inputs.clone(), 1, &ticket(&card), Some("attic"))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    let refused_audit = last_audit(&env);
+    assert_eq!((refused_audit["node"].as_str(), refused_audit["selectedNode"].as_str()), (Some(N1), Some(N2)));
+    // Completion records primary `N1` as `node` and `N2` as `selectedNode`.
+    assert_eq!(send(&env, &ask_run(N2, "node.user.invite", inputs.clone(), 2, &ticket(&card), Some("studio"))).await.0, StatusCode::OK);
+    let done_audit = last_audit(&env);
+    assert_eq!((done_audit["node"].as_str(), done_audit["selectedNode"].as_str(), done_audit["result"].as_str()), (Some(N1), Some(N2), Some("ok")));
+    // Official v1 assistant review and cancel routes: a spent ticket reports `cancelled: false, state: "used"`.
+    let used_cancel = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": ticket(&card) }))).await;
+    assert_eq!((used_cancel.0, json_of(&used_cancel.1)["cancelled"].as_bool(), json_of(&used_cancel.1)["state"].as_str()), (StatusCode::OK, Some(false), Some("used")));
+    let v1_card = reviewed(&env, &Spec::post("v1/assistant/reviews", json!({ "node": N2, "action": "node.user.invite", "inputs": inputs, "words": "Invite via official v1 route." }))).await;
+    let fresh_cancel = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": ticket(&v1_card) }))).await;
+    assert_eq!((fresh_cancel.0, json_of(&fresh_cancel.1)["cancelled"].as_bool(), json_of(&fresh_cancel.1)["state"].as_str()), (StatusCode::OK, Some(true), Some("cancelled")));
+}

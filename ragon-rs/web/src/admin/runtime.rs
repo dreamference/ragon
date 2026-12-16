@@ -126,6 +126,16 @@ impl Fleet for LocalRuntime {
             .is_none_or(|auth| auth.is_null() || auth == "primary")
             .then_some(local.id)
     }
+
+    fn tagged_nodes(&self, tag: &str) -> Option<Vec<String>> {
+        super::ask_actions::read_tagged_nodes(&self.home.join(".local/state/dreamference/admin-fleet-tags.json"), tag)
+    }
+
+    fn node_revision(&self, node: &NodeInfo) -> String {
+        let member_raw = std::fs::read_to_string(self.config().join("nodes").join(format!("{}.json", node.id))).unwrap_or_default();
+        let tags = super::ask_actions::node_tags_in(&self.home.join(".local/state/dreamference/admin-fleet-tags.json"), &node.id);
+        crate::auth::sha256_hex(&json!([node.id, node.name, member_raw, tags]).to_string())
+    }
 }
 
 impl Runner for LocalRuntime {

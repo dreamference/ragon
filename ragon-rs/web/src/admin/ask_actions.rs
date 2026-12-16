@@ -39,12 +39,14 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::Caller;
+use super::Fleet;
 use super::Reach;
 use super::Record;
 use super::answer;
 use super::audit;
 use super::failure;
 use super::text;
+use std::path::Path;
 use crate::policy::AdminCatalogue;
 use crate::policy::AdminLists;
 use crate::server::Server;
@@ -336,6 +338,108 @@ pub fn new_ticket_id() -> String {
     format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
 }
 
+/// One server-resolved fleet member frozen into a `fleet.run` review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FleetMember {
+    pub id: String,
+    pub name: String,
+    pub revision: String,
+}
+
+/// Reads the sorted distinct node IDs carrying `tag` from `admin-fleet-tags.json` (`dreamference/admin/fleet.py`).
+/// An absent file means no node has the tag (`Some(vec![])`); corrupt JSON fails closed (`None`).
+pub fn read_tagged_nodes(path: &Path, tag: &str) -> Option<Vec<String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let table = serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok()?;
+    let mut matched: Vec<String> = table
+        .into_iter()
+        .filter_map(|(node, tags)| {
+            let held = tags.as_array()?;
+            held.iter().any(|entry| entry.as_str() == Some(tag)).then_some(node)
+        })
+        .collect();
+    matched.sort();
+    matched.dedup();
+    Some(matched)
+}
+
+/// Sorted tags recorded for `node_id` in `admin-fleet-tags.json`, included in member revision digests.
+pub fn node_tags_in(path: &Path, node_id: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(table) = serde_json::from_str::<serde_json::Map<String, Value>>(&text) else { return Vec::new() };
+    let Some(held) = table.get(node_id).and_then(Value::as_array) else { return Vec::new() };
+    let mut tags: Vec<String> = held.iter().filter_map(|item| item.as_str().map(str::to_string)).collect();
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
+fn fallback_tags_path(server: &Server) -> std::path::PathBuf {
+    server.config.codex_home.join(".local/state/dreamference/admin-fleet-tags.json")
+}
+
+/// The fleet selector (`tag` or `nodes`) carried by a `fleet.run` proposal.
+pub fn fleet_selector(inputs: &Value) -> Option<Value> {
+    if let Some(tag) = inputs.get("tag").and_then(Value::as_str) {
+        return Some(json!({ "tag": tag }));
+    }
+    if let Some(nodes) = inputs.get("nodes").and_then(Value::as_array) {
+        return Some(json!({ "nodes": nodes }));
+    }
+    None
+}
+
+/// Resolves a `fleet.run` selector against live fleet inventory and tags into frozen member IDs, names and revisions.
+pub fn resolve_fleet_members(server: &Server, fleet: &dyn Fleet, inputs: &Value) -> Result<Vec<FleetMember>, &'static str> {
+    let known = fleet.nodes();
+    let tags_path = fallback_tags_path(server);
+    let mut resolved = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(items) = inputs.get("nodes").and_then(Value::as_array) {
+        for item in items {
+            let Some(wanted) = item.as_str() else { return Err("fleet members") };
+            let Some(node) = known.iter().find(|candidate| candidate.id == wanted || candidate.name == wanted) else {
+                return Err("unknown fleet member");
+            };
+            if seen.insert(node.id.clone()) {
+                let tags = node_tags_in(&tags_path, &node.id);
+                let revision = crate::auth::sha256_hex(&json!([fleet.node_revision(node), tags]).to_string());
+                resolved.push(FleetMember { id: node.id.clone(), name: node.name.clone(), revision });
+            }
+        }
+    } else if let Some(tag) = inputs.get("tag").and_then(Value::as_str) {
+        let Some(ids) = fleet.tagged_nodes(tag).or_else(|| read_tagged_nodes(&tags_path, tag)) else {
+            return Err("fleet tags unavailable");
+        };
+        for id in ids {
+            let Some(node) = known.iter().find(|candidate| candidate.id == id) else {
+                return Err("unknown tagged member");
+            };
+            if seen.insert(node.id.clone()) {
+                let tags = node_tags_in(&tags_path, &node.id);
+                let revision = crate::auth::sha256_hex(&json!([fleet.node_revision(node), tags]).to_string());
+                resolved.push(FleetMember { id: node.id.clone(), name: node.name.clone(), revision });
+            }
+        }
+    }
+    if resolved.is_empty() {
+        return Err("empty fleet selection");
+    }
+    Ok(resolved)
+}
+
+/// Replaces a `tag` selector with the frozen reviewed member IDs before runner dispatch so execution cannot drift.
+pub fn pinned_fleet_inputs(inputs: &Value, members: &[FleetMember]) -> Value {
+    let Some(mut fields) = inputs.as_object().cloned() else { return inputs.clone() };
+    fields.remove("tag");
+    fields.insert("nodes".to_string(), Value::Array(members.iter().map(|member| json!(member.id)).collect()));
+    Value::Object(fields)
+}
+
 /// One prepared review.
 #[derive(Clone, Debug)]
 pub struct Ticket {
@@ -351,11 +455,23 @@ pub struct Ticket {
     pub hash: String,
     pub risk: String,
     pub confirm: Option<String>,
+    /// For `fleet.run`: the reviewed selector (`tag` or `nodes`) and frozen members with revisions.
+    pub selector: Option<Value>,
+    pub members: Vec<FleetMember>,
     pub words: String,
     pub created: u64,
     /// The nonce of the submission that used it.
     pub used: Option<String>,
     pub wrong: u8,
+}
+
+/// What `admin/askCancel` found when asked to dismiss a review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelState {
+    Cancelled,
+    Used,
+    Running,
+    Unknown,
 }
 
 /// The Admin session a request belongs to: a digest of its credential (the Bearer token, or the
@@ -422,13 +538,29 @@ impl Desk {
         }
     }
 
-    /// Ends a ticket (cancelled, mismatched or stale). Only its owner's ticket goes.
+    /// Ends an unused ticket (mismatched or stale). Never removes an already-spent ticket's replay guard.
     pub fn burn(&mut self, user_id: &str, id: &str) -> bool {
-        if self.tickets.get(id).is_some_and(|ticket| ticket.user_id == user_id) {
+        if self.tickets.get(id).is_some_and(|ticket| ticket.user_id == user_id && ticket.used.is_none()) {
             self.tickets.remove(id);
             return true;
         }
         false
+    }
+
+    /// Dismisses a pending review in the caller's session; never marks a spent or running review cancelled.
+    pub fn cancel(&mut self, user_id: &str, session: &str, id: &str) -> CancelState {
+        let Some(ticket) = self.tickets.get(id) else { return CancelState::Unknown };
+        if ticket.user_id != user_id || ticket.session != session {
+            return CancelState::Unknown;
+        }
+        if ticket.used.is_some() {
+            return CancelState::Used;
+        }
+        if self.active.contains(user_id) {
+            return CancelState::Running;
+        }
+        self.tickets.remove(id);
+        CancelState::Cancelled
     }
 
     /// Notes a wrong typed confirmation; the ticket goes after the third.
@@ -481,60 +613,63 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let admin = &server.admin;
     let catalogue = &server.policy.admin_actions;
     let now = admin.clock.now();
-    // Until the words are screened, the box's refusals are noted without them.
+    // Until words, catalogue action and fleet node are validated, refusals use fixed identifiers only.
     let unscreened = Caller { ask: Some(String::new()), ..caller.clone() };
-    let write = |who: &Caller, node: &str, action: &str, inputs: Value, risk: &str, result: &str| {
-        admin.write(who, Record { node, action, inputs, risk, step_up: false, result: result.to_string(), job: None });
+    let write = |who: &Caller, node: &str, selected: Option<&str>, action: &str, inputs: Value, risk: &str, result: &str| {
+        admin.write_targeted(who, selected, Record { node, action, inputs, risk, step_up: false, result: result.to_string(), job: None });
     };
     let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
-        write(&unscreened, "-", "admin/askReview", json!({}), "read", "refused: bad request");
+        write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: bad request");
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
-    let text_of = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or("-").chars().take(80).collect::<String>();
-    let (node, action) = (text_of("node"), text_of("action"));
     if let Err(wait) = admin.ask().review_allowed(&caller.user_id, now) {
-        write(&unscreened, &node, &action, json!({}), "read", "refused: ask rate");
+        write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: ask rate");
         return failure(StatusCode::TOO_MANY_REQUESTS, text::ASK_RATE, json!({ "refused": "ask_rate", "retryAfter": wait }));
     }
     if admin.ask().is_active(&caller.user_id) {
-        write(&unscreened, &node, &action, json!({}), "read", "refused: ask busy");
+        write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: ask busy");
         return failure(StatusCode::CONFLICT, text::ASK_BUSY, json!({ "refused": "ask_busy" }));
     }
-    let bad = |why: &str| {
-        write(&unscreened, &node, &action, json!({}), "read", &format!("refused: {why}"));
+    let bad = |action: &str, why: &str| {
+        write(&unscreened, "-", None, action, json!({}), "read", &format!("refused: {why}"));
         failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": why }))
     };
     // The words first: a request that cannot be recorded produces nothing, and is never echoed.
     let words = match screen(body.get("words").and_then(Value::as_str).unwrap_or_default()) {
         Ok(words) => words,
         Err(Unrecordable::Credential) => {
-            write(&unscreened, &node, &action, json!({}), "read", "refused: credential in the request");
+            write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: credential in the request");
             return failure(StatusCode::UNPROCESSABLE_ENTITY, text::ASK_CREDENTIAL, json!({ "refused": "credential", "clearDraft": true }));
         }
         Err(Unrecordable::TooLong) => {
-            write(&unscreened, &node, &action, json!({}), "read", "refused: request too long");
+            write(&unscreened, "-", None, "admin/askReview", json!({}), "read", "refused: request too long");
             return failure(StatusCode::PAYLOAD_TOO_LARGE, text::ASK_TOO_LONG, json!({ "refused": "too_long", "limit": WORDS_MAX_BYTES }));
         }
-        Err(Unrecordable::Empty) => return bad("no words"),
+        Err(Unrecordable::Empty) => return bad("admin/askReview", "no words"),
     };
+    let raw_action = body.get("action").and_then(Value::as_str).unwrap_or_default();
     let inputs = body.get("inputs").cloned().unwrap_or_else(|| json!({}));
     let mut message = body.clone();
     message.insert("type".to_string(), json!("admin/askReview"));
-    message.insert("inputs".to_string(), with_page_placeholders(catalogue, &action, &inputs));
+    message.insert("inputs".to_string(), with_page_placeholders(catalogue, raw_action, &inputs));
     let lists = AdminLists::new();
     if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
-        return bad(&why);
+        return bad("admin/askReview", &why);
     }
+    let Some((action, _)) = catalogue.actions().get_key_value(raw_action) else {
+        return bad("admin/askReview", "not an action of the catalogue");
+    };
+    let action = action.clone();
     if let Err(why) = catalogue.vet_inputs(&action, &with_page_placeholders(catalogue, &action, &inputs), &lists) {
-        return bad(&why);
+        return bad(&action, &why);
     }
     match proposal_refusal(catalogue, &action, &inputs) {
         Some("page input") => {
-            write(&unscreened, &node, &action, json!({}), "read", "refused: page input in a proposal");
+            write(&unscreened, "-", None, &action, json!({}), "read", "refused: page input in a proposal");
             return failure(StatusCode::BAD_REQUEST, text::ASK_PAGE_INPUT, json!({ "refused": "page_input", "pageInputs": page_fields(catalogue, &action) }));
         }
         Some(_) => {
-            write(&unscreened, &node, &action, json!({}), "read", "refused: credential in the request");
+            write(&unscreened, "-", None, &action, json!({}), "read", "refused: credential in the request");
             return failure(StatusCode::UNPROCESSABLE_ENTITY, text::ASK_CREDENTIAL, json!({ "refused": "credential", "clearDraft": true }));
         }
         None => {}
@@ -543,58 +678,83 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let shown = audit::redact(catalogue, &action, &inputs);
     let parts = admin.parts();
     let nodes = parts.fleet.nodes();
-    if !nodes.iter().any(|known| known.id == node) {
-        write(&asked, &node, &action, shown, "read", "refused: unknown node");
+    let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
+    let Some(selected) = nodes.iter().find(|known| known.id == raw_node).map(|known| known.id.clone()) else {
+        write(&asked, "-", None, &action, shown, "read", "refused: unknown node");
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
-    }
+    };
     let effective = super::resolve(server, &asked, &action, &inputs);
     let risk = effective.risk.clone();
     let accounts = super::is_accounts_action(&action);
     let target = if accounts {
         if caller.owner {
-            write(&asked, &node, &action, shown, &risk, "refused: accounts off");
+            write(&asked, &selected, None, &action, shown, &risk, "refused: accounts off");
             return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
         }
         match super::authoritative_primary(parts.fleet.as_ref()) {
             Some(primary) => primary,
             None => {
-                write(&asked, &node, &action, shown, &risk, "refused: primary unavailable");
+                write(&asked, &selected, None, &action, shown, &risk, "refused: primary unavailable");
                 return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
             }
         }
     } else {
-        node.clone()
+        selected.clone()
+    };
+    let selected_audit = (selected != target).then_some(selected.as_str());
+    let (selector, members) = if action == "fleet.run" {
+        match resolve_fleet_members(server, parts.fleet.as_ref(), &inputs) {
+            Ok(members) => (fleet_selector(&inputs), members),
+            Err(why) => {
+                write(&asked, &target, selected_audit, &action, shown, &risk, &format!("refused: {why}"));
+                return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": why }));
+            }
+        }
+    } else {
+        (None, Vec::new())
     };
     let target_name = nodes.iter().find(|known| known.id == target).map(|known| known.name.clone()).unwrap_or_default();
     let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
     let step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
     let id = new_ticket_id();
+    let target_card = if action == "fleet.run" {
+        json!({
+            "id": target,
+            "name": target_name,
+            "scope": "fleet",
+            "members": members.iter().map(|member| json!({ "id": member.id, "name": member.name, "revision": member.revision })).collect::<Vec<_>>(),
+        })
+    } else {
+        json!({ "id": target, "name": target_name, "scope": if accounts { "primary" } else { "node" } })
+    };
     admin.ask().open(
         id.clone(),
         Ticket {
             user_id: caller.user_id.clone(),
             session: session_of(headers),
-            node: node.clone(),
+            node: selected.clone(),
             target: target.clone(),
             target_name: target_name.clone(),
             action: action.clone(),
             hash: inputs_hash(catalogue, &action, &inputs),
             risk: risk.clone(),
             confirm: confirm.as_ref().map(|(_, phrase)| phrase.clone()),
+            selector,
+            members,
             words,
             created: now,
             used: None,
             wrong: 0,
         },
     );
-    write(&asked, &node, &action, shown.clone(), &risk, "reviewed");
+    write(&asked, &target, selected_audit, &action, shown.clone(), &risk, "reviewed");
     answer(
         StatusCode::OK,
         json!({
             "ticket": id,
             "action": action,
-            "node": node,
-            "target": { "id": target, "name": target_name, "scope": if accounts { "primary" } else if action == "fleet.run" { "fleet" } else { "node" } },
+            "node": selected,
+            "target": target_card,
             "inputs": shown,
             "pageInputs": page_fields(catalogue, &action),
             "risk": risk,
@@ -609,8 +769,8 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     )
 }
 
-/// `admin/askCancel`: the administrator dismissed the review. Nothing ran, so nothing is audited.
-pub(super) fn cancel(server: &Server, caller: &Caller, bytes: &[u8]) -> Response {
+/// `admin/askCancel`: the administrator dismissed the review. Never marks a used or running review cancelled.
+pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> Response {
     let catalogue = &server.policy.admin_actions;
     let Ok(Value::Object(mut body)) = serde_json::from_slice::<Value>(bytes) else {
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
@@ -620,8 +780,13 @@ pub(super) fn cancel(server: &Server, caller: &Caller, bytes: &[u8]) -> Response
     if catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     }
-    let cancelled = server.admin.ask().burn(&caller.user_id, &id);
-    answer(StatusCode::OK, json!({ "ok": true, "cancelled": cancelled }))
+    let (cancelled, state) = match server.admin.ask().cancel(&caller.user_id, &session_of(headers), &id) {
+        CancelState::Cancelled => (true, "cancelled"),
+        CancelState::Used => (false, "used"),
+        CancelState::Running => (false, "running"),
+        CancelState::Unknown => (false, "unknown"),
+    };
+    answer(StatusCode::OK, json!({ "ok": true, "cancelled": cancelled, "state": state }))
 }
 
 #[cfg(test)]
@@ -743,7 +908,7 @@ mod tests {
         let mut desk = Desk::default();
         let ticket = |user: &str, created: u64| Ticket {
             user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
-            risk: "danger".into(), confirm: Some("studio".into()), words: "w".into(), created, used: None, wrong: 0,
+            risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), words: "w".into(), created, used: None, wrong: 0,
         };
         desk.open("a".into(), ticket("u1", 0));
         desk.open("b".into(), ticket("u1", 1));
@@ -753,6 +918,8 @@ mod tests {
         assert!(matches!(desk.lookup("u1", "another session", "b"), Lookup::Unknown), "a review stays in its session");
         assert!(desk.spend("u1", "b", "n1"));
         assert!(!desk.spend("u1", "b", "n2"), "a ticket is spent once");
+        assert_eq!(desk.cancel("u1", "s", "b"), CancelState::Used, "a spent ticket is never marked cancelled");
+        assert!(!desk.burn("u1", "b"), "a spent ticket keeps its replay guard");
         for _ in 0..WRONG_CONFIRMS {
             desk.wrong_confirm("c");
         }

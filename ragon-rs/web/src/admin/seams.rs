@@ -111,6 +111,17 @@ pub trait Fleet: Send + Sync {
     fn primary(&self) -> Option<String> {
         None
     }
+
+    /// Sorted distinct node IDs currently carrying `tag` in the primary's fleet tag store;
+    /// `None` when the store is not backed by this seam or could not be read.
+    fn tagged_nodes(&self, _tag: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Opaque revision digest of a member's inventory identity and metadata, bound into fleet reviews.
+    fn node_revision(&self, node: &NodeInfo) -> String {
+        crate::auth::sha256_hex(&serde_json::json!([node.id, node.name]).to_string())
+    }
 }
 
 /// A primary that knows only itself.
