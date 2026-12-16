@@ -13,8 +13,8 @@ export interface RestCall {
   /** The request id of a change; a retry sends the same one. */
   nonce?: string;
   stepUp?: string;
-  /** Set when the person confirmed a destructive change on the named target. */
-  confirm?: boolean;
+  /** Set when the person confirmed a destructive change on the named target (or a server-issued snapshot ID). */
+  confirm?: boolean | string;
   /** The target the person confirmed, for the routes that take it in a header (account, devices). */
   confirmTarget?: string;
   /** The server ticket of a reviewed proposal, and the typed phrase when it asks for one. */
@@ -59,8 +59,17 @@ export function buildRequest(route: AdminRoute, call: RestCall): RestRequest {
   const url = `${PREFIX}${path}`;
 
   if (route.method === "GET") {
-    if (call.confirm || call.confirmTarget !== undefined || call.review || call.stepUp || call.nonce) {
+    if (
+      call.confirm ||
+      call.confirmTarget !== undefined ||
+      call.review?.phrase !== undefined ||
+      call.stepUp ||
+      call.nonce
+    ) {
       throw new Error("read");
+    }
+    if (call.review) {
+      headers["Admin-Review"] = header(call.review.ticket);
     }
     const query = new URLSearchParams();
     for (const [name, value] of inputs) {
@@ -86,8 +95,11 @@ export function buildRequest(route: AdminRoute, call: RestCall): RestRequest {
   }
 
   const body: Record<string, unknown> = Object.fromEntries(inputs);
-  if (call.confirm) {
-    // A fleet run is confirmed against a server-held selection, which no client can name yet.
+  if (typeof call.confirm === "string") {
+    if (!call.node || !call.confirm) throw new Error("target");
+    body.confirm = { action: call.operation, nodeId: call.node, target: call.confirm };
+  } else if (call.confirm) {
+    // A fleet run is confirmed against a server-held selection, which no client can name without a snapshot ID.
     if (call.operation === "fleet.run") throw new Error("target");
     const chosen = route.targetField === undefined ? undefined : body[route.targetField];
     const target = chosen === undefined ? call.node : chosen;
