@@ -64,6 +64,14 @@ on:
         description: "Build the Mac dmgs (mac-preview.yml); needs build_clients"
         type: boolean
         default: true
+      client_targets:
+        description: "JSON list of the client targets build-clients.yml builds; empty: all three. release.yml's mac-clients job leaves out a Mac client staged from our own Mac"
+        type: string
+        default: ""
+      dmg_arches:
+        description: "JSON list of the Mac dmgs mac-preview.yml builds (arm64, x64); empty: both. release.yml's mac-clients job leaves out a staged dmg"
+        type: string
+        default: ""
       build_mac_engine:
         description: "Build the Mac node's engine tarball (mac-engine.yml); built from the public ragon-engine at the pinned commit"
         type: boolean
@@ -440,6 +448,7 @@ jobs:
     with:
       version: ${{ inputs.version }}
       macos_runner: ${{ inputs.macos_runner }}
+      targets: ${{ inputs.client_targets }}
       # The macOS binaries signed and notarised with the Developer ID when the caller asks (a release)
       # and the Apple secrets are in the release environment; unsigned while they are not
       # (docs/dev/macos-signing.md).
@@ -464,7 +473,8 @@ jobs:
   # unsigned preview, signed ad hoc only (docs/dev/macos-signing.md).
   desktop-mac:
     needs: [test, ragon-clients]
-    if: ${{ inputs.build_mac_preview && inputs.build_clients && !failure() && !cancelled() }}
+    # Not when every dmg is staged from our own Mac (an empty matrix fails the run).
+    if: ${{ inputs.build_mac_preview && inputs.build_clients && inputs.dmg_arches != '[]' && !failure() && !cancelled() }}
     # The called workflow declares actions: read (for another run's artifacts); a caller must grant
     # at least what it asks. Here it reads only this run's.
     permissions:
@@ -474,5 +484,6 @@ jobs:
     with:
       version: ${{ inputs.version }}
       client_run_id: this
+      arches: ${{ inputs.dmg_arches }}
       sign: ${{ inputs.sign }}
 
