@@ -28,7 +28,8 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     // Before async answers resolve, AdminShell starts on Dashboard in cards view (< 9 nodes).
     const initialHtml = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(initialHtml).toContain("<h1>Dashboard on Primary</h1>");
-    expect(initialHtml).toContain('aria-current="page">Dashboard</button>');
+    const labels = initialHtml.replace(/<svg [^>]*aria-hidden="true"[^>]*>.*?<\/svg>/g, "");
+    expect(labels).toContain('aria-current="page">Dashboard</button>');
     expect(initialHtml).toContain('aria-pressed="true">Cards</button>');
     expect(initialHtml).toContain("No answer yet");
 

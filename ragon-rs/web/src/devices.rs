@@ -11,25 +11,6 @@
 use crate::auth::Device;
 use crate::qr;
 
-const STYLE: &str = r#"<style>
-main { max-width: 560px; }
-.qr { background: #ffffff; padding: 8px; border-radius: 8px; width: min(320px, 100%); margin: 0 0 0.75rem; }
-.qr svg { display: block; width: 100%; height: auto; }
-.code { font-size: 2rem; font-weight: 700; letter-spacing: 0.15em; font-variant-numeric: tabular-nums; margin: 0 0 0.25rem; color: var(--fg); }
-.link { word-break: break-all; font-size: 0.9rem; }
-ul { list-style: none; padding: 0; margin: 0 0 1.5rem; }
-li { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--field); }
-li span { flex: 1; min-width: 0; }
-li small { display: block; color: var(--muted); }
-pre { white-space: pre-wrap; word-break: break-all; font-size: 0.75rem; }
-li form button { width: auto; padding: 0.4rem 0.8rem; background: var(--field); color: var(--fg); }
-details { margin: 0 0 1.5rem; }
-details .qr { width: min(220px, 100%); }
-section { margin: 0 0 2rem; }
-h2 { font-size: 1.1rem; margin: 0 0 0.5rem; }
-a { color: var(--accent); }
-</style>"#;
-
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -37,7 +18,7 @@ fn escape(text: &str) -> String {
 pub(crate) fn page(title: &str, body: &str) -> String {
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<title>{}</title>\n<link rel=\"stylesheet\" href=\"/pair.css\">\n{STYLE}\n</head>\n<body>\n<main>\n{body}\n</main>\n</body>\n</html>\n",
+<title>{}</title>\n<link rel=\"stylesheet\" href=\"/pair.css\">\n</head>\n<body>\n<main class=\"node-page\">\n{body}\n</main>\n</body>\n</html>\n",
         escape(title)
     )
 }
@@ -226,7 +207,7 @@ paired devices only; then come back here.</p></section>\n",
             body.push_str(&format!(
                 "<li><span>{}<small>{kind}{scope}; paired {}, last used {}</small></span>\
 <form method=\"post\" action=\"/devices/scope\"><input type=\"hidden\" name=\"device\" value=\"{}\"><input type=\"hidden\" name=\"scope\" value=\"{other}\"><button type=\"submit\">{label}</button></form>\
-<form method=\"post\" action=\"/devices/revoke\"><input type=\"hidden\" name=\"device\" value=\"{}\"><button type=\"submit\">Revoke</button></form></li>",
+<form method=\"post\" action=\"/devices/revoke\"><input type=\"hidden\" name=\"device\" value=\"{}\"><button class=\"danger-button\" type=\"submit\">Revoke</button></form></li>",
                 escape(&device.name),
                 ago(device.created, now),
                 ago(device.last_used, now),

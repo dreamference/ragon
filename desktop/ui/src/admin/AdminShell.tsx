@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
+import { Icon, type IconName } from "../icons";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
@@ -22,6 +24,14 @@ import { useAskBox } from "./ask/AskBox";
 import type { AskPorts } from "./ask/port";
 import { previewAsk } from "./ask/preview";
 import "./admin.css";
+
+const areaIcons: Record<Area, IconName> = {
+  dashboard: "panelLeft", jobs: "clock", server: "terminal", models: "archive", nodes: "monitor",
+  accounts: "shield", remote: "globe", messengers: "messageSquare", updates: "refresh", host: "monitor",
+  night: "moon", forge: "gitFork", monitor: "activity", services: "plug", adapters: "plug",
+  mail: "messageSquare", storage: "folder", backups: "archive", sidecars: "plug", keys: "shield",
+  settings: "settings", energy: "activity", labs: "code", audit: "file", developer: "terminal",
+};
 
 const phoneQuery = "(width < 700px)";
 function watchPhone(update: () => void) {
@@ -136,12 +146,12 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const askPorts = useMemo(() => ask ?? (transport.preview ? previewAsk(transport) : undefined), [ask, transport]);
   const askBox = useAskBox({ ports: askPorts, transport, session, area: activeArea, node, phone, openJob: setJobId, visible: visibleAreas,
     openArea: (next, nodeId) => { setTarget(nodeId); setArea(next); setExpanded(false); } });
-  return <div className="admin-shell" data-ask-open={(askBox.open && !phone) || undefined}>
+  return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined} data-ask-open={(askBox.open && !phone) || undefined}>
     <aside>{modes}
       {phone && <button className="admin-menu" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en.menu}</button>}
-      {(!phone || expanded) && <nav aria-label={en.menu}>{visibleAreas.map(id =>
+      {(!phone || expanded) && <nav className="settings-nav" aria-label={en.menu}>{visibleAreas.map(id =>
         <button key={id} aria-current={activeArea === id ? "page" : undefined}
-          onClick={() => { setArea(id); setExpanded(false); }}>{areas[id]}</button>)}</nav>}
+          onClick={() => { setArea(id); setExpanded(false); }}><Icon name={areaIcons[id]} />{areas[id]}</button>)}</nav>}
     </aside>
     <main>{askBox.button}<label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>

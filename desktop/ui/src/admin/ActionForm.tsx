@@ -75,7 +75,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
       {askPhrase && <label>{phrase.label}
         <input required type="text" value={typed} autoComplete="off" spellCheck={false} data-testid="ask-confirm-typed"
           onChange={event => setTyped(event.target.value)} /></label>}
-      <button disabled={!ready} data-testid={box ? "ask-confirm" : undefined}>{en.page(action.label, node.name)}</button>
+      <button className={danger ? "danger-button" : "primary"} disabled={!ready} data-testid={box ? "ask-confirm" : undefined}>{en.page(action.label, node.name)}</button>
     </form>
   </Dialog>;
 }
@@ -180,7 +180,7 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
           else next[key] = value;
           return next;
         })} />)}
-      <button {...anchorOf(action.id)} disabled={busy || greyed}>{action.label}</button>
+      <button {...anchorOf(action.id)} className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{action.label}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])
