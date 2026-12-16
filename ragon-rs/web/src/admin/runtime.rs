@@ -1745,7 +1745,7 @@ esac
 request=$(cat)
 if [ "$*" = "admin-exec" ]; then
   case "$request" in
-    *'"changed":true'*) printf '%s\n' '{{"ok":false,"refused":"intent_changed","summary":"other inputs"}}'; exit 0 ;;
+    *'"changed":true'*) printf '%s\n' '{changed}'; exit 0 ;;
     *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}'; exit 0 ;;
     *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
     *'"action":"node.user.stop"'*'"stepUp":true'*) printf '%s\n' '{{"ok":true,"summary":"API key revoked.","fields":{{"name":"work","last_use":null}}}}'; exit 0 ;;
@@ -1757,7 +1757,7 @@ case "$request" in
   *'"iss":"ragon-primary"'*'"node":"{member}"'*'"op":"sign"'*) printf '%s\n' '"fixture-signature"' ;;
   *) exit 1 ;;
 esac
-"#, ssh.display(), miss = receipt_reply("reserve-miss")))?;
+"#, ssh.display(), miss = receipt_reply("reserve-miss"), changed = receipt_reply("reserve-changed-inputs")))?;
             std::fs::write(&ssh, r#"#!/bin/sh
 request=$(cat)
 case "$request" in
@@ -1765,13 +1765,13 @@ case "$request" in
   *) exit 2 ;;
 esac
 case "$1:$request" in
-  'admin-job start:'*'"changedThere":true'*) printf '%s\n' '{"ok":false,"refused":"intent_changed","summary":"other inputs"}' ;;
+  'admin-job start:'*'"changedThere":true'*) printf '%s\n' 'HOP_INTENT_CHANGED' ;;
   admin-action:*'"action":"labs.list"'*) printf '%s\n' '{"ok":true,"summary":"member replied"}' ;;
   admin-action:*'"action":"dashboard.summary"'*) printf '%s\n' '{"ok":false,"refused":"update_node","summary":"This node runs 0.9.9; update it to use this page."}' ;;
   'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222","action":"server.stop"}}' ;;
   *) exit 3 ;;
 esac
-"#)?;
+"#.replace("HOP_INTENT_CHANGED", &receipts()["hopIntentChanged"].to_string()))?;
             for script in [&admin, &ssh] {
                 std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700))?;
             }
