@@ -924,7 +924,7 @@ mod secret_dacl {
     use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, GetVolumeInformationByHandleW};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES, GetVolumeInformationByHandleW};
 
     /// Full control for `sid` and SYSTEM, nothing inherited.
     pub fn sddl(sid: &str) -> String {
@@ -954,7 +954,7 @@ mod secret_dacl {
                 lpSecurityDescriptor: descriptor,
                 bInheritHandle: 0,
             };
-            let handle = CreateFileW(name.as_ptr(), GENERIC_WRITE, 0, &raw const attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+            let handle = CreateFileW(name.as_ptr(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, &raw const attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
             let result = if handle == INVALID_HANDLE_VALUE {
                 Err(std::io::Error::last_os_error())
             } else {

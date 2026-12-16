@@ -426,11 +426,36 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     assert!(!seen.iter().any(|r| r.contains("sk-wrong")), "no other key is ever sent");
 }
 
-/// The user's profile for `ragon pair` is the OS profile (HOME, else USERPROFILE), never the
-/// parent of CODEX_HOME.
+/// The launcher's own entry, `run_pair` (lib.rs), with CODEX_HOME outside the profile: the key is
+/// read from the OS profile (this case's private HOME and USERPROFILE), never beside CODEX_HOME.
 #[test]
-async fn the_pairing_profile_is_the_users_not_the_app_homes_parent() {
-    assert_eq!(commands::user_profile(), ragon_node_locator::home_dir());
+async fn pair_signal_from_the_launcher_reads_the_key_in_the_os_profile() {
+    let stub = stub(&[]);
+    let profile = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert_eq!(std::env::var_os("USERPROFILE").map(PathBuf::from), Some(profile.clone()));
+    assert_eq!(commands::user_profile(), Some(profile.clone()));
+    let base = tempdir("pair-run");
+    let home = base.join("apps/ragon-home");
+    std::fs::create_dir_all(&home).unwrap();
+    assert!(!home.starts_with(profile.join(".ragon")) && home.parent() != Some(profile.as_path()));
+    std::fs::create_dir_all(base.join("apps/.config/dreamference")).unwrap();
+    std::fs::write(base.join("apps/.config/dreamference/service-key"), "sk-wrong-app-parent\n").unwrap();
+    std::fs::create_dir_all(profile.join(".config/dreamference")).unwrap();
+    std::fs::write(profile.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let file = base.join("binding.json");
+    let args: Vec<String> = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()].iter().map(|a| (*a).to_string()).collect();
+    let mut input = Cursor::new(b"right\n".to_vec());
+    let mut out = Vec::new();
+    let outcome = {
+        let mut io = Io { input: &mut input, out: &mut out, tty: false };
+        commands::run_pair(&args, &stub.gate, &home, &mut io).await.unwrap()
+    };
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(outcome.code, 0, "{out}");
+    let seen = stub.seen.lock().unwrap();
+    assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.ends_with("Bearer sk-ragon-svc")), "{seen:?}");
+    assert!(!seen.iter().any(|r| r.contains("sk-wrong")), "no other key is ever sent");
 }
 
 /// A binding file goes only to a volume that keeps its DACL (NTFS sets FILE_PERSISTENT_ACLS;
