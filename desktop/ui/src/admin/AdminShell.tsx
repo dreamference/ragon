@@ -7,7 +7,7 @@ import { NodePlacement } from "./pages/placement/Placement";
 import { MovePage } from "./pages/nodes/move/MovePage";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
-import { ActionForm, Dialog } from "./ActionForm";
+import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { areas, catalogueText, en, type Area } from "./english";
 import type { AdminTransport, IdleLockState, NodeInfo, Session } from "./transport";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
@@ -363,7 +363,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
         <button key={id} aria-current={activeArea === id ? "page" : undefined}
           onClick={() => { setArea(id); setExpanded(false); }}><Icon name={areaIcons[id]} />{areas[id]}</button>)}</nav>}
     </aside>
-    <main>{askBox.button}<label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); currentJobIdRef.current = undefined; jobOpenerRef.current = null; restoreFocusJobRef.current = null; }}>
+    <main><AdminPreview.Provider value={transport.preview === true}>{askBox.button}<label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); currentJobIdRef.current = undefined; jobOpenerRef.current = null; restoreFocusJobRef.current = null; }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
       {firstRunOffer && <FirstRunOffer
@@ -381,7 +381,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
         }} />}
       {firstRunAt === null && activeArea === "settings" &&
         <FirstRunReopen store={firstRunStore} primary={transport.primary} open={() => openFirstRun("settings")} />}
-    </main>
+    </AdminPreview.Provider></main>
     {askBox.panel}
     {job && <JobDrawer job={job} node={jobNode} session={session} transport={transport}
       close={closeJobDrawer} openJob={openJobDrawer} />}
