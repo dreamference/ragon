@@ -6,6 +6,7 @@ import { readMoveJob } from "./pages/nodes/move/moveFlow";
 import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
 import { powerText } from "./pages/power/text";
+import { settingsEn } from "./pages/settings/strings";
 import { en } from "./english";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
@@ -128,7 +129,7 @@ function nonce(): string {
 async function encodeInputs(inputs: Inputs): Promise<ObjectValue> {
   return Object.fromEntries(await Promise.all(Object.keys(inputs).sort().map(async key => {
     const value = inputs[key];
-    if (Array.isArray(value) || typeof value !== "object") return [key, value];
+    if (!(value instanceof File)) return [key, value];
     const bytes = new Uint8Array(await value.arrayBuffer());
     let binary = "";
     for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -183,6 +184,11 @@ const mountedActions: Action[] = [
   { id: "node.shutdown", area: "services", label: powerText.shutdown, risk: "danger", inputs: {}, cuts: true, effect: (node, inputs) => powerText.effect(powerText.shutdown, node, inputs.force === true), command: () => "" },
 ];
 
+];
+const settingsActions: Action[] = [
+  { id: "settings.get", area: "settings", label: settingsEn.title, risk: "read", inputs: {}, effect: () => settingsEn.title, command: () => "" },
+  { id: "settings.set", area: "settings", label: settingsEn.save, risk: "change", inputs: {}, effect: () => settingsEn.save, command: () => "" },
+];
 const summary: Action = {
   id: "dashboard.summary", area: "dashboard", label: en.summary, risk: "read", inputs: {},
   effect: node => en.page(en.summary, node), command: () => "ragon-admin status",
@@ -324,7 +330,7 @@ function allowsOnce(request: Request): boolean {
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, usage, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...nodePages, ...mountedActions];
+  [summary, usage, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...nodePages, ...mountedActions, ...settingsActions];
 
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
   const [inventory, catalogue] = await Promise.all([
