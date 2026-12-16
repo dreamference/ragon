@@ -19,6 +19,7 @@
 pub mod alerts;
 mod arrival;
 mod audit;
+pub mod emergency;
 pub mod hop;
 pub mod jobs;
 pub mod key_actions;
@@ -100,6 +101,8 @@ pub struct Parts {
     pub keys: Arc<dyn Keys>,
     pub directory: Arc<dyn Directory>,
     pub audit: Arc<dyn AuditSink>,
+    /// The emergency page's actions on a secondary (row A31).
+    pub emergency: Arc<dyn emergency::Emergency>,
 }
 
 /// The node list of a primary that knows only itself: its id from the node-id file, read at each
@@ -288,6 +291,7 @@ impl Admin {
                 keys: Arc::new(KeyStore::new(clock.clone(), KeyStore::default_path())),
                 directory: Arc::new(seams::NoDirectory),
                 audit,
+                emergency: Arc::new(emergency::NoEmergency),
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
             clock,

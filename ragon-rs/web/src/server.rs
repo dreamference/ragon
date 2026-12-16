@@ -566,6 +566,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/devices/revoke", post(devices_revoke))
         .route("/devices/scope", post(devices_scope))
         .merge(crate::admin::routes())
+        .merge(crate::admin::emergency::routes())
         .merge(crate::sync_hub::routes())
         .merge(crate::chat_repos::routes())
         .fallback(not_found)
@@ -627,8 +628,9 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     {
         return secured(next.run(request).await);
     }
-    // Admin routes take a Bearer only, never a cookie: they judge the credential themselves.
-    if admin_path {
+    // Admin routes take a Bearer only, never a cookie: they judge the credential themselves. So do
+    // the emergency page's: at the node itself, on a secondary, with a code minted by sudo.
+    if admin_path || crate::admin::emergency::is_emergency_path(path) {
         return secured(next.run(request).await);
     }
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.

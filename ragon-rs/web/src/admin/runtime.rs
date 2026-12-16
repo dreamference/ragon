@@ -63,7 +63,9 @@ pub fn install(server: &Server, home: &Path) {
     server.admin.jobs.set_board(runtime.clone());
     let reader = runtime.clone();
     server.admin.jobs.set_backup_command(Arc::new(move || reader.command(&reader.executable)));
+    let emergency = Arc::new(super::emergency::AdminCommand { home: runtime.home.clone(), executable: runtime.executable.clone() });
     server.admin.set_parts(move |parts| {
+        parts.emergency = emergency;
         parts.fleet = runtime.clone();
         parts.runner = runtime;
     });
