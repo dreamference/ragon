@@ -58,6 +58,13 @@ export function restoreJobsDrawerFocus(opener: HTMLElement | null, closedJobId: 
   const section = document.querySelector<HTMLElement>(".admin-jobs-page");
   if (section && section.isConnected) {
     section.focus();
+    return;
+  }
+  // The route left Jobs with the drawer open: the new area's heading is where reading starts.
+  const heading = document.querySelector<HTMLElement>(".admin-shell main h1");
+  if (heading) {
+    heading.tabIndex = -1;
+    heading.focus();
   }
 }
 
