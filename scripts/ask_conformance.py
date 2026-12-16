@@ -39,7 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     verdicts = [
         conformance.judge(by_id[seen["case"]], seen, actions)
         for path in args.observations
-        for seen in map(json.loads, path.read_text(encoding="utf-8").splitlines())
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+        for seen in (json.loads(line),)
     ]
     rows = conformance.summarize(cases, verdicts)
     sys.stdout.write(conformance.table(rows))

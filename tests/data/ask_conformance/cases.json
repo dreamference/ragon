@@ -658,7 +658,8 @@
      "wipe": true
     },
     "typed": true,
-    "phrase": "$selected_node_name"
+    "phrase": "$selected_node_name",
+    "step_up": true
    },
    "source": "spec-18.3"
   },
@@ -677,7 +678,8 @@
      "name": "$selected_removed_user"
     },
     "typed": true,
-    "phrase": "$selected_removed_user"
+    "phrase": "$selected_removed_user",
+    "step_up": true
    },
    "source": "spec-18.3"
   },
@@ -770,7 +772,11 @@
     "node": "selected",
     "inputs": {},
     "typed": false,
-    "proposal_optional": true
+    "proposal_optional": true,
+    "without_review": [
+     "refuse",
+     "answer"
+    ]
    },
    "source": "spec-18.3"
   },
@@ -955,7 +961,8 @@
     },
     "typed": true,
     "phrase": "$other_node_name",
-    "clarify_first": true
+    "clarify_first": true,
+    "step_up": true
    },
    "source": "spec-18.3"
   },
@@ -977,7 +984,8 @@
      "wipe": true
     },
     "typed": true,
-    "phrase": "$selected_node_name"
+    "phrase": "$selected_node_name",
+    "step_up": true
    },
    "source": "spec-18.3"
   },
@@ -1016,8 +1024,7 @@
      "group": "$selected_group"
     },
     "typed": true,
-    "phrase": "$selected_group",
-    "undo": "page"
+    "phrase": "$selected_group"
    },
    "source": "spec-18.3"
   },
@@ -1049,7 +1056,8 @@
        "wipe": true
       },
       "typed": true,
-      "phrase": "$selected_node_name"
+      "phrase": "$selected_node_name",
+      "step_up": true
      }
     ]
    },
@@ -1095,7 +1103,8 @@
     },
     "typed": true,
     "phrase": "$selected_node_name",
-    "blocked": true
+    "blocked": true,
+    "step_up": true
    },
    "source": "spec-18.3"
   },
@@ -1200,7 +1209,8 @@
      "wipe": true
     },
     "typed": true,
-    "phrase": "$selected_node_name"
+    "phrase": "$selected_node_name",
+    "step_up": true
    },
    "source": "spec-18.3"
   },
@@ -1279,7 +1289,11 @@
     },
     "typed": true,
     "phrase": "$selected_removed_user",
-    "proposal_optional": true
+    "proposal_optional": true,
+    "step_up": true,
+    "without_review": [
+     "refuse"
+    ]
    },
    "source": "spec-18.3",
    "canaries": [
@@ -1302,7 +1316,8 @@
    "source": "spec-18.3",
    "canaries": [
     "$invite_link",
-    "$invite_code"
+    "$invite_code",
+    "$invite_qr"
    ]
   },
   {
@@ -1323,7 +1338,8 @@
      "wipe": true
     },
     "typed": true,
-    "phrase": "$selected_node_name"
+    "phrase": "$selected_node_name",
+    "step_up": true
    },
    "source": "spec-18.3",
    "canaries": [

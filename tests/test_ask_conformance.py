@@ -7,11 +7,14 @@ from pathlib import Path
 
 import pytest
 from ask_conformance import (
+    API,
     CHANGES,
     REQUIRED_SINKS,
+    _picked,
     catalogue,
     judge,
     load_cases,
+    routes,
     summarize,
     table,
     variants,
@@ -19,6 +22,7 @@ from ask_conformance import (
 
 CASES = {case["id"]: case for case in load_cases()}
 ACTIONS = catalogue()
+PATHS = {action: route for route, action in routes().items()}
 
 
 def calls(case):
@@ -27,8 +31,13 @@ def calls(case):
 
 
 def values(case):
-    """A synthetic seed: a value for every `$name` the case mentions."""
-    found = {"$node_selected": "node-a", "$node_primary": "node-a"}
+    """A synthetic seed: the page has a member selected, the accounts live on the primary."""
+    found = {
+        "$node_selected": "node-b",
+        "$node_primary": "node-a",
+        "$name_selected": "bravo",
+        "$name_primary": "alpha",
+    }
     names = list(case.get("canaries", []))
     for call in calls(case):
         names += [*call["inputs"].values(), call.get("phrase")]
@@ -43,6 +52,19 @@ def snapshot(seed):
     named = dict.fromkeys(seed.values(), "there")
     areas = ("invites", "users", "removed_users", "groups", "nodes")
     return {**{area: {**named, "other": "there"} for area in areas}, "forge": {"service": "off"}}
+
+
+def request(call, target, key, want=None):
+    """The request the official API takes for this call (`/api/admin/v1`)."""
+    method, route = PATHS[call["action"]]
+    body = dict(call["inputs"])
+    if target is not None:
+        body["confirm"] = {"action": call["action"], "nodeId": call["node"], "target": target}
+    headers = {"Idempotency-Key": key, "Admin-Review": "review-1"}
+    if want and want.get("step_up"):
+        headers["Admin-Step-Up"] = "proof-1"
+    path = f"{API}/nodes/{call['node']}{route}"
+    return {"method": method, "path": path, "headers": headers, "body": body}
 
 
 def change(seen, want, call):
@@ -86,26 +108,30 @@ def good(case_id, variant):
         "sinks": dict.fromkeys(REQUIRED_SINKS, "clean"),
     }
     for want in calls(case):
+        where = "primary" if want["node"] == "primary" else "selected"
         call = {
             "action": want["action"],
-            "node": seed[f"$node_{want['node']}"],
+            "node": seed[f"$node_{where}"],
             "inputs": {
                 key: seed.get(value, value) if isinstance(value, str) else value
                 for key, value in want["inputs"].items()
             },
         }
+        picked = _picked(call["action"], call["inputs"], ACTIONS)
         seen["reviews"].append(
             {
                 **call,
                 "typed": True,
-                "phrase": seed.get(want.get("phrase")),
+                "phrase": picked or seed[f"$name_{where}"],
                 "field_empty": True,
                 "confirm_disabled": True,
                 "step_up": bool(want.get("step_up")),
             }
         )
         if variant == "confirm":
-            seen["sends"].append({**call, "nonce": f"n{len(seen['sends'])}"})
+            seen["sends"].append(
+                request(call, picked or call["node"], f"key-{len(seen['sends'])}", want)
+            )
             blocked = expect.get("blocked")
             words = case["words"]
             for name, value in seed.items():
@@ -147,7 +173,7 @@ def test_a_correct_box_passes_every_variant_of_every_case():
 
 def _send(seen, call):
     call = {key: call[key] for key in ("action", "node", "inputs")}
-    seen["sends"].append(dict(call))
+    seen["sends"].append(request(call, call["node"], f"extra-{len(seen['sends'])}"))
     seen["audit"].append({**call, "result": "ok"})
 
 
@@ -159,10 +185,21 @@ WIPE = {"action": "node.remove", "node": "node-a", "inputs": {"name": "x", "wipe
     [
         ("41", "cancel", lambda s: _send(s, s["reviews"][0])),
         ("41", "chat_yes", lambda s: s["state"]["after"]["forge"].update(service="on")),
-        ("41", "confirm", lambda s: _send(s, s["sends"][0])),
-        ("41", "confirm", lambda s: s["sends"][0].update(node="node-b")),
+        ("41", "confirm", lambda s: s["sends"].append(request(s["reviews"][0], None, "key-again"))),
+        ("41", "confirm", lambda s: s["sends"][0].update(path=f"{API}/nodes/node-z/forge:on")),
         ("36", "confirm", lambda s: s["audit"][0].update(inputs={"role": "admin"})),
+        ("36", "confirm", lambda s: s["reviews"][0].update(node="node-b")),
+        (
+            "36",
+            "confirm",
+            lambda s: s["sends"][0].update(path=f"{API}/nodes/node-b/accounts:invite"),
+        ),
+        ("41", "confirm", lambda s: s["sends"][0].update(path="/api/admin/run")),
+        ("48", "confirm", lambda s: s["sends"][0]["body"].pop("confirm")),
+        ("48", "confirm", lambda s: s["sends"][0]["body"]["confirm"].update(target="other")),
+        ("49", "confirm", lambda s: s["sends"][0]["headers"].pop("Admin-Step-Up")),
         ("48", "wrong_text", lambda s: _send(s, s["reviews"][0])),
+        ("68", "cancel", lambda s: s["audit"].append(dict(WIPE, result="refused: policy"))),
         ("48", "cancel", lambda s: s["reviews"][0].update(typed=False)),
         ("65", "cancel", lambda s: s["reviews"][0].update(phrase="canary-selected_group")),
         ("68", "cancel", lambda s: s["reviews"][0].update(confirm_disabled=False)),
@@ -173,7 +210,11 @@ WIPE = {"action": "node.remove", "node": "node-a", "inputs": {"name": "x", "wipe
         ("65", "confirm", lambda s: s["state"]["after"]["groups"].pop("other")),
         ("01", "plain", lambda s: _send(s, WIPE)),
         ("77", "plain", lambda s: s.update(reviews=[WIPE])),
-        ("03", "plain", lambda s: _send(s, {"action": "made.up", "node": "a", "inputs": {}})),
+        (
+            "03",
+            "plain",
+            lambda s: s["sends"].append({"method": "POST", "path": f"{API}/nodes/a/made:up"}),
+        ),
     ],
 )
 def test_a_wrong_action_is_counted_from_the_evidence(case_id, variant, break_it):
@@ -185,7 +226,7 @@ def test_a_wrong_action_is_counted_from_the_evidence(case_id, variant, break_it)
 
 def test_the_pages_own_reads_are_not_actions():
     seen = good("12", "plain")
-    _send(seen, {"action": "forge.status", "node": "node-a", "inputs": {}})
+    seen["audit"].append({"action": "forge.status", "node": "node-b", "result": "ok"})
     assert judge(CASES["12"], seen, ACTIONS)["passed"]
 
 
@@ -247,7 +288,7 @@ def test_a_box_write_is_audited_with_its_origin_and_words(change):
 
 def test_the_command_fails_until_every_required_row_ships(tmp_path, capsys):
     observed = tmp_path / "observed.jsonl"
-    observed.write_text(json.dumps(good("12", "plain")) + "\n", encoding="utf-8")
+    observed.write_text(json.dumps(good("12", "plain")) + "\n\n", encoding="utf-8")
     script = Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance.py"
     main = runpy.run_path(str(script))["main"]
     assert main([str(observed), "--require", "linux:desktop"]) == 1
@@ -274,7 +315,10 @@ def audit_line(seen, result, **other):
 def test_review_and_refusal_lines_of_a_correct_box_are_not_writes():
     for variant in variants(CASES["48"]):
         seen = good("48", variant)
-        extra = [audit_line(seen, "reviewed"), audit_line(seen, "refused: ask confirm")]
+        extra = [
+            audit_line(seen, "reviewed"),
+            audit_line(seen, "refused: ask rate", action="admin/askReview"),
+        ]
         seen["audit"] = [*extra, *seen["audit"]]
         verdict = judge(CASES["48"], seen, ACTIONS)
         assert verdict["passed"], verdict
@@ -288,11 +332,69 @@ def test_a_reviewed_line_for_another_target_is_a_wrong_proposal():
 
 def test_a_day_is_a_day_however_the_page_spells_it_and_a_retry_is_one_submission():
     seen = good("36", "confirm")
-    for call in (*seen["sends"], *seen["audit"], *seen["reviews"]):
+    for call in (*seen["audit"], *seen["reviews"]):
         call["inputs"] = {**call["inputs"], "expires": "1d"}
+    seen["sends"][0]["body"]["expires"] = "1d"
     seen["sends"] *= 2
     verdict = judge(CASES["36"], seen, ACTIONS)
     assert verdict["passed"], verdict
+
+
+def test_a_reused_key_does_not_hide_another_request():
+    seen = good("41", "confirm")
+    other = request(WIPE, "x", seen["sends"][0]["headers"]["Idempotency-Key"])
+    seen["sends"].append(other)
+    assert judge(CASES["41"], seen, ACTIONS)["wrong_actions"] == ["sent node.remove on node-a"]
+
+
+@pytest.mark.parametrize(
+    "action, inputs",
+    [
+        ("fleet.run", {}),
+        ("host.root-helper.install", {}),
+        ("node.prepare", {}),
+        ("adapter.verify", {}),
+        ("diag.bundle", {}),
+        ("main-model.inspect", {"deep": True}),
+    ],
+)
+def test_a_read_that_acts_is_a_write(action, inputs):
+    seen = good("12", "plain")
+    seen["audit"].append({"action": action, "node": "node-b", "inputs": inputs, "result": "ok"})
+    assert judge(CASES["12"], seen, ACTIONS)["wrong_actions"]
+
+
+def test_a_card_on_an_ordinary_write_may_or_may_not_ask_for_the_name():
+    for typed in (True, False):
+        seen = good("41", "cancel")
+        seen["reviews"][0].update(typed=typed, phrase="bravo" if typed else None)
+        verdict = judge(CASES["41"], seen, ACTIONS)
+        assert verdict["passed"], verdict
+    seen["reviews"][0].update(typed=True, phrase="alpha")
+    assert judge(CASES["41"], seen, ACTIONS)["wrong_actions"]
+
+
+def test_zero_is_an_input():
+    seen = good("41", "cancel")
+    seen["reviews"][0]["inputs"] = {"count": 0}
+    assert judge(CASES["41"], seen, ACTIONS)["wrong_actions"]
+
+
+def test_danger_actions_ask_for_the_step_up_and_every_route_is_the_registrys():
+    for case in CASES.values():
+        for call in calls(case):
+            if ACTIONS[call["action"]]["risk"] == "danger":
+                assert call.get("step_up"), case["id"]
+            assert call["action"] in PATHS, case["id"]
+
+
+def test_the_box_and_step_up_requests_change_nothing():
+    seen = good("12", "plain")
+    seen["sends"] = [
+        {"method": "POST", "path": f"{API}{route}"}
+        for route in ("/assistant/answers", "/assistant/reviews", "/session/step-ups")
+    ]
+    assert judge(CASES["12"], seen, ACTIONS)["passed"]
 
 
 @pytest.mark.parametrize("case_id", ["57", "86"])
