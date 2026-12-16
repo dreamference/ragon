@@ -153,6 +153,10 @@ export function AdminPage({
   const additional = mixedArea ? offered.filter(action => action.catalogueForm) : [];
   const actions = mixedArea ? offered.filter(action => !action.catalogueForm) : offered;
   const night = useMemo(() => transportNight(transport, node.id), [transport, node.id]);
+  const fleetActions = area === "nodes" ? transport.catalogue(transport.primary) : [];
+  const hasPlacement = fleetActions.some(action => action.id === "placement.show");
+  const canMove = fleetActions.some(action => action.id === "node.primary");
+  const jobs = transport.jobs(node.id);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
@@ -168,6 +172,15 @@ export function AdminPage({
     : area === "audit" ? <AuditPage key={transport.primary} source={transportAudit(transport, transport.primary)} save={save} />
     : area === "usage" ? (session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
       ? <UsagePage transport={transport} node={transport.primary} download={save} /> : <p>{en.unavailable}</p>)
+    : area === "nodes" && (hasPlacement || canMove) ? <>
+        {hasPlacement && <NodePlacement {...{ session, transport }} />}
+        {canMove && transport.moveJob &&
+          <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
+            transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
+        {node.state === "offline" ? <p>{en.away}</p> : actions.filter(action =>
+          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id)).map(action =>
+          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+      </>
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "backups" ? actions.some(action => action.id === "backup.status")
       && actions.some(action => action.id === "backup.destinations")
@@ -190,15 +203,6 @@ export function AdminPage({
           <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
       </>
     : area === "storage" && actions.some(action => action.id === "storage.usage") ? <StoragePage {...{ node, session, transport }} />
-    : area === "nodes" && actions.some(action => action.id === "placement.show" || action.id === "node.primary") ? <>
-        {actions.some(action => action.id === "placement.show") && <NodePlacement {...{ node, session, transport }} />}
-        {actions.some(action => action.id === "node.primary") && transport.moveJob &&
-          <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
-            transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
-        {actions.filter(action => !(action.id === "node.primary" || actions.some(a => a.id === "placement.show") &&
-          ["placement.show", "placement.set", "node.drain", "node.undrain"].includes(action.id))).map(action =>
-          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
-      </>
     : area === "sidecars" ? actions.some(action =>
         action.id === "airgap.status" || action.id === "searxng.status" || action.id === "images.status" || action.id === "voice.status")
       ? <SidecarsPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
