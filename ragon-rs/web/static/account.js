@@ -215,27 +215,13 @@
     }));
   }
 
+  // Changing or removing another person happens in Admin > Accounts, which asks for the
+  // admin's password again and names the person on its buttons; this list only shows them.
   function showUsers(data) {
     fill("users", list(data, "users").map(function (u) {
       var tr = document.createElement("tr");
       cell(tr, u.username + (u.service ? " (service)" : ""));
       cell(tr, u.role);
-      var td = document.createElement("td");
-      var base = "/ragon/v1/users/" + encodeURIComponent(u.username);
-      td.appendChild(button("Reset", function () {
-        return api("POST", base + "/reset").then(function (r) {
-          var pw = r && (r.password || r.one_time_password);
-          $("reset-result").textContent = pw ? "One-time password for " + u.username + ": " + pw : "Password reset for " + u.username + ".";
-        });
-      }));
-      td.appendChild(button(u.role === "admin" ? "Demote" : "Promote", function () {
-        return api("POST", base + (u.role === "admin" ? "/demote" : "/promote"));
-      }));
-      td.appendChild(button("Remove", function () {
-        if (!window.confirm("Remove " + u.username + "?")) return null;
-        return api("DELETE", base);
-      }, "danger-button"));
-      tr.appendChild(td);
       return tr;
     }));
   }
