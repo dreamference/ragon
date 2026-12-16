@@ -53,6 +53,8 @@ PAIRING_AND_DISCOVERY_PATHS: Final[tuple[str, ...]] = (
     "ragon-rs/web/src/cli.rs",
     "ragon-rs/web/src/server.rs",
     "ragon-rs/web/static/pair.html",
+    "ragon-rs/web/static/pair.js",
+    "ragon-rs/web/static/devices.js",
     "ragon-rs/node-locator/",
     "ragon-web-rs/src/node_locator.rs",
     "ragon-rs/src/auth/commands.rs",
@@ -69,10 +71,10 @@ MASKS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"(?i)(bearer\s+)\S+"), r"\1***"),
     (re.compile(r"sk-ragon-[A-Za-z0-9_\-]+"), "sk-ragon-***"),
     (re.compile(r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]*)?"), "eyJ***"),
-    (re.compile(r"([?&]code=)\d{8}\b"), r"\1********"),
+    (re.compile(r"([?&]code=)[0-9A-Za-z]{8,64}\b"), r"\1********"),
     (
         re.compile(
-            r'(?i)("?(?:access_token|refresh_token|id_token|password|pairLink)"?\s*[:=]\s*"?)[^"\s,}]+'
+            r'(?i)("?(?:access_token|refresh_token|id_token|password|pairLink|ownerLoginUrl)"?\s*[:=]\s*"?)[^"\s,}]+'
         ),
         r"\1***",
     ),
@@ -132,7 +134,12 @@ def local_label():
     host = socket.gethostname().strip().lower().split(".")[0]
     return host
 
-def find_ragon():
+def find_ragon(override=""):
+    if override:
+        p = pathlib.Path(override).expanduser()
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+        raise RuntimeError(f"override ragon binary not executable: {override}")
     candidates = [
         pathlib.Path.home() / ".local" / "bin" / "ragon",
         pathlib.Path("/usr/local/lib/ragon/bin/ragon"),
@@ -190,16 +197,34 @@ def serve_accounts_proxy(run_dir):
     server = http.server.HTTPServer(("127.0.0.1", 18100), Handler)
     server.serve_forever()
 
-def stage(run_dir, primary_url=""):
+def stage(run_dir, primary_url="", ragon_override=""):
     root = pathlib.Path(run_dir)
     home = root / "h"
     codex_home = home / ".ragon"
     runtime_dir = root / "r"
     cfg_dir = home / ".config" / "dreamference"
-    for d in (home, codex_home, runtime_dir, cfg_dir):
+    remote_dir = cfg_dir / "remote"
+    bin_dir = home / ".local" / "bin"
+    for d in (home, codex_home, runtime_dir, cfg_dir, remote_dir, bin_dir):
         d.mkdir(parents=True, exist_ok=True)
         d.chmod(0o700)
     (cfg_dir / "node-advertise.json").write_text('{"advertise": true, "web": true}\n')
+    (remote_dir / "remote.json").write_text(
+        '{"node_peer": true, "overlay_name": "ragon-qa.overlay.invalid"}\n'
+    )
+    stub_admin = bin_dir / "ragon-admin"
+    stub_admin.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib, sys\n"
+        "if sys.argv[1:4] != ['remote', 'code', '--bundle-file']:\n"
+        "    raise SystemExit(2)\n"
+        "pathlib.Path(sys.argv[4]).write_text(json.dumps({\n"
+        "    'management_url': 'https://ragon-qa.overlay.invalid:443',\n"
+        "    'setup_key': 'QA-SETUP-KEY',\n"
+        "    'overlay_name': 'ragon-qa.overlay.invalid',\n"
+        "}))\n"
+    )
+    stub_admin.chmod(0o755)
 
     proxy_pid = 0
     if not port_open("127.0.0.1", 18100) and primary_url:
@@ -221,7 +246,7 @@ def stage(run_dir, primary_url=""):
                 break
             time.sleep(0.2)
 
-    ragon = find_ragon()
+    ragon = find_ragon(ragon_override)
     port = pick_free_port()
     env = {
         k: v for k, v in os.environ.items()
@@ -287,6 +312,22 @@ def mint_pair(run_dir):
     code = match.group(1) + match.group(2)
     print(json.dumps({"code": code}))
 
+def mint_owner_login(run_dir):
+    root = pathlib.Path(run_dir)
+    state = json.loads((root / "state.json").read_text())
+    home = root / "h"
+    env = os.environ.copy()
+    env["HOME"] = str(home)
+    env["CODEX_HOME"] = str(home / ".ragon")
+    proc = subprocess.run(
+        [state["ragon"], "web", "open", "--print-url"],
+        capture_output=True, text=True, env=env, check=True
+    )
+    match = re.search(r"[?&]code=([0-9A-Za-z]+)", proc.stdout)
+    if not match:
+        raise RuntimeError(f"could not parse login code from: {proc.stdout}")
+    print(json.dumps({"code": match.group(1)}))
+
 def revoke_all(run_dir):
     root = pathlib.Path(run_dir)
     state = json.loads((root / "state.json").read_text())
@@ -332,9 +373,15 @@ if __name__ == "__main__":
     if cmd == "proxy":
         serve_accounts_proxy(sys.argv[2])
     elif cmd == "stage":
-        stage(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
+        stage(
+            sys.argv[2],
+            sys.argv[3] if len(sys.argv) > 3 else "",
+            sys.argv[4] if len(sys.argv) > 4 else "",
+        )
     elif cmd == "pair":
         mint_pair(sys.argv[2])
+    elif cmd == "owner_login":
+        mint_owner_login(sys.argv[2])
     elif cmd == "revoke":
         revoke_all(sys.argv[2])
     elif cmd == "teardown":
@@ -585,19 +632,22 @@ def run_browser_engine(
 ) -> dict[str, Any]:
     """Run one phone browser engine (`android` or `webkit`) end-to-end including unpair."""
     started = time.monotonic()
-    pair_proc = ssh_run(
+    login_proc = ssh_run(
         node_host,
-        f"python3 {shlex.quote(run_dir + '/helper.py')} pair {shlex.quote(run_dir)}",
+        f"python3 {shlex.quote(run_dir + '/helper.py')} owner_login {shlex.quote(run_dir)}",
         timeout=30,
     )
-    if pair_proc.returncode != 0:
-        raise RuntimeError(f"ragon web pair failed on {node_label}: {mask(pair_proc.stderr)}")
-    code = json.loads(pair_proc.stdout.strip().splitlines()[-1])["code"]
+    if login_proc.returncode != 0:
+        raise RuntimeError(
+            f"ragon web open --print-url failed on {node_label}: {mask(login_proc.stderr)}"
+        )
+    login_code = json.loads(login_proc.stdout.strip().splitlines()[-1])["code"]
 
     port = state["port"]
     base_url = f"http://{state['lan_ip']}:{port}"
     name_pair_url = f"http://{state['local_name']}:{port}/pair"
-    pair_link = f"{base_url}/pair?code={code}"
+    owner_login_url = f"{base_url}/login?code={login_code}"
+    pair_link = f"{base_url}/pair"
 
     # Stage the driver script on the desktop host under ~/.cache/ragon-phone-emu/driver.mjs
     stage_driver = ssh_run(
@@ -648,6 +698,7 @@ def run_browser_engine(
             "baseUrl": base_url,
             "namePairUrl": name_pair_url,
             "pairLink": pair_link,
+            "ownerLoginUrl": owner_login_url,
             "username": username,
             "password": password,
             "deviceName": f"qa-{node_label}-{engine}",
@@ -677,17 +728,26 @@ def run_browser_engine(
                 f"{mask(json.dumps(first_msg) + ' ' + err)[-600:]}"
             )
 
-        # Revoke the paired device on the node while the phone browser tab stays open.
+        # Verify browser /devices/revoke already removed the paired device on the node (or revoke via CLI fallback).
         rev_proc = ssh_run(
             node_host,
             f"python3 {shlex.quote(run_dir + '/helper.py')} revoke {shlex.quote(run_dir)}",
             timeout=30,
         )
         if rev_proc.returncode != 0:
-            raise RuntimeError(f"revoke failed on {node_label}: {mask(rev_proc.stderr)}")
+            raise RuntimeError(f"revoke check failed on {node_label}: {mask(rev_proc.stderr)}")
         revoked = json.loads(rev_proc.stdout.strip().splitlines()[-1]).get("revoked", [])
-        if not revoked:
-            raise RuntimeError(f"no paired device found to revoke on {node_label}")
+        browser_revoked = int(first_msg.get("devicesRevokedInBrowser") or 0)
+        if browser_revoked > 0:
+            if revoked:
+                raise RuntimeError(
+                    f"browser /devices/revoke left {len(revoked)} paired device(s) on {node_label}"
+                )
+            revoked_count = browser_revoked
+        else:
+            if not revoked:
+                raise RuntimeError(f"no paired device found to revoke on {node_label}")
+            revoked_count = len(revoked)
 
         proc.stdin.write(json.dumps({"cmd": "verify_unpaired"}) + "\n")
         proc.stdin.flush()
@@ -722,9 +782,10 @@ def run_browser_engine(
             "byAddress": done_msg.get("byAddress", {"ok": True}),
             "byName": done_msg.get("byName", {}),
             "pairMethod": done_msg.get("pairMethod", "html-form"),
+            "devicesMethod": done_msg.get("devicesMethod", "cli"),
             "formOriginNull403": bool(done_msg.get("formOriginNull403")),
             "answerPreview": first_msg.get("answerPreview", ""),
-            "revokedDevices": len(revoked),
+            "revokedDevices": revoked_count,
         }
     finally:
         if proc.poll() is None:
@@ -740,6 +801,7 @@ def check_one_node(
     engines: list[str],
     primary_url: str,
     primary_ca: str,
+    ragon_bin: str = "",
 ) -> list[dict[str, Any]]:
     """Run all requested phone browser engines against one node with full setup/cleanup."""
     tag = secrets.token_hex(5)
@@ -774,11 +836,11 @@ def check_one_node(
             if ca_put.returncode != 0:
                 raise RuntimeError(f"could not stage CA on {node_label}: {mask(ca_put.stderr)}")
 
-        stage_proc = ssh_run(
-            node_host,
-            f"python3 {shlex.quote(run_dir + '/helper.py')} stage {shlex.quote(run_dir)} {shlex.quote(primary_url)}",
-            timeout=60,
+        stage_cmd = (
+            f"python3 {shlex.quote(run_dir + '/helper.py')} stage "
+            f"{shlex.quote(run_dir)} {shlex.quote(primary_url)} {shlex.quote(ragon_bin)}"
         )
+        stage_proc = ssh_run(node_host, stage_cmd, timeout=60)
         if stage_proc.returncode != 0:
             raise RuntimeError(
                 f"could not start scratch ragon web on {node_label}: "
@@ -868,6 +930,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--engines",
         default="android,webkit",
         help="Comma-separated phone engines to run (default: android,webkit)",
+    )
+    parser.add_argument(
+        "--ragon-bin",
+        default="",
+        help="Optional path to a branch-built ragon binary on the target node (defaults to installed ragon)",
     )
     parser.add_argument(
         "--repo",
@@ -986,6 +1053,7 @@ def main(argv: list[str] | None = None) -> int:
                 engines=engines,
                 primary_url=primary_url,
                 primary_ca=primary_ca,
+                ragon_bin=args.ragon_bin,
             )
             all_results.extend(node_res)
         except Exception as exc:
