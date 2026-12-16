@@ -625,7 +625,7 @@ class AccountsOauth:
             if isinstance(sid, int):
                 self.store.revoke_sessions(str(claims.get("sub")), sid)
         else:
-            self.store.revoke_refresh_token(token)
+            self.rotation.revoke(token)
         self.store.audit("revoke", "-", "ragon", "ok")
         return 200, {}, {}
 

@@ -162,3 +162,38 @@ def test_the_admin_command_lists_and_ends_legacy_sessions(oauth, store, capsys):
     assert capsys.readouterr().out.startswith("1 legacy sessions")
     AccountsAdmin._do_legacy_sessions(argparse.Namespace(end=True), store)
     assert "Ended 1" in capsys.readouterr().out
+
+
+def revoke(oauth, token):
+    fields = {"token": token, "token_type_hint": "refresh_token"}
+    status, _, _ = oauth.handle(
+        "POST", "/oauth/revoke", {"content-type": "application/json"}, json.dumps(fields).encode()
+    )
+    assert status == 200
+
+
+def test_a_replayed_first_token_cannot_lock_out_the_client_that_stores_successors(oauth, clock):
+    first = sign_in(oauth)
+    legit = refresh(oauth, first)[1]["refresh_token"]
+    clock.now += 600
+    assert refresh(oauth, first)[0] == 200  # a thief with the first token, still legacy
+    status, answer = refresh(oauth, legit)
+    assert status == 200 and answer["refresh_token"]
+    # The session is strict now: the thief's replay of the first token is a reuse.
+    clock.now += GRACE_S + 1
+    assert refresh(oauth, first)[0] == 400
+    assert refresh(oauth, answer["refresh_token"])[0] == 400
+
+
+@pytest.mark.parametrize("which", ["offered", "retired", "current"])
+def test_logout_revokes_the_session_whichever_token_the_client_holds(oauth, store, which):
+    first = sign_in(oauth)
+    offered = refresh(oauth, first)[1]["refresh_token"]
+    if which == "offered":
+        held = offered  # a client that stored the successor but never used it
+    else:
+        current = refresh(oauth, offered)[1]["refresh_token"]
+        held = offered if which == "retired" else current
+    revoke(oauth, held)
+    assert store.db.execute("SELECT COUNT(*) FROM tokens WHERE revoked IS NULL").fetchone()[0] == 0
+    assert refresh(oauth, first)[0] == 400
