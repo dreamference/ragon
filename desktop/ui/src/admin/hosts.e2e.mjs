@@ -464,6 +464,7 @@ const PLANTED_KEY_HASH = "e".repeat(64);
 function syntheticAccountsAdmin() {
   let keys = [{ selector: ANA_KEY_SELECTOR, username: "ana", name: `workstation-${PLANTED_RAW_KEY}`, lastUse: 1_764_583_200 }];
   let keysUnavailable = false;
+  let failNextList = false;
   let removed = [{ selector: "kept-person", name: "kept-person", removed: 1_764_500_000, keptUntil: 1_767_092_000, hasChat: false }];
   const groups = new Map([["ops", { name: "ops", members: ["ana"], sessions: 4, tokensPerDay: 50000 }]]);
   const calls = [];
@@ -518,6 +519,10 @@ function syntheticAccountsAdmin() {
         assert.match(message.nonce, /^[a-f0-9-]{36}$/);
         if (message.action === "node.user.list") {
           assert.deepEqual(message.inputs, { sessions: true });
+          if (failNextList) {
+            failNextList = false;
+            return { status: 500, body: { ok: false, error: "Transient primary read failure" } };
+          }
           return ok({ ok: true, risk: "read", result: { ok: true, fields: {
             users: [
               {
@@ -618,7 +623,12 @@ function syntheticAccountsAdmin() {
         throw new Error("Unexpected Admin message");
     }
   };
-  return { answer, calls, setKeysUnavailable: flag => { keysUnavailable = flag; } };
+  return {
+    answer,
+    calls,
+    setKeysUnavailable: flag => { keysUnavailable = flag; },
+    failNextRefresh: () => { failNextList = true; },
+  };
 }
 
 for (const host of ["web", "electron"]) {
@@ -672,12 +682,12 @@ for (const host of ["web", "electron"]) {
       await page.getByRole("heading", { name: "Accounts on Member" }).waitFor();
       await page.getByText("Accounts run on the primary node (Primary) whatever node is selected.").waitFor();
       await page.getByText("Fleet default limits: 8 sessions at once · 100000 tokens per UTC day.").waitFor();
-      await page.getByText("workstation-[redacted]").waitFor();
 
       const dialog = page.getByRole("dialog");
       const password = dialog.getByLabel("Your account password");
 
-      // Admin invite shows link + code + QR once, then clears them on Close.
+      // Admin invite sits above the people table, explains the two roles, shows link + code + QR once, then clears them on Close.
+      await page.getByText("Permitted roles: user (uses Ask and Work within fleet or group limits; no Admin access) and admin (full fleet administration).").waitFor();
       await page.getByLabel("Invite role").selectOption("admin");
       await button("Create invite").click();
       await password.fill("sample-accounts-proof");
@@ -688,8 +698,9 @@ for (const host of ["web", "electron"]) {
       await button("Close").click();
       assert.equal(await page.getByText(/once-admin-invite|WXYZ-6789/).count(), 0);
 
-      // Bound-chat reset suppresses any link; unbound hand-over reset shows warning + once link.
-      await page.getByLabel("Reset account").selectOption("ana");
+      // Selecting a person in the people table opens their details (bound-chat reset, limits, keys).
+      await page.getByRole("button", { name: "Details for ana" }).click();
+      await page.getByText("workstation-[redacted]").waitFor();
       await page.getByLabel("Bound chat").selectOption("0123456789abcdef");
       await button("Send reset link").click();
       // Signing every device out is confirmed first: the consequence names the person and every device.
@@ -699,21 +710,6 @@ for (const host of ["web", "electron"]) {
       await page.getByText("Reset link sent to signal. It is never shown here.").waitFor();
       assert.equal(await page.getByText(/must-never-show/).count(), 0);
 
-      await page.getByLabel("Reset account").selectOption("solo");
-      await page.getByText("Give this link to solo only; using it yourself is recorded").waitFor();
-      await button("Issue hand-over link").click();
-      await password.fill("sample-accounts-proof");
-      await dialog.getByRole("button", { name: "Send reset link on Member" }).click();
-      await dialog.getByText("https://primary.local/invite?token=once-handover-reset").waitFor();
-      await button("Close").click();
-      assert.equal(await page.getByText(/once-handover-reset/).count(), 0);
-
-      // Groups and per-user limits.
-      await page.getByLabel("Group name").fill("research");
-      await page.getByRole("group", { name: "Group members" }).getByLabel("ana").check();
-      await button("Save group").click();
-      await page.getByText("Group research saved.").waitFor();
-      await page.getByLabel("Limits account").selectOption("ana");
       await page.getByLabel("Max sessions at once (0–64, empty for default)").fill("2");
       await button("Save user limits").click();
       await page.getByText("Limits updated for ana.").waitFor();
@@ -725,6 +721,27 @@ for (const host of ["web", "electron"]) {
       await password.fill("sample-accounts-proof");
       await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
       await page.getByText("No live regular API keys.").waitFor();
+
+      // Selecting solo shows unbound hand-over reset warning + once link, even when post-action refresh fails!
+      await page.getByRole("button", { name: "Details for solo" }).click();
+      await page.getByText("Give this link to solo only; using it yourself is recorded").waitFor();
+      fixture.failNextRefresh();
+      await button("Issue hand-over link").click();
+      await password.fill("sample-accounts-proof");
+      await dialog.getByRole("button", { name: "Send reset link on Member" }).click();
+      await dialog.getByText("https://primary.local/invite?token=once-handover-reset").waitFor();
+      await page.getByText("The change succeeded, but refreshing the accounts list failed.").waitFor();
+      await button("Close").click();
+      assert.equal(await page.getByText(/once-handover-reset/).count(), 0);
+
+      // Named Groups section saves groups cleanly.
+      await page.getByLabel("Group name").fill("research");
+      await page.getByRole("group", { name: "Group members" }).getByLabel("ana").check();
+      await button("Save group").click();
+      await page.getByText("Group research saved.").waitFor();
+
+      // Re-select ana so the person detail view is open for the Delete user dialog check below.
+      await page.getByRole("button", { name: "Details for ana" }).click();
 
       // Restore and permanent deletion are separate controls; Cancel and a wrong password change nothing.
       const changes = () => fixture.calls.filter(m => m.type === "admin/run" && /^node\.user\.(purge|restore|remove)$/.test(m.action)).length;
