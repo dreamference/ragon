@@ -68,6 +68,8 @@ function fixAnchor(actionId: string, nodeId: string) {
     : actionId === "backup.now" ? askAnchor("dashboard", "backup.now", nodeId)
     : actionId === "update.run" ? askAnchor("dashboard", "update.run", nodeId)
     : {};
+}
+
 function nodeFieldStrings(card: NodeCardData) {
   const offline = card.status === "offline" || !card.up;
   const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
@@ -322,13 +324,14 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
         <button type="button" aria-pressed={state.view === "table"}
           onClick={() => handlers.onViewMode("table")}>{t.tableView}</button>
       </div>}
+      searchAnchor={askAnchor("dashboard", "dashboard.search")}
       filterLabel={t.searchNodes}
       filterPlaceholder={t.searchPlaceholder}
       search={state.filter.search}
       onSearch={value => { handlers.onSearch(value); setLocalPage(1); }}
       filters={<>
         <label>{t.filterState}
-          <select aria-label={t.filterState} value={state.filter.state}
+          <select {...askAnchor("dashboard", "dashboard.filter-state")} aria-label={t.filterState} value={state.filter.state}
             onChange={event => { handlers.onStateFilter(event.target.value as FleetFilter["state"]); setLocalPage(1); }}>
             <option value="all">{t.allStates}</option>
             <option value="online">{t.onlineOnly}</option>
@@ -336,7 +339,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
             <option value="problems">{t.withProblems}</option>
           </select></label>
         <label>{t.filterTag}
-          <select aria-label={t.filterTag} value={state.filter.tag}
+          <select {...askAnchor("dashboard", "dashboard.filter-tag")} aria-label={t.filterTag} value={state.filter.tag}
             onChange={event => { handlers.onTagFilter(event.target.value); setLocalPage(1); }}>
             <option value="">{t.allTags}</option>
             {state.tags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
@@ -355,7 +358,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
         onClearSelection: handlers.onClearSelection,
         actions: <>
           <label>{t.fleetAction}
-            <select aria-label={t.fleetAction} value={state.fleetAction}
+            <select {...askAnchor("dashboard", "fleet.run.action")} aria-label={t.fleetAction} value={state.fleetAction}
               onChange={event => handlers.onFleetAction(event.target.value)}>
               {fleetChoices.map(choice => <option key={choice} value={choice}>{choice}</option>)}
             </select></label>
@@ -383,7 +386,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
       : <table className="admin-fleet-table">
         <thead><tr>
           {canBulkRun && <th scope="col">
-            <input type="checkbox" data-admin-control="dashboard.select-visible"
+            <input type="checkbox" data-ask-part="dashboard.select-node" data-admin-control="dashboard.select-visible"
               aria-label={t.selectVisibleNodes(pageRows.length)}
               checked={allPageSelected}
               onChange={event => {

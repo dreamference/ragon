@@ -1,3 +1,4 @@
+import type { AskAnchor } from "./ask/anchors";
 import type { ReactNode } from "react";
 import { en } from "./english";
 
@@ -166,6 +167,7 @@ export function TableToolbar({
   leading,
   filterLabel,
   filterPlaceholder,
+  searchAnchor: anchor = {},
   search,
   onSearch,
   filters,
@@ -185,6 +187,8 @@ export function TableToolbar({
   filterPlaceholder?: string;
   search: string;
   onSearch(next: string): void;
+  /** The Ask anchor of the search box, when the page registers it as a control. */
+  searchAnchor?: AskAnchor | Record<string, never>;
   filters?: ReactNode;
   isFiltered?: boolean;
   onClearFilters?(): void;
@@ -205,6 +209,7 @@ export function TableToolbar({
       <label>
         {filterLabel}
         <input
+          {...anchor}
           data-admin-control={`${controlPrefix}.filter`}
           aria-label={filterLabel}
           value={search}
