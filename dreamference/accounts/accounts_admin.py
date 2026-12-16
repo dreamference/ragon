@@ -26,6 +26,7 @@ from dreamference.accounts.accounts_store import (
 )
 from dreamference.accounts.accounts_thread_move import AccountsThreadMove
 from dreamference.accounts.accounts_usage import AccountsUsage
+from dreamference.accounts.refresh_rotation import RefreshRotation
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 
 CMD_LOG: Final[str] = "log"
@@ -44,6 +45,7 @@ COMMANDS: Final[tuple[str, ...]] = (
     "home",
     "log",
     "usage",
+    "legacy-sessions",
     "export",
     "import",
 )
@@ -124,6 +126,11 @@ class AccountsAdmin:
             action="store_true",
             help="The requests served without credentials, per day, node, client kind and source",
         )
+        legacy = sub.add_parser(
+            "legacy-sessions",
+            help="Sessions whose client never stores the refresh token it is sent (not rotated)",
+        )
+        legacy.add_argument("--end", action="store_true", help="Sign every one of them out")
         sub.add_parser("export", help="Print users, roles and key hashes as JSON (never tokens)")
         sub.add_parser("import", help="Import an export").add_argument("file")
 
@@ -460,6 +467,17 @@ class AccountsAdmin:
                 f"{row['day']}\t{row['username']}\t{row['client_kind']}\t{row['requests']} requests\t"
                 f"{row['input_tokens']} in\t{row['output_tokens']} out"
             )
+
+    @classmethod
+    def _do_legacy_sessions(cls, args: argparse.Namespace, store: AccountsStore) -> None:
+        rotation = RefreshRotation(store)
+        if args.end:
+            cls._say(f"✅ Ended {rotation.end_legacy_sessions()} legacy sessions")
+            return
+        found = rotation.legacy_sessions()
+        cls._say(f"{len(found)} legacy sessions")
+        for item in found:
+            cls._say(f"    {item['username']}\t{item['machine']} ({item['client_id']})")
 
     @classmethod
     def _do_export(cls, args: argparse.Namespace, store: AccountsStore) -> None:
