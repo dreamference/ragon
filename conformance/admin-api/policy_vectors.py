@@ -54,13 +54,13 @@ DESTRUCTIVE = (
 NO_CANCEL = ("backup.restore", "fleet.import", "forge.restore", "node.migrate", "node.user.import")
 
 
-def _requirement(action: str, entry: dict, risk: str) -> dict:
+def _requirement(action: str, entry: dict, risk: str, long: bool) -> dict:
     destructive = action in DESTRUCTIVE or risk == "danger"
     if entry.get("noKey") or entry["root"] != "none" or action in HUMAN_ONLY:
         scope = None
     elif destructive:
         scope = "admin"
-    elif risk == "read" and entry["long"]:
+    elif risk == "read" and long:
         scope = "operate"  # a long read starts a job, which a read key never does
     else:
         scope = SCOPE_OF_RISK[risk]
@@ -71,16 +71,16 @@ def rows(catalogue: dict) -> list[dict]:
     """One row per action: its base requirement and what each `when` rule raises it to."""
     out = []
     for action, entry in sorted(catalogue["actions"].items()):
-        row = {"action": action, **_requirement(action, entry, entry["risk"])}
-        row["cancellable"] = action not in NO_CANCEL
-        raised = [
-            {
-                **{k: rule[k] for k in ("field", "equals", "present") if k in rule},
-                **_requirement(action, entry, rule["risk"]),
-            }
-            for rule in entry.get("when", [])
-            if "risk" in rule
-        ]
+        base = _requirement(action, entry, entry["risk"], entry["long"])
+        row = {"action": action, **base, "cancellable": action not in NO_CANCEL}
+        raised = []
+        for rule in entry.get("when", []):
+            risk = rule.get("risk", entry["risk"])
+            need = _requirement(action, entry, risk, entry["long"] or rule.get("long", False))
+            if need != base:  # a rule may raise the class, or only turn a read into a job
+                raised.append(
+                    {**{k: rule[k] for k in ("field", "equals", "present") if k in rule}, **need}
+                )
         if raised:
             row["when"] = raised
         if entry.get("inherit"):
@@ -99,6 +99,7 @@ def cases(requirement: dict) -> list[dict]:
     out = [
         {"principal": "none", "granted": False, "confirm": "absent", "status": 404, "dispatched": 0}
     ]
+    named = "right" if requirement["confirm"] else "absent"
     for scope in SCOPES:
         allowed = need is not None and SCOPES.index(scope) >= SCOPES.index(need)
         if not allowed:
@@ -106,7 +107,7 @@ def cases(requirement: dict) -> list[dict]:
                 {
                     "principal": scope,
                     "granted": True,
-                    "confirm": "right",
+                    "confirm": named,
                     "status": 403,
                     "dispatched": 0,
                 }
@@ -116,7 +117,7 @@ def cases(requirement: dict) -> list[dict]:
             {
                 "principal": scope,
                 "granted": False,
-                "confirm": "right",
+                "confirm": named,
                 "status": 403,
                 "dispatched": 0,
             }
