@@ -42,6 +42,7 @@ def test_pairing_and_discovery_path_matching() -> None:
         "ragon-rs/web/src/cli.rs",
         "ragon-rs/web/src/server.rs",
         "ragon-rs/web/static/pair.html",
+        "ragon-rs/web/static/pair.js",
         "ragon-rs/node-locator/src/lib.rs",
         "ragon-web-rs/src/node_locator.rs",
         "ragon-rs/src/auth/commands.rs",
@@ -165,3 +166,12 @@ def test_dry_run_and_units_touch_no_machine(
     assert matrix_qa.main(["--node", "spark-alias", "--dry-run"]) == 0
     mx_out = capsys.readouterr().out
     assert "DRY-RUN MATRIX-QA PASS:" in mx_out
+
+
+def test_phone_browser_driver_submits_real_pair_form_without_injected_fetch_bypass() -> None:
+    """The phone browser driver must click the real /pair form and never fall back to page.evaluate fetch."""
+    driver = (SCRIPTS_QA / "phone_browser_drive.mjs").read_text(encoding="utf-8")
+    assert 'form[action="/pair"] button[type="submit"]' in driver
+    assert "real-form-submit(/pair.js)" in driver
+    assert "same-origin-fetch-fallback" not in driver
+    assert "page.evaluate" not in driver

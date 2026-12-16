@@ -53,6 +53,7 @@ PAIRING_AND_DISCOVERY_PATHS: Final[tuple[str, ...]] = (
     "ragon-rs/web/src/cli.rs",
     "ragon-rs/web/src/server.rs",
     "ragon-rs/web/static/pair.html",
+    "ragon-rs/web/static/pair.js",
     "ragon-rs/node-locator/",
     "ragon-web-rs/src/node_locator.rs",
     "ragon-rs/src/auth/commands.rs",
@@ -132,7 +133,12 @@ def local_label():
     host = socket.gethostname().strip().lower().split(".")[0]
     return host
 
-def find_ragon():
+def find_ragon(override=""):
+    if override:
+        p = pathlib.Path(override).expanduser()
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+        raise RuntimeError(f"override ragon binary not executable: {override}")
     candidates = [
         pathlib.Path.home() / ".local" / "bin" / "ragon",
         pathlib.Path("/usr/local/lib/ragon/bin/ragon"),
@@ -190,7 +196,7 @@ def serve_accounts_proxy(run_dir):
     server = http.server.HTTPServer(("127.0.0.1", 18100), Handler)
     server.serve_forever()
 
-def stage(run_dir, primary_url=""):
+def stage(run_dir, primary_url="", ragon_override=""):
     root = pathlib.Path(run_dir)
     home = root / "h"
     codex_home = home / ".ragon"
@@ -221,7 +227,7 @@ def stage(run_dir, primary_url=""):
                 break
             time.sleep(0.2)
 
-    ragon = find_ragon()
+    ragon = find_ragon(ragon_override)
     port = pick_free_port()
     env = {
         k: v for k, v in os.environ.items()
@@ -332,7 +338,11 @@ if __name__ == "__main__":
     if cmd == "proxy":
         serve_accounts_proxy(sys.argv[2])
     elif cmd == "stage":
-        stage(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
+        stage(
+            sys.argv[2],
+            sys.argv[3] if len(sys.argv) > 3 else "",
+            sys.argv[4] if len(sys.argv) > 4 else "",
+        )
     elif cmd == "pair":
         mint_pair(sys.argv[2])
     elif cmd == "revoke":
@@ -740,6 +750,7 @@ def check_one_node(
     engines: list[str],
     primary_url: str,
     primary_ca: str,
+    ragon_bin: str = "",
 ) -> list[dict[str, Any]]:
     """Run all requested phone browser engines against one node with full setup/cleanup."""
     tag = secrets.token_hex(5)
@@ -774,11 +785,11 @@ def check_one_node(
             if ca_put.returncode != 0:
                 raise RuntimeError(f"could not stage CA on {node_label}: {mask(ca_put.stderr)}")
 
-        stage_proc = ssh_run(
-            node_host,
-            f"python3 {shlex.quote(run_dir + '/helper.py')} stage {shlex.quote(run_dir)} {shlex.quote(primary_url)}",
-            timeout=60,
+        stage_cmd = (
+            f"python3 {shlex.quote(run_dir + '/helper.py')} stage "
+            f"{shlex.quote(run_dir)} {shlex.quote(primary_url)} {shlex.quote(ragon_bin)}"
         )
+        stage_proc = ssh_run(node_host, stage_cmd, timeout=60)
         if stage_proc.returncode != 0:
             raise RuntimeError(
                 f"could not start scratch ragon web on {node_label}: "
@@ -868,6 +879,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--engines",
         default="android,webkit",
         help="Comma-separated phone engines to run (default: android,webkit)",
+    )
+    parser.add_argument(
+        "--ragon-bin",
+        default="",
+        help="Optional path to a branch-built ragon binary on the target node (defaults to installed ragon)",
     )
     parser.add_argument(
         "--repo",
@@ -986,6 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
                 engines=engines,
                 primary_url=primary_url,
                 primary_ca=primary_ca,
+                ragon_bin=args.ragon_bin,
             )
             all_results.extend(node_res)
         except Exception as exc:
