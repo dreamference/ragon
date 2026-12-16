@@ -1,5 +1,6 @@
 """The Admin UI's typed route table is the registry's, unedited."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -14,3 +15,9 @@ def test_the_generated_route_table_is_current():
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_builder_may_treat_every_delete_as_bodyless():
+    operations = json.loads((ROOT / "ragon-rs/web/admin-rest.json").read_text())
+
+    assert [o["id"] for o in operations if o["method"] == "DELETE" and "requestBody" in o] == []
