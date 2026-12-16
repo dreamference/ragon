@@ -17,6 +17,7 @@
 //! directory) are traits in `seams.rs`, refused or "not available yet" until their rows land.
 
 pub mod alerts;
+pub mod ask;
 mod arrival;
 mod audit;
 pub mod hop;
@@ -269,6 +270,8 @@ pub struct Admin {
     pub jobs: jobs::Jobs,
     parts: RwLock<Parts>,
     state: Arc<Mutex<lock::State>>,
+    /// The Ask Ragon box's session-only conversations (spec §18.2).
+    pub ask: ask::Sessions,
 }
 
 impl Admin {
@@ -290,6 +293,7 @@ impl Admin {
                 audit,
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
+            ask: ask::Sessions::default(),
             clock,
         }
     }
@@ -693,6 +697,15 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             };
             if rest == "cancel" { jobs::cancel(&server, &caller, &bytes).await } else { jobs::ticket(&server, &caller, &bytes).await }
         }
+        (&Method::POST, "ask" | "askSearch" | "askClear") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            ask_route(&server, &caller, &headers, &rest, &bytes).await
+        }
         (&Method::POST, "stepUp") | (&Method::POST, "unlock") => {
             if !is_json(&headers) {
                 return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
@@ -760,6 +773,59 @@ enum Typed {
 }
 
 /// Asks the accounts service to check the password the admin typed again, as the admin.
+/// The Ask Ragon box (spec §18.2): answers, searches and clears; it runs no action. The question's
+/// byte limit is checked before the policy vets the message, so an oversize one is refused with its limit.
+async fn ask_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, rest: &str, bytes: &[u8]) -> Response {
+    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    if rest == "ask" && body.get("question").and_then(Value::as_str).is_some_and(|words| words.len() > ask::QUESTION_MAX) {
+        return answer(StatusCode::PAYLOAD_TOO_LARGE, json!({ "state": "refused", "reason": "tooLong", "limit": ask::QUESTION_MAX }));
+    }
+    let mut message = body.clone();
+    message.insert("type".to_string(), json!(format!("admin/{rest}")));
+    if server.policy.admin_actions.vet_message(&Value::Object(message), &AdminLists::new()).is_err() {
+        // The refusal names no value: the words may hold anything.
+        return answer(StatusCode::BAD_REQUEST, json!({ "state": "refused", "reason": "badRequest" }));
+    }
+    let reference = ask::Reference::installed();
+    match rest {
+        "askClear" => {
+            server.admin.ask.clear(&caller.user_id);
+            answer(StatusCode::OK, json!({ "state": "cleared" }))
+        }
+        "askSearch" => {
+            let query = body.get("query").and_then(Value::as_str).unwrap_or_default();
+            let page = body.get("page").and_then(Value::as_str);
+            answer(StatusCode::OK, json!({ "state": "search", "reference": ask::search_hits(reference, query, page) }))
+        }
+        _ => {
+            let question = ask::question_of(&body);
+            if let Some(refused) = ask::screen(reference, &question) {
+                return answer(StatusCode::from_u16(refused.status).unwrap_or(StatusCode::BAD_REQUEST), refused.body);
+            }
+            let ticket = match server.admin.ask.begin(&caller.user_id, std::time::Instant::now()) {
+                Ok(ticket) => ticket,
+                Err(ask::Throttle::InFlight) => return answer(StatusCode::TOO_MANY_REQUESTS, json!({ "state": "throttled", "reason": "inFlight", "retryAfter": 1 })),
+                Err(ask::Throttle::Rate(wait)) => return answer(StatusCode::TOO_MANY_REQUESTS, json!({ "state": "throttled", "reason": "rate", "retryAfter": wait })),
+            };
+            let history = server.admin.ask.history(&caller.user_id);
+            // The node's own model on loopback, as this administrator: their quotas apply, nothing leaves the node.
+            let model = ask::LoopbackModel {
+                addr: crate::account::upstream(server.config.accounts_url.as_deref()),
+                bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
+            };
+            let reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &caller.user_id, &history).await;
+            drop(ticket);
+            if reply.status == 200 {
+                let shown = reply.body.get("text").and_then(Value::as_str).unwrap_or_default();
+                server.admin.ask.remember(&caller.user_id, &question.words, shown, reply.proposal.clone());
+            }
+            answer(StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK), reply.body)
+        }
+    }
+}
+
 async fn check_password(server: &Server, headers: &HeaderMap, typed: &str) -> Typed {
     let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return Typed::Wrong };
     let body = json!({ "password": typed });

@@ -252,6 +252,11 @@ fn profile(id: &str, name: &str, role: &str) -> Value {
 }
 
 async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
+    env_with_model(tag, accounts_on, lan_names, None).await
+}
+
+/// `env` with the node's model gate (`accounts_url`) at `model`, so no test reaches a real 127.0.0.1:8000.
+async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model: Option<String>) -> Env {
     let dir = scratch(tag);
     let users: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
     {
@@ -270,6 +275,7 @@ async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
         accounts_addr: accounts(users.clone(), Arc::clone(&accounts_requests)).await,
         user_config,
         lan_names: lan_names.iter().map(|name| name.to_string()).collect(),
+        accounts_url: Some(model.unwrap_or_else(|| "http://127.0.0.1:9".to_string())),
         ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
     };
     let server = Server::new(config).unwrap();
@@ -2153,4 +2159,144 @@ async fn a_supervised_nodes_forge_link_needs_the_native_forge_running_with_its_c
     // Running with it: the link.
     std::fs::write(secrets.join("owner-password"), "pw\n").unwrap();
     assert_eq!(admin_url(&env, control_cookie).await, json!("http://127.0.0.1:3100/forge/"));
+}
+
+// The Ask Ragon box (spec §18): admins only, the node's own model on loopback, nothing runs.
+
+/// A stand-in for the node's model behind its gate: every request line and Authorization is kept.
+async fn local_model(content: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let Ok(read) = stream.read(&mut chunk).await else { return };
+                    if read == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end].lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                        if raw.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                let first = text.lines().next().unwrap_or_default().to_string();
+                let auth = text.lines().find(|line| line.to_ascii_lowercase().starts_with("authorization:")).unwrap_or("no authorization").to_string();
+                log.lock().unwrap().push(format!("{first} | {auth}"));
+                let body = if first.starts_with("GET /v1/models") {
+                    json!({ "data": [{ "id": "installed" }] })
+                } else {
+                    json!({ "choices": [{ "message": { "content": content } }] })
+                }
+                .to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+fn ask_body(question: &str, nonce: u32) -> Value {
+    json!({ "node": N1, "page": "accounts", "question": question, "nonce": uuid(nonce) })
+}
+
+#[tokio::test]
+async fn ask_answers_with_the_local_model_as_the_admin_and_runs_nothing() {
+    let (model, seen) = local_model(r#"{"answer": "Open Accounts and set the expiry of the invitation.", "go": "node.user.invite.expires"}"#).await;
+    let env = env_with_model("ask-answer", true, &[], Some(model)).await;
+    let (status, body) = send(&env, &Spec::post("ask", ask_body("Where do I set how long an invitation lasts?", 1))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply["state"], "answer");
+    assert_eq!(reply["destination"]["control"], "node.user.invite.expires");
+    assert_eq!(reply["destination"]["page"], "accounts");
+    // The model was asked on loopback as this administrator; nothing ran.
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.iter().all(|line| line.ends_with(&format!("Bearer {ANA}"))), "{seen:?}");
+    assert_eq!(runs(&env), 0);
+    // Clear ends the conversation.
+    let (status, body) = send(&env, &Spec::post("askClear", json!({}))).await;
+    assert_eq!((status, json_of(&body)["state"].clone()), (StatusCode::OK, json!("cleared")));
+}
+
+#[tokio::test]
+async fn ask_is_for_admins_only() {
+    let (model, seen) = local_model(r#"{"answer": "x"}"#).await;
+    let env = env_with_model("ask-admins", true, &[], Some(model)).await;
+    for path in ["ask", "askSearch", "askClear"] {
+        let body = match path {
+            "ask" => ask_body("How do I add a user?", 2),
+            "askSearch" => json!({ "query": "invite" }),
+            _ => json!({}),
+        };
+        let (status, text) = send(&env, &Spec::post(path, body).as_token(CY)).await;
+        assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND), "{path}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ask_with_the_model_down_answers_in_place_and_the_reference_search_still_works() {
+    let env = env("ask-down", true, &[]).await;
+    let (status, body) = send(&env, &Spec::post("ask", ask_body("How do I restore a backup?", 3))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply["state"], "down");
+    assert!(reply["reference"].as_array().is_some_and(|hits| !hits.is_empty()), "{body}");
+    let (status, body) = send(&env, &Spec::post("askSearch", json!({ "query": "restore backup", "page": "backups" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let hits = json_of(&body)["reference"].as_array().cloned().unwrap_or_default();
+    assert!(hits.iter().any(|hit| hit["id"] == "backup.restore"), "{body}");
+}
+
+#[tokio::test]
+async fn ask_refuses_before_the_model_and_never_echoes_the_words() {
+    let (model, seen) = local_model(r#"{"answer": "x"}"#).await;
+    let env = env_with_model("ask-refuse", true, &[], Some(model)).await;
+    let long = "a".repeat(2049);
+    let (status, body) = send(&env, &Spec::post("ask", ask_body(&long, 4))).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(json_of(&body)["limit"], 2048);
+    let (status, body) = send(&env, &Spec::post("ask", ask_body("my password is hunter2hunter2, change it", 5))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json_of(&body)["reason"], "secret");
+    assert!(!body.contains("hunter2"));
+    let mut widened = ask_body("Invite Joe as an admin", 6);
+    widened["action"] = json!("node.user.invite");
+    let (status, body) = send(&env, &Spec::post("ask", widened)).await;
+    assert_eq!((status, json_of(&body)["reason"].clone()), (StatusCode::BAD_REQUEST, json!("badRequest")));
+    let mut elsewhere = ask_body("Where is this?", 7);
+    elsewhere["page"] = json!("no-such-page");
+    let (status, body) = send(&env, &Spec::post("ask", elsewhere)).await;
+    assert_eq!((status, json_of(&body)["reason"].clone()), (StatusCode::BAD_REQUEST, json!("unknownPage")));
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn ask_takes_six_questions_a_minute() {
+    let (model, _) = local_model(r#"{"answer": "Use the Accounts page."}"#).await;
+    let env = env_with_model("ask-rate", true, &[], Some(model)).await;
+    for n in 0..6 {
+        let (status, body) = send(&env, &Spec::post("ask", ask_body("How do I add a user?", 10 + n))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, body) = send(&env, &Spec::post("ask", ask_body("How do I add a user?", 20))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let reply = json_of(&body);
+    assert_eq!((reply["state"].clone(), reply["reason"].clone()), (json!("throttled"), json!("rate")));
+    assert!(reply["retryAfter"].as_u64().is_some_and(|wait| (1..=60).contains(&wait)));
 }

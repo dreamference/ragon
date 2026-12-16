@@ -386,7 +386,20 @@
       "admin/pick": {
         "node": "nodeId",
         "list": "id"
-      }
+      },
+      "admin/ask": {
+        "node": "nodeId",
+        "page": "name",
+        "control": "text:128?",
+        "question": "text:2048",
+        "facts": "list:text:512?",
+        "nonce": "uuid"
+      },
+      "admin/askSearch": {
+        "query": "text:256",
+        "page": "name?"
+      },
+      "admin/askClear": {}
     },
     "pickLists": {
       "server.engines": "the engines the node's server start accepts",
