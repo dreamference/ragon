@@ -1780,6 +1780,18 @@ else:
     assert_eq!(retained[0]["admin"], index[0]["admin"]);
     assert_eq!(retained[0]["admin"]["id"], "u1");
 
+    // The published operation routes read the same member job: record, list and log.
+    let operation = format!("v1/nodes/{N2}/operations/{job_id}");
+    let (status, body) = send(&env, &Spec::get(&operation)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((json_of(&body)["node"].as_str(), json_of(&body)["action"].as_str()), (Some(N2), Some("server.stop")));
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N2}/operations"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["items"][0]["id"].as_str(), Some(job_id.as_str()));
+    let (status, body) = send(&env, &Spec::get(&format!("{operation}/log?after=100"))).await;
+    assert_eq!((status, json_of(&body)["items"].clone()), (StatusCode::OK, json!([])), "{body}");
+    // Another node's path does not show it.
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N3}/operations/{job_id}"))).await.0, StatusCode::NOT_FOUND);
     // Authentic member `done` status strips `once` and releases N2's lock.
     std::fs::write(&mode_file, "done").unwrap();
     let (done_status, done_raw) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
@@ -1788,6 +1800,9 @@ else:
     assert_eq!(done_job["state"], "done");
     assert!(done_job["result"].get("once").is_none());
     assert!(lock_of(&env, N2).await.is_null(), "member terminal state releases the lock");
+    let (status, body) = send(&env, &Spec::get(&operation)).await;
+    assert_eq!((status, json_of(&body)["state"].as_str()), (StatusCode::OK, Some("succeeded")), "{body}");
+    assert!(!body.contains("\"once\""), "{body}");
     // After the job ended, a restarted primary that lost its own receipt refuses an inline
     // retry on N2 via the member's signed receipt, and a matching job retry recovers the first job.
     std::fs::remove_file(store.join("primary-receipts.json")).unwrap();
