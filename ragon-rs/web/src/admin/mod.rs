@@ -2258,6 +2258,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
                 write("refused: intent changed", None);
                 return intent_changed(result["summary"].clone(), submission.is_none());
             }
+            // "Not now" and "no answer yet" are not the request's answer: the retry must reach the
+            // node, whose own receipt says whether it ran.
+            let unanswered = !ok && matches!(result.get("refused").and_then(Value::as_str), Some("conflict" | "busy" | "busy_now"));
             write(if ok { "ok" } else { "failed" }, None);
             let mut result = scrub(&action, &inputs, &result);
             if action == "forge.status"
@@ -2274,7 +2277,11 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             if ok {
                 crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             }
-            admin.state().answer(&receipt_actor, &nonce, first.clone());
+            if unanswered {
+                admin.state().forget(&receipt_actor, &nonce);
+            } else {
+                admin.state().answer(&receipt_actor, &nonce, first.clone());
+            }
             if ok && action == "forge.status" {
                 project_forge_status(server, caller, headers, &node, &mut first);
             }

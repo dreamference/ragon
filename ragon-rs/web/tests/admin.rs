@@ -2271,6 +2271,28 @@ async fn rest_a_reused_job_request_id_is_refused_before_the_step_up_is_spent() {
 }
 
 #[tokio::test]
+async fn rest_a_refusal_before_an_answer_is_not_remembered_under_the_request_id() {
+    let env = env("rest-unanswered", true, &[]).await;
+    let request = rest_post(N1, "server:stop", json!({}), 950);
+    for (refused, send_again) in [("conflict", true), ("busy_now", true), ("busy", false)] {
+        *env.answer.lock().unwrap() = RunAnswer::Done {
+            result: json!({ "ok": false, "refused": refused, "summary": "not yet" }),
+        };
+        let (status, body) = send(&env, &request).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}: {body}");
+        let before = runs(&env);
+        *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": false, "refused": refused, "summary": "not yet" }) };
+        if send_again {
+            assert_eq!(send(&env, &request).await.0, StatusCode::CONFLICT);
+            assert_eq!(runs(&env), before + 1, "{refused}: the retry reaches the node again");
+        }
+    }
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "summary": "set" }) };
+    let (status, body) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
 async fn rest_browser_session_reads_without_origin() {
     let env = env("rest-browser-read", true, &[]).await;
     for path in ["v1/session", "v1/nodes", &format!("v1/nodes/{N1}/server/logs?lines=20")] {

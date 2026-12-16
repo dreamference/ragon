@@ -1032,6 +1032,18 @@ class AdminJobs:
         return True, None
 
     @staticmethod
+    def has_inline_claim(db: sqlite3.Connection, key: str) -> bool:
+        """Whether an inline change has used this request key."""
+        row = db.execute("SELECT 1 FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        return row is not None
+
+    @staticmethod
+    def kept_inline(db: sqlite3.Connection, key: str) -> dict[str, Any] | None:
+        """The answer kept for an inline run's key, or None."""
+        row = db.execute("SELECT answer FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        return None if row is None or row[0] is None else json.loads(row[0])
+
+    @staticmethod
     def settle_inline(db: sqlite3.Connection, key: str, answer: Mapping[str, Any] | None) -> None:
         """Keeps an inline run's answer, or drops the claim of one that did not run (None).
 

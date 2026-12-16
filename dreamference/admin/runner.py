@@ -1115,13 +1115,19 @@ class AdminRunner:
         return None
 
     @classmethod
-    def _job_claimed(cls, request_key: object) -> dict[str, Any]:
-        """Checks both durable start tables for a caller's key before another action runs."""
+    def _job_claimed(cls, request_key: object, *, inline: bool = False) -> dict[str, Any]:
+        """Checks both durable start tables for a caller's key before another action runs.
+
+        With `inline` (a cancel asking), an ID an inline change used counts too.
+        """
         if not cls._valid_request_key(request_key):
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
             with AdminJobs.request_receipts() as db:
-                return {"ok": True, "claimed": AdminJobs.has_job_claim(db, request_key)}
+                claimed = AdminJobs.has_job_claim(db, request_key)
+                if inline:
+                    claimed = claimed or AdminJobs.has_inline_claim(db, request_key)
+                return {"ok": True, "claimed": claimed}
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
 
@@ -1288,7 +1294,7 @@ class AdminRunner:
                 repair=op == OP_JOB_REPAIR,
             )
         handlers: dict[str, Callable[[], dict[str, Any]]] = {
-            OP_JOB_CLAIMED: lambda: cls._job_claimed(request.get("requestKey")),
+            OP_JOB_CLAIMED: lambda: cls._job_claimed(request.get("requestKey"), inline=True),
             OP_JOB_LIST: lambda: cls._job_list(request.get("node")),
             OP_JOB_STATUS: lambda: cls._job_status(request.get("job")),
             OP_JOB_CANCEL: lambda: cls._job_cancel(request.get("job"), request.get("admin")),
@@ -1553,6 +1559,7 @@ class AdminRunner:
         """
         key, node, action = request.get("requestKey"), request.get("node"), request.get("action")
         inline, inputs = request.get("inline"), request.get("inputs")
+        claim = request.get("claim") is True and inline is True
         if (
             not cls._valid_request_key(key)
             or not isinstance(node, str)
@@ -1572,6 +1579,8 @@ class AdminRunner:
                 if intent is not None and not AdminJobs.same_intent(db, key, intent):
                     why = cls._text("intent_changed")
                     return cls._refused(why, refused="intent_changed")
+                if claim and intent is not None:
+                    AdminJobs.claim_inline(db, key, intent)
                 found = (
                     None
                     if inline is True
@@ -4503,7 +4512,8 @@ class AdminRunner:
         """Whether `request` is permitted on the persistent read-only worker."""
         op = request.get("op")
         if op in (OP_JOB_RECEIPT, OP_AVAILABILITY):
-            return op == OP_AVAILABILITY or request.get("inline") is True
+            inline_read = request.get("inline") is True and request.get("claim") is not True
+            return op == OP_AVAILABILITY or inline_read
         if op is not None and op != OP_SHOW:
             return False
         action = request.get("action")

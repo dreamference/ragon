@@ -3851,3 +3851,23 @@ def test_an_omitted_boolean_and_false_are_one_intent():
     assert AdminJobs.intent("server.start", {}) != AdminJobs.intent(
         "server.start", {"noGate": True}
     )
+
+
+def test_a_member_inline_claim_on_the_primary_holds_the_request_id(monkeypatch):
+    _fake_job_units(monkeypatch, Path.home())
+    member, key = "22222222-2222-4222-8222-222222222222", "9" * 64
+    claim = {
+        "op": "job.receipt",
+        "node": member,
+        "action": "labs.set",
+        "inputs": {"switch": "diffusion_sidecar", "on": True},
+        "requestKey": key,
+        "inline": True,
+        "claim": True,
+    }
+    assert not AdminRunner._is_read_worker_request(claim)
+    assert _exec_json(claim) == {"ok": True, "node": member, "job": None}
+    assert _exec_json(claim) == {"ok": True, "node": member, "job": None}
+    assert _exec_json({"op": "job.claimed", "requestKey": key})["claimed"] is True
+    other = {**claim, "inputs": {"switch": "diffusion_sidecar", "on": False}}
+    assert _exec_json(other)["refused"] == "intent_changed"
