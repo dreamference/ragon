@@ -1536,6 +1536,9 @@ def test_the_real_helper_answers_every_receipt_step_web_reads(monkeypatch):
     assert vector["primary"] == node
     for step in vector["steps"]:
         assert _exec_json(step["request"]) == step["reply"], step["name"]
+    from dreamference.node.node_admin_hop import NodeAdminHop
+
+    assert NodeAdminHop.hop_refused("intent_changed") == vector["hopIntentChanged"]
     # A primary start refused for a request reserved for a member creates no record, no unit.
     assert AdminJobs.records() == []
     assert not any(args[0] == "start" for args in calls)

@@ -2229,6 +2229,23 @@ async fn rest_key(env: &Env, scope: &str, actions: &[&str], id: u32) -> &'static
 }
 
 #[tokio::test]
+async fn rest_a_request_id_the_receipt_holds_for_other_input_is_a_conflict() {
+    let env = env("rest-intent-changed", true, &[]).await;
+    // What the node's command says once the web's own memory of the first send is gone.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": false, "refused": "intent_changed", "summary": "This request id was already used for different inputs." }),
+    };
+    let (status, body) = send(&env, &rest_post(N1, "server:stop", json!({}), 912)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], json!("intent_changed"));
+
+    // The refusal is not remembered under the ID: the first inputs still get through.
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "job-stop-1".into(), member: false };
+    let (status, body) = send(&env, &rest_post(N1, "server:stop", json!({}), 912)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
+
+#[tokio::test]
 async fn rest_browser_session_reads_without_origin() {
     let env = env("rest-browser-read", true, &[]).await;
     for path in ["v1/session", "v1/nodes", &format!("v1/nodes/{N1}/server/logs?lines=20")] {
@@ -3307,21 +3324,4 @@ async fn rest_a_started_command_and_its_retry_name_the_operation_in_location() {
             "{send}"
         );
     }
-}
-
-#[tokio::test]
-async fn rest_a_request_id_the_receipt_holds_for_other_input_is_a_conflict() {
-    let env = env("rest-intent-changed", true, &[]).await;
-    // What the node's command says once the web's own memory of the first send is gone.
-    *env.answer.lock().unwrap() = RunAnswer::Done {
-        result: json!({ "ok": false, "refused": "intent_changed", "summary": "This request id was already used for different inputs." }),
-    };
-    let (status, body) = send(&env, &rest_post(N1, "server:stop", json!({}), 912)).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(json_of(&body)["error"]["code"], json!("intent_changed"));
-
-    // The refusal is not remembered under the ID: the first inputs still get through.
-    *env.answer.lock().unwrap() = RunAnswer::Started { job: "job-stop-1".into(), member: false };
-    let (status, body) = send(&env, &rest_post(N1, "server:stop", json!({}), 912)).await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 }
