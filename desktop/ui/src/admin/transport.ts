@@ -76,7 +76,7 @@ export interface NodeInfo {
 }
 export interface Action {
   id: string; area: Area; label: string; risk: "read" | "change" | "risky" | "danger";
-  inputs: Record<string, { label: string; kind: string | string[] }>;
+  inputs: Record<string, { label: string; kind: string | string[]; choiceLabel?(value: string): string }>;
   cuts?: boolean;
   catalogueForm?: {
     unavailable?: string;

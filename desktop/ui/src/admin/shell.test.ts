@@ -539,3 +539,43 @@ it("binds catalogue objects and destructive options into the confirmation and va
   expect(view).toContain('data-admin-control="node.balancer.add" disabled=""');
   expect(view).not.toContain("Show command");
 });
+
+it("labels single and multiple node choices while preserving their catalogue IDs", async () => {
+  const { POLICY } = await import("../../../shared/policy");
+  const { TypedActionConfirmation } = await import("./pages/developer/DeveloperPage");
+  const primaryId = "00000000-0000-4000-8000-000000000001";
+  const memberId = "00000000-0000-4000-8000-000000000002";
+  const otherId = "00000000-0000-4000-8000-000000000003";
+  const nodes = [{ id: primaryId, name: "Primary" }, { id: memberId, name: "East" }, { id: otherId, name: "West" }];
+  const ids = ["node.remove", "node.migrate"];
+  const actions = Object.fromEntries(ids.map(id => [id, POLICY.adminActions.actions[id]]));
+  const transport = await connectAdmin(async msg => {
+    if (msg.type === "admin/nodes") return { status: 200, body: { primary: primaryId, nodes } };
+    if (msg.type === "admin/pick") return { status: 200, body: { items: [memberId, otherId] } };
+    if (msg.type === "admin/run") {
+      expect(msg.node).toBe(primaryId);
+      expect(msg.action).toBe("node.remove");
+      expect(msg.inputs).toEqual({ name: memberId, wipe: true });
+      expect(msg.stepUp).toBe("Primary");
+      return { status: 200, body: { ok: true, result: { summary: "Removed." } } };
+    }
+    return { status: 200, body: { actions } };
+  }, false);
+  await transport.fetchPicks!(primaryId, "node.list");
+  const node = transport.nodes[0];
+  const [remove, migrate] = ids.map(id => transport.catalogue(primaryId).find(action => action.id === id)!);
+  const props = { node, accounts: false, close: noop, confirm: noop };
+  const confirmation = render(h(TypedActionConfirmation, { ...props, action: remove, inputs: { name: memberId, wipe: true } }));
+  expect(confirmation).toContain("Type Primary to confirm.");
+  expect(confirmation).toContain("Name: East. Erase node data: Yes.");
+  expect(confirmation).toContain(">Remove node: East</button>");
+  expect(confirmation).not.toContain(memberId);
+  await expect(submit(transport, { node: primaryId, action: remove.id, inputs: { name: memberId, wipe: true } }, node.name))
+    .resolves.toMatchObject({ summary: "Removed." });
+  const inputs = { secondary: [memberId, otherId] };
+  const migration = render(h(TypedActionConfirmation, { ...props, action: migrate, inputs }));
+  expect(migration).toContain("East, West.");
+  expect(migration).toContain(">Migrate nodes: East, West</button>");
+  expect(migration).toContain("Your connection to Primary will drop.");
+  expect(migrate.catalogueForm?.validate(inputs, list => transport.picks(primaryId, list))).toBeNull();
+});
