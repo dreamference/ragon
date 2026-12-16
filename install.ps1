@@ -628,14 +628,14 @@ function Invoke-NodeSidecars($Paths, $Tools, $Expect) {
 # the data would otherwise leave behind, with a task that runs a deleted program every minute.
 function Get-NodeNightMarker($Paths) { return (Join-Path $Paths.State "night\scheduled-task") }
 
-function Register-NodeNightTimer($Paths, $Tools) {
+function Set-NodeNightTimer($Paths, $Tools) {
     if ((Invoke-NodeNative $Tools.Ragon @("night", "node", "--install-timer", "--jobs-dir", $Paths.Jobs)) -eq 0) { return }
-    Say "WARNING: the Night Shift task could not be registered; the service keeps its own timer. $($script:NodeNativeOutput -join ' ')"
+    Write-Host "WARNING: the Night Shift task could not be registered; the service keeps its own timer. $($script:NodeNativeOutput -join ' ')"
     $Marker = Get-NodeNightMarker $Paths
     if (Test-Path -LiteralPath $Marker) { Remove-NodeTree $Marker }
 }
 
-function Unregister-NodeNightTimer($Paths, $Tools, $Hooks) {
+function Remove-NodeNightTimer($Paths, $Tools, $Hooks) {
     $Marker = Get-NodeNightMarker $Paths
     if (-not (Test-Path -LiteralPath $Marker)) { return }
     if ((Test-Path (Join-Path $Paths.Bin "ragon.exe")) -and
@@ -644,7 +644,7 @@ function Unregister-NodeNightTimer($Paths, $Tools, $Hooks) {
         & $Hooks.RemoveNightTask
         Remove-NodeTree $Marker
     } catch {
-        Say "WARNING: the scheduled task \Ragon-Night-Shift was not removed; delete it in Task Scheduler. $($_.Exception.Message)"
+        Write-Host "WARNING: the scheduled task \Ragon-Night-Shift was not removed; delete it in Task Scheduler. $($_.Exception.Message)"
     }
 }
 
@@ -767,7 +767,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
         # After the queue's folders are closed and before the service starts.
-        if ($JobsDir) { Register-NodeNightTimer $Paths $Tools }
+        if ($JobsDir) { Set-NodeNightTimer $Paths $Tools }
         Close-NodeWebHome $Paths $Tools $NodeServiceAccount
         Set-NodeWeb $Paths $Web | Out-Null
         if ($SshdConfig -and (Set-NodeSshdBlock $SshdConfig $NodeJobAccount $Tools.Sshd)) {
@@ -823,7 +823,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     # sc.exe is the fallback when the binary is gone or that fails.
     $Ragon = Join-Path $Paths.Bin "ragon.exe"
     $Done = $false
-    Unregister-NodeNightTimer $Paths $Tools $Hooks
+    Remove-NodeNightTimer $Paths $Tools $Hooks
     if (Test-Path $Ragon) {
         $Done = ((Invoke-NodeNative $Tools.Ragon @("server", "uninstall", "--name", $NodeServiceName)) -eq 0)
     }
