@@ -4384,8 +4384,8 @@ class AdminRunner:
     def _is_read_worker_request(cls, request: Mapping[str, Any]) -> bool:
         """Whether `request` is permitted on the persistent read-only worker."""
         op = request.get("op")
-        if op == OP_JOB_RECEIPT:
-            return request.get("inline") is True
+        if op in (OP_JOB_RECEIPT, OP_AVAILABILITY):
+            return op == OP_AVAILABILITY or request.get("inline") is True
         if op is not None and op != OP_SHOW:
             return False
         action = request.get("action")
@@ -4432,7 +4432,7 @@ class AdminRunner:
         if overflow:
             return cls._refused(cls._text("too_large"), refused="request")
         try:
-            parsed = json.loads(raw)
+            parsed = json.loads(raw.lstrip("\ufeff"))
         except (ValueError, RecursionError):
             return cls._refused(cls._text("bad_request"), refused="request")
         if not isinstance(parsed, dict):
@@ -4466,6 +4466,15 @@ class AdminRunner:
             cls._platform.set(None)
             cls._job_id.set(None)
 
+    @staticmethod
+    def _configure_utf8_stdio(stdin: TextIO | None, stdout: TextIO | None) -> None:
+        """Reconfigures default standard streams to UTF-8 on Windows console codepages."""
+        for explicit, default_stream in ((stdin, sys.stdin), (stdout, sys.stdout)):
+            reconfigure = getattr(default_stream, "reconfigure", None) if explicit is None else None
+            if callable(reconfigure):
+                with contextlib.suppress(AttributeError, OSError, ValueError):
+                    reconfigure(encoding="utf-8", errors="replace")
+
     @classmethod
     def run_read_worker(
         cls,
@@ -4481,6 +4490,7 @@ class AdminRunner:
         Returns:
             0 when standard input closes cleanly.
         """
+        cls._configure_utf8_stdio(stdin, stdout)
         source, sink = stdin or sys.stdin, stdout or sys.stdout
         sink.write(READ_WORKER_GREETING)
         sink.flush()
@@ -4520,6 +4530,7 @@ class AdminRunner:
             return cls.execute_job(job_id)
         from dreamference.node.move_primary import MAX_STEP_BYTES, MovePrimary
 
+        cls._configure_utf8_stdio(stdin, stdout)
         source, sink = stdin or sys.stdin, stdout or sys.stdout
         # Only a node step may pass the usual cap (the accounts database of a move-primary); the
         # cap counts bytes, and a request past 1 MiB must show a node step's shape before it is
@@ -4529,7 +4540,7 @@ class AdminRunner:
         request: object = None
         if raw is not None and (not large or MovePrimary.large_request_ok(raw, size)):
             try:
-                request = json.loads(raw)
+                request = json.loads(raw.lstrip("\ufeff"))
             except (ValueError, RecursionError):
                 request = None
         step = isinstance(request, dict) and cls.node_step(str(request.get("action"))) is not None

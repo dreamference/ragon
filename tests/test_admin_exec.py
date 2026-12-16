@@ -3538,3 +3538,104 @@ def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
         )
         == 1
     )
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_read_worker_and_oneshot_runner_support_windows_and_macos_contracts(
+    monkeypatch, tmp_path, platform
+):
+    import io
+    import json
+    import os
+    import sys
+
+    home = tmp_path / f"home-{platform}"
+    cfg = home / ".config" / "dreamference"
+    cfg.mkdir(parents=True)
+    node_id = "11111111-1111-4111-8111-111111111111"
+    (cfg / "node-id").write_text(node_id, encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda _cls: platform))
+    if platform == "win32":
+        for attr in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "getuid"):
+            monkeypatch.delattr(os, attr, raising=False)
+
+    # 1. Warm read-only worker answers reads + availability + job.receipt(inline=True) with BOM.
+    worker_in = (
+        "\ufeff"
+        + "\n".join(
+            [
+                json.dumps({"action": "labs.list", "inputs": {}, "_rid": 1}),
+                json.dumps({"action": "dashboard.summary", "inputs": {}, "_rid": 2}),
+                json.dumps({"action": "backup.status", "inputs": {}, "_rid": 3}),
+                json.dumps({"op": "availability", "_rid": 4}),
+                json.dumps(
+                    {
+                        "op": "job.receipt",
+                        "node": node_id,
+                        "action": "labs.set",
+                        "requestKey": "a" * 64,
+                        "inline": True,
+                        "_rid": 5,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "action": "labs.set",
+                        "inputs": {"switch": "diffusion_sidecar", "on": True},
+                        "_rid": 6,
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    worker_out = io.StringIO()
+    assert AdminRunner.main(io.StringIO(worker_in), worker_out, read_worker=True) == 0
+    replies = [json.loads(line) for line in worker_out.getvalue().strip().splitlines()]
+    assert replies[0] == {"ready": True, "mode": "read-only"}
+    assert replies[1]["ok"] is True and replies[1]["_rid"] == 1
+    assert replies[2]["ok"] is True and replies[2]["_rid"] == 2
+    assert replies[3]["ok"] is True and replies[3]["_rid"] == 3
+    assert (
+        replies[4]["ok"] is True
+        and replies[4]["fields"]["platform"] == platform
+        and replies[4]["_rid"] == 4
+    )
+    assert replies[5]["ok"] is True and replies[5]["job"] is None and replies[5]["_rid"] == 5
+    assert replies[6]["ok"] is False and replies[6]["refused"] == "read_only_worker"
+
+    # 2. Fresh one-shot process reconfigures non-UTF-8 Windows console streams and executes writes.
+    reconfigured: list[str] = []
+
+    class _AnsiPipe(io.TextIOWrapper):
+        def reconfigure(self, **kwargs):
+            reconfigured.append(str(kwargs.get("encoding")))
+            return super().reconfigure(**kwargs)
+
+    raw_in = io.BytesIO(
+        (
+            "\ufeff"
+            + json.dumps(
+                {
+                    "action": "labs.set",
+                    "inputs": {"switch": "diffusion_sidecar", "on": True},
+                    "admin": {"id": "u1", "username": "Ragón"},
+                }
+            )
+        ).encode("utf-8")
+    )
+    raw_out = io.BytesIO()
+    ansi_stdin = _AnsiPipe(raw_in, encoding="cp1252")
+    ansi_stdout = _AnsiPipe(raw_out, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdin", ansi_stdin)
+    monkeypatch.setattr(sys, "stdout", ansi_stdout)
+    assert AdminRunner.main() == 0
+    assert reconfigured == ["utf-8", "utf-8"]
+    one_shot = json.loads(raw_out.getvalue().decode("utf-8"))
+    assert one_shot["ok"] is True
+
+    # 3. Job list and inline receipt reads work cleanly on Windows and macOS too.
+    jobs_reply = AdminRunner.run({"op": "job.list", "node": node_id}, platform=platform)
+    assert jobs_reply["ok"] is True and jobs_reply["jobs"] == []
