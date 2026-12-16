@@ -5,6 +5,7 @@ include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 
 pub const BRIDGE_JS: &str = include_str!("../static/bridge.js");
 pub const PAIR_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/pair.css"));
+pub const APP_ICON: &[u8] = include_bytes!("../static/ragon-app-icon.png");
 pub const LOCKED_HTML: &str = include_str!("../static/locked.html");
 pub const ACCOUNT_HTML: &str = include_str!("../static/account.html");
 pub const ACCOUNT_JS: &str = include_str!("../static/account.js");
@@ -102,6 +103,7 @@ mod tests {
         assert!(PAIR_CSS.contains(design));
         for page in [LOCKED_HTML, ACCOUNT_HTML, LOGIN_HTML, LOGIN_FAILED_HTML, PAIR_HTML, PLACEHOLDER_HTML] {
             assert!(page.contains(r#"rel="stylesheet" href="/pair.css""#));
+            assert!(page.contains(r#"rel="icon" href="/ragon-app-icon.png""#));
         }
     }
 

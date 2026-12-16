@@ -17,6 +17,14 @@ main {
   box-shadow: var(--shadow);
   overflow-wrap: anywhere;
 }
+main::before {
+  content: "";
+  display: block;
+  inline-size: 32px;
+  block-size: 32px;
+  margin-block-end: 12px;
+  background: url("/ragon-app-icon.png") center / contain no-repeat;
+}
 main.account-page, main.node-page:has(section, ul) { width: min(100%, 820px); }
 h1 { margin: 0 0 12px; font-size: 20px; font-weight: 600; }
 h2 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }

@@ -18,7 +18,7 @@ fn escape(text: &str) -> String {
 pub(crate) fn page(title: &str, body: &str) -> String {
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<title>{}</title>\n<link rel=\"stylesheet\" href=\"/pair.css\">\n</head>\n<body>\n<main class=\"node-page\">\n{body}\n</main>\n</body>\n</html>\n",
+<title>{}</title>\n<link rel=\"stylesheet\" href=\"/pair.css\">\n<link rel=\"icon\" href=\"/ragon-app-icon.png\" type=\"image/png\">\n</head>\n<body>\n<main class=\"node-page\">\n{body}\n</main>\n</body>\n</html>\n",
         escape(title)
     )
 }
