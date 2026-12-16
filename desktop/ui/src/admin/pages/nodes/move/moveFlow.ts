@@ -17,6 +17,17 @@ export interface MoveResult {
   steps: { step: string; ok: boolean; summary: string }[];
   manual: string[];
 }
+export function readMoveJob(raw: unknown, node: string, id: string): Awaited<ReturnType<MoveTransport["job"]>> {
+  const job = raw as { id?: string; node?: string; action?: string; state?: string; result?: { fields?: Partial<MoveResult> } };
+  if (!job || job.id !== id || job.node !== node || job.action !== "node.primary") throw Error();
+  if (job.state === "queued" || job.state === "running") return { state: "running" };
+  if (job.state !== "done" && job.state !== "failed" && job.state !== "cancelled") throw Error();
+  const r = job.result?.fields;
+  if (!r || typeof r.ok !== "boolean" || typeof r.primary !== "string" || typeof r.summary !== "string" ||
+      !Array.isArray(r.manual) || !r.manual.every(line => typeof line === "string") ||
+      !Array.isArray(r.steps) || !r.steps.every(s => s && typeof s.step === "string" && typeof s.summary === "string" && typeof s.ok === "boolean")) return { state: job.state };
+  return { state: job.state, result: { ok: r.ok, primary: r.primary, summary: r.summary, manual: r.manual, steps: r.steps } };
+}
 export type MoveState =
   | { phase: "choose"; candidates: string[]; blocked: string | null }
   | { phase: "confirm"; target: string; lines: string[] }
