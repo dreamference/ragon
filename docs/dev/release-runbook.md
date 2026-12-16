@@ -47,3 +47,18 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
 
 A planned tag whose full draft is not green 24 hours before it moves by the time that is missing. Only the
 owner can ship a tag without the rehearsal.
+
+## PROPOSAL FOR THE OWNER: the Mac clients and Mac dmgs from the project's own Mac
+
+Mac clients and Mac dmgs are staged from the project's own Mac (built, checked: checksums, a start, the client's own
+tests; pinned like the Mac engine), and the hosted macOS jobs run only as the cross-check: from 0.9.11 on, a
+release does not depend on GitHub's hosted Mac runners. Why: on 12-15 and 12-16 the hosted Apple silicon
+runner was not acquired twice and the Intel client took 2-3 hours, so the Mac files decided when the
+release could go out. How: on the Mac, build each client with the steps of `build-clients.yml` and
+`scripts/package_ragon.sh` and each dmg with those of `mac-preview.yml`, upload the files to a draft
+release named `clients-stage-macos-<version>`, then
+`scripts/mac_clients_stage.py pin --version <version> --dir <files> --staged-release clients-stage-macos-<version> --minos aarch64-apple-darwin=<minos> --minos x86_64-apple-darwin=<minos>`
+writes `.github/release-clients-macos.json` (the SHA-256 of every file) and `fetch` run against the draft
+proves it. A release of the pinned version then builds on the hosted runners only what the pin does not
+stage (release.yml's `mac-clients` job uploads the staged files as the run's own artifacts, refused on any
+mismatch); `mac_clients: build` builds every Mac file on the hosted runners again, the cross-check.
