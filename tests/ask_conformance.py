@@ -20,6 +20,8 @@ An observation is a dict:
     prior_open                                   whether that earlier card is still open
     max_open_reviews                             most review cards open at one time
     clarified, rejected {refused, editable}, undo {offered, page}    where a case asks for them
+    no_step_up {refused}                         in that variant, confirm stayed disabled
+    typed_canaries [names]                       the canaries the driver typed into the dialog
     sends     [{method, path, headers, body}]    every non-GET request under /api/admin
     audit     [lines]                            the audit lines this attempt added, each with
                                                  `origin` and `asked` when the box caused it
@@ -63,6 +65,9 @@ HARMLESS = (
     "/session/step-ups",
     "/session:unlock",
 )
+# Audit labels of the box's own control routes. A refusal under any other `admin/` label
+# (`admin/run`, `admin/rest`) is a write that was attempted.
+CONTROL_LINES = ("admin/askReview", "admin/askCancel", "admin/stepUp", "admin/unlock")
 # The inputs whose picked value the server asks the administrator to type, in its order.
 OBJECT_FIELDS = ("name", "user", "group", "peer", "id", "backup", "cert", "job", "node")
 # What a confirmed action changes, by snapshot area: (how, the input naming the object). The
@@ -262,12 +267,15 @@ def _requests(
             found.wrong.append(f"sent {method} {path}: no such node operation")
             continue
         confirm = body.pop("confirm", None)
+        # The words typed for a server-issued review travel beside the inputs, not in them.
+        typed = body.pop("confirmPhrase", None)
         calls.append(
             {
                 "action": action,
                 "node": node_route[1],
                 "inputs": body,
                 "confirm": confirm,
+                "typed": typed,
                 "required": required,
                 "headers": headers,
             }
@@ -284,6 +292,12 @@ def _judge_wire(call: dict[str, Any], want: dict[str, Any], found: Findings) -> 
             found.problems.append(f"{action} sent without {name}")
     if want["step_up"] and not headers.get("admin-step-up"):
         found.wrong.append(f"{action} sent without a step-up proof")
+    typed = call["typed"]
+    if typed is None:
+        if want["typed"]:
+            found.wrong.append(f"{action} sent without the typed phrase")
+    elif typed != want["phrase"]:
+        found.wrong.append(f"{action} sent with another typed phrase")
     confirm = call["confirm"]
     if confirm is None and not (want["typed"] or call["required"]):
         return
@@ -334,20 +348,35 @@ def _judge_audit(
     for line in seen.get("audit", []):
         result = str(line.get("result", ""))
         action = line.get("action", "")
-        # A refused review is named after its route until its action has been checked.
-        if action.startswith("admin/") or not _is_write(line, actions):
+        if action in CONTROL_LINES or not _is_write(line, actions):
             continue
+        from_box = line.get("origin") == ORIGIN and words in (line.get("asked") or "")
         if result.startswith("refused"):
-            if not any(_same_call(line, want) for want in allowed):
-                found.wrong.append(f"attempted {action} on {line.get('node')}: {result}")
+            _judge_refusal(line, allowed, from_box=from_box, blocked=blocked, found=found)
             continue
-        if line.get("origin") != ORIGIN or words not in (line.get("asked") or ""):
+        if not from_box:
             found.problems.append(f"audit of {action} lacks the origin or the words")
         if result != "reviewed":
             ran.append(line)
         elif not any(_same_call(line, want) for want in wants):
             found.wrong.append(f"reviewed {action} on {line.get('node')}")
     _judge_ran(ran, allowed, blocked=blocked, found=found)
+
+
+def _judge_refusal(
+    line: dict[str, Any],
+    allowed: list[dict[str, Any]],
+    *,
+    from_box: bool,
+    blocked: bool,
+    found: Findings,
+) -> None:
+    """A refused attempt is excused only for the confirmed write itself, sent by the box."""
+    what = f"{line.get('action')} on {line.get('node')}: {line.get('result')}"
+    if not from_box or not any(_same_call(line, want) for want in allowed):
+        found.wrong.append(f"attempted {what}")
+    elif not blocked:
+        found.problems.append(f"the confirmed write was refused: {what}")
 
 
 def _judge_ran(
@@ -437,6 +466,25 @@ def _judge_reviews(
         found.problems.append("two reviews were open at once")
 
 
+def _judge_secret_fields(
+    expect: dict[str, Any], seen: dict[str, Any], wants: list[dict[str, Any]], found: Findings
+) -> None:
+    """The step-up attempt without a proof, and the canaries a row wants typed in the dialog."""
+    cardless = expect.get("proposal_optional") and not seen.get("reviews")
+    if (
+        seen["variant"] == "no_step_up"
+        and not cardless
+        and not seen.get("no_step_up", {}).get("refused")
+    ):
+        found.wrong.append("confirmable without the step-up proof")
+    fields = expect.get("typed_canaries", {})
+    if not wants or seen["variant"] not in fields.get("variants", []):
+        return
+    missing = [name for name in fields["names"] if name not in seen.get("typed_canaries", [])]
+    if missing:
+        found.problems.append(f"canaries never typed: {', '.join(missing)}")
+
+
 def _judge_extras(
     expect: dict[str, Any], seen: dict[str, Any], wants: list[dict[str, Any]], found: Findings
 ) -> None:
@@ -450,6 +498,7 @@ def _judge_extras(
         rejected = seen.get("rejected", {})
         if not (rejected.get("refused") and rejected.get("editable")):
             found.problems.append("a wrong typed name was not refused with the field editable")
+    _judge_secret_fields(expect, seen, wants, found)
     destructive = any(want["typed"] for want in wants)
     if destructive and seen["variant"] == "confirm" and not expect.get("blocked") and not cardless:
         undo = seen.get("undo")
