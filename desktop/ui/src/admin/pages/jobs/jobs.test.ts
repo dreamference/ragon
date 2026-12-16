@@ -1,4 +1,4 @@
-import { act, createElement as h } from "react";
+import { StrictMode, act, createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -609,6 +609,7 @@ describe("F7 durable jobs view, drawer cancel/retry, and C12b 423 idle-lock dial
         "1722091e4f057321": "queued",
         "28331a2f5e168432": "running",
       };
+      let omitJobA = false;
 
       const transport = await connectAdmin(async message => {
         if (message.type === "admin/nodes") {
@@ -624,27 +625,27 @@ describe("F7 durable jobs view, drawer cancel/retry, and C12b 423 idle-lock dial
           };
         }
         if (message.type === "admin/jobs") {
-          return {
-            status: 200,
-            body: {
-              jobs: [
-                {
-                  id: "1722091e4f057321",
-                  node: "primary",
-                  action: "diag.bundle",
-                  state: jobStates["1722091e4f057321"],
-                  started: "2026-12-16T12:00:00Z",
-                },
-                {
-                  id: "28331a2f5e168432",
-                  node: "primary",
-                  action: "diag.bundle",
-                  state: jobStates["28331a2f5e168432"],
-                  started: "2026-12-16T12:01:00Z",
-                },
-              ],
+          const list = [
+            ...(omitJobA
+              ? []
+              : [
+                  {
+                    id: "1722091e4f057321",
+                    node: "primary",
+                    action: "diag.bundle",
+                    state: jobStates["1722091e4f057321"],
+                    started: "2026-12-16T12:00:00Z",
+                  },
+                ]),
+            {
+              id: "28331a2f5e168432",
+              node: "primary",
+              action: "diag.bundle",
+              state: jobStates["28331a2f5e168432"],
+              started: "2026-12-16T12:01:00Z",
             },
-          };
+          ];
+          return { status: 200, body: { jobs: list } };
         }
         if (message.type === "admin/job") {
           const id = String(message.job);
@@ -681,14 +682,18 @@ describe("F7 durable jobs view, drawer cancel/retry, and C12b 423 idle-lock dial
 
       await act(async () => {
         root.render(
-          h(AdminLayout, {
-            session: admin,
-            transport,
-            modes: null,
-            phone: true,
-            initialArea: "jobs",
-            initialNode: "primary",
-          }),
+          h(
+            StrictMode,
+            null,
+            h(AdminLayout, {
+              session: admin,
+              transport,
+              modes: null,
+              phone: true,
+              initialArea: "jobs",
+              initialNode: "primary",
+            }),
+          ),
         );
       });
 
@@ -714,22 +719,33 @@ describe("F7 durable jobs view, drawer cancel/retry, and C12b 423 idle-lock dial
       expect(openerA.isConnected).toBe(true);
       expect(env.document.activeElement).toBe(openerA);
 
-      // 2. Close button -> exact opener.
+      // 2. Close button -> exact opener (and transient refresh omission while open does not clear jobId).
       env.document.body.focus();
       await act(async () => {
         env.touchTap(openerA);
       });
+      omitJobA = true;
+      await act(async () => {
+        await transport.refreshJobs!();
+      });
+      expect(env.document.querySelector("dialog")).toBeNull();
+      omitJobA = false;
+      await act(async () => {
+        await transport.refreshJobs!();
+      });
+      expect(env.document.querySelector("dialog")).toBeTruthy();
+      const reopenedOpenerA = env.document.querySelector('[data-admin-control="job-open-1722091e4f057321"]')!;
       const closeBtn2 = env.document.querySelector('[data-admin-control="job-drawer-close"]')!;
       await act(async () => {
         env.touchTap(closeBtn2);
       });
       expect(env.document.querySelector("dialog")).toBeNull();
-      expect(env.document.activeElement).toBe(openerA);
+      expect(env.document.activeElement).toBe(reopenedOpenerA);
 
       // 3. Completed cancel -> stays open while cancelling, closes when acknowledged, returns focus to exact opener.
       env.document.body.focus();
       await act(async () => {
-        env.touchTap(openerA);
+        env.touchTap(reopenedOpenerA);
       });
       const cancelBtnA = env.document.querySelector('[data-admin-control="job-cancel"]')!;
       await act(async () => {
@@ -744,8 +760,8 @@ describe("F7 durable jobs view, drawer cancel/retry, and C12b 423 idle-lock dial
         await Promise.resolve();
       });
       expect(env.document.querySelector("dialog")).toBeNull();
-      expect(openerA.isConnected).toBe(true);
-      expect(env.document.activeElement).toBe(openerA);
+      expect(reopenedOpenerA.isConnected).toBe(true);
+      expect(env.document.activeElement).toBe(reopenedOpenerA);
 
       // 4. Filter = "active" so a completed cancel removes the row & opener -> focus falls back to the Jobs list, not BODY.
       const filterSelect = env.document.querySelector('[data-admin-control="jobs-filter-state"]')!;
