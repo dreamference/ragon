@@ -1,6 +1,9 @@
 """The sender's choice between a node's Admin API and SSH (docs/dev/admin-api-remote.md)."""
 
+import errno
+import http.client
 import json
+import socket
 import ssl
 
 import pytest
@@ -43,7 +46,14 @@ def test_without_a_key_it_is_ssh(held):
 
 @pytest.mark.parametrize(
     "changes",
-    [{"mode": 0o640}, {"url": "http://member.invalid"}, {"node": "another"}, {"key": ""}],
+    [
+        {"mode": 0o640},
+        {"url": "http://member.invalid"},
+        {"url": "https://"},
+        {"url": "https://member.invalid:x"},
+        {"node": "another"},
+        {"key": ""},
+    ],
 )
 def test_a_key_file_that_cannot_be_trusted_is_no_key(held, changes):
     held(**changes)
@@ -63,7 +73,10 @@ def test_every_page_of_the_list_is_read(held, monkeypatch):
     monkeypatch.setattr(NodeApiRoute, "_get", classmethod(get))
     assert NodeApiRoute.settle(NODE, "server.stop") == ("api", "")
     assert len(asked) == 2
-    assert NodeApiRoute.settle(NODE, "status") == ("ssh", "it does not offer status")
+    assert NodeApiRoute.settle(NODE, "status") == (
+        "stop",
+        "it does not offer status to this node key",
+    )
 
 
 @pytest.mark.parametrize(
@@ -71,18 +84,23 @@ def test_every_page_of_the_list_is_read(held, monkeypatch):
     [
         (ConnectionRefusedError(), "ssh"),
         (TimeoutError(), "ssh"),
+        (socket.gaierror(), "ssh"),
+        (OSError(errno.EHOSTUNREACH, "no route"), "ssh"),
+        (ConnectionResetError(), "stop"),
+        (http.client.RemoteDisconnected("closed"), "stop"),
+        (http.client.BadStatusLine("x"), "stop"),
         (ssl.SSLCertVerificationError(), "stop"),
         ((401, b""), "stop"),
         ((404, b""), "stop"),
         ((429, b""), "stop"),
         ((500, b""), "stop"),
-        ((502, b""), "ssh"),
-        ((503, b""), "ssh"),
-        ((504, b""), "ssh"),
+        ((502, b""), "stop"),
+        ((503, b""), "stop"),
+        ((504, b""), "stop"),
         ((200, b"not json"), "stop"),
     ],
 )
-def test_only_an_unreachable_target_falls_back(held, monkeypatch, result, choice):
+def test_only_a_target_with_nothing_listening_falls_back(held, monkeypatch, result, choice):
     held()
     answering(monkeypatch, result)
     assert NodeApiRoute.settle(NODE, "server.start")[0] == choice

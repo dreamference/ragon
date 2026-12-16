@@ -5,9 +5,11 @@ settled before anything that changes the target is sent. Nothing calls this yet:
 no node key until the web server verifies one.
 """
 
+import errno
 import http.client
 import json
 import os
+import socket
 import ssl
 import stat
 from pathlib import Path
@@ -30,7 +32,8 @@ class NodeApiRoute:
     REPLY_MAX = 1024 * 1024
     PAGE_SIZE = 200
     PAGES_MAX = 50
-    UNAVAILABLE = (502, 503, 504)
+    NO_LISTENER = (ConnectionRefusedError, TimeoutError, socket.gaierror)
+    NO_ROUTE = (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.EHOSTDOWN)
     OTHERS_MASK = 0o077
     HTTPS_PORT = 443
     SCHEME = "https"
@@ -73,9 +76,23 @@ class NodeApiRoute:
             return None
         if not all(isinstance(held.get(field), str) and held[field] for field in cls.FIELDS):
             return None
-        if held["node"] != node_id or urlsplit(held["url"]).scheme != cls.SCHEME:
+        if held["node"] != node_id or not cls._https(held["url"]):
             return None
         return {field: held[field] for field in cls.FIELDS}
+
+    @classmethod
+    def _https(cls, url: str) -> bool:
+        """Args: url: The held address.
+
+        Returns:
+            bool: Whether it is HTTPS with a host and, if it names one, a usable port.
+        """
+        try:
+            address = urlsplit(url)
+            _port = address.port
+        except ValueError:
+            return False
+        return address.scheme == cls.SCHEME and bool(address.hostname)
 
     @classmethod
     def settle(cls, node_id: str, operation: str) -> tuple[str, str]:
@@ -105,7 +122,8 @@ class NodeApiRoute:
                 # Listed is the API's to answer, including a refusal because it is unavailable.
                 return cls.API, ""
             if not token:
-                return cls.SSH, f"it does not offer {operation}"
+                # The list holds only what this key may do, so an absence may be a refusal.
+                return cls.STOP, f"it does not offer {operation} to this node key"
         return cls.STOP, "its list of operations does not end"
 
     @classmethod
@@ -123,10 +141,8 @@ class NodeApiRoute:
         refused, listed, token = None, set(), ""
         try:
             status, body = cls._get(held, path)
-            if status in cls.UNAVAILABLE:
-                refused = cls.SSH, f"it is unavailable, {status}"
-            elif status != http.client.OK:
-                # A refusal can be concealed as 404, so no status is taken for a missing API.
+            if status != http.client.OK:
+                # The API is there and answered; a refusal can even be concealed as 404.
                 refused = cls.STOP, f"it answered {status}"
             else:
                 answered = json.loads(body)
@@ -134,8 +150,14 @@ class NodeApiRoute:
                 token = str(answered.get("nextPageToken") or "")
         except ssl.SSLError:
             refused = cls.STOP, "its certificate does not match the pinned one"
-        except (OSError, http.client.HTTPException):
-            refused = cls.SSH, "not reachable"
+        except http.client.HTTPException:
+            refused = cls.STOP, "its answer was cut off or unreadable"
+        except OSError as error:
+            # SSH only when nothing is listening there; anything else reached something.
+            if isinstance(error, cls.NO_LISTENER) or error.errno in cls.NO_ROUTE:
+                refused = cls.SSH, "not reachable"
+            else:
+                refused = cls.STOP, "the connection to it broke"
         except (ValueError, KeyError, TypeError, AttributeError):
             refused = cls.STOP, "its list of operations is not readable"
         return refused, listed, token
