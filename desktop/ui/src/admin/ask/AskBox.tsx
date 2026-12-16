@@ -114,6 +114,7 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   // After the frame: the phone sheet's showModal() moves focus to its first button, so focus the input after it.
   useEffect(() => {
     if (!focusTick) return;
+    input.current?.focus();
     const frame = requestAnimationFrame(() => input.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [focusTick]);

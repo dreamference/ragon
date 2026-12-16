@@ -65,6 +65,9 @@ async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1
 }
 
 const id = (page, testId) => page.getByTestId(testId);
+// Focus may land a frame later (the phone sheet's showModal moves it first): wait, then compare.
+const focused = (page, testId) => page.waitForFunction(want => document.activeElement?.getAttribute("data-testid") === want, testId, { timeout: 3000 })
+  .then(() => undefined, () => focusedTestId(page).then(seen => assert.equal(seen, testId)));
 const focusedTestId = page => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName);
 const audit = page => page.evaluate(() => window.ragonAskPreviewAudit.map(entry => ({ ...entry })));
 // The newest turn's reply, found by its turn id: the box keeps eight pairs, so positions shift as old ones leave.
@@ -92,7 +95,7 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     await page.keyboard.press("Alt+Shift+A");
     const panel = page.getByRole("complementary", { name: "Ask Ragon" });
     await panel.waitFor();
-    assert.equal(await focusedTestId(page), "ask-input");
+    await focused(page, "ask-input");
     assert.equal(await opener.getAttribute("aria-expanded"), "true");
     await page.keyboard.press("Escape");
     await panel.waitFor({ state: "detached" });
@@ -263,7 +266,7 @@ test("phone sheet: full screen, Back returns focus, large targets, no sideways s
     const box = await sheet.boundingBox();
     assert.equal(box.width, 390);
     assert.equal(box.height, 844);
-    assert.equal(await focusedTestId(page), "ask-input");
+    await focused(page, "ask-input");
     for (const testId of ["ask-close", "ask-send"]) {
       const target = await sheet.getByTestId(testId).boundingBox();
       assert.ok(target.height >= 44, `${testId} is at least 44 px tall`);
@@ -338,6 +341,6 @@ test("the Electron renderer gets the same box", async () => {
     await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
     await page.keyboard.press("Alt+Shift+A");
     await page.getByRole("complementary", { name: "Ask Ragon" }).waitFor();
-    assert.equal(await focusedTestId(page), "ask-input");
+    await focused(page, "ask-input");
   } finally { await context.close(); }
 });
