@@ -431,7 +431,12 @@ impl Runner for LocalRuntime {
                         };
                     }
                     Ok(None) => {}
-                    Err(()) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
+                    Err(ReceiptError::IntentChanged) => {
+                        return RunAnswer::Done {
+                            result: json!({ "ok": false, "refused": "intent_changed", "summary": INTENT_CHANGED_REASON }),
+                        };
+                    }
+                    Err(ReceiptError::Unreadable) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
                 }
             } else if let Err(reason) = runtime.check_inline_key(&request).await {
                 return RunAnswer::Failed { reason };
@@ -722,7 +727,7 @@ impl LocalRuntime {
                 None => RunAnswer::Unavailable,
             },
         };
-        if result["refused"].as_str() == Some("no_source") {
+        if matches!(result["refused"].as_str(), Some("no_source" | "intent_changed")) {
             return RunAnswer::Done { result };
         }
         if result["greyed"] == true
@@ -813,11 +818,14 @@ impl LocalRuntime {
     /// it binds none: the helper's `{"ok": true, "node": <node>, "job": null}`, the `job` field
     /// present. An error when the store cannot be read, or binds or reserves the request for
     /// another node or action, or the answer has any other shape.
-    async fn request_receipt(&self, request: &RunRequest, op: &str) -> Result<Option<String>, ()> {
+    async fn request_receipt(&self, request: &RunRequest, op: &str) -> Result<Option<String>, ReceiptError> {
         // The inputs let the receipt store refuse a retried request id that asks for something else.
         let payload = json!({ "op": op, "node": request.node, "action": request.action, "inputs": request.inputs, "requestKey": request.request_key });
-        let answer = self.exec_json(payload, CONTROL_CAP).await?;
-        receipt_job(&answer, &request.node, &request.action)
+        let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|()| ReceiptError::Unreadable)?;
+        if answer["refused"] == "intent_changed" {
+            return Err(ReceiptError::IntentChanged);
+        }
+        receipt_job(&answer, &request.node, &request.action).map_err(|()| ReceiptError::Unreadable)
     }
 
     /// Finds the caller's durable job and restores its member index entry. A cached answer
@@ -1396,6 +1404,15 @@ fn read_verified_bundle_file(
 /// helper's miss, `{"ok": true, "node": <node>, "job": null}` with the `job` field present; the
 /// job for a hit, `{"ok": true, "job": <id>, "node": <node>, "action": <action>}`. A refusal, a
 /// record, another node or action, or an absent `job` is an error: nothing is dispatched then.
+/// Why the receipt store gave no answer to go on.
+enum ReceiptError {
+    /// The request ID already names other inputs.
+    IntentChanged,
+    Unreadable,
+}
+
+const INTENT_CHANGED_REASON: &str = "This request id was already used for different inputs.";
+
 fn receipt_job(answer: &Value, node: &str, action: &str) -> Result<Option<String>, ()> {
     if action.is_empty() || answer["ok"] != true || answer["node"] != node || answer.get("record").is_some() {
         return Err(());
@@ -1728,6 +1745,7 @@ esac
 request=$(cat)
 if [ "$*" = "admin-exec" ]; then
   case "$request" in
+    *'"changed":true'*) printf '%s\n' '{{"ok":false,"refused":"intent_changed","summary":"other inputs"}}'; exit 0 ;;
     *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}'; exit 0 ;;
     *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
     *'"action":"node.user.stop"'*'"stepUp":true'*) printf '%s\n' '{{"ok":true,"summary":"API key revoked.","fields":{{"name":"work","last_use":null}}}}'; exit 0 ;;
@@ -1747,6 +1765,7 @@ case "$request" in
   *) exit 2 ;;
 esac
 case "$1:$request" in
+  'admin-job start:'*'"changedThere":true'*) printf '%s\n' '{"ok":false,"refused":"intent_changed","summary":"other inputs"}' ;;
   admin-action:*'"action":"labs.list"'*) printf '%s\n' '{"ok":true,"summary":"member replied"}' ;;
   admin-action:*'"action":"dashboard.summary"'*) printf '%s\n' '{"ok":false,"refused":"update_node","summary":"This node runs 0.9.9; update it to use this page."}' ;;
   'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222","action":"server.stop"}}' ;;
@@ -1778,6 +1797,18 @@ esac
 
             let job = RunRequest { action: "server.stop".into(), job: true, ..request.clone() };
             assert!(matches!(parts.runner.run(job).await, RunAnswer::Started { job, member: true } if job == "0123456789abcdef"));
+
+            // A request ID that already names other inputs is a conflict wherever it is found: the
+            // primary's reservation, the member's receipt, or the local start.
+            for (node, inputs) in [
+                (member, json!({ "changed": true })),
+                (member, json!({ "changedThere": true })),
+                (primary, json!({ "changed": true })),
+            ] {
+                let again = RunRequest { node: node.into(), action: "server.stop".into(), job: true, inputs, ..request.clone() };
+                let answer = parts.runner.run(again).await;
+                assert!(matches!(answer, RunAnswer::Done { result } if result["refused"] == "intent_changed"), "{node}");
+            }
 
             let dev_member_job = RunRequest { action: "codex.build".into(), job: true, ..request.clone() };
             assert!(matches!(parts.runner.run(dev_member_job).await, RunAnswer::Done { result }

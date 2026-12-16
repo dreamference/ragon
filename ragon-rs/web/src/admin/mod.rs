@@ -2075,6 +2075,16 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
                     json!({ "ok": false, "refused": "no_source", "error": reason }),
                 );
             }
+            // Kept out of the retry memory: the first inputs must still find their receipt.
+            if !ok && result.get("refused").and_then(Value::as_str) == Some("intent_changed") {
+                admin.state().forget(&receipt_actor, &nonce);
+                write("refused: intent changed", None);
+                let mut body = json!({ "ok": false, "refused": "intent_changed", "error_description": result["summary"] });
+                if submission.is_none() {
+                    body["error"] = result["summary"].clone();
+                }
+                return answer(StatusCode::CONFLICT, body);
+            }
             write(if ok { "ok" } else { "failed" }, None);
             let mut result = scrub(&action, &inputs, &result);
             if action == "forge.status"
