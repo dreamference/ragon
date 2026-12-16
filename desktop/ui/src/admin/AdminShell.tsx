@@ -36,6 +36,8 @@ import { CommandPalette } from "./palette/Palette";
 import { useAskBox } from "./ask/AskBox";
 import type { AskPorts } from "./ask/port";
 import { previewAsk } from "./ask/preview";
+import { FirstRunOffer, FirstRunReopen, FirstRunWizard } from "./pages/first-run/FirstRunWizard";
+import { browserStore, shouldOffer, wizardShown } from "./pages/first-run/firstRun";
 import "./admin.css";
 
 const areaIcons: Record<Area, IconName> = {
@@ -323,6 +325,9 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     }
     setJobId(undefined);
   }, []);
+  const [firstRunStore] = useState(browserStore);
+  const [firstRunAt, setFirstRunAt] = useState<Area | null>(null);
+  const [, setFirstRunSaved] = useState(0);
   const node = transport.nodes.find(item => item.id === target)
     ?? transport.nodes.find(item => item.id === transport.primary) ?? transport.nodes[0];
   useEffect(() => {
@@ -395,6 +400,11 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const askPorts = useMemo(() => ask ?? (transport.preview ? previewAsk(transport) : undefined), [ask, transport]);
   const askBox = useAskBox({ ports: idleState.locked ? undefined : askPorts, transport, session, area: activeArea,
     node, phone, openJob: openJobDrawer, visible: visibleAreas, openArea });
+  const firstRunOpen = wizardShown(firstRunAt, activeArea, node.id, transport.primary);
+  useEffect(() => { if (firstRunAt !== null && !firstRunOpen) setFirstRunAt(null); }, [firstRunAt, firstRunOpen]);
+  const firstRunOffer = firstRunAt === null && activeArea === "dashboard"
+    && shouldOffer(firstRunStore, transport.primary, transport.preview === true);
+  const openFirstRun = (from: Area) => { openArea(from, transport.primary); setFirstRunAt(from); };
   if (idleState.bootstrap) {
     return <div className="admin-shell" dir={dir === "rtl" ? "rtl" : undefined}>
       <aside>{modes}</aside>
@@ -462,9 +472,17 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
         {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}
       </select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
-      <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
+      {firstRunOffer && <FirstRunOffer
+        node={transport.nodes.find(item => item.id === transport.primary) ?? node} store={firstRunStore}
+        primary={transport.primary} start={() => openFirstRun("dashboard")} later={() => setFirstRunSaved(n => n + 1)} />}
+      {firstRunOpen ? <FirstRunWizard node={node}
+        {...{ session, transport }} store={firstRunStore} openJob={openJobDrawer} close={() => setFirstRunAt(null)}
+        openArea={next => { setFirstRunAt(null); openArea(next, transport.primary); }} />
+      : <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
         area={activeArea} developerEnabled={developerOn} onDeveloperChange={changeDeveloper}
-        openJob={openJobDrawer} openArea={openArea} />
+        openJob={openJobDrawer} openArea={openArea} />}
+      {firstRunAt === null && activeArea === "settings" &&
+        <FirstRunReopen store={firstRunStore} primary={transport.primary} open={() => openFirstRun("settings")} />}
     </AdminPreview.Provider></main>
     <AdminPreview.Provider value={transport.preview === true}>{askBox.panel}</AdminPreview.Provider>
     {job && <JobDrawer job={job} node={jobNode} session={session} transport={transport}

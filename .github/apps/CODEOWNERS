@@ -579,6 +579,7 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /desktop/ui/src/admin/ask/                        @dreamference/desktop
 /desktop/ui/src/admin/pages/jobs/                 @dreamference/desktop
+/desktop/ui/src/admin/pages/first-run/            @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
 /tests/data/sidecar_conformance/check.wav       @dreamference/quality
