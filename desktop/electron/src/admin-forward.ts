@@ -50,6 +50,8 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/nodes": { method: "GET", path: "nodes" },
   "admin/run": { method: "POST", path: "run" },
   "admin/stepUp": { method: "POST", path: "stepUp" },
+  "admin/askReview": { method: "POST", path: "askReview" },
+  "admin/askCancel": { method: "POST", path: "askCancel" },
   "admin/jobs": { method: "GET", path: "jobs" },
   "admin/job": { method: "GET", path: "job" },
   "admin/cancel": { method: "POST", path: "cancel" },

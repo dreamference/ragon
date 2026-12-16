@@ -74,6 +74,26 @@ describe("the forwarder checks in the main process", () => {
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/audit?days=7");
   });
 
+  it("forwards the Ask box's review, cancel and confirmed run, and refuses a proposal naming its own risk", async () => {
+    const { seen, forwarder } = recorder();
+    const ticket = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const proposal = { node: NODE, action: "node.disable", inputs: {}, words: "Disable this node." };
+    await forwarder.forward({ type: "admin/askReview", ...proposal });
+    await forwarder.forward({ type: "admin/askCancel", ticket });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: ticket, confirm: "studio" });
+    expect(seen.map(request => [request.method, request.url])).toEqual([
+      ["POST", "https://primary.example:3100/api/admin/askReview"],
+      ["POST", "https://primary.example:3100/api/admin/askCancel"],
+      ["POST", "https://primary.example:3100/api/admin/run"],
+    ]);
+    expect(JSON.parse(seen[0].body ?? "")).toEqual(proposal);
+    for (const extra of [{ risk: "read" }, { confirm: "studio" }, { stepUp: "good" }]) {
+      await expect(forwarder.forward({ type: "admin/askReview", ...proposal, ...extra })).rejects.toBeInstanceOf(AdminRefusal);
+    }
+    await expect(forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: "not-a-ticket" })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(3);
+  });
+
   it("is not connected without a target, and never sends plain HTTP", async () => {
     const none = new AdminForwarder(async () => null, async () => ({ status: 200, body: "{}" }), async () => CA);
     await expect(none.forward({ type: "admin/nodes" })).rejects.toThrow(/not connected/);

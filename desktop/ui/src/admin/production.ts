@@ -28,7 +28,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
-import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import type { Action, AdminTransport, AskPageInput, AskRefusal, AskReview, AskReviewRequest, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -46,7 +46,7 @@ function object(value: unknown): ObjectValue {
 // A same-origin POST carries the browser's own Origin. The Electron main process uses GET
 // for the equivalent read messages and keeps the primary's TLS pin and token outside the page.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
-  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
+  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|askReview|askCancel|cancel|job|jobs)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const token = localStorage.getItem("ragon.account.token");
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
@@ -321,11 +321,15 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const known = (node: string) => {
     if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
   };
-  const submit = async ({ action, node, inputs }: Request, stepUp?: string) => {
+  const submit = async ({ action, node, inputs, ask }: Request, stepUp?: string) => {
     known(node);
     if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
-    return send({ type: "admin/run", action, node, inputs: await encodeInputs(inputs), nonce: nonce(), ...(stepUp && { stepUp }) });
+    return send({
+      type: "admin/run", action, node, inputs: await encodeInputs(inputs), nonce: nonce(), ...(stepUp && { stepUp }),
+      // A run the Ask box prepared carries its review and what the administrator typed on the page.
+      ...(ask && { ask: ask.ticket }), ...(ask?.confirm !== undefined && { confirm: ask.confirm }),
+    });
   };
   const read = async (node: string, action: string, inputs: Record<string, string | number | boolean>) => {
     if (!Object.hasOwn(actions, action) || object(actions[action]).risk !== "read") throw new Error(en.failed);
@@ -394,6 +398,13 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       if (reply.status === 428) {
         const { stepUp, risk } = object(reply.body);
         if (stepUp === "required" && (risk === "risky" || risk === "danger")) return { stepUp, risk };
+      }
+      if (request.ask && reply.status >= 400) {
+        // The primary refused the box's review (stale, used, mismatched, mistyped, busy, rate): nothing ran, and a caller never treats it as succeeded.
+        const { refused, error } = object(reply.body);
+        if (typeof refused === "string" && refused.startsWith("ask_")) {
+          throw Object.assign(new Error(typeof error === "string" && error ? error : en.failed), { refused });
+        }
       }
       if (isSidecarsActionId(request.action) && reply.status === 503 && request.action === "desktop.install") {
         return {
@@ -469,5 +480,55 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
           : fallback;
       return { fileName, bytes };
     },
+    async askReview({ node, action, inputs, words }: AskReviewRequest): Promise<AskReview | AskRefusal> {
+      known(node);
+      if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
+      const reply = await send({ type: "admin/askReview", node, action, inputs: await encodeInputs(inputs), words });
+      if (reply.status === 200) return askReviewFrom(object(reply.body));
+      const body = object(reply.body);
+      if (typeof body.refused !== "string") throw new Error(en.failed);
+      return {
+        refused: body.refused,
+        error: typeof body.error === "string" ? body.error : en.failed,
+        ...(typeof body.retryAfter === "number" && { retryAfter: body.retryAfter }),
+        ...(Array.isArray(body.pageInputs) && { pageInputs: pageInputsFrom(body.pageInputs) }),
+        ...(body.clearDraft === true && { clearDraft: true }),
+      };
+    },
+    async askCancel(ticket: string) {
+      successful(await send({ type: "admin/askCancel", ticket }));
+    },
+  };
+}
+
+function pageInputsFrom(value: unknown): AskPageInput[] {
+  if (!Array.isArray(value)) throw new Error(en.failed);
+  return value.map(item => {
+    const { field, required } = object(item);
+    if (typeof field !== "string" || typeof required !== "boolean") throw new Error(en.failed);
+    return { field, required };
+  });
+}
+
+/** The primary's review, checked field by field: the page draws only what the primary resolved. */
+function askReviewFrom(body: ObjectValue): AskReview {
+  const text = (value: unknown) => { if (typeof value !== "string" || !value) throw new Error(en.failed); return value; };
+  const flag = (value: unknown) => { if (typeof value !== "boolean") throw new Error(en.failed); return value; };
+  const target = object(body.target);
+  const scope = target.scope === "primary" ? "primary" : target.scope === "fleet" ? "fleet" : target.scope === "node" ? "node" : null;
+  const risk = body.risk;
+  if (!scope || (risk !== "read" && risk !== "change" && risk !== "risky" && risk !== "danger")) throw new Error(en.failed);
+  const confirm = body.confirm == null ? null : object(body.confirm);
+  if (confirm && confirm.kind !== "object" && confirm.kind !== "node") throw new Error(en.failed);
+  const undo = body.undo == null ? null : object(body.undo);
+  return {
+    ticket: text(body.ticket), action: text(body.action), node: text(body.node),
+    target: { id: text(target.id), name: text(target.name), scope },
+    inputs: object(body.inputs), pageInputs: pageInputsFrom(body.pageInputs),
+    risk, cuts: flag(body.cuts), long: flag(body.long), stepUp: flag(body.stepUp),
+    stepUpKind: body.stepUpKind === "nodeName" ? "nodeName" : "password",
+    confirm: confirm ? { kind: confirm.kind as "object" | "node", phrase: text(confirm.phrase) } : null,
+    undo: undo ? { action: text(undo.action), inputs: object(undo.inputs) as Inputs } : null,
+    expiresIn: typeof body.expiresIn === "number" ? body.expiresIn : 0,
   };
 }
