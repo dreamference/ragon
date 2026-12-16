@@ -1699,7 +1699,12 @@ async fn auth_device(State(server): State<Arc<Server>>, headers: HeaderMap, exte
     };
     let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
     let peer = server.sign_in_peer(peer, &headers);
-    limited(server.login.as_user_from(&peer, "POST", "/oauth/device/approve", token, Some(&json!({ "user_code": code }))).await)
+    // The page's Deny sends `decision: "deny"`; anything else approves, as before.
+    let mut asked = json!({ "user_code": code });
+    if field(&body, "decision") == Some("deny") {
+        asked["decision"] = json!("deny");
+    }
+    limited(server.login.as_user_from(&peer, "POST", "/oauth/device/approve", token, Some(&asked)).await)
 }
 
 /// Forgejo's authorization step (AUTH §14.2, §14.4): the signed-in user allows the client; the
