@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { askAnchor } from "../../ask/anchors";
 import type { AdminTransport } from "../../transport";
 import { settingsEn as t } from "./strings";
 import { changes, rangeOf, type SettingsAnswer } from "./model";
@@ -29,30 +30,30 @@ export function SettingsForm({ section, answer, apply, filter = "" }: {
         const update = (next: number | boolean) => { setDraft({ ...draft, [field.name]: next }); setNote(""); };
         return <div key={id} className="admin-field">
           <label htmlFor={id}>{field.name}</label>
-          {range ? <input id={id} data-admin-control={id} type="number" min={range[0]} max={range[1]} step={1}
+          {range ? <input id={id} data-ask-part="settings.set" data-admin-control={id} type="number" min={range[0]} max={range[1]} step={1}
             value={Number.isNaN(value) ? "" : Number(value)} onChange={e => update(e.target.valueAsNumber)} />
-            : <input id={id} data-admin-control={id} type="checkbox" checked={Boolean(value)} onChange={e => update(e.target.checked)} />}
+            : <input id={id} data-ask-part="settings.set" data-admin-control={id} type="checkbox" checked={Boolean(value)} onChange={e => update(e.target.checked)} />}
           <p className="admin-help">{field.help} {range && t.range(...range)}</p>
           {field.restart && <p className="admin-restart">{t.restartNeeded}</p>}
         </div>;
       })}
       {!fields.length && <p>{answer.fields.length ? t.none : answer.note || t.empty}</p>}
-      {apply && <><button data-admin-control="settings.save" disabled={!changed}>{t.save}</button>
-        <button data-admin-control="settings.cancel" type="button" disabled={!Object.keys(draft).length}
+      {apply && <><button {...askAnchor("settings", "settings.set")} data-admin-control="settings.save" disabled={!changed}>{t.save}</button>
+        <button {...askAnchor("settings", "settings.cancel")} data-admin-control="settings.cancel" type="button" disabled={!Object.keys(draft).length}
           onClick={() => { setDraft({}); setNote(""); }}>{t.cancel}</button></>}
     </fieldset>
     {note && <p role="status">{note}</p>}
-    <details><summary>{t.advanced}</summary><textarea readOnly aria-readonly="true" value={answer.raw} rows={10} /></details>
+    <details><summary>{t.advanced}</summary><textarea data-ask-part="settings.get" readOnly aria-readonly="true" value={answer.raw} rows={10} /></details>
   </form>;
 }
 
 export function SettingsPage({ node, transport, editable }: { node: string; transport: AdminTransport; editable: boolean }) {
   const [section, setSection] = useState<keyof typeof t.groups>("server");
   const [filter, setFilter] = useState("");
-  return <section><label>{t.group} <select value={section} data-admin-control="settings.group"
+  return <section {...askAnchor("settings", "settings.get")}><label>{t.group} <select value={section} {...askAnchor("settings", "settings.group")} data-admin-control="settings.group"
     onChange={e => setSection(e.target.value as keyof typeof t.groups)}>
     {Object.entries(t.groups).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
-    <label>{t.search} <input data-admin-control="settings.search" type="search" value={filter} onChange={e => setFilter(e.target.value)} /></label>
+    <label>{t.search} <input {...askAnchor("settings", "settings.search")} data-admin-control="settings.search" type="search" value={filter} onChange={e => setFilter(e.target.value)} /></label>
     <SettingsGroup key={section} {...{ section, node, transport, editable, filter }} />
   </section>;
 }
