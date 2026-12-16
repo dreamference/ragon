@@ -74,6 +74,8 @@ async fn accounts() -> String {
                         (200, json!({ "access_token": "at2", "refresh_token": "rt2" }))
                     } else if body.contains("grant_type=refresh_token") && body.contains("refresh_token=rt2") {
                         (200, json!({ "access_token": "at3", "refresh_token": "rt3" }))
+                    } else if body.contains("grant_type=refresh_token") && body.contains("refresh_token=rt3") {
+                        (200, json!({ "access_token": "at4", "refresh_token": "rt4" }))
                     } else {
                         (400, json!({ "error": "invalid_grant", "error_description": "Wrong name or password." }))
                     }
@@ -236,8 +238,10 @@ async fn the_session_is_handed_to_the_app_server_and_refreshed_for_it() {
     // A second request uses the rotated refresh token the first answer brought.
     let answer = server.login.refresh_answer(json!(42)).await;
     assert_eq!(answer["result"]["accessToken"], "at3", "{answer}");
-    // The successor of that one is rt3, which the stand-in does not know.
     let answer = server.login.refresh_answer(json!(43)).await;
+    assert_eq!(answer["result"]["accessToken"], "at4", "{answer}");
+    // The successor of that one is rt4, which the stand-in does not know.
+    let answer = server.login.refresh_answer(json!(44)).await;
     assert!(answer["error"].is_object(), "{answer}");
     // Logout forgets the session; a later refresh has nothing to refresh.
     let (status, _) = call(&server, req("DELETE", "/api/auth/session").header(header::AUTHORIZATION, "Bearer at1").body(Body::empty()).unwrap()).await;
@@ -728,4 +732,43 @@ async fn a_browser_refresh_with_a_token_the_app_server_replaced_gets_the_success
     let (status, body) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("rt3"), "the browser is brought to the current token: {body}");
+}
+
+async fn handed_over_and_refreshed_twice(tag: &str) -> Arc<Server> {
+    let (server, dir) = server_for(tag).await;
+    std::mem::forget(dir);
+    let (status, _) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at2");
+    assert_eq!(server.login.refresh_answer(json!(2)).await["result"]["accessToken"], "at3");
+    server
+}
+
+#[tokio::test]
+async fn a_browser_that_missed_two_app_server_refreshes_is_brought_to_the_current_token() {
+    let server = handed_over_and_refreshed_twice("browser-after-two").await;
+    let (status, body) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("rt4"), "{body}");
+}
+
+#[tokio::test]
+async fn the_v1_refresh_routes_bring_the_browser_to_the_current_token_too() {
+    let server = handed_over_and_refreshed_twice("v1-after-two").await;
+    let (status, body) = call(&server, post_json("/api/admin/v1/access/refresh", None, json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("rt4"), "{body}");
+}
+
+#[tokio::test]
+async fn a_token_the_browser_no_longer_holds_is_never_replaced_by_the_sessions() {
+    let server = handed_over_and_refreshed_twice("stolen-old").await;
+    // Not the token the browser holds (rt1): the accounts service sees it as it is.
+    let (status, _) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt0" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // The browser refreshes: rt1 is answered with rt4 and is the held token no longer.
+    let (status, _) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.login.current_refresh("rt1"), "rt1", "a replay of the replaced token goes through unchanged");
+    assert_eq!(server.login.current_refresh("rt4"), "rt4");
 }

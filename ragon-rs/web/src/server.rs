@@ -1590,9 +1590,13 @@ async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes)
     let Some(refresh) = field(&body, "refresh_token") else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_request", "error_description": "refresh_token is required." }));
     };
-    let refresh = server.login.current_refresh(refresh);
-    let fields = [("grant_type", "refresh_token"), ("refresh_token", refresh.as_str()), ("client_id", crate::web_login::CLIENT_ID)];
-    forwarded(server.login.token(&fields).await)
+    let sent = server.login.current_refresh(refresh);
+    let fields = [("grant_type", "refresh_token"), ("refresh_token", sent.as_str()), ("client_id", crate::web_login::CLIENT_ID)];
+    let answer = server.login.token(&fields).await;
+    if let Ok((200, body)) = &answer {
+        server.login.browser_answered(refresh, body);
+    }
+    forwarded(answer)
 }
 
 fn forwarded(answer: Result<(u16, serde_json::Value), String>) -> Response {
