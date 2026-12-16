@@ -45,7 +45,7 @@ import {
   NO_CANCEL_ACTIONS,
   parseJobRecord,
 } from "./pages/jobs/jobs";
-import type { Action, AdminTransport, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import { AdminAnswerError, type Action, type AdminTransport, type IdleLockState, type Inputs, type Job, type JobState, type NodeInfo, type Request, type Result, type StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -122,7 +122,11 @@ async function webDownloadBundle(node: string, jobId: string): Promise<Downloade
 }
 
 function successful({ status, body }: Answer): ObjectValue {
-  if (status < 200 || status >= 300) throw new Error(en.failed);
+  if (status < 200 || status >= 300) {
+    const object = body !== null && typeof body === "object" ? body as ObjectValue : undefined;
+    const reason = typeof object?.refused === "string" ? object.refused : undefined;
+    throw new AdminAnswerError(en.failed, status, object?.needsPassword === true, reason);
+  }
   return object(body);
 }
 

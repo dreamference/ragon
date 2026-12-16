@@ -8,7 +8,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExtern
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { areaMenu, areas, catalogueText, en, unavailableArea, type Area } from "./english";
-import { ActionForm, Dialog } from "./ActionForm";
+import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import type { AdminTransport, IdleLockState, NodeInfo, Session } from "./transport";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
 import { CheckStatus } from "./CheckStatus";
@@ -455,7 +455,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
         {nav}
       </Dialog>}
     </aside>
-    <main ref={main}>
+    <main ref={main}><AdminPreview.Provider value={transport.preview === true}>
       {askBox.button}
       <label>{en.node} <select value={node.id} data-admin-control="target-node"
         onChange={event => openArea(activeArea, event.target.value)}>
@@ -465,8 +465,8 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
       <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
         area={activeArea} developerEnabled={developerOn} onDeveloperChange={changeDeveloper}
         openJob={openJobDrawer} openArea={openArea} />
-    </main>
-    {askBox.panel}
+    </AdminPreview.Provider></main>
+    <AdminPreview.Provider value={transport.preview === true}>{askBox.panel}</AdminPreview.Provider>
     {job && <JobDrawer job={job} node={jobNode} session={session} transport={transport}
       close={closeJobDrawer} openJob={openJobDrawer} />}
     {idleState.locked && <IdleUnlockDialog transport={transport} state={idleState} />}
