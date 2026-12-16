@@ -416,7 +416,7 @@ pub fn relay_binary(dirs: &RemoteDirs, arch: &str, registry: &mut dyn Registry) 
     if found != sha {
         return Err(format!("The relay binary's SHA-256 is {found}, not the pinned {sha}; nothing is installed."));
     }
-    crate::ca::private_folder(cache.parent().unwrap()).map_err(|e| e.to_string())?;
+    crate::ca::private_folder(&dirs.state, cache.parent().unwrap()).map_err(|e| e.to_string())?;
     fs::write(&cache, &data).map_err(|e| format!("Could not keep {}: {e}", cache.display()))?;
     Ok(data)
 }
