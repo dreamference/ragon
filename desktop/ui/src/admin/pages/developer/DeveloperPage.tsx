@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Confirmation, submit } from "../../ActionForm";
-import { en, type Area } from "../../english";
+import { Confirmation, Once, submit } from "../../ActionForm";
+import { catalogueText, en, type Area } from "../../english";
 import {
   inputRisk,
   needsStepUp,
@@ -55,13 +55,14 @@ export function DeveloperSettings({ node, enabled, onChange }: {
   );
 }
 
-function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText }: {
+function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText, emptyChoices }: {
   actionId: string;
   fieldKey: string;
   label: string;
   kind: string | string[];
   value: Inputs[string] | undefined;
   rawText: string;
+  emptyChoices?: string;
   picks(list: string): string[];
   update(next?: Inputs[string]): void;
   updateRawText(next: string): void;
@@ -114,7 +115,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
       <fieldset className="admin-list-field">
         <legend>{label}</legend>
         {choices.length === 0 ? (
-          <p className="admin-help">{text.noRuns}</p>
+          <p className="admin-help">{emptyChoices ?? text.noRuns}</p>
         ) : (
           choices.map(choice => {
             const checked = selected.includes(choice);
@@ -160,7 +161,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
     <label>
       {label}
       <input
-        type={range ? "number" : "text"}
+        type={range ? "number" : base === "secret" ? "password" : "text"}
         aria-label={label}
         min={range?.[0]}
         max={range?.[1]}
@@ -181,7 +182,15 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
   );
 }
 
-function DeveloperActionCard({ action, node, session, transport, picksOf, openJob, onCompleted }: {
+export function TypedActionConfirmation(props: Parameters<typeof Confirmation>[0]) {
+  const { action, node, inputs } = props;
+  if (!action.catalogueForm) return <Confirmation {...props} />;
+  const target = action.catalogueForm.target(node, inputs);
+  return <Confirmation {...props} node={{ ...node, name: target }}
+    action={{ ...action, effect: (_, values) => action.effect(node.name, values) }} />;
+}
+
+export function TypedActionCard({ action, node, session, transport, picksOf, openJob, onCompleted }: {
   action: Action;
   node: NodeInfo;
   session: Session;
@@ -196,6 +205,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
   const [required, setRequired] = useState(false);
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
+  const [once, setOnce] = useState<Record<string, string>>();
   const [greyed, setGreyed] = useState(false);
   const active = useRef(false);
 
@@ -218,6 +228,8 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
         return;
       }
       setSummary(answer.summary);
+      setOnce(answer.once);
+      if (answer.ok === false && !answer.greyed) return;
       if (answer.greyed) {
         setGreyed(true);
         return;
@@ -249,7 +261,8 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
     if (action.id === "audit.egress" && values.surface === "docs") {
       delete values.prompt;
     }
-    const validationError = validateDeveloperInputs(action.id, values);
+    const validationError = action.catalogueForm ? action.catalogueForm.validate(values, picksOf)
+      : validateDeveloperInputs(action.id, values);
     if (validationError) return { error: validationError };
     return { values };
   }
@@ -274,6 +287,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
       value={inputs[key]}
       rawText={rawLists[key] ?? ""}
       picks={picksOf}
+      emptyChoices={action.catalogueForm && catalogueText.emptyChoices}
       update={value =>
         setInputs(previous => {
           const next = { ...previous };
@@ -286,16 +300,17 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
     />
   );
 
+  const unavailable = action.catalogueForm?.unavailable;
   return (
     <section className="admin-action" aria-label={action.label}>
-      <h4>{action.label}</h4>
+      {!action.catalogueForm && <h4>{action.label}</h4>}
       {NETWORK_DEVELOPER_ACTIONS.has(action.id) && (
         <p className="admin-help">{text.networkNote}</p>
       )}
       <form
         onSubmit={event => {
           event.preventDefault();
-          if (busy || greyed) return;
+          if (busy || greyed || unavailable) return;
           const prepared = buildPreparedInputs();
           if ("error" in prepared) {
             setSummary(prepared.error);
@@ -314,15 +329,17 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
             {advancedEntries.map(renderEntry)}
           </details>
         )}
-        <button disabled={busy || greyed}>{action.label}</button>
+        <button data-admin-control={action.id} disabled={busy || greyed || !!unavailable}>{action.label}</button>
       </form>
-      <details>
+      {unavailable && <p>{unavailable}</p>}
+      {action.command(inputs) && <details>
         <summary>{en.command}</summary>
         <code>{action.command(inputs)}</code>
-      </details>
+      </details>}
+      {once && <Once values={once} close={() => setOnce(undefined)} />}
       {summary && <p role="status">{summary}</p>}
       {pending && (
-        <Confirmation
+        <TypedActionConfirmation
           action={action}
           inputs={pending.inputs}
           node={node}
@@ -437,7 +454,7 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
         <section className="admin-developer-group" aria-label={text.sectionEgress}>
           <h3>{text.sectionEgress}</h3>
           {egressActions.map(action => (
-            <DeveloperActionCard
+            <TypedActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
             />
@@ -449,7 +466,7 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
         <section className="admin-developer-group" aria-label={text.sectionBuilds}>
           <h3>{text.sectionBuilds}</h3>
           {buildActions.map(action => (
-            <DeveloperActionCard
+            <TypedActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
             />
@@ -461,7 +478,7 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
         <section className="admin-developer-group" aria-label={text.sectionCodexTests}>
           <h3>{text.sectionCodexTests}</h3>
           {codexTestActions.map(action => (
-            <DeveloperActionCard
+            <TypedActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
             />
@@ -492,7 +509,7 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
             )}
           </section>
           {sweActions.map(action => (
-            <DeveloperActionCard
+            <TypedActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
               onCompleted={refreshSwe}
