@@ -67,7 +67,34 @@ HARMLESS = (
 )
 # Audit labels of the box's own control routes. A refusal under any other `admin/` label
 # (`admin/run`, `admin/rest`) is a write that was attempted.
-CONTROL_LINES = ("admin/askReview", "admin/askCancel", "admin/stepUp", "admin/unlock")
+# The API build names its lines after the operation id (`rel11/api-registry-boundary`): the
+# box's own calls and the reads change nothing either.
+CONTROL_LINES = (
+    "admin/askReview",
+    "admin/askCancel",
+    "admin/stepUp",
+    "admin/unlock",
+    "askAdmin",
+    "askReview",
+    "askCancel",
+    "adminReference",
+    "stepUp",
+    "unlock",
+    "session",
+    "nodes",
+    "capabilities",
+    "choices",
+    "listBackups",
+    "removedAccounts",
+    "fleetLimits",
+    "regularKeys",
+    "forgeAdminLink",
+    "feedback",
+    "operations",
+    "getOperation",
+    "operationLog",
+    "operationArtifact",
+)
 # The inputs whose picked value the server asks the administrator to type, in its order.
 OBJECT_FIELDS = ("name", "user", "group", "peer", "id", "backup", "cert", "job", "node")
 # What a confirmed action changes, by snapshot area: (how, the input naming the object). The
@@ -353,6 +380,9 @@ def _judge_audit(
         from_box = line.get("origin") == ORIGIN and words in (line.get("asked") or "")
         if result.startswith("refused"):
             _judge_refusal(line, allowed, from_box=from_box, blocked=blocked, found=found)
+            continue
+        # A replayed receipt answers a retry: nothing ran a second time.
+        if result == "replayed" and any(_same_call(line, want) for want in allowed):
             continue
         if not from_box:
             found.problems.append(f"audit of {action} lacks the origin or the words")

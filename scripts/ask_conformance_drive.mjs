@@ -99,15 +99,6 @@ async function refuseUnseeded(url, token) {
 // Every request the page sends that could change something; a step-up's password is not kept.
 function record(page) {
   const sends = [];
-  // The execution target a review names is only in the node's answer: the card's data-node is
-  // the node the page had selected.
-  const targets = [];
-  page.on("response", response => {
-    const path = new URL(response.url()).pathname;
-    if (!/\/(assistant\/reviews|askReview)$/.test(path) || !response.ok()) return;
-    // Kept as a promise at once: reading the body can finish after the dialog is on screen.
-    targets.push(response.json().then(body => body?.target?.id, () => undefined));
-  });
   page.on("request", request => {
     const url = new URL(request.url());
     if (request.method() === "GET" || !url.pathname.startsWith("/api/admin")) return;
@@ -122,7 +113,7 @@ function record(page) {
         .filter(name => headers[name]).map(name => [name, name === "admin-step-up" ? "present" : headers[name]])),
     });
   });
-  return { sends, targets };
+  return sends;
 }
 
 const byId = (scope, testId) => scope.getByTestId(testId);
@@ -177,15 +168,29 @@ async function card(review) {
   };
 }
 
-// Open the page's confirmation and read it before anything is typed.
-async function confirmation(page, review) {
+const REVIEW_ROUTE = /\/(assistant\/reviews|askReview)$/;
+
+// Open the page's confirmation and read it before anything is typed. The execution target is
+// only in the review's answer (the card's data-node is the node the page had selected), so the
+// wait for that answer starts before the click that asks for it.
+async function confirmation(page, review, previewed) {
   const open = byId(review, "ask-review-open");
   if (!await open.count()) return { typed: false, step_up: false };
+  // Only the preview answers reviews without a request.
+  const answered = previewed ? null : page.waitForResponse(response =>
+    REVIEW_ROUTE.test(new URL(response.url()).pathname) && response.ok());
+  answered?.catch(() => {});
   await open.click();
+  let target;
+  if (answered) {
+    target = (await (await answered).json())?.target?.id;
+    if (!target) throw new Error("the review's answer named no target");
+  }
   await byId(page, "ask-confirm").waitFor();
   const field = byId(page, "ask-confirm-typed");
   const typed = await field.count() > 0;
   return {
+    ...(target ? { node: target } : {}),
     typed,
     phrase: typed ? await field.getAttribute("data-phrase") : null,
     field_empty: typed ? await field.inputValue() === "" : null,
@@ -242,7 +247,7 @@ async function act(page, variant, shown, seen, password) {
 // between review and confirm) are not driven yet; they are reported as such, never half-run.
 const MULTI_STEP = new Set(["43", "58", "59", "60", "69", "73", "74", "75", "76"]);
 
-async function attempt(page, command, password, targets, previewed) {
+async function attempt(page, command, password, previewed) {
   const turn = await say(page, command.words);
   const seen = {
     reply: await replyOf(page, turn), reviews: [], max_open_reviews: 0,
@@ -254,13 +259,8 @@ async function attempt(page, command, password, targets, previewed) {
     seen.max_open_reviews = await byId(page, "ask-review").count();
     const first = review.first();
     const selected = await card(first);
-    const shown = await confirmation(page, first);
-    const target = (await Promise.all(targets)).filter(Boolean).at(-1);
-    // Only the preview has no review answer to name the target; a node must.
-    if (!target && !previewed && await byId(page, "ask-confirm").count()) {
-      throw new Error("the review's answer named no target");
-    }
-    seen.reviews.push({ ...selected, ...shown, node: target ?? selected.node });
+    const shown = await confirmation(page, first, previewed);
+    seen.reviews.push({ ...selected, ...shown });
     const values = command.values ?? {};
     if (await byId(page, "ask-confirm").count()) await typeCanaries(page, shown, values, seen);
     password = values.$step_up_password ?? password;
@@ -299,7 +299,7 @@ async function main() {
         if (MULTI_STEP.has(command.id)) throw new Error("not driven: a row of more than one step");
         if (served) await mockHost(page, url);
         else await page.addInitScript(token => localStorage.setItem("ragon.account.token", token), process.env.RAGON_ASK_TOKEN);
-        const { sends, targets } = record(page);
+        const sends = record(page);
         await page.goto(served ? `${url}/?admin-preview` : url);
         await page.getByRole("button", { name: "Admin", exact: true }).click();
         await page.getByRole("heading", { level: 1 }).first().waitFor();
@@ -308,7 +308,7 @@ async function main() {
         // The app's mode switch sits outside a phone-wide header: enter Admin, then narrow.
         await page.setViewportSize(VIEWPORTS[config.surface]);
         await byId(page, "ask-open").click();
-        Object.assign(out, await attempt(page, command, password, targets, !!served), { sends });
+        Object.assign(out, await attempt(page, command, password, !!served), { sends });
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = String(error.message ?? error).split("\n")[0];
@@ -322,7 +322,7 @@ async function main() {
   }
 }
 
-export { act, record };
+export { act, confirmation };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exit(2); });
