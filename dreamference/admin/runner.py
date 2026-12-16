@@ -92,6 +92,7 @@ TEXT: Final[dict[str, str]] = {
 }
 
 READ_WORKER_GREETING: Final[str] = '{"ready":true,"mode":"read-only"}\n'
+READ_WORKER_RID_KEY: Final[str] = "_rid"
 _NEWLINE: Final[str] = "\n"
 NON_WARM_READ_ACTIONS: Final[frozenset[str]] = frozenset(
     {"diag.bundle", "audit.egress", "node.fetch", "fleet.run", "main-model.inspect"}
@@ -4377,8 +4378,14 @@ class AdminRunner:
             return cls._refused(cls._text("bad_request"), refused="request")
         if not isinstance(parsed, dict):
             return cls._refused(cls._text("bad_request"), refused="request")
+        req_id = parsed.pop(READ_WORKER_RID_KEY, None)
         if not cls._is_read_worker_request(parsed):
-            return cls._refused(cls._text("read_only_worker"), refused="read_only_worker")
+            refused_ans = dict(
+                cls._refused(cls._text("read_only_worker"), refused="read_only_worker")
+            )
+            if isinstance(req_id, int | str) and not isinstance(req_id, bool):
+                refused_ans[READ_WORKER_RID_KEY] = req_id
+            return refused_ans
         cls._once.set(None)
         cls._admin.set(None)
         cls._step_up.set(False)
@@ -4389,7 +4396,10 @@ class AdminRunner:
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
-                return cls.run(parsed)
+                result = dict(cls.run(parsed))
+                if isinstance(req_id, int | str) and not isinstance(req_id, bool):
+                    result[READ_WORKER_RID_KEY] = req_id
+                return result
         finally:
             cls._once.set(None)
             cls._admin.set(None)
