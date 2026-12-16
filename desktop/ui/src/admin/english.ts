@@ -80,4 +80,18 @@ export const en = {
   hostCheck: "Check this node",
   supportBundle: "Make a support bundle",
   startServerHelp: "Starts the model server on the node with its configured options after checking host memory safety.",
+  // The shared action form field (F15a): marker, accepted range and format, and one error per field.
+  fieldRequired: "(required)",
+  fieldRange: (min: number, max: number) => `Whole number from ${min} to ${max}.`,
+  fieldPort: (min: number, max: number) => `Port number from ${min} to ${max}.`,
+  fieldTime: "Time as HH:MM, 24-hour clock.",
+  fieldLength: (max: number) => `Up to ${max} characters.`,
+  fieldUpload: (bytes: number) => `A file of at most ${bytes} bytes.`,
+  fieldEnter: (label: string) => `Enter ${label}.`,
+  fieldChoose: (label: string) => `Choose ${label}.`,
+  fieldRangeError: (min: number, max: number) => `Enter a whole number from ${min} to ${max}.`,
+  fieldTimeError: "Enter the time as HH:MM, for example 02:30.",
+  fieldLengthError: (max: number) => `Use at most ${max} characters.`,
+  fieldCheck: "Check the marked fields; nothing was sent.",
+  notDone: "Not done; your entries are kept so you can correct them.",
 };

@@ -3,6 +3,7 @@ import { copyText } from "../clipboard";
 import { en } from "./english";
 import { askAnchor, type AskAnchor } from "./ask/anchors";
 import { fieldKey } from "./help/helpText";
+import { Help } from "./help/Help";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 export function Dialog({ title, close, children, drawer }: { drawer?: boolean; title: string; close(): void; children: ReactNode }) {
@@ -92,32 +93,112 @@ export function Once({ values, close }: { values: Record<string, string>; close(
   </Dialog>;
 }
 
-export function Field({ kind, label, value, picks, update, anchor = {} }: {
-  kind: string | string[]; label: string; value: Inputs[string] | undefined; anchor?: AskAnchor | Record<string, never>;
-  picks(list: string): string[]; update(value?: Inputs[string]): void;
+/** What a field's `kind` says about it: required or optional, accepted range, length or file size. */
+export interface FieldRules { required: boolean; type: string; choice: boolean; range?: [number, number]; maxLength?: number; upload?: number }
+
+export function fieldRules(kind: string | string[]): FieldRules {
+  if (Array.isArray(kind)) return { required: true, type: "", choice: true };
+  const type = kind.replace(/\?$/, "");
+  const ints = type.match(/^int:(-?\d+)\.\.(-?\d+)$/);
+  const range: [number, number] | undefined = type === "port" ? [1024, 65535] : ints ? [Number(ints[1]), Number(ints[2])] : undefined;
+  const text = /^text:(\d+)$/.exec(type);
+  const upload = /^upload:(?:json|sshkey|bundle):(\d+)$/.exec(type);
+  return {
+    required: !kind.endsWith("?"), type, range,
+    choice: type.startsWith("pick:") || type.startsWith("one:"),
+    maxLength: type === "secret" ? 1024 : text ? Number(text[1]) : undefined,
+    upload: upload ? Number(upload[1]) : undefined,
+  };
+}
+
+/** The accepted range or format, shown under the field before anything is typed. */
+export function fieldHint(kind: string | string[]): string | undefined {
+  const rules = fieldRules(kind);
+  if (rules.range) return rules.type === "port" ? en.fieldPort(...rules.range) : en.fieldRange(...rules.range);
+  if (rules.type === "time") return en.fieldTime;
+  if (rules.upload !== undefined) return en.fieldUpload(rules.upload);
+  if (rules.maxLength !== undefined && rules.type !== "secret") return en.fieldLength(rules.maxLength);
+  return undefined;
+}
+
+/** The one problem of a field's draft value, or nothing: checked before anything is sent. */
+export function fieldProblem(kind: string | string[], label: string, value: Inputs[string] | undefined): string | undefined {
+  const rules = fieldRules(kind);
+  if (rules.type === "bool") return undefined;
+  const empty = value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
+  if (empty) return rules.required ? (rules.choice || rules.upload !== undefined ? en.fieldChoose(label) : en.fieldEnter(label)) : undefined;
+  if (rules.range) {
+    const number = typeof value === "number" ? value : Number(value);
+    if (!Number.isInteger(number) || number < rules.range[0] || number > rules.range[1]) return en.fieldRangeError(...rules.range);
+  }
+  if (rules.type === "time" && !(typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value))) return en.fieldTimeError;
+  if (rules.maxLength !== undefined && typeof value === "string" && value.length > rules.maxLength) return en.fieldLengthError(rules.maxLength);
+  return undefined;
+}
+
+/** Every field's problem keyed by input name; empty when the draft may be sent. */
+export function formProblems(action: Pick<Action, "inputs">, inputs: Inputs): Record<string, string> {
+  const problems: Record<string, string> = {};
+  for (const [key, field] of Object.entries(action.inputs)) {
+    const problem = fieldProblem(field.kind, field.label, inputs[key]);
+    if (problem) problems[key] = problem;
+  }
+  return problems;
+}
+
+/** A refusal, a greyed answer or `ok: false` keeps the draft so the person can correct it; only a done action clears it. */
+export function keepsDraft(result: Result): boolean {
+  return result.ok === false || result.refused !== undefined || result.greyed === true;
+}
+
+/** The parts every field shares: persistent label, visible required marker, range hint, help link and its own error. */
+export function FieldFrame({ id, label, required, hint, help, error, children }: {
+  id: string; label: string; required: boolean; hint?: string; help?: ReactNode; error?: string; children: ReactNode;
 }) {
-  const type = typeof kind === "string" ? kind.replace(/\?$/, "") : "";
-  const required = !(typeof kind === "string" && kind.endsWith("?"));
+  return <div className="admin-field" data-field={id} data-invalid={error ? "true" : undefined}>
+    <label>{label}{required && <> <span className="admin-required" aria-hidden="true">{en.fieldRequired}</span></>}{children}</label>
+    {hint && <p className="admin-help" id={`${id}-hint`}>{hint}</p>}
+    {help}
+    {error && <p className="admin-field-error" id={`${id}-error`} role="alert">{error}</p>}
+  </div>;
+}
+
+/** The ids a control names in `aria-describedby`: its hint and its error when shown. */
+export function describedBy(id: string, hint?: string, error?: string): string | undefined {
+  return [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(" ") || undefined;
+}
+
+export function Field({ id, kind, label, value, picks, update, error, help, report }: {
+  id: string; kind: string | string[]; label: string; value: Inputs[string] | undefined;
+  picks(list: string): string[]; update(value?: Inputs[string]): void;
+  error?: string; help?: ReactNode; report?(problem?: string): void;
+}) {
+  const rules = fieldRules(kind);
+  const { type, required } = rules;
+  const hint = fieldHint(kind);
+  const aria = { "aria-invalid": error ? true : undefined, "aria-describedby": describedBy(id, hint, error), "aria-required": required || undefined };
   const options = Array.isArray(kind) ? kind : type.startsWith("pick:") ? picks(type.slice(5)) : null;
-  if (options) return <label>{label}<select {...anchor} aria-label={label} required={required} value={String(value ?? "")}
+  if (type === "bool") return <div className="admin-field" data-field={id}><label><input type="checkbox" checked={value === true}
+    onChange={event => update(event.target.checked)} />{label}</label>{help}</div>;
+  const frame = (control: ReactNode) => <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>{control}</FieldFrame>;
+  if (options) return frame(<select aria-label={label} required={required} value={String(value ?? "")} {...aria}
     onChange={event => update(event.target.value || undefined)}>
-    <option value="">{en.choose}</option>{options.map(item => <option key={item}>{item}</option>)}</select></label>;
-  if (type === "bool") return <label><input {...anchor} type="checkbox" checked={value === true}
-    onChange={event => update(event.target.checked)} />{label}</label>;
-  const upload = /^upload:(json|sshkey|bundle):(\d+)$/.exec(type);
-  if (upload) return <label>{label}<input {...anchor} type="file" required={required}
-    accept={upload[1] === "json" ? ".json" : undefined} onChange={event => {
+    <option value="">{en.choose}</option>{options.map(item => <option key={item}>{item}</option>)}</select>);
+  if (rules.upload !== undefined) return frame(<input type="file" required={required} {...aria}
+    accept={type.startsWith("upload:json") ? ".json" : undefined} onChange={event => {
       const file = event.target.files?.[0];
-      const limit = Number(upload[2]);
-      event.target.setCustomValidity(file && file.size > limit ? en.uploadLimit(limit) : "");
-      update(file && file.size <= limit ? file : undefined);
-    }} /></label>;
-  const range = type === "port" ? ["1024", "65535"] : type.match(/^int:(-?\d+)\.\.(-?\d+)$/)?.slice(1);
-  return <label>{label}<input {...anchor} type={range ? "number" : type === "secret" ? "password" : "text"}
-    min={range?.[0]} max={range?.[1]} required={required} autoComplete="off"
-    maxLength={type === "secret" ? 1024 : undefined} value={String(value ?? "")}
+      const limit = rules.upload!;
+      const tooBig = Boolean(file && file.size > limit);
+      event.target.setCustomValidity(tooBig ? en.uploadLimit(limit) : "");
+      report?.(tooBig ? en.uploadLimit(limit) : undefined);
+      update(file && !tooBig ? file : undefined);
+    }} />);
+  const range = rules.range;
+  return frame(<input type={range ? "number" : type === "secret" ? "password" : type === "time" ? "time" : "text"}
+    min={range?.[0]} max={range?.[1]} required={required} autoComplete="off" {...aria}
+    maxLength={rules.maxLength} value={value === undefined || (typeof value === "number" && Number.isNaN(value)) ? "" : String(value)}
     onChange={event => update(event.target.value === "" ? undefined :
-      range ? event.target.valueAsNumber : event.target.value)} /></label>;
+      range ? event.target.valueAsNumber : event.target.value)} />);
 }
 
 export function ActionForm({ action, node, session, transport, openJob, unanchored }: {
@@ -128,18 +209,22 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
 }) {
   const anchorOf = (id: string) => unanchored ? {} : askAnchor(action.area, id);
   const [inputs, setInputs] = useState<Inputs>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Request>();
   const [required, setRequired] = useState(false);
   const [once, setOnce] = useState<Record<string, string>>();
   const [summary, setSummary] = useState("");
+  const [refused, setRefused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [greyed, setGreyed] = useState(false);
   const active = useRef(false);
+  const form = useRef<HTMLFormElement>(null);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   async function run(request: Request, proof?: string) {
     setPending(undefined);
     setRequired(false);
     setBusy(true);
+    setRefused(false);
     try {
       const result = await submit(transport, request, proof);
       if (!active.current) return;
@@ -156,15 +241,31 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
         setGreyed(true);
         return;
       }
+      if (keepsDraft(result)) {
+        setRefused(true);
+        return;
+      }
       if (result.job) openJob(result.job);
       setInputs({});
-    } catch { if (active.current) setSummary(en.failed); }
+    } catch { if (active.current) { setSummary(en.failed); setRefused(true); } }
     finally { if (active.current) setBusy(false); }
   }
+  const base = `admin-field-${node.id}-${action.id}`.replace(/[^A-Za-z0-9_-]/g, "-");
   return <section className="admin-action">
-    <form onSubmit={event => {
+    <form ref={form} noValidate onSubmit={event => {
       event.preventDefault();
       if (busy || greyed) return;
+      const problems = formProblems(action, inputs);
+      setErrors(problems);
+      const first = Object.keys(problems)[0];
+      if (first) {
+        setSummary(en.fieldCheck);
+        setRefused(true);
+        form.current?.querySelector<HTMLElement>(`[data-field="${base}-${first}"] input, [data-field="${base}-${first}"] select`)?.focus();
+        return;
+      }
+      setSummary("");
+      setRefused(false);
       const values = { ...inputs };
       for (const [key, field] of Object.entries(action.inputs)) {
         if (field.kind === "bool" && values[key] === undefined) values[key] = false;
@@ -173,20 +274,34 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
       if (inputRisk(action, inputs) === "risky" || inputRisk(action, inputs) === "danger") setPending(request);
       else void run(request);
     }}>
-      {Object.entries(action.inputs).map(([key, field]) => <Field key={key} {...field} value={inputs[key]}
-        anchor={anchorOf(fieldKey(action.id, key))}
-        picks={list => transport.picks(node.id, list)} update={value => setInputs(previous => {
+      {Object.entries(action.inputs).map(([key, field]) => <Field key={key} id={`${base}-${key}`} {...field} value={inputs[key]}
+        error={errors[key]} help={<Help action={action} field={key} />}
+        report={problem => setErrors(previous => {
           const next = { ...previous };
-          if (value === undefined) delete next[key];
-          else next[key] = value;
+          if (problem) next[key] = problem;
+          else delete next[key];
           return next;
-        })} />)}
-      <button {...anchorOf(action.id)} className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{action.label}</button>
+        })}
+        picks={list => transport.picks(node.id, list)} update={value => {
+          setErrors(previous => {
+            if (!(key in previous)) return previous;
+            const next = { ...previous };
+            delete next[key];
+            return next;
+          });
+          setInputs(previous => {
+            const next = { ...previous };
+            if (value === undefined) delete next[key];
+            else next[key] = value;
+            return next;
+          });
+        }} />)}
+      <button className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{action.label}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])
     ))}</code></details>
-    {summary && <p role="status">{summary}</p>}
+    {summary && <p role={refused ? "alert" : "status"}>{summary}{refused && summary !== en.fieldCheck && <> {en.notDone}</>}</p>}
     {pending && <Confirmation action={action} inputs={pending.inputs} node={node} accounts={session.accounts} stepUp={required}
       close={() => { setPending(undefined); setRequired(false); }}
       confirm={proof => void run(pending, required || inputRisk(action, pending.inputs) === "danger" ? proof : undefined)} />}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Confirmation, submit } from "../../ActionForm";
-import { askAnchor } from "../../ask/anchors";
+import { Confirmation, FieldFrame, describedBy, fieldHint, fieldProblem, keepsDraft, submit } from "../../ActionForm";
+import { Help } from "../../help/Help";
 import { en, type Area } from "../../english";
 import {
   inputRisk,
@@ -57,8 +57,10 @@ export function DeveloperSettings({ node, enabled, onChange }: {
   );
 }
 
-function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText }: {
+function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText, error, area }: {
   actionId: string;
+  area: Action["area"];
+  error?: string;
   fieldKey: string;
   label: string;
   kind: string | string[];
@@ -70,6 +72,10 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
 }) {
   const base = typeof kind === "string" ? kind.replace(/\?$/, "") : "";
   const required = !(typeof kind === "string" && kind.endsWith("?"));
+  const id = `admin-dev-${actionId}-${fieldKey}`.replace(/[^A-Za-z0-9_-]/g, "-");
+  const hint = fieldHint(kind);
+  const help = <Help action={{ id: actionId, area }} field={fieldKey} />;
+  const aria = { "aria-invalid": error ? true : undefined, "aria-describedby": describedBy(id, hint, error), "aria-required": required || undefined };
 
   if (Array.isArray(kind) || base.startsWith("one:") || base.startsWith("pick:")) {
     const options = Array.isArray(kind)
@@ -78,19 +84,19 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
         ? base.slice(4).split("|")
         : picks(base.slice(5));
     return (
-      <label>
-        {label}
+      <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>
         <select
           {...askAnchor("developer", `${actionId}.${fieldKey}`)}
           aria-label={label}
           required={required}
+          {...aria}
           value={typeof value === "string" ? value : ""}
           onChange={event => update(event.target.value || undefined)}
         >
           <option value="">{en.choose}</option>
           {options.map(option => <option key={option} value={option}>{option}</option>)}
         </select>
-      </label>
+      </FieldFrame>
     );
   }
 
@@ -163,17 +169,16 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
 
   const range = base.match(/^int:(-?\d+)\.\.(-?\d+)$/)?.slice(1);
   return (
-    <label>
-      {label}
+    <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>
       <input
-        {...askAnchor("developer", `${actionId}.${fieldKey}`)}
-        type={range ? "number" : "text"}
+        type={range ? "number" : base === "time" ? "time" : "text"}
         aria-label={label}
         min={range?.[0]}
         max={range?.[1]}
         required={required}
+        {...aria}
         autoComplete="off"
-        value={value === undefined ? "" : String(value)}
+        value={value === undefined || (typeof value === "number" && Number.isNaN(value)) ? "" : String(value)}
         onChange={event =>
           update(
             event.target.value === ""
@@ -184,7 +189,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
           )
         }
       />
-    </label>
+    </FieldFrame>
   );
 }
 
@@ -202,6 +207,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
   const [pending, setPending] = useState<Request>();
   const [required, setRequired] = useState(false);
   const [summary, setSummary] = useState("");
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [greyed, setGreyed] = useState(false);
   const active = useRef(false);
@@ -229,18 +235,31 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
         setGreyed(true);
         return;
       }
+      if (keepsDraft(answer)) {
+        setSummary(`${answer.summary} ${en.notDone}`);
+        return;
+      }
       if (answer.job) openJob(answer.job);
       onCompleted?.();
       setInputs({});
       setRawLists({});
     } catch {
-      if (active.current) setSummary(en.failed);
+      if (active.current) setSummary(`${en.failed} ${en.notDone}`);
     } finally {
       if (active.current) setBusy(false);
     }
   }
 
   function buildPreparedInputs(): { values: Inputs } | { error: string } {
+    const problems: Record<string, string> = {};
+    for (const [key, field] of entries) {
+      const base = typeof field.kind === "string" ? field.kind.replace(/\?$/, "") : "";
+      if (base.startsWith("list:")) continue;
+      const problem = fieldProblem(field.kind, field.label, inputs[key]);
+      if (problem) problems[key] = problem;
+    }
+    setErrors(problems);
+    if (Object.keys(problems).length > 0) return { error: en.fieldCheck };
     const values: Inputs = { ...inputs };
     for (const [key, field] of Object.entries(action.inputs)) {
       const base = typeof field.kind === "string" ? field.kind.replace(/\?$/, "") : "";
@@ -275,20 +294,28 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
     <DeveloperField
       key={key}
       actionId={action.id}
+      area={action.area}
+      error={errors[key]}
       fieldKey={key}
       label={field.label}
       kind={field.kind}
       value={inputs[key]}
       rawText={rawLists[key] ?? ""}
       picks={picksOf}
-      update={value =>
+      update={value => {
+        setErrors(previous => {
+          if (!(key in previous)) return previous;
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
         setInputs(previous => {
           const next = { ...previous };
           if (value === undefined) delete next[key];
           else next[key] = value;
           return next;
-        })
-      }
+        });
+      }}
       updateRawText={raw => setRawLists(previous => ({ ...previous, [key]: raw }))}
     />
   );
@@ -300,6 +327,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
         <p className="admin-help">{text.networkNote}</p>
       )}
       <form
+        noValidate
         onSubmit={event => {
           event.preventDefault();
           if (busy || greyed) return;
