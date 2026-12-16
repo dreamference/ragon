@@ -1,5 +1,6 @@
-import { askAnchor } from "../../ask/anchors";
 import { useRef, useState } from "react";
+import { CheckStatus, useCheck } from "../../CheckStatus";
+import { askAnchor } from "../../ask/anchors";
 import { validRange } from "./auditSource";
 import { auditText as t } from "./auditText";
 import { auditController, searched, type AuditSnapshot, type AuditLine, type AuditQuery, type AuditSource } from "./auditController";
@@ -9,19 +10,23 @@ export function AuditPage({ source, save, initial }: {
   source: AuditSource; save(name: string, text: string): void; initial?: Partial<AuditQuery> & { lines?: AuditLine[] };
 }) {
   const [query, setQuery] = useState<AuditQuery>({ from: "", to: "", result: "any", ...initial });
-  const [result, setResult] = useState<AuditSnapshot | undefined>(initial?.lines && { lines: initial.lines, query });
-  const latest = useRef(0);
+  const { check, run: runCheck } = useCheck<AuditSnapshot>();
+  const result = check.value ?? (initial?.lines && { lines: initial.lines, query });
   const lines = result?.lines;
+  const attempted = useRef<AuditQuery>(query);
   const [note, setNote] = useState("");
   const set = (patch: Partial<AuditQuery>) => setQuery(previous => ({ ...previous, ...patch }));
   const nodeName = (id: string) => source.nodes.find(node => node.id === id)?.name ?? id;
   const run = auditController(source, save);
-  async function search() {
-    const id = ++latest.current;
-    const r = await run.search(query);
-    if (id !== latest.current) return;
-    setResult(previous => searched(previous, query, r.lines));
-    setNote(r.note);
+  function search(next: AuditQuery) {
+    attempted.current = next;
+    setNote("");
+    return runCheck(async () => {
+      const r = await run.search(next);
+      if (!r.lines) throw new Error(r.note);
+      setNote(r.note);
+      return searched(check.value, next, r.lines)!;
+    });
   }
   function exportResults() {
     if (!result) return;
@@ -29,7 +34,8 @@ export function AuditPage({ source, save, initial }: {
   }
   async function exportPeriod() { setNote((await run.exportPeriod(query)).note); }
   return <section className="admin-audit">
-    <form onSubmit={event => { event.preventDefault(); void search(); }}>
+    <h2>{t.title}</h2>
+    <form onSubmit={event => { event.preventDefault(); if (validRange(query.from, query.to)) void search(query); else setNote(t.badRange); }}>
       <label>{t.who}<input {...askAnchor("audit", "audit.search.who")} value={query.who ?? ""} autoComplete="off" onChange={e => set({ who: e.target.value || undefined })} /></label>
       <label>{t.what}<input {...askAnchor("audit", "audit.search.action")} value={query.action ?? ""} autoComplete="off" onChange={e => set({ action: e.target.value || undefined })} /></label>
       <label>{t.node}<select {...askAnchor("audit", "audit.search.node")} aria-label={t.node} value={query.node ?? ""} onChange={e => set({ node: e.target.value || undefined })}>
@@ -43,6 +49,7 @@ export function AuditPage({ source, save, initial }: {
       <button data-admin-control="audit.export-period" disabled={!validRange(query.from, query.to)} type="button" onClick={() => void exportPeriod()}>{t.exportPeriod}</button>
     </form>
     <p {...askAnchor("audit", "fact.audit.retention")}>{t.retention}</p>
+    <CheckStatus id="audit-search" check={check} failure={t.failed} retry={() => void search(attempted.current)} stale />
     {note && <p role="status">{note}</p>}
     {result && <section>
       <h2>{t.applied}</h2>
@@ -53,6 +60,6 @@ export function AuditPage({ source, save, initial }: {
     {lines && (lines.length ? <><p>{t.count(lines.length)}</p><table><thead><tr>
       {Object.values(t.columns).map(c => <th key={c}>{c}</th>)}</tr></thead><tbody>
       {lines.map((l, i) => <tr key={i}><td>{l.when}</td><td>{l.who}</td><td>{l.what}</td>
-        <td>{nodeName(l.node)}</td><td>{l.result === "cancelled" ? t.cancelled : t.results[l.result]}</td><td>{t.via[l.via]}</td></tr>)}</tbody></table></> : <p>{t.none}</p>)}
+        <td>{nodeName(l.node)}</td><td>{l.result === "cancelled" ? t.cancelled : t.results[l.result]}</td><td>{t.via[l.via]}</td></tr>)}</tbody></table></> : <p data-admin-state="empty">{t.none}</p>)}
   </section>;
 }

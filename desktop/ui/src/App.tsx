@@ -9,7 +9,7 @@
 // (ragon-rs/web/src/policy.rs) and the desktop app's main process (desktop/electron/src/policy.ts).
 // So both show Ask by default and Work one click away (`#work`).
 
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, type Attached } from "./ask";
 import * as bridge from "./bridge";
@@ -129,6 +129,7 @@ import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminConnection, AdminShell, ModeSwitch } from "./admin/AdminShell";
+import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAdminRoute } from "./admin/navigation";
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
@@ -241,7 +242,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [accountPutAway, setAccountPutAway] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [webAccount, setWebAccount] = useState<Session | null>(null);
-  const [adminOpen, setAdminOpen] = useState(false);
+  const [accountResolved, setAccountResolved] = useState(false);
+  const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
+  const adminOpen = readAdminRoute(adminSearch) !== null;
   const accountRead = useRef(0);
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
@@ -253,8 +256,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (!refresh) setAccountPutAway(false);
       } else {
         const next = await webSession();
-        if (seq === accountRead.current) setWebAccount(next);
+        if (seq !== accountRead.current) return;
+        setWebAccount(next);
       }
+      setAccountResolved(true);
     } catch {
       if (seq === accountRead.current) { setAccount(null); setWebAccount(null); }
     }
@@ -272,19 +277,34 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const allowed = !POPOUT && canAdmin(adminSession);
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
-  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; transport: AdminTransport | null }>();
-  const adminTransport = previewTransport ?? (connectedAdmin?.principal === principal ? connectedAdmin?.transport : undefined);
+  const [connectAttempt, setConnectAttempt] = useState(0);
+  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; lastSuccess?: number }>();
+  const adminTransport = previewTransport ?? (connectedAdmin?.principal === principal && connectedAdmin?.attempt === connectAttempt ? connectedAdmin?.transport : undefined);
   const adminAccounts = adminSession?.accounts;
+  const previousPrincipal = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const changed = principalChanged(previousPrincipal.current, principal);
+    previousPrincipal.current = principal;
+    if (changed) setConnectedAdmin(undefined);
+    if ((changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
+      navigateAdmin(null, "replace");
+    }
+  }, [accountResolved, adminSearch, allowed, principal]);
   useEffect(() => {
-    if (!adminOpen || !principal || adminPreview) return;
+    if (!adminOpen || !principal || adminPreview || !readAdminRoute(adminLocation())) return;
     let active = true;
-    setConnectedAdmin(undefined);
+    setConnectedAdmin(previous => previous?.principal === principal
+      ? { ...previous, attempt: connectAttempt, transport: undefined } : undefined);
     void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
-      .then(transport => { if (active) setConnectedAdmin({ principal, transport }); })
-      .catch(() => { if (active) setConnectedAdmin({ principal, transport: null }); });
+      .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, lastSuccess: Date.now() }); })
+      .catch(() => {
+        if (active) setConnectedAdmin(previous => ({
+          principal, attempt: connectAttempt, transport: null,
+          lastSuccess: previous?.principal === principal ? previous.lastSuccess : undefined,
+        }));
+      });
     return () => { active = false; };
-  }, [adminOpen, principal, adminAccounts, adminPreview]);
-  useEffect(() => setAdminOpen(false), [principal]);
+  }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
   /** A web address clicked in an answer, waiting for the user's yes (LinkDialog.tsx). */
@@ -506,7 +526,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const notice = useCallback((error: unknown) => dispatch({ type: "notice", message: error instanceof Error ? error.message : String(error) }), []);
   /** Shows Ask or Work: the view buttons, and in the app its menu. */
   const showView = useCallback((next: View) => {
-    setAdminOpen(false);
+    if (typeof window !== "undefined" && readAdminRoute(adminLocation())) navigateAdmin(null);
     setView(next);
     setSearch("");
     dispatch({ type: "select", threadId: null });
@@ -1098,8 +1118,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const selectMode = (mode: View | "admin") => {
-    if (mode === "admin") setAdminOpen(allowed);
-    else showView(mode);
+    if (mode === "admin") {
+      if (allowed && !adminOpen) {
+        setConnectAttempt(attempt => attempt + 1);
+        navigateAdmin({ area: "dashboard" });
+      }
+    } else showView(mode);
   };
 
   /** The project a new thread or question starts in, while it is still shown. */
@@ -2829,7 +2853,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   keys.current = (event: KeyboardEvent) => {
     // A field that already acted on the key (the composer's menus, its approval keys) has the last word.
-    if (event.defaultPrevented || adminOpen) return;
+    if (event.defaultPrevented || (adminOpen && allowed)) return;
     // Shell commands from the keymap; Ctrl+Z and Ctrl+Shift+Z belong to a text field when one has focus.
     const typing = (() => {
       const element = document.activeElement as HTMLElement | null;
@@ -3033,7 +3057,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
-      return <main className="admin-shell"><aside>{modes}</aside><AdminConnection failed={adminTransport === null} /></main>;
+      return <main className="admin-shell"><aside>{modes}</aside><AdminConnection failed={adminTransport === null}
+        lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
+        retry={() => setConnectAttempt(attempt => attempt + 1)} /></main>;
     }
     return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} />;
   }

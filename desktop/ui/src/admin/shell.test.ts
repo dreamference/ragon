@@ -68,7 +68,7 @@ describe("T15 shared renderer", () => {
           continue;
         }
         if (area === "developer") {
-          expect(html).toContain("This node offers no actions in this area.");
+          expect(html).toContain("Area unavailable");
           const enabledHtml = render(
             h(AdminPage, { area, node, session: admin, transport, openJob: noop, developerEnabled: true }),
           );
@@ -102,16 +102,17 @@ describe("T15 shared renderer", () => {
           expect(html).toContain(action.label);
           expect(html).toContain("Show command");
         }
-        if (!entries.length && area !== "jobs" && area !== "audit" && area !== "energy" && area !== "labs") expect(html).toContain("This node offers no actions in this area.");
+        if (!entries.length && area !== "jobs" && area !== "audit" && area !== "energy" && area !== "labs") expect(html).toContain("Area unavailable");
       }
     }
   });
 
   it("starts the phone layout on Dashboard with the menu collapsed", () => {
     const html = render(h(AdminLayout, { session: admin, modes: null, transport: mockPrimary(), phone: true }));
-    expect(html.match(/<aside>.*?<\/aside>/)?.[0]).toMatchInlineSnapshot(
-      `"<aside><button class="admin-menu" aria-expanded="false">Areas</button></aside>"`
-    );
+    expect(html).toMatch(/<button[^>]+aria-expanded="false"[^>]+data-admin-control="areas-open"[^>]*>Areas<\/button>/);
+    expect(html).not.toContain('data-admin-control="area-dashboard"');
+    expect(html).not.toContain('class="admin-dialog admin-areas-drawer"');
+    expect(html).toContain('data-admin-control="palette-open"');
     expect(html).toContain("Target node");
     expect(html).toContain("Fleet overview");
   });
@@ -231,7 +232,7 @@ describe("A56 energy area wiring", () => {
       const html = render(h(AdminLayout, {
         session: admin, transport, modes: null, phone: false, initialArea: "energy", initialNode: node.id,
       }));
-      expect(html.match(/<button[^>]*aria-current="page"[^>]*>(.*?)<\/button>/)?.[1]).toMatch(/<\/svg>Energy$/);
+      expect(html.match(/<a[^>]*aria-current="page"[^>]*>(.*?)<\/a>/)?.[1]).toMatch(/<\/svg>Energy$/);
       expect(html).toContain(`<h1>Energy on ${node.name}</h1>`);
       expect(html).toContain("Background quiet hours");
       expect(html).toContain("Quiet hours (UTC)");
@@ -239,13 +240,13 @@ describe("A56 energy area wiring", () => {
       expect(html).toContain("To (HH:MM)");
       expect(html).toContain("Save quiet hours");
       expect(html).toContain("Clear quiet hours");
-      expect(html).not.toContain("This node offers no actions in this area.");
+      expect(html).not.toContain("Area unavailable");
     }
     expect(render(h(AdminPage, { area: "monitor", node: transport.nodes[0], session: admin, transport, openJob: noop })))
       .not.toContain("Background quiet hours");
     expect(render(h(AdminPage, {
       area: "energy", node: { ...transport.nodes[1], state: "offline" }, session: admin, transport, openJob: noop,
-    }))).toContain("This node is offline.");
+    }))).toContain("The selected node is offline.");
   });
 
   it("loads, sets and clears quiet hours per node on mockPrimary", async () => {
@@ -352,7 +353,7 @@ describe("A52 Forge mount in AdminPage", () => {
     const fallback = render(h(AdminPage, {
       area: "forge", node: withoutForge.nodes[0], session: admin, transport: withoutForge, openJob: noop,
     }));
-    expect(fallback).toContain("This node offers no actions in this area.");
+    expect(fallback).toContain("Area unavailable");
   });
 });
 
@@ -360,12 +361,12 @@ describe("A55 Developer mount in AdminShell", () => {
   it("keeps Developer hidden until switched on in Settings and hides both on nodes lacking source", () => {
     const mixed = mockPrimary({ developer: { member: { hasSource: false } } });
     const offHtml = render(h(AdminLayout, { session: admin, modes: null, transport: mixed, phone: false }));
-    expect(offHtml).not.toContain(">Developer</button>");
+    expect(offHtml).not.toContain(">Developer</a>");
 
     const primaryOn = render(
       h(AdminLayout, { session: admin, modes: null, transport: mixed, phone: false, initialDeveloper: true }),
     );
-    expect(primaryOn).toContain(">Developer</button>");
+    expect(primaryOn).toContain(">Developer</a>");
 
     const memberOn = render(
       h(AdminLayout, {
@@ -378,7 +379,7 @@ describe("A55 Developer mount in AdminShell", () => {
         initialArea: "developer",
       }),
     );
-    expect(memberOn).not.toContain(">Developer</button>");
+    expect(memberOn).not.toContain(">Developer</a>");
     expect(memberOn).toContain("Fleet overview");
   });
 });
@@ -403,7 +404,7 @@ describe("A44 Host mount in AdminPage", () => {
     const fallback = render(h(AdminPage, {
       area: "host", node: withoutHost.nodes[0], session: admin, transport: withoutHost, openJob: noop,
     }));
-    expect(fallback).toContain("This node offers no actions in this area.");
+    expect(fallback).toContain("Area unavailable");
   });
 });
 
@@ -434,7 +435,7 @@ describe("A51 Sidecars and air-gap mount in AdminPage", () => {
     const fallback = render(h(AdminPage, {
       area: "sidecars", node: withoutSidecars.nodes[0], session: admin, transport: withoutSidecars, openJob: noop,
     }));
-    expect(fallback).toContain("This node offers no actions in this area.");
+    expect(fallback).toContain("Area unavailable");
   });
 });
 
@@ -468,7 +469,7 @@ describe("A53 Keys and certificates mount in AdminPage", () => {
     const fallback = render(h(AdminPage, {
       area: "keys", node: withoutKeys.nodes[0], session: admin, transport: withoutKeys, openJob: noop,
     }));
-    expect(fallback).toContain("This node offers no actions in this area.");
+    expect(fallback).toContain("Area unavailable");
   });
 });
 

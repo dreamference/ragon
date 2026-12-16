@@ -208,6 +208,12 @@ export const catalogueText = {
   emptyChoices: "No choices available.",
 };
 export type Area = keyof typeof areas;
+export const areaMenu = {
+  overview: "Overview", infrastructure: "Infrastructure", access: "Access",
+  integrations: "Integrations", operations: "Operations",
+  filter: "Search areas", none: "No matching areas.",
+  current: (area: string) => `Current area: ${area}`,
+};
 export const en = {
   ask: "Ask", work: "Work", admin: "Admin", views: "View", menu: "Areas", node: "Target node",
   primary: "Primary", member: "Member", online: "Online", offline: "Offline", unknown: "Unknown",
@@ -287,4 +293,44 @@ export const en = {
   idleUnlockAction: "Unlock Admin",
   idleUnlocking: "Unlocking…",
   idleUnlockFailed: "The password was not accepted.",
+};
+
+export const unavailableArea = {
+  title: "Area unavailable",
+  offline: "The selected node is offline.",
+  reconnect: "Bring the node back online or select another target to continue.",
+  dashboard: ["Fleet checks are unavailable.", "Reconnect to the primary and reopen Dashboard."],
+  jobs: ["Job history is unavailable.", "Check the primary connection and reopen Jobs."],
+  server: ["Server controls are unavailable on this node.", "Choose the node that runs the model server."],
+  models: ["Model management is unavailable in this Admin view.", "Run ragon-admin model list on the model host to inspect installed models."],
+  nodes: ["This Admin view does not offer fleet membership controls.", "Run ragon-admin node list to inspect the available nodes."],
+  accounts: ["Account management requires an account-enabled primary.", "Select the primary and check that accounts are enabled."],
+  remote: ["This Admin view does not offer remote-access controls.", "Run ragon-admin remote status on the primary to inspect remote access."],
+  messengers: ["The selected node does not expose messenger controls.", "Select the node that hosts the messenger bridges."],
+  updates: ["This Admin view does not offer update actions.", "Check for updates from that node's local administration tools."],
+  host: ["Host checks and support bundles are unavailable on this node.", "Select a node that offers host diagnostics."],
+  night: ["This Admin view does not offer Night Shift controls.", "Run ragon-admin night status on the node configured for Night Shift."],
+  forge: ["The selected node does not expose Forge management.", "Select the node that hosts Forge."],
+  monitor: ["This Admin view does not offer monitoring controls.", "Open Dashboard for the fleet's available health checks."],
+  services: ["This Admin view does not offer service controls.", "Use local service management on the service's host."],
+  adapters: ["This Admin view does not offer adapter controls.", "Run ragon-admin adapter list on the model host."],
+  mail: ["This Admin view does not offer mail and index controls.", "Use local mail or index administration on the node configured for it."],
+  storage: ["This Admin view does not offer storage controls.", "Open Host for available disk checks, or use local storage administration."],
+  backups: ["The selected node does not expose backup status and destinations.", "Select the node configured to manage backups."],
+  sidecars: ["The selected node does not expose sidecar controls.", "Select the node where the sidecars are installed."],
+  keys: ["Certificate management is unavailable on this node.", "Select the node that holds the certificates."],
+  settings: ["This Admin view has no editable settings for this target.", "Use local settings on the selected node."],
+  energy: ["Energy telemetry is unavailable for this node.", "Select a node that reports power and temperature."],
+  labs: ["Labs controls are unavailable on this node.", "Select a node that exposes experimental features."],
+  audit: ["Audit search is unavailable on this node.", "Select the primary to query the fleet audit log."],
+  developer: ["Developer requires an enabled source checkout.", "On a source-capable node, enable Developer in Settings."],
+  usage: ["Fleet usage requires an account-enabled primary.", "Check that accounts and usage reporting are enabled on the primary."],
+} as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>;
+
+export const checkText = {
+  pending: "Checking…", failed: "The check failed.", complete: "Check complete.",
+  lastSuccess: (time: string) => `Last successful check: ${time}`, never: "None yet",
+  retry: "Retry", stale: "Showing results from the last successful check.",
+  primaryFailed: "Admin could not connect to the primary.",
+  fleetFailed: "Some fleet checks could not be completed.",
 };

@@ -99,6 +99,6 @@ it("mounts the storage, night and power pages only for the offered node actions"
     node: transport.nodes[0], transport, openJob() {} };
   for (const [area, label] of [["storage", "Reading disk use"], ["night", "Reading the Night Shift schedule"], ["services", "Force while a job runs"]] as const) {
     expect(render(h(AdminPage, { area, ...props }))).toContain(label);
-    expect(render(h(AdminPage, { area, ...props, transport: { ...transport, catalogue: () => [] } }))).toContain("This node offers no actions");
+    expect(render(h(AdminPage, { area, ...props, transport: { ...transport, catalogue: () => [] } }))).toContain("Area unavailable");
   }
 });

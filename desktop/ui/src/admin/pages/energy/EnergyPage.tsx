@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CheckStatus, useCheck } from "../../CheckStatus";
 import { askAnchor } from "../../ask/anchors";
 import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
@@ -16,7 +17,7 @@ export function EnergyTables({ view }: { view: EnergyReadings }) {
       <dt>{t.nowTemperature}</dt><dd>{sensor(view.current?.celsius ?? null)}</dd>
       {view.current && <><dt>{t.sampledAt}</dt><dd>{utc(view.current.at)}</dd></>}
     </dl>
-    {!view.readings.length && !view.perDay.length && <p>{t.none}</p>}
+    {!view.readings.length && !view.perDay.length && <p data-admin-state="empty">{t.none}</p>}
     {!!view.readings.length && <table><thead><tr><th>{t.time}</th><th>{t.watts}</th><th>{t.temperature}</th></tr></thead>
       <tbody>{view.readings.map(r => <tr key={r.at}><th scope="row">{utc(r.at)}</th><td>{sensor(r.watts)}</td><td>{sensor(r.celsius)}</td></tr>)}</tbody></table>}
     {!!view.perDay.length && <><p>{t.estimate}</p>
@@ -39,11 +40,11 @@ export function EnergyPage(props: Props) {
 
 function NodeEnergy({ transport, node }: Props) {
   const [period, setPeriod] = useState<Period>("24h");
-  const [refresh, setRefresh] = useState(0);
-  const [view, setView] = useState<EnergyReadings | null>(null);
-  const [unavailableReason, setUnavailableReason] = useState("");
-  const [quietUnavailable, setQuietUnavailable] = useState(false);
-  const [error, setError] = useState("");
+  const { check, run } = useCheck<Awaited<ReturnType<typeof loadEnergy>> & { period: Period }>("pending");
+  const report = check.value?.period === period ? check.value : undefined;
+  const unavailableReason = report?.unavailableReason ?? "";
+  const quietUnavailable = report?.quietHoursUnavailable === true;
+  const readRevision = useRef(0);
   const [savedSpan, setSavedSpan] = useState<QuietHours | null>();
   const [draft, setDraft] = useState<QuietHours | null>(null);
   const [note, setNote] = useState("");
@@ -56,31 +57,15 @@ function NodeEnergy({ transport, node }: Props) {
     return () => savingRequest.current?.abort();
   }, [transport]);
 
-  useEffect(() => {
-    let active = true;
+  const refresh = useCallback(() => run(async () => {
+    const requestedRead = ++readRevision.current;
     const requestedRevision = revision.current;
-    setError("");
-    setUnavailableReason("");
-    setQuietUnavailable(false);
-    setView(null);
-    loadEnergy(transport, node, period).then(
-      report => {
-        if (!active) return;
-        setView(report.telemetry);
-        if (!report.telemetry) {
-          if (report.unavailableReason) {
-            setUnavailableReason(report.unavailableReason);
-            setQuietUnavailable(report.quietHoursUnavailable === true);
-          } else {
-            setError(t.failed);
-          }
-        }
-        if (revision.current === requestedRevision) setSavedSpan(report.quietHours);
-      },
-      () => { if (active) setError(t.failed); },
-    );
-    return () => { active = false; };
-  }, [transport, node, period, refresh]);
+    const report = await loadEnergy(transport, node, period);
+    if (readRevision.current === requestedRead && revision.current === requestedRevision) setSavedSpan(report.quietHours);
+    if (!report.telemetry && !report.unavailableReason) throw new Error(t.failed);
+    return { ...report, period };
+  }), [run, node, period, transport]);
+  useEffect(() => { void refresh(); return () => { readRevision.current++; }; }, [refresh]);
 
   const save = async (span: QuietHours | null) => {
     const request = new AbortController();
@@ -106,9 +91,11 @@ function NodeEnergy({ transport, node }: Props) {
   return <section aria-label={t.title}>
     <label>{t.period} <select {...askAnchor("energy", "energy.show.period")} value={period} onChange={e => setPeriod(e.target.value as Period)}>
       {periods.map(p => <option key={p} value={p}>{label[p]}</option>)}</select></label>
-    <button onClick={() => setRefresh(count => count + 1)}>{t.refresh}</button>
-    <EnergyStatusNotice unavailableReason={unavailableReason} error={error} />
-    {view && <EnergyTables view={view} />}
+    {check.phase !== "failed" && <button type="button" data-admin-control="refresh-energy" disabled={check.phase === "pending"}
+      onClick={refresh}>{t.refresh}</button>}
+    <CheckStatus id="energy" check={check} retry={refresh} failure={t.failed} stale={Boolean(report)} />
+    <EnergyStatusNotice unavailableReason={unavailableReason} error="" />
+    {report?.telemetry && <EnergyTables view={report.telemetry} />}
     <h3>{t.quietTitle}</h3><p>{t.quietNote}</p>
     {savedSpan === null && !quietUnavailable && <p>{t.off}</p>}
     <fieldset disabled={savedSpan === undefined || saving || quietUnavailable}>
