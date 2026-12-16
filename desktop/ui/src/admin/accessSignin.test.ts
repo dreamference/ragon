@@ -46,7 +46,7 @@ function makeNode(tagName: string, id = "", hidden = false, className = "", type
   return node;
 }
 
-function parseLoginDom(appSession: boolean) {
+function parseLoginDom(opts: { appSession?: boolean; authorizeApp?: string; authorizeHost?: string }) {
   const byId = new Map<string, FakeNode>();
   let headingNode: FakeNode | null = null;
   const tagRegex = /<([a-z0-9]+)\b([^>]*)>([^<]*)/gi;
@@ -63,12 +63,16 @@ function parseLoginDom(appSession: boolean) {
     if (tag.toLowerCase() === "h1" && !headingNode) headingNode = node;
     if (idMatch) byId.set(idMatch[1], node);
   }
+  const dataset: Record<string, string> = {};
+  if (opts.appSession) dataset.appSession = "1";
+  if (opts.authorizeApp) dataset.authorizeApp = opts.authorizeApp;
+  if (opts.authorizeHost) dataset.authorizeHost = opts.authorizeHost;
   return {
     byId,
     headingNode,
     document: {
       title: "Sign in - Ragon",
-      documentElement: { dataset: appSession ? { appSession: "1" } : {} },
+      documentElement: { dataset },
       getElementById: (id: string) => byId.get(id) ?? null,
       querySelector: (sel: string) => (sel === "h1" ? headingNode : null),
     },
@@ -92,10 +96,16 @@ function bootLoginPage(opts: {
   pathname: string;
   search?: string;
   appSession?: boolean;
+  authorizeApp?: string;
+  authorizeHost?: string;
   savedSession?: { access_token: string; refresh_token: string };
   responder?: (method: string, url: string, body: unknown) => { status: number; body: unknown };
 }) {
-  const { byId, headingNode, document } = parseLoginDom(Boolean(opts.appSession));
+  const { byId, headingNode, document } = parseLoginDom({
+    appSession: opts.appSession,
+    authorizeApp: opts.authorizeApp,
+    authorizeHost: opts.authorizeHost,
+  });
   const storage = new Map<string, string>();
   if (opts.savedSession) {
     storage.set("ragon.session", JSON.stringify({ ...opts.savedSession, at: 1 }));
@@ -160,25 +170,63 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
     expect(env.byId.get("done")?.hidden).toBe(false);
   });
 
-  it("never calls /api/auth/session on /device, /oauth/authorize, or unpaired /signin, and surfaces 403 wrong_account on paired /signin (S02)", async () => {
-    const deviceEnv = bootLoginPage({
+  it("skips /api/auth/session only when neither cookie nor served account exists, hands over when served account exists, tolerates 403 on /device, preserves session on 503, and always sends DELETE on sign-out (S02, R1)", async () => {
+    // No cookie + no served account (appSession=false): zero /api/auth/session POST calls on /device and /signin.
+    const unconfiguredDevice = bootLoginPage({
       pathname: "/device",
       appSession: false,
       savedSession: { access_token: "at0", refresh_token: "rt0" },
     });
     await flushMicrotasks();
-    expect(deviceEnv.calls.some((c) => c.url === "/api/auth/session")).toBe(false);
-    expect(deviceEnv.byId.get("device")?.hidden).toBe(false);
+    expect(unconfiguredDevice.calls.some((c) => c.url === "/api/auth/session")).toBe(false);
+    expect(unconfiguredDevice.byId.get("device")?.hidden).toBe(false);
 
-    const unpairedSignin = bootLoginPage({
+    // Sign-out ALWAYS sends DELETE /api/auth/session when a saved token exists, even when appSession=false.
+    unconfiguredDevice.byId.get("do-device-logout")?.click();
+    await flushMicrotasks();
+    expect(unconfiguredDevice.calls.some((c) => c.method === "DELETE" && c.url === "/api/auth/session" && c.auth === "Bearer at-new")).toBe(true);
+
+    // Served account with no cookie (appSession=true): hands tokens to /api/auth/session!
+    const servedNoCookie = bootLoginPage({
       pathname: "/signin",
-      appSession: false,
+      appSession: true,
       savedSession: { access_token: "at0", refresh_token: "rt0" },
     });
     await flushMicrotasks();
-    expect(unpairedSignin.calls.some((c) => c.url === "/api/auth/session")).toBe(false);
-    expect(unpairedSignin.byId.get("done")?.hidden).toBe(false);
+    expect(servedNoCookie.calls.some((c) => c.method === "POST" && c.url === "/api/auth/session")).toBe(true);
+    expect(servedNoCookie.byId.get("done")?.hidden).toBe(false);
 
+    // On /device with appSession=true, a 403 on /api/auth/session does not block device approval.
+    const device403 = bootLoginPage({
+      pathname: "/device",
+      appSession: true,
+      savedSession: { access_token: "at0", refresh_token: "rt0" },
+      responder: (_method, url) => {
+        if (url === "/api/auth/session") return { status: 403, body: { error: "wrong_account" } };
+        return { status: 200, body: { access_token: "at1", refresh_token: "rt1" } };
+      },
+    });
+    await flushMicrotasks();
+    expect(device403.byId.get("device")?.hidden).toBe(false);
+
+    // Transient 503 on /api/auth/session preserves saved session in localStorage instead of deleting it.
+    const transient503 = bootLoginPage({
+      pathname: "/signin",
+      appSession: true,
+      responder: (_method, url) => {
+        if (url === "/api/auth/login") return { status: 200, body: { access_token: "at1", refresh_token: "rt1" } };
+        if (url === "/api/auth/session") return { status: 503, body: { error_description: "Accounts service busy." } };
+        return { status: 200, body: {} };
+      },
+    });
+    await flushMicrotasks();
+    transient503.byId.get("username")!.value = "ann";
+    transient503.byId.get("password")!.value = "pw";
+    transient503.byId.get("signin-form")?.submit();
+    await flushMicrotasks();
+    expect(transient503.storage.has("ragon.session")).toBe(true);
+
+    // 403 wrong_account on /signin drops saved session and surfaces error_description instead of showing #done.
     const wrongAccount = bootLoginPage({
       pathname: "/signin",
       appSession: true,
@@ -202,7 +250,9 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
     expect(wrongAccount.storage.has("ragon.session")).toBe(false);
   });
 
-  it("renders task-specific headings, verified-only requester identity, named approval actions, and safe ways back (F23)", async () => {
+  it("renders task-specific headings, server-verified requester identity without extra UI calls, named approval actions, and safe ways back (F23)", async () => {
+    expect(LOGIN_HTML).toMatch(/<form\b[^>]*id="signin-form"[^>]*method="post"/i);
+    expect(LOGIN_HTML).toMatch(/<form\b[^>]*id="device-form"[^>]*method="post"/i);
     expect(PAIR_HTML).toContain("<h1>Pair this device</h1>");
     expect(PAIR_HTML).toContain("ten minutes");
     expect(PAIR_HTML).toContain('href="/"');
@@ -221,34 +271,28 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
     expect(dev.headingNode?.textContent).toBe("Approve a device");
     expect(dev.byId.get("do-approve")?.textContent).toBe("Approve device");
 
-    // Unverified application query must NEVER echo attacker client_id into the consent prompt.
+    // Unverified application query must NEVER echo attacker client_id into the consent prompt, and makes no GET /api/auth/authorize call.
     const unverified = bootLoginPage({
       pathname: "/oauth/authorize",
       search: "?client_id=PhishingBackupApp&redirect_uri=https://evil.invalid/cb",
       savedSession: { access_token: "at0", refresh_token: "rt0" },
-      responder: (_method, url) => {
-        if (url.startsWith("/api/auth/authorize?")) return { status: 200, body: { verified: false } };
-        return { status: 200, body: { access_token: "at1", refresh_token: "rt1" } };
-      },
     });
     await flushMicrotasks();
+    expect(unverified.calls.some((c) => c.method === "GET")).toBe(false);
     expect(unverified.headingNode?.textContent).toBe("Allow an application");
     expect(unverified.byId.get("authorize-detail")?.textContent).not.toContain("PhishingBackupApp");
     expect(unverified.byId.get("do-allow")?.textContent).toBe("Allow application");
 
-    // Verified registered Forgejo client names Forgejo and its verified host.
+    // Server-verified registered Forgejo client names Forgejo and its verified host without extra UI fetch calls.
     const verified = bootLoginPage({
       pathname: "/oauth/authorize",
       search: "?client_id=forgejo-node1&redirect_uri=https://node-alpha.local:3100/forge/user/oauth2/ragon/callback",
+      authorizeApp: "Forgejo",
+      authorizeHost: "node-alpha.local",
       savedSession: { access_token: "at0", refresh_token: "rt0" },
-      responder: (_method, url) => {
-        if (url.startsWith("/api/auth/authorize?")) {
-          return { status: 200, body: { verified: true, application: "Forgejo", host: "node-alpha.local" } };
-        }
-        return { status: 200, body: { access_token: "at1", refresh_token: "rt1" } };
-      },
     });
     await flushMicrotasks();
+    expect(verified.calls.some((c) => c.method === "GET")).toBe(false);
     expect(verified.byId.get("authorize-detail")?.textContent).toContain("Forgejo");
     expect(verified.byId.get("authorize-detail")?.textContent).toContain("node-alpha.local");
     expect(verified.byId.get("do-allow")?.textContent).toBe("Allow Forgejo");
