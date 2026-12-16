@@ -216,10 +216,32 @@ def test_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: Path) -> None
     shown_place = AdminRunner.run({"action": "placement.show", "inputs": {}})
     assert shown_place["ok"] is True
     assert shown_place["fields"]["nodes"][0]["accepts"] is False
+    assert shown_place["fields"]["nodes"][0]["reservedUser"] == "alice"
+    assert shown_place["fields"]["nodes"][0]["reservedGroup"] is None
     assert shown_place["fields"]["nodes"][0]["reservedFor"] == {
         "kind": "user",
         "name": "alice",
     }
+
+    unknown_place = AdminRunner.run(
+        {
+            "action": "placement.set",
+            "inputs": {"node": "22222222-2222-4222-8222-222222222222", "accepts": True},
+        },
+        platform="linux",
+    )
+    assert unknown_place["ok"] is False and unknown_place["refused"] == "inputs"
+
+    adv_path = Path(tmp_path / "home/.config/dreamference/node-advertise.json")
+    adv_path.write_text(
+        json.dumps(
+            {"name": "Member", "auth": "member", "primary": "99999999-9999-4999-8999-999999999999"}
+        ),
+        encoding="utf-8",
+    )
+    member_place = AdminRunner.run({"action": "placement.show", "inputs": {}})
+    assert member_place["ok"] is False and member_place["refused"] == "ownership"
+    adv_path.write_text(json.dumps({"name": "Primary", "auth": "primary"}), encoding="utf-8")
 
     nodes = AdminRunner.run({"action": "node.list", "inputs": {}})
     assert nodes["ok"] is True
