@@ -388,12 +388,43 @@ pub fn wintun_fits(dll: &[u8], arch: &str) -> bool {
 }
 
 /// One file out of a zip, by its full path. `None` when it is not there or does not inflate.
+/// Read through the central directory (stored or deflated members, flate2 as for the tar.gz), so
+/// the launcher needs no zip library; what comes out is only used after its SHA-256 matches a pin.
 pub fn file_from_zip(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
-    let mut file = archive.by_name(wanted).ok()?;
-    let mut out = Vec::new();
-    file.read_to_end(&mut out).ok()?;
-    Some(out)
+    const LIMIT: usize = 64 << 20;
+    let u16_at = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    // The end-of-central-directory record: the last signature within its 22 bytes + comment.
+    let end = (0..=data.len().checked_sub(22)?).rev().take(22 + 0xffff).find(|at| u32_at(*at) == Some(0x0605_4b50))?;
+    let (count, mut at) = (u16_at(end + 10)?, u32_at(end + 16)?);
+    for _ in 0..count {
+        if u32_at(at)? != 0x0201_4b50 {
+            return None;
+        }
+        let (method, packed, size) = (u16_at(at + 10)?, u32_at(at + 20)?, u32_at(at + 24)?);
+        let (name_len, extra_len, comment_len, local) = (u16_at(at + 28)?, u16_at(at + 30)?, u16_at(at + 32)?, u32_at(at + 42)?);
+        let name = data.get(at + 46..at + 46 + name_len)?;
+        at += 46 + name_len + extra_len + comment_len;
+        if name != wanted.as_bytes() {
+            continue;
+        }
+        if u32_at(local)? != 0x0403_4b50 || size > LIMIT {
+            return None;
+        }
+        let start = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
+        let body = data.get(start..start.checked_add(packed)?)?;
+        let out = match method {
+            0 => body.to_vec(),
+            8 => {
+                let mut out = Vec::with_capacity(size);
+                flate2::read::DeflateDecoder::new(body).take(LIMIT as u64 + 1).read_to_end(&mut out).ok()?;
+                out
+            }
+            _ => return None,
+        };
+        return (out.len() == size).then_some(out);
+    }
+    None
 }
 
 /// One file out of a gzipped tar, by base name. `None` when it is not there.
@@ -2171,6 +2202,14 @@ mod tests {
         assert_eq!(file_from_zip(&data, "wintun/bin/arm64/wintun.dll"), Some(b"MZ arm64".to_vec()));
         assert_eq!(file_from_zip(&data, "wintun/bin/x86/wintun.dll"), None);
         assert_eq!(file_from_zip(b"not a zip", "wintun/bin/amd64/wintun.dll"), None);
+        // A stored member, as some tools write a DLL, and a truncated archive.
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("wintun/bin/amd64/wintun.dll", stored).unwrap();
+        std::io::Write::write_all(&mut writer, b"MZ amd64 stored").unwrap();
+        let stored = writer.finish().unwrap().into_inner();
+        assert_eq!(file_from_zip(&stored, "wintun/bin/amd64/wintun.dll"), Some(b"MZ amd64 stored".to_vec()));
+        assert_eq!(file_from_zip(&stored[..stored.len() - 30], "wintun/bin/amd64/wintun.dll"), None);
     }
 
     #[test]
@@ -2641,5 +2680,18 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["trust-ca", "--remove"])), Request::TrustCa { remove: true });
         assert_eq!(Request::from_args(&args(&["trust-ca", "--remove", "x"])), Request::Usage);
         assert_eq!(Request::from_args(&args(&["trust-ca", "--add"])), Request::Usage);
+    }
+
+    /// The real wintun 0.14.1 archive (placed by hand at <temp>/wintun-0.14.1.zip, SHA-256 pinned):
+    /// both pinned DLLs come out of it through the launcher's own reader.
+    #[test]
+    #[ignore = "needs the downloaded wintun archive in the temp folder"]
+    fn the_real_wintun_archive_yields_both_pinned_dlls() {
+        let data = std::fs::read(std::env::temp_dir().join("wintun-0.14.1.zip")).unwrap();
+        assert_eq!(hex(&Sha256::digest(&data)), WINTUN_SHA256);
+        for arch in ["amd64", "arm64"] {
+            let dll = file_from_zip(&data, &wintun_member(arch).unwrap()).unwrap();
+            assert!(wintun_fits(&dll, arch), "{arch}");
+        }
     }
 }
