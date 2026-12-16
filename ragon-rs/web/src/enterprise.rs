@@ -40,6 +40,7 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/auth/enterprise/start",
     "/auth/enterprise/callback",
     "/auth/enterprise/session",
+    "/auth/enterprise/first",
     "/auth/enterprise/test",
     "/auth/enterprise/test.js",
 ];
@@ -69,6 +70,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/auth/enterprise/start", post(start))
         .route("/auth/enterprise/callback", get(callback))
         .route("/auth/enterprise/session", post(session))
+        .route("/auth/enterprise/first", post(first))
         .route("/auth/enterprise/test", get(test_page))
         .route("/auth/enterprise/test.js", get(test_js))
 }
@@ -110,15 +112,24 @@ fn unreachable() -> Value {
 }
 
 /// A same-origin POST (the guard checks `Origin`): a transaction, its cookie and where to go.
-async fn start(State(server): State<Arc<Server>>, extensions: Extensions, raw: axum::body::Bytes) -> Response {
+async fn start(
+    State(server): State<Arc<Server>>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    raw: axum::body::Bytes,
+) -> Response {
     let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     let mut wanted = serde_json::Map::new();
-    for name in ["purpose", "ticket", "return_to"] {
+    for name in ["purpose", "ticket", "return_to", "password"] {
         if let Some(value) = body.get(name).and_then(Value::as_str) {
             wanted.insert(name.to_string(), Value::from(value));
         }
     }
-    let Ok((status, answer)) = server.login.enterprise("start", &Value::Object(wanted), &peer(&extensions)).await else {
+    // Only linking says who is asking: the accounts service checks that session and its password.
+    let bearer = (body["purpose"].as_str() == Some("link"))
+        .then(|| headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()))
+        .flatten();
+    let Ok((status, answer)) = server.login.enterprise("start", &Value::Object(wanted), &peer(&extensions), bearer).await else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -147,7 +158,7 @@ async fn callback(
             fields.insert(name.to_string(), Value::from(value.as_str()));
         }
     }
-    let answer = server.login.enterprise("callback", &Value::Object(fields), &peer(&extensions)).await;
+    let answer = server.login.enterprise("callback", &Value::Object(fields), &peer(&extensions), None).await;
     let Ok((200, answer)) = answer else {
         return page(StatusCode::BAD_GATEWAY, result_page("Sign-in failed", "The accounts service did not answer."));
     };
@@ -156,11 +167,13 @@ async fn callback(
         // Only a registered local path: never somewhere the answer or the query could choose.
         let target = answer["return_to"].as_str().filter(|path| path.starts_with('/') && !path.starts_with("//")).unwrap_or("/signin");
         let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, target.to_string())]).into_response();
-        set_cookie(&mut response, &browser, HANDOFF_SECONDS);
+        // A first sign-in still has a username to choose: the service says how long it waits.
+        set_cookie(&mut response, &browser, answer["max_age"].as_u64().unwrap_or(HANDOFF_SECONDS));
         return response;
     }
     let mut message = answer["message"].as_str().unwrap_or("Sign-in did not work.").to_string();
-    if ok {
+    let testing = answer["purpose"].as_str() == Some("test");
+    if ok && testing {
         let identity = &answer["identity"];
         message = format!(
             "{message} Issuer {}, subject {}. Go back to the terminal.",
@@ -168,7 +181,12 @@ async fn callback(
             identity["subject"].as_str().unwrap_or("-")
         );
     }
-    let title = if ok { "Test passed" } else { "Sign-in failed" };
+    let title = match (ok, answer["purpose"].as_str()) {
+        (true, Some("link")) => "Company account linked",
+        (true, _) => "Test passed",
+        (false, Some("link")) => "Linking failed",
+        (false, _) => "Sign-in failed",
+    };
     let status = if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST };
     let mut response = page(status, result_page(title, &message));
     set_cookie(&mut response, "", 0);
@@ -193,11 +211,37 @@ async fn session(State(server): State<Arc<Server>>, extensions: Extensions, head
     if browser.is_empty() {
         return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "invalid_grant", "error_description": "Sign in again." }));
     }
-    let answer = server.login.enterprise("handoff", &json!({ "handle": browser }), &peer(&extensions)).await;
+    let answer = server.login.enterprise("handoff", &json!({ "handle": browser }), &peer(&extensions), None).await;
     let Ok((status, body)) = answer else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let mut response = json_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), &body);
     set_cookie(&mut response, "", 0);
+    response
+}
+
+/// A first sign-in's one step: without a `username`, what to show (the provider's label and a
+/// proposed name); with one, the new account's token set. The cookie stays until that succeeds.
+async fn first(
+    State(server): State<Arc<Server>>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    raw: axum::body::Bytes,
+) -> Response {
+    let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    let browser = handle(&headers);
+    if browser.is_empty() {
+        return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "expired", "error_description": "Sign in again." }));
+    }
+    let wanted = json!({ "handle": browser, "username": body["username"].as_str().unwrap_or_default() });
+    let Ok((status, answer)) = server.login.enterprise("first", &wanted, &peer(&extensions), None).await else {
+        return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
+    };
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let signed_in = answer["access_token"].is_string();
+    let mut response = json_answer(status, &answer);
+    if signed_in {
+        set_cookie(&mut response, "", 0);
+    }
     response
 }
