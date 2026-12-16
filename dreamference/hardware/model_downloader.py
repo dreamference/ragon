@@ -14,7 +14,6 @@ import sys
 from pathlib import Path
 from typing import Final
 
-from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.hardware.gpu_platform import current_platform, gpu_docker_args
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
@@ -98,7 +97,10 @@ class ModelDownloader:
         for path in (home, hub):
             if VOLUME_SEPARATOR in str(path):
                 raise ValueError(f"{path} cannot be mounted into the container: rename it")
-        # As the user: Docker would create a missing source as root (HostMountSources).
+        # As the user: Docker would create a missing source as root (HostMountSources). Imported
+        # here: dreamference.config imports this package, so a top-level import is a cycle.
+        from dreamference.config.host_mount_sources import HostMountSources
+
         HostMountSources.ensure_dir(home)
         args = ["-v", f"{home}:{cls.CONTAINER_HF_HOME}"]
         if hub != home / "hub":
@@ -347,6 +349,8 @@ class ModelDownloader:
                         f"serializer = TensorSerializer('{container_tfile}'); "
                         f"serializer.write_module(model); serializer.close()",
                     ]
+                    from dreamference.config.host_mount_sources import HostMountSources
+
                     res = subprocess.run(
                         HostMountSources.ensure(cmd), capture_output=True, text=True
                     )
