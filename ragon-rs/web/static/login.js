@@ -4,13 +4,35 @@
 (function () {
   "use strict";
   var KEY = "ragon.session";
-  var BASE = "/api/admin/v1/access";
+  var TEXT = {
+    headingSignin: "Sign in",
+    headingSignedIn: "Signed in",
+    headingDevice: "Approve a device",
+    headingAuthorize: "Allow an application",
+    leadSignin: "Sign in with your account on this node, or create one.",
+    leadDeviceSignin: "Sign in with your Ragon account to approve the device.",
+    leadAuthorizeSignin: "Sign in with your Ragon account to review this application request.",
+    authorizeGeneric: "An application asks to sign in with your Ragon account. Continue only if you started this sign-in yourself.",
+    allowGeneric: "Allow application",
+    allowNamedPrefix: "Allow ",
+    failed: "That did not work.",
+    wrongAccount: "This ragon web belongs to another account.",
+    signedOut: "Signed out.",
+    approved: "Approved. You can go back to the other device.",
+    codeRejected: "That code was not accepted.",
+    notAllowed: "That was not allowed."
+  };
   var path = location.pathname;
   var query = new URLSearchParams(location.search);
   var $ = function (id) { return document.getElementById(id); };
+  var useAppSession = path === "/signin" && Boolean(
+    document.documentElement &&
+    document.documentElement.dataset &&
+    document.documentElement.dataset.appSession === "1"
+  );
 
   // English, Portuguese, Spanish, German and French, as the launcher's own text (auth/strings.rs).
-  var TEXT = {
+  var COMPANY = {
     en: { company: "Sign in with company account", first: "Your company account is new here. Choose a name for your account on this node.",
       name: "Name", next: "Continue", deny: "Deny", denied: "Denied. The other device was refused.", taken: "That name is taken. Choose another.",
       badname: "That name cannot be used. Choose another.", expired: "The company sign-in took too long. Start again.", refused: "Company sign-in did not work.",
@@ -36,11 +58,11 @@
     var wanted = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"]);
     for (var i = 0; i < wanted.length; i++) {
       var code = String(wanted[i]).slice(0, 2).toLowerCase();
-      if (TEXT[code]) return code;
+      if (COMPANY[code]) return code;
     }
     return "en";
   })();
-  var t = function (key) { return TEXT[LANG][key]; };
+  var t = function (key) { return COMPANY[LANG][key]; };
   document.documentElement.lang = LANG;
 
   function saved() {
@@ -48,31 +70,75 @@
   }
   function say(text, bad) {
     var box = $("message");
+    if (!box) return;
     box.textContent = text;
     box.className = bad ? "bad" : "ok";
   }
-  function post(url, body, token, method) {
+  function setHeading(title) {
+    var h1 = $("page-title") || (document.querySelector ? document.querySelector("h1") : null);
+    if (h1) h1.textContent = title;
+    document.title = title + " - Ragon";
+  }
+  function request(url, body, token, method) {
     var headers = {};
-    if (body) headers["Content-Type"] = "application/json";
+    if (body !== null && body !== undefined) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = "Bearer " + token;
-    return fetch(url, { method: method || "POST", headers: headers, body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, body: j }; }); });
+    var init = { method: method || "POST", headers: headers };
+    if (body !== null && body !== undefined) init.body = JSON.stringify(body);
+    return fetch(url, init).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, body: j }; });
+    });
   }
   function store(set) {
     var session = { access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now() };
     localStorage.setItem(KEY, JSON.stringify(session));
-    return post(BASE + "/session", { refresh_token: set.refresh_token }, set.access_token).then(function () { return session; });
+    if (!useAppSession) {
+      return Promise.resolve({ ok: true, session: session, body: {} });
+    }
+    return request("/api/auth/session", { refresh_token: set.refresh_token }, set.access_token, "POST").then(function (r) {
+      if (!r.ok) {
+        localStorage.removeItem(KEY);
+        return { ok: false, session: null, body: r.body || {} };
+      }
+      return { ok: true, session: session, body: r.body || {} };
+    });
   }
   function fresh() {
     var s = saved();
     if (!s || !s.refresh_token) return Promise.resolve(null);
-    return post(BASE + "/refresh", { refresh_token: s.refresh_token }).then(function (r) {
+    return request("/api/auth/refresh", { refresh_token: s.refresh_token }, null, "POST").then(function (r) {
       if (!r.ok) { localStorage.removeItem(KEY); return null; }
-      return store(r.body);
+      return store(r.body).then(function (res) {
+        if (!res.ok) {
+          say(res.body.error_description || TEXT.wrongAccount, true);
+          return null;
+        }
+        return res.session;
+      });
     });
   }
+  function updateSigninContext() {
+    var lead = $("signin-lead");
+    if (path === "/device") {
+      setHeading(TEXT.headingDevice);
+      if (lead) lead.textContent = TEXT.leadDeviceSignin;
+    } else if (path === "/oauth/authorize") {
+      setHeading(TEXT.headingAuthorize);
+      if (lead) lead.textContent = TEXT.leadAuthorizeSignin;
+    } else {
+      setHeading(TEXT.headingSignin);
+      if (lead) lead.textContent = TEXT.leadSignin;
+    }
+  }
   function show(id) {
-    ["signin", "first", "device", "authorize", "done"].forEach(function (name) { $(name).hidden = name !== id; });
+    ["signin", "first", "device", "authorize", "done"].forEach(function (name) {
+      var el = $(name);
+      if (el) el.hidden = name !== id;
+    });
+    if (id === "signin") updateSigninContext();
+    else if (id === "device") setHeading(TEXT.headingDevice);
+    else if (id === "authorize") setHeading(TEXT.headingAuthorize);
+    else if (id === "done") setHeading(TEXT.headingSignedIn);
   }
   function afterSignIn() {
     if (path === "/device") { show("device"); return; }
@@ -80,40 +146,85 @@
     show("done");
   }
   function signIn(create) {
-    post(BASE + "/logins", { username: $("username").value, password: $("password").value, create: !!create }).then(function (r) {
-      if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || "That did not work.", true); return; }
-      store(r.body).then(function () { say("", false); afterSignIn(); });
+    request("/api/auth/login", { username: $("username").value, password: $("password").value, create: !!create }, null, "POST").then(function (r) {
+      if (!r.ok) { say(r.body.error_description || TEXT.failed, true); return; }
+      store(r.body).then(function (res) {
+        if (!res.ok) {
+          say(res.body.error_description || TEXT.wrongAccount, true);
+          show("signin");
+          return;
+        }
+        say("", false);
+        afterSignIn();
+      });
+    });
+  }
+  function signOut() {
+    var s = saved();
+    localStorage.removeItem(KEY);
+    if (s && useAppSession) request("/api/auth/session", null, s.access_token, "DELETE");
+    say(TEXT.signedOut, false);
+    show("signin");
+  }
+  function approveDevice() {
+    var s = saved();
+    if (!s) { show("signin"); return; }
+    request("/api/auth/device", { user_code: $("user-code").value.replace(/[\s-]/g, "").toUpperCase() }, s.access_token, "POST").then(function (r) {
+      if (r.ok) remember("");
+      say(r.ok ? TEXT.approved : (r.body.error_description || TEXT.codeRejected), !r.ok);
+    });
+  }
+  function loadAuthorizeContext() {
+    if (path !== "/oauth/authorize") return;
+    var detail = $("authorize-detail");
+    var allowBtn = $("do-allow");
+    if (detail) detail.textContent = TEXT.authorizeGeneric;
+    if (allowBtn) allowBtn.textContent = TEXT.allowGeneric;
+    request("/api/auth/authorize" + (location.search || ""), null, null, "GET").then(function (r) {
+      if (r.ok && r.body && r.body.verified === true && typeof r.body.application === "string" && r.body.application) {
+        var hostText = typeof r.body.host === "string" && r.body.host ? " on " + r.body.host : "";
+        if (detail) detail.textContent = r.body.application + hostText + " asks to sign in with your Ragon account.";
+        if (allowBtn) allowBtn.textContent = TEXT.allowNamedPrefix + r.body.application;
+      }
+    }).catch(function () {});
+  }
+
+  if ($("signin-form")) {
+    $("signin-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      signIn(false);
+    });
+  } else if ($("do-signin")) {
+    $("do-signin").addEventListener("click", function () { signIn(false); });
+  }
+  if ($("do-create")) $("do-create").addEventListener("click", function () { signIn(true); });
+
+  ["do-logout", "do-device-logout", "do-authorize-logout"].forEach(function (id) {
+    if ($(id)) $(id).addEventListener("click", signOut);
+  });
+
+  if ($("device-form")) {
+    $("device-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      approveDevice();
+    });
+  } else if ($("do-approve")) {
+    $("do-approve").addEventListener("click", approveDevice);
+  }
+
+  if ($("do-allow")) {
+    $("do-allow").addEventListener("click", function () {
+      var s = saved();
+      if (!s) { show("signin"); return; }
+      var body = {};
+      query.forEach(function (value, name) { body[name] = value; });
+      request("/api/auth/authorize", body, s.access_token, "POST").then(function (r) {
+        if (r.ok && r.body.redirect_to) { location.href = r.body.redirect_to; return; }
+        say(r.body.error_description || TEXT.notAllowed, true);
+      });
     });
   }
 
-  $("do-signin").addEventListener("click", function () { signIn(false); });
-  $("do-create").addEventListener("click", function () { signIn(true); });
-  $("do-logout").addEventListener("click", function () {
-    var s = saved();
-    localStorage.removeItem(KEY);
-    if (s) post(BASE + "/session", null, s.access_token, "DELETE");
-    say("Signed out.", false);
-    show("signin");
-  });
-  $("do-approve").addEventListener("click", function () {
-    var s = saved();
-    if (!s) { show("signin"); return; }
-    post(BASE + "/device-approvals", { user_code: $("user-code").value.replace(/[\s-]/g, "").toUpperCase() }, s.access_token).then(function (r) {
-      if (r.ok) remember("");
-      say(r.ok ? "Approved. You can go back to the other device." : (r.body.error_description || (r.body.error && r.body.error.message) || "That code was not accepted."), !r.ok);
-    });
-  });
-  $("do-allow").addEventListener("click", function () {
-    var s = saved();
-    if (!s) { show("signin"); return; }
-    var body = {};
-    query.forEach(function (value, name) { body[name] = value; });
-    post(BASE + "/authorizations", body, s.access_token).then(function (r) {
-      var target = r.body && (r.body.redirect || r.body.redirect_to);
-      if (r.ok && target) { location.href = target; return; }
-      say(r.body.error_description || (r.body.error && r.body.error.message) || "That was not allowed.", true);
-    });
-  });
   // The company round trip leaves the page, so the code being approved waits in this tab only.
   var CODE_KEY = "ragon.user_code";
   function remember(code) {
@@ -122,14 +233,14 @@
   function remembered() {
     try { return sessionStorage.getItem(CODE_KEY) || ""; } catch (e) { return ""; }
   }
-  if (query.get("user_code")) $("user-code").value = query.get("user_code");
-  else if (path === "/device" && remembered()) $("user-code").value = remembered();
+  if (query.get("user_code") && $("user-code")) $("user-code").value = query.get("user_code");
+  else if (path === "/device" && remembered() && $("user-code")) $("user-code").value = remembered();
 
   function codeValue() { return $("user-code").value.replace(/[\s-]/g, "").toUpperCase(); }
   $("do-deny").addEventListener("click", function () {
     var s = saved();
     if (!s) { show("signin"); return; }
-    post(BASE + "/device-approvals", { user_code: codeValue(), decision: "deny" }, s.access_token).then(function (r) {
+    request("/api/auth/device", { user_code: codeValue(), decision: "deny" }, s.access_token, "POST").then(function (r) {
       if (r.ok) remember("");
       say(r.ok ? t("denied") : (r.body.error_description || (r.body.error && r.body.error.message) || t("refused")), !r.ok);
     });
@@ -143,23 +254,24 @@
   $("first-name").previousSibling.textContent = t("name") + " ";
   function startCompany() {
     remember(path === "/device" ? codeValue() : "");
-    post("/auth/enterprise/start", { purpose: "signin", return_to: path === "/device" ? "/device?company=1" : "/signin?company=1" }).then(function (r) {
+    request("/auth/enterprise/start", { purpose: "signin", return_to: path === "/device" ? "/device?company=1" : "/signin?company=1" }, null, "POST").then(function (r) {
       if (r.ok && r.body.authorization_url) { location.href = r.body.authorization_url; return; }
       say(r.body.error === "rate-limited" ? t("wait") : t("refused"), true);
     });
   }
   $("do-company").addEventListener("click", startCompany);
-  post("/auth/enterprise/mode", null, null, "GET").then(function (r) { $("company-box").hidden = !(r.ok && r.body.enabled === true); });
+  request("/auth/enterprise/mode", null, null, "GET").then(function (r) { $("company-box").hidden = !(r.ok && r.body.enabled === true); });
 
   // A company identity new to this node: its one step is the choice of a name (400/409 keep the page).
   function firstStep(name) {
-    return post("/auth/enterprise/first", name ? { username: name } : {});
+    return request("/auth/enterprise/first", name ? { username: name } : {}, null, "POST");
   }
   var firstReturn = "";
   function finishFirst() {
     firstStep($("first-name").value.trim()).then(function (r) {
       if (r.ok && r.body.access_token) {
-        store(r.body).then(function () {
+        store(r.body).then(function (res) {
+          if (!res.ok) { say(res.body.error_description || TEXT.wrongAccount, true); show("signin"); return; }
           say("", false);
           // A person who began on /device goes back there; only the two known pages are followed.
           if (firstReturn === "/device" || firstReturn === "/device?company=1") { location.href = "/device"; return; }
@@ -194,13 +306,18 @@
     if (query.get("company") === "new") return askFirst();
     if (query.get("company") !== "1") return fresh();
     history.replaceState(null, "", path);
-    return post("/auth/enterprise/session").then(function (r) {
+    return request("/auth/enterprise/session", null, null, "POST").then(function (r) {
       // A failed handoff never falls back to a session an earlier person left in this browser.
-      if (r.ok) return store(r.body);
+      if (r.ok) return store(r.body).then(function (res) {
+        if (!res.ok) say(res.body.error_description || TEXT.wrongAccount, true);
+        return res.session;
+      });
       say(t(r.body && r.body.error === "expired" ? "expired" : "refused"), true);
       return null;
     });
   }
+
+  loadAuthorizeContext();
 
   company().then(function (s) {
     if (s === "pending") return;
