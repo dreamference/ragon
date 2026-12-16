@@ -159,14 +159,27 @@ mod tests {
         out
     }
 
-    fn start(observe: impl FnMut() -> Observed + Send + 'static) -> SocketAddr {
-        let addr = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        std::thread::spawn(move || serve(addr, observe));
-        for _ in 0..100 {
-            if TcpStream::connect(addr).is_ok() {
-                return addr;
+    /// A watcher on a free loopback port. The port is found by binding and releasing it, so a test
+    /// running beside this one may take it first; then `serve` returns at once (its bind fails)
+    /// and this tries another port rather than talking to the other test's watcher.
+    fn start(observe: impl FnMut() -> Observed + Send + Clone + 'static) -> SocketAddr {
+        for _ in 0..20 {
+            let addr = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+            let observe = observe.clone();
+            let serving = std::thread::spawn(move || serve(addr, observe));
+            for _ in 0..100 {
+                if serving.is_finished() {
+                    break;
+                }
+                if TcpStream::connect(addr).is_ok() {
+                    std::thread::sleep(Duration::from_millis(20));
+                    if !serving.is_finished() {
+                        return addr;
+                    }
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_millis(20));
         }
         panic!("watcher did not start");
     }
