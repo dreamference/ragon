@@ -2171,3 +2171,69 @@ if args == ["admin-exec"]:
     .await;
     assert_eq!(tampered_st, StatusCode::BAD_GATEWAY);
 }
+
+#[tokio::test]
+async fn operations_list_newest_first_read_by_node_and_refuse_what_they_do_not_know() {
+    let (env, _board) = with_board("operations").await;
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page = json_of(&body);
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), [JOB1, JOB2]);
+    assert_eq!((items[0]["state"].as_str(), items[1]["state"].as_str()), (Some("succeeded"), Some("running")));
+    assert_eq!(items[0]["cancellable"], false);
+    assert_eq!(items[1]["cancellable"], true);
+    assert!(page["nextPageToken"].is_null());
+
+    let (_, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?state=running&pageSize=1"))).await;
+    assert_eq!(json_of(&body)["items"][0]["id"], JOB2);
+    let (_, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=1"))).await;
+    let cursor = json_of(&body)["nextPageToken"].as_str().unwrap().to_owned();
+    let (_, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=1&pageToken={cursor}"))).await;
+    assert_eq!(json_of(&body)["items"][0]["id"], JOB2);
+    let moved = Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=1&state=running&pageToken={cursor}"));
+    assert_eq!(send(&env, &moved).await.0, StatusCode::BAD_REQUEST);
+    for bad in ["notAField=1", "state=done", "pageSize=0", "state=running&state=failed"] {
+        let status = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?{bad}"))).await.0;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/{JOB2}"))).await;
+    assert_eq!((status, json_of(&body)["action"].as_str()), (StatusCode::OK, Some("update.run")));
+    for missing in [format!("v1/nodes/{N1}/operations/{JOB3}"), format!("v1/nodes/{N1}/operations/dddddddddddddddd")] {
+        assert_eq!(send(&env, &Spec::get(&missing)).await.0, StatusCode::NOT_FOUND, "{missing}");
+    }
+    let artifact = Spec::get(&format!("v1/nodes/{N1}/operations/{JOB1}/artifact"));
+    assert_eq!(send(&env, &artifact).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_operation_log_pages_by_sequence_and_a_cancel_is_acknowledged() {
+    let (env, board) = with_board("operation-log").await;
+    board.logs.lock().unwrap().insert(JOB2.into(), (vec!["one".into(), "two".into(), "three".into()], false));
+    let path = format!("v1/nodes/{N1}/operations/{JOB2}/log");
+    let (status, body) = send(&env, &Spec::get(&format!("{path}?pageSize=2"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page = json_of(&body);
+    assert_eq!(page["items"][1]["sequence"], 2);
+    assert_eq!(page["nextPageToken"], "2");
+    let (_, body) = send(&env, &Spec::get(&format!("{path}?pageToken=2"))).await;
+    assert_eq!((json_of(&body)["items"][0]["text"].as_str(), json_of(&body)["items"][0]["sequence"].as_u64()), (Some("three"), Some(3)));
+    let (_, body) = send(&env, &Spec::get(&format!("{path}?after=3"))).await;
+    assert_eq!(json_of(&body)["items"], json!([]));
+    assert_eq!(send(&env, &Spec::get(&format!("{path}?after=x"))).await.0, StatusCode::BAD_REQUEST);
+
+    board.cancel_state.lock().unwrap().replace("running".into());
+    let mut cancel = Spec::post(&format!("v1/nodes/{N1}/operations/{JOB2}:cancel"), json!({}));
+    assert_eq!(send(&env, &cancel).await.0, StatusCode::BAD_REQUEST, "no Idempotency-Key");
+    cancel.headers.push(("idempotency-key", Box::leak(uuid(77).into_boxed_str())));
+    let (status, body) = send(&env, &cancel).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(json_of(&body)["state"], "cancelling");
+    assert_eq!(board.cancelled.lock().unwrap().len(), 1);
+    assert_eq!(send(&env, &cancel).await.0, StatusCode::ACCEPTED);
+    assert_eq!(board.cancelled.lock().unwrap().len(), 1, "the retry cancels nothing again");
+    let elsewhere = Spec { path: format!("/api/admin/v1/nodes/{N1}/operations/{JOB3}:cancel"), ..cancel };
+    assert_eq!(send(&env, &elsewhere).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(board.cancelled.lock().unwrap().len(), 1);
+}

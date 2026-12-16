@@ -2399,3 +2399,57 @@ async fn rest_account_review_refuses_an_unknown_selected_node_before_resolving_t
     assert_eq!(last_audit(&env)["result"], "refused: unknown review node");
     assert_eq!(runs(&env), 0);
 }
+
+struct TwoStarters;
+
+impl ragon_web_server::admin::jobs::JobBoard for TwoStarters {
+    fn list(&self, _node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, ragon_web_server::admin::jobs::JobError>> {
+        let job = |id: &str, action: &str, user: &str| {
+            json!({ "id": id, "node": N1, "action": action, "admin": { "id": user, "username": user }, "started": "2026-12-01T09:00:00Z", "state": "running" })
+        };
+        let jobs = vec![
+            job("aaaaaaaaaaaaaaaa", "chat.stop", "u1"),
+            job("bbbbbbbbbbbbbbbb", "chat.stop", "u2"),
+            job("cccccccccccccccc", "chat.start", "u1"),
+        ];
+        Box::pin(async move { Ok(jobs) })
+    }
+    fn job(&self, id: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        let all = self.list(None);
+        let id = id.to_owned();
+        Box::pin(async move {
+            all.await?.into_iter().find(|job| job["id"] == id.as_str()).ok_or(ragon_web_server::admin::jobs::JobError::Missing)
+        })
+    }
+    fn cancel(&self, _node: &str, _id: &str, _by_id: &str, _by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        panic!("a hidden job is never cancelled")
+    }
+    fn log(&self, _node: &str, _id: &str, _from: usize) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::jobs::LogChunk, ragon_web_server::admin::jobs::JobError>> {
+        panic!("a hidden job's log is never read")
+    }
+}
+
+#[tokio::test]
+async fn a_scoped_key_sees_only_its_own_accounts_operations_of_granted_actions() {
+    let env = env("rest-operations", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    env.server.admin.jobs.set_board(Arc::new(TwoStarters));
+    let operate = rest_key(&env, "operate", &["chat.stop"], 2).await;
+    let mut list = Spec::get(&format!("v1/nodes/{N1}/operations")).as_token(operate);
+    list.origin = None;
+    let (status, body) = send(&env, &list).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<Value> = json_of(&body)["items"].as_array().unwrap().iter().map(|i| i["id"].clone()).collect();
+    assert_eq!(ids, [json!("aaaaaaaaaaaaaaaa")]);
+    for hidden in ["bbbbbbbbbbbbbbbb", "cccccccccccccccc"] {
+        for path in [format!("operations/{hidden}"), format!("operations/{hidden}/log"), format!("operations/{hidden}/artifact")] {
+            let mut request = Spec::get(&format!("v1/nodes/{N1}/{path}")).as_token(operate);
+            request.origin = None;
+            assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        let mut cancel = rest_post(N1, &format!("operations/{hidden}:cancel"), json!({}), 9);
+        cancel.origin = None;
+        assert_eq!(send(&env, &cancel.as_token(operate)).await.0, StatusCode::NOT_FOUND);
+    }
+}

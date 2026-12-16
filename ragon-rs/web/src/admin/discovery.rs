@@ -43,14 +43,26 @@ fn permitted(
 
 fn page(uri: &Uri, actor: &str, path: &str, mut rows: Vec<Value>, now: u64) -> Option<Value> {
     let Query(page) = Query::<Page>::try_from_uri(uri).ok()?;
-    let size = page.page_size.unwrap_or(50);
+    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    page_rows(page.page_size, page.page_token.as_ref(), actor, path, rows, now)
+}
+
+/// One page of `rows`, in the order given, with a cursor bound to the caller, the path and the rows.
+pub(super) fn page_rows(
+    page_size: Option<usize>,
+    page_token: Option<&String>,
+    actor: &str,
+    path: &str,
+    rows: Vec<Value>,
+    now: u64,
+) -> Option<Value> {
+    let size = page_size.unwrap_or(50);
     if !(1..=200).contains(&size) {
         return None;
     }
-    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     let snapshot = rest::intent_digest("page", &json!([actor, path, size, rows]));
     let sign = |offset, expiry| rest::intent_digest("cursor", &json!([snapshot, offset, expiry]));
-    let start = if let Some(token) = page.page_token {
+    let start = if let Some(token) = page_token {
         let mut parts = token.split('.');
         let offset: usize = parts.next()?.parse().ok()?;
         let expiry: u64 = parts.next()?.parse().ok()?;
