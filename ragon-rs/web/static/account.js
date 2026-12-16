@@ -50,9 +50,10 @@
     return seconds ? new Date(seconds * 1000).toLocaleString() : "";
   }
 
-  function button(label, action) {
+  function button(label, action, className) {
     var b = document.createElement("button");
     b.type = "button";
+    if (className) b.className = className;
     b.textContent = label;
     b.addEventListener("click", function () {
       Promise.resolve(action()).then(refresh, function (e) { say(e.message, true); });
@@ -87,7 +88,7 @@
       var td = document.createElement("td");
       td.appendChild(button("Revoke", function () {
         return api("DELETE", "/ragon/v1/users/me/sessions/" + encodeURIComponent(s.id));
-      }));
+      }, "danger-button"));
       tr.appendChild(td);
       return tr;
     }));
@@ -102,7 +103,7 @@
       var td = document.createElement("td");
       td.appendChild(button("Revoke", function () {
         return api("DELETE", "/ragon/v1/users/me/keys/" + encodeURIComponent(k.name));
-      }));
+      }, "danger-button"));
       tr.appendChild(td);
       return tr;
     }));
@@ -116,7 +117,7 @@
       var td = document.createElement("td");
       td.appendChild(button("Remove", function () {
         return api("DELETE", "/ragon/v1/bindings/" + encodeURIComponent(b.id));
-      }));
+      }, "danger-button"));
       tr.appendChild(td);
       return tr;
     }));
@@ -152,7 +153,7 @@
       td.appendChild(button("Remove", function () {
         if (!window.confirm("Remove " + u.username + "?")) return null;
         return api("DELETE", base);
-      }));
+      }, "danger-button"));
       tr.appendChild(td);
       return tr;
     }));
