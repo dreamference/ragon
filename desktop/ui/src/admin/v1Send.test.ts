@@ -116,12 +116,18 @@ describe("v1 success bodies", () => {
 
   it("gives the page the old route's shape", async () => {
     const result = { summary: "done", once: { key: "sample" } };
-    expect(await answered("node.enable", { id: "j1", job: "j1", ok: true }, 202))
+    expect(await answered("node.enable", { id: "j1", state: "queued" }, 202))
       .toEqual({ status: 200, body: { ok: true, job: "j1" } });
     expect(await answered("node.user.invite", { summary: "done", changed: true, result }))
       .toEqual({ status: 200, body: { ok: true, result } });
     expect(await answered("server.start", { summary: "done", items: [] }))
       .toEqual({ status: 200, body: { ok: true, result: { summary: "done" } } });
+  });
+
+  it("reads an outcome that carries only its own fields", async () => {
+    const once = { key: "sample" };
+    expect(await answered("node.user.invite", { summary: "done", changed: true, once }))
+      .toEqual({ status: 200, body: { ok: true, result: { summary: "done", once } } });
   });
 
   it("keeps the reason of a greyed answer", async () => {
