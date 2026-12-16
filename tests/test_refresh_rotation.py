@@ -6,7 +6,7 @@ import urllib.parse
 import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
-from dreamference.accounts.refresh_rotation import GRACE_S
+from dreamference.accounts.refresh_rotation import GRACE_S, OFFERED_KEPT
 
 PASSWORD = "rotation-pass-1"
 
@@ -172,17 +172,48 @@ def revoke(oauth, token):
     assert status == 200
 
 
-def test_a_replayed_first_token_cannot_lock_out_the_client_that_stores_successors(oauth, clock):
+def test_a_first_token_used_after_the_successor_was_offered_makes_the_successor_a_reuse(
+    oauth, clock, lines, store
+):
+    first = sign_in(oauth)
+    offered = refresh(oauth, first)[1]["refresh_token"]
+    clock.now += GRACE_S + 1
+    assert refresh(oauth, first)[0] == 200  # a second holder of the first token, still legacy
+    status, _ = refresh(oauth, offered)  # the client that stores successors: two holders
+    assert status == 400
+    assert any("event=refresh-reuse" in line for line in lines)
+    assert store.db.execute("SELECT COUNT(*) FROM tokens WHERE revoked IS NULL").fetchone()[0] == 0
+
+
+def test_a_client_upgraded_in_place_keeps_its_session(oauth, clock):
+    first = sign_in(oauth)
+    refresh(oauth, first)  # the old launcher discards the offer
+    clock.now += 600
+    offered = refresh(oauth, first)[1]["refresh_token"]  # the new launcher stores this one
+    assert refresh(oauth, offered)[0] == 200
+
+
+def test_the_offers_beyond_the_kept_ones_are_retired_not_forgotten(oauth, clock, lines):
     first = sign_in(oauth)
     legit = refresh(oauth, first)[1]["refresh_token"]
-    clock.now += 600
-    assert refresh(oauth, first)[0] == 200  # a thief with the first token, still legacy
-    status, answer = refresh(oauth, legit)
-    assert status == 200 and answer["refresh_token"]
-    # The session is strict now: the thief's replay of the first token is a reuse.
-    clock.now += GRACE_S + 1
+    for _ in range(OFFERED_KEPT + 1):  # a thief replays the first token, spaced past the grace
+        clock.now += GRACE_S + 1
+        assert refresh(oauth, first)[0] == 200
+    assert refresh(oauth, legit)[0] == 400
+    assert any("event=refresh-reuse" in line for line in lines)
     assert refresh(oauth, first)[0] == 400
-    assert refresh(oauth, answer["refresh_token"])[0] == 400
+
+
+def test_turning_strict_retires_the_other_offers(oauth, clock, lines):
+    first = sign_in(oauth)
+    older = refresh(oauth, first)[1]["refresh_token"]
+    clock.now += 60
+    newer = refresh(oauth, first)[1]["refresh_token"]
+    assert refresh(oauth, newer)[0] == 200
+    assert refresh(oauth, older)[0] == 400  # in the grace: refused, session kept
+    clock.now += GRACE_S + 1
+    assert refresh(oauth, older)[0] == 400
+    assert any("event=refresh-reuse" in line for line in lines)
 
 
 @pytest.mark.parametrize("which", ["offered", "retired", "current"])
