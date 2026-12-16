@@ -1108,5 +1108,7 @@
   "admin.shell.en.languageLabel": "Bahasa administrasi",
   "admin.shell.en.languageAutomatic": "Otomatis: bahasa peramban ({name})",
   "admin.shell.en.languageHelp": "Halaman administrasi, angka, dan tanggal memakai bahasa ini di perangkat ini. Otomatis mengikuti bahasa peramban, jika tidak ada, Inggris.",
-  "admin.dashboard.dashboardText.fleetCards": "Kartu armada"
+  "admin.dashboard.dashboardText.fleetCards": "Kartu armada",
+  "admin.shell.en.connecting": "Menghubungkan ke Administrasi…",
+  "admin.shell.en.connectFailed": "Administrasi tidak dapat terhubung ke node utama."
 }

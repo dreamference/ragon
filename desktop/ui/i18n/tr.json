@@ -1108,5 +1108,7 @@
   "admin.shell.en.languageLabel": "Yönetici dili",
   "admin.shell.en.languageAutomatic": "Otomatik: tarayıcı dili ({name})",
   "admin.shell.en.languageHelp": "Yönetici sayfaları, sayılar ve tarihler bu cihazda bu dili kullanır. Otomatik, tarayıcı dillerini izler; aksi halde İngilizce kullanılır.",
-  "admin.dashboard.dashboardText.fleetCards": "Filo kartları"
+  "admin.dashboard.dashboardText.fleetCards": "Filo kartları",
+  "admin.shell.en.connecting": "Yönetici'ye bağlanılıyor…",
+  "admin.shell.en.connectFailed": "Yönetici ana düğüme bağlanamadı."
 }

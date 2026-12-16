@@ -1108,5 +1108,7 @@
   "admin.shell.en.languageLabel": "ایڈمن زبان",
   "admin.shell.en.languageAutomatic": "خودکار: براؤزر کی زبان ({name})",
   "admin.shell.en.languageHelp": "ایڈمن پیجز، اعداد و تاریخ اس ڈیوائس پر اس زبان میں ہیں۔ خودکار براؤزر کی زبانیں مانتا ہے، ورنہ انگریزی۔",
-  "admin.dashboard.dashboardText.fleetCards": "فلیٹ کارڈز"
+  "admin.dashboard.dashboardText.fleetCards": "فلیٹ کارڈز",
+  "admin.shell.en.connecting": "ایڈمن سے رابطہ کیا جا رہا ہے…",
+  "admin.shell.en.connectFailed": "ایڈمن پرائمری سے نہیں جڑ سکا۔"
 }

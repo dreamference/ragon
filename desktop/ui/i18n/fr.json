@@ -1108,5 +1108,7 @@
   "admin.shell.en.languageLabel": "Langue d'administration",
   "admin.shell.en.languageAutomatic": "Automatique : langue du navigateur ({name})",
   "admin.shell.en.languageHelp": "Les pages d'administration, les nombres et les dates utilisent cette langue sur cet appareil. En automatique, les langues du navigateur sont suivies, à défaut l'anglais.",
-  "admin.dashboard.dashboardText.fleetCards": "Cartes de la flotte"
+  "admin.dashboard.dashboardText.fleetCards": "Cartes de la flotte",
+  "admin.shell.en.connecting": "Connexion à l'administration…",
+  "admin.shell.en.connectFailed": "L'administration n'a pas pu se connecter au nœud principal."
 }

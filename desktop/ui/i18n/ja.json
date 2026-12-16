@@ -1108,5 +1108,7 @@
   "admin.shell.en.languageLabel": "管理画面の言語",
   "admin.shell.en.languageAutomatic": "自動：ブラウザの言語（{name}）",
   "admin.shell.en.languageHelp": "この端末では、管理画面のページ、数値と日付がこの言語で使用されます。自動の場合、ブラウザの言語に従い、設定できない場合は英語になります。",
-  "admin.dashboard.dashboardText.fleetCards": "フリートカード"
+  "admin.dashboard.dashboardText.fleetCards": "フリートカード",
+  "admin.shell.en.connecting": "管理に接続しています…",
+  "admin.shell.en.connectFailed": "管理がプライマリに接続できませんでした。"
 }

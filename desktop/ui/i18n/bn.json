@@ -1108,5 +1108,7 @@
   "admin.shell.en.languageLabel": "অ্যাডমিন ভাষা",
   "admin.shell.en.languageAutomatic": "স্বয়ংক্রিয়: ব্রাউজারের ভাষা ({name})",
   "admin.shell.en.languageHelp": "এই ডিভাইসে অ্যাডমিন পেজ, সংখ্যা এবং তারিখ এই ভাষা ব্যবহার করবে। স্বয়ংক্রিয় মড ব্রাউজারের ভাষা অনুসরণ করে, নয়লে ইংরেজি।",
-  "admin.dashboard.dashboardText.fleetCards": "ফ্লিট কার্ড"
+  "admin.dashboard.dashboardText.fleetCards": "ফ্লিট কার্ড",
+  "admin.shell.en.connecting": "অ্যাডমিনে সংযোগ করা হচ্ছে…",
+  "admin.shell.en.connectFailed": "অ্যাডমিন প্রাইমারির সঙ্গে সংযোগ করতে পারেনি।"
 }

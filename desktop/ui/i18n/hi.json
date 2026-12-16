@@ -1108,5 +1108,7 @@
   "admin.shell.en.languageLabel": "प्रशासन भाषा",
   "admin.shell.en.languageAutomatic": "स्वचालित: ब्राउज़र भाषा ({name})",
   "admin.shell.en.languageHelp": "प्रशासन पन्ने, अंक और तिथिइयें इस डिवाइस पर इसी भाषा में दिखती हैं। स्वचालित ब्राउज़र की भाषाओं का अनुसरण करता है, अन्यथा अंग्रेज़ी।",
-  "admin.dashboard.dashboardText.fleetCards": "फ़्लीट कार्ड"
+  "admin.dashboard.dashboardText.fleetCards": "फ़्लीट कार्ड",
+  "admin.shell.en.connecting": "प्रशासन से जुड़ रहे हैं…",
+  "admin.shell.en.connectFailed": "प्रशासन प्राथमिक नोड से नहीं जुड़ सका।"
 }
