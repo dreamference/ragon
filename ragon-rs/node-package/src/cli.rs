@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn pack_and_verify_refuse_an_empty_payload_and_one_without_the_policy() {
         // Review rv4's fixture, through the command: both used to exit 0.
-        let dir = std::env::temp_dir().join(format!("ragon-np-cli-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ragon-np-cli-refuse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
