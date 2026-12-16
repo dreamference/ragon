@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { askAnchor } from "../../ask/anchors";
 import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
 import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type Period, type QuietHours } from "./energy";
@@ -86,7 +87,7 @@ function NodeEnergy({ transport, node }: Props) {
   const span = draft ?? savedSpan ?? empty;
   const valid = validQuietHours(span.from, span.to);
   return <section aria-label={t.title}><h2>{t.title}</h2>
-    <label>{t.period} <select value={period} onChange={e => setPeriod(e.target.value as Period)}>
+    <label>{t.period} <select {...askAnchor("energy", "energy.show.period")} value={period} onChange={e => setPeriod(e.target.value as Period)}>
       {periods.map(p => <option key={p} value={p}>{label[p]}</option>)}</select></label>
     <button onClick={() => setRefresh(count => count + 1)}>{t.refresh}</button>
     {error && <p role="alert">{error}</p>}
@@ -95,8 +96,8 @@ function NodeEnergy({ transport, node }: Props) {
     {savedSpan === null && <p>{t.off}</p>}
     <fieldset disabled={savedSpan === undefined || saving}>
       <legend>{t.quietUtc}</legend>
-      <label>{t.quietFrom} <input type="time" value={span.from} onChange={e => setDraft({ ...span, from: e.target.value })} /></label>
-      <label>{t.quietTo} <input type="time" value={span.to} onChange={e => setDraft({ ...span, to: e.target.value })} /></label>
+      <label>{t.quietFrom} <input {...askAnchor("energy", "quiet-hours.set.from")} type="time" value={span.from} onChange={e => setDraft({ ...span, from: e.target.value })} /></label>
+      <label>{t.quietTo} <input {...askAnchor("energy", "quiet-hours.set.to")} type="time" value={span.to} onChange={e => setDraft({ ...span, to: e.target.value })} /></label>
       <button disabled={!valid} onClick={() => void save(span)}>{t.save}</button>
       <button disabled={!savedSpan} onClick={() => void save(null)}>{t.clear}</button>
       {draft && !valid && <p role="alert">{t.badTime}</p>}

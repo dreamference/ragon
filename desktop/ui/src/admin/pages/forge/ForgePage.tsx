@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { askAnchor } from "../../ask/anchors";
 import { openWebLink } from "../../../bridge";
 import { ActionForm } from "../../ActionForm";
 import { en } from "../../english";
@@ -74,8 +75,8 @@ export function ForgeCardView({ node, status, storage, onOpenLink }: {
   return <section className="admin-forge" aria-label={text.title}>
     <h2>{text.title} · {node}</h2>
     <dl>
-      <dt>{text.status}</dt><dd>{statusLine(status)}</dd>
-      <dt>{text.role}</dt><dd>{roleLine(status)}</dd>
+      <dt>{text.status}</dt><dd {...askAnchor("forge", "fact.forge.service-state")}>{statusLine(status)}</dd>
+      <dt>{text.role}</dt><dd {...askAnchor("forge", "fact.forge.role")}>{roleLine(status)}</dd>
       <dt>{text.repositories}</dt>
       <dd>
         {!status

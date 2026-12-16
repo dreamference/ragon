@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Confirmation, submit } from "../../ActionForm";
+import { askAnchor } from "../../ask/anchors";
 import { en, type Area } from "../../english";
 import {
   inputRisk,
@@ -42,6 +43,7 @@ export function DeveloperSettings({ node, enabled, onChange }: {
       <h2>{text.settingsHeading} · {node.name}</h2>
       <label>
         <input
+          {...askAnchor("settings", "settings.developer")}
           type="checkbox"
           checked={enabled}
           onChange={event => onChange(event.target.checked)}
@@ -79,6 +81,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
       <label>
         {label}
         <select
+          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
           aria-label={label}
           required={required}
           value={typeof value === "string" ? value : ""}
@@ -95,6 +98,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
     return (
       <label>
         <input
+          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
           type="checkbox"
           checked={value === true}
           onChange={event => update(event.target.checked)}
@@ -111,7 +115,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
       : base.slice("list:one:".length).split("|");
     const selected = Array.isArray(value) ? value : [];
     return (
-      <fieldset className="admin-list-field">
+      <fieldset {...askAnchor("developer", `${actionId}.${fieldKey}`)} className="admin-list-field">
         <legend>{label}</legend>
         {choices.length === 0 ? (
           <p className="admin-help">{text.noRuns}</p>
@@ -121,6 +125,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
             return (
               <label key={`${actionId}-${fieldKey}-${choice}`}>
                 <input
+                  data-ask-part={`${actionId}.${fieldKey}`}
                   type="checkbox"
                   checked={checked}
                   onChange={event => {
@@ -145,6 +150,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
       <label>
         {label}
         <input
+          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
           type="text"
           aria-label={label}
           value={rawText}
@@ -160,6 +166,7 @@ function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks
     <label>
       {label}
       <input
+        {...askAnchor("developer", `${actionId}.${fieldKey}`)}
         type={range ? "number" : "text"}
         aria-label={label}
         min={range?.[0]}

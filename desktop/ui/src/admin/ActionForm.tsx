@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { copyText } from "../clipboard";
 import { en } from "./english";
+import { askAnchor, type AskAnchor } from "./ask/anchors";
+import { fieldKey } from "./help/helpText";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 export function Dialog({ title, close, children, drawer }: { drawer?: boolean; title: string; close(): void; children: ReactNode }) {
@@ -55,20 +57,20 @@ export function Once({ values, close }: { values: Record<string, string>; close(
   </Dialog>;
 }
 
-function Field({ kind, label, value, picks, update }: {
-  kind: string | string[]; label: string; value: Inputs[string] | undefined;
+function Field({ kind, label, value, picks, update, anchor }: {
+  kind: string | string[]; label: string; value: Inputs[string] | undefined; anchor: AskAnchor;
   picks(list: string): string[]; update(value?: Inputs[string]): void;
 }) {
   const type = typeof kind === "string" ? kind.replace(/\?$/, "") : "";
   const required = !(typeof kind === "string" && kind.endsWith("?"));
   const options = Array.isArray(kind) ? kind : type.startsWith("pick:") ? picks(type.slice(5)) : null;
-  if (options) return <label>{label}<select aria-label={label} required={required} value={String(value ?? "")}
+  if (options) return <label>{label}<select {...anchor} aria-label={label} required={required} value={String(value ?? "")}
     onChange={event => update(event.target.value || undefined)}>
     <option value="">{en.choose}</option>{options.map(item => <option key={item}>{item}</option>)}</select></label>;
-  if (type === "bool") return <label><input type="checkbox" checked={value === true}
+  if (type === "bool") return <label><input {...anchor} type="checkbox" checked={value === true}
     onChange={event => update(event.target.checked)} />{label}</label>;
   const upload = /^upload:(json|sshkey|bundle):(\d+)$/.exec(type);
-  if (upload) return <label>{label}<input type="file" required={required}
+  if (upload) return <label>{label}<input {...anchor} type="file" required={required}
     accept={upload[1] === "json" ? ".json" : undefined} onChange={event => {
       const file = event.target.files?.[0];
       const limit = Number(upload[2]);
@@ -76,7 +78,7 @@ function Field({ kind, label, value, picks, update }: {
       update(file && file.size <= limit ? file : undefined);
     }} /></label>;
   const range = type === "port" ? ["1024", "65535"] : type.match(/^int:(-?\d+)\.\.(-?\d+)$/)?.slice(1);
-  return <label>{label}<input type={range ? "number" : type === "secret" ? "password" : "text"}
+  return <label>{label}<input {...anchor} type={range ? "number" : type === "secret" ? "password" : "text"}
     min={range?.[0]} max={range?.[1]} required={required} autoComplete="off"
     maxLength={type === "secret" ? 1024 : undefined} value={String(value ?? "")}
     onChange={event => update(event.target.value === "" ? undefined :
@@ -133,13 +135,14 @@ export function ActionForm({ action, node, session, transport, openJob }: {
       else void run(request);
     }}>
       {Object.entries(action.inputs).map(([key, field]) => <Field key={key} {...field} value={inputs[key]}
+        anchor={askAnchor(action.area, fieldKey(action.id, key))}
         picks={list => transport.picks(node.id, list)} update={value => setInputs(previous => {
           const next = { ...previous };
           if (value === undefined) delete next[key];
           else next[key] = value;
           return next;
         })} />)}
-      <button disabled={busy || greyed}>{action.label}</button>
+      <button {...askAnchor(action.area, action.id)} disabled={busy || greyed}>{action.label}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])
