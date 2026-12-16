@@ -9,6 +9,6 @@
   "health": {"kind": "tcp", "port": "control"},
   "start_timeout_s": 120,
   "stop_grace_s": 10,
-  "network": "local",
+  "network": "confined",
   "gpu": null
 }

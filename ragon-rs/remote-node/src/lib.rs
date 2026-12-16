@@ -13,7 +13,8 @@
 //!
 //! - [`paths`]: where the remote state and the control plane's files live on each platform.
 //! - [`confine`]: the proof, required before the control plane's first start, that no other host
-//!   can reach it (a Windows Firewall block rule, or a loopback-only network namespace).
+//!   can reach it (on Windows the shared read-back of its `confined` descriptor's firewall blocks,
+//!   elsewhere a loopback-only network namespace).
 //! - [`control_plane`]: NetBird's combined server (management, signal and private DNS) as a native
 //!   process on loopback (`netbird-server`): its configuration and its command line.
 //! - [`tunnel`]: the reverse tunnel to the box (`ssh -N -R`) as a native process

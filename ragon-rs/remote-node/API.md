@@ -37,9 +37,10 @@ A change to a module someone else owns goes through that owner (an inbox line). 
 
 ### `confine`
 - `Confined` is the proof the first start needs. It can only be made by:
-  - `prove(program)`, which picks one of the two checks below for this system;
-  - `by_firewall(answer, program)`, over the output of `firewall_query(program)`: an enabled inbound Block rule for the program, on every profile, with no other condition, and the firewall on; The real query is run read-only on Windows by `confine::tests::the_real_firewall_refuses_a_program_no_rule_names`; the accepting case needs an elevated rule (box proof W7-1b). The rule itself is made by the elevated install (rel11-w-shared).
-  - `by_namespace(net_dev)`: only loopback.
+  - `prove(program)`, which picks the check for this system;
+  - `by_namespace(net_dev)`: only loopback (Linux, and the bwrap integration test).
+- On Windows `prove` refuses for now. The descriptor `sidecars/netbird-server.json` is `confined` (I1), so the shared install gives the program an unnarrowed inbound and outbound block on every profile (`ragon_supervisor::sidecar_run::firewall_rules`, `firewall::Block::BOTH`; tested from the real descriptor and policy by `tests/confined_descriptor.rs`). Reading those two rules back is firewall code, so it is rel11-w-shared's (HOOK sent); `prove` will call it.
+- This branch includes rel11/w-shared (PR #522) for the `confined` class: PR #538 lands after #522.
 
 ### `management` (NetBird's REST API over a caller-supplied HTTPS)
 - `trait Transport { fn request(&mut self, method, path, body: Option<&str>, token: Option<&str>) -> (u16, String) }`. It sends `Authorization: Token <token>` and returns status 0 when nothing answered. The launcher's implementation (reqwest and rustls, CA pinned) belongs to rel11-w-remote-client.
@@ -57,7 +58,7 @@ A change to a module someone else owns goes through that owner (an inbox line). 
 - `BOX_TUNNEL_PORT` (8443), `BOX_TUNNEL_USER`.
 - `ssh_program(windows, system_root, path_ssh)`, `ssh_args(&dirs, dns, windows)`.
 - `tunnel_start(RAGON_AIRGAPPED, …) -> TunnelStart::{Dial(args), Hold(reason)}`: it dials only on an explicit `0`.
-- `tunnel_start_here(&dirs, dns_name) -> TunnelStart`: the same, reading `AIRGAPPED_ENV` (`RAGON_AIRGAPPED`) from this process's environment as the supervisor left it, on this system. `ragon node remote tunnel` calls this one; unset, empty or anything but `0` holds.
+- `tunnel_start_here(&dirs, dns_name) -> TunnelStart`: the same, reading `AIRGAPPED_ENV` (`RAGON_AIRGAPPED`) from this process's environment as the supervisor left it, on this system. The launcher's `ragon node remote tunnel` (rel11-w-remote-client's wiring) must call this one; nothing on this branch calls it yet. Unset, empty or anything but `0` holds.
 
 ### `peer` and `watch` (rel11-w-remote-client)
 - `parse_status(netbird status --json) -> PeerState { fqdn, ip, management, signal, peers_connected, peers_total }`.
