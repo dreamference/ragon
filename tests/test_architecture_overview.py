@@ -230,6 +230,7 @@ def test_the_launchers_member_crates_are_the_ones_the_overview_lists():
         "model-transfer",
         "node-package",
         "supervisor",
+        "remote-node",
     }
 
 
