@@ -576,6 +576,12 @@ pub fn serve(
     private_folder(&dirs.server, &dirs.server).map_err(|e| e.to_string())?;
     let staged = |path: &Path| path.with_file_name(format!("{}.new", path.file_name().unwrap_or_default().to_string_lossy()));
     let (new_certificate, new_key) = (staged(&served_certificate), staged(&served_key));
+    // The reload is pending from before the first file moves until the control plane is seen
+    // serving the new certificate (or is stopped, and reads the files when it starts): while the
+    // marker is there [`due`] stays true, so a restart that fails or a leaf that never comes back
+    // is tried again by the next renewal even though the files on disk already match lego's.
+    let pending = reload_pending(dirs);
+    write_private(&pending, fingerprint(certificate).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     // Both files are written in full before either replaces the pair in use; the key goes first.
     // If the certificate then cannot replace the old one, the served certificate is not lego's,
     // so [`due`] stays true and the next renewal installs the pair again.
@@ -591,18 +597,19 @@ pub fn serve(
         let _ = fs::remove_file(&new_certificate);
         return Err(format!("{error}; the next renewal installs the certificate again"));
     }
+    let done = || fs::remove_file(&pending).map_err(|e| format!("Could not clear {}: {e}", pending.display()));
     if !control.running() {
-        return Ok(());
+        return done();
     }
     if !control.restart() {
-        return Err("The control plane did not restart.".into());
+        return Err("The control plane did not restart; the next renewal reloads it again.".into());
     }
     let expected = fingerprint(certificate);
     let deadline = Instant::now() + wait;
     loop {
         if let Some(der) = control.served_der(dns_name) {
             if fingerprint(&der) == expected {
-                return Ok(());
+                return done();
             }
         }
         if Instant::now() >= deadline {
@@ -619,13 +626,21 @@ pub fn install(dirs: &RemoteDirs, dns_name: &str, control: &mut dyn ControlPlane
     serve(dirs, dns_name, &read(&certificate)?, &read(&key)?, control, RELOAD_WAIT, RELOAD_POLL)
 }
 
-/// Whether lego holds a certificate the control plane does not serve yet, or the served pair is not
-/// lego's pair (an install interrupted between the key and the certificate).
+/// Whether lego holds a certificate the control plane does not serve yet: the served pair is not
+/// lego's pair (an install interrupted between the key and the certificate), or the files are but
+/// the running control plane was never seen presenting them ([`reload_pending`]).
 pub fn due(dirs: &RemoteDirs, dns_name: &str) -> bool {
     let (held_certificate, held_key) = files(dirs, dns_name, false);
     let (served_certificate, served_key) = served_files(dirs);
     fingerprint_file(&held_certificate) != fingerprint_file(&served_certificate)
         || fs::read(held_key).ok() != fs::read(served_key).ok()
+        || reload_pending(dirs).exists()
+}
+
+/// The marker [`serve`] keeps beside the served pair while a reload is not confirmed (it holds the
+/// expected certificate's SHA-256).
+pub fn reload_pending(dirs: &RemoteDirs) -> PathBuf {
+    dirs.server.join("tls.reload-pending")
 }
 
 /// What a renewal did.
