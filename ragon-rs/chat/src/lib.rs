@@ -25,11 +25,15 @@ mod matrix_node;
 mod matrix_sidecar;
 pub mod render;
 pub mod repo_notice;
+pub mod sidecar;
 pub mod store;
 pub mod telegram;
 
 pub use cli::Environment;
+pub use cli::SupervisedDirs;
 pub use cli::check_primary_role;
 pub use cli::is_bridge_command;
 pub use cli::run_cli;
+pub use cli::run_cli_supervised;
 pub use cli::run_cli_with_browse;
+pub use cli::run_cli_with_browse_supervised;

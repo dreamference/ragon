@@ -292,6 +292,8 @@
 /ragon-rs/src/signal.rs                          @dreamference/messengers
 /ragon-rs/src/threads.rs                         @dreamference/messengers
 /dreamference/chat/matrix_homeserver.py         @dreamference/messengers
+/dreamference/chat/telegram_bridge_sidecar.py   @dreamference/messengers
+/tests/test_telegram_bridge_sidecar.py          @dreamference/messengers
 /scripts/messenger_live/                        @dreamference/messengers
 
 # Night Shift
@@ -358,6 +360,7 @@
 /ragon-rs/supervisor/sidecars/voice.json        @dreamference/web
 /ragon-rs/image-search/                          @dreamference/web
 /ragon-rs/supervisor/sidecars/bridge-signal.json  @dreamference/messengers
+/ragon-rs/supervisor/sidecars/bridge-telegram.json @dreamference/messengers
 /ragon-rs/supervisor/sidecars/web.json            @dreamference/web
 /ragon-rs/chat/src/matrix_sidecar.rs             @dreamference/messengers
 /ragon-rs/chat/src/matrix_node.rs                 @dreamference/messengers
