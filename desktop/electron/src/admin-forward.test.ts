@@ -730,4 +730,21 @@ describe("the transport (a loopback server with its own certificate)", () => {
     expect(seen[0].body).toBeNull();
     expect(seen[1].body).toBeNull();
   });
+
+  it("C12b forwards vetted admin/unlock POST to /api/admin/unlock and passes 423 status through", async () => {
+    const { seen, forwarder: lockedForwarder } = recorder(423, JSON.stringify({ locked: "idle", error: "Locked." }));
+    const lockedReply = await lockedForwarder.forward({ type: "admin/nodes" });
+    expect(lockedReply.status).toBe(423);
+    expect(seen[0].url).toBe("https://primary.example:3100/api/admin/nodes");
+
+    const { seen: unlockSeen, forwarder: unlockForwarder } = recorder(200, JSON.stringify({ ok: true }));
+    await expect(unlockForwarder.forward({ type: "admin/unlock", password: "" })).rejects.toThrow(AdminRefusal);
+    await expect(unlockForwarder.forward({ type: "admin/unlock", password: "pw", extra: true })).rejects.toThrow(AdminRefusal);
+    expect(unlockSeen).toEqual([]);
+
+    const unlocked = await unlockForwarder.forward({ type: "admin/unlock", password: "real-account-password" });
+    expect(unlocked).toEqual({ status: 200, body: { ok: true } });
+    expect(unlockSeen[0].method).toBe("POST");
+    expect(unlockSeen[0].url).toBe("https://primary.example:3100/api/admin/unlock");
+  });
 });
