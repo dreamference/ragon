@@ -510,7 +510,7 @@ it.each([
 
 it("binds catalogue objects and destructive options into the confirmation and validates resolved inputs", async () => {
   const { POLICY } = await import("../../../shared/policy");
-  const ids = ["node.remove", "node.balancer.add", "adapter.install"];
+  const ids = ["node.remove", "node.migrate", "node.disable", "node.balancer.add", "adapter.install"];
   const actions = Object.fromEntries(ids.map(id => [id, POLICY.adminActions.actions[id]]));
   const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
     { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
@@ -522,8 +522,15 @@ it("binds catalogue objects and destructive options into the confirmation and va
   const dialog = render(h(TypedActionConfirmation, { action: remove, node, inputs: { name: "member", wipe: true },
     accounts: false, close: noop, confirm: noop }));
   expect(dialog).toContain("Name: member. Erase node data: Yes.");
-  expect(dialog).toContain("Type member to confirm.");
-  expect(dialog).not.toContain("Type Primary to confirm.");
+  expect(dialog).toContain("Type Primary to confirm.");
+  expect(dialog).toContain(">Remove node: member</button>");
+  expect(dialog).not.toContain("Type member to confirm.");
+  const migrate = offered.find(a => a.id === "node.migrate")!;
+  const migration = render(h(TypedActionConfirmation, { action: migrate, node, inputs: { secondary: ["member"] },
+    accounts: true, close: noop, confirm: noop }));
+  expect(migration).toContain("Your connection to Primary will drop.");
+  const disable = offered.find(a => a.id === "node.disable")!;
+  expect(disable.catalogueForm?.target(node, {})).toBe("Primary");
   const adapter = offered.find(a => a.id === "adapter.install")!;
   expect(adapter.effect(node.name, { repo: "org/model", hfToken: "private-value" })).not.toContain("private-value");
   expect(adapter.catalogueForm?.validate({}, () => [])).toContain("Choose exactly one");

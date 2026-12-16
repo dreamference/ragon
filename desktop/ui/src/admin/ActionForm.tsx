@@ -23,9 +23,9 @@ export async function submit(transport: AdminTransport, request: Request, proof?
 }
 
 /** `stepUp` is the primary's `stepUp required` answer: the password field shows whatever the input risk said. */
-export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close }: {
+export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close, verb }: {
   action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean; stepUp?: boolean;
-  confirm(proof: string): void; close(): void;
+  confirm(proof: string): void; close(): void; verb?: string;
 }) {
   const [proof, setProof] = useState("");
   const danger = stepUp === true || inputRisk(action, inputs) === "danger";
@@ -39,7 +39,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
       {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
           onChange={event => setProof(event.target.value)} /></label>}
-      <button className={danger ? "danger-button" : "primary"} disabled={!ready}>{en.page(action.label, node.name)}</button>
+      <button className={danger ? "danger-button" : "primary"} disabled={!ready}>{verb ?? en.page(action.label, node.name)}</button>
     </form>
   </Dialog>;
 }

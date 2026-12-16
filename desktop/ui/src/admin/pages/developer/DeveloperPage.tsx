@@ -186,8 +186,7 @@ export function TypedActionConfirmation(props: Parameters<typeof Confirmation>[0
   const { action, node, inputs } = props;
   if (!action.catalogueForm) return <Confirmation {...props} />;
   const target = action.catalogueForm.target(node, inputs);
-  return <Confirmation {...props} node={{ ...node, name: target }}
-    action={{ ...action, effect: (_, values) => action.effect(node.name, values) }} />;
+  return <Confirmation {...props} verb={catalogueText.confirmTarget(action.label, target)} />;
 }
 
 export function TypedActionCard({ action, node, session, transport, picksOf, openJob, onCompleted }: {
