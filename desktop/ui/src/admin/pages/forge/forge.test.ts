@@ -206,4 +206,19 @@ describe("F21 Forge hand-off", () => {
     expect(html.split("<details")[0]).not.toContain(`<code>${url}</code>`);
     expect(render(h(ForgeAddress, { url, copy: async () => true }))).toContain('data-admin-control="forge-copy-address">Copy address</button>');
   });
+
+  it("gives the address details a fresh copy state when the forge address changes", () => {
+    const url = "http://127.0.0.1:3100/forge/";
+    const status = { role: "record", running: true, repositories: [], frozen: false, backup: null, githubMirror: null,
+      link: trustedForgeAdminUrl(url, undefined) } as unknown as Parameters<typeof ForgeCardView>[0]["status"];
+    type Node = { type?: unknown; key?: string | null; props?: { children?: unknown } };
+    const find = (node: unknown): Node | undefined => {
+      if (Array.isArray(node)) return node.map(find).find(Boolean);
+      if (!node || typeof node !== "object") return undefined;
+      const element = node as Node;
+      return element.type === ForgeAddress ? element : find(element.props?.children);
+    };
+    const address = find(ForgeCardView({ node: "Primary", status, storage: null }));
+    expect(address?.key).toBe(url);
+  });
 });

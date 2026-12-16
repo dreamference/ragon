@@ -377,6 +377,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
           const prepared = buildPreparedInputs();
           if ("error" in prepared) {
             setSummary(prepared.error);
+            setJob(undefined);
             setAlerting(true);
             return;
           }
