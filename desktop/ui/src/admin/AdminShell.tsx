@@ -65,6 +65,9 @@ export function AdminPage({
   saveBundle?(name: string, bytes: Uint8Array): void; developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
+  const fleetActions = area === "nodes" ? transport.catalogue(transport.primary) : [];
+  const hasPlacement = fleetActions.some(action => action.id === "placement.show");
+  const canMove = fleetActions.some(action => action.id === "node.primary");
   const jobs = transport.jobs(node.id);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
@@ -77,6 +80,15 @@ export function AdminPage({
       ? (session.accounts ? <AccountsPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
     : area === "keys" ? (actions.some(action => action.id === "cert.list")
       ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
+    : area === "nodes" && (hasPlacement || canMove) ? <>
+        {hasPlacement && <NodePlacement {...{ session, transport }} />}
+        {canMove && transport.moveJob &&
+          <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
+            transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
+        {node.state === "offline" ? <p>{en.away}</p> : actions.filter(action =>
+          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id)).map(action =>
+          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+      </>
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
     : area === "backups" ? actions.some(action => action.id === "backup.status")
@@ -89,15 +101,6 @@ export function AdminPage({
     : area === "host" ? actions.some(action => action.id === "host.check" || action.id === "diag.bundle")
       ? <HostPage key={node.id} {...{ node, session, transport, openJob, openArea }} saveBundle={saveBundle} />
       : <p>{en.unavailable}</p>
-    : area === "nodes" && actions.some(action => action.id === "placement.show" || action.id === "node.primary") ? <>
-        {actions.some(action => action.id === "placement.show") && <NodePlacement {...{ node, session, transport }} />}
-        {actions.some(action => action.id === "node.primary") && transport.moveJob &&
-          <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
-            transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
-        {actions.filter(action => !(action.id === "node.primary" || actions.some(a => a.id === "placement.show") &&
-          ["placement.show", "placement.set", "node.drain", "node.undrain"].includes(action.id))).map(action =>
-          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
-      </>
     : area === "sidecars" ? actions.some(action =>
         action.id === "airgap.status" || action.id === "searxng.status" || action.id === "images.status" || action.id === "voice.status")
       ? <SidecarsPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
