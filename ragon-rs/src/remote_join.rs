@@ -38,6 +38,9 @@ use crate::node::Browser;
 use crate::node::MdnsBrowser;
 use crate::node::Node;
 
+#[path = "remote_node_peer.rs"]
+pub mod primary_peer;
+
 /// Where the node listens while a code is valid.
 pub const ENROL_PORT: u16 = 3190;
 pub const ENROL_PATH: &str = "/ragon/enrol";
@@ -56,6 +59,7 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
 ];
 
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
+       ragon node remote watch --listen <loopback-address:port>\n\
        ragon node remote join --bundle-file <file>\n\
     On the node, on the same LAN: ragon-admin remote code\n\
        ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store)";
@@ -771,6 +775,7 @@ fn run_steps(purpose: &str, steps: &[Vec<String>]) -> Result<(), String> {
 /// What `ragon node remote …` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    Watch(std::net::SocketAddr),
     Join { code: String, node: Option<String> },
     BundleFile(PathBuf),
     TrustCa { remove: bool },
@@ -783,6 +788,13 @@ impl Request {
         let mut node = None;
         let mut rest = args.iter();
         match rest.next().map(String::as_str) {
+            Some("watch") => {
+                return match rest.as_slice() {
+                    [flag, address] if flag == "--listen" => address.parse::<std::net::SocketAddr>().ok()
+                        .filter(|addr| addr.ip().is_loopback()).map(Request::Watch).unwrap_or(Request::Usage),
+                    _ => Request::Usage,
+                };
+            }
             Some("join") => {
                 if let [flag, file] = rest.as_slice() {
                     if flag == "--bundle-file" && !file.is_empty() { return Request::BundleFile(PathBuf::from(file)); }
@@ -847,6 +859,20 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
 pub async fn run_cli(args: &[String]) -> i32 {
     let request = Request::from_args(args);
     match &request {
+        Request::Watch(listen) => {
+            use ragon_remote_node::watch;
+            let listen = *listen;
+            let result = tokio::task::spawn_blocking(move || {
+                let programs = std::env::var_os("ProgramFiles").map(PathBuf::from);
+                let client = watch::client_path(cfg!(windows), programs.as_deref(), installed_client().map(PathBuf::from));
+                watch::serve(listen, move || watch::ask_client(&client))
+            }).await;
+            return match result {
+                Ok(Ok(())) => 0,
+                Ok(Err(reason)) => { eprintln!("{reason}"); 1 }
+                Err(_) => { eprintln!("Remote access watcher stopped unexpectedly."); 1 }
+            };
+        }
         Request::Join { .. } | Request::BundleFile(_) => (),
         Request::TrustCa { remove } => {
             return match trust_ca(*remove) {
@@ -985,12 +1011,39 @@ async fn enrol(home: &Path, mut node: Node, bundle: &Bundle, network: impl std::
 }
 
 async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) -> Result<(), String> {
-    let folder = home.join("remote");
+    join_network_as(home, bundle, client, None).await
+}
+
+/// Spend a key minted locally by the primary, using the same CA, pinned client and service
+/// installation as client enrolment. The setup caller supplies its private state directory
+/// and records the overlay name only after management confirms its assignment.
+async fn join_primary_peer(state: &Path, bundle: &Bundle, client: &reqwest::Client) -> Result<(), String> {
+    let (label, _) = bundle.overlay_name.split_once('.').ok_or("Missing node overlay name.")?;
+    let host = management_host(&bundle.management_url).ok_or("Invalid management URL.")?;
+    one_certificate(bundle.ca.as_bytes())?;
+    constrained_ca(&bundle.ca, &host)?;
+    if bundle.setup_key.is_empty() || !bundle.setup_key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+        return Err("Invalid local setup key.".into());
+    }
+    let _lock = crate::node::node_file_lock(state).map_err(|error| error.to_string())?;
+    join_network_as(state, bundle, client, Some(label)).await
+}
+
+async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client, peer_name: Option<&str>) -> Result<(), String> {
+    let folder = if peer_name.is_some() { home.to_path_buf() } else { home.join("remote") };
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let os = os_name();
     if !bundle.ca.is_empty() {
-        let ca_path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
-        std::fs::write(&ca_path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+        let ca_path = if peer_name.is_some() {
+            let path = home.join("ca/ca.crt");
+            let local = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            if local.trim() != bundle.ca.trim() { return Err("The remote CA changed during setup.".into()); }
+            path
+        } else {
+            let path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
+            std::fs::write(&path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+            path
+        };
         run_steps(
             "🔐 The node's CA goes into this system's trust store (name-constrained to the box and the overlay)",
             &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
@@ -1024,11 +1077,32 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
             installed_client().ok_or("NetBird's client is not where it was installed")?
         }
     };
-    let key_file = write_key_file(home, &bundle.setup_key)?;
-    let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up_command(&netbird, bundle, &key_file)])
+    if peer_name.is_some() {
+        // The primary joins only after setup proves that a join is needed. A stale active
+        // profile otherwise makes NetBird report "already connected" and ignore the key.
+        let _ = Command::new(&netbird).arg("down").status().map_err(|error| error.to_string())?;
+    }
+    let key_file = if peer_name.is_some() {
+        write_primary_key(home, &bundle.setup_key)?
+    } else {
+        write_key_file(home, &bundle.setup_key)?
+    };
+    let mut up = up_command(&netbird, bundle, &key_file);
+    if let Some(name) = peer_name {
+        up.extend(["--hostname".to_owned(), name.to_owned()]);
+    }
+    let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up])
         .map_err(|error| error.replace(&bundle.setup_key, "<setup key>"));
     let _ = std::fs::remove_file(&key_file);
     joined
+}
+
+/// Setup holds the state lock through the join. The stable private filename also
+/// replaces any key left by a previous interrupted setup.
+fn write_primary_key(state: &Path, key: &str) -> Result<PathBuf, String> {
+    let path = state.join("node-setup-key");
+    crate::auth::pin::write_private(&path, format!("{key}\n").as_bytes()).map_err(|error| error.to_string())?;
+    Ok(path)
 }
 
 fn hostname() -> String {
@@ -1044,6 +1118,21 @@ fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_only_accepts_a_loopback_listener() {
+        use std::net::{Ipv4Addr, SocketAddr};
+        for (ip, accepted) in [(Ipv4Addr::LOCALHOST, true), (Ipv4Addr::UNSPECIFIED, false)] {
+            let listen = SocketAddr::from((ip, 33445));
+            let args = ["watch".to_owned(), "--listen".to_owned(), listen.to_string()];
+            match Request::from_args(&args) {
+                Request::Watch(address) if accepted => assert_eq!(address, listen),
+                Request::Usage if !accepted => (),
+                _ => panic!("unexpected watch command for {listen}"),
+            }
+        }
+    }
+
 
     const NODE_ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
     // Made the way the node makes its CA (remote_certificate_authority.py), constrained to
