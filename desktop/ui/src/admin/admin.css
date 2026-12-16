@@ -123,8 +123,7 @@
 }
 .admin-dialog h2:first-child { margin-block-start: 0; }
 .admin-dialog::backdrop { background: var(--scrim); }
-.admin-dialog[data-drawer] { margin-inline-end: 0; block-size: 100%; max-block-size: 100%; border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
-.admin-dialog[data-drawer]:dir(rtl) { border-radius: 0 var(--radius-lg) var(--radius-lg) 0; }
+.admin-dialog[data-drawer] { margin-inline-end: 0; block-size: 100%; max-block-size: 100%; border-radius: 0; border-start-start-radius: var(--radius-lg); border-end-start-radius: var(--radius-lg); }
 @media (width < 700px) {
   .admin-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .admin-shell > aside { max-block-size: 48dvh; border-inline-end: 0; border-block-end: 1px solid var(--line); }
