@@ -183,8 +183,8 @@ describe("A21 audit area wiring", () => {
   it("puts the Audit page into the audit area only", () => {
     const audit = render(h(AdminPage, { area: "audit", node, session: admin, transport, openJob: noop }));
     expect(audit).toContain("<h1>Audit on Primary</h1>");
-    expect(audit).toContain("Export period");
-    expect(render(h(AdminPage, { area: "server", node, session: admin, transport, openJob: noop }))).not.toContain("Export period");
+    expect(audit).toContain("Export all events in period");
+    expect(render(h(AdminPage, { area: "server", node, session: admin, transport, openJob: noop }))).not.toContain("Export all events in period");
   });
   it("sends audit.search and audit.export through the transport read call", async () => {
     const calls: unknown[][] = [];
@@ -195,6 +195,21 @@ describe("A21 audit area wiring", () => {
     expect(calls[0]).toEqual([node.id, "audit.search", { from: "2026-12-01", to: "2026-12-01", result: "ok", who: "sample-admin" }]);
     expect(await source.exportLines("2026-12-01", "2026-12-02")).toHaveLength(4);
     expect(calls[1]).toEqual([node.id, "audit.export", { from: "2026-12-01", to: "2026-12-02" }]);
+  });
+
+  it("applies an audit action fragment without submitting it as a catalogue ID", async () => {
+    const calls: unknown[][] = [];
+    const source = transportAudit({ ...transport, read: async (...args: Parameters<typeof transport.read>) => {
+      calls.push(args);
+      return transport.read(...args);
+    } }, node.id);
+    const query = { from: "2026-12-01", to: "2026-12-02", result: "any" as const };
+    const filtered = await source.search({ ...query, action: "node.user" });
+    expect(filtered).toHaveLength(2);
+    expect(filtered.every(line => line.what.includes("node.user"))).toBe(true);
+    expect(calls[0]).toEqual([node.id, "audit.search", query]);
+    await source.search({ ...query, action: "server.stop" });
+    expect(calls[1]).toEqual([node.id, "audit.search", { ...query, action: "server.stop" }]);
   });
   it("rejects a malformed answer and strips extra fields", async () => {
     const odd = (answer: unknown) => transportAudit({ ...transport, read: async () => answer }, node.id);
