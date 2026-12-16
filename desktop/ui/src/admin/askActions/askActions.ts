@@ -38,6 +38,13 @@ function newIdempotencyKey(): string {
 }
 
 const ticketKeys = new Map<string, string>();
+/** Tickets whose confirmation may have reached the node without a definitive answer: they never read as "Nothing ran". */
+const submittedTickets = new Set<string>();
+
+function forgetTicket(ticket: string): void {
+  ticketKeys.delete(ticket);
+  submittedTickets.delete(ticket);
+}
 
 function keyForTicket(ticket: string): string {
   let existing = ticketKeys.get(ticket);
@@ -467,7 +474,7 @@ export async function cancelAsked(
     return { pending: true, note: en.failed };
   }
   if (ack && ack.cancelled === true) {
-    ticketKeys.delete(review.ticket);
+    forgetTicket(review.ticket);
     return { outcome: { ok: false, cancelled: true, summary: t.cancelled } };
   }
   if (ack && ack.state === "running") {
@@ -479,10 +486,36 @@ export async function cancelAsked(
   }
   const reconciled = await reconcileAuditResolution(transport, review, actionLabel, "cancel", submittedIdempotencyKey);
   if (reconciled) return reconciled;
-  if (ack && ack.state === "used") {
+  // A key that may have reached the node (a lost acknowledgement, then a restart lost the ticket) never reads as "Nothing ran".
+  if ((ack && ack.state === "used") || submittedIdempotencyKey || submittedTickets.has(review.ticket)) {
     return { pending: true, note: t.outcomeUnconfirmed };
   }
   return { outcome: { ok: false, refused: "ask_unknown", summary: t.reviewExpired } };
+}
+
+/** A refusal that says the review was used (or, after a submission that may have run, that it is gone): never terminal by itself. */
+function refusalMayHaveRun(refused: string, resubmission: boolean): boolean {
+  return refused === "ask_replay" || (resubmission && refused === "ask_unknown");
+}
+
+/** Settles a confirmation whose earlier submission may have run: a bound receipt or audit row decides, otherwise it stays pending. */
+async function settleSubmitted(
+  transport: AdminTransport,
+  review: AskReview,
+  actionLabel: string,
+  key: string,
+): Promise<ReconciledResolution> {
+  if (transport.askCancel) {
+    const ack = await transport.askCancel(review.ticket).catch(() => null);
+    if (ack?.state === "running") return { pending: true, note: t.cannotCancelRunning };
+    if (ack?.receipt) {
+      const fromReceipt = await outcomeFromCancelReceipt(transport, review, ack.receipt, actionLabel, "confirm", key);
+      if (fromReceipt) return fromReceipt;
+    }
+  }
+  const reconciled = await reconcileAuditResolution(transport, review, actionLabel, "confirm", key);
+  if (reconciled) return reconciled;
+  return { pending: true, note: t.outcomeUnconfirmed };
 }
 
 /** One confirmation attempt. `stepUp` means nothing ran and the page asks for the proof; `once` stays on the page. */
@@ -496,19 +529,28 @@ export async function confirmAsked(
   undoWords: string,
   actionLabel = review.action,
   idempotencyKey?: string,
-): Promise<{ stepUp: true } | { outcome: AskOutcome; once?: Record<string, string> }> {
+  resubmission = false,
+): Promise<{ stepUp: true } | { pending: true; note: string; job?: string } | { outcome: AskOutcome; once?: Record<string, string> }> {
   const key = idempotencyKey ?? keyForTicket(review.ticket);
   let result: Result | StepUpRequired;
   try {
     result = await submit(transport, askRequest(proposal, review, typed, pageValues, key), proof);
   } catch (error) {
     const refused = error instanceof Error ? (error as { refused?: unknown }).refused : undefined;
+    if (typeof refused === "string" && refusalMayHaveRun(refused, resubmission)) {
+      return settleSubmitted(transport, review, actionLabel, key);
+    }
     if (typeof refused === "string" && refused.startsWith("ask_")) {
       return { outcome: { ok: false, refused, summary: (error as Error).message || en.failed } };
     }
     if (transport.askCancel) {
       const ack = await transport.askCancel(review.ticket).catch(() => null);
       if (ack?.state === "running") throw error;
+      // The node dismissed the unused review: this submission was never spent, so nothing ran and nothing will.
+      if (ack?.cancelled === true) {
+        forgetTicket(review.ticket);
+        return { outcome: { ok: false, cancelled: true, summary: t.cancelled } };
+      }
       if (ack?.receipt) {
         const fromReceipt = await outcomeFromCancelReceipt(transport, review, ack.receipt, actionLabel, "confirm", key);
         if (fromReceipt) {
@@ -522,7 +564,10 @@ export async function confirmAsked(
     throw error;
   }
   if (needsStepUp(result)) return { stepUp: true };
-  ticketKeys.delete(review.ticket);
+  if (result.refused && refusalMayHaveRun(result.refused, resubmission)) {
+    return settleSubmitted(transport, review, actionLabel, key);
+  }
+  forgetTicket(review.ticket);
   if (result.refused?.startsWith("ask_")) return { outcome: { ok: false, refused: result.refused, summary: result.summary } };
   const ok = result.ok !== false;
   const undo = ok && review.undo ? { node: review.node, action: review.undo.action, inputs: review.undo.inputs, words: undoWords } : undefined;
@@ -548,8 +593,10 @@ export function createAskConfirmFlow(options: {
   onPhase?(phase: AskConfirmPhase): void;
 }) {
   let phase: AskConfirmPhase = "idle";
-  const idempotencyKey = newIdempotencyKey();
-  let submitted = false;
+  // One key per ticket, and the "may have run" mark per ticket: a remounted card for the same review
+  // retries the same request and never reports a submitted run as "Nothing ran".
+  const ticket = options.review.ticket;
+  const idempotencyKey = keyForTicket(ticket);
   const setPhase = (next: AskConfirmPhase) => {
     phase = next;
     options.onPhase?.(next);
@@ -561,7 +608,8 @@ export function createAskConfirmFlow(options: {
     async confirm(typed: string, values: Inputs, proof?: string): Promise<void> {
       if (phase !== "idle") return;
       setPhase("submitting");
-      submitted = true;
+      const resubmission = submittedTickets.has(ticket);
+      submittedTickets.add(ticket);
       try {
         const answer = await confirmAsked(
           options.transport,
@@ -573,19 +621,28 @@ export function createAskConfirmFlow(options: {
           t.undoWords(options.actionLabel),
           options.actionLabel,
           idempotencyKey,
+          resubmission,
         );
         if ("stepUp" in answer) {
-          submitted = false;
+          // Nothing ran on this attempt; an earlier attempt that may have run keeps its mark.
+          if (!resubmission) submittedTickets.delete(ticket);
           options.onStepUp?.();
           setPhase("idle");
           return;
         }
+        if ("pending" in answer) {
+          if (answer.job) options.openJob(answer.job);
+          options.onNote?.(answer.note);
+          setPhase("idle");
+          return;
+        }
         if (answer.outcome.refused === "ask_confirm") {
-          submitted = false;
+          if (!resubmission) submittedTickets.delete(ticket);
           options.onNote?.(answer.outcome.summary);
           setPhase("idle");
           return;
         }
+        submittedTickets.delete(ticket);
         if (answer.outcome.job) options.openJob(answer.outcome.job);
         setPhase("done");
         if (answer.once && options.onOnce) options.onOnce(answer.once, answer.outcome);
@@ -602,7 +659,7 @@ export function createAskConfirmFlow(options: {
         options.transport,
         options.review,
         options.actionLabel,
-        submitted ? idempotencyKey : undefined,
+        submittedTickets.has(ticket) ? idempotencyKey : undefined,
       );
       if ("pending" in resolution) {
         if (resolution.job) options.openJob(resolution.job);

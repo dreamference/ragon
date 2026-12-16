@@ -990,3 +990,87 @@ describe("the production transport and AskActionPort adapter", () => {
     });
   });
 });
+
+describe("rv6: a submission that may have run never reads as \"Nothing ran.\"", () => {
+  const lostThenRestart = (ticket: string, retry: () => Promise<Result>) => {
+    let calls = 0;
+    const sent: Request[] = [];
+    const transport = {
+      nodes: [{ id: NODE, name: "studio", state: "online" }],
+      primary: NODE,
+      catalogue: () => [],
+      picks: () => [],
+      jobs: () => [],
+      cancel: () => {},
+      stepUp: async () => "step-tok",
+      run: async (request: Request) => {
+        sent.push(request);
+        calls += 1;
+        if (calls === 1) throw new Error("connection lost");
+        return retry();
+      },
+      // After the restart the node no longer knows the review, and no runner serves audit.search.
+      askCancel: async () => ({ cancelled: false, state: "unknown" as const }),
+      read: async () => {
+        throw new Error("This node's runner does not carry this action yet");
+      },
+    } as unknown as AdminTransport;
+    return { transport, sent, review: review({ ticket, stepUp: false }) };
+  };
+
+  it("keeps a lost-acknowledgement submission pending when the node later says the review is unknown", async () => {
+    const { transport, review: asked } = lostThenRestart("t-rv6-cancel", async () => ({ summary: "" }));
+    const outcomes: AskOutcome[] = [];
+    const notes: string[] = [];
+    const flow = createAskConfirmFlow({ transport, proposal, review: asked, actionLabel: "Remove user", openJob: () => {}, done: o => outcomes.push(o), onNote: n => notes.push(n) });
+    await flow.confirm("ana", {});
+    expect(await flow.cancel()).toBe(false);
+    expect(outcomes).toEqual([]);
+    expect(flow.phase).toBe("idle");
+    expect(notes.at(-1)).toBe("Could not confirm whether the action already ran. Check Jobs or Audit before dismissing.");
+    expect(notes.join(" ")).not.toContain("Nothing ran");
+  });
+
+  it("keeps Confirm-again pending when the restarted node refuses the same request as unknown or used", async () => {
+    for (const refused of ["ask_unknown", "ask_replay"]) {
+      const { transport, sent, review: asked } = lostThenRestart(`t-rv6-again-${refused}`, async () => {
+        throw Object.assign(new Error("That review is no longer valid. Nothing ran. Ask again for a fresh review."), { refused });
+      });
+      const outcomes: AskOutcome[] = [];
+      const notes: string[] = [];
+      const flow = createAskConfirmFlow({ transport, proposal, review: asked, actionLabel: "Remove user", openJob: () => {}, done: o => outcomes.push(o), onNote: n => notes.push(n) });
+      await flow.confirm("ana", {});
+      await flow.confirm("ana", {});
+      expect(outcomes).toEqual([]);
+      expect(flow.phase).toBe("idle");
+      expect(notes.at(-1)).toBe("Could not confirm whether the action already ran. Check Jobs or Audit before dismissing.");
+      // Both attempts carried one Idempotency-Key, so the node can return the original operation.
+      expect(sent).toHaveLength(2);
+      expect(sent[0].ask?.idempotencyKey).toBeTruthy();
+      expect(sent[1].ask?.idempotencyKey).toBe(sent[0].ask?.idempotencyKey);
+    }
+  });
+
+  it("finishes with the original operation when the restarted node replays it, and a remounted card reuses the key", async () => {
+    const { transport, sent, review: asked } = lostThenRestart("t-rv6-replay", async () => ({ summary: "Started.", job: "feedface00006001" }));
+    const outcomes: AskOutcome[] = [];
+    const jobs: string[] = [];
+    const first = createAskConfirmFlow({ transport, proposal, review: asked, actionLabel: "Remove user", openJob: id => jobs.push(id), done: o => outcomes.push(o) });
+    await first.confirm("ana", {});
+    // The card is remounted for the same review: same key, and it still knows the first submission may have run.
+    const second = createAskConfirmFlow({ transport, proposal, review: asked, actionLabel: "Remove user", openJob: id => jobs.push(id), done: o => outcomes.push(o) });
+    await second.confirm("ana", {});
+    expect(sent[1].ask?.idempotencyKey).toBe(sent[0].ask?.idempotencyKey);
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ ok: true, job: "feedface00006001" });
+    expect(jobs).toEqual(["feedface00006001"]);
+  });
+
+  it("still reports a review that was never submitted as expired", async () => {
+    const { transport, review: asked } = lostThenRestart("t-rv6-never", async () => ({ summary: "" }));
+    const outcomes: AskOutcome[] = [];
+    const flow = createAskConfirmFlow({ transport, proposal, review: asked, actionLabel: "Remove user", openJob: () => {}, done: o => outcomes.push(o) });
+    expect(await flow.cancel()).toBe(true);
+    expect(outcomes).toEqual([{ ok: false, refused: "ask_unknown", summary: "That review is no longer active on the node. Nothing ran." }]);
+  });
+});
