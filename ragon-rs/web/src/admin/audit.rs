@@ -90,7 +90,8 @@ pub fn redact(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Value
         let Some(value) = given.get(name) else { continue };
         let kind = kind.as_str().map(|kind| kind.strip_suffix('?').unwrap_or(kind));
         let shown = match kind {
-            Some("secret") => json!(SECRET),
+            Some("secret" | "settings" | "text") => json!(SECRET),
+            Some(kind) if kind.starts_with("upload:") || kind.starts_with("text:") => json!(SECRET),
             Some("inputs") => {
                 let inner = given.get("action").and_then(Value::as_str).unwrap_or_default();
                 redact(catalogue, inner, value)

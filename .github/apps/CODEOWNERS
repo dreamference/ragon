@@ -446,7 +446,13 @@
 /ragon-rs/tests/auth_slash.rs                     @dreamference/security
 /ragon-rs/tests/auth_strings.rs                   @dreamference/security
 /ragon-rs/tests/auth_device.rs                    @dreamference/security
+/ragon-rs/web/examples/admin_openapi.rs          @dreamference/web @dreamference/security
+/ragon-rs/web/admin-rest-types.json              @dreamference/web @dreamference/security
+/ragon-rs/web/src/admin/openapi.rs               @dreamference/web @dreamference/security
 /ragon-rs/web/admin-rest.json                    @dreamference/web @dreamference/security
+/ragon-rs/web/src/admin/discovery.rs             @dreamference/security @dreamference/web
+/ragon-rs/web/src/admin/rest.rs                  @dreamference/security @dreamference/web
+/ragon-rs/web/src/admin/wire_json.rs             @dreamference/security @dreamference/web
 /ragon-rs/web/src/admin/registry.rs              @dreamference/web @dreamference/security
 /ragon-rs/web/policy.json                        @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/account.json               @dreamference/security @dreamference/web @dreamference/desktop

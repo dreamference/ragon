@@ -1,0 +1,2315 @@
+{
+  "schemas": {
+    "Error": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "$ref": "#/components/schemas/ErrorDetail"
+        }
+      },
+      "required": [
+        "error"
+      ]
+    },
+    "ErrorDetail": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "reason"
+            ]
+          }
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "requestId"
+      ]
+    },
+    "Outcome": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "restartRequired": {
+          "type": "boolean"
+        },
+        "once": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Only allowlisted one-time results of this operation, first successful response only."
+        }
+      },
+      "required": [
+        "summary",
+        "changed"
+      ]
+    },
+    "Attribute": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ]
+    },
+    "Entry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "attributes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "attributes"
+      ]
+    },
+    "Report": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Entry"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "summary",
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Node": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "online",
+            "offline"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "primary",
+            "member"
+          ]
+        },
+        "hasSource": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "state",
+        "role",
+        "hasSource"
+      ]
+    },
+    "Nodes": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Node"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Operation": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "cancelling",
+            "cancelled",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "cancellable": {
+          "type": "boolean"
+        },
+        "submittedAt": {
+          "type": "string"
+        },
+        "startedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Outcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "node",
+        "action",
+        "state",
+        "cancellable",
+        "submittedAt",
+        "startedAt",
+        "endedAt",
+        "result",
+        "error",
+        "children"
+      ]
+    },
+    "Operations": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Operation"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "LogLine": {
+      "type": "object",
+      "properties": {
+        "sequence": {
+          "type": "integer"
+        },
+        "time": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sequence",
+        "time",
+        "text"
+      ]
+    },
+    "Log": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/LogLine"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Account": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Entry"
+          }
+        },
+        "devices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Entry"
+          }
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "lastUse": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effectiveLimits": {
+          "$ref": "#/components/schemas/Limits"
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Entry"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "username",
+        "role",
+        "enabled",
+        "groups",
+        "sessions",
+        "devices",
+        "limits",
+        "createdAt",
+        "lastUse",
+        "effectiveLimits",
+        "channels"
+      ]
+    },
+    "Accounts": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Account"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Backup": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "needsPassphrase": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "createdAt",
+        "state",
+        "verified",
+        "needsPassphrase"
+      ]
+    },
+    "BackupStatus": {
+      "type": "object",
+      "properties": {
+        "destination": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "every": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Backup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextRun": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "archives": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Backup"
+          }
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "lastOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Outcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "destination",
+        "every",
+        "at",
+        "last",
+        "nextRun",
+        "archives",
+        "fingerprint",
+        "timezone",
+        "lastOutcome"
+      ]
+    },
+    "Scope": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "risk": {
+          "type": "string"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasonCode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextAction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "minScope": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "read",
+                "operate",
+                "admin"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "risk",
+        "available",
+        "reason"
+      ]
+    },
+    "Capabilities": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Scope"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limits": {
+          "$ref": "#/components/schemas/Limits"
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Choice": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "Choices": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Choice"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Session": {
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "type": "boolean"
+        },
+        "local": {
+          "type": "boolean"
+        },
+        "signedIn": {
+          "type": "boolean"
+        },
+        "admin": {
+          "type": "boolean"
+        },
+        "primary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "accounts",
+        "local",
+        "signedIn",
+        "admin",
+        "primary"
+      ]
+    },
+    "StepUp": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string"
+        },
+        "expiresIn": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "token",
+        "expiresIn"
+      ]
+    },
+    "AuditEvent": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "when": {
+          "type": "string"
+        },
+        "who": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "result": {
+          "type": "string"
+        },
+        "via": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "when",
+        "who",
+        "action",
+        "node",
+        "result",
+        "via"
+      ]
+    },
+    "AuditEvents": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/AuditEvent"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "FeedbackEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "username",
+        "text"
+      ]
+    },
+    "Feedback": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/FeedbackEntry"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Switch": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "effect": {
+          "type": "string"
+        },
+        "rollback": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "on",
+        "effect",
+        "rollback"
+      ]
+    },
+    "Switches": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Switch"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Server": {
+      "type": "object",
+      "properties": {
+        "online": {
+          "type": "boolean"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sessions": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokensPerSecond": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memoryAvailableBytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "freePages": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totalPages": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "queueDepth": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recentErrors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "health": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "degraded",
+            "down",
+            "unknown"
+          ]
+        },
+        "holders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "online",
+        "port",
+        "sessions",
+        "tokensPerSecond",
+        "memoryAvailableBytes",
+        "freePages",
+        "totalPages",
+        "queueDepth",
+        "recentErrors",
+        "health",
+        "holders"
+      ]
+    },
+    "Card": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "$ref": "#/components/schemas/Node"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "health": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "memory": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        },
+        "disk": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        },
+        "bridges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        },
+        "lastBackup": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Backup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Entry"
+          }
+        },
+        "paired": {
+          "type": "boolean"
+        },
+        "airgapped": {
+          "type": "boolean"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "gpu": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        },
+        "certDaysLeft": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "node",
+        "model",
+        "health",
+        "version",
+        "memory",
+        "metrics",
+        "disk",
+        "bridges",
+        "lastBackup",
+        "tags",
+        "problems",
+        "paired",
+        "airgapped",
+        "platform",
+        "gpu",
+        "certDaysLeft"
+      ]
+    },
+    "Metric": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "measurements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        }
+      },
+      "required": [
+        "at",
+        "measurements"
+      ]
+    },
+    "Metrics": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Metric"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Energy": {
+      "type": "object",
+      "properties": {
+        "samples": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Metric"
+          }
+        },
+        "dailyWh": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Metric"
+          }
+        },
+        "quietFrom": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quietTo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "samples",
+        "dailyWh",
+        "quietFrom",
+        "quietTo"
+      ]
+    },
+    "Certificate": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "subjectAltNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "state",
+        "fingerprint",
+        "expiresAt",
+        "subjectAltNames",
+        "evidence"
+      ]
+    },
+    "Certificates": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Certificate"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Key": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lastUse": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revocable": {
+          "type": "boolean"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "read",
+                "operate",
+                "admin"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "owner",
+        "kind",
+        "actions",
+        "lastUse",
+        "expiresAt",
+        "revocable",
+        "scope"
+      ]
+    },
+    "Keys": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Key"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "AccessResult": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string"
+        },
+        "redirect": {
+          "type": "string"
+        },
+        "once": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "expiresIn": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "Proposal": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "referenceIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "review": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "expiresAt": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "inputs": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "id",
+                "expiresAt",
+                "action",
+                "node",
+                "inputs"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "summary",
+        "referenceIds",
+        "review"
+      ]
+    },
+    "Limits": {
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokensPerDay": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessions",
+        "tokensPerDay"
+      ]
+    },
+    "RemovedAccount": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "removedAt": {
+          "type": "string"
+        },
+        "keptUntil": {
+          "type": "string"
+        },
+        "hasChat": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "removedAt",
+        "keptUntil",
+        "hasChat"
+      ]
+    },
+    "RemovedAccounts": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/RemovedAccount"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Invite": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "group": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "issuedBy": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "group",
+        "note",
+        "issuedBy",
+        "expiresAt"
+      ]
+    },
+    "Invites": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Invite"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Group": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limits": {
+          "$ref": "#/components/schemas/Limits"
+        }
+      },
+      "required": [
+        "name",
+        "members",
+        "limits"
+      ]
+    },
+    "Groups": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Group"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Sidecar": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memoryBytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "enabled",
+        "memoryBytes",
+        "settings"
+      ]
+    },
+    "AirGap": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "string"
+        },
+        "configured": {
+          "type": "string"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "overrideTier": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "writable": {
+          "type": "boolean"
+        },
+        "lastAudit": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Entry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Sidecar"
+          }
+        }
+      },
+      "required": [
+        "level",
+        "configured",
+        "tier",
+        "overrideTier",
+        "writable",
+        "lastAudit",
+        "items"
+      ]
+    },
+    "ManualStep": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "requiresLocalOperator": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reason",
+        "command",
+        "requiresLocalOperator"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "remedyAction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manualStep": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ManualStep"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "message",
+        "remedyAction",
+        "manualStep"
+      ]
+    },
+    "RootHelper": {
+      "type": "object",
+      "properties": {
+        "installed": {
+          "type": "boolean"
+        },
+        "working": {
+          "type": "boolean"
+        },
+        "verbs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "manualStep": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ManualStep"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "installed",
+        "working",
+        "verbs",
+        "manualStep"
+      ]
+    },
+    "HostCheck": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Finding"
+          }
+        },
+        "helper": {
+          "$ref": "#/components/schemas/RootHelper"
+        }
+      },
+      "required": [
+        "items",
+        "helper"
+      ]
+    },
+    "Forge": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "mirror": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Entry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastBackup": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Backup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Entry"
+          }
+        },
+        "adminLink": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "linkUnavailableReason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "enabled",
+        "running",
+        "mirror",
+        "lastBackup",
+        "repos",
+        "adminLink",
+        "linkUnavailableReason"
+      ]
+    },
+    "Storage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Attribute"
+          }
+        },
+        "budgetBytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "usedBytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "budgetBytes",
+        "usedBytes"
+      ]
+    },
+    "Alert": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "fixAction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "node",
+        "message",
+        "detail",
+        "fixAction"
+      ]
+    },
+    "Alerts": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Alert"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "CredentialSet": {
+      "type": "object",
+      "properties": {
+        "access_token": {
+          "type": "string"
+        },
+        "refresh_token": {
+          "type": "string"
+        },
+        "expires_in": {
+          "type": "integer"
+        },
+        "token_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "access_token",
+        "refresh_token",
+        "expires_in",
+        "token_type"
+      ]
+    },
+    "Approval": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "action",
+        "target",
+        "state",
+        "expiresAt"
+      ]
+    },
+    "Approvals": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Approval"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "Confirmation": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "target",
+        "nodeId"
+      ],
+      "additionalProperties": false
+    },
+    "Backups": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Backup"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken"
+      ]
+    },
+    "AuditStream": {
+      "type": "string",
+      "description": "Newline-delimited audit records."
+    },
+    "Artifact": {
+      "type": "string",
+      "format": "binary"
+    },
+    "OpenAPI": {
+      "type": "object",
+      "required": [
+        "openapi",
+        "info",
+        "paths"
+      ],
+      "properties": {
+        "openapi": {
+          "type": "string"
+        },
+        "info": {
+          "type": "object"
+        },
+        "paths": {
+          "type": "object"
+        }
+      }
+    },
+    "ReviewCancellation": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "cancelled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "cancelled"
+      ]
+    },
+    "AdminReview": {
+      "type": "object",
+      "properties": {
+        "ticket": {
+          "type": "string",
+          "description": "Single-use opaque review identifier."
+        },
+        "target": {
+          "type": "object"
+        },
+        "risk": {
+          "type": "string"
+        },
+        "confirm": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "expiresIn": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "risk",
+        "expiresIn"
+      ]
+    }
+  },
+  "securitySchemes": {
+    "adminBearer": {
+      "type": "http",
+      "scheme": "bearer",
+      "description": "Existing Admin session or scoped Admin key, subject to the operation guard. Node-to-node Admin keys authenticate the originating node; the target also validates the delegated actor and operation."
+    },
+    "ownerCookie": {
+      "type": "apiKey",
+      "in": "cookie",
+      "name": "ragon_session",
+      "description": "Only where the existing owner gate admits the request."
+    },
+    "accountBearer": {
+      "type": "http",
+      "scheme": "bearer",
+      "description": "Existing account or OAuth access grant, limited to self or the indicated approval."
+    }
+  },
+  "responses": {
+    "Failure": {
+      "description": "Typed refusal or failure; admission failures retain the opaque 404.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    },
+    "Hidden": {
+      "description": "Indistinguishable from an unknown privileged resource."
+    },
+    "Limited": {
+      "description": "Rate-limited; retry after the indicated interval.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      },
+      "headers": {
+        "Retry-After": {
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Seconds before the next attempt."
+        }
+      }
+    }
+  }
+}
