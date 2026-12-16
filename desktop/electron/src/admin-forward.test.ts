@@ -205,10 +205,17 @@ describe("what the forwarder sends on v1", () => {
   const run = { type: "admin/run", node: NODE, action: "server.start", inputs: {}, nonce: NONCE };
 
   it("sends a change to its route and gives the page the old route's shape", async () => {
-    const { seen, forwarder } = recorder(202, JSON.stringify({ id: "j1", job: "j1", ok: true }));
+    const { seen, forwarder } = recorder(202, JSON.stringify({ id: "j1", state: "queued" }));
     expect(await forwarder.forward(run)).toEqual({ status: 200, body: { ok: true, job: "j1" } });
     expect(seen[0].url).toBe(`https://primary.example:3100/api/admin/v1/nodes/${NODE}/server:start`);
     expect(seen[0].headers).toMatchObject({ Authorization: `Bearer ${TARGET.token}`, "Idempotency-Key": NONCE });
+  });
+
+  it("gives the page a greyed answer's reason", async () => {
+    const { forwarder } = recorder(503, JSON.stringify({ error: { code: "command_refused", message: "Not on this platform yet." } }));
+    expect(await forwarder.forward(run)).toEqual({
+      status: 200, body: { ok: false, result: { greyed: true, reason: "Not on this platform yet." } },
+    });
   });
 
   const primary = (statuses: Record<string, number>) => {
