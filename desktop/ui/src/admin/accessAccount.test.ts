@@ -1,0 +1,292 @@
+import { describe, expect, it } from "vitest";
+
+import ACCOUNT_HTML from "../../../../ragon-rs/web/static/account.html?raw";
+import ACCOUNT_JS from "../../../../ragon-rs/web/static/account.js?raw";
+
+interface FakeNode {
+  tagName: string;
+  id: string;
+  className: string;
+  textContent: string;
+  value: string;
+  type: string;
+  hidden: boolean;
+  open: boolean;
+  children: FakeNode[];
+  firstChild: FakeNode | null;
+  attributes: Map<string, string>;
+  listeners: Map<string, Array<(ev: { preventDefault: () => void }) => void>>;
+  appendChild: (child: FakeNode) => FakeNode;
+  removeChild: (child: FakeNode) => FakeNode;
+  setAttribute: (name: string, val: string) => void;
+  removeAttribute: (name: string) => void;
+  addEventListener: (type: string, fn: (ev: { preventDefault: () => void }) => void) => void;
+  click: () => void;
+  submit: () => void;
+  showModal: () => void;
+  close: () => void;
+  focus: () => void;
+}
+
+function makeElement(tagName: string, id = "", hidden = false): FakeNode {
+  const children: FakeNode[] = [];
+  const attributes = new Map<string, string>();
+  const listeners = new Map<string, Array<(ev: { preventDefault: () => void }) => void>>();
+  let rawText = "";
+  const node: FakeNode = {
+    tagName: tagName.toUpperCase(),
+    id,
+    className: "",
+    get textContent(): string {
+      if (children.length === 0) return rawText;
+      return rawText + children.map((c) => c.textContent).join(" ");
+    },
+    set textContent(val: string) {
+      children.length = 0;
+      rawText = val ?? "";
+    },
+    value: "",
+    type: "",
+    hidden,
+    open: false,
+    children,
+    get firstChild() {
+      return children[0] ?? null;
+    },
+    attributes,
+    listeners,
+    appendChild(child: FakeNode) {
+      children.push(child);
+      return child;
+    },
+    removeChild(child: FakeNode) {
+      const idx = children.indexOf(child);
+      if (idx >= 0) children.splice(idx, 1);
+      return child;
+    },
+    setAttribute(name: string, val: string) {
+      attributes.set(name, val);
+      if (name === "open") node.open = true;
+    },
+    removeAttribute(name: string) {
+      attributes.delete(name);
+      if (name === "open") node.open = false;
+    },
+    addEventListener(type: string, fn: (ev: { preventDefault: () => void }) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    click() {
+      for (const fn of listeners.get("click") ?? []) fn({ preventDefault: () => {} });
+    },
+    submit() {
+      for (const fn of listeners.get("submit") ?? []) fn({ preventDefault: () => {} });
+    },
+    showModal() {
+      node.open = true;
+    },
+    close() {
+      node.open = false;
+    },
+    focus() {},
+  };
+  return node;
+}
+
+function buildAccountDom() {
+  const byId = new Map<string, FakeNode>();
+  const tagRegex = /<([a-z0-9]+)\b([^>]*)>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tagRegex.exec(ACCOUNT_HTML)) !== null) {
+    const tag = match[1];
+    const attrs = match[2];
+    const idMatch = /\bid="([^"]+)"/.exec(attrs);
+    if (idMatch) {
+      const hidden = /\bhidden\b/.test(attrs);
+      byId.set(idMatch[1], makeElement(tag, idMatch[1], hidden));
+    }
+  }
+  return {
+    byId,
+    document: {
+      getElementById: (id: string) => byId.get(id) ?? null,
+      createElement: (tag: string) => makeElement(tag),
+    },
+  };
+}
+
+interface CallRecord {
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body?: string;
+}
+
+async function flushMicrotasks(rounds = 8) {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise<void>((r) => setTimeout(r, 0));
+  }
+}
+
+function bootAccountPage(
+  responder: (method: string, path: string) => { status: number; body: unknown },
+  initialToken?: string,
+) {
+  const { byId, document } = buildAccountDom();
+  const storage = new Map<string, string>();
+  if (initialToken) storage.set("ragon.account.token", initialToken);
+  const calls: CallRecord[] = [];
+  const constructedErrors: string[] = [];
+
+  class TrackedError extends Error {
+    status?: number;
+    constructor(message?: string) {
+      super(message);
+      constructedErrors.push(message ?? "");
+    }
+  }
+
+  const localStorage = {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+  };
+
+  const fetchFn = (path: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+    const method = init?.method ?? "GET";
+    calls.push({ method, path, headers: init?.headers ?? {}, body: init?.body });
+    const reply = responder(method, path);
+    const text = reply.body === null || reply.body === undefined ? "" : JSON.stringify(reply.body);
+    return Promise.resolve({
+      ok: reply.status >= 200 && reply.status < 300,
+      status: reply.status,
+      text: () => Promise.resolve(text),
+      json: () => Promise.resolve(reply.body),
+    });
+  };
+
+  const windowObj = {
+    confirm: () => true,
+    location: { reload: () => {} },
+  };
+
+  const run = new Function("document", "localStorage", "fetch", "window", "location", "Error", ACCOUNT_JS);
+  run(document, localStorage, fetchFn, windowObj, windowObj.location, TrackedError);
+
+  return { byId, calls, constructedErrors, storage };
+}
+
+describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
+  it("keeps h1 as the sole page title at the top with h2 sections and optional h3 dialog headings below", () => {
+    const headings: Array<{ level: number; text: string }> = [];
+    for (const m of ACCOUNT_HTML.matchAll(/<(h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+      headings.push({
+        level: Number(m[1].slice(1)),
+        text: m[2].replace(/<[^>]+>/g, "").trim(),
+      });
+    }
+    expect(headings.length).toBeGreaterThan(5);
+    expect(headings[0]).toEqual({ level: 1, text: "Account" });
+    expect(headings.filter((h) => h.level === 1)).toHaveLength(1);
+    for (let i = 1; i < headings.length; i++) {
+      expect(headings[i].level).toBeGreaterThanOrEqual(2);
+      expect(headings[i].level).toBeLessThanOrEqual(headings[i - 1].level + 1);
+    }
+  });
+
+  it("treats GET /ragon/v1/users/me 401 when signed out as an expected probe without constructing or throwing an Error (S03)", async () => {
+    const { byId, calls, constructedErrors } = bootAccountPage((_method, path) => {
+      if (path === "/ragon/v1/users/me") {
+        return { status: 401, body: { error: { message: "Incorrect API key provided." } } };
+      }
+      return { status: 404, body: {} };
+    });
+    await flushMicrotasks();
+
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /ragon/v1/users/me"]);
+    expect(constructedErrors).toEqual([]);
+    expect(byId.get("signin")?.hidden).toBe(false);
+    expect(byId.get("signed-in")?.hidden).toBe(true);
+    expect(byId.get("status")?.className).toBe("");
+    expect(byId.get("status")?.textContent).toContain("Sign in");
+  });
+
+  it("queries /ragon/v1/users only for admins and degrades cleanly if an older primary answers 405 (S04)", async () => {
+    const nonAdmin = bootAccountPage((_method, path) => {
+      if (path === "/ragon/v1/users/me") {
+        return { status: 200, body: { username: "maya", role: "user", email: "maya@node.local", primary_name: "node" } };
+      }
+      if (path === "/ragon/v1/users/me/keys") return { status: 200, body: { keys: [] } };
+      return { status: 200, body: {} };
+    }, "tok-user");
+    await flushMicrotasks();
+    expect(nonAdmin.calls.some((c) => c.path === "/ragon/v1/users")).toBe(false);
+    expect(nonAdmin.byId.get("admin")?.hidden).toBe(true);
+
+    const adminOldPrimary = bootAccountPage((_method, path) => {
+      if (path === "/ragon/v1/users/me") {
+        return { status: 200, body: { username: "alex", role: "admin", email: "alex@node.local", primary_name: "node" } };
+      }
+      if (path === "/ragon/v1/users/me/keys") return { status: 200, body: { keys: [] } };
+      if (path === "/ragon/v1/users") return { status: 405, body: { error: { message: "GET is not allowed here." } } };
+      return { status: 200, body: {} };
+    }, "tok-admin");
+    await flushMicrotasks();
+    expect(adminOldPrimary.calls.some((c) => c.method === "GET" && c.path === "/ragon/v1/users")).toBe(true);
+    expect(adminOldPrimary.byId.get("status")?.className).not.toBe("error");
+  });
+
+  it("confirms Revoke all sessions first, listing affected sessions and whether this browser is included (F1b)", async () => {
+    const { byId, calls } = bootAccountPage((method, path) => {
+      if (path === "/ragon/v1/users/me") {
+        return { status: 200, body: { username: "alex", role: "user", email: "alex@node.local", primary_name: "node" } };
+      }
+      if (path === "/ragon/v1/users/me/sessions" && method === "GET") {
+        return {
+          status: 200,
+          body: {
+            sessions: [
+              { id: 11, machine: "Studio Laptop", client_id: "ragon-web", last_use: 1700000000, current: true },
+              { id: 12, machine: "Office Box", client_id: "ragon", last_use: 1700000600, current: false },
+            ],
+          },
+        };
+      }
+      if (path === "/ragon/v1/users/me/sessions" && method === "DELETE") {
+        return { status: 200, body: { revoked: 2 } };
+      }
+      if (path === "/ragon/v1/users/me/keys") return { status: 200, body: { keys: [] } };
+      return { status: 200, body: {} };
+    }, "tok-session");
+    await flushMicrotasks();
+
+    const dialog = byId.get("revoke-all-dialog");
+    expect(dialog).toBeDefined();
+    expect(dialog?.hidden).toBe(true);
+
+    // Clicking Revoke all sessions opens confirmation without firing DELETE yet.
+    byId.get("revoke-all")?.click();
+    await flushMicrotasks();
+    expect(calls.some((c) => c.method === "DELETE" && c.path === "/ragon/v1/users/me/sessions")).toBe(false);
+    expect(dialog?.hidden).toBe(false);
+    expect(byId.get("revoke-all-summary")?.textContent).toContain("this browser");
+    const listText = byId.get("revoke-all-list")?.textContent ?? "";
+    expect(listText).toContain("Studio Laptop");
+    expect(listText).toContain("Office Box");
+    expect(listText).toContain("this browser");
+
+    // Cancelling closes the dialog and still sends no DELETE.
+    byId.get("revoke-all-cancel")?.click();
+    await flushMicrotasks();
+    expect(dialog?.hidden).toBe(true);
+    expect(calls.some((c) => c.method === "DELETE" && c.path === "/ragon/v1/users/me/sessions")).toBe(false);
+
+    // Confirming sends DELETE /ragon/v1/users/me/sessions.
+    byId.get("revoke-all")?.click();
+    byId.get("revoke-all-confirm")?.click();
+    await flushMicrotasks();
+    expect(dialog?.hidden).toBe(true);
+    expect(calls.some((c) => c.method === "DELETE" && c.path === "/ragon/v1/users/me/sessions")).toBe(true);
+  });
+});
