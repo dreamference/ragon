@@ -120,9 +120,11 @@ export function previewActions(transport: AdminTransport, audit: PreviewAudit[])
       return answer;
     },
     async cancel(ticket) {
-      // Tests set "sample-ask-cancel" to "running" or "used" to see a cancel that races a submission.
+      // Tests set "sample-ask-cancel" to "running" or "used" to see a cancel that races a submission, or to
+      // "unknown" for a cancel the node does not confirm.
       const race = sample("sample-ask-cancel");
-      if (race === "running" || race === "used" || tickets.get(ticket.ticket)?.running) throw { state: race ?? "running" };
+      if (race === "running" || race === "used" || race === "unknown" || tickets.get(ticket.ticket)?.running)
+        throw { state: race ?? "running" };
       tickets.delete(ticket.ticket);
     },
   };

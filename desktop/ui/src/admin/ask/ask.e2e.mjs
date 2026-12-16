@@ -334,6 +334,22 @@ test("fail closed: fabricated controls, per-node anchors, reference search, revi
     await dialog.getByTestId("ask-confirm-cancel").click();
     await raced.getByText("This change was already submitted. Check Jobs for its result.").waitFor();
     assert.equal(await raced.getByTestId("ask-review-discarded").count(), 0);
+
+    // A newer question supersedes an open review: its cancel is awaited, and one the node does not
+    // confirm stays visible instead of passing for cancelled.
+    await page.evaluate(() => sessionStorage.setItem("sample-ask-cancel", "unknown"));
+    const left = await ask(page, "Turn the forge on");
+    await left.getByTestId("ask-review-open").click();
+    await dialog.getByTestId("ask-confirm-typed").waitFor();
+    await page.evaluate(() => {
+      // The review dialog is modal, so the next question is typed in through the form itself.
+      const input = document.querySelector('[data-testid="ask-input"]');
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, "What is on the dashboard?");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.form.requestSubmit();
+    });
+    await left.getByTestId("ask-review-discarded").waitFor();
+    await left.getByTestId("ask-review-cancelling").getByText("The node has not confirmed the cancellation. Try again.").waitFor();
     await page.evaluate(() => sessionStorage.removeItem("sample-ask-cancel"));
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
