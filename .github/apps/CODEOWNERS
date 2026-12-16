@@ -484,6 +484,7 @@
 /tests/test_admin_exec.py                         @dreamference/security @dreamference/web
 /tests/test_admin_availability.py                @dreamference/security @dreamference/web
 /tests/test_admin_local_reads.py                 @dreamference/security @dreamference/web
+/tests/test_admin_api_examples.py                 @dreamference/docs
 /codex-patches/0013-*                           @dreamference/security @dreamference/agent
 /codex-patches/0015-*                           @dreamference/security @dreamference/agent
 /codex-patches/0016-*                           @dreamference/security @dreamference/agent
