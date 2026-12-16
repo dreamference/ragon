@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Confirmation, submit } from "../../ActionForm";
 import { en } from "../../english";
 import { askAnchor } from "../../ask/anchors";
@@ -219,6 +219,7 @@ export function SidecarsPage({ node, session, transport, openJob, openArea }: {
       {airgapMessage && <p role="status">{airgapMessage}</p>}
     </section>
 
+    <h2>{text.servicesHeading}</h2>
     <div className="admin-sidecars-grid">
       {SIDECAR_ORDER.map(id => {
         const card = cardsById.get(id) ?? null;
@@ -265,13 +266,19 @@ export function SidecarsPage({ node, session, transport, openJob, openArea }: {
   </>;
 }
 
+/** The one action a service row shows up front: Stop (or Restart) while it runs, Start, Set up or Install while it does not. */
+export function sidecarPrimarySlot(slots: readonly string[], running: boolean): string | undefined {
+  const order = running ? ["stop", "restart"] : ["start", "setup", "install"];
+  return order.find(slot => slots.includes(slot)) ?? (running ? undefined : slots.find(slot => slot === "restart"));
+}
+
 function cardOwnerOf(actionId: string): SidecarId | null {
   if (actionId.startsWith("airgap.")) return null;
   const prefix = actionId.split(".")[0] as SidecarId;
   return SIDECAR_ORDER.includes(prefix) ? prefix : null;
 }
 
-function renderSidecarCard({
+export function renderSidecarCard({
   id,
   card,
   node,
@@ -310,264 +317,123 @@ function renderSidecarCard({
     Boolean(greyedActions[actionId]) ||
     (airgapped && NETWORK_SIDECAR_ACTIONS.has(actionId));
 
-  const controls = (() => {
-    switch (id) {
-      case "searxng": {
-        const start = actionsById.get("searxng.start");
-        const c = text.cards.searxng;
-        const netBlocked = airgapped;
-        return <>
-          {start && <>
-            <button {...askAnchor("sidecars", "searxng.start")} type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
-              {c.startLabel}
-            </button>
-            <button
-              type="button"
-              disabled={isDisabled(start.id)}
-              onClick={() => triggerAction(start, {}, { labelOverride: c.restartLabel })}
-            >
-              {c.restartLabel}
-            </button>
-            <details><summary>{en.command}</summary><code>{start.command({})}</code></details>
-          </>}
-          {netBlocked && <p role="status">{text.airgappedDisabled}</p>}
-        </>;
-      }
-      case "google": {
-        const start = actionsById.get("google.start");
-        const stop = actionsById.get("google.stop");
-        const c = text.cards.google;
-        const netBlocked = airgapped;
-        return <>
-          {start && (
-            <button {...askAnchor("sidecars", "google.start")} type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
-              {c.startLabel}
-            </button>
-          )}
-          {stop && (
-            <button {...askAnchor("sidecars", "google.stop")} type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
-              {c.stopLabel}
-            </button>
-          )}
-          {start && stop && (
-            <button
-              type="button"
-              disabled={isDisabled(stop.id) || isDisabled(start.id)}
-              onClick={() =>
-                card?.running
-                  ? triggerAction(stop, {}, {
-                      labelOverride: c.restartLabel,
-                      effectOverride: c.restartEffect,
-                      afterAction: { node: node.id, action: start.id, inputs: {} },
-                    })
-                  : triggerAction(start, {}, { labelOverride: c.restartLabel })
-              }
-            >
-              {c.restartLabel}
-            </button>
-          )}
-          {start && <details><summary>{en.command}</summary><code>{start.command({})}</code></details>}
-          {netBlocked && <p role="status">{text.airgappedDisabled}</p>}
-        </>;
-      }
-      case "images": {
-        const start = actionsById.get("images.start");
-        const stop = actionsById.get("images.stop");
-        const c = text.cards.images;
-        const startInputs: Inputs = { noSiglip };
-        return <>
-          {start && (
-            <label>
-              <input
-                {...askAnchor("sidecars", "images.start.noSiglip")}
-                type="checkbox"
-                checked={noSiglip}
-                onChange={event => setNoSiglip(event.target.checked)}
-              />
-              {text.noSiglipField}
-            </label>
-          )}
-          {start && (
-            <button
-              {...askAnchor("sidecars", "images.start")}
-              type="button"
-              disabled={isDisabled(start.id)}
-              onClick={() => triggerAction(start, startInputs)}
-            >
-              {c.startLabel}
-            </button>
-          )}
-          {stop && (
-            <button {...askAnchor("sidecars", "images.stop")} type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
-              {c.stopLabel}
-            </button>
-          )}
-          {start && (
-            <button
-              type="button"
-              disabled={isDisabled(start.id)}
-              onClick={() =>
-                triggerAction(start, startInputs, {
-                  labelOverride: c.restartLabel,
-                  effectOverride: c.restartEffect,
-                })
-              }
-            >
-              {c.restartLabel}
-            </button>
-          )}
-          {start && (
-            <details><summary>{en.command}</summary><code>{start.command(startInputs)}</code></details>
-          )}
-        </>;
-      }
-      case "voice": {
-        const start = actionsById.get("voice.start");
-        const stop = actionsById.get("voice.stop");
-        const c = text.cards.voice;
-        return <>
-          {start && (
-            <button {...askAnchor("sidecars", "voice.start")} type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
-              {c.startLabel}
-            </button>
-          )}
-          {stop && (
-            <button {...askAnchor("sidecars", "voice.stop")} type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
-              {c.stopLabel}
-            </button>
-          )}
-          {start && stop && (
-            <button
-              type="button"
-              disabled={isDisabled(stop.id) || isDisabled(start.id)}
-              onClick={() =>
-                card?.running
-                  ? triggerAction(stop, {}, {
-                      labelOverride: c.restartLabel,
-                      effectOverride: c.restartEffect,
-                      afterAction: { node: node.id, action: start.id, inputs: {} },
-                    })
-                  : triggerAction(start, {}, { labelOverride: c.restartLabel })
-              }
-            >
-              {c.restartLabel}
-            </button>
-          )}
-          {start && <details><summary>{en.command}</summary><code>{start.command({})}</code></details>}
-        </>;
-      }
-      case "codex": {
-        const start = actionsById.get("codex.start");
-        const stop = actionsById.get("codex.stop");
-        const c = text.cards.codex;
-        return <>
-          {start && (
-            <button {...askAnchor("sidecars", "codex.start")} type="button" disabled={isDisabled(start.id)} onClick={() => triggerAction(start)}>
-              {c.startLabel}
-            </button>
-          )}
-          {stop && (
-            <button {...askAnchor("sidecars", "codex.stop")} type="button" disabled={isDisabled(stop.id)} onClick={() => triggerAction(stop)}>
-              {c.stopLabel}
-            </button>
-          )}
-          {start && stop && (
-            <button
-              type="button"
-              disabled={isDisabled(stop.id) || isDisabled(start.id)}
-              onClick={() =>
-                card?.running
-                  ? triggerAction(stop, {}, {
-                      labelOverride: c.restartLabel,
-                      effectOverride: c.restartEffect,
-                      afterAction: { node: node.id, action: start.id, inputs: {} },
-                    })
-                  : triggerAction(start, {}, { labelOverride: c.restartLabel })
-              }
-            >
-              {c.restartLabel}
-            </button>
-          )}
-          {start && <details><summary>{en.command}</summary><code>{start.command({})}</code></details>}
-        </>;
-      }
-      case "code": {
-        const setup = actionsById.get("code.setup");
-        const c = text.cards.code;
-        return <>
-          {setup && <>
-            <button {...askAnchor("sidecars", "code.setup")} type="button" disabled={isDisabled(setup.id)} onClick={() => triggerAction(setup)}>
-              {c.setupLabel}
-            </button>
-            <button
-              type="button"
-              disabled={isDisabled(setup.id)}
-              onClick={() => triggerAction(setup, {}, { labelOverride: c.restartLabel })}
-            >
-              {c.restartLabel}
-            </button>
-            <details><summary>{en.command}</summary><code>{setup.command({})}</code></details>
-          </>}
-          {airgapped && <p role="status">{text.airgappedDisabled}</p>}
-        </>;
-      }
-      case "docs": {
-        const setup = actionsById.get("docs.setup");
-        const c = text.cards.docs;
-        return <>
-          {setup && <>
-            <button {...askAnchor("sidecars", "docs.setup")} type="button" disabled={isDisabled(setup.id)} onClick={() => triggerAction(setup)}>
-              {c.setupLabel}
-            </button>
-            <button
-              type="button"
-              disabled={isDisabled(setup.id)}
-              onClick={() => triggerAction(setup, {}, { labelOverride: c.restartLabel })}
-            >
-              {c.restartLabel}
-            </button>
-            <details><summary>{en.command}</summary><code>{setup.command({})}</code></details>
-          </>}
-          {airgapped && <p role="status">{text.airgappedDisabled}</p>}
-        </>;
-      }
-      case "desktop": {
-        const install = actionsById.get("desktop.install");
-        const c = text.cards.desktop;
-        return <>
-          {install && <>
-            <button {...askAnchor("sidecars", "desktop.install")} type="button" disabled={isDisabled(install.id)} onClick={() => triggerAction(install)}>
-              {c.installLabel}
-            </button>
-            <button
-              type="button"
-              disabled={isDisabled(install.id)}
-              onClick={() => triggerAction(install, {}, { labelOverride: c.restartLabel })}
-            >
-              {c.restartLabel}
-            </button>
-            <details><summary>{en.command}</summary><code>{install.command({})}</code></details>
-          </>}
-          {airgapped && <p role="status">{text.airgappedDisabled}</p>}
-        </>;
-      }
+  type Slot = "start" | "stop" | "restart" | "setup" | "install";
+  const buttons: { slot: Slot; element: ReactNode }[] = [];
+  const settings: ReactNode[] = [];
+  const notes: ReactNode[] = [];
+  const add = (slot: Slot, element: ReactNode) => buttons.push({ slot, element });
+  const commandOf = (action: Action, inputs: Inputs = {}) =>
+    settings.push(<details key={`command-${action.id}`}><summary>{en.command}</summary><code>{action.command(inputs)}</code></details>);
+  const blocked = (key: string) => notes.push(<p key={key} role="status">{text.airgappedDisabled}</p>);
+  // The Ask anchor of each card's own buttons; the generator reads these literals.
+  const anchors: Record<string, ReturnType<typeof askAnchor>> = {
+    "searxng.start": askAnchor("sidecars", "searxng.start"),
+    "google.start": askAnchor("sidecars", "google.start"),
+    "google.stop": askAnchor("sidecars", "google.stop"),
+    "images.start": askAnchor("sidecars", "images.start"),
+    "images.stop": askAnchor("sidecars", "images.stop"),
+    "voice.start": askAnchor("sidecars", "voice.start"),
+    "voice.stop": askAnchor("sidecars", "voice.stop"),
+    "codex.start": askAnchor("sidecars", "codex.start"),
+    "codex.stop": askAnchor("sidecars", "codex.stop"),
+    "code.setup": askAnchor("sidecars", "code.setup"),
+    "docs.setup": askAnchor("sidecars", "docs.setup"),
+    "desktop.install": askAnchor("sidecars", "desktop.install"),
+  };
+  const plain = (slot: Slot, action: Action, label: string, inputs: Inputs = {}) => add(slot,
+    <button key={slot} {...anchors[action.id]} type="button" data-admin-control={`sidecar-${id}-${slot}`} disabled={isDisabled(action.id)}
+      onClick={() => triggerAction(action, inputs)}>{label}</button>);
+  const relabelled = (action: Action, label: string, inputs: Inputs = {}, effectOverride?: (node: string, inputs: Inputs) => string) => add("restart",
+    <button key="restart" type="button" data-admin-control={`sidecar-${id}-restart`} disabled={isDisabled(action.id)}
+      onClick={() => triggerAction(action, inputs, { labelOverride: label, ...(effectOverride ? { effectOverride } : {}) })}>{label}</button>);
+  const stopThenStart = (start: Action, stop: Action, c: { restartLabel: string; restartEffect: (node: string, inputs: Inputs) => string }) => add("restart",
+    <button key="restart" type="button" data-admin-control={`sidecar-${id}-restart`}
+      disabled={isDisabled(stop.id) || isDisabled(start.id)}
+      onClick={() =>
+        card?.running
+          ? triggerAction(stop, {}, {
+              labelOverride: c.restartLabel,
+              effectOverride: c.restartEffect,
+              afterAction: { node: node.id, action: start.id, inputs: {} },
+            })
+          : triggerAction(start, {}, { labelOverride: c.restartLabel })
+      }>{c.restartLabel}</button>);
+
+  switch (id) {
+    case "searxng": {
+      const start = actionsById.get("searxng.start");
+      const c = text.cards.searxng;
+      if (start) { plain("start", start, c.startLabel); relabelled(start, c.restartLabel); commandOf(start); }
+      if (airgapped) blocked("net");
+      break;
     }
-  })();
+    case "google": case "voice": case "codex": {
+      const start = actionsById.get(`${id}.start`);
+      const stop = actionsById.get(`${id}.stop`);
+      const c = text.cards[id];
+      if (start) plain("start", start, c.startLabel);
+      if (stop) plain("stop", stop, c.stopLabel);
+      if (start && stop) stopThenStart(start, stop, c);
+      if (start) commandOf(start);
+      if (id === "google" && airgapped) blocked("net");
+      break;
+    }
+    case "images": {
+      const start = actionsById.get("images.start");
+      const stop = actionsById.get("images.stop");
+      const c = text.cards.images;
+      const startInputs: Inputs = { noSiglip };
+      if (start) settings.push(<label key="siglip">
+        <input {...askAnchor("sidecars", "images.start.noSiglip")} type="checkbox" checked={noSiglip} onChange={event => setNoSiglip(event.target.checked)} />
+        {text.noSiglipField}
+      </label>);
+      if (start) plain("start", start, c.startLabel, startInputs);
+      if (stop) plain("stop", stop, c.stopLabel);
+      if (start) relabelled(start, c.restartLabel, startInputs, c.restartEffect);
+      if (start) commandOf(start, startInputs);
+      break;
+    }
+    case "code": case "docs": {
+      const setup = actionsById.get(`${id}.setup`);
+      const c = text.cards[id];
+      if (setup) { plain("setup", setup, c.setupLabel); relabelled(setup, c.restartLabel); commandOf(setup); }
+      if (airgapped) blocked("net");
+      break;
+    }
+    case "desktop": {
+      const install = actionsById.get("desktop.install");
+      const c = text.cards.desktop;
+      if (install) { plain("install", install, c.installLabel); relabelled(install, c.restartLabel); commandOf(install); }
+      if (airgapped) blocked("net");
+      break;
+    }
+  }
+  const lead = sidecarPrimarySlot(buttons.map(entry => entry.slot), Boolean(card?.running));
+  const primary = buttons.find(entry => entry.slot === lead);
+  const others = buttons.filter(entry => entry !== primary);
 
   return (
-    <section key={id} className="admin-sidecar-card" aria-label={meta.title}>
+    <section key={id} className="admin-sidecar-card" aria-label={meta.title} data-sidecar={id}>
       <h3>{meta.title} · {node.name}</h3>
-      <p>{meta.description}</p>
       <dl>
         <dt>{text.runningLabel}</dt><dd>{runningText(card, id)}</dd>
-        <dt>{text.enabledLabel}</dt><dd>{enabledText(card, id)}</dd>
         <dt>{text.memoryLabel}</dt>
         <dd>{card ? formatMemoryBytes(card.memoryBytes, id, card.running) : text.unavailable}</dd>
-        <dt>{text.settingsLabel}</dt>
-        <dd>{card ? describeSettings(card) : text.unavailable}</dd>
       </dl>
-      {controls}
+      {primary?.element}
+      {notes}
       {message && <p role="status">{message}</p>}
+      <details className="admin-sidecar-more">
+        <summary>{text.moreLabel(meta.title)}</summary>
+        <p>{meta.description}</p>
+        <dl>
+          <dt>{text.enabledLabel}</dt><dd>{enabledText(card, id)}</dd>
+          <dt>{text.settingsLabel}</dt>
+          <dd>{card ? describeSettings(card) : text.unavailable}</dd>
+        </dl>
+        {others.map(entry => entry.element)}
+        {settings}
+      </details>
     </section>
   );
 }
