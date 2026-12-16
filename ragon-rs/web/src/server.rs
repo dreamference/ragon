@@ -594,6 +594,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/ragon/v1/ca.pem", get(node_ca))
         .route("/ragon/v1/{*path}", any(crate::account::proxy))
         .route("/devices", get(devices_page))
+        .route("/devices.js", get(devices_js))
         .route("/devices/pair", post(devices_pair))
         .route("/devices/phone", post(devices_phone))
         .route("/devices/revoke", post(devices_revoke))
@@ -1775,6 +1776,13 @@ async fn devices_page(State(server): State<Arc<Server>>, headers: HeaderMap) -> 
         StatusCode::OK,
         &devices::owner_page_with_phone(&auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
     )
+}
+
+async fn devices_js(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    if !server.owner_session(&headers) {
+        return text(StatusCode::FORBIDDEN, "Only a session opened on the Ragon machine itself may load /devices.js.\n");
+    }
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::DEVICES_JS).into_response()
 }
 
 /// How long `ragon-admin remote code --bundle-file` may take to mint a key.
