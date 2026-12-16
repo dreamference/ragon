@@ -93,6 +93,35 @@ describe("public sign-in in French (finding 3)", () => {
     expect(byId("message").textContent).toBe(sentence);
   });
 
+  it("keeps the service's reason when creating an account is refused for a cause the page cannot name", async () => {
+    const { byId } = page(loginJs, "/login", url => url === "/api/auth/login"
+      ? [400, { error: "invalid_request", error_description: "sample-account already exists." }] : [404, {}]);
+    await settle();
+    byId("do-create").on.click();
+    await settle();
+    expect(byId("message").textContent).toBe(`${fr("access.js.signInFailed")} (sample-account already exists.)`);
+  });
+
+  it("reads a device refusal in the service's API shape: a known code in French, an unknown one with its words", async () => {
+    const session = JSON.stringify({ access_token: "sample-access", refresh_token: "sample-refresh" });
+    let answer: [number, unknown] = [400, { error: { code: "invalid_grant", message: "The code is unknown or has expired." } }];
+    const { byId } = page(loginJs, "/device", url => {
+      if (url === "/api/auth/refresh") return [200, { access_token: "sample-access", refresh_token: "sample-refresh" }];
+      if (url === "/api/auth/session") return [200, {}];
+      if (url === "/api/auth/device") return answer;
+      return [404, {}];
+    }, { "ragon.session": session });
+    await settle();
+    byId("user-code").value = "ABCD-EFGH";
+    byId("do-approve").on.click();
+    await settle();
+    expect(byId("message").textContent).toBe(fr("access.js.codeRejected"));
+    answer = [503, { error: { code: "store_unavailable", message: "Store down." } }];
+    byId("do-approve").on.click();
+    await settle();
+    expect(byId("message").textContent).toBe(`${fr("access.js.codeRejected")} (Store down.)`);
+  });
+
   it("says an empty device approval was refused in French", async () => {
     const session = JSON.stringify({ access_token: "sample-access", refresh_token: "sample-refresh" });
     const { byId, requests } = page(loginJs, "/device", url => {

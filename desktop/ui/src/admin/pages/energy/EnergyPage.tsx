@@ -12,15 +12,18 @@ import {
   type SortDirection,
   type SortState,
 } from "../../TableToolbar";
-import { formatAdminNumber, formatDateTime } from "../../../i18n";
+import { adminLocale, formatAdminNumber, formatDateTime } from "../../../i18n";
 import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
 import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type EnergyView, type Period, type QuietHours } from "./energy";
 
 const label = (period: Period): string => ({ "24h": t.day, "7d": t.week, "30d": t.month })[period];
-// Shown in Admin's language, still in UTC (the long time style names the zone); the CSV/export formats are elsewhere.
-const utc = (seconds: number) => formatDateTime(seconds * 1000, { timeStyle: "long" });
-const utcDay = (seconds: number) => formatDateTime(seconds * 1000, { timeStyle: undefined });
+// English keeps the ISO form it always showed (as Accounts does); another Admin language reads its own
+// date form, still in UTC (the long time style names the zone). The CSV/export formats are elsewhere.
+const utc = (seconds: number) => adminLocale() === "en"
+  ? new Date(seconds * 1000).toISOString() : formatDateTime(seconds * 1000, { timeStyle: "long" });
+const utcDay = (seconds: number) => adminLocale() === "en"
+  ? new Date(seconds * 1000).toISOString().slice(0, 10) : formatDateTime(seconds * 1000, { timeStyle: undefined });
 const sensor = (value: number | null) => value === null ? t.unavailable : formatAdminNumber(value, { maximumFractionDigits: 2 });
 const empty = { from: "", to: "" };
 
