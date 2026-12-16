@@ -39,7 +39,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     // RQ-11.1: up/down, served model, sessions in use, memory, GPU, temperature, version, last backup, bridges.
     expect(html).toContain("Primary · Up");
     expect(html).toContain("qwen3.8-27b-nvfp4-dflash2");
-    expect(html).toContain("<dt>Sessions in use</dt><dd>4</dd>");
+    expect(html).toMatch(/<dt>Sessions in use<\/dt><dd[^>]*>4<\/dd>/);
     expect(html).toContain("92 / 128 GB");
     expect(html).toContain("NVIDIA GB10 · in use");
     expect(html).toContain("NVIDIA GB10 · free");
@@ -320,7 +320,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     controller.setViewMode("table");
     const remountSlowTable = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(remountSlowTable).toContain('<tr data-node="node-02" data-status="slow">');
-    expect(remountSlowTable).toContain("<td>No answer yet</td>");
+    expect(remountSlowTable).toMatch(/<td[^>]*>No answer yet<\/td>/);
 
     controller.setViewMode("cards");
     releaseLateSummary();
@@ -329,7 +329,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     const afterLateReply = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(afterLateReply).toContain('data-node="node-02" data-status="ready"');
     expect(afterLateReply).toContain("Node 02</h3> <span>Member · Up</span>");
-    expect(afterLateReply).toContain("<dt>Sessions in use</dt><dd>7</dd>");
+    expect(afterLateReply).toMatch(/<dt>Sessions in use<\/dt><dd[^>]*>7<\/dd>/);
     expect(afterLateReply).toContain("116 / 128 GB");
   });
 
