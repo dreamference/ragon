@@ -193,6 +193,24 @@ class Keycloak:
                 "authenticationFlowBindingOverrides": {"browser": self.only_assigned_may_sign_in()},
             },
         )
+        _, found = self.admin("GET", f"/{REALM}/clients?clientId={CLIENT}")
+        self.admin(
+            "POST",
+            f"/{REALM}/clients/{found[0]['id']}/protocol-mappers/models",
+            {
+                "name": "realm-roles",
+                "protocol": "openid-connect",
+                "protocolMapper": "oidc-usermodel-realm-role-mapper",
+                "config": {
+                    "claim.name": "roles",
+                    "multivalued": "true",
+                    "jsonType.label": "String",
+                    "id.token.claim": "true",
+                    "access.token.claim": "true",
+                    "userinfo.token.claim": "true",
+                },
+            },
+        )
 
     def assign(self, username: str) -> None:
         _, role = self.admin("GET", f"/{REALM}/roles/assigned")
@@ -510,3 +528,30 @@ def test_a_realm_wide_logout_is_held_and_a_stopped_provider_ends_nothing(keycloa
     failing = [line for line in fleet.recheck.lines() if line["code"] == "recheck-failing"]
     print("KEYCLOAK red line:", failing)
     assert failing and failing[0]["level"] == "red" and "connect" in failing[0]["text"]
+
+
+def test_the_assignment_claim_ends_what_unassignment_alone_does_not(keycloak, tmp_path):
+    """With the setting on, removing the `assigned` realm role is a No within one round."""
+    fleet = Fleet(keycloak, tmp_path)
+    _, role = keycloak.admin("GET", f"/{REALM}/roles/assigned")
+    # Without the setting an unassigned user still answers Yes: the offline token outlives it.
+    assert (
+        fleet.change(
+            "assignment removed, setting off", "gone", "DELETE", "/role-mappings/realm", [role]
+        )
+        == "yes"
+    )
+
+    fleet.node.flow.assignment.configure("roles", "assigned")
+    seen = fleet.node.round_trip("test", "assigned")[0]
+    print("KEYCLOAK configuration test, setting on:", seen["identity"]["assignment"])
+    assert seen["identity"]["assignment"] == "present"
+
+    answers = fleet.answers()
+    print("KEYCLOAK round with the setting on:", answers)
+    assert answers["gone"] == "no" and answers["steady"] == "yes"
+    assert not fleet.live("gone") and fleet.live("steady")
+    fleet.change(
+        "assignment removed, setting on", "unassigned", "DELETE", "/role-mappings/realm", [role]
+    )
+    assert not fleet.live("unassigned")

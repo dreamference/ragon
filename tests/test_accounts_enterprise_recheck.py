@@ -19,6 +19,7 @@ from enterprise_fake_provider import ISSUER, FakeProvider
 from test_accounts_enterprise import Node
 
 from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
+from dreamference.accounts.accounts_enterprise_assignment import EnterpriseAssignment
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_links import AccountsEnterpriseLinks
 from dreamference.accounts.accounts_enterprise_recheck import (
@@ -48,6 +49,17 @@ class Many(FakeProvider):
         self.peak = 0
         self.pause = 0.0
         self.grants: list[str] = []
+        self.claims_by_sub: dict[str, dict] = {}
+        self.userinfo_extra: dict[str, dict] = {}
+
+    def __call__(self, method, url, headers, body, ca_pem, deadline):
+        if url.endswith("/userinfo") and self.fail != "userinfo":
+            self.calls.append((method, url))
+            token = headers.get("Authorization", "")
+            answer = {"sub": self.userinfo_subject or self.subject}
+            answer.update(self.userinfo_extra.get(token, {}))
+            return 200, json.dumps(answer).encode()
+        return super().__call__(method, url, headers, body, ca_pem, deadline)
 
     def enrol(self, sub: str) -> str:
         token = "provider-refresh-" + secrets.token_urlsafe(18)
@@ -90,7 +102,10 @@ class Many(FakeProvider):
         if not self.skip_id_token:
             with self.lock:
                 self.subject = shown
+                saved = self.claim_changes
+                self.claim_changes = {**saved, **self.claims_by_sub.get(sub, {})}
                 answer["id_token"] = self.id_token(None)
+                self.claim_changes = saved
         self.userinfo_subject = shown
         return 200, answer
 
@@ -919,3 +934,126 @@ def test_a_link_store_without_links_has_nothing_to_do(rig):
     assert rig.recheck.tick() == {"checked": 0, "closed": 0}
     assert rig.recheck.status()["open_round"] == {"links": 0, "done": 0}
     assert isinstance(AccountsStore, type) and isinstance(AccountsEnterpriseLinks, type)
+
+
+# ----- the optional assignment claim --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("claims", "found"),
+    [
+        ({"roles": ["assigned", "x"]}, True),
+        ({"roles": ["x"]}, False),
+        ({"roles": "assigned"}, True),
+        ({"realm_access": {"roles": ["assigned"]}}, True),
+        ({"realm_access": {"roles": []}}, False),
+        ({"realm_access": "assigned"}, False),
+        ({}, False),
+        ({"roles": [["assigned"]]}, False),
+    ],
+)
+def test_the_claim_is_found_by_name_or_dotted_path(claims, found):
+    name = "realm_access.roles" if "realm_access" in claims else "roles"
+    assert EnterpriseAssignment.carries(claims, name, "assigned") is found
+
+
+def test_without_the_setting_nothing_is_asked_of_the_provider(rig):
+    rig.person("alice")
+
+    rig.round()
+
+    assert rig.link("alice")["check_result"] == "yes"
+    assert rig.recheck.assignment.setting() is None
+
+
+def test_a_missing_claim_is_a_no_and_a_present_one_a_yes(rig):
+    for name in ("alice", "bob", "carol", "dave", "erin", "fay"):
+        rig.person(name)
+    rig.recheck.assignment.configure("roles", "assigned")
+    for name in ("alice", "bob", "carol", "dave", "erin"):
+        rig.provider.claims_by_sub["sub-" + name] = {"roles": ["assigned"]}
+
+    summary = rig.round()
+
+    assert (summary["yes"], summary["no"], summary["ended"]) == (5, 1, 1)
+    assert ended(rig, "fay") and not ended(rig, "alice")
+    assert any("result=no-unassigned" in line for line in rig.journal())
+
+
+def test_userinfo_may_carry_the_claim_when_the_id_token_does_not(rig):
+    for name in ("alice", "bob", "carol", "dave"):
+        rig.person(name)
+    rig.recheck.assignment.configure("roles", "assigned")
+    rig.provider.userinfo_extra["Bearer-any"] = {}
+    original = rig.provider.refresh
+
+    def refresh(token):
+        status, answer = original(token)
+        if status == 200:
+            rig.provider.userinfo_extra["Bearer " + answer["access_token"]] = {
+                "roles": ["assigned"]
+            }
+        return status, answer
+
+    rig.provider.refresh = refresh
+
+    summary = rig.round()
+
+    assert (summary["yes"], summary["no"]) == (4, 0)
+    assert any(call[1].endswith("/userinfo") for call in rig.provider.calls)
+
+
+def test_a_userinfo_failure_while_checking_the_claim_is_unknown(rig):
+    rig.person("alice")
+    rig.recheck.assignment.configure("roles", "assigned")
+    rig.provider.fail = "userinfo"
+
+    summary = rig.round()
+
+    assert (summary["unknown"], summary["no"]) == (1, 0)
+    assert not ended(rig, "alice")
+
+
+def test_a_misconfigured_claim_ends_nobody_the_guard_holds_the_round(rig):
+    crowd(rig, 10)
+    rig.recheck.assignment.configure("roles", "typo-role")
+
+    summary = rig.round()
+
+    assert (summary["no"], summary["held"], summary["ended"]) == (10, 10, 0)
+
+
+def test_sign_in_is_refused_without_the_claim_and_the_test_shows_it(rig):
+    rig.recheck.assignment.configure("roles", "assigned")
+
+    shown = rig.finish(rig.start())  # a configuration test shows, and does not refuse
+    assert shown["ok"] and shown["identity"]["assignment"] == "missing"
+
+    answer = rig.finish(rig.start("signin"))
+    assert (answer["ok"], answer["reason"]) == (False, "unassigned")
+
+    rig.provider.claim_changes = {"roles": ["assigned"]}
+    assert rig.finish(rig.start())["identity"]["assignment"] == "present"
+    assert rig.finish(rig.start("signin"))["reason"] == "first-sign-in"
+
+    rig.recheck.assignment.clear()
+    assert rig.finish(rig.start())["identity"]["assignment"] == "off"
+
+
+def test_the_assignment_commands_take_the_second_step(rig, monkeypatch):
+    monkeypatch.setattr(
+        "dreamference.node.node_settings.NodeSettings.pinned_primary", staticmethod(lambda: None)
+    )
+    admin = "--admin", "root"
+
+    assert command(rig, "assignment", "set", "roles", "assigned", *admin, stdin="wrong\n")[0] == 1
+    assert rig.recheck.assignment.setting() is None
+    assert (
+        command(rig, "assignment", "set", "roles", "assigned", *admin, stdin=PASSWORD + "\n")[0]
+        == 0
+    )
+    assert rig.recheck.assignment.setting() == ("roles", "assigned")
+    assert "roles must carry assigned" in command(rig, "assignment", "status")[1]
+    assert command(rig, "assignment", "off", *admin, stdin=PASSWORD + "\n")[0] == 0
+    assert "off" in command(rig, "assignment", "status")[1]
+    assert command(rig, "assignment", "set", "roles", " ", *admin, stdin=PASSWORD + "\n")[0] == 1

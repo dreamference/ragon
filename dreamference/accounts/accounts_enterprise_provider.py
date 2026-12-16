@@ -195,6 +195,19 @@ class EnterpriseProvider:
         )
         return answer.get("sub") if status == HTTP_OK else None
 
+    def userinfo_claims(
+        self, settings: dict[str, Any], access_token: str, deadline: float
+    ) -> dict[str, Any] | None:
+        """What the userinfo endpoint says about an access token, or None when it refuses."""
+        status, answer = self.call(
+            "GET",
+            settings["endpoints"]["userinfo_endpoint"],
+            settings["ca"],
+            deadline,
+            {"Authorization": f"Bearer {access_token}"},
+        )
+        return answer if status == HTTP_OK else None
+
     def keys(
         self, settings: dict[str, Any], deadline: float, wanted: str | None
     ) -> dict[str, rsa.RSAPublicKey]:

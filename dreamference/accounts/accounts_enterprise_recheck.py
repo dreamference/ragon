@@ -26,6 +26,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Final
 
+from dreamference.accounts.accounts_enterprise_assignment import MISSING, EnterpriseAssignment
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_links import (
     SUSPENSION_KEEP_S,
@@ -109,6 +110,9 @@ class AccountsEnterpriseRecheck:
         self.accounts = links.accounts
         self.db = links.db
         self.provider = provider
+        self.assignment = EnterpriseAssignment(self.state)
+        # Read on the scheduler thread, used by the workers (they touch no database).
+        self.required: tuple[str, str] | None = None
         self.clock = clock or self.state.clock
         self.db.executescript(SCHEMA)
         self.db.commit()
@@ -201,29 +205,35 @@ class AccountsEnterpriseRecheck:
     ) -> Probe:
         """Whether a successful grant still names the linked person."""
         try:
-            subject, issuer = self.named(answer, config, deadline)
+            subject, issuer, claims = self.named(answer, config, deadline)
+            found = EnterpriseAssignment.judge(
+                self.required, self.provider, config, claims, answer.get("access_token"), deadline
+            )
         except EnterpriseError as error:
             return Probe(UNKNOWN, error.code, kept)
         except Exception:  # noqa: BLE001
             return Probe(UNKNOWN, "internal", kept)
         if subject != link["sub"] or issuer != link["iss"]:
             return Probe(NO, "other-subject", kept)
+        if found == MISSING:
+            return Probe(NO, "unassigned", kept)
         return Probe(YES, "", kept)
 
     def named(
         self, answer: dict[str, Any], config: dict[str, Any], deadline: float
-    ) -> tuple[str, str]:
-        """The subject and issuer a refresh answer names: its ID token, else userinfo."""
+    ) -> tuple[str, str, dict[str, Any]]:
+        """The subject, issuer and claims a refresh answer names: its ID token, else userinfo."""
         if ID_TOKEN in answer:
             claims = self.provider.validate_id_token(answer["id_token"], config, None, deadline)
-            return claims["sub"], claims["iss"]
+            return claims["sub"], claims["iss"], claims
         access = answer.get("access_token")
         if not isinstance(access, str) or not access:
             raise EnterpriseError("no-access-token", "The refresh answer had no access token.")
-        subject = self.provider.userinfo_subject(config, access, deadline)
+        info = self.provider.userinfo_claims(config, access, deadline)
+        subject = info.get("sub") if info else None
         if not isinstance(subject, str) or not subject:
             raise EnterpriseError("userinfo", "Userinfo named no subject.")
-        return subject, config["issuer"]
+        return subject, config["issuer"], info or {}
 
     # ----- rounds ------------------------------------------------------------------------
 
@@ -337,6 +347,7 @@ class AccountsEnterpriseRecheck:
         """Probes up to four people at once and records each answer."""
         config = self.state.config(SLOT_ACTIVE)
         secret, secret_error = self.client_secret(config)
+        self.required = self.assignment.setting()
         prepared = {user_id: self.prepare(user_id, secret_error) for user_id in user_ids}
         answers: dict[str, Probe] = {}
         with ThreadPoolExecutor(max_workers=MAX_CONCURRENT) as pool:
