@@ -421,3 +421,67 @@ fn without_parents_the_state_folder_must_be_provisioned() {
     prepare_folder(&state.join("ca"), false).unwrap();
     assert_eq!(RENEW_BEFORE_DAYS, 60, "the Linux ensure_certificate default");
 }
+
+/// The SIDs an allow ACE of a file's security descriptor names (SDDL from PowerShell's Get-Acl).
+#[cfg(windows)]
+fn allowed_sids(path: &Path) -> Vec<String> {
+    let script = format!("(Get-Acl -LiteralPath '{}').Sddl", path.display().to_string().replace('\'', "''"));
+    let out = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
+    assert!(out.status.success(), "Get-Acl failed on {}", path.display());
+    let sddl = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let dacl = sddl.split("D:").nth(1).unwrap_or_default().split("S:").next().unwrap_or_default().to_string();
+    // An ACE is (type;flags;rights;object;inherited object;SID); inherit-only ones (IO) grant
+    // nothing on the object itself.
+    dacl.split('(')
+        .map(|ace| ace.trim_end_matches(')').split(';').collect::<Vec<_>>())
+        .filter(|fields| fields.len() == 6 && fields[0] == "A" && !fields[1].contains("IO"))
+        .map(|fields| fields[5].to_string())
+        .collect()
+}
+
+/// Box proof (rel11-win3-proofs.md, row "remote CA keys (W7 item 3)"): run elevated on the
+/// installed node. An unprovisioned node folder is refused with nothing created; in the
+/// installer's state folder the CA and leaf keys allow only SYSTEM, Administrators and service
+/// SIDs (NT SERVICE\ragon-node), never Users, Authenticated Users, Everyone or the signed-in user.
+/// A CA made here is removed again unless one was there before.
+#[cfg(windows)]
+#[test]
+#[ignore = "box proof: elevated, on puffin-win3 after install.ps1"]
+fn box_proof_windows_keys_stay_in_the_installers_private_folder() {
+    let empty = std::env::temp_dir().join(format!("ragon-unprovisioned-{}", std::process::id()));
+    fs::create_dir_all(&empty).unwrap();
+    let unprovisioned = RemoteDirs::windows(&empty);
+    let error = ensure(&unprovisioned, "example.org").unwrap_err();
+    assert!(error.to_string().contains("install"), "{error}");
+    assert!(!unprovisioned.state.exists(), "nothing created before provisioning");
+    fs::remove_dir_all(&empty).unwrap();
+
+    let dirs = RemoteDirs::here().expect("RAGON_NODE_DIR or ProgramData");
+    assert!(dirs.state.is_dir(), "{} is made by install.ps1", dirs.state.display());
+    let had_ca = ca_dir(&dirs).exists();
+    let had_certs = certs_dir(&dirs).exists();
+    if !had_ca {
+        ensure(&dirs, "example.org").unwrap();
+    }
+    let label = format!("proof-{}", std::process::id());
+    let (certificate, key) = issue(&dirs, &label, &["proof.example.org"]).unwrap();
+    for path in [ca_key(&dirs), key.clone(), ca_dir(&dirs), certs_dir(&dirs)] {
+        let sids = allowed_sids(&path);
+        assert!(!sids.is_empty(), "{} has an allow ACE", path.display());
+        for sid in &sids {
+            assert!(
+                sid == "SY" || sid == "BA" || sid.starts_with("S-1-5-80-"),
+                "{} grants {sid}: {sids:?}",
+                path.display()
+            );
+        }
+    }
+    let _ = fs::remove_file(certificate);
+    let _ = fs::remove_file(key);
+    if !had_certs {
+        let _ = fs::remove_dir_all(certs_dir(&dirs));
+    }
+    if !had_ca {
+        let _ = fs::remove_dir_all(ca_dir(&dirs));
+    }
+}
