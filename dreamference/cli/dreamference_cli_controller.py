@@ -16,6 +16,7 @@ import time
 from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.accounts import AccountsAdmin, AccountsMigrate
+from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
 from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
@@ -179,6 +180,7 @@ _ARG_MATRIX: Final[str] = "matrix"
 _ARG_NIGHT: Final[str] = "night"
 _ARG_USER: Final[str] = "user"
 _ARG_NODE: Final[str] = "node"
+_ARG_SSO: Final[str] = "sso"
 _ARG_NVFP4: Final[str] = "nvfp4"
 _ARG_OK: Final[str] = "ok"
 _ARG_ON: Final[str] = "on"
@@ -2561,6 +2563,7 @@ class DreamferenceCLIController:
         )
         node_subparsers = node_parser.add_subparsers(dest="node_command")
         AccountsAdmin.add_parser(node_subparsers)
+        AccountsEnterpriseAdmin.add_parser(node_subparsers)
         AccountsMigrate.add_parser(node_subparsers)
         node_enable_parser = node_subparsers.add_parser(
             "enable",
@@ -5217,6 +5220,8 @@ class DreamferenceCLIController:
                 sys.exit(AccountsMigrate.run_migrate(args))
             if args.node_command == _ARG_USER:
                 sys.exit(AccountsAdmin.run(args))
+            if args.node_command == _ARG_SSO:
+                sys.exit(AccountsEnterpriseAdmin.run(args))
 
             if args.node_command == _ARG_ENABLE:
                 enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
