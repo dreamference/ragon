@@ -33,7 +33,7 @@ use ragon_supervisor::json::{self, Value};
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
-use crate::ca::{pem_der, private_folder, write_private};
+use crate::ca::{pem_der, private_folder, replace, write_private};
 use crate::paths::RemoteDirs;
 
 /// lego, the ACME client, by release (`LEGO_VERSION` of remote_settings.py).
@@ -302,7 +302,7 @@ pub fn lego(dirs: &RemoteDirs, pin: &LegoArchive, fetch: &mut dyn Fetch) -> Resu
     }
     let binary = unpack(&data, pin).ok_or_else(|| format!("{url} holds no `{}` binary.", pin.member))?;
     for dir in [dirs.state.clone(), folder(dirs, false), folder(dirs, false).join("bin")] {
-        private_folder(&dir).map_err(|e| e.to_string())?;
+        private_folder(&dirs.state, &dir).map_err(|e| e.to_string())?;
     }
     let partial = target.with_extension("part");
     fs::write(&partial, &binary).map_err(|e| format!("Could not write {}: {e}", partial.display()))?;
@@ -573,11 +573,23 @@ pub fn serve(
     poll: Duration,
 ) -> Result<(), String> {
     let (served_certificate, served_key) = served_files(dirs);
-    private_folder(&dirs.server).map_err(|e| e.to_string())?;
-    for (path, bytes) in [(&served_certificate, certificate), (&served_key, key)] {
-        let partial = path.with_extension("new");
-        write_private(&partial, bytes).map_err(|e| e.to_string())?;
-        fs::rename(&partial, path).map_err(|e| format!("Could not replace {}: {e}", path.display()))?;
+    private_folder(&dirs.server, &dirs.server).map_err(|e| e.to_string())?;
+    let staged = |path: &Path| path.with_file_name(format!("{}.new", path.file_name().unwrap_or_default().to_string_lossy()));
+    let (new_certificate, new_key) = (staged(&served_certificate), staged(&served_key));
+    // Both files are written in full before either replaces the pair in use; the key goes first.
+    // If the certificate then cannot replace the old one, the served certificate is not lego's,
+    // so [`due`] stays true and the next renewal installs the pair again.
+    let ready = write_private(&new_key, key)
+        .and_then(|()| write_private(&new_certificate, certificate))
+        .and_then(|()| replace(&new_key, &served_key));
+    if let Err(error) = ready {
+        let _ = fs::remove_file(&new_key);
+        let _ = fs::remove_file(&new_certificate);
+        return Err(error.to_string());
+    }
+    if let Err(error) = replace(&new_certificate, &served_certificate) {
+        let _ = fs::remove_file(&new_certificate);
+        return Err(format!("{error}; the next renewal installs the certificate again"));
     }
     if !control.running() {
         return Ok(());
@@ -607,9 +619,13 @@ pub fn install(dirs: &RemoteDirs, dns_name: &str, control: &mut dyn ControlPlane
     serve(dirs, dns_name, &read(&certificate)?, &read(&key)?, control, RELOAD_WAIT, RELOAD_POLL)
 }
 
-/// Whether lego holds a certificate the control plane does not serve yet.
+/// Whether lego holds a certificate the control plane does not serve yet, or the served pair is not
+/// lego's pair (an install interrupted between the key and the certificate).
 pub fn due(dirs: &RemoteDirs, dns_name: &str) -> bool {
-    fingerprint_file(&files(dirs, dns_name, false).0) != fingerprint_file(&served_files(dirs).0)
+    let (held_certificate, held_key) = files(dirs, dns_name, false);
+    let (served_certificate, served_key) = served_files(dirs);
+    fingerprint_file(&held_certificate) != fingerprint_file(&served_certificate)
+        || fs::read(held_key).ok() != fs::read(served_key).ok()
 }
 
 /// What a renewal did.
