@@ -187,3 +187,33 @@
   .admin-dialog > * { flex-shrink: 0; }
   .admin-dialog form { inline-size: 100%; }
 }
+
+.admin-areas-search input { inline-size: 100%; }
+.admin-areas-group { display: grid; gap: 2px; margin-block: 4px; }
+.admin-areas-group-label { padding: 4px 10px; color: var(--muted); font-size: 12px; }
+.admin-shell .admin-areas-group a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.admin-shell .admin-areas-group a:is(:hover, [aria-current="page"]) {
+  background: var(--selected);
+  color: var(--text);
+}
+.admin-shell .admin-areas-group a[aria-current="page"] { font-weight: 500; }
+.admin-shell .admin-areas-drawer .settings-nav { inline-size: 100%; }
+.admin-dialog.admin-areas-drawer[open] {
+  margin-inline-start: 0;
+  margin-inline-end: auto;
+  inline-size: min(320px, 90vw);
+  overflow: auto;
+}
+.admin-palette input { inline-size: 100%; }
+.admin-palette [role="listbox"] { overflow: auto; inline-size: 100%; max-block-size: 45dvh; }
+.admin-palette [role="option"] { cursor: pointer; }
+.admin-palette [aria-selected="true"] { background: var(--selected); }

@@ -1,3 +1,4 @@
+import type { CheckState } from "../../CheckStatus";
 import { submit } from "../../ActionForm";
 import { en } from "../../english";
 import { nextSort, type SortState } from "../../TableToolbar";
@@ -69,6 +70,7 @@ export interface DashboardSnapshot {
   sort?: SortState<DashboardSortColumn>;
   page?: number;
   pageSize?: number;
+  fleetCheck: CheckState;
 }
 
 function isChartPeriod(value: unknown): value is ChartPeriod {
@@ -109,6 +111,8 @@ export class DashboardController {
   private status?: DashboardActionStatus;
   private busy = false;
   private loadedOnce = false;
+  private fleetCheck: CheckState = { phase: "pending" };
+  private fleetReads = new Map<string, CheckState["phase"]>();
   private loadingPromise: Promise<void> | null = null;
   private listeners = new Set<() => void>();
   private cachedSnapshot: DashboardSnapshot;
@@ -166,7 +170,7 @@ export class DashboardController {
       metric: this.metric, period: this.period,
       selectedNodes: this.selectedNodes, fleetAction: this.fleetAction,
       pending: this.pending, once: this.once, status, message: status?.text ?? "",
-      busy: this.busy, loadedOnce: this.loadedOnce,
+      busy: this.busy, loadedOnce: this.loadedOnce, fleetCheck: this.fleetCheck,
       sort: this.sort, page: this.page, pageSize: this.pageSize,
     };
   }
@@ -247,6 +251,12 @@ export class DashboardController {
     const version = ++this.loadVersion;
     const historyVersion = ++this.historyVersion;
     const requestedPeriod = this.period;
+    this.fleetCheck = { ...this.fleetCheck, phase: "pending" };
+    this.fleetReads = new Map([["alerts", "pending"]]);
+    for (const node of this.transport.nodes) {
+      if (node.state !== "offline") this.fleetReads.set(`node:${node.id}`, "pending");
+    }
+    this.emit();
     const runLoad = async () => {
       const alertsTask = this.loadAlerts(timeoutMs, version);
       const nodeTasks = this.transport.nodes.map(node =>
@@ -263,22 +273,33 @@ export class DashboardController {
     return active;
   }
 
-  private loadAlerts(timeoutMs: number, version: number): Promise<void> {
-    const alertsPromise = this.transport.read(this.transport.primary, "alerts.list", {})
-      .then(raw => {
-        if (version !== this.loadVersion) return;
-        this.alerts = parseAlertsAnswer(raw);
-        this.emit();
-      })
-      .catch(() => {});
+  private finishFleetRead(id: string, version: number, phase: "complete" | "failed") {
+    if (version !== this.loadVersion) return;
+    this.fleetReads.set(id, phase);
+    const phases = [...this.fleetReads.values()];
+    if (phases.includes("pending")) return;
+    this.fleetCheck = phases.includes("failed")
+      ? { ...this.fleetCheck, phase: "failed" }
+      : { phase: "complete", lastSuccess: Date.now() };
+  }
 
+  private loadAlerts(timeoutMs: number, version: number): Promise<void> {
     return new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, timeoutMs);
+      const finish = (phase: "complete" | "failed") => {
+        if (version !== this.loadVersion) return;
+        this.finishFleetRead("alerts", version, phase);
+        this.emit();
+      };
+      const timer = setTimeout(() => { finish("failed"); resolve(); }, timeoutMs);
       (timer as unknown as { unref?: () => void }).unref?.();
-      void alertsPromise.then(() => {
-        clearTimeout(timer);
-        resolve();
-      });
+      void this.transport.read(this.transport.primary, "alerts.list", {})
+        .then(raw => {
+          if (version !== this.loadVersion) return;
+          this.alerts = parseAlertsAnswer(raw);
+          finish("complete");
+        })
+        .catch(() => finish("failed"))
+        .finally(() => { clearTimeout(timer); resolve(); });
     });
   }
 
@@ -300,6 +321,7 @@ export class DashboardController {
         settled = true;
         const parsed = parseSummaryAnswer(node, this.transport.primary, answer);
         this.cardsMap.set(node.id, parsed.card);
+        this.finishFleetRead(`node:${node.id}`, version, "complete");
         if (node.id === this.transport.primary) this.fleetTags = parsed.fleetTags;
         if (
           parsed.history.length > 0
@@ -317,6 +339,7 @@ export class DashboardController {
         settled = true;
         const offlineCard = { ...placeholderCard(node, this.transport.primary), status: "offline" as const, up: false, state: "offline" as const };
         this.cardsMap.set(node.id, offlineCard);
+        this.finishFleetRead(`node:${node.id}`, version, "failed");
         this.emit();
       });
 
@@ -339,11 +362,12 @@ export class DashboardController {
     const timeoutPromise = new Promise<void>(resolve => {
       const timer = setTimeout(() => {
         if (!settled && version === this.loadVersion) {
+          this.finishFleetRead(`node:${node.id}`, version, "failed");
           const current = this.cardsMap.get(node.id) ?? placeholderCard(node, this.transport.primary);
           if (current.status !== "slow") {
             this.cardsMap.set(node.id, { ...current, status: "slow" });
-            this.emit();
           }
+          this.emit();
         }
         resolve();
       }, timeoutMs);

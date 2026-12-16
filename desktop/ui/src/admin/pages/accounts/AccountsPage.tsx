@@ -1,4 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { copyText } from "../../../clipboard";
+import { CheckStatus, useCheck } from "../../CheckStatus";
 import { Confirmation, Dialog, OnceValueRow, StepUpRefused, submit, type CopyOutcome, type Refusal } from "../../ActionForm";
 import { askAnchor, askRow } from "../../ask/anchors";
 import { en } from "../../english";
@@ -346,6 +348,7 @@ export function AccountsPage({
 }) {
   const [snapshot, setSnapshot] = useState<AccountsSnapshot | undefined | null>(initialSnapshot);
   const [selectedUser, setSelectedUser] = useState<string | null>(initialSelectedUser);
+  const { check, run } = useCheck<AccountsSnapshot>(initialSnapshot ? "complete" : "pending");
   const [pending, setPending] = useState<Pending>();
   const [required, setRequired] = useState(false);
   const [refused, setRefused] = useState<Refusal>();
@@ -403,19 +406,16 @@ export function AccountsPage({
     syncPersonLimits(entry);
   }
 
-  useEffect(() => {
-    let live = true;
-    setSnapshot(null);
-    loadAccounts(transport, node.id)
-      .then(next => { if (live) setSnapshot(next); })
-      .catch(() => { if (live) setSnapshot(undefined); });
-    if (linksListed) {
-      transport.read(node.id, "node.sso.links", {})
-        .then(raw => { if (live) setLinks(parseLinks(raw) ?? []); })
-        .catch(() => { if (live) setLinks([]); });
-    }
-    return () => { live = false; };
-  }, [transport, node.id]);
+  const refresh = useCallback(() => run(async () => {
+    const next = await loadAccounts(transport, node.id);
+    if (!next) throw new Error(text.unreadable);
+    setSnapshot(next);
+    if (linksListed) setLinks(parseLinks(await transport.read(node.id, "node.sso.links", {}).catch(() => undefined)) ?? []);
+    return next;
+  }), [run, transport, node.id]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+  const checkStatus = <CheckStatus id="accounts" check={check} retry={refresh} failure={text.unreadable} pending={text.loading} stale />;
 
   async function execute(item: Pending, proof?: string) {
     const asked = required;
@@ -491,8 +491,7 @@ export function AccountsPage({
     else void execute(item);
   }
 
-  if (snapshot === null) return <p>{text.loading}</p>;
-  if (!snapshot) return <p>{text.unreadable}</p>;
+  if (!snapshot) return checkStatus;
 
   const usernames = snapshot.users.map(u => u.username);
   const groupNames = snapshot.groups.map(g => g.name);
@@ -520,6 +519,7 @@ export function AccountsPage({
     : [];
 
   return <div className="admin-accounts">
+    {checkStatus}
     <p>{text.primaryNote(primaryNode?.name ?? transport.primary)}</p>
     {session.signedIn && session.role === "admin" && !session.apiKey && <PrimaryFeedback key={session.user} />}
     <p>{text.fleetDefaults(fleetSessions, fleetTokens)}</p>
