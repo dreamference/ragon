@@ -10,7 +10,7 @@ mod launcher_test_home;
 
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -302,13 +302,13 @@ async fn logout_all_deletes_the_sessions_then_hands_the_logout_to_codex() {
     assert!(!stub.seen.lock().unwrap().iter().any(|r| r.contains("/keys")), "API keys are kept");
 }
 
-async fn pair(args: &[&str], stub: &Stub, home: &PathBuf) -> (i32, String) {
+async fn pair(args: &[&str], stub: &Stub, home: &Path) -> (i32, String) {
     let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     let mut input = Cursor::new(Vec::new());
     let mut out = Vec::new();
     let outcome = {
         let mut io = Io { input: &mut input, out: &mut out, tty: false };
-        commands::run_pair(&args, &stub.gate, home, &mut io).await.unwrap()
+        commands::run_pair_for_platform(&args, &stub.gate, home, home.parent(), &mut io, true).await.unwrap()
     };
     (outcome.code, String::from_utf8(out).unwrap())
 }
@@ -329,13 +329,13 @@ async fn pair_prints_a_code_for_the_signed_in_user_and_leaves_the_bridge_its_pri
     assert_eq!(code, 2, "{out}");
 }
 
-async fn pair_in(args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (i32, String) {
+async fn pair_in(args: &[&str], stub: &Stub, home: &Path, profile: &Path, stdin: &str) -> (i32, String) {
     let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     let mut input = Cursor::new(stdin.as_bytes().to_vec());
     let mut out = Vec::new();
     let outcome = {
         let mut io = Io { input: &mut input, out: &mut out, tty: false };
-        commands::run_pair(&args, &stub.gate, home, &mut io).await.unwrap()
+        commands::run_pair_for_platform(&args, &stub.gate, home, Some(profile), &mut io, true).await.unwrap()
     };
     (outcome.code, String::from_utf8(out).unwrap())
 }
@@ -348,8 +348,12 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     let stub = stub(&[]);
     let base = tempdir("pair-signal");
     let user_home = base.join("users/ann");
-    let home = user_home.join(".ragon");
+    // CODEX_HOME moved out of the profile: the key is still the profile's, never one beside it.
+    let home = base.join("apps/ragon-home");
     std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&user_home).unwrap();
+    std::fs::create_dir_all(base.join("apps/.config/dreamference")).unwrap();
+    std::fs::write(base.join("apps/.config/dreamference/service-key"), "sk-wrong-app-parent\n").unwrap();
     // Unrelated service-key files in parent or sibling folders must never override `~/.config/dreamference/service-key`.
     std::fs::create_dir_all(base.join("users/secrets")).unwrap();
     std::fs::write(base.join("users/service-key"), "sk-wrong-parent\n").unwrap();
@@ -357,20 +361,20 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     std::fs::write(user_home.join("service-key"), "sk-wrong-home-root\n").unwrap();
     let file = base.join("binding.json");
     let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
-    let (code, out) = pair_in(&args, &stub, &home, "").await;
+    let (code, out) = pair_in(&args, &stub, &home, &user_home, "").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.starts_with("Not signed in"), "{out}");
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    let (code, out) = pair_in(&args, &stub, &home, "wrong\n").await;
+    let (code, out) = pair_in(&args, &stub, &home, &user_home, "wrong\n").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("Password for ann"), "{out}");
     assert!(!stub.seen.lock().unwrap().iter().any(|r| r.starts_with("POST /ragon/v1/bindings ")), "no code without the password");
-    let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&args, &stub, &home, &user_home, "right\n").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("no node service key"), "{out}");
     std::fs::create_dir_all(user_home.join(".config/dreamference")).unwrap();
     std::fs::write(user_home.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
-    let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&args, &stub, &home, &user_home, "right\n").await;
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("Signal +15550001 is bound to ann") && !out.contains("sk-ragon-bound"), "{out}");
     let binding: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -414,11 +418,51 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     let mut input = Cursor::new(b"right\n".to_vec());
     let mut sink = Vec::new();
     let mut io = Io { input: &mut input, out: &mut sink, tty: false };
-    assert!(commands::run_pair(&again, &stub.gate, &home, &mut io).await.is_err(), "an existing binding file is never reused");
+    assert!(commands::run_pair_for_platform(&again, &stub.gate, &home, Some(&user_home), &mut io, true).await.is_err(), "an existing binding file is never reused");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     let seen = stub.seen.lock().unwrap();
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ") && r.ends_with("Bearer at")));
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));
+    assert!(!seen.iter().any(|r| r.contains("sk-wrong")), "no other key is ever sent");
+}
+
+/// The user's profile for `ragon pair` is the OS profile (HOME, else USERPROFILE), never the
+/// parent of CODEX_HOME.
+#[test]
+async fn the_pairing_profile_is_the_users_not_the_app_homes_parent() {
+    assert_eq!(commands::user_profile(), ragon_node_locator::home_dir());
+}
+
+/// A binding file goes only to a volume that keeps its DACL (NTFS sets FILE_PERSISTENT_ACLS;
+/// FAT32 and exFAT do not), whatever else the volume can do.
+#[test]
+async fn a_secret_file_needs_a_volume_that_keeps_permissions() {
+    const NTFS: u32 = 0x03E7_06FF;
+    const FAT32: u32 = 0x0002_0206;
+    const EXFAT: u32 = 0x0002_0206 | 0x0000_0004;
+    assert!(commands::volume_keeps_acls(NTFS));
+    assert!(commands::volume_keeps_acls(commands::FILE_PERSISTENT_ACLS));
+    for flags in [0, FAT32, EXFAT, !commands::FILE_PERSISTENT_ACLS] {
+        assert!(!commands::volume_keeps_acls(flags), "{flags:#x}");
+    }
+}
+
+/// Windows, on a volume without file permissions (a box proof formats a FAT32 VHD and names a
+/// folder on it in RAGON_TEST_NO_ACL_DIR): the secret file is refused and nothing is left there.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a FAT32 or exFAT folder in RAGON_TEST_NO_ACL_DIR (box proof)"]
+async fn a_secret_file_is_refused_on_a_volume_without_permissions() {
+    let dir = PathBuf::from(std::env::var("RAGON_TEST_NO_ACL_DIR").unwrap());
+    let file = dir.join(format!("binding-{}.json", std::process::id()));
+    let err = commands::create_secret_file(&file).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported, "{err}");
+    assert!(err.to_string().contains("keeps no file permissions"), "{err}");
+    assert!(!file.exists(), "nothing is left behind");
+    // On the ordinary temp folder (NTFS) the same call succeeds.
+    let ok = std::env::temp_dir().join(format!("binding-ntfs-{}.json", std::process::id()));
+    drop(commands::create_secret_file(&ok).unwrap());
+    std::fs::remove_file(&ok).unwrap();
 }
 
 /// Without a platform private-file writer for Signal (neither Unix nor Windows), `ragon pair signal` refuses
@@ -442,7 +486,7 @@ async fn pair_signal_refuses_without_writing_binding_when_platform_lacks_private
     let mut out = Vec::new();
     let outcome = {
         let mut io = Io { input: &mut input, out: &mut out, tty: false };
-        commands::run_pair_for_platform(&args, &stub.gate, &home, &mut io, false).await.unwrap()
+        commands::run_pair_for_platform(&args, &stub.gate, &home, Some(&base), &mut io, false).await.unwrap()
     };
     let out = String::from_utf8(out).unwrap();
     assert_eq!(outcome.code, 2, "{out}");
