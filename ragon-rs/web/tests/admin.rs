@@ -2820,6 +2820,7 @@ impl ragon_web_server::admin::jobs::JobBoard for TwoStarters {
             job("aaaaaaaaaaaaaaaa", "chat.stop", "u1"),
             job("bbbbbbbbbbbbbbbb", "chat.stop", "u2"),
             job("cccccccccccccccc", "chat.start", "u1"),
+            job("dddddddddddddddd", "status", "u1"),
         ];
         Box::pin(async move { Ok(jobs) })
     }
@@ -2861,4 +2862,30 @@ async fn a_scoped_key_sees_only_its_own_accounts_operations_of_granted_actions()
         cancel.origin = None;
         assert_eq!(send(&env, &cancel.as_token(operate)).await.0, StatusCode::NOT_FOUND);
     }
+}
+
+#[tokio::test]
+async fn a_read_key_cancels_nothing_and_a_key_without_a_scope_reaches_no_operation() {
+    let env = env("rest-operation-scopes", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts({
+        let store = store.clone();
+        move |parts| parts.keys = store
+    });
+    env.server.admin.jobs.set_board(Arc::new(TwoStarters));
+    let read = rest_key(&env, "read", &["status"], 2).await;
+    let mut cancel = rest_post(N1, "operations/dddddddddddddddd:cancel", json!({}), 9);
+    cancel.origin = None;
+    assert_eq!(send(&env, &cancel.as_token(read)).await.0, StatusCode::FORBIDDEN);
+
+    let set = ["chat.stop".to_string()];
+    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci", "admin_key": true }));
+    store.mint(&env.server.policy.admin_actions, "u1", "ana", "ci", &ragon_web_server::auth::sha256_hex("tok-key"), &set, "1h").unwrap();
+    // With the page's own Origin, so the request is admitted as far as the routes themselves.
+    for path in ["operations", "operations/aaaaaaaaaaaaaaaa", "operations/aaaaaaaaaaaaaaaa/log", "operations/aaaaaaaaaaaaaaaa/artifact"] {
+        let request = Spec::get(&format!("v1/nodes/{N1}/{path}")).as_token("tok-key");
+        assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    let mut cancel = rest_post(N1, "operations/aaaaaaaaaaaaaaaa:cancel", json!({}), 10);
+    assert_eq!(send(&env, &cancel.as_token("tok-key")).await.0, StatusCode::NOT_FOUND);
 }

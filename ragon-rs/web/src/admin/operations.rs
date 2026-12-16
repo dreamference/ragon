@@ -3,6 +3,7 @@
 //!
 //! A signed-in administrator sees every job of the node. A scoped key sees only jobs its own account
 //! started for an action the key is granted; any other job is answered like one that does not exist.
+//! Cancelling needs the operate scope, and a key made before scopes reaches none of these routes.
 
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ use super::discovery;
 use super::jobs;
 use super::registry::Binding;
 use super::registry::OPERATIONS;
+use super::registry::Scope;
 use super::rest;
 use super::text;
 use crate::server::Server;
@@ -238,8 +240,17 @@ async fn cancel(request: &Request<'_>, headers: &HeaderMap, id: &str, body: Body
     if !super::wire_json::object(&bytes).is_ok_and(|fields| fields.is_empty()) {
         return invalid();
     }
-    if let Err(response) = request.job(id).await {
-        return response;
+    let job = match request.job(id).await {
+        Ok(job) => job,
+        Err(response) => return response,
+    };
+    // Seeing a job is not stopping it: a read key never changes a node.
+    if request.key.is_some_and(|key| key.scope == Some(Scope::Read)) {
+        return request.refuse(StatusCode::FORBIDDEN, "scope_refused");
+    }
+    // An ended job answers with its record, and nothing is asked to stop.
+    if !matches!(state(&job), "queued" | "running") {
+        return answer(StatusCode::ACCEPTED, project(&job));
     }
     let message = json!({"job": id, "nonce": nonce}).to_string();
     let done = jobs::cancel(request.server, request.caller, message.as_bytes()).await;
@@ -273,6 +284,10 @@ pub(super) async fn serve(
     body: Body,
 ) -> Response {
     let request = Request { server, caller, key, operation, node };
+    // A key made before scopes reached only `run`: these routes do not widen it.
+    if key.is_some_and(|key| key.scope.is_none()) {
+        return request.missing();
+    }
     // A key without a record was refused at the door; a node outside the fleet has no jobs.
     let known = server.admin.parts().fleet.nodes().iter().any(|known| known.id == node);
     if !known {

@@ -346,6 +346,7 @@ struct Board {
     /// The state a cancel answers when set (a unit that still stops); `cancelled` otherwise.
     cancel_state: Mutex<Option<String>>,
     down: Mutex<bool>,
+    bundle: Mutex<Option<ragon_web_server::admin::BundleDownload>>,
 }
 
 impl JobBoard for Board {
@@ -354,6 +355,15 @@ impl JobBoard for Board {
     }
 
     fn recovers_group_locks(&self) -> bool { true }
+
+    fn bundle(&self, _node: Option<&str>, _id: &str, caller_id: &str, _caller_name: &str) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::BundleDownload, ragon_web_server::admin::BundleError>> {
+        let found = if caller_id == "u1" {
+            self.bundle.lock().unwrap().clone().ok_or(ragon_web_server::admin::BundleError::Missing)
+        } else {
+            Err(ragon_web_server::admin::BundleError::Forbidden("another admin"))
+        };
+        Box::pin(async move { found })
+    }
 
     fn list(&self, node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, JobError>> {
         let down = *self.down.lock().unwrap();
@@ -2348,4 +2358,33 @@ async fn an_operation_log_pages_by_sequence_and_a_cancel_is_acknowledged() {
     let elsewhere = Spec { path: format!("/api/admin/v1/nodes/{N1}/operations/{JOB3}:cancel"), ..cancel };
     assert_eq!(send(&env, &elsewhere).await.0, StatusCode::NOT_FOUND);
     assert_eq!(board.cancelled.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_ended_or_uncancellable_operation_is_never_told_to_stop_and_a_bundle_downloads() {
+    let (env, board) = with_board("operation-ends").await;
+    let (bundle_job, restore) = ("dddddddddddddddd", "eeeeeeeeeeeeeeee");
+    board.entries.lock().unwrap().extend([
+        entry(bundle_job, N1, "diag.bundle", "done", "2026-12-01T11:00:00Z"),
+        entry(restore, N1, "backup.restore", "running", "2026-12-01T12:00:00Z"),
+    ]);
+    let cancel = |id: &str, nonce| {
+        let mut request = Spec::post(&format!("v1/nodes/{N1}/operations/{id}:cancel"), json!({}));
+        request.headers.push(("idempotency-key", Box::leak(uuid(nonce).into_boxed_str())));
+        request
+    };
+    let (status, body) = send(&env, &cancel(JOB1, 81)).await;
+    assert_eq!((status, json_of(&body)["state"].as_str()), (StatusCode::ACCEPTED, Some("succeeded")));
+    assert_eq!(send(&env, &cancel(restore, 82)).await.0, StatusCode::CONFLICT);
+    assert!(board.cancelled.lock().unwrap().is_empty());
+
+    board.bundle.lock().unwrap().replace(ragon_web_server::admin::BundleDownload {
+        node: N1.into(),
+        file_name: "support.tar.gz".into(),
+        bytes: vec![0x1f, 0x8b, 8, 0],
+    });
+    let artifact = Spec::get(&format!("v1/nodes/{N1}/operations/{bundle_job}/artifact"));
+    let (status, _) = send(&env, &artifact).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(send(&env, &artifact.as_token(BO)).await.0, StatusCode::FORBIDDEN);
 }
