@@ -579,7 +579,8 @@ class AdminVetter {
         if (optional || kind === "bool") continue;
         throw new AdminRefusal(`\`${owner}\`: \`${key}\` is missing`);
       }
-      const why = this.value(kind, given[key], given);
+      const grantKind = owner === "admin.key.mint" && key === "actions" && !own(given, "scope") ? "list:action:safe" : kind;
+      const why = this.value(grantKind, given[key], given);
       if (why) throw new AdminRefusal(`\`${owner}\`: \`${key}\` is ${why}`);
     }
   }

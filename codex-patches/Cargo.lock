@@ -10504,6 +10504,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures",
+ "hmac 0.12.1",
  "hyper",
  "hyper-util",
  "libc",

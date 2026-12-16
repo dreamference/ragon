@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::policy::AdminCatalogue;
@@ -19,7 +19,7 @@ pub enum Binding {
     Resource,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
     Read,
@@ -47,12 +47,21 @@ pub struct Operation {
     #[serde(default)]
     pub parameters: Vec<Value>,
     pub request_body: Option<Value>,
+    pub security: Option<Vec<Value>>,
     /// A projected resource must also authorize its underlying catalogue read.
     pub source_action: Option<String>,
+    /// Stable resource selector used in the explicit confirmation. Absent for a node-wide action.
+    pub target_field: Option<String>,
+    /// Destructive even when the catalogue classifies the action below danger.
+    #[serde(default)]
+    pub destructive: bool,
 }
 
-pub static OPERATIONS: LazyLock<Vec<Operation>> =
-    LazyLock::new(|| serde_json::from_str(DESCRIPTION).expect("typed Admin REST registry"));
+pub static OPERATIONS: LazyLock<Vec<Operation>> = LazyLock::new(|| {
+    let ops: Vec<Operation> = serde_json::from_str(DESCRIPTION).expect("typed Admin REST registry");
+    validate(&ops, &crate::policy::Policy::embedded().admin_actions).expect("complete Admin REST bindings");
+    ops
+});
 
 /// Check the register in both directions. Keep resource adapters out of catalogue dispatch,
 /// even if an adapter's operation ID is accidentally reused for a command.
@@ -93,7 +102,7 @@ pub fn validate(operations: &[Operation], catalogue: &AdminCatalogue) -> Result<
         let suffix = op.path.strip_prefix("/nodes/{nodeId}/").unwrap_or("");
         if suffix.is_empty()
             || suffix.contains(['{', '}'])
-            || (entry["noKey"] == true) != op.scope.is_none()
+            || (entry["noKey"] == true && op.scope.is_some())
         {
             return Err(format!("invalid catalogue binding: {}", op.id));
         }
@@ -108,6 +117,16 @@ pub fn validate(operations: &[Operation], catalogue: &AdminCatalogue) -> Result<
         {
             return Err(format!(
                 "GET may submit a changing or background command: {}",
+                op.id
+            ));
+        }
+        if op
+            .target_field
+            .as_ref()
+            .is_some_and(|field| entry["inputs"].get(field).is_none())
+        {
+            return Err(format!(
+                "confirmation target is not a policy input: {}",
                 op.id
             ));
         }
@@ -134,6 +153,54 @@ pub fn catalogue_route<'a>(method: &str, path: &'a str) -> Option<(&'static Oper
                 && op.path.strip_prefix("/nodes/{nodeId}/") == Some(suffix)
         })
         .map(|op| (op, node))
+}
+
+/// Captures in fixed resource adapters. Node IDs use the same grammar as the policy.
+#[derive(Default)]
+pub struct Parameters<'a> {
+    pub node: Option<&'a str>,
+    pub id: Option<&'a str>,
+    pub list: Option<&'a str>,
+}
+
+pub fn resource_route<'a>(
+    method: &str,
+    path: &'a str,
+) -> Option<(&'static Operation, Parameters<'a>)> {
+    OPERATIONS
+        .iter()
+        .filter(|op| op.binding == Binding::Resource && op.method == method)
+        .find_map(|op| {
+            let mut captured = Parameters::default();
+            let mut given = path.split('/');
+            for part in op.path.split('/') {
+                let raw = given.next()?;
+                if !part.starts_with('{') {
+                    if part != raw {
+                        return None;
+                    }
+                    continue;
+                }
+                let (field, suffix) = part.strip_prefix('{')?.split_once('}')?;
+                let value = raw.strip_suffix(suffix)?;
+                if value.is_empty()
+                    || value.len() > 256
+                    || matches!(value, "." | "..")
+                    || !value
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+                {
+                    return None;
+                }
+                match field {
+                    "nodeId" if crate::policy::admin_node_id(value) => captured.node = Some(value),
+                    "id" => captured.id = Some(value),
+                    "list" => captured.list = Some(value),
+                    _ => return None,
+                }
+            }
+            given.next().is_none().then_some((op, captured))
+        })
 }
 
 #[cfg(test)]
