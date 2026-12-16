@@ -41,6 +41,16 @@ function queryInputs(action, query) {
 
 // The web page calls /api/admin/v1 where the node serves it. The fixtures speak the page's own
 // messages, so a v1 request is read back into one and its answer put into v1's shape.
+// The v1 rules of rest.rs and mod.rs that the page has to satisfy (ragon-rs/web/src/admin).
+const OWN_NODE = ["diag.bundle", "energy.show", "backup.destinations", "services.restart",
+  "storage.clean", "storage.usage", "quiet-hours.set"];
+const ACCOUNTS = /^node\.(user|group)\./;
+const refused = (status, code) => ({ status, body: { error: { code, message: "refused", requestId: "0" } } });
+// Every refusal but a 404 is rewritten to a code, a message and a request id.
+const wrapped = answer => answer.status < 300 || answer.status === 404 ? answer
+  : refused(answer.status, answer.status === 428 ? "step_up_required" : "unavailable");
+const primaryOf = fixture => fixture.answer({ type: "admin/nodes" }).body.primary;
+
 async function answerWeb(fixture, request) {
   const url = new URL(request.url());
   const headers = request.headers();
@@ -50,24 +60,32 @@ async function answerWeb(fixture, request) {
   }
   const path = url.pathname.slice("/api/admin/v1".length);
   const body = request.method() === "GET" ? {} : request.postDataJSON();
-  if (path === "/session/step-ups") return fixture.answer({ type: "admin/stepUp", ...body });
+  if (path === "/session/step-ups") return wrapped(fixture.answer({ type: "admin/stepUp", ...body }));
   const picked = /^\/nodes\/([^/]+)\/choices\/([^/]+)$/.exec(path);
   if (picked) {
-    const answer = fixture.answer({ type: "admin/pick", node: decodeURIComponent(picked[1]), list: decodeURIComponent(picked[2]) });
-    if (answer.status !== 200) return answer;
-    return { status: 200, body: { items: answer.body.items.map(id => ({ id, label: id })), nextPageToken: null } };
+    const [node, list] = [picked[1], picked[2]].map(decodeURIComponent);
+    if (ACCOUNTS.test(list) && node !== primaryOf(fixture)) return refused(403, "policy_refused");
+    const answer = fixture.answer({ type: "admin/pick", node, list });
+    if (answer.status !== 200) return wrapped(answer);
+    const items = [...answer.body.items].sort().map(id => ({ id, label: id }));
+    return { status: 200, body: { items, nextPageToken: null } };
   }
   const { ADMIN_ROUTES } = await server.ssrLoadModule("/src/admin/generated/routes.ts");
   const node = decodeURIComponent(path.split("/")[2]);
-  const [action] = Object.entries(ADMIN_ROUTES).find(([, route]) => route.binding === "catalogue"
-    && route.method === request.method() && route.path.replace("{nodeId}", encodeURIComponent(node)) === path) ?? [];
+  const [action, route] = Object.entries(ADMIN_ROUTES).find(([, found]) => found.binding === "catalogue"
+    && found.method === request.method() && found.path.replace("{nodeId}", encodeURIComponent(node)) === path) ?? [];
   assert.ok(action, `no v1 route for ${request.method()} ${path}`);
   const { confirm, confirmPhrase, ...inputs } = request.method() === "GET" ? queryInputs(action, url.searchParams) : body;
-  if (confirm) assert.deepEqual([confirm.action, confirm.nodeId], [action, node]);
+  if (ACCOUNTS.test(action) && node !== primaryOf(fixture)) return refused(403, "policy_refused");
+  if (OWN_NODE.includes(action) && inputs.node !== node) return refused(400, "invalid_request");
+  const destructive = route.destructive || route.danger || route.dangerWhen?.some(rule =>
+    rule.present ? inputs[rule.field] !== undefined : inputs[rule.field] === rule.equals);
+  if (destructive && !confirm) return refused(428, "confirmation_required");
+  if (confirm && (confirm.action !== action || confirm.nodeId !== node
+    || confirm.target !== (inputs[route.targetField] ?? node))) return refused(400, "invalid_confirmation");
   const stepUp = headers["admin-step-up"];
-  const answer = fixture.answer({ type: "admin/run", action, node, inputs,
-    nonce: headers["idempotency-key"] ?? "00000000-0000-4000-8000-000000000000", ...(stepUp && { stepUp }) });
-  return answer.status === 428 ? { status: 428, body: { error: { code: "step_up_required" } } } : answer;
+  return wrapped(fixture.answer({ type: "admin/run", action, node, inputs,
+    nonce: headers["idempotency-key"] ?? "00000000-0000-4000-8000-000000000000", ...(stepUp && { stepUp }) }));
 }
 
 for (const host of ["web", "electron"]) {
@@ -508,7 +526,9 @@ const ANA_KEY_SELECTOR = `${"a".repeat(32)}:${"b".repeat(32)}`;
 const PLANTED_RAW_KEY = `sk-ragon-${"z".repeat(43)}`;
 const PLANTED_KEY_HASH = "e".repeat(64);
 
-function syntheticAccountsAdmin() {
+// Account messages name the selected node, which the old route redirects; over v1 the web page
+// names the primary itself.
+function syntheticAccountsAdmin(authority) {
   let keys = [{ selector: ANA_KEY_SELECTOR, username: "ana", name: `workstation-${PLANTED_RAW_KEY}`, lastUse: 1_764_583_200 }];
   let keysUnavailable = false;
   let removed = [{ selector: "kept-person", name: "kept-person", removed: 1_764_500_000, keptUntil: 1_767_092_000, hasChat: false }];
@@ -555,7 +575,7 @@ function syntheticAccountsAdmin() {
         throw new Error(`Unexpected picker ${message.list}`);
       }
       case "admin/stepUp":
-        assert.equal(message.node, MEMBER);
+        assert.equal(message.node, authority);
         assert.equal(message.password, "sample-accounts-proof");
         assert.ok(["node.user.invite", "node.user.reset", "node.user.stop", "node.user.purge"].includes(message.action));
         return ok({ token: `accounts-step-up:${message.node}:${message.action}:${message.inputsHash}` });
@@ -598,7 +618,7 @@ function syntheticAccountsAdmin() {
         const hash = createHash("sha256").update(JSON.stringify(message.inputs)).digest("hex");
         const expectedStep = `accounts-step-up:${message.node}:${message.action}:${hash}`;
         if (message.action === "node.user.invite") {
-          assert.equal(message.node, MEMBER);
+          assert.equal(message.node, authority);
           assert.equal(message.stepUp, expectedStep);
           return ok({ ok: true, risk: "danger", result: {
             ok: true, summary: "Invite created (admin). Copy it before closing.",
@@ -610,7 +630,7 @@ function syntheticAccountsAdmin() {
           } });
         }
         if (message.action === "node.user.reset") {
-          assert.equal(message.node, MEMBER);
+          assert.equal(message.node, authority);
           assert.equal(message.stepUp, expectedStep);
           if (message.inputs.channel) {
             return ok({ ok: true, risk: "danger", result: {
@@ -624,7 +644,7 @@ function syntheticAccountsAdmin() {
           } });
         }
         if (message.action === "node.group.set") {
-          assert.equal(message.node, MEMBER);
+          assert.equal(message.node, authority);
           groups.set(message.inputs.group, {
             name: message.inputs.group,
             members: message.inputs.members ?? [],
@@ -634,11 +654,11 @@ function syntheticAccountsAdmin() {
           return ok({ ok: true, risk: "change", result: { ok: true, summary: `Group ${message.inputs.group} saved.` } });
         }
         if (message.action === "node.user.limits") {
-          assert.equal(message.node, MEMBER);
+          assert.equal(message.node, authority);
           return ok({ ok: true, risk: "change", result: { ok: true, summary: "Limits updated for ana." } });
         }
         if (message.action === "node.user.stop") {
-          assert.equal(message.node, MEMBER);
+          assert.equal(message.node, authority);
           assert.deepEqual(message.inputs, { key: ANA_KEY_SELECTOR, name: "ana" });
           if (message.stepUp !== expectedStep) {
             return { status: 428, body: { stepUp: "required", risk: "risky" } };
@@ -651,7 +671,7 @@ function syntheticAccountsAdmin() {
           } });
         }
         if (message.action === "node.user.purge") {
-          assert.equal(message.node, MEMBER);
+          assert.equal(message.node, authority);
           assert.equal(message.stepUp, expectedStep);
           assert.deepEqual(message.inputs, { name: "kept-person" });
           removed = [];
@@ -670,7 +690,7 @@ for (const host of ["web", "electron"]) {
   test(`T15 primary-authoritative Accounts and A53 keys in the ${host} renderer`, async () => {
     const page = await browser.newPage({ bypassCSP: true });
     const origin = new URL(server.resolvedUrls.local[0]).origin;
-    const fixture = syntheticAccountsAdmin();
+    const fixture = syntheticAccountsAdmin(host === "web" ? PRIMARY : MEMBER);
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerAccountsAdmin", fixture.answer);

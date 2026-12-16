@@ -100,6 +100,24 @@ describe("sendOnV1", () => {
   });
 });
 
+describe("what stays on the old route", () => {
+  const refused = (action: string, inputs: Record<string, unknown> = {}) =>
+    sendOnV1("admin/run", run(action, inputs), exchange().send);
+
+  it("keeps the actions v1 cannot yet answer as the page needs", () => {
+    for (const action of ["fleet.run", "admin.key.mint", "signal.pair-code", "chat.pair-code", "desktop.install"]) {
+      expect(refused(action), action).toBeNull();
+    }
+    expect(refused("node.migrate", { secondary: ["b"] })).toBeNull();
+  });
+
+  it("sends a node-addressed action only when its node input is the path node", () => {
+    expect(refused("storage.usage", { node })).not.toBeNull();
+    expect(refused("storage.usage", { node: "other" })).toBeNull();
+    expect(refused("storage.usage")).toBeNull();
+  });
+});
+
 describe("withBools", () => {
   it("fills the booleans the action knows and keeps the given ones", () => {
     expect(withBools("node.remove", { name: "x" })).toEqual({ name: "x", wipe: false });
