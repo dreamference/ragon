@@ -17,6 +17,7 @@
 //! copied), then [`health::wait_healthy`], then [`models::commit`] or [`models::rollback`].
 
 pub mod archive;
+pub mod cli;
 pub mod health;
 pub mod manifest;
 pub mod models;

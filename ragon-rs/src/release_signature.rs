@@ -13,6 +13,11 @@
 //! that is not in it is accepted only through a key transition: the release carries the new key
 //! (`release-key-transition.pub`) and that file signed by a key that is trusted, under its own
 //! namespace, so a signature over checksums can never be mistaken for one over a key.
+//!
+//! The update and its rollback are drilled before each release against a stand-in release signed
+//! with a test key. Only a build with the `standin-release` feature (a test build; no release
+//! workflow enables it) also trusts the keys in the file `RAGON_STANDIN_RELEASE_KEYS` names; a
+//! release build ignores that variable.
 
 use anyhow::{bail, Context};
 use base64::Engine;
@@ -21,6 +26,8 @@ use sha2::{Digest, Sha256, Sha512};
 
 /// The keys this build trusts: one OpenSSH public key per line, `#` comments allowed.
 pub const TRUSTED_KEYS: &str = include_str!("../release-signing.pub");
+/// In a `standin-release` test build, the file of extra keys for a stand-in release.
+pub const STANDIN_KEYS_ENV: &str = "RAGON_STANDIN_RELEASE_KEYS";
 /// `ssh-keygen -Y sign -n` for `SHA256SUMS`.
 pub const RELEASE_NAMESPACE: &str = "ragon-release";
 /// `ssh-keygen -Y sign -n` for a key transition. A different namespace, so a checksums signature
@@ -271,6 +278,32 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The keys `ragon update` trusts: the compiled-in ones, plus a stand-in release's test keys in a
+/// `standin-release` test build when `RAGON_STANDIN_RELEASE_KEYS` names a key file.
+pub fn trusted_keys() -> anyhow::Result<Vec<[u8; 32]>> {
+    #[cfg(feature = "standin-release")]
+    let standin = std::env::var_os(STANDIN_KEYS_ENV)
+        .map(|path| {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("{STANDIN_KEYS_ENV}: {}", path.to_string_lossy()))?;
+            eprintln!("test build: also trusting the stand-in release keys in {}", path.to_string_lossy());
+            anyhow::Ok(text)
+        })
+        .transpose()?;
+    #[cfg(not(feature = "standin-release"))]
+    let standin: Option<String> = None;
+    with_standin(TRUSTED_KEYS, standin.as_deref())
+}
+
+/// The keys of `compiled`, then those of a stand-in key file.
+fn with_standin(compiled: &str, standin: Option<&str>) -> anyhow::Result<Vec<[u8; 32]>> {
+    let mut keys = parse_keys(compiled)?;
+    if let Some(text) = standin {
+        keys.extend(parse_keys(text).context("the stand-in release key file")?);
+    }
+    Ok(keys)
+}
+
 /// Signing as the release job does, for tests here and in `update.rs`.
 #[cfg(test)]
 pub(crate) mod testing {
@@ -336,6 +369,45 @@ XKTfKNbJyPr82bhzjbJbMb1Z1x3m5bzTQN
         let keys = parse_keys(TRUSTED_KEYS).unwrap();
         assert_eq!(keys.len(), 1);
         assert!(fingerprint(&keys[0]).starts_with("SHA256:"));
+    }
+
+    #[test]
+    fn a_release_build_trusts_only_the_compiled_in_keys() {
+        // The test binary is built without `standin-release`: the variable changes nothing.
+        let stand_in = SigningKey::from_bytes(&[9; 32]);
+        let dir = std::env::temp_dir().join(format!("ragon-standin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("standin.pub");
+        std::fs::write(&file, key_line(&stand_in)).unwrap();
+        let before = std::env::var_os(STANDIN_KEYS_ENV);
+        // SAFETY: no other test reads or writes this variable.
+        unsafe { std::env::set_var(STANDIN_KEYS_ENV, &file) };
+        let keys = trusted_keys();
+        match before {
+            Some(value) => unsafe { std::env::set_var(STANDIN_KEYS_ENV, value) },
+            None => unsafe { std::env::remove_var(STANDIN_KEYS_ENV) },
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let keys = keys.unwrap();
+        if cfg!(feature = "standin-release") {
+            assert!(keys.contains(stand_in.verifying_key().as_bytes()));
+        } else {
+            assert_eq!(keys, parse_keys(TRUSTED_KEYS).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_stand_in_key_file_adds_its_keys_after_the_compiled_in_ones() {
+        let stand_in = SigningKey::from_bytes(&[9; 32]);
+        let keys = with_standin(TRUSTED_KEYS, Some(&key_line(&stand_in))).unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0], parse_keys(TRUSTED_KEYS).unwrap()[0]);
+        assert_eq!(&keys[1], stand_in.verifying_key().as_bytes());
+        let sums = "abc  ragon-sidecars-0.9.11-windows-x86_64.zip\n";
+        let signature = sign(sums.as_bytes(), &stand_in, RELEASE_NAMESPACE);
+        assert!(verify_release(sums.as_bytes(), &signature, None, &keys).is_ok());
+        assert!(with_standin(TRUSTED_KEYS, Some("# no key\n")).is_err());
+        assert_eq!(with_standin(TRUSTED_KEYS, None).unwrap().len(), 1);
     }
 
     #[test]

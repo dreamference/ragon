@@ -761,7 +761,7 @@ async fn update_release() -> anyhow::Result<()> {
         }
     };
 
-    let trusted = release_signature::parse_keys(release_signature::TRUSTED_KEYS)?;
+    let trusted = release_signature::trusted_keys()?;
     let (all_sums, sums, signed_sums) =
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
             .await?;
@@ -1593,7 +1593,7 @@ async fn fetch_and_install_missing_sibling(
             anyhow::Ok(response.bytes().await?.to_vec())
         }
     };
-    let trusted = release_signature::parse_keys(release_signature::TRUSTED_KEYS)?;
+    let trusted = release_signature::trusted_keys()?;
     reconcile_sibling_from_release(
         command,
         install_dir,

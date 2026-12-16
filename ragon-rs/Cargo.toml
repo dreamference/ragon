@@ -13,6 +13,12 @@ license = "AGPL-3.0-or-later"
 name = "ragon_launcher"
 path = "src/lib.rs"
 
+[features]
+# Test builds only (the update and rollback drill, Windows answers Q38): `ragon update` also trusts
+# the stand-in release keys in the file RAGON_STANDIN_RELEASE_KEYS names. No release workflow enables
+# it; tests/test_standin_release.py checks that.
+standin-release = []
+
 [dependencies]
 ragon-model-transfer = { path = "model-transfer" }
 anyhow = { workspace = true }
