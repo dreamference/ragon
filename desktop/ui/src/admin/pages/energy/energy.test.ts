@@ -158,11 +158,21 @@ describe("F19 energy quiet hours near the summary", () => {
       view, error: "", controls: h("span", null, "period-controls"),
       quiet: h(QuietHoursSection, { saved: { from: "22:00", to: "06:00" }, children: h("span", null, "quiet-form") }),
     }));
-    expect(html).toContain('<section class="admin-quiet-hours" aria-label="Background quiet hours"><h3>Background quiet hours</h3><p role="status">Current quiet hours: 22:00 to 06:00 UTC.</p>');
+    expect(html).toContain('<section class="admin-quiet-hours" aria-label="Background quiet hours"><h3 aria-level="2">Background quiet hours</h3><p role="status">Current quiet hours: 22:00 to 06:00 UTC.</p>');
     const at = (needle: string) => { const index = html.indexOf(needle); expect(index, needle).toBeGreaterThanOrEqual(0); return index; };
     expect(at("Current watts")).toBeLessThan(at("Background quiet hours"));
     expect(at("quiet-form")).toBeLessThan(at("period-controls"));
     expect(at("period-controls")).toBeLessThan(at("<table"));
     expect(render(h(QuietHoursSection, { saved: null, children: null }))).toContain("Quiet hours are off.");
+  });
+});
+
+describe("energy heading order", () => {
+  it("puts the sections one level below the page heading", () => {
+    const html = render(h(EnergyLayout, {
+      view: null, error: "", controls: null, quiet: h(QuietHoursSection, { saved: null, children: null }),
+    }));
+    const levels = [...html.matchAll(/<h3([^>]*)>/g)].map(match => match[1]);
+    expect(levels).toEqual([' aria-level="2"', ' aria-level="2"']);
   });
 });
