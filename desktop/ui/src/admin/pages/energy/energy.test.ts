@@ -62,6 +62,7 @@ describe("A56 energy", () => {
     }, seen);
     expect(await loadEnergy(transport, "n1", "24h")).toEqual({
       telemetry: null,
+      telemetryUnavailable: true,
       quietHours: span,
       unavailableReason: "Power and temperature readings are unavailable on this node.",
       quietHoursUnavailable: false,

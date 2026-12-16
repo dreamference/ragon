@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { askAnchor } from "../../ask/anchors";
+import { CheckStatus, useCheck } from "../../CheckStatus";
 import {
   compareText,
   nextSort,
@@ -10,6 +11,7 @@ import {
   type SortDirection,
   type SortState,
 } from "../../TableToolbar";
+import { validRange } from "./auditSource";
 import { auditText as t } from "./auditText";
 import { auditController, type AuditLine, type AuditQuery, type AuditSource } from "./auditController";
 
@@ -35,7 +37,7 @@ export function AuditResultsTable({
   const [sort, setSort] = useState<SortState<AuditSortColumn> | undefined>(initialSort);
   const [page, setPage] = useState(initialPage);
 
-  if (lines.length === 0) return <p>{t.none}</p>;
+  if (lines.length === 0) return <p data-admin-state="empty">{t.none}</p>;
 
   const needle = filter.trim().toLowerCase();
   const filtered = needle === ""
@@ -104,15 +106,25 @@ export function AuditPage({ source, save, initial }: {
   source: AuditSource; save(name: string, text: string): void; initial?: Partial<AuditQuery> & { lines?: AuditLine[] };
 }) {
   const [query, setQuery] = useState<AuditQuery>({ from: "", to: "", result: "any", ...initial });
-  const [lines, setLines] = useState<AuditLine[] | undefined>(initial?.lines);
+  const { check, run: runCheck } = useCheck<AuditLine[]>();
+  const lines = check.value ?? initial?.lines;
+  const attempted = useRef<AuditQuery>(query);
   const [note, setNote] = useState("");
   const set = (patch: Partial<AuditQuery>) => setQuery(previous => ({ ...previous, ...patch }));
   const nodeName = (id: string) => source.nodes.find(node => node.id === id)?.name ?? id;
   const run = auditController(source, save);
-  async function search() { const r = await run.search(query); if (r.lines) setLines(r.lines); setNote(r.note); }
+  function search(next: AuditQuery) {
+    attempted.current = next;
+    setNote("");
+    return runCheck(async () => {
+      const result = await run.search(next);
+      if (!result.lines) throw new Error(result.note);
+      return result.lines;
+    });
+  }
   async function exportPeriod() { setNote((await run.exportPeriod(query)).note); }
   return <section className="admin-audit">
-    <form onSubmit={event => { event.preventDefault(); void search(); }}>
+    <form onSubmit={event => { event.preventDefault(); if (validRange(query.from, query.to)) void search(query); else setNote(t.badRange); }}>
       <label>{t.who}<input {...askAnchor("audit", "audit.search.who")} value={query.who ?? ""} autoComplete="off" onChange={e => set({ who: e.target.value || undefined })} /></label>
       <label>{t.what}<input {...askAnchor("audit", "audit.search.action")} value={query.action ?? ""} autoComplete="off" onChange={e => set({ action: e.target.value || undefined })} /></label>
       <label>{t.node}<select {...askAnchor("audit", "audit.search.node")} aria-label={t.node} value={query.node ?? ""} onChange={e => set({ node: e.target.value || undefined })}>
@@ -125,6 +137,7 @@ export function AuditPage({ source, save, initial }: {
       <button type="button" onClick={() => void exportPeriod()}>{t.exportPeriod}</button>
     </form>
     <p {...askAnchor("audit", "fact.audit.retention")}>{t.retention}</p>
+    <CheckStatus id="audit-search" check={check} failure={t.failed} retry={() => void search(attempted.current)} stale />
     {note && <p role="status">{note}</p>}
     {lines && <AuditResultsTable lines={lines} nodeName={nodeName} />}
   </section>;
