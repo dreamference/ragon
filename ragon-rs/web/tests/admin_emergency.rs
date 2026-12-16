@@ -217,7 +217,7 @@ async fn t36_at_the_node_a_secondary_serves_the_page_and_its_status_without_any_
 #[tokio::test]
 async fn t36_from_the_lan_the_overlay_or_a_proxy_the_page_does_not_exist() {
     let env = env("reach", true, status_reply());
-    for peer in ["192.168.1.20", "100.64.0.5"] {
+    for peer in ["192.168.1.20", "100.64.0.1"] {
         for path in ALL {
             assert_eq!(
                 send(&env, &Ask::get(path).from(peer)).await.0,
