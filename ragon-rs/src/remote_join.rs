@@ -2475,7 +2475,8 @@ mod tests {
         std::fs::create_dir_all(units.join("netbird.service")).unwrap();
         assert!(matches!(registered_in_units(&[units.as_path()]), Registered::Unresolved(why) if why.contains("netbird.service")));
         std::fs::remove_dir(units.join("netbird.service")).unwrap();
-        std::fs::write(units.join("netbird.service"), format!("[Service]\nExecStart={gone} service run\n")).unwrap();
+        // A unit names a Linux path, whatever the test host: one that is on no host.
+        std::fs::write(units.join("netbird.service"), "[Service]\nExecStart=/nonexistent/ragon-test/netbird service run\n").unwrap();
         let facts = ClientFacts::gather("linux", registered_in_units(&[units.as_path()]), fixed.clone(), None, false);
         assert!(matches!(&facts.registered, Registered::Unresolved(why) if why.contains("is not there")), "{facts:?}");
         assert!(choose_client("linux", &facts).is_err());
@@ -3003,11 +3004,13 @@ mod tests {
         (root, store)
     }
 
+    #[cfg(unix)]
     fn updates(root: &Path) -> usize {
         std::fs::read_to_string(root.join("update.log")).map_or(0, |log| log.lines().count())
     }
 
     /// What `trust_ca` does, without sudo: the pin checked, staged, planned and run.
+    #[cfg(unix)]
     fn apply(store: &SystemStore, primary: Option<(&str, &Path)>) -> usize {
         let certificate = primary.map(|(_, pem)| one_certificate(&std::fs::read(pem).unwrap()).unwrap());
         let checked = primary.zip(certificate.as_deref()).map(|((id, _), certificate)| (id, certificate));
@@ -3131,6 +3134,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // The system store is Linux's (`install`, `sh`, update-ca-certificates or update-ca-trust):
+    // the tests that run its steps run on Unix only.
+    #[cfg(unix)]
     #[test]
     fn the_primarys_ca_is_added_replaced_and_removed_on_debian_and_fedora() {
         for tool in ["update-ca-certificates", "update-ca-trust"] {
@@ -3176,6 +3182,9 @@ mod tests {
         }
     }
 
+    // The system store is Linux's (`install`, `sh`, update-ca-certificates or update-ca-trust):
+    // the tests that run its steps run on Unix only.
+    #[cfg(unix)]
     #[test]
     fn a_first_pin_hints_at_trust_ca_until_the_store_holds_it() {
         let (root, store) = fake_store("update-ca-certificates", "hint");
@@ -3190,6 +3199,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // The system store is Linux's (`install`, `sh`, update-ca-certificates or update-ca-trust):
+    // the tests that run its steps run on Unix only.
+    #[cfg(unix)]
     #[test]
     fn uninstall_shows_the_store_and_the_literal_commands() {
         for tool in ["update-ca-certificates", "update-ca-trust"] {
