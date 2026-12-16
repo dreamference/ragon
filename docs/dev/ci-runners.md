@@ -86,9 +86,17 @@ on our own Windows box, never on hosted runners. `rel11-windows-sidecars.yml` ru
 the runner labelled `rel11-win` (labels `self-hosted, Windows, X64, rel11-win`; no repository
 variable routes anything else to it). Its job-started hook refuses every event but push and
 workflow_dispatch, every ref outside `refs/heads/rel11/`, and every workflow but this one; it runs
-as the hidden non-administrator account `ghrunner` and takes `C:\ci-lock\box.lock`, the lock a box
-proof run over ssh takes too. Proofs that need an administrator (services, firewall rules,
+as the hidden non-administrator account `ghrunner` and takes a shared box lock. Proofs that need an administrator (services, firewall rules,
 `ProgramData`) are run over ssh, not by the runner.
+
+The box lock has two levels (`scripts/windows/ci-runner/box-lock.ps1`, dot-sourced by the hooks and
+by proofs run over ssh). Process-level work (a runner job, a proof with its own worktree, target
+directory and ports) holds a shared lock, one file per holder in `C:\ci-lock\shared\`, so several run
+at once. Box-level work (GPU timing, services, firewall, installs) takes the exclusive
+`C:\ci-lock\box.lock`: it creates the file first, so no new shared holder starts, then waits until
+the shared holders have finished; it never stops them. A shared lock whose owner pid has gone, or a
+runner's lock older than four hours, counts as stale. A second runner instance on the same box
+(`setup.ps1 -Name <name>-2 -RunnerDir C:\actions-runner-rel11-2 -Jobs 4`) holds its own shared lock.
 
 `scripts/windows/ci-runner/setup.ps1` sets a box up, idempotent, as the box's administrator; its
 header has the command, which passes the registration token on stdin only. `-DryRun` lists what it

@@ -52,12 +52,23 @@ def test_the_hook_admits_only_push_and_manual_runs_of_its_own_workflow() -> None
     assert "if ($event.pull_request) { throw" in text
 
 
-def test_the_hooks_share_the_box_lock_and_release_only_their_own() -> None:
-    lock = '$lock = "C:\\ci-lock\\box.lock"'
-    assert lock in hook_text()
+def test_the_hooks_hold_a_shared_lock_that_box_level_proofs_wait_for() -> None:
+    started = hook_text()
     completed = (RUNNER_DIR / "job-completed.ps1").read_text()
-    assert lock in completed
-    assert 'if ($holder -like "ci *") { Remove-Item $lock' in completed
+    lock = (RUNNER_DIR / "box-lock.ps1").read_text()
+    for text in (started, completed):
+        assert '. (Join-Path $PSScriptRoot "box-lock.ps1")' in text
+    assert 'Enter-SharedBoxLock -Name "ci-$env:RUNNER_NAME"' in started
+    assert 'Exit-SharedBoxLock -Name "ci-$env:RUNNER_NAME"' in completed
+    assert '$BoxLock = "C:\\ci-lock\\box.lock"' in lock
+    assert '$SharedDir = "C:\\ci-lock\\shared"' in lock
+    # The exclusive holder takes the box lock first, then waits for the shared holders; a shared
+    # holder steps back when an exclusive one arrived between its check and its write.
+    exclusive = lock[lock.index("function Enter-ExclusiveBoxLock"):lock.index("function Exit-ExclusiveBoxLock")]
+    assert exclusive.index("[IO.FileMode]::CreateNew") < exclusive.index("Get-SharedHolders")
+    shared = lock[lock.index("function Enter-SharedBoxLock"):lock.index("function Exit-SharedBoxLock")]
+    assert shared.count("if (-not (Test-Path $BoxLock))") == 2
+    assert "Stop-Process" not in lock
 
 
 def test_the_workflow_never_runs_on_a_pull_request_and_only_on_rel11_branches() -> None:
@@ -91,6 +102,7 @@ def test_the_setup_keeps_the_runner_unprivileged_and_the_token_off_the_command_l
     assert "Administrators -Member" not in text
     assert "$acl.SetAccessRuleProtection($true, $false)" in text
     assert 'Protect $HooksDir "ReadAndExecute"' in text
+    assert '(Join-Path $here "box-lock.ps1") $HooksDir' in text
     assert 'Protect $envFile "Read"' in text
     assert ':(DC)"' in text and "icacls.exe $RunnerDir /deny" in text
     assert "Get-FileHash $file -Algorithm SHA256" in text
