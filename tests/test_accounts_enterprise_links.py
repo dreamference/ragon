@@ -1,0 +1,426 @@
+"""Company sign-in, lane 2a (specs/DREAMFERENCE_ENTERPRISE_AUTH.md §4.1, §4.3): links.
+
+The same in-process provider and deterministic clock as lane 1's tests; passwords are made per run.
+"""
+
+import argparse
+import io
+import json
+import secrets
+import threading
+
+import pytest
+from enterprise_fake_provider import ISSUER
+from test_accounts_enterprise import Node
+
+from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
+from dreamference.accounts.accounts_enterprise_link_identity import EnterpriseLinkIdentity
+from dreamference.accounts.accounts_enterprise_links import AccountsEnterpriseLinks
+from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
+from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.lifecycle import AccountLifecycle
+
+SUBJECT = "subject-0001"
+PASSWORD = "local-" + secrets.token_urlsafe(18)
+METHODS = "/ragon/v1/users/me/sign-in-methods"
+
+
+class Primary(Node):
+    """Lane 1's node with the links answering, and one local admin."""
+
+    def __init__(self, path) -> None:
+        super().__init__(path)
+        self.pass_test()
+        self.admin = self.store.create_user("root", PASSWORD)
+
+    def restart(self) -> None:
+        super().restart()
+        self.flow.identity = EnterpriseLinkIdentity(self.flow.links)
+
+    def sign_in(self) -> tuple[dict, dict]:
+        """One browser round trip: the started transaction and the callback's answer."""
+        started = self.start("signin")
+        return started, self.finish(started)
+
+    def choose(self, started: dict, username: str = "") -> tuple[int, dict]:
+        return self.post("first", handle=started["handle"], username=username)
+
+    def first(self, username: str = "dana") -> dict:
+        started, answer = self.sign_in()
+        assert answer["reason"] == "first-sign-in", answer
+        status, tokens = self.choose(started, username)
+        assert status == 200, tokens
+        return tokens
+
+    def user_id(self, tokens: dict) -> str:
+        return self.oauth.signer.verify(tokens["access_token"])["sub"]
+
+    def session(self, name: str, password: str = PASSWORD) -> dict:
+        status, _headers, tokens = self.oauth.token(
+            {"content-type": "application/json"},
+            json.dumps(
+                {
+                    "grant_type": "password",
+                    "username": name,
+                    "password": password,
+                    "client_id": "ragon",
+                }
+            ).encode(),
+        )
+        assert status == 200, tokens
+        return tokens
+
+    def call(self, method: str, path: str, tokens: dict, **fields) -> tuple[int, dict]:
+        status, _headers, answer = self.oauth.handle(
+            method,
+            path,
+            {
+                "content-type": "application/json",
+                "authorization": "Bearer " + tokens["access_token"],
+                "x-ragon-peer": "192.0.2.7",
+            },
+            json.dumps(fields).encode() if fields else b"",
+        )
+        return status, answer
+
+    def start_link(self, tokens: dict, password: str = PASSWORD) -> tuple[int, dict]:
+        return self.call(
+            "POST", "/internal/enterprise/start", tokens, purpose="link", password=password
+        )
+
+    def linking(self, started: dict, **claims) -> dict:
+        self.provider.claim_changes = {"auth_time": int(self.clock()), **claims}
+        answer = self.finish(started)
+        self.provider.claim_changes = {}
+        return answer
+
+    def linked_user(self, name: str = "alice") -> tuple[dict, dict]:
+        user = self.store.create_user(name, PASSWORD)
+        tokens = self.session(name)
+        status, started = self.start_link(tokens)
+        assert status == 200, started
+        assert self.linking(started)["ok"]
+        return user, tokens
+
+    def people(self) -> list[str]:
+        return [user["username"] for user in self.store.list_users()]
+
+
+@pytest.fixture
+def primary(tmp_path):
+    return Primary(tmp_path / "accounts.db")
+
+
+# ----- first sign-in ------------------------------------------------------------------------
+
+
+def test_the_first_sign_in_makes_one_regular_user_and_later_ones_keep_the_id(primary):
+    started, answer = primary.sign_in()
+    assert answer["return_to"] == "/signin?company=new"
+    assert answer["max_age"] == 300
+    assert primary.people() == ["root"]
+
+    status, shown = primary.choose(started)
+    assert (status, shown["suggested"]) == (200, "user")
+
+    status, tokens = primary.choose(started, "dana")
+    assert status == 200, tokens
+    user = primary.store.user_by_name("dana")
+    assert user["role"] == "user"
+    assert primary.user_id(tokens) == user["user_id"]
+    assert "user=dana event=oidc-jit client=web result=ok" in primary.audit
+
+    # the provider renames the person: still the same account
+    primary.provider.claim_changes = {"preferred_username": "new.name", "email": "x@y.test"}
+    again, answer = primary.sign_in()
+    assert answer["reason"] == "ok", answer
+    status, tokens = primary.post("handoff", handle=again["handle"])
+    assert primary.user_id(tokens) == user["user_id"]
+    assert primary.people() == ["dana", "root"]
+    assert primary.flow.links.link_of(ISSUER, SUBJECT)["refresh"]
+
+
+def test_two_pending_first_sign_ins_of_one_person_give_one_account(primary):
+    one, _ = primary.sign_in()
+    two, _ = primary.sign_in()
+
+    first = primary.choose(one, "dana")[1]
+    second = primary.choose(two, "other")[1]
+
+    assert primary.user_id(first) == primary.user_id(second)
+    assert primary.people() == ["dana", "root"]
+    assert primary.choose(one, "third")[0] == 400
+
+
+def test_simultaneous_first_sign_ins_over_two_connections_give_one_account(primary):
+    handles = []
+    for _ in range(2):
+        handles.append(primary.sign_in()[0]["handle"])
+    barrier = threading.Barrier(2)
+    made: list[str] = []
+
+    def finish(handle: str, name: str) -> None:
+        store = AccountsStore(primary.path, "primary", audit_sink=lambda _line: None)
+        state = AccountsEnterpriseStore(store, primary.clock)
+        links = AccountsEnterpriseLinks(state)
+        barrier.wait()
+        made.append(links.create_linked(handle, name)[0]["user_id"])
+
+    threads = [
+        threading.Thread(target=finish, args=(handle, name))
+        for handle, name in zip(handles, ("dana", "dana2"), strict=True)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(made) == 2 and made[0] == made[1]
+    assert len(primary.people()) == 2
+
+
+def test_another_issuer_with_the_same_subject_is_another_identity(primary):
+    primary.first()
+    links = primary.flow.links
+    assert links.link_of("https://other.test/realms/x", SUBJECT) is None
+    assert links.link_of(ISSUER.upper(), SUBJECT) is None
+    assert links.link_of(ISSUER, SUBJECT.upper()) is None
+
+
+def test_a_name_collision_is_offered_linking_and_makes_nothing(primary):
+    primary.store.create_user("Dana", PASSWORD)
+    started, _ = primary.sign_in()
+
+    status, refusal = primary.choose(started, "dana")
+
+    assert (status, refusal["error"]) == (409, "name-taken")
+    assert "Sign-in methods" in refusal["error_description"]
+    assert primary.flow.links.link_of(ISSUER, SUBJECT) is None
+    assert any("event=oidc-collision" in line for line in primary.audit)
+    assert primary.choose(started, "dana.k")[0] == 200
+
+
+def test_a_work_account_never_makes_the_first_admin(tmp_path):
+    node = Primary(tmp_path / "accounts.db")
+    node.store.db.execute("DELETE FROM users")
+    node.store.db.commit()
+
+    _, answer = node.sign_in()
+
+    assert answer["reason"] == "no-admin"
+    assert node.store.list_users() == []
+
+
+def test_a_company_account_has_no_password_at_all_not_the_empty_one(primary):
+    tokens = primary.first()
+
+    assert primary.store.verify_password("dana", "") is None
+    assert primary.store.password_state("dana", "") == "none"
+    assert not primary.oauth.step_up.has_password("dana")
+    status, answer = primary.call(
+        "POST", "/ragon/v1/users/me/password", tokens, current="", new=PASSWORD
+    )
+    assert (status, answer["error"]["code"]) == (403, "no_password")
+    for refused in (
+        lambda: primary.store.set_password("dana", PASSWORD),
+        lambda: primary.store.reset_password("dana"),
+        lambda: primary.store.set_role("dana", "admin"),
+    ):
+        with pytest.raises(AccountsError, match="temp-password"):
+            refused()
+    exported = AccountsStore(primary.path.parent / "copy.db", "primary", audit_sink=lambda _l: None)
+    exported.import_json(primary.store.export_json())
+    assert exported.password_state("dana", "") == "none"
+    assert exported.user_by_name("dana")["user_id"] == primary.user_id(tokens)
+
+
+# ----- linking ------------------------------------------------------------------------------
+
+
+def test_linking_takes_the_password_and_a_fresh_provider_login(primary):
+    user = primary.store.create_user("alice", PASSWORD)
+    tokens = primary.session("alice")
+
+    status, refusal = primary.start_link(tokens, "not the password")
+    assert (status, refusal["error"]) == (403, "wrong-password")
+    status, started = primary.start_link(tokens)
+    assert status == 200, started
+    assert "max_age=0" in started["authorization_url"]
+    answer = primary.linking(started)
+
+    assert answer["ok"], answer
+    assert primary.flow.links.link_of(ISSUER, SUBJECT)["user_id"] == user["user_id"]
+    assert "user=alice event=oidc-link client=web result=ok" in primary.audit
+    again, answer = primary.sign_in()
+    assert primary.user_id(primary.post("handoff", handle=again["handle"])[1]) == user["user_id"]
+    status, methods = primary.call("GET", METHODS, tokens)
+    assert methods["company"]["subject"] == "su…01"
+    assert methods["password"]
+
+
+@pytest.mark.parametrize(
+    ("auth_time", "reason"),
+    [(None, "no-auth-time"), ("now", "no-auth-time"), (-61, "stale-login"), (3600, "stale-login")],
+)
+def test_linking_refuses_without_a_fresh_provider_login(primary, auth_time, reason):
+    primary.store.create_user("alice", PASSWORD)
+    _, started = primary.start_link(primary.session("alice"))
+    value = int(primary.clock()) + auth_time if isinstance(auth_time, int) else auth_time
+
+    answer = primary.linking(started, auth_time=value)
+
+    assert answer["reason"] == reason, answer
+    assert primary.flow.links.links() == []
+
+
+def test_the_clock_tolerance_of_auth_time_is_sixty_seconds(primary):
+    primary.store.create_user("alice", PASSWORD)
+    _, started = primary.start_link(primary.session("alice"))
+
+    assert primary.linking(started, auth_time=int(primary.clock()) - 59)["ok"]
+
+
+def test_linking_needs_a_session_that_is_still_alive(primary):
+    user = primary.store.create_user("alice", PASSWORD)
+    _, started = primary.start_link(primary.session("alice"))
+    primary.store.revoke_sessions(user["user_id"])
+
+    assert primary.linking(started)["reason"] == "session-ended"
+
+
+def test_a_subject_linked_elsewhere_and_a_second_link_are_refused(primary):
+    primary.linked_user("alice")
+    primary.store.create_user("bob", PASSWORD)
+
+    _, started = primary.start_link(primary.session("bob"))
+    assert primary.linking(started)["reason"] == "linked-elsewhere"
+    _, refusal = primary.start_link(primary.session("alice"))
+    assert refusal["error"] == "already-linked"
+
+
+def test_an_empty_password_cannot_link_until_an_admin_sets_a_temporary_one(
+    primary, monkeypatch, capsys
+):
+    primary.store.create_user("eve", "")
+    tokens = primary.session("eve", "")
+    status, refusal = primary.start_link(tokens, "")
+    assert (status, refusal["error"]) == (403, "no-password")
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("wrong\n"))
+    assert run(primary, "temp-password", "eve", "--admin", "root") == 1
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+    assert run(primary, "temp-password", "eve", "--admin", "root") == 0
+    assert "(shown once): " in capsys.readouterr().out
+
+    assert primary.store.user_by_name("eve")["must_change"]
+    assert "user=eve event=temp-password client=admin:root result=ok" in primary.audit
+    primary.store.set_password("eve", PASSWORD)
+    status, started = primary.start_link(primary.session("eve"))
+    assert status == 200, started
+    assert primary.linking(started)["ok"]
+
+
+# ----- unlink, removal, deny ------------------------------------------------------------------
+
+
+def test_unlink_ends_company_sessions_only_and_keeps_no_deny_record(primary):
+    user, local = primary.linked_user()
+    started, _ = primary.sign_in()
+    company = primary.post("handoff", handle=started["handle"])[1]
+
+    status, _ = primary.call("DELETE", METHODS, local, password="wrong")
+    assert status == 403
+    status, answer = primary.call("DELETE", METHODS, local, password=PASSWORD)
+
+    assert (status, answer) == (200, {"unlinked": True, "sessions_ended": 1})
+    assert not primary.store.refresh_token_valid(company["refresh_token"])
+    assert primary.store.refresh_token_valid(local["refresh_token"])
+    assert primary.flow.links.link_for_user(user["user_id"]) is None
+    assert primary.flow.links.deny_records() == []
+    assert "user=alice event=oidc-unlink client=web result=ok" in primary.audit
+
+
+def test_a_company_only_account_cannot_unlink(primary):
+    tokens = primary.first()
+
+    status, refusal = primary.call("DELETE", METHODS, tokens, password="")
+
+    assert (status, refusal["error"]) == (403, "no-password")
+    assert primary.flow.links.links()
+
+
+@pytest.mark.parametrize("how", ["remove_user", "lifecycle"])
+def test_a_removed_person_is_denied_until_an_admin_clears_it(primary, monkeypatch, how):
+    tokens = primary.first()
+    if how == "lifecycle":
+        AccountLifecycle(primary.store).remove("dana", "root")
+    else:
+        primary.store.remove_user("dana")
+
+    assert not primary.store.refresh_token_valid(tokens["refresh_token"])
+    assert primary.flow.links.links() == []
+    assert primary.sign_in()[1]["reason"] == "denied"
+    if how == "lifecycle":
+        AccountLifecycle(primary.store).restore("dana", "root")
+        assert primary.flow.links.links() == []
+        assert primary.sign_in()[1]["reason"] == "denied"
+    dump = " ".join(
+        str(tuple(row)) for row in primary.store.db.execute("SELECT * FROM enterprise_deny")
+    )
+    assert SUBJECT not in dump
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+    assert run(primary, "clear-deny", "dana", "--admin", "root") == 0
+    assert primary.sign_in()[1]["reason"] == "first-sign-in"
+
+
+def test_a_service_account_is_never_signed_in_to(primary):
+    primary.first()
+    primary.store.db.execute("UPDATE users SET service = 1 WHERE username = 'dana'")
+    primary.store.db.commit()
+
+    assert primary.sign_in()[1]["reason"] == "service-account"
+
+
+def test_a_suspension_lifts_on_a_company_sign_in_within_thirty_days(primary):
+    tokens = primary.first()
+    links = primary.flow.links
+    links.suspend(primary.user_id(tokens))
+
+    primary.clock.now += 29 * 86400
+    assert primary.sign_in()[1]["reason"] == "ok"
+    assert links.link_of(ISSUER, SUBJECT)["suspended"] is None
+
+    links.suspend(primary.user_id(tokens))
+    primary.clock.now += 31 * 86400
+    assert primary.sign_in()[1]["reason"] == "suspended"
+
+
+def test_a_changed_client_marks_links_for_review(primary):
+    primary.first()
+    primary.state.db.execute("UPDATE enterprise_links SET client_id = 'an-older-client'")
+    primary.state.db.commit()
+
+    assert primary.flow.links.links()[0]["review"] == 1
+    assert primary.sign_in()[1]["reason"] == "ok"
+    assert primary.flow.links.links()[0]["review"] == 0
+
+
+def test_the_link_commands_mask_the_subject(primary, capsys):
+    primary.first()
+
+    assert run(primary, "links") == 0
+    assert run(primary, "denied") == 0
+
+    shown = capsys.readouterr().out
+    assert "dana\tuser" in shown
+    assert "su…01" in shown
+    assert SUBJECT not in shown
+
+
+def run(primary: Primary, *words: str) -> int:
+    parser = argparse.ArgumentParser()
+    subs = parser.add_subparsers(dest="node_command")
+    AccountsEnterpriseAdmin.add_parser(subs)
+    return AccountsEnterpriseAdmin.run(parser.parse_args(["sso", *words]), primary.store)

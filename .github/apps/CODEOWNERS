@@ -363,6 +363,7 @@
 /tests/test_accounts_enterprise.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_keycloak.py      @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_http.py            @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_links.py           @dreamference/nodes @dreamference/security
 /tests/test_account_invites.py                   @dreamference/nodes @dreamference/security
 /scripts/mac_node_gate.sh                       @dreamference/nodes
 /scripts/mac_node_gate_client.sh                @dreamference/nodes
