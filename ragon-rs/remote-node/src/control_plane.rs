@@ -170,21 +170,33 @@ pub struct Command {
     pub env: Vec<(String, String)>,
 }
 
-/// The server's command line, the native `docker run` (remote_control_plane.py `run_command`).
-/// `first_start` is given only for the first start, which `remote setup` makes and stops itself:
-/// it needs proof that the server is confined to this host ([`crate::confine`]), because that
-/// start answers `/api/setup` to anyone who reaches it. The supervised start (descriptor
-/// `netbird-server.json`) is the same command without it.
-pub fn server_command(install_dir: &Path, dirs: &RemoteDirs, windows: bool, first_start: Option<&Confined>) -> Command {
-    let mut env = vec![(GEOLOCATION_OFF_ENV.0.to_string(), GEOLOCATION_OFF_ENV.1.to_string())];
-    if first_start.is_some() {
-        env.push((SETUP_PAT_ENV.0.to_string(), SETUP_PAT_ENV.1.to_string()));
-    }
+/// The server's command line, the native `docker run` (remote_control_plane.py `run_command`): the
+/// supervised start (descriptor `netbird-server.json`), which never hands out a setup token.
+pub fn server_command(install_dir: &Path, dirs: &RemoteDirs, windows: bool) -> Command {
     Command {
         program: install_dir.join(program_name(windows)),
         args: vec!["--config".to_string(), dirs.server_config().to_string_lossy().into_owned()],
-        env,
+        env: vec![(GEOLOCATION_OFF_ENV.0.to_string(), GEOLOCATION_OFF_ENV.1.to_string())],
     }
+}
+
+/// The first start, which `remote setup` makes and stops itself: [`server_command`] with the setup
+/// switch, because that start answers `/api/setup` to anyone who reaches it. It needs the proof
+/// that the program it starts is confined to this host ([`crate::confine::prove`]), and the proof
+/// must be for exactly that program: a proof read back for another file is refused, so it cannot
+/// authorise a start of an unconfined copy. The command runs the proven path.
+pub fn first_start_command(install_dir: &Path, dirs: &RemoteDirs, windows: bool, proof: &Confined) -> Result<Command, String> {
+    let mut command = server_command(install_dir, dirs, windows);
+    if !proof.is_for(&command.program) {
+        return Err(format!(
+            "the confinement proof is for {}, not for {}, the program the first start runs; the first start waits for a proof of that program",
+            proof.program().display(),
+            command.program.display()
+        ));
+    }
+    command.program = proof.program().to_path_buf();
+    command.env.push((SETUP_PAT_ENV.0.to_string(), SETUP_PAT_ENV.1.to_string()));
+    Ok(command)
 }
 
 /// The node's peer name and overlay name (spec §0.5): its id, so the name is the node's alone.
@@ -252,7 +264,7 @@ mod tests {
 
     #[test]
     fn the_supervised_start_also_starts_without_a_route_out() {
-        let descriptor = ragon_supervisor::json::parse(include_str!("../sidecars/netbird-server.json")).unwrap();
+        let descriptor = ragon_supervisor::json::parse(include_str!("../../supervisor/sidecars/netbird-server.json")).unwrap();
         let env = descriptor.get("env").unwrap();
         assert_eq!(env.get(GEOLOCATION_OFF_ENV.0).and_then(|v| v.as_str()), Some(GEOLOCATION_OFF_ENV.1));
         assert!(env.get(SETUP_PAT_ENV.0).is_none(), "the supervised start never hands out a setup token");
@@ -260,21 +272,44 @@ mod tests {
 
     #[test]
     fn only_the_first_start_may_hand_out_a_setup_token() {
-        let first = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/srv/node-a")), false, Some(&Confined::for_test()));
+        let install = std::env::temp_dir().join(format!("ragon-control-plane-{}", std::process::id()));
+        std::fs::create_dir_all(&install).unwrap();
+        let program = install.join("netbird-server");
+        std::fs::write(&program, b"x").unwrap();
+        let dirs = RemoteDirs::unix(Path::new("/srv/node-a"));
+        let first = first_start_command(&install, &dirs, false, &Confined::for_test(&program)).unwrap();
         assert_eq!(
             first.env,
             vec![("NB_DISABLE_GEOLOCATION".to_string(), "true".to_string()), ("NB_SETUP_PAT_ENABLED".to_string(), "true".to_string())]
         );
-        assert_eq!(first.program, PathBuf::from("/opt/ragon/netbird-server"));
+        assert_eq!(first.program, program);
         assert_eq!(first.args, vec!["--config", "/srv/node-a/.config/dreamference/remote/server/config.yaml"]);
-        let later = server_command(Path::new("/opt/ragon"), &RemoteDirs::unix(Path::new("/srv/node-a")), false, None);
+        let later = server_command(&install, &dirs, false);
         assert_eq!(later.env, vec![("NB_DISABLE_GEOLOCATION".to_string(), "true".to_string())]);
         assert_eq!(later.args, first.args);
+        std::fs::remove_dir_all(&install).unwrap();
+    }
+
+    /// The proof is bound to the executable: a proof read back for a program in another folder
+    /// does not authorise the first start of the one this install runs.
+    #[test]
+    fn a_proof_for_another_program_does_not_authorise_the_first_start() {
+        let root = std::env::temp_dir().join(format!("ragon-control-plane-bind-{}", std::process::id()));
+        let (install, elsewhere) = (root.join("install"), root.join("elsewhere"));
+        for dir in [&install, &elsewhere] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("netbird-server"), b"x").unwrap();
+        }
+        let dirs = RemoteDirs::unix(Path::new("/srv/node-a"));
+        let why = first_start_command(&install, &dirs, false, &Confined::for_test(&elsewhere.join("netbird-server"))).unwrap_err();
+        assert!(why.contains("elsewhere") && why.contains("first start waits"), "{why}");
+        assert!(first_start_command(&install, &dirs, false, &Confined::for_test(&install.join("netbird-server"))).is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn the_windows_program_is_the_descriptors() {
-        let command = server_command(Path::new(r"C:\Program Files\Ragon"), &dirs(), true, None);
+        let command = server_command(Path::new(r"C:\Program Files\Ragon"), &dirs(), true);
         assert!(command.program.to_string_lossy().ends_with("netbird-server.exe"));
     }
 

@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn an_error_never_repeats_an_answer_that_carries_a_credential() {
-        let confined = Confined::for_test();
+        let confined = Confined::for_test(std::path::Path::new("/opt/ragon/netbird-server"));
         let setup = |status: u16, body: &str| first_setup(&mut Script::new(&[(status, body)]), &confined, "ragon-abc", "pw").unwrap_err().0;
         // A setup answer with the token and no user id: refused in fixed words.
         assert_eq!(setup(200, r#"{"personal_access_token":"nbp_SECRET"}"#), "The control plane refused its first setup (200): its answer was incomplete");
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn the_first_setup_asks_for_a_one_day_token_for_the_nodes_owner() {
         let mut t = Script::new(&[(200, r#"{"user_id":"u1","personal_access_token":"nbp_day"}"#)]);
-        let first = first_setup(&mut t, &Confined::for_test(), "ragon-abc", "pw").unwrap();
+        let first = first_setup(&mut t, &Confined::for_test(std::path::Path::new("/opt/ragon/netbird-server")), "ragon-abc", "pw").unwrap();
         assert_eq!(first, FirstSetup { token: "nbp_day".into(), user_id: "u1".into() });
         let (method, path, body, token) = &t.seen[0];
         assert_eq!((method.as_str(), path.as_str(), token), ("POST", "/api/setup", &None));
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(body.get("email").and_then(Value::as_str), Some("owner@ragon-abc.invalid"));
         assert_eq!(body.get("pat_expire_in").and_then(Value::as_u64), Some(1));
         assert_eq!(body.get("create_pat"), Some(&Value::Bool(true)));
-        assert!(first_setup(&mut Script::new(&[(412, r#"{"message":"setup already completed"}"#)]), &Confined::for_test(), "ragon-abc", "pw").is_err());
+        assert!(first_setup(&mut Script::new(&[(412, r#"{"message":"setup already completed"}"#)]), &Confined::for_test(std::path::Path::new("/opt/ragon/netbird-server")), "ragon-abc", "pw").is_err());
     }
 
     #[test]

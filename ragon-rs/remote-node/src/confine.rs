@@ -23,11 +23,14 @@
 //! neither the first start's setup switch ([`crate::control_plane::server_command`]) nor
 //! [`crate::management::first_setup`] is reachable: the setup fails closed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Evidence that the control plane is confined; made only by [`prove`] from the shared read-back.
+/// Evidence that the control plane's program is confined; made only by [`prove`] from the shared
+/// read-back, and bound to the program it was read back for: the first start runs that program
+/// and no other ([`crate::control_plane::first_start_command`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Confined {
+    program: PathBuf,
     how: String,
 }
 
@@ -37,9 +40,25 @@ impl Confined {
         &self.how
     }
 
+    /// The program the read-back was for, exactly as [`prove`] was given it.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// Whether `program` is the program this proof is for: the same file once both are resolved
+    /// (links, `..`, and on Windows case and the `\\?\` prefix), or, when either cannot be
+    /// resolved, the same path as written (on Windows without regard to case).
+    pub fn is_for(&self, program: &Path) -> bool {
+        match (std::fs::canonicalize(&self.program), std::fs::canonicalize(program)) {
+            (Ok(proven), Ok(asked)) => proven == asked,
+            _ if cfg!(windows) => self.program.as_os_str().to_string_lossy().to_lowercase() == program.as_os_str().to_string_lossy().to_lowercase(),
+            _ => self.program == program,
+        }
+    }
+
     #[cfg(test)]
-    pub(crate) fn for_test() -> Confined {
-        Confined { how: "a unit test".to_string() }
+    pub(crate) fn for_test(program: &Path) -> Confined {
+        Confined { program: program.to_path_buf(), how: "a unit test".to_string() }
     }
 }
 
@@ -47,7 +66,7 @@ impl Confined {
 /// read-back of what the system has in force; a refusal says why and that the first start waits.
 pub fn prove(program: &Path) -> Result<Confined, String> {
     ragon_supervisor::confine::prove(program)
-        .map(|proof| Confined { how: proof.how().to_string() })
+        .map(|proof| Confined { program: program.to_path_buf(), how: proof.how().to_string() })
         .map_err(|why| format!("{why}; the control plane's first start waits until it is confined"))
 }
 
@@ -61,12 +80,30 @@ mod tests {
     fn the_proof_is_the_shared_read_back_and_a_refusal_keeps_its_reason() {
         let program = Path::new(if cfg!(windows) { r"C:\rfp\not-installed\netbird-server.exe" } else { "/nonexistent/netbird-server" });
         match (prove(program), ragon_supervisor::confine::prove(program)) {
-            (Ok(ours), Ok(shared)) => assert_eq!(ours.how(), shared.how()),
+            (Ok(ours), Ok(shared)) => {
+                assert_eq!(ours.how(), shared.how());
+                assert_eq!(ours.program(), program, "the proof keeps the program it was read back for");
+            }
             (Err(why), Err(shared)) => {
                 assert!(why.starts_with(&shared), "the refusal is the shared read-back's: {why}");
                 assert!(why.contains("the control plane's first start waits"), "{why}");
             }
             (ours, shared) => panic!("the proof must follow the shared read-back: {ours:?} vs {shared:?}"),
         }
+    }
+
+    #[test]
+    fn a_proof_is_for_its_own_program_only() {
+        let dir = std::env::temp_dir().join(format!("ragon-confine-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let (proven, elsewhere) = (dir.join("netbird-server"), dir.join("other").join("netbird-server"));
+        std::fs::write(&proven, b"x").unwrap();
+        std::fs::write(&elsewhere, b"x").unwrap();
+        let proof = Confined::for_test(&proven);
+        assert!(proof.is_for(&proven));
+        assert!(proof.is_for(&dir.join("other").join("..").join("netbird-server")), "the same file by another spelling");
+        assert!(!proof.is_for(&elsewhere), "a copy elsewhere is another program");
+        assert!(!proof.is_for(&dir.join("missing")), "nothing there is not the proven program");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

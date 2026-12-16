@@ -14,7 +14,9 @@ use ragon_supervisor::firewall::{Block, SidecarRule};
 use ragon_supervisor::sidecar::{Descriptor, Folders, Network, Policy, Settings, Tier};
 use ragon_supervisor::sidecar_run::firewall_rules;
 
-const DESCRIPTOR: &str = include_str!("../sidecars/netbird-server.json");
+const DESCRIPTOR: &str = include_str!("../../supervisor/sidecars/netbird-server.json");
+/// The folder the installer copies beside the supervisor (sidecar.rs), descriptors and policy.
+const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../supervisor/sidecars");
 const POLICY: &str = include_str!("../../supervisor/sidecars/policy.json");
 
 fn folders() -> Folders {
@@ -54,6 +56,28 @@ fn the_control_plane_is_installed_confined_both_ways_whether_on_or_off() {
                 assert_eq!(rule.port, 0, "{tier:?}");
             }
         }
+    }
+}
+
+/// What a normal install plans: the supervisor's own loader over the shipped folder (no settings
+/// yet, so every remote-access sidecar is off), then the firewall rules the install makes from
+/// those plans. The control plane's two blocks are there although it is off; nothing else of
+/// remote access is blocked or started.
+#[test]
+fn a_normal_install_plans_the_control_planes_two_blocks_from_the_shipped_folder() {
+    let no_settings = std::env::temp_dir().join(format!("ragon-no-settings-{}", std::process::id())).join("sidecars.json");
+    let program = folders().install.join(program_name(true)).display().to_string();
+    for tier in [Tier::Small, Tier::Large] {
+        let loaded = ragon_supervisor::sidecar::load(std::path::Path::new(SHIPPED), &no_settings, tier, &folders()).unwrap();
+        assert_eq!(loaded.refused, Vec::<String>::new(), "{tier:?}");
+        for id in ["netbird", "netbird-server", "netbird-tunnel"] {
+            let plan = loaded.plans.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("{tier:?}: {id} is not in the shipped folder"));
+            assert!(!plan.enabled, "{tier:?}: {id} stays off until remote setup turns it on");
+        }
+        let rules = firewall_rules(&loaded.plans);
+        let blocks: Vec<&SidecarRule> = rules.iter().filter(|r| r.block.is_some()).collect();
+        assert_eq!(blocks.iter().map(|r| r.block.unwrap()).collect::<Vec<_>>(), Block::BOTH.to_vec(), "{tier:?}: {rules:?}");
+        assert!(blocks.iter().all(|r| r.id == "netbird-server" && r.program == program), "{tier:?}: {blocks:?}");
     }
 }
 
