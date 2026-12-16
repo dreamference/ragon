@@ -24,8 +24,8 @@ from dreamference.accounts.accounts_enterprise_flow import (
 )
 from dreamference.accounts.accounts_enterprise_member_flow import (
     FIRST_PATH,
-    MODE_PATH,
     METHODS_PATH,
+    MODE_PATH,
     AccountsEnterpriseMemberFlow,
 )
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
@@ -92,6 +92,7 @@ BASIC_SCHEME: Final[str] = "basic"
 RESPONSE_TYPE_CODE: Final[str] = "code"
 CHALLENGE_S256: Final[str] = "S256"
 QUERY_MARK: Final[str] = "?"
+DECISION_DENY: Final[str] = "deny"
 # Set by the gate, and only for a peer on the node's own loopback (it drops any copy a client
 # sends): the first account is made on the node itself (specs/DREAMFERENCE_AUTH.md §8.6).
 LOCAL_HEADER: Final[str] = "x-ragon-local"
@@ -715,7 +716,7 @@ class AccountsOauth:
         user_code = fields.get("user_code")
         if not isinstance(user_code, str) or not user_code.strip():
             return self.api_error(400, "invalid_request", "Send the user_code.")
-        if fields.get("decision") == "deny":
+        if fields.get("decision") == DECISION_DENY:
             if not self.device.deny(user_code.strip()):
                 return self.api_error(400, "invalid_grant", "The code is unknown or has expired.")
             return 200, {}, {"approved": False, "denied": True}
