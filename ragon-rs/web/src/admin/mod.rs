@@ -17,6 +17,7 @@
 //! directory) are traits in `seams.rs`, refused or "not available yet" until their rows land.
 
 pub mod alerts;
+pub mod ask;
 mod arrival;
 mod audit;
 pub mod hop;
@@ -108,6 +109,8 @@ pub struct Parts {
     pub keys: Arc<dyn Keys>,
     pub directory: Arc<dyn Directory>,
     pub audit: Arc<dyn AuditSink>,
+    /// Where the Ask Ragon box reaches the node's own model: its gate on loopback (`ask::MODEL_ADDR`).
+    pub ask_model: String,
 }
 
 /// The node list of a primary that knows only itself: its id from the node-id file, read at each
@@ -277,6 +280,8 @@ pub struct Admin {
     pub jobs: jobs::Jobs,
     parts: RwLock<Parts>,
     state: Arc<Mutex<lock::State>>,
+    /// The Ask Ragon box's session-only conversations (spec §18.2).
+    pub conversations: ask::Conversations,
 }
 
 impl Admin {
@@ -296,8 +301,10 @@ impl Admin {
                 keys: Arc::new(KeyStore::new(clock.clone(), KeyStore::default_path())),
                 directory: Arc::new(seams::NoDirectory),
                 audit,
+                ask_model: ask::MODEL_ADDR.to_string(),
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
+            conversations: ask::Conversations::default(),
             clock,
         }
     }
@@ -694,6 +701,8 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         state.first_seen(&caller.user_id, now);
         if state.idle_locked(&caller.user_id, now) && !unlocking {
             drop(state);
+            // The lock ends this administrator's Ask Ragon conversations and any review waiting for confirmation.
+            server.admin.conversations.clear_user(&caller.user_id);
             server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
@@ -780,6 +789,8 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
                 };
                 (op.id.clone(), axum::body::Body::from(bytes))
             }
+            // The Ask Ragon box's answers and its reference, for interactive administrators only.
+            "askAdmin" | "adminReference" if caller.key.is_none() => return assistant(&server, &caller, &headers, op, head.uri.query(), body).await,
             _ => return not_found(),
         }
     } else { (rest, body) };
@@ -914,7 +925,153 @@ enum Typed {
     Unavailable,
 }
 
-/// Asks the accounts service to check the password the admin typed again, as the admin.
+/// The API's reply for one of the box's operations: its status, its body and `Retry-After` when set.
+fn official(reply: ask::Reply) -> Response {
+    let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response = answer(status, reply.body);
+    if let Some(seconds) = reply.retry_after {
+        response.headers_mut().insert(header::RETRY_AFTER, header::HeaderValue::from(seconds));
+    }
+    response
+}
+
+/// `askAdmin` and `adminReference` (Admin REST API v1, interactive administrators only: an admin key
+/// never gets here), as the registry's resource route found them.
+async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, operation: &registry::Operation, query: Option<&str>, body: axum::body::Body) -> Response {
+    match operation.id.as_str() {
+        "adminReference" => official(ask::reference_page(ask::Reference::installed(), &caller.user_id, query)),
+        "askAdmin" => {
+            if !is_json(headers) {
+                return official(ask::error(415, "unsupported_media_type", "Send the question as application/json.", &[]));
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return official(ask::error(413, "body_too_large", "The request is larger than the box takes.", &[]));
+            };
+            official(ask_admin(server, caller, headers, &bytes).await)
+        }
+        _ => not_found(),
+    }
+}
+
+/// The Ask Ragon box (spec §18.2) as `askAdmin`: screens the question, asks the node's own model with
+/// the fleet and its facts, and returns a Proposal. A proposal that passed every check gets a review
+/// bound to this session, this administrator, the node, the action, its inputs and the words; the page
+/// confirms it with its own typed confirmation. Nothing runs here.
+async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> ask::Reply {
+    let deadline = tokio::time::Instant::now() + ask::ANSWER_BUDGET;
+    let (node, page, control, words) = match ask::question_of(bytes) {
+        Ok(fields) => fields,
+        Err(refused) => return refused,
+    };
+    let now = server.admin.clock.now();
+    let fleet = server.admin.parts().fleet;
+    let primary = fleet.primary();
+    let fleet: Vec<ask::FleetNode> = fleet
+        .nodes()
+        .into_iter()
+        .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
+        .collect();
+    let mut question = ask::Question { node, page, control, words, fleet, facts: Vec::new() };
+    let reference = ask::Reference::installed();
+    if let Some(refused) = ask::screen(reference, &question) {
+        return refused;
+    }
+    let session = ask::session_of(headers);
+    let _ticket = match server.admin.conversations.begin(&session, &caller.user_id, std::time::Instant::now()) {
+        Ok(ticket) => ticket,
+        Err(ask::Throttle::InFlight) => {
+            let mut busy = ask::error(429, "question_in_flight", "One question at a time: wait for the answer.", &[]);
+            busy.retry_after = Some(1);
+            return busy;
+        }
+        Err(ask::Throttle::Rate(wait)) => {
+            let mut throttled = ask::error(429, "too_many_questions", "Six questions a minute: ask again shortly.", &[]);
+            throttled.retry_after = Some(wait);
+            return throttled;
+        }
+    };
+    question.facts = status_facts(server, caller, &question).await;
+    let history = server.admin.conversations.history(&session);
+    // The node's own model through its gate on loopback, as this administrator: their quotas apply,
+    // nothing leaves the node. Never `accounts_url`: on a Windows node that is the forwarder to the primary.
+    let model = ask::LoopbackModel {
+        addr: Some(server.admin.parts().ask_model),
+        bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
+        deadline: Some(deadline),
+    };
+    let mut reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    if reply.status == 200 {
+        let review = reply.proposal.clone().map(|proposed| ask::Review {
+            id: format!("rv-{}", crate::auth::random_hex(16)),
+            expires_at: now + ask::REVIEW_LIFETIME_S,
+            user_id: caller.user_id.clone(),
+            node: proposed.node,
+            action: proposed.action,
+            inputs: proposed.inputs,
+            words: question.words.clone(),
+        });
+        if let Some(review) = &review {
+            reply.body["review"] = review.wire();
+        }
+        let shown = reply.body.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
+        server.admin.conversations.remember(&session, &question.words, &shown, review);
+    }
+    reply
+}
+
+/// The facts the box may cite, read on the node for this question through the ordinary runner as this
+/// administrator: `dashboard.summary` for the node in view and the rest of the fleet (at most
+/// `READ_NODES_MAX` nodes), and `NODE_READS` for the node in view. Every read is a read-risk status
+/// action, no job, no step-up, three at a time (below the runner's member limit), each within
+/// `READ_TIMEOUT` and all within `READS_BUDGET`; each fact is stamped when its read came back.
+async fn status_facts(server: &Arc<Server>, caller: &Caller, question: &ask::Question) -> Vec<ask::Fact> {
+    let runner = server.admin.parts().runner;
+    let in_view = question.node.clone();
+    let mut reads: Vec<(String, &'static str)> = ask::NODE_READS.iter().map(|action| (in_view.clone(), *action)).collect();
+    reads.push((in_view.clone(), ask::FLEET_READ));
+    reads.extend(question.fleet.iter().filter(|node| node.id != in_view).take(ask::READ_NODES_MAX - 1).map(|node| (node.id.clone(), ask::FLEET_READ)));
+    // Three at a time, all within `READS_BUDGET`: a read cut by the budget counts as unanswered; one
+    // that never got its turn was never asked, so it says nothing.
+    let gate = Arc::new(tokio::sync::Semaphore::new(3));
+    let deadline = tokio::time::Instant::now() + ask::READS_BUDGET;
+    let pending: Vec<_> = reads
+        .into_iter()
+        .map(|(node, action): (String, &'static str)| {
+            let (runner, gate, server) = (runner.clone(), gate.clone(), server.clone());
+            let request = RunRequest {
+                node: node.clone(),
+                action: action.to_string(),
+                inputs: json!({}),
+                risk: "read".to_string(),
+                job: false,
+                step_up: false,
+                request_key: String::new(),
+                admin_id: caller.user_id.clone(),
+                admin_name: caller.username.clone(),
+            };
+            async move {
+                let Ok(Ok(_turn)) = tokio::time::timeout_at(deadline, gate.acquire_owned()).await else {
+                    return Vec::new();
+                };
+                // The turn can come as the budget ends (the turns free up at the deadline itself).
+                if tokio::time::Instant::now() >= deadline {
+                    return Vec::new();
+                }
+                let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
+                let read = match tokio::time::timeout_at(limit, runner.run(request)).await {
+                    Ok(RunAnswer::Done { result }) => ask::Read::Answer(result),
+                    Ok(RunAnswer::Failed { reason }) => ask::Read::Refused(reason),
+                    _ => ask::Read::Unanswered,
+                };
+                ask::status_facts(&node, action, &read, &audit::stamp(server.admin.clock.now()))
+            }
+        })
+        .collect();
+    let mut facts: Vec<ask::Fact> = futures::future::join_all(pending).await.into_iter().flatten().collect();
+    facts.extend(ask::standing_facts(&audit::stamp(server.admin.clock.now())));
+    ask::ranked(facts, &in_view)
+}
+
 async fn check_password(server: &Server, headers: &HeaderMap, typed: &str) -> Typed {
     let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return Typed::Wrong };
     let body = json!({ "password": typed });
