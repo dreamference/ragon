@@ -409,6 +409,27 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
       ? { status: 429, body: undefined } : { status: 200, body: { summary: "", items: installed, nextPageToken: "p2" } });
     await expect(broken.reference!()).rejects.toThrow("reference 429");
   });
+  it("reads the node route's checked fields beside Proposal (ask.rs): withheld, clarify, destination, citations", () => {
+    const entries = installed.map(referenceEntry).filter(entry => entry !== undefined);
+    const ok = (body: Record<string, unknown>) => askReply({ status: 200, body: { referenceIds: [], review: null, citations: [], ...body } }, ctx, entries);
+    expect(ok({ summary: "The answer held something shaped like a secret, so it is not shown.", withheld: "secret" }))
+      .toEqual({ kind: "answer", text: "", withheld: true });
+    expect(ok({ summary: "Which node do you mean?", clarify: "Which node do you mean?" }))
+      .toEqual({ kind: "question", text: "Which node do you mean?" });
+    // The route's destination names its node and page; a control on several pages goes where the route says.
+    expect(ok({ summary: "Here.", referenceIds: ["backup.now"], destination: { node: "second", page: "dashboard", control: "backup.now" } }))
+      .toEqual({ kind: "destination", text: "Here.", target: { area: "dashboard", node: "second", control: "backup.now" } });
+    expect(ok({ summary: "There.", destination: { node: "second", page: "constructor", control: "x" } })).toMatchObject({ kind: "refusal" });
+    expect(ok({ summary: "There.", destination: { node: "second", page: "jobs", control: "a b" } })).toMatchObject({ kind: "refusal" });
+    expect(ok({ summary: "Two problems.", citations: [
+      { id: "fact.dashboard.problems", value: "2", source: "health", observedAt: "2026-12-16T08:30:00Z" },
+      { id: "<img>", value: "x" }, { id: "fact.constructor.x" }, { id: "node.user.invite.role", observedAt: "never" }] }))
+      .toEqual({ kind: "answer", text: "Two problems.", evidence: [
+        { area: "dashboard", node: "primary", observedAt: "2026-12-16T08:30:00Z" },
+        { area: "accounts", node: "primary", control: "node.user.invite.role" }] });
+    expect(referenceEntry(item("backup.now", { page: "backups", pages: "backups,dashboard,nowhere", label: "Back up now" })))
+      .toEqual({ id: "backup.now", page: "backups", pages: ["backups", "dashboard"], label: "Back up now", text: undefined });
+  });
   it("maps every reply and error, and refuses anything malformed", () => {
     const entries = installed.map(referenceEntry).filter(entry => entry !== undefined);
     const ok = (body: unknown) => askReply({ status: 200, body }, ctx, entries);

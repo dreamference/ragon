@@ -51,7 +51,10 @@ export function referenceEntry(item: unknown): AskReferenceEntry | undefined {
   const page = area(attribute("page", "area")) ?? area(id.split(".")[0]);
   const label = attribute("label", "title", "name");
   if (!label) return undefined;
-  return { id, page, label: label.slice(0, 200), text: attribute("text", "description", "help")?.slice(0, 1000) };
+  // A control on several pages lists them all (`pages`, comma separated); only known pages count.
+  const pages = (attribute("pages") ?? "").split(",").map(item => area(item.trim())).filter(item => item !== undefined);
+  return { id, page, ...(page && pages.length > 1 ? { pages } : {}), label: label.slice(0, 200),
+    text: attribute("text", "description", "help")?.slice(0, 1000) };
 }
 
 /** A reference id as a place: the installed reference names its page; an id it does not hold is dropped. */
@@ -59,6 +62,38 @@ function place(id: string, entries: readonly AskReferenceEntry[], node: string):
   const entry = entries.find(item => item.id === id);
   if (!entry?.page) return undefined;
   return { area: entry.page, node, control: entry.id === entry.page ? undefined : entry.id };
+}
+
+/** The answering route's checked destination `{node, page, control?}`: the node and page it names, ids only. */
+function destination(value: unknown, node: string): AskTarget | undefined {
+  const fields = record(value);
+  const page = area(fields?.page);
+  if (!fields || !page) return undefined;
+  const at = text(fields.node);
+  const control = text(fields.control);
+  if (control !== undefined && control !== "" && control !== page && !controlId.test(control)) return undefined;
+  return { area: page, node: at && nodeId.test(at) ? at : node,
+    control: control && control !== page ? control : undefined };
+}
+
+/**
+ * The route's citations `[{id, value, source, observedAt}]`: the fact's place from the installed reference,
+ * else the page its id names (`fact.<page>.<name>`), with the time it was seen. The value is not shown from here.
+ */
+function citations(value: unknown, entries: readonly AskReferenceEntry[], node: string): AskTarget[] {
+  if (!Array.isArray(value)) return [];
+  const found: AskTarget[] = [];
+  for (const item of value.slice(0, 8)) {
+    const fields = record(item);
+    const id = text(fields?.id);
+    if (!id || !controlId.test(id)) continue;
+    const parts = id.split(".");
+    const at = place(id, entries, node) ?? (parts[0] === "fact" && area(parts[1]) ? { area: area(parts[1])!, node } : undefined);
+    if (!at) continue;
+    const observed = text(fields?.observedAt);
+    found.push(observed && !Number.isNaN(Date.parse(observed)) ? { ...at, observedAt: observed } : at);
+  }
+  return found;
 }
 
 function proposal(value: unknown, node: string): AskProposal | undefined {
@@ -101,10 +136,20 @@ export function askReply(response: AskResponse, context: AskContext, entries: re
     const proposed = proposal(fields.review, context.node);
     return proposed ? { kind: "proposal", text: summary || undefined, proposal: proposed } : { kind: "refusal", text: summary };
   }
+  // The node's answering route adds checked fields beside Proposal (rel11-ask-ref): a withheld reply, a question
+  // back, a destination with its node and page, and fact citations. Each is read as ids and re-checked here.
+  if (fields.withheld !== undefined) return { kind: "answer", text: "", withheld: true };
+  const clarify = text(fields.clarify);
+  if (clarify) return { kind: "question", text: summary || clarify };
+  if (fields.destination !== undefined) {
+    const target = destination(fields.destination, context.node);
+    return target ? { kind: "destination", text: summary || undefined, target } : { kind: "refusal", text: summary };
+  }
   const ids = fields.referenceIds.filter((id): id is string => typeof id === "string" && controlId.test(id)).slice(0, 8);
   const places = ids.map(id => place(id, entries, context.node)).filter(item => item !== undefined);
   if (ids.length === 1 && places.length === 1) return { kind: "destination", text: summary || undefined, target: places[0] };
-  return { kind: "answer", text: summary, evidence: places.length ? places : undefined };
+  const evidence = [...citations(fields.citations, entries, context.node), ...places];
+  return { kind: "answer", text: summary, evidence: evidence.length ? evidence : undefined };
 }
 
 /** One line, no leading dash, within the schema's bound; the box's byte limit has already been applied. */
@@ -139,8 +184,9 @@ export function createAskAnswerPort(send: AskRestSend): AskAnswerPort {
       if (focus) inputs.focus = focus;
       const answer = await send({ operation: "askAdmin", inputs });
       if (signal.aborted) throw new Error("aborted");
-      const ids = record(answer.body)?.referenceIds;
-      const entries = answer.status === 200 && Array.isArray(ids) && ids.length
+      const fields = record(answer.body);
+      const cited = (key: string) => Array.isArray(fields?.[key]) && (fields[key] as unknown[]).length > 0;
+      const entries = answer.status === 200 && (cited("referenceIds") || cited("citations"))
         ? await reference().catch(() => [] as AskReferenceEntry[]) : [];
       return askReply(answer, context, entries);
     },
