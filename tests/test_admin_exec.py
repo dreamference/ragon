@@ -1588,7 +1588,7 @@ def test_a_reservation_survives_a_failed_bind_and_only_the_receipt_replaces_it(m
         expires = db.execute(
             "SELECT expires FROM start_reservations WHERE request = ?", ("f" * 64,)
         ).fetchone()[0]
-    assert expires - AdminJobs.now().timestamp() > 14 * 60
+    assert expires - AdminJobs.now().timestamp() > 24 * 60 * 60
 
 
 def test_an_action_conflict_over_a_pruned_entry_leaves_the_index_file_untouched(monkeypatch):
@@ -3538,3 +3538,47 @@ def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
         )
         == 1
     )
+
+
+def test_a_retry_with_other_inputs_under_the_same_request_key_is_refused(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    request = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": "c" * 64,
+        "action": "server.stop",
+        "inputs": {"port": 8000},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    first = _exec_json(request)
+    changed = _exec_json({**request, "inputs": {"port": 8001}})
+    assert (changed["ok"], changed["refused"]) == (False, "intent_changed")
+    assert _exec_json(request)["job"] == first["job"]
+    assert sum(args[0] == "start" for args in calls) == 1
+    with AdminJobs.request_receipts() as db:
+        stored = db.execute("SELECT intent, expires FROM start_receipts").fetchone()
+    assert "8000" not in stored[0] and len(stored[0]) == 64
+    assert stored[1] - AdminJobs.now().timestamp() > 23 * 60 * 60
+
+
+def test_a_receipt_store_from_before_the_intent_column_still_answers(monkeypatch):
+    import sqlite3
+
+    from dreamference.admin.jobs import AdminJobs
+
+    _fake_job_units(monkeypatch, Path.home())
+    path = AdminJobs.private_dir(AdminJobs.jobs_dir()) / ".requests.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE start_receipts "
+            "(request TEXT PRIMARY KEY, node TEXT, job TEXT, action TEXT, expires INTEGER)"
+        )
+        db.execute(
+            "INSERT INTO start_receipts VALUES ('k', 'n', 'j', 'server.stop', ?)",
+            (int(AdminJobs.now().timestamp()) + 600,),
+        )
+    with AdminJobs.request_receipts() as db:
+        assert AdminJobs.receipt(db, "k") == {"node": "n", "job": "j", "action": "server.stop"}
+        assert AdminJobs.same_intent(db, "k", "anything")
