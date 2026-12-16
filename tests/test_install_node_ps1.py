@@ -210,14 +210,16 @@ def test_the_entry_point_tests_cover_the_refusal_and_the_uninstall() -> None:
     )
 
 
-def test_the_night_shift_task_is_registered_before_the_start_and_removed_before_the_service() -> None:
+def test_the_night_shift_task_is_registered_before_the_start_and_removed_before_the_service() -> (
+    None
+):
     install = INSTALL[INSTALL.index("function Install-RagonNode(") :]
     install = install[: install.index("function Uninstall-RagonNode(")]
     closed = install.index("Get-NodeNightCommands $Paths")
-    register = install.index("Register-NodeNightTimer $Paths $Tools")
+    register = install.index("Set-NodeNightTimer $Paths $Tools")
     assert closed < register < install.index('@("start", $NodeServiceName)')
     uninstall = INSTALL[INSTALL.index("function Uninstall-RagonNode(") :]
-    remove = uninstall.index("Unregister-NodeNightTimer $Paths $Tools $Hooks")
+    remove = uninstall.index("Remove-NodeNightTimer $Paths $Tools $Hooks")
     assert remove < uninstall.index('"server", "uninstall"')
     timer = (ROOT / "ragon-rs" / "src" / "night_timer.rs").read_text(encoding="utf-8")
     queue = (ROOT / "ragon-rs" / "src" / "night_node.rs").read_text(encoding="utf-8")
