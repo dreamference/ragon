@@ -1674,8 +1674,40 @@
   },
   {
    "page": "settings",
+   "id": "settings.cancel",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "settings",
    "id": "settings.developer",
    "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "settings",
+   "id": "settings.get",
+   "kind": "action",
+   "action": "settings.get",
+   "perNode": false
+  },
+  {
+   "page": "settings",
+   "id": "settings.group",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "settings",
+   "id": "settings.search",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "settings",
+   "id": "settings.set",
+   "kind": "action",
+   "action": "settings.set",
    "perNode": false
   },
   {
@@ -12838,8 +12870,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "settings"
+   ],
+   "controls": [
+    "settings/settings.get"
+   ],
    "confirm": {
     "kind": "none"
    },
@@ -12891,8 +12927,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "settings"
+   ],
+   "controls": [
+    "settings/settings.set"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -12900,9 +12940,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "settings.set",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "settings.set"
   },
   {
    "id": "cert.list",
