@@ -1482,6 +1482,18 @@
    "perNode": false
   },
   {
+   "page": "jobs",
+   "id": "jobs.filter-state",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "jobs",
+   "id": "jobs.scope",
+   "kind": "control",
+   "perNode": false
+  },
+  {
    "page": "keys",
    "id": "admin.key.revoke",
    "kind": "action",
