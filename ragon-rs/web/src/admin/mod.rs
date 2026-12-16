@@ -1907,23 +1907,6 @@ async fn run_energy_show(server: &Arc<Server>, request: RunRequest) -> RunAnswer
             }
             RunAnswer::Done { result }
         }
-        RunAnswer::Done { result }
-            if result.get("greyed").and_then(Value::as_bool) == Some(true) =>
-        {
-            RunAnswer::Done {
-                result: json!({
-                    "ok": true,
-                    "summary": ENERGY_UNAVAILABLE_REASON,
-                    "fields": {
-                        "quiet_hours": Value::Null,
-                        "telemetry_unavailable": true,
-                        "telemetry_reason_code": "unsupported",
-                        "quiet_hours_unavailable": true,
-                    },
-                    "log": [],
-                }),
-            }
-        }
         other => other,
     }
 }
@@ -2462,10 +2445,17 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
         };
     }
     if let Some(field) = swe_bench_pick_field(&list) {
-        let request = RunRequest {
-            node,
+        let is_primary =
+            authoritative_primary(parts.fleet.as_ref()).as_deref() == Some(node.as_str());
+        let initial_inputs = if is_primary {
+            json!({ "_picker": true })
+        } else {
+            json!({})
+        };
+        let make_request = |inputs: Value| RunRequest {
+            node: node.clone(),
             action: "swe-bench.status".to_string(),
-            inputs: json!({ "_picker": true }),
+            inputs,
             risk: "read".to_string(),
             job: false,
             step_up: false,
@@ -2473,7 +2463,21 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
             admin_id: caller.user_id.clone(),
             admin_name: caller.username.clone(),
         };
-        return match parts.runner.run(request).await {
+        let mut outcome = parts.runner.run(make_request(initial_inputs)).await;
+        if is_primary
+            && (matches!(
+                &outcome,
+                RunAnswer::Done { result }
+                    if result.get("ok") == Some(&Value::Bool(false))
+                        && result.get("refused").and_then(Value::as_str) == Some("inputs")
+            ) || matches!(
+                &outcome,
+                RunAnswer::Failed { reason } if reason.contains("catalogue does not name")
+            ))
+        {
+            outcome = parts.runner.run(make_request(json!({}))).await;
+        }
+        return match outcome {
             RunAnswer::Done { result } if result.get("ok") == Some(&Value::Bool(true)) => {
                 let items = result["fields"][field].as_array().and_then(|values| {
                     values
@@ -3451,6 +3455,37 @@ async fn run(
                     json!({ "ok": false, "refused": "no_source", "error": reason }),
                 );
             }
+            if !ok
+                && action == "energy.show"
+                && result.get("greyed").and_then(Value::as_bool) == Some(true)
+            {
+                if remember {
+                    admin.state().forget(&receipt_actor, &nonce);
+                }
+                settle(ClaimPhase::Retryable, None, None);
+                if let Some((id, _)) = &ask {
+                    admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: ENERGY_UNAVAILABLE_REASON.to_string() });
+                }
+                write("failed", None);
+                return answer(
+                    StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "risk": risk,
+                        "result": {
+                            "ok": true,
+                            "summary": ENERGY_UNAVAILABLE_REASON,
+                            "fields": {
+                                "quiet_hours": Value::Null,
+                                "telemetry_unavailable": true,
+                                "telemetry_reason_code": "unsupported",
+                                "quiet_hours_unavailable": true,
+                            },
+                            "log": [],
+                        },
+                    }),
+                );
+            }
             // Nothing ran. Kept out of the retry memory: the first inputs must still find their receipt.
             if !ok && result.get("refused").and_then(Value::as_str) == Some("intent_changed") {
                 if remember {
@@ -3562,5 +3597,40 @@ async fn run(
             write("failed", None);
             failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_unavailable_failure_code_tracks_hop_formatter_strings() {
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.unreachable", "node-beta")),
+            Some("node_unreachable")
+        );
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.transport", "node-beta")),
+            Some("node_unreachable")
+        );
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.no_pairing", "node-beta")),
+            Some("node_unpaired")
+        );
+        assert_eq!(
+            known_unavailable_failure_code(
+                "This node runs 0.9.9; update it to use this page."
+            ),
+            Some("unsupported")
+        );
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.sign", "node-beta")),
+            None
+        );
+        assert_eq!(
+            known_unavailable_failure_code(&hop::text("hop.garbled", "node-beta")),
+            None
+        );
     }
 }
