@@ -151,7 +151,7 @@ fn remove_sidecar_rules(service: &str) -> String {
 /// rule). A rule that cannot be made removes what this run made and fails the script, so the
 /// rules of the last good run, blocks included, stay as they were.
 pub fn sidecar_script(service: &str, rules: &[SidecarRule]) -> String {
-    let mut script = String::from("$ErrorActionPreference = 'Stop'; $g = '.' + [guid]::NewGuid().ToString('N').Substring(0, 8); $made = @(); try {");
+    let mut script = String::from("$ErrorActionPreference = 'Stop'; $g = '.' + [guid]::NewGuid().ToString('N').Substring(0, 8); $made = @(); $n = ''; try {");
     for r in rules {
         let n = ps(&sidecar_rule_name(service, &r.id, &r.port_name));
         let new = match r.block {
@@ -172,11 +172,19 @@ pub fn sidecar_script(service: &str, rules: &[SidecarRule]) -> String {
         };
         script.push_str(&format!(" $n = {n} + $g; {new}; $made += $n;"));
     }
+    // A failure is one line on stderr naming the rule (its name holds the sidecar's id). After the
+    // old rules are gone, the rules under the prefix are read back: exactly the ones this run made,
+    // each enabled, or the run fails.
+    let prefix = ps(&sidecar_rule_prefix(service));
+    let under = format!("@(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Name.StartsWith({prefix}, [System.StringComparison]::OrdinalIgnoreCase)");
     script.push_str(&format!(
-        " }} catch {{ foreach ($m in $made) {{ Remove-NetFirewallRule -Name $m -ErrorAction SilentlyContinue }}; throw }}; \
-         $old = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Name.StartsWith({}, [System.StringComparison]::OrdinalIgnoreCase) -and -not $_.Name.EndsWith($g) }}); \
-         if ($old.Count -gt 0) {{ $old | Remove-NetFirewallRule }}; exit 0",
-        ps(&sidecar_rule_prefix(service))
+        " }} catch {{ foreach ($m in $made) {{ Remove-NetFirewallRule -Name $m -ErrorAction SilentlyContinue }}; \
+         [Console]::Error.WriteLine('rule ' + $n + ' not made: ' + ($_.Exception.Message -replace '\\s+', ' ')); exit 1 }}; \
+         try {{ $old = {under} -and -not $_.Name.EndsWith($g) }}); if ($old.Count -gt 0) {{ $old | Remove-NetFirewallRule }} }} \
+         catch {{ [Console]::Error.WriteLine('the earlier rules not removed: ' + ($_.Exception.Message -replace '\\s+', ' ')); exit 1 }}; \
+         $all = {under} }}); $on = @($all | Where-Object {{ [string]$_.Enabled -eq 'True' }} | ForEach-Object {{ $_.Name }}); \
+         $missing = @($made | Where-Object {{ $on -notcontains $_ }}); \
+         if ($missing.Count -gt 0 -or $all.Count -ne $made.Count) {{ [Console]::Error.WriteLine('rules not as made: missing or off ' + ($missing -join ', ') + '; ' + $all.Count + ' under the prefix for ' + $made.Count + ' made'); exit 1 }}; exit 0"
     ));
     script
 }
@@ -251,9 +259,11 @@ mod tests {
         let s = sidecar_script("ragon-node", &rules);
         let add = s.find("$n = 'Ragon-Node-ragon-node-SC-web-https' + $g; New-NetFirewallRule -Name $n ").unwrap();
         let undo = s.find("catch { foreach ($m in $made) { Remove-NetFirewallRule -Name $m").unwrap();
+        let named = s.find("[Console]::Error.WriteLine('rule ' + $n + ' not made: '").unwrap();
         let old = s.find("-and -not $_.Name.EndsWith($g) }); if ($old.Count -gt 0) { $old | Remove-NetFirewallRule }").unwrap();
-        assert!(add < undo && undo < old, "new rules first; a failure undoes them and keeps the old; the old go last: {s}");
-        assert!(s.contains("$made += $n;") && s.contains("throw }"), "{s}");
+        let back = s.find("$missing = @($made | Where-Object { $on -notcontains $_ }); if ($missing.Count -gt 0 -or $all.Count -ne $made.Count)").unwrap();
+        assert!(add < undo && undo < named && named < old && old < back, "new rules first; a failure undoes them, names its rule and keeps the old; the old go; then the rules are read back: {s}");
+        assert!(s.contains("$made += $n;") && s.contains("[string]$_.Enabled -eq 'True'"), "{s}");
         assert!(s.contains("-Protocol TCP -LocalPort 3100 -Program 'C:\\R\\ragon.exe' -Profile Private,Domain"), "{s}");
         assert!(!s.contains("Public") && s.ends_with("exit 0"));
         // No sidecar on the LAN: the script only removes.
@@ -317,6 +327,8 @@ mod tests {
         assert_eq!(good.len(), 2, "{good:?}");
         let err = apply_sidecars(&service, &[rule("new"), rule("new")]).unwrap_err();
         assert_eq!(names(), good, "the last good rules stay and nothing new is left: {err}");
+        // One line, naming the rule that could not be made (its name holds the sidecar's id).
+        assert!(!err.contains('\n') && err.contains(&format!("rule {}.", sidecar_rule_name(&service, "new", "http"))), "{err}");
         apply_sidecars(&service, &[]).unwrap();
         assert!(names().is_empty());
         remove(&service).unwrap();
