@@ -713,29 +713,30 @@ pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Res
     Ok(made)
 }
 
-/// The firewall rules of the plans: an inbound rule per `lan` port, and an outbound block for a
-/// `confined` sidecar's program (switched-off sidecars get none).
+/// The firewall rules of the plans: an inbound rule per `lan` port of a sidecar that is on, and an
+/// inbound and an outbound block for every `confined` sidecar's program, on or off (a block costs
+/// nothing while it is off, and is there before its setup switches it on, with no elevated step).
 pub fn firewall_rules(plans: &[Plan]) -> Vec<crate::firewall::SidecarRule> {
     plans
         .iter()
-        .filter(|p| p.enabled)
         .flat_map(|p| {
             let program = p.program.display().to_string();
-            let inbound = p.ports.iter().filter(|q| q.bind == Bind::Lan).map(|q| crate::firewall::SidecarRule {
+            let inbound = p.ports.iter().filter(|q| p.enabled && q.bind == Bind::Lan).map(|q| crate::firewall::SidecarRule {
                 id: p.id.clone(),
                 port_name: q.name.clone(),
                 program: program.clone(),
                 port: q.port,
-                block_outbound: false,
+                block: None,
             });
-            let outbound = (p.network == Network::Confined).then(|| crate::firewall::SidecarRule {
+            let confined = if p.network == Network::Confined { &crate::firewall::Block::BOTH[..] } else { &[] };
+            let blocks = confined.iter().map(|b| crate::firewall::SidecarRule {
                 id: p.id.clone(),
-                port_name: crate::firewall::OUTBOUND.to_string(),
+                port_name: b.key().to_string(),
                 program: program.clone(),
                 port: 0,
-                block_outbound: true,
+                block: Some(*b),
             });
-            inbound.chain(outbound).collect::<Vec<_>>()
+            inbound.chain(blocks).collect::<Vec<_>>()
         })
         .collect()
 }
@@ -1315,23 +1316,28 @@ mod tests {
     }
 
     #[test]
-    fn a_confined_sidecar_gets_its_lan_rules_and_one_outbound_block() {
+    fn a_confined_sidecar_is_blocked_both_ways_and_may_not_listen_on_the_lan() {
         let text = r#"{"schema": 1, "id": "netbird-server", "program": "netbird-server.exe", "network": "confined",
-            "ports": [{"name": "http", "port": 3180}, {"name": "enrol", "port": 3190, "bind": "lan"}]}"#;
+            "ports": [{"name": "http", "port": 3180}]}"#;
         let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
         let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
         let on = Settings::parse(r#"{"netbird-server": {"enabled": true}}"#, "s").unwrap();
         let descriptor = Descriptor::parse(text, "netbird-server").unwrap();
-        assert!(firewall_rules(&[descriptor.plan(&policy, &Settings::default(), Tier::Large, &folders).unwrap()]).is_empty(), "off by default: no rules");
-        let rules = firewall_rules(&[descriptor.plan(&policy, &on, Tier::Large, &folders).unwrap()]);
-        let seen: Vec<_> = rules.iter().map(|r| (r.port_name.as_str(), r.port, r.block_outbound, r.program.replace('\\', "/"))).collect();
-        assert_eq!(
-            seen,
-            [("enrol", 3190, false, "/i/netbird-server.exe".to_string()), (crate::firewall::OUTBOUND, 0, true, "/i/netbird-server.exe".to_string())]
-        );
+        let program = "/i/netbird-server.exe".to_string();
+        use crate::firewall::Block;
+        let both = [("block-inbound", 0, Some(Block::Inbound), program.clone()), ("block-outbound", 0, Some(Block::Outbound), program)];
+        // Off by default, and blocked already: its setup switches it on with no elevated step.
+        for settings in [Settings::default(), on.clone()] {
+            let rules = firewall_rules(&[descriptor.plan(&policy, &settings, Tier::Large, &folders).unwrap()]);
+            let seen: Vec<_> = rules.iter().map(|r| (r.port_name.as_str(), r.port, r.block, r.program.replace('\\', "/"))).collect();
+            assert_eq!(seen, both);
+        }
+        // A block wins over an allow, so a LAN port on a confined program could never be reached.
+        let lan = text.replace(r#""port": 3180}"#, r#""port": 3180, "bind": "lan"}"#);
+        assert!(Descriptor::parse(&lan, "x").unwrap_err().contains("confined"), "a lan port is refused");
         // An outbound sidecar (the tunnel, search) is not blocked.
         let outbound = Descriptor::parse(&text.replace("confined", "outbound"), "x").unwrap().plan(&policy, &on, Tier::Large, &folders).unwrap();
-        assert!(firewall_rules(&[outbound]).iter().all(|r| !r.block_outbound));
+        assert!(firewall_rules(&[outbound]).iter().all(|r| r.block.is_none()));
     }
 
     /// The real start: `build` from a sidecars folder, two sidecars with a GPU reserve and room for

@@ -105,8 +105,9 @@ pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 pub enum Network {
     Local,
     Outbound,
-    /// Local, and held to it: the elevated install adds a firewall rule that blocks every outbound
-    /// connection of its program (the remote-access control plane, which must reach nothing).
+    /// Local, and held to it: the elevated install adds two firewall rules that block every inbound
+    /// and every outbound connection of its program on every profile (the remote-access control
+    /// plane, reached only on loopback). It may not have a `lan` port: the block would win.
     Confined,
 }
 
@@ -431,6 +432,10 @@ impl Descriptor {
             "confined" => Network::Confined,
             other => return Err(format!("{what}: network {other:?} is not local, outbound or confined")),
         };
+        // Its program is blocked both ways on every profile, which wins over any allow rule.
+        if let Some(lan) = (network == Network::Confined).then(|| ports.iter().find(|p| p.bind == Bind::Lan)).flatten() {
+            return Err(format!("{what}: port {:?} listens on the LAN, but a confined sidecar is reached on loopback only", lan.name));
+        }
         let health_timeout = match v.get("health") {
             Some(h) => opt_u64(h, "timeout_s", what)?.map(Duration::from_secs).unwrap_or(HEALTH_TIMEOUT),
             None => HEALTH_TIMEOUT,
@@ -1073,7 +1078,7 @@ mod tests {
         assert!(Policy::parse(&text.replace("\"enabled\": false", "\"enabled\": true"), "p").unwrap_err().contains("exceed the budget"));
         assert!(Policy::parse(&text.replace("false", "\"no\""), "p").unwrap_err().contains("enabled is not true or false"));
         assert!(Policy::parse(POLICY, "p").unwrap().gpu_budget_mb(Tier::Large).is_none(), "no gpu_budget_mb: no limit");
-        let d = Descriptor::parse(&SEARCH.replace("searxng", "homeserver").replace("\"outbound\"", "\"confined\""), "homeserver.json").unwrap();
+        let d = Descriptor::parse(&SEARCH.replace("searxng", "homeserver").replace("\"outbound\"", "\"confined\"").replace(", \"bind\": \"lan\", \"advertise\": \"search\"", ""), "homeserver.json").unwrap();
         assert_eq!(d.network, Network::Confined);
         let off = d.plan(&policy, &Settings::default(), Tier::Large, &folders()).unwrap();
         assert!(!off.enabled, "off until the settings switch it on");
