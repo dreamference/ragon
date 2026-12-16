@@ -226,9 +226,9 @@ fn a_node_answers_with_its_last_json_line_and_a_branch_must_be_a_plain_night_bra
 }
 
 #[test]
-fn only_a_windows_client_without_a_runner_is_the_sender() {
+fn every_client_without_a_runner_is_the_sender() {
     assert!(!is_sender(true));
-    assert_eq!(is_sender(false), cfg!(windows));
+    assert!(is_sender(false));
 }
 
 // -- handing a task over -----------------------------------------------------------------------

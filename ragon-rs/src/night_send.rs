@@ -1,7 +1,8 @@
-//! Night Shift's sender, for a Windows client (specs/DREAMFERENCE_RAGON_NODE.md §13.3, §13.5;
-//! specs/DREAMFERENCE_WINDOWS_NODE.md G11): the port of `NightShiftRemote.hand_off`, `submit`,
-//! `request_for`, `collect` and `_bring_back`, which on Linux and macOS run inside `ragon-admin
-//! night run`. A Windows client has no `ragon-admin`, so the launcher does it:
+//! Night Shift's sender, for a client without ragon-admin, Windows, macOS or Linux
+//! (specs/DREAMFERENCE_RAGON_NODE.md §13.3, §13.5; specs/DREAMFERENCE_WINDOWS_NODE.md G11): the
+//! port of `NightShiftRemote.hand_off`, `submit`, `request_for`, `collect` and `_bring_back`, which
+//! run inside `ragon-admin night run` where it is installed. A client without it has the launcher
+//! do it:
 //!
 //! - `/night add --on <node>` hands the task over at once: the task's base commit is pushed to the
 //!   node's job repository over the pairing, and `night-submit` asks the node to queue it.
@@ -630,10 +631,10 @@ pub(crate) fn wait_bounded(mut child: std::process::Child, timeout: Duration) ->
 
 // -- what the launcher calls -------------------------------------------------------------------
 
-/// Whether this machine's launcher is the sender: a Windows client. A node works its own queue, and
-/// a Linux or macOS client has `ragon-admin night run` (the Python sender).
+/// Whether this machine's launcher is the sender: a client without ragon-admin (Windows, macOS,
+/// Linux). A node, or a machine with ragon-admin, has `ragon-admin night run` (the Python sender).
 pub fn is_sender(runner_present: bool) -> bool {
-    cfg!(windows) && !runner_present
+    !runner_present
 }
 
 /// `/night send`: hands over what is queued for a node and collects what is held.
