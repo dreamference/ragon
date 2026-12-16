@@ -24,7 +24,7 @@
   function refusal(body, text) {
     var why = refused(body);
     if (why.code || why.words) console.warn("refused:", why.code, why.words);
-    return text;
+    return (why.code === "accounts_unavailable" && relayText(body.error.reason)) || text;
   }
   var TOKEN = "ragon.account.token";
   var REFRESH = "ragon.account.refresh";
@@ -49,6 +49,17 @@
     var s = $("status");
     s.textContent = text || "";
     s.className = bad ? "error" : "";
+  }
+
+  // Why the server's relay to the accounts service refused (error.reason), in the page's language.
+  function relayText(reason) {
+    return reason === "unreachable" ? t("access.js.relayUnreachable", "authentication server unreachable")
+      : reason === "bad_address" ? t("access.js.relayBadAddress", "The accounts service address is not a plain http URL.")
+      : reason === "too_large" ? t("access.js.relayTooLarge", "The request is too large.")
+      : reason === "not_passed_on" ? t("access.js.relayNotPassedOn", "The request could not be passed on.")
+      : reason === "timeout" ? t("access.js.relayTimeout", "The accounts service did not answer in time.")
+      : reason === "unreadable" ? t("access.js.relayUnreadable", "The accounts service's answer could not be read.")
+      : "";
   }
 
   function authHeaders() {
@@ -91,11 +102,12 @@
           if (detail) console.warn("Ragon account API " + r.status + ": " + detail);
           // Compare the code as a plain string: a code such as "toString" must not reach an object's
           // inherited members.
-          var text = code === "invalid_password" ? t("access.js.currentPasswordWrong", "The current password is wrong.")
+          var relay = code === "accounts_unavailable" ? relayText(error.reason) : "";
+          var text = relay || (code === "invalid_password" ? t("access.js.currentPasswordWrong", "The current password is wrong.")
             : code === "last_admin" ? t("access.js.lastAdmin", "This is the last admin account. Make another account an admin first.")
             : path === V1 + "/account/password" && code === "invalid_request"
               ? t("access.js.passwordRule", "Fill in both passwords; the new one may be at most 256 characters.")
-              : t("access.js.requestFailed", "Request failed ({status}).", { status: r.status });
+              : t("access.js.requestFailed", "Request failed ({status}).", { status: r.status }));
           var err = new Error(text);
           err.status = r.status;
           err.code = data && data.error && data.error.code;
