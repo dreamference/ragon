@@ -18,6 +18,7 @@
 
 pub mod alerts;
 mod arrival;
+pub mod ask_actions;
 mod audit;
 pub mod hop;
 pub mod jobs;
@@ -269,6 +270,8 @@ pub struct Admin {
     pub jobs: jobs::Jobs,
     parts: RwLock<Parts>,
     state: Arc<Mutex<lock::State>>,
+    /// The Ask Ragon box's reviews, rates and running actions (§18.2).
+    ask: Mutex<ask_actions::Desk>,
 }
 
 impl Admin {
@@ -290,6 +293,7 @@ impl Admin {
                 audit,
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
+            ask: Mutex::new(ask_actions::Desk::default()),
             clock,
         }
     }
@@ -317,6 +321,10 @@ impl Admin {
     fn state(&self) -> std::sync::MutexGuard<'_, lock::State> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    fn ask(&self) -> std::sync::MutexGuard<'_, ask_actions::Desk> {
+        self.ask.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl Default for Admin {
@@ -331,6 +339,7 @@ pub fn routes() -> Router<Arc<Server>> {
 }
 
 /// Who an admitted request is.
+#[derive(Clone)]
 struct Caller {
     user_id: String,
     username: String,
@@ -342,6 +351,8 @@ struct Caller {
     reach: Reach,
     /// Accounts are off: the node's own session, confirmed by the node's name.
     owner: bool,
+    /// The screened words when the Ask Ragon box prepared the request (§18.2).
+    ask: Option<String>,
 }
 
 impl Caller {
@@ -468,6 +479,18 @@ fn client_kind(headers: &HeaderMap, key: bool) -> &'static str {
     if header_str(headers, header::USER_AGENT).is_some_and(|agent| agent.contains("Mobile")) { "phone" } else { "web" }
 }
 
+/// The admin's one running box action; ends when the request's answer is sent.
+struct AskRunning<'a> {
+    admin: &'a Admin,
+    user_id: String,
+}
+
+impl Drop for AskRunning<'_> {
+    fn drop(&mut self) {
+        self.admin.ask().end(&self.user_id);
+    }
+}
+
 /// One audit line.
 struct Record<'a> {
     node: &'a str,
@@ -496,6 +519,7 @@ impl Admin {
             step_up: record.step_up,
             result: record.result,
             job: record.job,
+            ask: caller.ask.as_deref(),
         };
         self.parts().audit.record(&event.line());
     }
@@ -505,7 +529,7 @@ impl Admin {
 async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &str) -> Result<Caller, Response> {
     let refused = |caller: Option<(&str, &str, Option<&str>)>, why: &str| {
         if let Some((user_id, username, key)) = caller {
-            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), key_hash: String::new(), client: client_kind(headers, key.is_some()), reach, owner: false };
+            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), key_hash: String::new(), client: client_kind(headers, key.is_some()), reach, owner: false, ask: None };
             server.admin.write(&who, Record { node: "-", action: path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         }
         not_found()
@@ -522,7 +546,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
         // No users and no roles: only someone at the node itself, with the node's own session.
         // The owner token file is no credential: a sandboxed command can read it.
         if reach == Reach::Node && server.owner_session(headers) {
-            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, key_hash: String::new(), client: client_kind(headers, false), reach, owner: true });
+            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, key_hash: String::new(), client: client_kind(headers, false), reach, owner: true, ask: None });
         }
         return Err(refused(None, "accounts off"));
     }
@@ -563,7 +587,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     let key = profile.key_name.is_some();
     server.admin.parts().step_up.note_password(&profile.user_id, profile.has_password);
     let key_hash = if key { crate::auth::sha256_hex(token) } else { String::new() };
-    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, owner: false })
+    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, owner: false, ask: None })
 }
 
 /// Whether the JWT `token` is addressed to `ragon web` alone: its `aud` claim is `ragon-web` (a
@@ -620,6 +644,8 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
         state.first_seen(&caller.user_id, now);
         if state.idle_locked(&caller.user_id, now) && !unlocking {
             drop(state);
+            // The lock ends the box's reviews too (§18.2): a fresh review follows the password.
+            server.admin.ask().forget_user(&caller.user_id);
             server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
@@ -668,6 +694,15 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
                 return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
             };
             run(&server, &caller, &headers, &bytes).await
+        }
+        (&Method::POST, "askReview" | "askCancel") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            if rest == "askReview" { ask_actions::review(&server, &caller, &bytes) } else { ask_actions::cancel(&server, &caller, &bytes) }
         }
         (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
         (&Method::GET, "job") => jobs::one(&server, &caller, &head.uri).await,
@@ -1625,6 +1660,21 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: bad request".to_string(), job: None });
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
+    // A request the Ask Ragon box prepared (§18.2): every audit line of it says so, with the
+    // words its review recorded (none when the review is unknown).
+    let ask_id = body.get("ask").and_then(Value::as_str).map(str::to_string);
+    let asked;
+    let caller = match ask_id.as_deref() {
+        Some(id) => {
+            let words = match admin.ask().lookup(&caller.user_id, id) {
+                ask_actions::Lookup::Found(ticket) => ticket.words,
+                ask_actions::Lookup::Unknown => String::new(),
+            };
+            asked = Caller { ask: Some(words), ..caller.clone() };
+            &asked
+        }
+        None => caller,
+    };
     // What the audit names of an unchecked request is cut short: a name the catalogue refuses may be anything.
     let text_of = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or("-").chars().take(80).collect::<String>();
     let (node, action) = (text_of("node"), text_of("action"));
@@ -1641,6 +1691,19 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     let inputs = body.get("inputs").cloned().unwrap_or_else(|| json!({}));
     if let Err(why) = catalogue.vet_inputs(&action, &inputs, &lists) {
         return bad(&why);
+    }
+    if ask_id.is_none() && body.contains_key("confirm") {
+        return bad("confirm without ask");
+    }
+    if ask_id.is_some() {
+        // The box speaks for a person at the page: never for an admin API key.
+        if caller.key.is_some() {
+            return bad("ask with a key");
+        }
+        if let Err(wait) = admin.ask().submission_allowed(&caller.user_id, admin.clock.now()) {
+            admin.write(caller, Record { node: &node, action: &action, inputs: audit::redact(catalogue, &action, &inputs), risk: "read", step_up: false, result: "refused: ask rate".to_string(), job: None });
+            return failure(StatusCode::TOO_MANY_REQUESTS, text::ASK_RATE, json!({ "refused": "ask_rate", "retryAfter": wait }));
+        }
     }
     let nonce = text_of("nonce");
     let shown = audit::redact(catalogue, &action, &inputs);
@@ -1688,6 +1751,40 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     } else {
         node.clone()
     };
+    // The box's review (§18.2): the ticket must be this admin's, unused, fresh, for exactly this
+    // node, action, box-carried inputs, target and resolved risk, and the page's typed confirmation
+    // must match. A mismatch or a stale review is burnt; nothing is taken from the model.
+    let ask = match ask_id.as_deref() {
+        None => None,
+        Some(id) => {
+            let ticket = match admin.ask().lookup(&caller.user_id, id) {
+                ask_actions::Lookup::Found(ticket) => ticket,
+                ask_actions::Lookup::Unknown => return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: unknown review", json!({ "refused": "ask_unknown" })),
+            };
+            let target_name = parts.fleet.nodes().into_iter().find(|known| known.id == target_node).map(|known| known.name).unwrap_or_default();
+            if ticket.node != node || ticket.action != action || ticket.hash != ask_actions::inputs_hash(catalogue, &action, &inputs) {
+                admin.ask().burn(&caller.user_id, id);
+                return refuse(StatusCode::CONFLICT, text::ASK_MISMATCH, "ask: wrong target", json!({ "refused": "ask_mismatch" }));
+            }
+            let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
+            if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
+                admin.ask().burn(&caller.user_id, id);
+                return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
+            }
+            // The same nonce again is a retry and gets the first answer below; another is a replay.
+            if ticket.used.as_deref().is_some_and(|used| used != nonce) {
+                return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
+            }
+            if let Some(phrase) = ticket.confirm.as_deref() {
+                let typed = body.get("confirm").and_then(Value::as_str).unwrap_or_default();
+                if !crate::auth::same_secret(typed.trim(), phrase) {
+                    admin.ask().wrong_confirm(id);
+                    return refuse(StatusCode::PRECONDITION_REQUIRED, text::ASK_CONFIRM, "ask: confirmation", json!({ "refused": "ask_confirm", "confirm": "required" }));
+                }
+            }
+            Some((id.to_string(), ticket))
+        }
+    };
     // A repeated nonce does not run the action again. Its cached answer omits once-only output,
     // and a cached job answer is reconciled against durable receipt and index state first.
     let request_key = caller.request_key(&nonce);
@@ -1717,6 +1814,19 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         lock::Claim::Running => return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({})),
         lock::Claim::Fresh => {}
     }
+    if ask.as_ref().is_some_and(|(_, ticket)| ticket.used.is_some()) {
+        return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
+    }
+    // One box action at a time per admin, held until its answer (a long one: until its job starts).
+    let _running = match &ask {
+        None => None,
+        Some(_) => {
+            if !admin.ask().begin(&caller.user_id) {
+                return refuse(StatusCode::CONFLICT, text::ASK_BUSY, "ask: one at a time", json!({ "refused": "ask_busy" }));
+            }
+            Some(AskRunning { admin, user_id: caller.user_id.clone() })
+        }
+    };
     if (effective.root == "none" || action == "host.setup") && request.job
         && let Some(job) = parts.runner.local_receipt(&request).await
     {
@@ -1748,6 +1858,11 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             }
         }
         stepped = true;
+    }
+    if let Some((id, _)) = &ask
+        && !admin.ask().spend(&caller.user_id, id, &nonce)
+    {
+        return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
     }
     let claimed = admin.state().claim(&caller.user_id, &nonce, &node, &action, request.job, now);
     match claimed {

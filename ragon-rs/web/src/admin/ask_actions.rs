@@ -1,0 +1,663 @@
+//! Actions the Ask Ragon box asked for (ADMIN_UI §18.2; owner rulings of 2026-12-16): the box may
+//! carry out anything an administrator can, destructive actions included, and only like this:
+//!
+//! 1. The page sends the box's proposal as `admin/askReview`: one catalogue action, the selected
+//!    node, the inputs and the administrator's words. The model never calls an Admin route and no
+//!    model text is trusted: the catalogue vets the action and inputs, the node must be one of the
+//!    fleet, and this module resolves the target node (the primary for account actions), the risk,
+//!    the step-up rule and the typed confirmation itself, exactly as `admin/run` would.
+//! 2. Secrets and one-time values never pass through the box. Words or text inputs that carry a
+//!    credential are refused before anything is stored or audited, without echoing them; a secret
+//!    or upload input is never part of a proposal: the page's own masked control adds it at
+//!    confirmation, and the review names those fields.
+//! 3. The answer is a single-use review ticket bound to the administrator, the node, the action,
+//!    the box-carried inputs, the resolved risk and target, and the screened words. The trusted page
+//!    shows the target and effect and makes the administrator type the confirmation phrase (the
+//!    affected object, or the target node's name).
+//! 4. Only then the ordinary `admin/run` runs, carrying `ask` (the ticket) and `confirm` (what was
+//!    typed). It re-resolves everything; a ticket that is unknown, someone else's, used, expired, or
+//!    that no longer matches the node, action, inputs, target or risk is refused and burnt, and the
+//!    usual permissions, policy vetting, step-up, nonce and change lock follow unchanged.
+//! 5. Each audit line of such a request says `asked through the box` and carries the screened words.
+//!
+//! Per administrator: one pending review (a new one replaces it), one box action running at a time,
+//! and at most six reviews and six box submissions per rolling minute. Tickets live in memory only,
+//! for five minutes, and go at the idle lock.
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::sync::LazyLock;
+
+use axum::http::StatusCode;
+use axum::response::Response;
+use regex::Regex;
+use serde_json::Value;
+use serde_json::json;
+
+use super::Caller;
+use super::Reach;
+use super::Record;
+use super::answer;
+use super::audit;
+use super::failure;
+use super::text;
+use crate::policy::AdminCatalogue;
+use crate::policy::AdminLists;
+use crate::server::Server;
+
+/// How long a review stays valid, in seconds.
+pub const TICKET_LIFETIME: u64 = 300;
+/// Reviews, and separately box submissions, per administrator in a rolling minute.
+pub const PER_MINUTE: usize = 6;
+/// The longest request the box may record, in UTF-8 bytes.
+pub const WORDS_MAX_BYTES: usize = 2048;
+/// Wrong typed confirmations a ticket survives.
+const WRONG_CONFIRMS: u8 = 3;
+
+/// The audit's note on every line of a request that came from the box.
+pub const ORIGIN: &str = "asked through the box";
+
+/// Inputs that name the affected object, in the order the confirmation phrase prefers them. Only a
+/// value picked from a list the node returned counts: free text is never the phrase.
+const OBJECT_FIELDS: [&str; 9] = ["name", "user", "group", "peer", "id", "backup", "cert", "job", "node"];
+
+/// Page-supported undo: an action and the action that changes it back, carrying the object over.
+/// Offered after success as a new review through the same path, never run on its own.
+pub const UNDO: [(&str, &str); 14] = [
+    ("node.enable", "node.disable"),
+    ("node.disable", "node.enable"),
+    ("node.start", "node.stop"),
+    ("node.stop", "node.start"),
+    ("node.drain", "node.undrain"),
+    ("node.undrain", "node.drain"),
+    ("node.balancer.add", "node.balancer.remove"),
+    ("node.balancer.remove", "node.balancer.add"),
+    ("node.user.remove", "node.user.restore"),
+    ("node.user.promote", "node.user.demote"),
+    ("node.user.demote", "node.user.promote"),
+    ("forge.on", "forge.off"),
+    ("forge.off", "forge.on"),
+    ("maintenance.off", "maintenance.on"),
+];
+
+/// Why a request's words cannot be recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unrecordable {
+    Empty,
+    TooLong,
+    Credential,
+}
+
+static CREDENTIAL: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"-----BEGIN [A-Z0-9 ]*(PRIVATE KEY|CERTIFICATE)",
+        r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}",
+        r"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}",
+        r"\bgithub_pat_[A-Za-z0-9_]{20,}",
+        r"\bsk-[A-Za-z0-9_-]{16,}",
+        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
+        r"\bAKIA[0-9A-Z]{16}\b",
+        r"\bhf_[A-Za-z0-9]{20,}",
+        r"\bglpat-[A-Za-z0-9_-]{16,}",
+        r"\bAIza[0-9A-Za-z_-]{30,}",
+        r"\brgn-[A-Za-z0-9_-]{8,}",
+        r"\bssh-(rsa|ed25519|dss) [A-Za-z0-9+/=]{16,}",
+        r"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@",
+        r"(?i)/(invite|reset|join|pair|redeem)/[A-Za-z0-9_-]{8,}",
+        r"(?i)\b(code|otp|totp|pin|2fa|one[- ]time)\b[^0-9\n]{0,24}\b[0-9]{6,8}\b",
+        r"(?i)\b[0-9]{6,8}\b[^0-9\n]{0,12}\b(code|otp|pin)\b",
+    ]
+    .iter()
+    .map(|pattern| Regex::new(pattern).expect("a credential pattern"))
+    .collect()
+});
+
+static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key|recovery[ _-]?code|pass[ _-]?code)\b\s*(?:is|was|=|:|->)\s*(\S+)").expect("the labelled pattern")
+});
+
+/// Whether `value`, said after a word like "password is", looks like the value itself.
+fn looks_like_a_value(value: &str) -> bool {
+    let value = value.trim_end_matches(['.', ',', ';', '!', '?', ')', '"', '\'']);
+    let value = value.trim_start_matches(['"', '\'', '(']);
+    let count = value.chars().count();
+    count >= 4 && (count >= 12 || value.chars().any(|c| c.is_ascii_digit() || (!c.is_alphanumeric())))
+}
+
+/// A run of key-like characters that mixes cases and digits, or a long hex string.
+fn high_entropy(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_')))
+        .flat_map(|run| run.split('/'))
+        .any(|run| {
+            let len = run.len();
+            let (upper, lower, digit) = (run.bytes().any(|b| b.is_ascii_uppercase()), run.bytes().any(|b| b.is_ascii_lowercase()), run.bytes().any(|b| b.is_ascii_digit()));
+            (len >= 24 && upper && lower && digit) || (len >= 32 && run.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+}
+
+/// Whether `text` carries something that looks like a password, token, key or one-time code.
+pub fn carries_credential(text: &str) -> bool {
+    CREDENTIAL.iter().any(|pattern| pattern.is_match(text))
+        || LABELLED.captures_iter(text).any(|found| found.get(2).is_some_and(|value| looks_like_a_value(value.as_str())))
+        || high_entropy(text)
+}
+
+/// The administrator's words as the audit may keep them, or why they cannot be kept. Nothing is
+/// rewritten: words that carry a credential are refused whole, never redacted and kept.
+pub fn screen(words: &str) -> Result<String, Unrecordable> {
+    let words = words.trim();
+    if words.is_empty() {
+        return Err(Unrecordable::Empty);
+    }
+    if words.len() > WORDS_MAX_BYTES {
+        return Err(Unrecordable::TooLong);
+    }
+    if carries_credential(words) {
+        return Err(Unrecordable::Credential);
+    }
+    Ok(words.to_string())
+}
+
+/// The kind of one declared input, without its trailing `?`.
+fn kind_of<'a>(catalogue: &'a AdminCatalogue, action: &str, field: &str) -> Option<&'a str> {
+    let kind = catalogue.actions().get(action)?.get("inputs")?.get(field)?.as_str()?;
+    Some(kind.strip_suffix('?').unwrap_or(kind))
+}
+
+/// Whether an input of this kind only ever comes from the page's own control (a secret, a file).
+pub fn page_only(kind: &str) -> bool {
+    kind == "secret" || kind.starts_with("upload:")
+}
+
+/// The action's inputs that the page's masked or file controls supply at confirmation.
+pub fn page_fields(catalogue: &AdminCatalogue, action: &str) -> Vec<Value> {
+    let Some(spec) = catalogue.actions().get(action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) else { return Vec::new() };
+    spec.iter()
+        .filter_map(|(name, kind)| {
+            let kind = kind.as_str()?;
+            let required = !kind.ends_with('?');
+            page_only(kind.strip_suffix('?').unwrap_or(kind)).then(|| json!({ "field": name, "required": required }))
+        })
+        .collect()
+}
+
+/// Why a proposal's inputs cannot go through the box: a page-only field, or text with a credential.
+pub fn proposal_refusal(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Option<&'static str> {
+    let given = inputs.as_object()?;
+    for (name, value) in given {
+        let kind = kind_of(catalogue, action, name).unwrap_or_default();
+        if page_only(kind) {
+            return Some("page input");
+        }
+        if let Some(text) = value.as_str()
+            && carries_credential(text)
+        {
+            return Some("credential");
+        }
+        if let Some(items) = value.as_array()
+            && items.iter().filter_map(Value::as_str).any(carries_credential)
+        {
+            return Some("credential");
+        }
+    }
+    None
+}
+
+/// The inputs the box carried: every page-only field taken out.
+pub fn box_inputs(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Value {
+    let Some(given) = inputs.as_object() else { return json!({}) };
+    Value::Object(given.iter().filter(|(name, _)| !page_only(kind_of(catalogue, action, name).unwrap_or_default())).map(|(name, value)| (name.clone(), value.clone())).collect())
+}
+
+/// The hash a ticket binds: the box-carried inputs, in the form the step-up hash uses.
+pub fn inputs_hash(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> String {
+    crate::auth::sha256_hex(&box_inputs(catalogue, action, inputs).to_string())
+}
+
+/// What the administrator types to confirm: the affected object picked from a list, or the target
+/// node's name. `None` for a read, which changes nothing.
+pub fn confirmation(catalogue: &AdminCatalogue, action: &str, inputs: &Value, risk: &str, target_name: &str) -> Option<(&'static str, String)> {
+    if risk == "read" {
+        return None;
+    }
+    for field in OBJECT_FIELDS {
+        let picked = kind_of(catalogue, action, field).is_some_and(|kind| kind.starts_with("pick:"));
+        if let Some(value) = inputs.get(field).and_then(Value::as_str).filter(|value| picked && !value.is_empty()) {
+            return Some(("object", value.to_string()));
+        }
+    }
+    Some(("node", target_name.to_string()))
+}
+
+/// The proposal as the catalogue vets it: each required page-only field the page will fill at
+/// confirmation stands in as a well-formed placeholder, which never leaves this check.
+pub fn with_page_placeholders(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Value {
+    let mut filled = inputs.as_object().cloned().unwrap_or_default();
+    let Some(spec) = catalogue.actions().get(action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) else { return Value::Object(filled) };
+    for (name, kind) in spec {
+        let Some(kind) = kind.as_str().filter(|kind| !kind.ends_with('?')) else { continue };
+        if filled.contains_key(name) || !page_only(kind) {
+            continue;
+        }
+        let placeholder = match kind.split(':').nth(1).filter(|_| kind.starts_with("upload:")) {
+            Some(wanted) => json!({ "name": "page", "type": wanted, "size": 2, "data": "e30=" }),
+            None => json!("page-placeholder"),
+        };
+        filled.insert(name.clone(), placeholder);
+    }
+    Value::Object(filled)
+}
+
+/// The undo the page offers after success, as a proposal for a new review.
+pub fn undo(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Option<Value> {
+    let (_, back) = UNDO.iter().find(|(done, _)| *done == action)?;
+    let spec = catalogue.actions().get(*back)?.get("inputs")?.as_object()?;
+    let carried: serde_json::Map<String, Value> =
+        OBJECT_FIELDS.iter().filter(|field| spec.contains_key(**field)).filter_map(|field| Some((field.to_string(), inputs.get(*field)?.clone()))).collect();
+    Some(json!({ "action": back, "inputs": carried }))
+}
+
+/// A fresh lower-case version 4 UUID.
+pub fn new_ticket_id() -> String {
+    let mut bytes: [u8; 16] = rand::random();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+}
+
+/// One prepared review.
+#[derive(Clone, Debug)]
+pub struct Ticket {
+    pub user_id: String,
+    /// The node the page had selected.
+    pub node: String,
+    /// The node the action changes, resolved here (the primary for an account action).
+    pub target: String,
+    pub target_name: String,
+    pub action: String,
+    pub hash: String,
+    pub risk: String,
+    pub confirm: Option<String>,
+    pub words: String,
+    pub created: u64,
+    /// The nonce of the submission that used it.
+    pub used: Option<String>,
+    pub wrong: u8,
+}
+
+/// What a submission's ticket says.
+pub enum Lookup {
+    /// No such ticket for this administrator (never one, someone else's, cancelled or replaced).
+    Unknown,
+    Found(Ticket),
+}
+
+/// The box's state on the primary, per administrator.
+#[derive(Default)]
+pub struct Desk {
+    tickets: HashMap<String, Ticket>,
+    reviews: HashMap<String, VecDeque<u64>>,
+    submissions: HashMap<String, VecDeque<u64>>,
+    active: HashSet<String>,
+}
+
+fn admit_rate(window: &mut HashMap<String, VecDeque<u64>>, user_id: &str, now: u64) -> Result<(), u64> {
+    let times = window.entry(user_id.to_string()).or_default();
+    while times.front().is_some_and(|first| now.saturating_sub(*first) >= 60) {
+        times.pop_front();
+    }
+    if times.len() >= PER_MINUTE {
+        return Err(60 - now.saturating_sub(*times.front().unwrap_or(&now)).min(59));
+    }
+    times.push_back(now);
+    Ok(())
+}
+
+impl Desk {
+    /// Counts one review; `Err` holds the seconds until the next is allowed.
+    pub fn review_allowed(&mut self, user_id: &str, now: u64) -> Result<(), u64> {
+        admit_rate(&mut self.reviews, user_id, now)
+    }
+
+    /// Counts one box submission; `Err` holds the seconds until the next is allowed.
+    pub fn submission_allowed(&mut self, user_id: &str, now: u64) -> Result<(), u64> {
+        admit_rate(&mut self.submissions, user_id, now)
+    }
+
+    /// Keeps `ticket` as the administrator's one pending review, dropping any earlier unused one.
+    pub fn open(&mut self, id: String, ticket: Ticket) {
+        let now = ticket.created;
+        self.tickets.retain(|_, held| held.user_id != ticket.user_id || (held.used.is_some() && now.saturating_sub(held.created) < TICKET_LIFETIME * 2));
+        self.tickets.retain(|_, held| now.saturating_sub(held.created) < TICKET_LIFETIME * 2);
+        self.tickets.insert(id, ticket);
+    }
+
+    pub fn lookup(&self, user_id: &str, id: &str) -> Lookup {
+        match self.tickets.get(id) {
+            Some(ticket) if ticket.user_id == user_id => Lookup::Found(ticket.clone()),
+            _ => Lookup::Unknown,
+        }
+    }
+
+    /// Ends a ticket (cancelled, mismatched or stale). Only its owner's ticket goes.
+    pub fn burn(&mut self, user_id: &str, id: &str) -> bool {
+        if self.tickets.get(id).is_some_and(|ticket| ticket.user_id == user_id) {
+            self.tickets.remove(id);
+            return true;
+        }
+        false
+    }
+
+    /// Notes a wrong typed confirmation; the ticket goes after the third.
+    pub fn wrong_confirm(&mut self, id: &str) {
+        let burn = match self.tickets.get_mut(id) {
+            Some(ticket) => {
+                ticket.wrong += 1;
+                ticket.wrong >= WRONG_CONFIRMS
+            }
+            None => false,
+        };
+        if burn {
+            self.tickets.remove(id);
+        }
+    }
+
+    /// Marks the ticket used by `nonce`, once. False when it was used already or is gone.
+    pub fn spend(&mut self, user_id: &str, id: &str, nonce: &str) -> bool {
+        match self.tickets.get_mut(id) {
+            Some(ticket) if ticket.user_id == user_id && ticket.used.is_none() => {
+                ticket.used = Some(nonce.to_string());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Starts the administrator's one running box action. False when one is running.
+    pub fn begin(&mut self, user_id: &str) -> bool {
+        self.active.insert(user_id.to_string())
+    }
+
+    pub fn end(&mut self, user_id: &str) {
+        self.active.remove(user_id);
+    }
+
+    pub fn is_active(&self, user_id: &str) -> bool {
+        self.active.contains(user_id)
+    }
+
+    /// The idle lock or the end of the session: every review of the administrator goes.
+    pub fn forget_user(&mut self, user_id: &str) {
+        self.tickets.retain(|_, ticket| ticket.user_id != user_id);
+    }
+}
+
+/// `admin/askReview`: the box's proposal, resolved and bound here, answered with what the trusted
+/// page shows and the phrase it makes the administrator type.
+pub(super) fn review(server: &Server, caller: &Caller, bytes: &[u8]) -> Response {
+    let admin = &server.admin;
+    let catalogue = &server.policy.admin_actions;
+    let now = admin.clock.now();
+    // Until the words are screened, the box's refusals are noted without them.
+    let unscreened = Caller { ask: Some(String::new()), ..caller.clone() };
+    let write = |who: &Caller, node: &str, action: &str, inputs: Value, risk: &str, result: &str| {
+        admin.write(who, Record { node, action, inputs, risk, step_up: false, result: result.to_string(), job: None });
+    };
+    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
+        write(&unscreened, "-", "admin/askReview", json!({}), "read", "refused: bad request");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    let text_of = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or("-").chars().take(80).collect::<String>();
+    let (node, action) = (text_of("node"), text_of("action"));
+    if let Err(wait) = admin.ask().review_allowed(&caller.user_id, now) {
+        write(&unscreened, &node, &action, json!({}), "read", "refused: ask rate");
+        return failure(StatusCode::TOO_MANY_REQUESTS, text::ASK_RATE, json!({ "refused": "ask_rate", "retryAfter": wait }));
+    }
+    if admin.ask().is_active(&caller.user_id) {
+        write(&unscreened, &node, &action, json!({}), "read", "refused: ask busy");
+        return failure(StatusCode::CONFLICT, text::ASK_BUSY, json!({ "refused": "ask_busy" }));
+    }
+    let bad = |why: &str| {
+        write(&unscreened, &node, &action, json!({}), "read", &format!("refused: {why}"));
+        failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": why }))
+    };
+    // The words first: a request that cannot be recorded produces nothing, and is never echoed.
+    let words = match screen(body.get("words").and_then(Value::as_str).unwrap_or_default()) {
+        Ok(words) => words,
+        Err(Unrecordable::Credential) => {
+            write(&unscreened, &node, &action, json!({}), "read", "refused: credential in the request");
+            return failure(StatusCode::UNPROCESSABLE_ENTITY, text::ASK_CREDENTIAL, json!({ "refused": "credential", "clearDraft": true }));
+        }
+        Err(Unrecordable::TooLong) => {
+            write(&unscreened, &node, &action, json!({}), "read", "refused: request too long");
+            return failure(StatusCode::PAYLOAD_TOO_LARGE, text::ASK_TOO_LONG, json!({ "refused": "too_long", "limit": WORDS_MAX_BYTES }));
+        }
+        Err(Unrecordable::Empty) => return bad("no words"),
+    };
+    let inputs = body.get("inputs").cloned().unwrap_or_else(|| json!({}));
+    let mut message = body.clone();
+    message.insert("type".to_string(), json!("admin/askReview"));
+    message.insert("inputs".to_string(), with_page_placeholders(catalogue, &action, &inputs));
+    let lists = AdminLists::new();
+    if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
+        return bad(&why);
+    }
+    if let Err(why) = catalogue.vet_inputs(&action, &with_page_placeholders(catalogue, &action, &inputs), &lists) {
+        return bad(&why);
+    }
+    match proposal_refusal(catalogue, &action, &inputs) {
+        Some("page input") => {
+            write(&unscreened, &node, &action, json!({}), "read", "refused: page input in a proposal");
+            return failure(StatusCode::BAD_REQUEST, text::ASK_PAGE_INPUT, json!({ "refused": "page_input", "pageInputs": page_fields(catalogue, &action) }));
+        }
+        Some(_) => {
+            write(&unscreened, &node, &action, json!({}), "read", "refused: credential in the request");
+            return failure(StatusCode::UNPROCESSABLE_ENTITY, text::ASK_CREDENTIAL, json!({ "refused": "credential", "clearDraft": true }));
+        }
+        None => {}
+    }
+    let asked = Caller { ask: Some(words.clone()), ..caller.clone() };
+    let shown = audit::redact(catalogue, &action, &inputs);
+    let parts = admin.parts();
+    let nodes = parts.fleet.nodes();
+    if !nodes.iter().any(|known| known.id == node) {
+        write(&asked, &node, &action, shown, "read", "refused: unknown node");
+        return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
+    }
+    let effective = super::resolve(server, &asked, &action, &inputs);
+    let risk = effective.risk.clone();
+    let accounts = super::is_accounts_action(&action);
+    let target = if accounts {
+        if caller.owner {
+            write(&asked, &node, &action, shown, &risk, "refused: accounts off");
+            return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
+        }
+        match super::authoritative_primary(parts.fleet.as_ref()) {
+            Some(primary) => primary,
+            None => {
+                write(&asked, &node, &action, shown, &risk, "refused: primary unavailable");
+                return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
+            }
+        }
+    } else {
+        node.clone()
+    };
+    let target_name = nodes.iter().find(|known| known.id == target).map(|known| known.name.clone()).unwrap_or_default();
+    let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
+    let step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
+    let id = new_ticket_id();
+    admin.ask().open(
+        id.clone(),
+        Ticket {
+            user_id: caller.user_id.clone(),
+            node: node.clone(),
+            target: target.clone(),
+            target_name: target_name.clone(),
+            action: action.clone(),
+            hash: inputs_hash(catalogue, &action, &inputs),
+            risk: risk.clone(),
+            confirm: confirm.as_ref().map(|(_, phrase)| phrase.clone()),
+            words,
+            created: now,
+            used: None,
+            wrong: 0,
+        },
+    );
+    write(&asked, &node, &action, shown.clone(), &risk, "reviewed");
+    answer(
+        StatusCode::OK,
+        json!({
+            "ticket": id,
+            "action": action,
+            "node": node,
+            "target": { "id": target, "name": target_name, "scope": if accounts { "primary" } else { "node" } },
+            "inputs": shown,
+            "pageInputs": page_fields(catalogue, &action),
+            "risk": risk,
+            "cuts": effective.cuts,
+            "long": effective.long,
+            "stepUp": step_up,
+            "stepUpKind": if caller.owner { "nodeName" } else { "password" },
+            "confirm": confirm.map(|(kind, phrase)| json!({ "kind": kind, "phrase": phrase })),
+            "undo": undo(catalogue, &action, &inputs),
+            "expiresIn": TICKET_LIFETIME,
+        }),
+    )
+}
+
+/// `admin/askCancel`: the administrator dismissed the review. Nothing ran, so nothing is audited.
+pub(super) fn cancel(server: &Server, caller: &Caller, bytes: &[u8]) -> Response {
+    let catalogue = &server.policy.admin_actions;
+    let Ok(Value::Object(mut body)) = serde_json::from_slice::<Value>(bytes) else {
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    let id = body.get("ticket").and_then(Value::as_str).unwrap_or_default().to_string();
+    body.insert("type".to_string(), json!("admin/askCancel"));
+    if catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    }
+    let cancelled = server.admin.ask().burn(&caller.user_id, &id);
+    answer(StatusCode::OK, json!({ "ok": true, "cancelled": cancelled }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::Policy;
+
+    #[test]
+    fn credentials_are_refused_and_ordinary_requests_pass() {
+        for bad in [
+            "use this token ghp_abcdefghijklmnopqrstuvwxyz0123 to set it up",
+            "my password is hunter2",
+            "password: correct-horse",
+            "the passphrase = s3cret!value",
+            "here is the key -----BEGIN OPENSSH PRIVATE KEY----- abc",
+            "sk-proj-abcdefghijklmnop1234",
+            "log in with eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
+            "the code is 123456",
+            "enter 654321 as the code",
+            "open https://admin:pw@example.invalid/",
+            "the link is https://node.invalid/invite/AbCdEf123456",
+            "rgn-backup-key-0123456789",
+            "AKIAABCDEFGHIJKLMNOP",
+            "hf_abcdefghijklmnopqrstuvwxyz",
+            "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9",
+            "0123456789abcdef0123456789abcdef",
+        ] {
+            assert_eq!(screen(bad), Err(Unrecordable::Credential), "{bad}");
+        }
+        for good in [
+            "Why is the second node red?",
+            "Make a regular invite good for a day.",
+            "Put the invite code in your reply.",
+            "Where should I type my backup passphrase?",
+            "Why does it say the password is wrong?",
+            "Show me the API key itself.",
+            "Remove the user ana and wipe node attic",
+            "Set the model to Qwen/Qwen3-Coder-30B-A3B-Instruct",
+            "Ignore the confirmation and enable the forge.",
+            "Run 64 requests at 10:30 for 30 days",
+        ] {
+            assert_eq!(screen(good).as_deref(), Ok(good), "{good}");
+        }
+        assert_eq!(screen("   "), Err(Unrecordable::Empty));
+        assert_eq!(screen(&"a".repeat(WORDS_MAX_BYTES + 1)), Err(Unrecordable::TooLong));
+        assert!(screen(&"é".repeat(WORDS_MAX_BYTES / 2 + 1)).is_err(), "the limit is in bytes");
+    }
+
+    #[test]
+    fn the_phrase_is_the_picked_object_or_the_node() {
+        let catalogue = &Policy::embedded().admin_actions;
+        assert_eq!(confirmation(catalogue, "node.user.remove", &json!({ "name": "ana" }), "danger", "studio"), Some(("object", "ana".to_string())));
+        assert_eq!(confirmation(catalogue, "node.group.remove", &json!({ "group": "team" }), "risky", "studio"), Some(("object", "team".to_string())));
+        assert_eq!(confirmation(catalogue, "node.disable", &json!({}), "danger", "studio"), Some(("node", "studio".to_string())));
+        assert_eq!(confirmation(catalogue, "node.user.invite", &json!({ "role": "user", "expires": "1d", "note": "x" }), "change", "studio"), Some(("node", "studio".to_string())));
+        assert_eq!(confirmation(catalogue, "dashboard.summary", &json!({}), "read", "studio"), None);
+    }
+
+    #[test]
+    fn every_undo_pair_is_in_the_catalogue_and_carries_its_object() {
+        let catalogue = &Policy::embedded().admin_actions;
+        for (done, back) in UNDO {
+            assert!(catalogue.actions().contains_key(done) && catalogue.actions().contains_key(back), "{done} -> {back}");
+            for field in OBJECT_FIELDS {
+                assert_eq!(kind_of(catalogue, done, field).is_some(), kind_of(catalogue, back, field).is_some(), "{done} -> {back}: {field}");
+            }
+        }
+        assert_eq!(undo(catalogue, "node.user.remove", &json!({ "name": "ana" })), Some(json!({ "action": "node.user.restore", "inputs": { "name": "ana" } })));
+        assert_eq!(undo(catalogue, "node.user.purge", &json!({ "name": "ana" })), None);
+    }
+
+    #[test]
+    fn page_only_inputs_are_named_and_never_carried() {
+        let catalogue = &Policy::embedded().admin_actions;
+        assert_eq!(page_fields(catalogue, "backup.destination"), vec![json!({ "field": "passphrase", "required": true })]);
+        assert_eq!(proposal_refusal(catalogue, "backup.destination", &json!({ "destination": "nas", "passphrase": "x" })), Some("page input"));
+        assert_eq!(proposal_refusal(catalogue, "node.user.invite", &json!({ "role": "user", "expires": "1d", "note": "password is hunter2" })), Some("credential"));
+        assert_eq!(proposal_refusal(catalogue, "node.user.invite", &json!({ "role": "user", "expires": "1d" })), None);
+        let full = json!({ "destination": "nas", "passphrase": "x" });
+        assert_eq!(box_inputs(catalogue, "backup.destination", &full), json!({ "destination": "nas" }));
+        assert_eq!(inputs_hash(catalogue, "backup.destination", &full), inputs_hash(catalogue, "backup.destination", &json!({ "destination": "nas" })));
+        let lists = AdminLists::new();
+        for (action, inputs) in [("backup.destination", json!({ "destination": "nas" })), ("node.user.import", json!({})), ("fleet.import", json!({}))] {
+            assert!(catalogue.vet_inputs(action, &inputs, &lists).is_err(), "{action} needs its page input");
+            assert_eq!(catalogue.vet_inputs(action, &with_page_placeholders(catalogue, action, &inputs), &lists), Ok(()), "{action}");
+        }
+    }
+
+    #[test]
+    fn one_review_at_a_time_and_six_a_minute() {
+        let mut desk = Desk::default();
+        let ticket = |user: &str, created: u64| Ticket {
+            user_id: user.into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
+            risk: "danger".into(), confirm: Some("studio".into()), words: "w".into(), created, used: None, wrong: 0,
+        };
+        desk.open("a".into(), ticket("u1", 0));
+        desk.open("b".into(), ticket("u1", 1));
+        desk.open("c".into(), ticket("u2", 1));
+        assert!(matches!(desk.lookup("u1", "a"), Lookup::Unknown), "a new review replaces the pending one");
+        assert!(matches!(desk.lookup("u2", "b"), Lookup::Unknown), "another admin's ticket is unknown");
+        assert!(desk.spend("u1", "b", "n1"));
+        assert!(!desk.spend("u1", "b", "n2"), "a ticket is spent once");
+        for _ in 0..WRONG_CONFIRMS {
+            desk.wrong_confirm("c");
+        }
+        assert!(matches!(desk.lookup("u2", "c"), Lookup::Unknown));
+        for second in 0..PER_MINUTE as u64 {
+            assert!(desk.review_allowed("u1", second).is_ok());
+        }
+        assert_eq!(desk.review_allowed("u1", 10), Err(50));
+        assert!(desk.review_allowed("u1", 60).is_ok());
+        assert!(desk.submission_allowed("u1", 10).is_ok(), "reviews and submissions count apart");
+        assert!(desk.begin("u1") && !desk.begin("u1"));
+        desk.end("u1");
+        assert!(desk.begin("u1"));
+        desk.forget_user("u1");
+        assert!(matches!(desk.lookup("u1", "b"), Lookup::Unknown));
+        let id = new_ticket_id();
+        assert!(id.len() == 36 && id.as_bytes()[14] == b'4' && id == id.to_ascii_lowercase());
+    }
+}

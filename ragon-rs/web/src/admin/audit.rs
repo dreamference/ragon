@@ -136,12 +136,15 @@ pub struct Event<'a> {
     /// `ok`, `failed`, `cancelled` or `refused: <reason>`.
     pub result: String,
     pub job: Option<&'a str>,
+    /// The screened words of a request the Ask Ragon box prepared (§18.2): the line then says
+    /// `asked through the box`. Empty when the review could not be found.
+    pub ask: Option<&'a str>,
 }
 
 impl Event<'_> {
     /// The line as `AdminAudit.record` writes it.
     pub fn line(&self) -> Value {
-        json!({
+        let mut line = json!({
             "time": stamp(self.time),
             "user": self.user,
             "userId": self.user_id,
@@ -156,7 +159,12 @@ impl Event<'_> {
             "stepUp": self.step_up,
             "result": self.result,
             "job": self.job,
-        })
+        });
+        if let (Some(words), Some(fields)) = (self.ask, line.as_object_mut()) {
+            fields.insert("origin".to_string(), json!(super::ask_actions::ORIGIN));
+            fields.insert("asked".to_string(), json!(words));
+        }
+        line
     }
 }
 
