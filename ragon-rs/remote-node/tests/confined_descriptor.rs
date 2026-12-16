@@ -6,9 +6,6 @@
 //! (ignored, elevated) makes the rules on the real firewall and reads the runtime proof back through
 //! `confine::prove`, with either block switched off as well.
 //!
-//! Needs rel11/w-shared's supervisor (PR #522): `cargo test --features shared-confined` with it
-//! in ../supervisor. Without the feature this file is empty.
-#![cfg(feature = "shared-confined")]
 
 use std::path::PathBuf;
 
@@ -73,7 +70,7 @@ fn a_descriptor_that_is_not_confined_gets_no_block_either_way() {
 
 /// Box proof W7-1b (elevated Windows, no installed node): the real descriptor's rules made on the
 /// real Windows Firewall by the shared install, then the runtime proof read back from it. Ignored;
-/// the proof row runs them in order: `cargo test --features shared-confined --test
+/// the proof row runs them in order: `cargo test --test
 /// confined_descriptor -- --ignored --nocapture --test-threads 1 box_proof::`.
 #[cfg(windows)]
 mod box_proof {
