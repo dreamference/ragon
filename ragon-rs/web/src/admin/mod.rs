@@ -274,7 +274,7 @@ pub struct Admin {
     parts: RwLock<Parts>,
     state: Arc<Mutex<lock::State>>,
     /// The Ask Ragon box's session-only conversations (spec §18.2).
-    pub ask: ask::Sessions,
+    pub conversations: ask::Conversations,
 }
 
 impl Admin {
@@ -297,7 +297,7 @@ impl Admin {
                 ask_model: ask::MODEL_ADDR.to_string(),
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
-            ask: ask::Sessions::default(),
+            conversations: ask::Conversations::default(),
             clock,
         }
     }
@@ -628,8 +628,8 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
         state.first_seen(&caller.user_id, now);
         if state.idle_locked(&caller.user_id, now) && !unlocking {
             drop(state);
-            // The lock ends the Ask Ragon conversation and any proposal waiting for confirmation.
-            server.admin.ask.clear(&caller.user_id);
+            // The lock ends this administrator's Ask Ragon conversations and any review waiting for confirmation.
+            server.admin.conversations.clear_user(&caller.user_id);
             server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
@@ -641,6 +641,11 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
     // An admin API key reaches `run` and nothing else.
     if caller.key.is_some() && !(method == Method::POST && rest == "run") {
         return not_found();
+    }
+    // The official Admin REST API (spec admin-rest-api): this seam serves the Ask Ragon box's two
+    // operations, found through the registry; every other v1 path is not found here.
+    if let Some(v1) = rest.strip_prefix("v1/") {
+        return assistant(&server, &caller, &headers, &method, v1, head.uri.query(), body).await;
     }
     match (&method, rest.as_str()) {
         (&Method::GET, "catalogue") => catalogue(&server),
@@ -702,15 +707,6 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
                 return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
             };
             if rest == "cancel" { jobs::cancel(&server, &caller, &bytes).await } else { jobs::ticket(&server, &caller, &bytes).await }
-        }
-        (&Method::POST, "ask" | "askSearch" | "askClear") => {
-            if !is_json(&headers) {
-                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
-            }
-            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
-                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
-            };
-            ask_route(&server, &caller, &headers, &rest, &bytes).await
         }
         (&Method::POST, "stepUp") | (&Method::POST, "unlock") => {
             if !is_json(&headers) {
@@ -778,60 +774,100 @@ enum Typed {
     Unavailable,
 }
 
-/// Asks the accounts service to check the password the admin typed again, as the admin.
-/// The Ask Ragon box (spec §18.2): answers, searches and clears; it runs no action. The question's
-/// byte limit is checked before the policy vets the message, so an oversize one is refused with its limit.
-async fn ask_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, rest: &str, bytes: &[u8]) -> Response {
-    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
-        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+/// The API's reply for one of the box's operations: its status, its body and `Retry-After` when set.
+fn official(reply: ask::Reply) -> Response {
+    let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response = answer(status, reply.body);
+    if let Some(seconds) = reply.retry_after {
+        response.headers_mut().insert(header::RETRY_AFTER, header::HeaderValue::from(seconds));
+    }
+    response
+}
+
+/// `askAdmin` and `adminReference` (Admin REST API v1, interactive administrators only: an admin key
+/// never gets here). Found by method and path in the registry, so the box calls only official operations.
+async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, method: &Method, v1: &str, query: Option<&str>, body: axum::body::Body) -> Response {
+    let path = format!("/{v1}");
+    let Some(operation) = registry::OPERATIONS.iter().find(|operation| operation.method == method.as_str() && operation.path == path) else {
+        return not_found();
     };
-    if rest == "ask" && body.get("question").and_then(Value::as_str).is_some_and(|words| words.len() > ask::QUESTION_MAX) {
-        return answer(StatusCode::PAYLOAD_TOO_LARGE, json!({ "state": "refused", "reason": "tooLong", "limit": ask::QUESTION_MAX }));
+    match operation.id.as_str() {
+        "adminReference" => official(ask::reference_page(ask::Reference::installed(), &caller.user_id, query)),
+        "askAdmin" => {
+            if !is_json(headers) {
+                return official(ask::error(415, "unsupported_media_type", "Send the question as application/json.", &[]));
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return official(ask::error(413, "body_too_large", "The request is larger than the box takes.", &[]));
+            };
+            official(ask_admin(server, caller, headers, &bytes).await)
+        }
+        _ => not_found(),
     }
-    let mut message = body.clone();
-    message.insert("type".to_string(), json!(format!("admin/{rest}")));
-    if server.policy.admin_actions.vet_message(&Value::Object(message), &AdminLists::new()).is_err() {
-        // The refusal names no value: the words may hold anything.
-        return answer(StatusCode::BAD_REQUEST, json!({ "state": "refused", "reason": "badRequest" }));
-    }
+}
+
+/// The Ask Ragon box (spec §18.2) as `askAdmin`: screens the question, asks the node's own model with
+/// the fleet and its facts, and returns a Proposal. A proposal that passed every check gets a review
+/// bound to this session, this administrator, the node, the action, its inputs and the words; the page
+/// confirms it with its own typed confirmation. Nothing runs here.
+async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> ask::Reply {
+    let (node, page, control, words) = match ask::question_of(bytes) {
+        Ok(fields) => fields,
+        Err(refused) => return refused,
+    };
+    let now = server.admin.clock.now();
+    let fleet = server.admin.parts().fleet;
+    let primary = fleet.primary();
+    let fleet: Vec<ask::FleetNode> = fleet
+        .nodes()
+        .into_iter()
+        .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
+        .collect();
+    let facts = ask::fleet_facts(&fleet, &audit::stamp(now));
+    let question = ask::Question { node, page, control, words, fleet, facts };
     let reference = ask::Reference::installed();
-    match rest {
-        "askClear" => {
-            server.admin.ask.clear(&caller.user_id);
-            answer(StatusCode::OK, json!({ "state": "cleared" }))
-        }
-        "askSearch" => {
-            let query = body.get("query").and_then(Value::as_str).unwrap_or_default();
-            let page = body.get("page").and_then(Value::as_str);
-            answer(StatusCode::OK, json!({ "state": "search", "reference": ask::search_hits(reference, query, page) }))
-        }
-        _ => {
-            let question = ask::question_of(&body);
-            if let Some(refused) = ask::screen(reference, &question) {
-                return answer(StatusCode::from_u16(refused.status).unwrap_or(StatusCode::BAD_REQUEST), refused.body);
-            }
-            let ticket = match server.admin.ask.begin(&caller.user_id, std::time::Instant::now()) {
-                Ok(ticket) => ticket,
-                Err(ask::Throttle::InFlight) => return answer(StatusCode::TOO_MANY_REQUESTS, json!({ "state": "throttled", "reason": "inFlight", "retryAfter": 1 })),
-                Err(ask::Throttle::Rate(wait)) => return answer(StatusCode::TOO_MANY_REQUESTS, json!({ "state": "throttled", "reason": "rate", "retryAfter": wait })),
-            };
-            let history = server.admin.ask.history(&caller.user_id);
-            // The node's own model through its gate on loopback, as this administrator: their quotas
-            // apply, nothing leaves the node. Never `accounts_url`: on a Windows node that is the
-            // forwarder to the primary.
-            let model = ask::LoopbackModel {
-                addr: Some(server.admin.parts().ask_model),
-                bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
-            };
-            let reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &caller.user_id, &history).await;
-            drop(ticket);
-            if reply.status == 200 {
-                let shown = reply.body.get("text").and_then(Value::as_str).unwrap_or_default();
-                server.admin.ask.remember(&caller.user_id, &question.words, shown, reply.proposal.clone());
-            }
-            answer(StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK), reply.body)
-        }
+    if let Some(refused) = ask::screen(reference, &question) {
+        return refused;
     }
+    let session = ask::session_of(headers);
+    let _ticket = match server.admin.conversations.begin(&session, &caller.user_id, std::time::Instant::now()) {
+        Ok(ticket) => ticket,
+        Err(ask::Throttle::InFlight) => {
+            let mut busy = ask::error(429, "question_in_flight", "One question at a time: wait for the answer.", &[]);
+            busy.retry_after = Some(1);
+            return busy;
+        }
+        Err(ask::Throttle::Rate(wait)) => {
+            let mut throttled = ask::error(429, "too_many_questions", "Six questions a minute: ask again shortly.", &[]);
+            throttled.retry_after = Some(wait);
+            return throttled;
+        }
+    };
+    let history = server.admin.conversations.history(&session);
+    // The node's own model through its gate on loopback, as this administrator: their quotas apply,
+    // nothing leaves the node. Never `accounts_url`: on a Windows node that is the forwarder to the primary.
+    let model = ask::LoopbackModel {
+        addr: Some(server.admin.parts().ask_model),
+        bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
+    };
+    let mut reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    if reply.status == 200 {
+        let review = reply.proposal.clone().map(|proposed| ask::Review {
+            id: format!("rv-{}", crate::auth::random_hex(16)),
+            expires_at: now + ask::REVIEW_LIFETIME_S,
+            user_id: caller.user_id.clone(),
+            node: proposed.node,
+            action: proposed.action,
+            inputs: proposed.inputs,
+            words: question.words.clone(),
+        });
+        if let Some(review) = &review {
+            reply.body["review"] = review.wire();
+        }
+        let shown = reply.body.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
+        server.admin.conversations.remember(&session, &question.words, &shown, review);
+    }
+    reply
 }
 
 async fn check_password(server: &Server, headers: &HeaderMap, typed: &str) -> Typed {
