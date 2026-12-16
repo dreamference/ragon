@@ -25,6 +25,13 @@ use ragon_remote_node::setup;
 
 const NAME: &str = "remote.example.test";
 
+/// Both tests bind the control plane's fixed port (33073): they take turns.
+static PORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn port_turn() -> std::sync::MutexGuard<'static, ()> {
+    PORT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 struct Killed(Child);
 
 impl Drop for Killed {
@@ -99,6 +106,7 @@ fn have(tool: &str) -> bool {
 #[test]
 #[ignore = "needs NETBIRD_SERVER_BIN (scripts/build_netbird_server.sh), openssl and curl"]
 fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
+    let _turn = port_turn();
     let binary = PathBuf::from(std::env::var_os("NETBIRD_SERVER_BIN").expect("NETBIRD_SERVER_BIN names the server built by scripts/build_netbird_server.sh"));
     assert!(binary.is_file(), "{} is not a file", binary.display());
     assert!(have("openssl") && have("curl"), "openssl and curl are needed");
@@ -254,8 +262,9 @@ impl setup::Processes for Children {
 }
 
 #[test]
-#[ignore = "needs NETBIRD_SERVER_BIN (scripts/build_netbird_server.sh), openssl and curl; uses port 33073, so run with --test-threads=1"]
+#[ignore = "needs NETBIRD_SERVER_BIN (scripts/build_netbird_server.sh), openssl and curl"]
 fn the_setup_stage_makes_the_owner_once_and_a_rerun_renews_the_token_on_the_real_server() {
+    let _turn = port_turn();
     let binary = PathBuf::from(std::env::var_os("NETBIRD_SERVER_BIN").expect("NETBIRD_SERVER_BIN names the server built by scripts/build_netbird_server.sh"));
     assert!(binary.is_file(), "{} is not a file", binary.display());
     assert!(have("openssl") && have("curl"), "openssl and curl are needed");
@@ -297,7 +306,7 @@ fn the_setup_stage_makes_the_owner_once_and_a_rerun_renews_the_token_on_the_real
     // A rerun: the supervised start answers with its owner (the store key was kept), the token is
     // renewed, the old one deleted, and no first start happens.
     children.starts.clear();
-    let renewed = setup::control_plane(&stage, &mut api, &mut children, |_| panic!("a rerun proves nothing")).unwrap_or_else(|e| panic!("{}", show(&e.0)));
+    let renewed = setup::control_plane(&stage, &mut api, &mut children, confine::prove).unwrap_or_else(|e| panic!("{}", show(&e.0)));
     assert_eq!(children.starts, ["supervised"]);
     assert_ne!(renewed, token);
     assert_eq!(management::owner_id(&mut api, &renewed).unwrap(), user);

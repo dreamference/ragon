@@ -170,12 +170,20 @@ fn a_rerun_renews_the_kept_token_with_no_first_start_and_no_proof() {
     node.run(&world, proven).unwrap();
     let (secret, key) = (node.file(RELAY_SECRET).unwrap(), node.file(STORE_KEY).unwrap());
     calls(&world);
-    let token = node.run(&world, |_| panic!("a rerun must not prove or start the first start")).unwrap();
+    let written = |name: &str| std::fs::metadata(node.dirs.state.join(name)).unwrap().modified().unwrap();
+    let (secret_at, key_at, config_at) = (written(RELAY_SECRET), written(STORE_KEY), std::fs::metadata(node.dirs.server_config()).unwrap().modified().unwrap());
+    std::thread::sleep(Duration::from_millis(20));
+    let token = node.run(&world, proven).unwrap();
     assert_eq!(token, "year-token-secret-2");
     assert_eq!(node.file(ADMIN_TOKEN).as_deref(), Some("year-token-secret-2"));
-    assert_eq!(processes(&calls(&world)), ["stop tunnel", "start supervised"]);
+    assert_eq!(processes(&calls(&world)), ["stop tunnel", "start supervised"], "no first start on a rerun");
     assert_eq!(node.file(RELAY_SECRET).unwrap(), secret, "the relay secret is kept");
     assert_eq!(node.file(STORE_KEY).unwrap(), key, "the store key is kept, or the store is unreadable");
+    assert_eq!(written(RELAY_SECRET), secret_at, "an unchanged secret is not written again");
+    assert_eq!(written(STORE_KEY), key_at, "an unchanged store key is not written again");
+    assert_eq!(std::fs::metadata(node.dirs.server_config()).unwrap().modified().unwrap(), config_at, "an unchanged configuration is not written again");
+    let leftovers: Vec<_> = std::fs::read_dir(&node.dirs.state).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with('.')).collect();
+    assert!(leftovers.is_empty(), "no temporary file is left: {leftovers:?}");
 }
 
 #[test]
@@ -184,7 +192,10 @@ fn a_failed_renewal_on_a_rerun_keeps_the_token_that_works() {
     let world = Shared::default();
     node.run(&world, proven).unwrap();
     world.borrow_mut().fail_renewal = true;
+    let at = std::fs::metadata(node.dirs.state.join(ADMIN_TOKEN)).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
     assert_eq!(node.run(&world, proven).unwrap(), "year-token-secret-1");
+    assert_eq!(std::fs::metadata(node.dirs.state.join(ADMIN_TOKEN)).unwrap().modified().unwrap(), at, "the kept token is not written again");
     assert_eq!(node.file(ADMIN_TOKEN).as_deref(), Some("year-token-secret-1"));
 }
 
@@ -193,7 +204,7 @@ fn a_set_up_control_plane_whose_token_is_lost_is_refused_and_never_set_up_again(
     let node = Node::new("lost");
     let world = Shared::default();
     world.borrow_mut().owner = true;
-    let err = node.run(&world, |_| panic!("no proof is asked for")).unwrap_err();
+    let err = node.run(&world, proven).unwrap_err();
     assert!(err.0.contains("token is lost") && err.0.contains("remove --purge"), "{}", err.0);
     let calls = calls(&world);
     assert!(!calls.iter().any(|c| c == "POST /api/setup" || c.starts_with("start first")), "{calls:?}");
@@ -201,15 +212,26 @@ fn a_set_up_control_plane_whose_token_is_lost_is_refused_and_never_set_up_again(
 }
 
 #[test]
-fn a_refused_proof_never_starts_the_first_start_and_leaves_no_server_running() {
-    let node = Node::new("unproven");
-    let world = Shared::default();
-    let err = node.run(&world, |_| Err("the firewall holds no block for it".into())).unwrap_err();
-    assert!(err.0.contains("the firewall holds no block for it"), "{}", err.0);
-    let calls = calls(&world);
-    assert!(!calls.iter().any(|c| c.starts_with("start first") || c == "POST /api/setup"), "{calls:?}");
-    assert_eq!(world.borrow().running, None, "an unset-up control plane is not left running");
-    assert_eq!(node.file(ADMIN_TOKEN), None);
+fn a_refused_proof_starts_nothing_at_all() {
+    // A store with no owner answers /api/setup on any start, the supervised one too, and only a
+    // start tells whether the store has its owner: so without the proof no start happens.
+    for owner in [false, true] {
+        let node = Node::new(if owner { "unproven-rerun" } else { "unproven" });
+        let world = Shared::default();
+        world.borrow_mut().owner = owner;
+        let asked = std::cell::Cell::new(None);
+        let err = node
+            .run(&world, |program| {
+                asked.set(Some(program.to_path_buf()));
+                Err("the firewall holds no block for it".into())
+            })
+            .unwrap_err();
+        assert!(err.0.contains("the firewall holds no block for it"), "{}", err.0);
+        assert_eq!(asked.take(), Some(node.install.join(control_plane::program_name(false))), "the proof is for the program that would start");
+        assert_eq!(calls(&world), Vec::<String>::new(), "nothing started, stopped or asked");
+        assert_eq!(world.borrow().running, None);
+        assert_eq!((node.file(ADMIN_TOKEN), node.file(STORE_KEY)), (None, None), "nothing written either");
+    }
 }
 
 #[test]
@@ -229,7 +251,7 @@ fn a_control_plane_that_never_answers_is_reported_and_never_set_up() {
     let node = Node::new("mute");
     let world = Shared::default();
     world.borrow_mut().mute = true;
-    let err = node.run(&world, |_| panic!("no proof is asked for")).unwrap_err();
+    let err = node.run(&world, proven).unwrap_err();
     assert!(err.0.contains("did not answer on loopback"), "{}", err.0);
     assert!(!world.borrow().owner);
 }
