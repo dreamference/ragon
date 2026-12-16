@@ -35,6 +35,8 @@ describe("T15 dashboard and fleet table (row A26)", () => {
 
     await dashboardFor(transport).load();
     const html = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(html.match(/<h[12]>Fleet overview<\/h[12]>/g)).toHaveLength(1);
+    expect(html).toContain("<h2>Fleet metrics</h2>");
     expect(html.match(/class="admin-node-card"/g)).toHaveLength(3);
     expect(html).not.toContain('class="admin-fleet-table"');
     // RQ-11.1: up/down, served model, sessions in use, memory, GPU, temperature, version, last backup, bridges.
