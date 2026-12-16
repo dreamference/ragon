@@ -1,5 +1,4 @@
-import { askAnchor } from "../../ask/anchors";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Confirmation, FieldFrame, describedBy, fieldHint, fieldProblem, keepsDraft, numberInput, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
 import { en, type Area } from "../../english";
@@ -191,7 +190,30 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
   );
 }
 
-function DeveloperActionCard({ action, node, session, transport, picksOf, openJob, onCompleted }: {
+/** A run's summary and, when it started a job, a direct way back to that job after the drawer is closed. */
+export function RunOutcome({ summary, job, openJob, alert = false }: { summary: string; job?: string; openJob(id: string): void; alert?: boolean }) {
+  if (!summary && !job) return null;
+  return <p role={alert ? "alert" : "status"}>{summary}{job && <>{" "}
+    <button type="button" data-admin-control="developer-view-job" onClick={() => openJob(job)}>{text.viewJob}</button></>}</p>;
+}
+
+/** One tool family: a heading with a short explanation, folded until opened so the page stays short. */
+export function DeveloperFamily({ title, note, children }: { title: string; note: string; children: ReactNode }) {
+  return <details className="admin-developer-group" aria-label={title}>
+    <summary><h3>{title}</h3></summary>
+    <p className="admin-help">{note}</p>
+    {children}
+  </details>;
+}
+
+/** A card on its own, or folded under its label inside a long family. */
+function Fold({ folded, label, children }: { folded?: boolean; label: string; children: ReactNode }) {
+  return folded
+    ? <details className="admin-action" aria-label={label}><summary><h4>{label}</h4></summary>{children}</details>
+    : <section className="admin-action" aria-label={label}><h4>{label}</h4>{children}</section>;
+}
+
+function DeveloperActionCard({ action, node, session, transport, picksOf, openJob, onCompleted, folded }: {
   action: Action;
   node: NodeInfo;
   session: Session;
@@ -199,6 +221,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
   picksOf(list: string): string[];
   openJob(id: string): void;
   onCompleted?(): void;
+  folded?: boolean;
 }) {
   const [inputs, setInputs] = useState<Inputs>({});
   const [rawLists, setRawLists] = useState<Record<string, string>>({});
@@ -208,6 +231,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [alerting, setAlerting] = useState(false);
   const form = useRef<HTMLFormElement>(null);
+  const [job, setJob] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [greyed, setGreyed] = useState(false);
   const active = useRef(false);
@@ -221,6 +245,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
     setPending(undefined);
     setRequired(false);
     setBusy(true);
+    setJob(undefined);
     try {
       const answer = await submit(transport, request, proof);
       if (!active.current) return;
@@ -240,6 +265,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
         setAlerting(true);
         return;
       }
+      setJob(answer.job);
       if (answer.job) openJob(answer.job);
       onCompleted?.();
       setInputs({});
@@ -338,8 +364,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
   );
 
   return (
-    <section className="admin-action" aria-label={action.label}>
-      <h4>{action.label}</h4>
+    <Fold folded={folded} label={action.label}>
       {NETWORK_DEVELOPER_ACTIONS.has(action.id) && (
         <p className="admin-help">{text.networkNote}</p>
       )}
@@ -375,7 +400,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
         <summary>{en.command}</summary>
         <code>{action.command(inputs)}</code>
       </details>
-      {summary && <p role={alerting ? "alert" : "status"}>{summary}</p>}
+      <RunOutcome summary={summary} job={job} openJob={openJob} alert={alerting} />
       {pending && (
         <Confirmation
           action={action}
@@ -395,7 +420,7 @@ function DeveloperActionCard({ action, node, session, transport, picksOf, openJo
           }
         />
       )}
-    </section>
+    </Fold>
   );
 }
 
@@ -488,44 +513,40 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
       </section>
 
       {egressActions.length > 0 && (
-        <section className="admin-developer-group" aria-label={text.sectionEgress}>
-          <h3>{text.sectionEgress}</h3>
+        <DeveloperFamily title={text.sectionEgress} note={text.sectionEgressNote}>
           {egressActions.map(action => (
             <DeveloperActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
             />
           ))}
-        </section>
+        </DeveloperFamily>
       )}
 
       {buildActions.length > 0 && (
-        <section className="admin-developer-group" aria-label={text.sectionBuilds}>
-          <h3>{text.sectionBuilds}</h3>
+        <DeveloperFamily title={text.sectionBuilds} note={text.sectionBuildsNote}>
           {buildActions.map(action => (
             <DeveloperActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
             />
           ))}
-        </section>
+        </DeveloperFamily>
       )}
 
       {codexTestActions.length > 0 && (
-        <section className="admin-developer-group" aria-label={text.sectionCodexTests}>
-          <h3>{text.sectionCodexTests}</h3>
+        <DeveloperFamily title={text.sectionCodexTests} note={text.sectionCodexTestsNote}>
           {codexTestActions.map(action => (
             <DeveloperActionCard
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
             />
           ))}
-        </section>
+        </DeveloperFamily>
       )}
 
       {sweActions.length > 0 && (
-        <section className="admin-developer-group" aria-label={text.sectionSweBench}>
-          <h3>{text.sectionSweBench}</h3>
+        <DeveloperFamily title={text.sectionSweBench} note={text.sectionSweBenchNote}>
           <section className="admin-swe-status" aria-label={text.sweBenchStatusHeading}>
             <h4>{text.sweBenchStatusHeading}</h4>
             {sweStatus?.greyedReason ? (
@@ -550,9 +571,10 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
               key={`${node.id}-${action.id}`}
               {...{ action, node, session, transport, picksOf, openJob }}
               onCompleted={refreshSwe}
+              folded
             />
           ))}
-        </section>
+        </DeveloperFamily>
       )}
     </div>
   );
