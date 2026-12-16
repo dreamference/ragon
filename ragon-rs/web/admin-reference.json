@@ -1897,7 +1897,7 @@
     "operationId": "server.start",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/server:start",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "risky",
@@ -2171,7 +2171,7 @@
     "operationId": "server.remove",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/server:remove",
-    "scope": "operate",
+    "scope": "admin",
     "authority": "Admin"
    },
    "risk": "risky",
@@ -2595,7 +2595,7 @@
     "operationId": "clear.tensorize-cache",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/caches:tensorize-cache",
-    "scope": "operate",
+    "scope": "admin",
     "authority": "Admin"
    },
    "risk": "risky",
@@ -2735,7 +2735,7 @@
     "operationId": "node.enable",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/membership:enable",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "risky",
@@ -2784,7 +2784,7 @@
     "operationId": "node.disable",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/membership:disable",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -2966,7 +2966,7 @@
     "operationId": "node.reboot",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/membership:reboot",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -3020,7 +3020,7 @@
     "operationId": "node.shutdown",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/membership:shutdown",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -3656,7 +3656,7 @@
     "operationId": "node.provision",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/membership:provision",
-    "scope": "read",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "read",
@@ -3780,7 +3780,7 @@
     "operationId": "node.prepare",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/membership:prepare",
-    "scope": "read",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "read",
@@ -3963,7 +3963,7 @@
     "operationId": "node.balancer.remove",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/balancer:remove",
-    "scope": "operate",
+    "scope": "admin",
     "authority": "Admin"
    },
    "risk": "risky",
@@ -4161,7 +4161,7 @@
     "operationId": "node.service-key.rotate",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/service-key:rotate",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -4420,7 +4420,7 @@
     "operationId": "node.user.invite-revoke",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/accounts:invite-revoke",
-    "scope": "operate",
+    "scope": "admin",
     "authority": "Admin"
    },
    "risk": "change",
@@ -4470,7 +4470,7 @@
     "operationId": "node.user.reset",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/accounts:reset",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -4983,7 +4983,7 @@
     "operationId": "node.group.remove",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/account-groups:remove",
-    "scope": "operate",
+    "scope": "admin",
     "authority": "Admin"
    },
    "risk": "risky",
@@ -5033,7 +5033,7 @@
     "operationId": "node.user.promote",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/accounts:promote",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -5560,7 +5560,7 @@
     "operationId": "node.user.import",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/accounts:import",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -5607,7 +5607,7 @@
     "operationId": "remote.setup",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/remote-access:setup",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "risky",
@@ -5848,7 +5848,7 @@
     "operationId": "remote.remove",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/remote-access:remove",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -6119,7 +6119,7 @@
     "operationId": "signal.setup",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/messengers/signal:setup",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "change",
@@ -6189,7 +6189,7 @@
     "operationId": "signal.start",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/messengers/signal:start",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "change",
@@ -6231,7 +6231,7 @@
     "operationId": "signal.stop",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/messengers/signal:stop",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "risky",
@@ -6273,7 +6273,7 @@
     "operationId": "signal.trust",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/messengers/signal:trust",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "risky",
@@ -6322,7 +6322,7 @@
     "operationId": "signal.remove",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/messengers/signal:remove",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -7261,7 +7261,7 @@
     "operationId": "chat.repos.full-access",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/messenger-repositories:full-access",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "risky",
@@ -7334,7 +7334,7 @@
     "operationId": "matrix.start",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/messengers/matrix:start",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "change",
@@ -7414,7 +7414,7 @@
     "operationId": "matrix.add-user",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/messengers/matrix:add-user",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "change",
@@ -7745,7 +7745,7 @@
     "operationId": "update.full",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/updates:full",
-    "scope": "read",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "read",
@@ -7835,7 +7835,7 @@
     "operationId": "host.setup",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/host:setup",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "risky",
@@ -8796,7 +8796,7 @@
     "operationId": "forge.password",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/forge:password",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
@@ -9842,7 +9842,7 @@
     "operationId": "desktop.install",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/sidecars/desktop:install",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "change",
@@ -11023,7 +11023,7 @@
     "operationId": "adapter.remove",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/adapters:remove",
-    "scope": "operate",
+    "scope": "admin",
     "authority": "Admin"
    },
    "risk": "risky",
@@ -11871,7 +11871,7 @@
     "operationId": "fleet.run",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/fleet:run",
-    "scope": "operate",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "read",
@@ -12276,11 +12276,18 @@
      "helpKey": "admin.key.mint.name"
     },
     "actions": {
-     "kind": "list:action:safe",
+     "kind": "list:action",
      "optional": false,
      "pageOnly": false,
      "help": "",
      "helpKey": "admin.key.mint.actions"
+    },
+    "scope": {
+     "kind": "one:read|operate|admin",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "admin.key.mint.scope"
     },
     "expires": {
      "kind": "duration:90d",
@@ -12741,7 +12748,7 @@
     "operationId": "storage.clean",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/storage:clean",
-    "scope": "operate",
+    "scope": "admin",
     "authority": "Admin"
    },
    "risk": "change",
@@ -12979,7 +12986,7 @@
     "operationId": "cert.revoke",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/certificates:revoke",
-    "scope": "operate",
+    "scope": "admin",
     "authority": "Admin"
    },
    "risk": "risky",
@@ -13379,7 +13386,7 @@
     "operationId": "fleet.import",
     "method": "POST",
     "path": "/api/admin/v1/nodes/{nodeId}/fleet:import",
-    "scope": "admin",
+    "scope": null,
     "authority": "Admin"
    },
    "risk": "danger",
