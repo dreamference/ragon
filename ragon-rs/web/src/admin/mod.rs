@@ -459,6 +459,25 @@ fn own_origin(server: &Server, headers: &HeaderMap) -> bool {
     server.addresses.origin_ok(Some(&origin)) && named.is_some() && named == host.as_deref()
 }
 
+/// Browsers can omit Origin on same-origin GETs, including on HTTP nodes where
+/// Fetch Metadata is unavailable. Admission and the listener's Host check still apply.
+fn rest_origin_ok(server: &Server, headers: &HeaderMap, method: &Method, caller: &Caller, scoped_key: bool) -> bool {
+    if !matches!(rest::one_header(headers, "sec-fetch-site"), Ok(None | Some("same-origin"))) {
+        return false;
+    }
+    if !headers.contains_key(header::ORIGIN) {
+        return (caller.key.is_none() && method == Method::GET)
+            || (scoped_key && headers.contains_key(header::AUTHORIZATION));
+    }
+    if let Some(origin) = header_str(headers, header::ORIGIN) {
+        let origin = origin.trim().to_ascii_lowercase();
+        if origin.starts_with("app:") {
+            return matches!(origin.as_str(), "app://-" | "app://ragon");
+        }
+    }
+    own_origin(server, headers)
+}
+
 fn is_json(headers: &HeaderMap) -> bool {
     header_str(headers, header::CONTENT_TYPE)
         .and_then(|value| value.split(';').next())
@@ -648,13 +667,18 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
             .find(|r| r.name == *name && crate::auth::same_secret(&r.key_hash, &caller.key_hash)))
     } else { None };
     if v1_path.is_some() && caller.key.is_some() && key_record.is_none() { return not_found(); }
-    let native_key = key_record.as_ref().is_some_and(|r| r.scope.is_some()) && !headers.contains_key(header::ORIGIN)
-        && !headers.contains_key(header::COOKIE) && headers.contains_key(header::AUTHORIZATION);
-    let foreign_app = v1_path.is_some() && header_str(&headers, header::ORIGIN).is_some_and(|origin| {
-        let normalized = origin.trim().to_ascii_lowercase();
-        normalized.starts_with("app:") && !matches!(normalized.as_str(), "app://-" | "app://ragon")
-    });
-    if foreign_app || (!native_key && !own_origin(&server, &headers)) {
+    if v1_path.is_some() && headers.contains_key(header::COOKIE)
+        && (caller.key.is_some() || (caller.owner && headers.contains_key(header::AUTHORIZATION)))
+    {
+        return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "mixed credentials");
+    }
+    let origin_ok = if v1_path.is_some() {
+        let scoped_key = key_record.as_ref().is_some_and(|record| record.scope.is_some());
+        rest_origin_ok(&server, &headers, &method, &caller, scoped_key)
+    } else {
+        own_origin(&server, &headers)
+    };
+    if !origin_ok {
         return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "origin");
     }
     let now = server.admin.clock.now();

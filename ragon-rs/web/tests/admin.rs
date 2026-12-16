@@ -746,6 +746,14 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
         spec
     };
     assert_eq!(send(&env, &own(Spec::get("nodes"))).await.0, StatusCode::OK);
+    let mut browser = own(Spec::get("v1/session"));
+    browser.origin = None;
+    assert_eq!(send(&env, &browser).await.0, StatusCode::OK);
+    browser.headers.push(("sec-fetch-site", "cross-site"));
+    assert_eq!(send(&env, &browser).await.0, StatusCode::FORBIDDEN);
+    browser.headers.pop();
+    browser.token = Some(ANA);
+    assert_eq!(send(&env, &browser).await.0, StatusCode::FORBIDDEN);
     for peer in ["192.168.1.9", "100.101.102.103"] {
         assert_eq!(send(&env, &own(Spec::get("nodes")).from(peer)).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()), "{peer}");
     }
@@ -2177,6 +2185,29 @@ async fn rest_key(env: &Env, scope: &str, actions: &[&str], id: u32) -> &'static
 }
 
 #[tokio::test]
+async fn rest_browser_session_reads_without_origin() {
+    let env = env("rest-browser-read", true, &[]).await;
+    for path in ["v1/session", "v1/nodes", &format!("v1/nodes/{N1}/server/logs?lines=20")] {
+        let mut read = Spec::get(path);
+        read.origin = None;
+        assert_eq!(send(&env, &read).await.0, StatusCode::OK, "{path}");
+        read.headers.push(("sec-fetch-site", "same-origin"));
+        assert_eq!(send(&env, &read).await.0, StatusCode::OK, "{path}");
+        read.origin = Some("https://example.test");
+        assert_eq!(send(&env, &read).await.0, StatusCode::FORBIDDEN, "{path}");
+        read.origin = None;
+        for site in ["same-site", "cross-site"] {
+            read.headers = vec![("sec-fetch-site", site)];
+            assert_eq!(send(&env, &read).await.0, StatusCode::FORBIDDEN, "{path} {site}");
+        }
+    }
+    let mut write = Spec::post("v1/session:unlock", json!({}));
+    write.origin = None;
+    write.headers.push(("sec-fetch-site", "same-origin"));
+    assert_eq!(send(&env, &write).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn rest_scoped_keys_check_credential_origin_target_and_resolved_risk() {
     let env = env("rest-scopes", true, &[]).await;
     let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
@@ -2206,6 +2237,10 @@ async fn rest_scoped_keys_check_credential_origin_target_and_resolved_risk() {
     let mut ambient = inventory.clone();
     ambient.headers.push(("cookie", "ambient=present"));
     assert_eq!(send(&env, &ambient).await.0, StatusCode::FORBIDDEN);
+    let before_mixed = runs(&env);
+    ambient.origin = Spec::get("v1/nodes").origin;
+    assert_eq!(send(&env, &ambient).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(runs(&env), before_mixed);
     let mut change = rest_post(N1, "messengers/chat:stop", json!({}), 4);
     change.origin = None;
     assert_eq!(send(&env, &change.clone().as_token(read)).await.0, StatusCode::FORBIDDEN);
