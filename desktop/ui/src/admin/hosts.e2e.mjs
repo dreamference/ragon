@@ -23,6 +23,53 @@ after(async () => {
   if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
 });
 
+const policy = createRequire(import.meta.url)("../../../../ragon-rs/web/policy.json");
+
+// A read's inputs arrive as text; the node types them by the policy's input kinds.
+function queryInputs(action, query) {
+  const inputs = {};
+  for (const [name, raw] of query) {
+    let kind = String(policy.adminActions.actions[action].inputs[name]).replace(/\?$/, "");
+    const list = kind.startsWith("list:");
+    if (list) kind = kind.slice("list:".length);
+    const value = kind === "bool" ? raw === "true" : kind === "port" || kind.startsWith("int:") ? Number(raw) : raw;
+    if (list) (inputs[name] ??= []).push(value);
+    else inputs[name] = value;
+  }
+  return inputs;
+}
+
+// The web page calls /api/admin/v1 where the node serves it. The fixtures speak the page's own
+// messages, so a v1 request is read back into one and its answer put into v1's shape.
+async function answerWeb(fixture, request) {
+  const url = new URL(request.url());
+  const headers = request.headers();
+  if (!url.pathname.startsWith("/api/admin/v1/")) {
+    assert.equal(request.method(), "POST");
+    return fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+  }
+  const path = url.pathname.slice("/api/admin/v1".length);
+  const body = request.method() === "GET" ? {} : request.postDataJSON();
+  if (path === "/session/step-ups") return fixture.answer({ type: "admin/stepUp", ...body });
+  const picked = /^\/nodes\/([^/]+)\/choices\/([^/]+)$/.exec(path);
+  if (picked) {
+    const answer = fixture.answer({ type: "admin/pick", node: decodeURIComponent(picked[1]), list: decodeURIComponent(picked[2]) });
+    if (answer.status !== 200) return answer;
+    return { status: 200, body: { items: answer.body.items.map(id => ({ id, label: id })), nextPageToken: null } };
+  }
+  const { ADMIN_ROUTES } = await server.ssrLoadModule("/src/admin/generated/routes.ts");
+  const node = decodeURIComponent(path.split("/")[2]);
+  const [action] = Object.entries(ADMIN_ROUTES).find(([, route]) => route.binding === "catalogue"
+    && route.method === request.method() && route.path.replace("{nodeId}", encodeURIComponent(node)) === path) ?? [];
+  assert.ok(action, `no v1 route for ${request.method()} ${path}`);
+  const { confirm, confirmPhrase, ...inputs } = request.method() === "GET" ? queryInputs(action, url.searchParams) : body;
+  if (confirm) assert.deepEqual([confirm.action, confirm.nodeId], [action, node]);
+  const stepUp = headers["admin-step-up"];
+  const answer = fixture.answer({ type: "admin/run", action, node, inputs,
+    nonce: headers["idempotency-key"] ?? "00000000-0000-4000-8000-000000000000", ...(stepUp && { stepUp }) });
+  return answer.status === 428 ? { status: 428, body: { error: { code: "step_up_required" } } } : answer;
+}
+
 for (const host of ["web", "electron"]) {
   test(`T15 in the ${host} renderer`, async () => {
     const page = await browser.newPage({ bypassCSP: true });
@@ -33,7 +80,7 @@ for (const host of ["web", "electron"]) {
     let role = "user";
     let local = false;
     try {
-      await page.route("**/*", route => {
+      await page.route("**/*", async route => {
         const url = new URL(route.request().url());
         if (url.origin !== origin) return route.abort();
         if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role, username: "sample-account" } });
@@ -295,16 +342,16 @@ for (const host of ["web", "electron"]) {
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerAdmin", fixture.answer);
-      await page.route("**/*", route => {
+      await page.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin !== origin) return route.abort();
         if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "sample-account" } });
         if (url.pathname.startsWith("/api/admin/") && host === "web") {
-          assert.equal(request.method(), "POST");
-          assert.equal(request.headers().origin, origin);
+          // A same-origin read carries no Origin of its own.
+          if (request.method() !== "GET") assert.equal(request.headers().origin, origin);
           assert.equal(request.headers().authorization, "Bearer sample-session");
-          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          const { status, body } = await answerWeb(fixture, request);
           return route.fulfill({ status, json: body });
         }
         if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
@@ -627,16 +674,16 @@ for (const host of ["web", "electron"]) {
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerAccountsAdmin", fixture.answer);
-      await page.route("**/*", route => {
+      await page.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin !== origin) return route.abort();
         if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "sample-account" } });
         if (url.pathname.startsWith("/api/admin/") && host === "web") {
-          assert.equal(request.method(), "POST");
-          assert.equal(request.headers().origin, origin);
+          // A same-origin read carries no Origin of its own.
+          if (request.method() !== "GET") assert.equal(request.headers().origin, origin);
           assert.equal(request.headers().authorization, "Bearer sample-session");
-          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          const { status, body } = await answerWeb(fixture, request);
           return route.fulfill({ status, json: body });
         }
         if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
@@ -936,13 +983,13 @@ for (const host of ["web", "electron"]) {
     try {
       await page.exposeFunction("answerForgeAdmin", fixture.answer);
       await page.exposeFunction("recordOpenedUrl", url => openedUrls.push(url));
-      await page.route("**/*", route => {
+      await page.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin !== origin) return route.abort();
         if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
         if (url.pathname.startsWith("/api/admin/") && host === "web") {
-          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          const { status, body } = await answerWeb(fixture, request);
           return route.fulfill({ status, json: body });
         }
         if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
@@ -1218,13 +1265,13 @@ for (const host of ["web", "electron"]) {
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerDeveloperAdmin", fixture.answer);
-      await page.route("**/*", route => {
+      await page.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin !== origin) return route.abort();
         if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
         if (url.pathname.startsWith("/api/admin/") && host === "web") {
-          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          const { status, body } = await answerWeb(fixture, request);
           return route.fulfill({ status, json: body });
         }
         if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
@@ -1367,13 +1414,13 @@ for (const host of ["web", "electron"]) {
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerSourcelessAdmin", fixture.answer);
-      await page.route("**/*", route => {
+      await page.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin !== origin) return route.abort();
         if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
         if (url.pathname.startsWith("/api/admin/") && host === "web") {
-          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          const { status, body } = await answerWeb(fixture, request);
           return route.fulfill({ status, json: body });
         }
         if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
@@ -1671,7 +1718,7 @@ for (const host of ["web", "electron"]) {
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerHostAdmin", fixture.answer);
-      await page.route("**/*", route => {
+      await page.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin !== origin) return route.abort();
@@ -1692,7 +1739,7 @@ for (const host of ["web", "electron"]) {
               body: dl.bytes,
             });
           }
-          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          const { status, body } = await answerWeb(fixture, request);
           return route.fulfill({ status, json: body });
         }
         if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
@@ -2066,13 +2113,13 @@ for (const host of ["web", "electron"]) {
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerSidecarsAdmin", fixture.answer);
-      await page.route("**/*", route => {
+      await page.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin !== origin) return route.abort();
         if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
         if (url.pathname.startsWith("/api/admin/") && host === "web") {
-          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          const { status, body } = await answerWeb(fixture, request);
           return route.fulfill({ status, json: body });
         }
         if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
@@ -2580,13 +2627,13 @@ for (const host of ["web", "electron"]) {
         wirePayloads.push(JSON.stringify(out));
         return out;
       });
-      await page.route("**/*", route => {
+      await page.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin !== origin) return route.abort();
         if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
         if (url.pathname.startsWith("/api/admin/") && host === "web") {
-          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          const { status, body } = await answerWeb(fixture, request);
           wirePayloads.push(JSON.stringify(body));
           return route.fulfill({ status, json: body });
         }
