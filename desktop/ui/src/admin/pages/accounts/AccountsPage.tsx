@@ -34,11 +34,21 @@ import {
   userLimitsRequest,
   type AccountEntry,
   type AccountsSnapshot,
+  type OpenInviteEntry,
   type RegularKeyEntry,
 } from "./accounts";
 import { accountsText as text } from "./english";
 import { AccountDetail } from "./AccountDetail";
 import { parseLinks, personRequest, type LinkEntry } from "../signin/signin";
+
+// The text of an open invite's row and of a key's row, in the Admin language with dates still in UTC.
+export function InviteSummary({ inv }: { inv: OpenInviteEntry }) {
+  return <>{inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · {text.labelValue(text.expiresLabel, formatEpochUtc(inv.expires))}</>;
+}
+
+export function KeySummary({ entry }: { entry: RegularKeyEntry }) {
+  return <><strong>{entry.username}</strong> · <span>{entry.name}</span> · {text.labelValue(text.lastUseLabel, formatEpochUtc(entry.lastUse, text.never))}</>;
+}
 
 type Pending = { request: Request; action: Action; handOverUser?: string; verb?: string; details?: ReactNode };
 
