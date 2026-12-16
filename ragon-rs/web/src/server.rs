@@ -1904,7 +1904,8 @@ async fn pair(State(server): State<Arc<Server>>, Form(form): Form<HashMap<String
     if ask::is_bridge_device(name) && server.served_account().is_some() {
         return text(StatusCode::FORBIDDEN, BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
     }
-    if auth::take_pairing_code(state, &code) {
+    let outcome = auth::take_pairing_code_outcome(state, &code);
+    if outcome == auth::CodeOutcome::Valid {
         server.pairing_failures.store(0, Ordering::Relaxed);
         return match auth::add_device(state, name) {
             Ok((_, token)) => redirect_with_cookie(format!(
@@ -1917,7 +1918,11 @@ async fn pair(State(server): State<Arc<Server>>, Form(form): Form<HashMap<String
     // Ten wrong codes withdraw every pending one: guessing eight digits takes far more.
     server.pairing_failed();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    html(StatusCode::UNAUTHORIZED, &assets::pair_html(Some("That code is wrong or has expired. Run `ragon web pair` for a new one.")))
+    let message = match outcome {
+        auth::CodeOutcome::Expired => "That pairing code has expired. Run `ragon web pair` for a new one.",
+        _ => "That pairing code was not accepted. Check the eight digits, or run `ragon web pair` for a new one.",
+    };
+    html(StatusCode::UNAUTHORIZED, &assets::pair_html(Some(message)))
 }
 
 /// A file name a browser sent, made safe to write: its last component, printable, not hidden.
