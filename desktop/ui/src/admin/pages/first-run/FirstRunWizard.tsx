@@ -7,7 +7,7 @@ import { areas, type Area } from "../../english";
 import type { AdminTransport, NodeInfo, Session } from "../../transport";
 import { firstRunText as t } from "./english";
 import {
-  accountStep, advance, dismiss, finish, FIRST_RUN_STEPS, freshState, goBack, leftForLater, loadState, reopen,
+  accountStep, advance, continueMark, dismiss, finish, FIRST_RUN_STEPS, freshState, goBack, leftForLater, loadState, reopen,
   saveState, stepActions, type FirstRunState, type StepDef, type Store,
 } from "./firstRun";
 
@@ -47,7 +47,7 @@ export function FirstRunWizard({ node, session, transport, store, openJob, openA
         ? <button type="button" className="primary" data-admin-control="first-run.finish"
           onClick={() => update(finish(state))}>{t.finish}</button>
         : <button type="button" className="primary" data-admin-control="first-run.next"
-          onClick={() => update(advance(state, "done"))}>{t.next}</button>}
+          onClick={() => update(advance(state, continueMark(transport, node.id, step, session)))}>{t.next}</button>}
       {!last && <button type="button" data-admin-control="first-run.dismiss"
         onClick={() => update(dismiss(state))}>{t.skipSetup}</button>}
     </nav>
