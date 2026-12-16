@@ -20,3 +20,4 @@ class DeviceEntry:
     challenge: str = ""
     verifier: str = ""
     machine: str = field(default="")
+    approved_at: float = 0.0
