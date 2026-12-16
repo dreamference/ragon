@@ -83,10 +83,25 @@ describe("destructive confirmation", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("reads the primary's 403 to a run with a proof as a refused proof, and leaves other failures alone", async () => {
+  it.each([
+    ["step_up", 403, "proof"],
+    ["node_name", 403, "proof"],
+    ["step_up_locked", 429, "locked"],
+  ] as const)("reads a run refused with %s after a proof as a %s refusal", async (code, status, reason) => {
     const request = { node: "primary", action: "node.user.purge", inputs: { name: "kept-person" } };
-    const refusing = { stepUp: vi.fn().mockResolvedValue("t"), run: vi.fn().mockRejectedValue(new AdminAnswerError("x", 403)) };
-    expect((await submit(refusing as unknown as AdminTransport, request, "typed").catch(error => error)).reason).toBe("proof");
+    const refusing = { stepUp: vi.fn().mockResolvedValue("t"), run: vi.fn().mockRejectedValue(new AdminAnswerError("x", status, false, code)) };
+    expect((await submit(refusing as unknown as AdminTransport, request, "typed").catch(error => error)).reason).toBe(reason);
+  });
+
+  it("leaves a policy or role 403 to a run with a proof as an ordinary failure", async () => {
+    const request = { node: "primary", action: "node.user.purge", inputs: { name: "kept-person" } };
+    for (const refused of [undefined, "owner_policy"]) {
+      const policy = { stepUp: vi.fn().mockResolvedValue("t"), run: vi.fn().mockRejectedValue(new AdminAnswerError("x", 403, false, refused)) };
+      expect(await submit(policy as unknown as AdminTransport, request, "typed").catch(error => error)).not.toBeInstanceOf(StepUpRefused);
+    }
+    const locked = { stepUp: vi.fn().mockResolvedValue("t"), run: vi.fn().mockRejectedValue(new AdminAnswerError("x", 429)) };
+    expect(await submit(locked as unknown as AdminTransport, request, "typed").catch(error => error)).not.toBeInstanceOf(StepUpRefused);
+    const refusing = { stepUp: vi.fn().mockResolvedValue("t"), run: vi.fn().mockRejectedValue(new AdminAnswerError("x", 403, false, "step_up")) };
     const plain = await submit(refusing as unknown as AdminTransport, request).catch(error => error);
     expect(plain).not.toBeInstanceOf(StepUpRefused);
     const broken = { stepUp: vi.fn().mockResolvedValue("t"), run: vi.fn().mockRejectedValue(new AdminAnswerError("x", 500)) };
@@ -121,12 +136,21 @@ describe("destructive confirmation", () => {
   });
 
   it("production transport, accounts off: the primary refusing a stale node name reopens as a refused proof", async () => {
-    const primary = primaryAnswering({ status: 404, body: {} }, { status: 403, body: { error: "Type the node's name to confirm." } });
+    const primary = primaryAnswering({ status: 404, body: {} }, { status: 403, body: { error: "Type the node's name to confirm.", refused: "node_name" } });
     const transport = await connectAdmin(primary.send as never, false);
     const refused = await submit(transport, purgeRequest, "Old name").catch(error => error);
     expect(refused).toBeInstanceOf(StepUpRefused);
     expect(refused.reason).toBe("proof");
     expect(primary.calls).not.toContain("admin/stepUp");
+  });
+
+  it("production transport: an owner-policy 403 to a run after an accepted password is not read as a wrong password", async () => {
+    const primary = primaryAnswering({ status: 200, body: { token: "t" } }, { status: 403, body: { error: "The group owner's policy does not allow this." } });
+    const transport = await connectAdmin(primary.send as never, true);
+    const failed = await submit(transport, purgeRequest, "typed").catch(error => error);
+    expect(failed).not.toBeInstanceOf(StepUpRefused);
+    expect(failed).toBeInstanceOf(AdminAnswerError);
+    expect(primary.calls).toContain("admin/run");
   });
 
   it("runs with the bound token after an accepted step-up", async () => {
