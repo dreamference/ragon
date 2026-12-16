@@ -1,7 +1,8 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ActionForm, Confirmation, Once } from "../../ActionForm";
 import { askAnchor, askRow } from "../../ask/anchors";
 import type { Area } from "../../english";
+import { jobsSnapshotKey } from "../jobs/JobsPage";
 import {
   compareNullableNumber,
   compareText,
@@ -491,6 +492,13 @@ export function DashboardPage({ node, session, transport, openJob, openArea, pho
     const epoch = controller.currentViewEpoch();
     return () => controller.leaveView(epoch);
   }, [controller, node.id]);
+  const subscribeJobs = useMemo(() => transport.watchJobs ?? (() => () => {}), [transport]);
+  const jobsSnap = useSyncExternalStore(
+    subscribeJobs,
+    () => jobsSnapshotKey(transport),
+    () => jobsSnapshotKey(transport),
+  );
+  void jobsSnap;
   const primaryCatalogue = transport.catalogue(transport.primary);
   const dashboardActions = transport.catalogue(node.id).filter(action => action.area === "dashboard");
   const jobsCount = transport.nodes.reduce((sum, item) => sum + transport.jobs(item.id).length, 0);
