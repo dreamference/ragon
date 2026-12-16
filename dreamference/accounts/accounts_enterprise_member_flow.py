@@ -230,7 +230,17 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         if not host or config is None:
             return False
         redirect = self.redirect_uri(config, self.state.accounts.primary_name)
-        return urllib.parse.urlsplit(redirect).netloc.lower() != host.lower()
+        # The default port is the same page with or without it (a browser's Host omits it).
+        parts = urllib.parse.urlsplit(redirect)
+        default = {"https": 443, "http": 80}.get(parts.scheme)
+        try:
+            theirs = urllib.parse.urlsplit(f"{parts.scheme}://{host}")
+            return (parts.hostname, parts.port or default) != (
+                theirs.hostname,
+                theirs.port or default,
+            )
+        except ValueError:
+            return True
 
     def mode_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
         """`POST /internal/enterprise/mode {host}`: whether the login page shows the company button.
@@ -240,7 +250,10 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         """
         del headers
         enabled = self.company_on()
-        return 200, {"enabled": enabled, "home": enabled and self.is_home(self.text(fields, "host"))}
+        return 200, {
+            "enabled": enabled,
+            "home": enabled and self.is_home(self.text(fields, "host")),
+        }
 
     # ----- first sign-in ---------------------------------------------------------------------
 

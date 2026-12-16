@@ -17,8 +17,9 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_device import POLL_INTERVAL_S, AccountsDevice
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
-from dreamference.accounts.accounts_enterprise_flow import PEER_HEADER, RATE_LIMITED, AccountsEnterpriseFlow
-from dreamference.accounts.accounts_enterprise_limiter import LIMIT_START
+from dreamference.accounts.accounts_enterprise_flow import PEER_HEADER, RATE_LIMITED
+from dreamference.accounts.accounts_enterprise_limiter import LIMIT_HOME_TAKE, LIMIT_START
+from dreamference.accounts.accounts_enterprise_member_flow import AccountsEnterpriseMemberFlow
 
 HOME_START_PATH: Final[str] = "/internal/enterprise/home/start"
 HOME_TAKE_PATH: Final[str] = "/internal/enterprise/home/take"
@@ -28,7 +29,7 @@ MIN_HANDLE: Final[int] = 24
 class AccountsEnterpriseHome:
     """The home transaction over the device table."""
 
-    def __init__(self, flow: AccountsEnterpriseFlow, device: AccountsDevice) -> None:
+    def __init__(self, flow: AccountsEnterpriseMemberFlow, device: AccountsDevice) -> None:
         """Binds the transaction to the company flow (limiter, session opener) and the table."""
         self.flow = flow
         self.device = device
@@ -65,7 +66,7 @@ class AccountsEnterpriseHome:
         """`POST /internal/enterprise/home/take {handle, origin}`: pending, refused, or the token set once."""
         handle, origin = self.flow.text(fields, "handle"), self.flow.text(fields, "origin")
         try:
-            self.flow.limited(LIMIT_START, headers.get(PEER_HEADER, ""))
+            self.flow.limited(LIMIT_HOME_TAKE, headers.get(PEER_HEADER, ""))
         except EnterpriseError as error:
             return self.refusal(error)
         word, entry = self.device.take_home(self.digest(handle), origin)
@@ -74,4 +75,5 @@ class AccountsEnterpriseHome:
         user = self.flow.state.accounts.user_by_id(entry.user)
         if user is None or user.get("service"):
             return 400, {"error": "invalid_grant", "error_description": "Sign in again."}
-        return 200, self.flow.open_session(user)
+        # Recorded as a company session, so an unlink ends it like any other.
+        return 200, self.flow.company_session(user)

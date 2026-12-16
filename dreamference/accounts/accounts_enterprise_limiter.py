@@ -4,6 +4,8 @@ from typing import Final
 
 LIMIT_START: Final[str] = "enterprise-start"
 LIMIT_CALLBACK: Final[str] = "enterprise-callback"
+# A home's five-second polling has a point of its own, so it never spends the start budget.
+LIMIT_HOME_TAKE: Final[str] = "enterprise-home-take"
 
 
 class EnterpriseLimiter:
