@@ -152,6 +152,9 @@ LOCAL_HEADER: Final[bytes] = b"x-ragon-local"
 RELAY_HEADER: Final[bytes] = b"x-ragon-peer"
 # Set by the gate for a caller off this node (it drops any copy a client sends).
 SOURCE_HEADER: Final[bytes] = b"x-ragon-source"
+HEAD_LINE_BREAK: Final[re.Pattern[bytes]] = re.compile(rb"\r\n|\r|\n")
+# A header line: a token, a colon at once, a value. No fold, no junk.
+HEADER_LINE: Final[re.Pattern[bytes]] = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:")
 ACCOUNT_PREFIXES: Final[tuple[str, ...]] = (
     "/ragon/v1/users",
     "/ragon/v1/bindings",
@@ -2011,22 +2014,26 @@ class ModelGateService:
         """Replaces the gate's own headers: any copy the client sent goes.
 
         `X-Ragon-Local` for a loopback peer, else `X-Ragon-Source` with the caller's address.
+        The accounts service breaks lines at a bare CR or LF too and stops at a line that is no
+        header, so the head is split the same way, only header lines are kept and the gate's
+        come first: a client can neither smuggle a mark nor hide the gate's.
         """
-        lines = head.split(b"\r\n")
-        kept = [lines[0]] + [
+        lines = HEAD_LINE_BREAK.split(head)
+        kept = [
             line
             for line in lines[1:]
-            if line
-            and line.partition(b":")[0].strip().lower()
+            if HEADER_LINE.match(line)
+            and line.partition(b":")[0].lower()
             not in (LOCAL_HEADER, SOURCE_HEADER, b"x-ragon-site-peer")
         ]
+        stamps = []
         if site_peer:
-            kept.append(b"X-Ragon-Site-Peer: " + site_peer.encode("ascii"))
+            stamps.append(b"X-Ragon-Site-Peer: " + site_peer.encode("ascii"))
         if local:
-            kept.append(b"X-Ragon-Local: 1")
+            stamps.append(b"X-Ragon-Local: 1")
         elif source:
-            kept.append(b"X-Ragon-Source: " + source.encode("ascii", "replace"))
-        return b"\r\n".join([*kept, b"", b""])
+            stamps.append(b"X-Ragon-Source: " + source.encode("ascii", "replace"))
+        return b"\r\n".join([lines[0], *stamps, *kept, b"", b""])
 
     async def forward_account(
         self,
