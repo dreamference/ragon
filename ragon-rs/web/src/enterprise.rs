@@ -319,7 +319,13 @@ async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions,
     if let Some(token) = answer["access_token"].as_str()
         && status == StatusCode::OK
     {
-        let mismatch = server.served_account().is_some() && server.verify_served(token).await.is_none();
+        // A home that serves no account yet gives its tokens only to a browser this machine
+        // already trusts (its own session or a paired device); anyone else is refused.
+        let mismatch = if server.served_account().is_some() {
+            server.verify_served(token).await.is_none()
+        } else {
+            !server.authenticated("/api/auth/session", &headers)
+        };
         let mut response = if mismatch {
             json_answer(StatusCode::FORBIDDEN, &json!({ "error": "wrong-account", "error_description": "That company account is not the one this home serves." }))
         } else {
@@ -329,7 +335,9 @@ async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions,
         return response;
     }
     let mut response = json_answer(status, &answer);
-    if answer["error"].as_str() != Some("authorization_pending") {
+    // Only an ended transaction drops the cookie; pending, slow-down, a rate limit or a failed
+    // call to the service leaves it so the next poll can still take the session.
+    if matches!(answer["error"].as_str(), Some("access_denied" | "expired_token" | "invalid_grant")) {
         home_cookie(&mut response, "", 0);
     }
     response

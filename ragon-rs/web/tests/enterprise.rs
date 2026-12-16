@@ -62,6 +62,7 @@ async fn accounts(seen: Seen) -> String {
                 (200, json!({ "user_code": "ABCD-EFGH", "verification_uri": "https://primary.test/device", "expires_in": 300 }))
             } else if first.contains("/internal/enterprise/home/take") {
                 match body["handle"].as_str() {
+                    Some(h) if h.starts_with("limited") => (429, json!({ "error": "rate-limited" })),
                     Some(h) if h.len() >= 24 && body["origin"] == "127.0.0.1:3100" => (200, json!({ "access_token": "home-at", "refresh_token": "home-rt" })),
                     _ => (400, json!({ "error": "authorization_pending" })),
                 }
@@ -248,10 +249,28 @@ async fn a_home_gets_a_code_and_a_cookie_and_takes_its_session_once() {
     assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
     let none = send(&server, post("/auth/enterprise/home/session", origin, "", json!({}))).await;
     assert_eq!(none.status(), StatusCode::BAD_REQUEST);
-    let got = send(&server, post("/auth/enterprise/home/session", origin, &handle, json!({}))).await;
+    // A home that serves no account yet hands tokens only to a browser the machine trusts.
+    let stranger = send(&server, post("/auth/enterprise/home/session", origin, &handle, json!({}))).await;
+    assert_eq!(stranger.status(), StatusCode::FORBIDDEN);
+    assert!(!text(stranger).await.contains("home-at"));
+    let (_, device) = ragon_web_server::auth::add_device(&server.config.state_dir, "fixture").unwrap();
+    let trusted = format!("{handle}; {}={device}", ragon_web_server::auth::DEVICE_COOKIE);
+    let got = send(&server, post("/auth/enterprise/home/session", origin, &trusted, json!({}))).await;
     assert_eq!(got.status(), StatusCode::OK);
     assert!(cookie_of(&got).contains("Max-Age=0"));
     assert!(text(got).await.contains("home-at"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_rate_limit_or_a_wait_keeps_the_homes_cookie() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    for handle in ["ragon_home=limited-aaaaaaaaaaaaaaaaaaaaaaaaaa", "ragon_home=short"] {
+        let got = send(&server, post("/auth/enterprise/home/session", origin, handle, json!({}))).await;
+        assert!(!cookie_of(&got).contains("Max-Age=0"), "{handle}: {}", cookie_of(&got));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -280,4 +299,7 @@ fn the_login_script_calls_the_mode_route_with_get_and_keeps_its_return_and_no_st
     assert!(script.contains(r#"firstReturn === "/device?company=1""#));
     assert!(script.contains("firstReturn = r.body.return_to"));
     assert!(!script.contains("r.ok ? store(r.body) : fresh()"));
+    // The lookup is a decision of the v1 device approval, not a legacy route; a link needs a web address.
+    assert!(script.contains(r#"decision: "check""#) && !script.contains("device-lookup"));
+    assert!(script.contains(r#"/^https?:\/\//i.test(r.body.verification_uri"#));
 }

@@ -611,15 +611,20 @@ pub(super) async fn pre_admit(
                     Ok(f) => f,
                     Err(r) => return r,
                 };
+            let mut check = false;
             let deny = match fields.get("decision") {
                 None => false,
                 Some(Value::String(d)) if d == "approve" => false,
                 Some(Value::String(d)) if d == "deny" => true,
+                Some(Value::String(d)) if d == "check" => {
+                    check = true;
+                    false
+                }
                 Some(_) => {
                     return err(
                         StatusCode::BAD_REQUEST,
                         "invalid_request",
-                        "decision must be approve or deny.",
+                        "decision must be approve, deny or check.",
                     );
                 }
             };
@@ -634,6 +639,28 @@ pub(super) async fn pre_admit(
                     "user_code is required.",
                 );
             };
+            if check {
+                // Read only: who asks, from where and since when, for the person to compare.
+                let source = peer.map_or_else(|| "unknown".to_string(), |p| p.ip().to_string());
+                return match server
+                    .login
+                    .as_user_peer("/oauth/device/lookup", token, &source, &json!({ "user_code": code }))
+                    .await
+                {
+                    Ok((st, upstream)) => {
+                        let status = StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY);
+                        if !status.is_success() {
+                            return upstream_error_response(status, upstream);
+                        }
+                        let mut found = upstream;
+                        if let Some(m) = found.as_object_mut() {
+                            m.insert("state".to_string(), json!("checked"));
+                        }
+                        no_store(answer(StatusCode::OK, found))
+                    }
+                    Err(reason) => err(StatusCode::BAD_GATEWAY, "target_unavailable", &reason),
+                };
+            }
             match server
                 .login
                 .as_user(

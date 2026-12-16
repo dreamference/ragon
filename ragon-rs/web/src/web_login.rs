@@ -192,6 +192,13 @@ impl Login {
         call(&self.addr, "POST", &path, &headers, Some(("application/json", &body.to_string()))).await
     }
 
+    /// A call on behalf of the signed-in user that names the browser's address, for the limits that
+    /// count by source (the device-code lookup).
+    pub async fn as_user_peer(&self, path: &str, token: &str, peer: &str, body: &Value) -> Result<(u16, Value), String> {
+        let bearer = format!("Bearer {token}");
+        call(&self.addr, "POST", path, &[("Authorization", &bearer), ("X-Ragon-Peer", peer)], Some(("application/json", &body.to_string()))).await
+    }
+
     /// A call to the service on behalf of the signed-in user.
     pub async fn as_user(&self, method: &str, path: &str, token: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let bearer = format!("Bearer {token}");
